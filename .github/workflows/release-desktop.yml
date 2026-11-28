@@ -9,6 +9,15 @@ on:
       - apps/desktop/src-tauri/tauri.conf.json
       - apps/desktop/src-tauri/tauri.macos.conf.json
   workflow_dispatch:
+    inputs:
+      # A release candidate is cut from the agent integration branch before it
+      # reaches main (epic #2124). Naming the branch here is the whole gate: a
+      # dispatch on any other ref, or one where this input does not match the
+      # ref, still runs only on main.
+      release_branch:
+        description: "Branch to release from (only next/agent-core is accepted, and only for a pre-release)"
+        required: false
+        type: string
 
 concurrency:
   group: release-desktop
@@ -20,7 +29,15 @@ permissions:
 jobs:
   prepare:
     name: Validate release version
-    if: github.ref == 'refs/heads/main'
+    # main releases on a version push. The agent integration branch may also be
+    # released, but only by an explicit dispatch whose input names that branch;
+    # the version script below then has to report a pre-release, because an
+    # ordinary release is only ever cut from main.
+    if: >-
+      github.ref == 'refs/heads/main' ||
+      (github.event_name == 'workflow_dispatch' &&
+       inputs.release_branch == 'next/agent-core' &&
+       github.ref == 'refs/heads/next/agent-core')
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -43,6 +60,16 @@ jobs:
             args+=(--before "$BEFORE_SHA")
           fi
           node scripts/desktop-release-version.mjs "${args[@]}"
+
+      - name: Refuse an ordinary release from a non-main branch
+        if: steps.version.outputs.proceed == 'true' && github.ref != 'refs/heads/main'
+        env:
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+        run: |
+          if [[ "$PRERELEASE" != "true" ]]; then
+            echo "Only pre-releases may be cut from $GITHUB_REF; an ordinary release comes from main." >&2
+            exit 1
+          fi
 
       - name: Require a new release tag
         if: steps.version.outputs.proceed == 'true'
