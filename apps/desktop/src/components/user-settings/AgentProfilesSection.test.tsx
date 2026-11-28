@@ -68,6 +68,7 @@ function profile(overrides: Partial<McpProfile> = {}): McpProfile {
       exempt_senders: [],
     },
     over_budget: null,
+    allowed_rooms: { owner: { rooms: [], spaces: [] }, narrowing: null },
     snippets: [
       { client: "claude_code", client_name: "claude-code", kind: "command", text: RUST_SNIPPET, config_hint: null, action: null },
       { client: "other", client_name: "my-client", kind: "json", text: "{\"from\":\"rust\"}", config_hint: null, action: null }

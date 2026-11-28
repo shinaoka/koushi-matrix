@@ -102,6 +102,58 @@ fn admit_profile(
     Ok(())
 }
 
+/// The read-only `allowed_rooms` call (#2157): where this connection may write
+/// and why a send failed. An unprofiled connection has no such restriction.
+pub(crate) fn allowed_rooms(shared: &Shared, client: &ClientIdentity) -> Result<Value, WireError> {
+    let GrantSubject::Profile(id) = client.subject() else {
+        return Ok(
+            json!({"restricted": false, "owner": {"rooms": [], "spaces": []}, "narrowing": null}),
+        );
+    };
+    let Some(profile) = crate::profiles::lookup(shared.broker.data_dir(), id) else {
+        return Err(crate::consent::profile_revoked());
+    };
+    let narrowing = shared.broker.active_narrowing(id);
+    Ok(crate::allowed_rooms::AllowedRoomsView::new(
+        &profile.allowed_rooms,
+        narrowing.as_ref(),
+        std::time::Instant::now(),
+    )
+    .to_json())
+}
+
+/// Refuses a write in a room the profile may not write in (#2157), before any
+/// approval is raised and before anything is sent. Reads never call this.
+/// Unprofiled connections have no allowed rooms and pass.
+fn ensure_room_allowed(
+    shared: &Shared,
+    client: &ClientIdentity,
+    account_id: &str,
+    room_id: &str,
+) -> Result<(), WireError> {
+    let GrantSubject::Profile(id) = client.subject() else {
+        return Ok(());
+    };
+    let Some(profile) = crate::profiles::lookup(shared.broker.data_dir(), id) else {
+        return Err(crate::consent::profile_revoked());
+    };
+    let narrowing = shared.broker.active_narrowing(id);
+    if profile.allowed_rooms.is_empty() && narrowing.is_none() {
+        return Ok(());
+    }
+    let spaces = account_connection(&shared.accounts, account_id)?
+        .snapshot()
+        .spaces
+        .clone();
+    crate::allowed_rooms::verdict(
+        &profile.allowed_rooms,
+        narrowing.as_ref().map(|narrowing| &narrowing.rooms),
+        room_id,
+        &spaces,
+    )
+    .map_err(crate::allowed_rooms::refusal_error)
+}
+
 /// One `tools/call` request.
 pub(crate) async fn dispatch_tool_call(
     shared: &Shared,
@@ -818,6 +870,7 @@ async fn authorize_message_action(
     account_id: &str,
     room_id: &str,
 ) -> Result<koushi_core::CoreConnection, WireError> {
+    ensure_room_allowed(shared, client, account_id, room_id)?;
     authorize(
         shared,
         client,
@@ -1027,6 +1080,7 @@ async fn send_thread_reply(
     // call is authorized first, so a repeat never answers after the grant or
     // the session went away.
     let connection = account_connection(&shared.accounts, &account_id)?;
+    ensure_room_allowed(shared, client, &account_id, &room_id)?;
     let room_label = joined_room_label(&connection, &room_id);
     shared
         .broker
@@ -1502,6 +1556,7 @@ async fn send_message(
     // one this account has joined. Whether the room exists is decided after
     // consent, so an unapproved client cannot probe membership.
     let mut connection = account_connection(&shared.accounts, &account_id)?;
+    ensure_room_allowed(shared, client, &account_id, &room_id)?;
     let room_label = joined_room_label(&connection, &room_id);
     shared
         .broker

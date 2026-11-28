@@ -273,6 +273,9 @@ struct Inner {
     agent_accounts: Vec<String>,
     /// Live connections and leases by profile.
     live: HashMap<ProfileId, Live>,
+    /// Controller narrowings of a profile's allowed rooms (#2157). Memory only:
+    /// a restart drops them, which can only widen back to the owner's list.
+    narrowings: HashMap<ProfileId, crate::allowed_rooms::Narrowing>,
 }
 
 impl Inner {
@@ -330,6 +333,7 @@ impl ConsentBroker {
             profiles: Vec::new(),
             agent_accounts: Vec::new(),
             live: HashMap::new(),
+            narrowings: HashMap::new(),
         };
         let (state, _) = watch::channel(view(&inner));
         Arc::new(Self {
@@ -903,6 +907,109 @@ impl ConsentBroker {
         Ok(())
     }
 
+    /// Sets the profile's allowed rooms (owner path, #2157): room ids and Space
+    /// ids; empty means no restriction. Nothing on the IPC reaches it, and the
+    /// next write checks the row afresh.
+    pub async fn set_allowed_rooms(
+        &self,
+        id: &ProfileId,
+        allowed: crate::allowed_rooms::AllowedRooms,
+    ) -> Result<(), ProfileError> {
+        if !allowed.is_valid() {
+            return Err(ProfileError::InvalidAllowedRooms);
+        }
+        let _writer = self.writer.lock().await;
+        {
+            let data_dir = self.data_dir.clone();
+            let id = id.clone();
+            let stored = allowed.clone();
+            tokio::task::spawn_blocking(move || {
+                profiles::set_allowed_rooms(&data_dir, &id, &stored)
+            })
+            .await
+            .map_err(|_| ProfileError::Io)??;
+        }
+        self.update(|inner| {
+            if let Some(facts) = inner
+                .profiles
+                .iter_mut()
+                .find(|facts| facts.profile_id == id.as_str())
+            {
+                facts.allowed_rooms = allowed;
+            }
+        });
+        Ok(())
+    }
+
+    /// Creates the controller credential for the host daemon (owner path,
+    /// #2157), replacing any earlier one. The secret is written once to the
+    /// returned file. Nothing on the IPC reaches this.
+    pub async fn create_controller(&self) -> Result<crate::CreatedController, ProfileError> {
+        let _writer = self.writer.lock().await;
+        let data_dir = self.data_dir.clone();
+        tokio::task::spawn_blocking(move || crate::controller::create(&data_dir))
+            .await
+            .map_err(|_| ProfileError::Io)?
+            .map_err(|_| ProfileError::Io)
+    }
+
+    /// Revokes the controller credential and drops every narrowing it laid
+    /// (owner path). A narrowing only ever restricts, so dropping them can only
+    /// return a profile to the owner's list.
+    pub async fn revoke_controller(&self) -> Result<bool, ProfileError> {
+        let _writer = self.writer.lock().await;
+        let data_dir = self.data_dir.clone();
+        let removed = tokio::task::spawn_blocking(move || crate::controller::revoke(&data_dir))
+            .await
+            .map_err(|_| ProfileError::Io)?
+            .map_err(|_| ProfileError::Io)?;
+        self.update(|inner| inner.narrowings.clear());
+        Ok(removed)
+    }
+
+    /// Lays a controller narrowing over a profile's allowed rooms until
+    /// `expires`. Called only by the controller connection
+    /// (`controller.rs`); the profile need not exist on the row yet to be
+    /// narrowed, but a narrowing never widens anything.
+    pub(crate) fn controller_narrow(
+        &self,
+        id: &ProfileId,
+        rooms: crate::allowed_rooms::AllowedRooms,
+        expires: std::time::Instant,
+    ) {
+        self.update(|inner| {
+            inner.narrowings.insert(
+                id.clone(),
+                crate::allowed_rooms::Narrowing { rooms, expires },
+            );
+        });
+    }
+
+    /// Drops a profile's narrowing (the job ended).
+    pub(crate) fn controller_clear(&self, id: &ProfileId) -> bool {
+        let mut had = false;
+        self.update(|inner| had = inner.narrowings.remove(id).is_some());
+        had
+    }
+
+    /// The profile's live narrowing; an expired one is dropped on the way.
+    pub(crate) fn active_narrowing(
+        &self,
+        id: &ProfileId,
+    ) -> Option<crate::allowed_rooms::Narrowing> {
+        let now = std::time::Instant::now();
+        let mut inner = self.lock();
+        match inner.narrowings.get(id) {
+            Some(narrowing) if narrowing.active(now) => Some(narrowing.clone()),
+            Some(_) => {
+                inner.narrowings.remove(id);
+                self.publish(&inner);
+                None
+            }
+            None => None,
+        }
+    }
+
     /// Resets a profile's wake budget (owner path, #2155): the window is
     /// forgotten and held rows are pushed at once, in order.
     pub fn reset_wake_budget(&self, id: &ProfileId) {
@@ -958,6 +1065,7 @@ impl ConsentBroker {
         let subject = GrantSubject::Profile(id.clone());
         let mut inner = self.lock();
         inner.denied.retain(|key| key.subject != subject);
+        inner.narrowings.remove(id);
         inner.pending.retain_mut(|pending| {
             let keep = pending.key.subject != subject;
             if !keep {
@@ -1309,6 +1417,7 @@ fn read_profile_facts(
                 last_rejected_ms: crate::profile_state::load(data_dir, &profile.id)
                     .last_rejected_ms,
                 wake_budget: profile.wake_budget.clone(),
+                allowed_rooms: profile.allowed_rooms.clone(),
             }
         })
         .collect()
@@ -1419,6 +1528,7 @@ fn view(inner: &Inner) -> McpAssistantsState {
         LauncherStatus::Available { path } => Some(path.as_str()),
         LauncherStatus::Unavailable { .. } => None,
     };
+    let now = std::time::Instant::now();
     let profiles = inner
         .profiles
         .iter()
@@ -1441,6 +1551,11 @@ fn view(inner: &Inner) -> McpAssistantsState {
                 last_seen_ms: live.last_seen_ms,
                 last_rejected_ms: facts.last_rejected_ms,
                 wake_budget: (&facts.wake_budget).into(),
+                allowed_rooms: crate::allowed_rooms::AllowedRoomsView::new(
+                    &facts.allowed_rooms,
+                    ProfileId::parse(&facts.profile_id).and_then(|id| inner.narrowings.get(&id)),
+                    now,
+                ),
                 over_budget: live.over_budget,
                 snippets: launcher_path
                     .map(|launcher| {
@@ -1490,6 +1605,7 @@ mod tests {
             profiles: Vec::new(),
             agent_accounts: Vec::new(),
             live: HashMap::new(),
+            narrowings: HashMap::new(),
         }
     }
 

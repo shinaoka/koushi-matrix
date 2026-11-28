@@ -44,6 +44,15 @@ fn the_request_path_never_calls_a_profile_or_grant_writer() {
         "profiles::revoke(",
         "profiles::set_grant(",
         "set_grant(",
+        // #2157: neither allowed-rooms setting is reachable from the agent's
+        // connection. The controller's methods live in `controller.rs`, which
+        // the connection loop enters only for a controller hello.
+        "set_allowed_rooms(",
+        "controller_narrow(",
+        "controller_clear(",
+        "create_controller(",
+        "revoke_controller(",
+        "controller::create(",
     ];
     // Read at run time: a compile-time path would record the checkout.
     let root = std::path::PathBuf::from(
@@ -64,5 +73,20 @@ fn the_request_path_never_calls_a_profile_or_grant_writer() {
                 );
             }
         }
+    }
+}
+
+/// The controller's methods are not in the table an agent's connection
+/// dispatches, so no profile hello can reach them.
+#[test]
+fn an_agent_connection_has_no_controller_method() {
+    for method in crate::controller::CONTROLLER_METHODS {
+        if *method == "status" {
+            continue;
+        }
+        assert!(
+            !crate::server::METHODS.contains(method),
+            "{method} is dispatchable on an agent connection"
+        );
     }
 }

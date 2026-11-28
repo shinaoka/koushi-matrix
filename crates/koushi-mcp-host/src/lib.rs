@@ -9,7 +9,9 @@
 //! [`consent::ConsentBroker`], which asks the user in the app when a host has a
 //! consent surface and fails closed when it does not.
 
+mod allowed_rooms;
 pub mod consent;
+mod controller;
 mod endpoint;
 mod events;
 mod grants;
@@ -39,6 +41,8 @@ pub fn method_names() -> &'static [&'static str] {
     server::METHODS
 }
 
+pub use allowed_rooms::{AllowedRooms, AllowedRoomsView, NarrowingView};
+pub use controller::{CONTROLLER_METHODS, CreatedController};
 pub use grants::{Need, StoreStatus};
 pub use profile_limits::TestLimits;
 pub use profiles::{CreatedProfile, ProfileError, ProfileGrants};

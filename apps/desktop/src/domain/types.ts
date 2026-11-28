@@ -708,8 +708,21 @@ export interface McpProfile {
   wake_budget: McpWakeBudget;
   /** Set while the subscription holds wake rows past the budget (#2155). */
   over_budget: McpOverBudget | null;
+  /** Where the profile may write: the owner's list and a live controller narrowing (#2157); the UI to edit it is not built yet. */
+  allowed_rooms: McpAllowedRooms;
   /** Launch snippets per client, built in Rust and copied verbatim. */
   snippets: McpRegistration[];
+}
+
+/** Room ids and Space ids; both empty means no restriction. */
+export interface McpRoomList {
+  rooms: string[];
+  spaces: string[];
+}
+
+export interface McpAllowedRooms {
+  owner: McpRoomList;
+  narrowing: { rooms: McpRoomList; expires_in_ms: number } | null;
 }
 
 export type McpProfileGrants = Record<McpNeed, boolean>;

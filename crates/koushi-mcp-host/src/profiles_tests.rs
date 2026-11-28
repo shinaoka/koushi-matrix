@@ -307,7 +307,7 @@ fn create_row_unlocked(data: &Path) -> ProfileId {
     std::fs::create_dir_all(secret_dir(data)).unwrap();
     write_secret_file(&secret_path(data, &id), "s").unwrap();
     let mut loaded = load(data);
-    loaded.store.entries.push(Entry::Profile(Profile {
+    loaded.store.entries.push(Entry::Profile(Box::new(Profile {
         id: id.clone(),
         label: "L".to_owned(),
         account_id: ACCOUNT.to_owned(),
@@ -315,8 +315,9 @@ fn create_row_unlocked(data: &Path) -> ProfileId {
         verifier: digest("s"),
         created_at_ms: 1,
         wake_budget: crate::wake_budget::WakeBudget::default(),
+        allowed_rooms: crate::allowed_rooms::AllowedRooms::default(),
         extra: Map::new(),
-    }));
+    })));
     save(data, &loaded.store).unwrap();
     id
 }
