@@ -503,11 +503,36 @@ fn save(data_dir: &Path, store: &Store) -> std::io::Result<()> {
     temporary.write_all(&bytes)?;
     temporary.write_all(b"\n")?;
     temporary.as_file().sync_all()?;
-    temporary
-        .persist(profiles_path(data_dir))
-        .map_err(|error| error.error)?;
+    replace_with_retry(temporary, &profiles_path(data_dir))?;
     sync_dir(&dir);
     Ok(())
+}
+
+/// Renames `temporary` over `target`, retrying a transient refusal. Windows
+/// rejects a replace with `PermissionDenied` (a sharing violation) while any
+/// other handle on the target is open, which a scanner or indexer briefly
+/// holds on a file just written. The store lock already serialises every
+/// writer, so a refusal is never a real conflict and the wait is short and
+/// bounded; any other error, or the last refusal, is returned.
+fn replace_with_retry(
+    mut temporary: tempfile::NamedTempFile,
+    target: &Path,
+) -> std::io::Result<()> {
+    const ATTEMPTS: u32 = 100;
+    for attempt in 1..=ATTEMPTS {
+        match temporary.persist(target) {
+            Ok(_) => return Ok(()),
+            Err(error)
+                if attempt < ATTEMPTS
+                    && error.error.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                temporary = error.file;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(error) => return Err(error.error),
+        }
+    }
+    unreachable!("the last attempt returns")
 }
 
 /// Why an owner action on the store did not happen.
