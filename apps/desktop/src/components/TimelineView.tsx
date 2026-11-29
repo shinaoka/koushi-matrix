@@ -1,4 +1,4 @@
-import { canRetrySend, isUnsentForDisplay } from "./timeline/sendStateNeeds";
+import { canRetrySend } from "./timeline/sendStateNeeds";
 import { NativeModal } from "./ModalDialog";
 import {
 ThreadRootStatusPlaceholder,
@@ -2355,10 +2355,16 @@ export const TimelineView = memo(function TimelineView({
     timelineKeyState
   ]);
   const projectedVisibleRows = noticeGroups.rows;
-  const notSentTransactionIds = items.flatMap((item) => {
-    if (!isUnsentForDisplay(item.send_state?.kind ?? null, canWrite) || !("Transaction" in item.id)) return [];
-    return [item.id.Transaction.transaction_id];
-  });
+  // #2181: the room's send table, not the loaded slice of history, decides the
+  // unsent bar. A reader who cannot write also sees `sending` requests as
+  // waiting behind the send lock, so those join the bar there (#2135).
+  const notSentTransactionIds = useMemo(
+    () => [
+      ...(navigationSnapshot?.not_sent_transaction_ids ?? []),
+      ...(canWrite ? [] : navigationSnapshot?.sending_transaction_ids ?? [])
+    ],
+    [canWrite, navigationSnapshot?.not_sent_transaction_ids, navigationSnapshot?.sending_transaction_ids]
+  );
   const backwardState = getPaginationState(store, timelineKey, "Backward");
   const isPaginating = automaticBackfillEligible && backwardState === "Paginating";
   const endReached = backwardState === "EndReached" && continuity.kind === "healthy" && continuity.authoritative_start;

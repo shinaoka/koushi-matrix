@@ -23,13 +23,3 @@ export function canCancelSend(): boolean {
 export function displaySendStateKind(kind: string | null, canWrite: boolean): string | null {
   return kind === "sending" && !canWrite ? "locked" : kind;
 }
-
-/**
- * Whether a row counts as unsent for the bar. The bar and the row share this
- * rule so two rows that read as unsent are never split between them: a real
- * failure, or a message waiting behind the send lock.
- */
-export function isUnsentForDisplay(kind: string | null, canWrite: boolean): boolean {
-  const shown = displaySendStateKind(kind, canWrite);
-  return shown === "notSent" || shown === "locked";
-}

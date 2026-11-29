@@ -569,6 +569,16 @@ pub struct TimelineNavigationSnapshot {
     pub local_viewed_event_id: Option<String>,
     pub server_confirmed_read_event_id: Option<String>,
     pub read_state_sync: TimelineReadStateSync,
+    /// Room-wide send state, independent of the bounded display window: the
+    /// transactions the room's send table holds as not sent (a failure, or a
+    /// request queued behind one). The unsent bar follows this, not the loaded
+    /// rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_sent_transaction_ids: Vec<String>,
+    /// Room-wide transactions still `sending`. A reader who cannot write sees
+    /// these as waiting behind the send lock, so they join the bar there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sending_transaction_ids: Vec<String>,
 }
 impl fmt::Debug for TimelineNavigationSnapshot {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

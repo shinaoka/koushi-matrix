@@ -3026,12 +3026,14 @@ impl TimelineActor {
                 transaction_id,
             } => {
                 Box::pin(self.handle_retry_send(request_id, transaction_id)).await;
+                self.emit_navigation_if_changed();
             }
             TimelineActorMessage::CancelSend {
                 request_id,
                 transaction_id,
             } => {
                 Box::pin(self.handle_cancel_send(request_id, transaction_id)).await;
+                self.emit_navigation_if_changed();
             }
             TimelineActorMessage::DownloadMedia {
                 request_id,
@@ -3213,9 +3215,11 @@ impl TimelineActor {
             }
             TimelineActorMessage::SendQueueUpdate(update) => {
                 Box::pin(self.handle_send_queue_update(update)).await;
+                self.emit_navigation_if_changed();
             }
             TimelineActorMessage::SendQueueLagged => {
                 Box::pin(self.handle_send_queue_lagged()).await;
+                self.emit_navigation_if_changed();
                 Box::pin(self.publish_current_canonical_activity()).await;
             }
             TimelineActorMessage::RefreshThreadUnread => {

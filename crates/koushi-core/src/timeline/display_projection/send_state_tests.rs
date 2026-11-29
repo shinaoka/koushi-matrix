@@ -113,6 +113,31 @@ fn an_evicted_failure_row_still_blocks_the_retained_successor() {
     );
 }
 
+/// #2181: the unsent bar follows the room's table, not the loaded slice. With
+/// the failed row evicted from the window the table still reports it.
+#[test]
+fn an_evicted_failure_is_still_reported_room_wide() {
+    let statuses = stopped_room();
+    let canonical = canonical_queue();
+    let context = room_context(&statuses);
+    let mut projection = DisplayProjectionState::from_canonical_window(&canonical, 1..2);
+    projection.reproject(&context);
+    assert_eq!(rendered_send_state(projection.display_items(), "t1"), None);
+
+    let (not_sent, sending) = context.send_states.unsent_transaction_ids();
+
+    assert_eq!(not_sent, vec!["t1".to_owned(), "t2".to_owned()]);
+    assert!(
+        sending.is_empty(),
+        "t2 waits behind the failure, not sending"
+    );
+
+    let healthy = HashMap::from([("t3".to_owned(), TimelineSendState::Sending)]);
+    let (not_sent, sending) = room_context(&healthy).send_states.unsent_transaction_ids();
+    assert!(not_sent.is_empty());
+    assert_eq!(sending, vec!["t3".to_owned()]);
+}
+
 /// Path 4: initial materialization and mid-stream batch insertion. A row that
 /// joins after the failure is derived from the same authority as the head.
 #[test]

@@ -40,6 +40,21 @@ const failedItem = () => ({
   send_state: { kind: "notSent", reason: "recoverable" }
 });
 
+const navigation = () => ({
+  read_marker_event_id: null,
+  read_marker_display_event_id: null,
+  first_unread_event_id: null,
+  first_unread_display_event_id: null,
+  unread_event_count: 0,
+  unread_position: "none",
+  newer_event_count: 0,
+  can_jump_to_bottom: false,
+  local_viewed_event_id: null,
+  server_confirmed_read_event_id: null,
+  read_state_sync: "synced",
+  not_sent_transaction_ids: ["unsent-bar-txn"]
+});
+
 async function push(page: Page, event: unknown): Promise<void> {
   await page.evaluate(async (e) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -55,6 +70,8 @@ async function seed(page: Page, withFailed: boolean): Promise<void> {
   await expect
     .poll(async () => {
       await push(page, { InitialItems: { request_id: null, key: KEY, generation: 2, items } });
+      // #2181: the bar follows the room's send state, which Core publishes.
+      if (withFailed) await push(page, { NavigationUpdated: { key: KEY, snapshot: navigation() } });
       await page.waitForTimeout(50);
       return page.locator("[data-testid=timeline-view] [data-item-id]").count();
     })
@@ -118,6 +135,7 @@ test("showing and hiding the unsent bar does not move the reader's row", async (
   await push(page, {
     ItemsUpdated: { key: KEY, generation: 2, batch_id: 1, diffs: [{ Set: { index: 5, item: { ...failedItem(), sender: "@other:example.invalid", body: eventItem(5).body } } }] }
   });
+  await push(page, { NavigationUpdated: { key: KEY, snapshot: navigation() } });
   await expect(page.getByTestId("timeline-send-bar")).toBeInViewport();
   await page.waitForTimeout(300);
   expect(await offsetOf(before.id)).toBeCloseTo(before.top, 0);
@@ -125,6 +143,9 @@ test("showing and hiding the unsent bar does not move the reader's row", async (
 
   await push(page, {
     ItemsUpdated: { key: KEY, generation: 2, batch_id: 2, diffs: [{ Set: { index: 5, item: eventItem(5) } }] }
+  });
+  await push(page, {
+    NavigationUpdated: { key: KEY, snapshot: { ...navigation(), not_sent_transaction_ids: undefined } }
   });
   await expect(page.getByTestId("timeline-send-bar")).toHaveCount(0);
   await page.waitForTimeout(300);

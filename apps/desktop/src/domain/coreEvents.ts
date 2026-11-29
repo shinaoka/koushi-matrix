@@ -497,6 +497,9 @@ export interface TimelineNavigationSnapshot {
   local_viewed_event_id: string | null;
   server_confirmed_read_event_id: string | null;
   read_state_sync: TimelineReadStateSync;
+  /** Room-wide send state (absent when empty), independent of the loaded rows. */
+  not_sent_transaction_ids?: string[];
+  sending_transaction_ids?: string[];
 }
 
 export interface TimelineGapId {

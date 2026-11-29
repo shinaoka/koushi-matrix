@@ -1085,6 +1085,8 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
                 unread_position: TimelineUnreadPosition::BelowViewport,
                 newer_event_count: 3,
                 can_jump_to_bottom: true,
+                not_sent_transaction_ids: Vec::new(),
+                sending_transaction_ids: Vec::new(),
             }),
         }))
         .expect("serialize navigation update event");

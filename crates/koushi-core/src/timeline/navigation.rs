@@ -34,7 +34,7 @@ use super::diagnostics::{
 use super::display_projection::DisplayProjectionState;
 use super::gap_repair::LIVE_TAIL_CANCELLATION_DEADLINE;
 use super::item_projection::{
-    counts_as_message, eligible_activity_preview, has_user_visible_content,
+    SendStateAuthority, counts_as_message, eligible_activity_preview, has_user_visible_content,
     is_attention_eligible_event, is_unread_navigation_item, item_index_for_event_id,
     timeline_item_event_id,
 };
@@ -1478,6 +1478,10 @@ impl TimelineActor {
             self.display_projection.display_items(),
             &mut snapshot,
         );
+        (
+            snapshot.not_sent_transaction_ids,
+            snapshot.sending_transaction_ids,
+        ) = SendStateAuthority::new(&self.send_statuses).unsent_transaction_ids();
         if matches!(self.key.kind, TimelineKind::Room { .. }) {
             snapshot.display_window = Some(
                 self.display_projection
@@ -1711,6 +1715,8 @@ pub(super) fn derive_timeline_navigation_snapshot_with_read_state(
         local_viewed_event_id,
         server_confirmed_read_event_id: server_confirmed_read_event_id.clone(),
         read_state_sync,
+        not_sent_transaction_ids: Vec::new(),
+        sending_transaction_ids: Vec::new(),
     };
 
     let Some(read_marker_event_id) = server_confirmed_read_event_id.as_deref() else {
