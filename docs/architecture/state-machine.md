@@ -8105,6 +8105,11 @@ points are not normative.
   notification is written. That is at-most-once at the harness boundary: Core
   cannot see a notification Claude Code drops. Nothing is deleted on ack, so
   `wait_for_mentions` with a cursor still returns the retained rows.
+- **Pi** (#2127) reports when a user message enters its transcript (`message_end`);
+  `sendUserMessage()` itself returns `void` and reports no failure. Its adapter
+  injects the row as a follow-up user message and acks when that `message_end`
+  is seen, so a message Pi never took is redelivered. See Agent Path, "Pi
+  adapter".
 
 Acknowledgement never deletes a row; retention (1000 rows or 30 days) alone
 does.

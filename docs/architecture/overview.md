@@ -2737,6 +2737,89 @@ count toward the window. Rows after it are held again if the budget is still
 exceeded. Not decided here: an owner-set budget UI (macOS) and
 `koushi agent status` (#2109).
 
+### Pi adapter (#2127)
+
+The Pi adapter is a TypeScript extension, `crates/koushi-mcp/pi-extension/`. It
+is a second IPC client beside the launcher: a protocol 2 `hello` with the
+profile, then `subscribe`/`ack` as the Claude Code channel does, plus native Pi
+tools (`koushi_list_accounts`, `koushi_list_rooms`, `koushi_read_room_messages`,
+`koushi_get_message`, `koushi_wait_for_mentions`, `koushi_send_message`,
+`koushi_send_thread_reply`) that forward to the same `tools/call` on the
+profile's own connection, so a Pi session needs no MCP configuration. Tool
+requests are not leased: a session that received `profile_busy` keeps them.
+
+**Phase 1 findings** (Pi 1.4.0, read from its source and `docs/extensions.md`; the
+extension was loaded with `pi -e` and its flags listed by `pi --help`; no model
+run was made):
+
+- *Targeting and unintended loading.* A package installed with `pi install`
+  loads into every Pi session. The subscription is therefore opt-in per session
+  by a command-line flag, `--koushi-profile <id>`, with the secret file from
+  `--koushi-profile-secret-file` or `KOUSHI_PROFILE_SECRET_FILE`. A flag is per
+  process, unlike an environment variable, so a Pi the agent itself starts does
+  not inherit it. The environment alone never opts in, and without the flag the
+  extension makes no connection and registers no tool.
+- *Injection.* `pi.sendUserMessage(text, { deliverAs })` injects a real user
+  message and always triggers a turn; it skips extension-command and template
+  expansion unless asked. It returns `void`. Idle, it starts a turn. While the
+  agent streams, `deliverAs` is **required**: without it Pi throws "Agent is
+  already processing", and because the extension API discards the promise, that
+  failure is invisible to the extension (it reaches only Pi's own error log).
+  `"steer"` is delivered after the current tool calls, `"followUp"` after the
+  turn ends. The adapter uses `followUp`, so it never interrupts work.
+- *Delivery evidence.* `sendUserMessage` returning is not a receipt. Pi's
+  `message_end` event for a user message fires as the message enters the session
+  transcript (it is persisted on that same event), for a started turn and a
+  queued follow-up alike. Paths on which Pi drops a message without telling the
+  extension: no model or no credentials, a compaction in progress, another
+  extension's `input` handler returning `handled`, the person aborting (Pi
+  restores queued messages to the editor), and a session that ends with the
+  queue unsent. All of them leave no `message_end`.
+- *Closed session.* The follow-up queue is in memory. A closed session loses the
+  queued messages; they were never acknowledged, so Core redelivers them from
+  the acknowledged cursor to the next session, which reads the cursors already in
+  its transcript and acknowledges those rows without injecting them again.
+- *Unattended runs.* Extensions load in interactive, RPC, JSON and print modes.
+  `-p` is one-shot (the process ends with the first run), so a long-running
+  agent needs interactive or RPC mode. Not run end to end here.
+- *Windows.* The transport is `node:net` on the named pipe the endpoint file
+  names; not exercised on Windows here.
+- *Community bridges* (`pi-matrix-attach`, `pi-matrix-bridge`) were not
+  examined; nothing depends on them.
+
+**Delivery contract.** The extension acknowledges a row only after the
+`message_end` carrying that row's cursor (the injected text is an envelope,
+`<koushi_wake cursor="..." ...>`, and the cursor is how the receipt is matched).
+That is at-least-once up to a point Pi itself reports, which is stronger than
+Claude Code's acknowledge-at-write; "resolved `sendUserMessage()`" is not used
+because the API has no such promise. One injection per row per process: a row
+is injected once, a redelivery of it (lost ack, resync, reconnect) is only
+re-acknowledged, in feed order. If the agent is idle and no receipt arrives
+within 30 s the injection counts as failed: nothing is acknowledged, later rows
+are not acknowledged past it (the cursor is cumulative), and the subscription
+restarts from the acknowledged cursor. The one remaining duplicate is a crash
+between `message_end` and the `ack` when the transcript was not saved.
+
+**Endings.** `profile_busy`: a status note, no retry, tools stay. `SubEnd`:
+`resync_required/expired_cursor|generation_changed` resubscribes with
+`after:"retained"` and tells the session to reconcile with
+`koushi_wait_for_mentions`; `ack_stalled` and `write_stalled` resubscribe
+silently; `account_unavailable` resubscribes with a note; `unauthorized`,
+`not_permitted` and any other code stop with a note. A dropped connection
+reconnects with backoff (1 s to 30 s) and resumes after the acknowledged cursor.
+Status notes (`profile_busy`, `subscription_ended`, `wake_budget`) are Pi custom
+messages delivered with the next turn; they never start one.
+
+**Where it lives and its version.** `crates/koushi-mcp/pi-extension/`, beside the
+launcher whose wire it speaks and the Claude Code plugin. It is a Pi package
+(`pi.extensions` in `package.json`), `private` until a publishing decision. Its
+own version is independent semver; the IPC protocol it speaks is declared in
+`package.json` as `koushi.ipcProtocol` and must equal `PROTOCOL_VERSION`
+(`wire.rs`): the Rust test `tests/pi_extension.rs` and the package's own tests
+both pin it, so a protocol bump cannot ship without moving the extension (and
+its version) in the same change. A host that does not speak the protocol
+answers `unsupported/protocol_version`, which the session is told.
+
 ### Open decisions
 
 These are not decided (item 4 was decided in #2132 and is kept so its number

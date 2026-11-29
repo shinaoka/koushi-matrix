@@ -25,6 +25,9 @@ export const ALLOWED_NON_RUST_TARGETS = new Set([
   // options so the packaging cannot drift from them (#2126).
   "crates/koushi-mcp/claude-plugin/.mcp.json",
   "crates/koushi-mcp/claude-plugin/.claude-plugin/plugin.json",
+  // The Pi extension manifest, whose declared IPC protocol is pinned to the
+  // launcher's `PROTOCOL_VERSION` (#2127).
+  "crates/koushi-mcp/pi-extension/package.json",
   // Synthetic website search corpus and its golden results.
   "site/fixtures/search-corpus.json",
   "site/generated/search-scenes.json"
