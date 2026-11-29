@@ -39,13 +39,14 @@ independent ways.
 | D2 | One **delegate credential**, created by the owner in the app, stored as a SHA-256 verifier, secret written once to a `0600` file. The socket is `0600` (or `0660` for an owner-named group) and the host also checks the peer's uid. Rotation replaces it. |
 | D3 | Seven requests: `status`, `profile/create`, `profile/list`, `profile/set_senders`, `profile/set_rooms`, `profile/set_wake`, `profile/revoke`. Every other name is refused and audited. |
 | D4 | **Grants are not editable by the dispatcher, and the dispatcher still does not need to edit them.** The owner authors one *grant template*; `profile/create` applies it. The request carries no grant field. |
-| D5 | The dispatcher works inside an **owner-defined scope**: a pool of slot accounts, a sender ceiling, the template, a socket root. It sees and touches only profiles it created. |
+| D5 | The dispatcher works inside an **owner-defined scope**: a pool of slot accounts, **the rooms those accounts are already joined to**, a sender ceiling, the template, a socket root. It sees and touches only profiles it created. |
 | D6 | A delegate-created profile is **born restricted**: `create` requires a non-empty sender list and a non-empty room list. There is no window in which it is open. |
 | D7 | Delegate-created profiles are **socket profiles** (#2156). No profile secret ever crosses the surface. |
 | D8 | Allowed senders become **per agent account** (new Core state beside `room_wake`), because today they are device-wide. The owner's global `removed` and the account's own id always win. |
 | D9 | The wake filter is hard **for waking** after D8. It is **not** a content filter: every read tool still returns what a non-listed sender wrote. A read gate is specified here (stage 5) but is a separate decision, and the swarm's claim must be worded "never wake" until it lands. |
 | D10 | Audit: an append-only owner-readable file, the settings page rendering a Rust view of it, and diagnostics tokens without Matrix ids. A request that cannot be audited is refused. |
 | D11 | Off by default, with its **own** switch (not `mcp.enabled`, which defaults to on). Turning it off unbinds the socket; it does **not** revoke the profiles already created. |
+| D15 | **Joining is the owner's precondition.** A slot account enters the pool already joined by the owner to the rooms it will work in; the scope lists those rooms and `set_wake`/`set_rooms` accept only them. `profile/accept_invite` is withdrawn. |
 | D12 | Five stages: per-account senders in Core; the surface perimeter serving two read-only requests; the mutating requests; the owner UI; the optional read gate. |
 
 ### 1.1 The advisor role (added to the swarm's design on 2026-11-29)
@@ -324,16 +325,32 @@ row gets a `delegate_rooms` field, and the write verdict becomes
 still binds. The controller (#2157) stays as it is; it is a different holder with a
 different job.
 
-### 5.4 Prerequisite gap: joining
+### 5.4 Joining is the owner's precondition, not the surface's job (D15)
 
-"Invite it to the job's room" is the dispatcher's own Matrix account acting; but the slot
-account must then **join**, and nothing in the agent tools or this request set joins a
-room. `set_wake` requires a joined room (`RoomWakeError::RoomNotJoined`,
-`room_wake.rs:79-85`). This is not decided here. Recommendation for the reviewer: an
-eighth request, `profile/accept_invite {profile_id, room_id}`, that
-accepts only an invite **already pending** for that slot account **from a sender on the
-profile's own list**, nothing else. It is out of the brief's request set, so it is
-listed as an open point (§13) rather than added.
+"Invite it to the job's room" is the dispatcher's own Matrix account acting, and a Matrix
+invitation is **not membership**: until the slot account itself joins, every read and
+write in that room fails (`the room is not joined`) and nothing in that room wakes it.
+Nothing in the agent tools or in this request set joins a room, and adding a `join` for an
+agent would widen what an agent may do; `set_wake` would then fail anyway
+(`RoomWakeError::RoomNotJoined`, `room_wake.rs:79-85`).
+
+**Decision (owner, 2026-11-29): the owner joins first.** A slot account enters the `pool`
+only after the owner has **already joined it to the rooms it will work in**. The scope
+therefore carries `rooms`: the room ids the pool's accounts are known to be joined to, and
+`profile/set_wake` and `profile/set_rooms` accept **only those ids**. A room the owner
+adds later is added to `scope.json` in the same step as the invitation, and the dispatcher
+then sees it in the next `status`.
+
+Consequences, all of them wanted:
+
+- A missing join is a **visible setup error** ("this room is not in the scope"), not a
+  half-provisioned agent that silently cannot work.
+- The dispatcher never needs a join, so **no agent gains the ability to enter a room by
+  itself**; the invitation in the wake feed (`kind: "invite"`) remains the agent's signal
+  that something is pending with the owner.
+- The old proposal, `profile/accept_invite`, is **withdrawn**. If the operational cost of
+  joining by hand becomes real, it comes back as its own design note with its own
+  constraints (only an invite already pending, only from a sender on the profile's list).
 
 ## 6. D4/D8 — what the owner surface must never do
 
@@ -570,9 +587,10 @@ proofs for the claims that matter are host/bridge tests; the UI is confirmation.
 
 ## 12. Open points for the reviewer
 
-1. **Joining.** The slot account must join the invited room and nothing does it
-   (§5.4). Recommended: `profile/accept_invite`, accepting only a pending invite from a
-   sender on that profile's own list. Not in the brief's set, so not decided here.
+1. **Joining — decided (D15, §5.4).** The owner joins a slot account to its rooms before it
+   enters the pool, and the scope lists those rooms. `profile/accept_invite` is withdrawn.
+   The reviewer should still check the failure mode: a schedule that names a room outside
+   the scope must be refused with the same sentence the owner sees, not silently skipped.
 2. **Bearer secret versus a signed hello (D2).** The design uses the repository's usual
    secret-file pattern and reserves `kind` in the hello for a public-key proof. If the
    dispatcher will run under a different OS user or machine, the reviewer may prefer the
