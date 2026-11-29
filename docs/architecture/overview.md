@@ -2725,6 +2725,12 @@ exactly that file gives the container that profile and nothing more.
   into place, so it is never reachable with wider access than configured. A
   path must be absolute, not the shared socket, not another profile's, and not
   an existing file that is not a socket (never replaced).
+- **Unix only.** A per-profile socket needs a Unix-domain socket and peer
+  credentials; Windows keeps the shared named pipe, and a profile cannot
+  authenticate over it, because the shared pipe carries the launch token and
+  accepting a profile there would widen what that token reaches. Profiles are
+  therefore a macOS and Linux feature in this release; Windows has none, and the
+  host refuses a profile socket path there instead of pretending to serve it.
 - **What the container can reach.** The one mounted socket and, through it, the
   bound account of that profile with the profile's grants and allowed rooms. It
   cannot name another profile (a hello that carries another profile's id, or a
