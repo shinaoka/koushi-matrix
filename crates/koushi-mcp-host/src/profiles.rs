@@ -139,6 +139,11 @@ impl Profile {
     /// `owner` for everything else, including rows written before the field
     /// existed. The field lives in the row's preserved extra keys, so the file
     /// format is unchanged and an owner row is byte-identical to before.
+    ///
+    /// Unix only, like the owner surface that is its only reader (a profile
+    /// socket needs Unix-domain sockets). Gated here so the Windows build does
+    /// not carry an accessor nothing can call.
+    #[cfg(unix)]
     pub(crate) fn created_by(&self) -> &str {
         self.extra
             .get("created_by")
