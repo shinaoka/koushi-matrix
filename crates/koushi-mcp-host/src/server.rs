@@ -201,6 +201,10 @@ pub(crate) enum ConnectionAuth {
     Shared { token: String },
     /// One profile's own socket (#2156): the socket is the credential, so the
     /// hello carries no token and no secret, and the connection is this profile.
+    /// Unix only: Windows has no per-profile pipe, and authenticating a profile
+    /// on the shared pipe without the launch token would widen it, so the
+    /// variant does not exist there rather than being allowed to go unused.
+    #[cfg(unix)]
     Profile(crate::subject::ProfileId),
 }
 
@@ -328,6 +332,7 @@ async fn serve_connection(
         ConnectionAuth::Shared { token } => {
             read_hello(&mut reader, token, shared.broker.data_dir()).await
         }
+        #[cfg(unix)]
         ConnectionAuth::Profile(id) => {
             read_profile_socket_hello(&mut reader, id, shared.broker.data_dir()).await
         }
@@ -914,6 +919,7 @@ async fn read_hello<R: tokio::io::AsyncRead + Unpin>(
 /// never verified. Only this profile can be served: a hello that names another
 /// profile, or presents a controller credential, is refused, so what a
 /// connection sends cannot change whose it is.
+#[cfg(unix)]
 async fn read_profile_socket_hello<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
     socket_profile: &crate::subject::ProfileId,
@@ -995,7 +1001,7 @@ async fn read_profile_socket_hello<R: tokio::io::AsyncRead + Unpin>(
 /// Windows named-pipe listener. Kept small: one instance is prepared before the
 /// current one is handed to a connection task.
 #[cfg(windows)]
-struct NamedPipeListener {
+pub(crate) struct NamedPipeListener {
     name: String,
     server: tokio::net::windows::named_pipe::NamedPipeServer,
 }
