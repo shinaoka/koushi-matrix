@@ -21,7 +21,7 @@ use koushi_mcp::wire::{
     WireError, decode_line, encode_line,
 };
 
-use super::{controller, endpoint, events, handlers, profiles};
+use super::{controller, endpoint, events, handlers, profile_socket, profiles};
 use crate::profile_limits::{Limits, WRITER_CHANNEL};
 use crate::subscription::{self, Leases, PumpStart, SubSlot};
 
@@ -47,6 +47,8 @@ pub struct BridgeHandle {
     broker: Arc<ConsentBroker>,
     data_dir: PathBuf,
     socket_path: PathBuf,
+    /// The per-profile sockets (#2156).
+    sockets: Arc<profile_socket::ProfileSockets>,
 }
 
 impl BridgeHandle {
@@ -77,12 +79,14 @@ impl BridgeHandle {
                 task.abort();
                 let _ = task.await;
             }
+            self.sockets.join(SHUTDOWN_GRACE).await;
             self.broker.reset();
             self.remove_files();
         }
     }
 
     fn remove_files(&self) {
+        self.sockets.close_all();
         endpoint::remove(&self.data_dir);
         // Harmless on Windows: the pipe vanishes with the process, and the
         // path is not a filesystem entry there.
@@ -150,22 +154,33 @@ fn start_with(
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let log = Arc::new(events::EventLog::new());
     events::spawn_poller(Arc::clone(&accounts), Arc::clone(&log), shutdown_rx.clone());
+    let shared = Shared {
+        accounts: Arc::clone(&accounts),
+        log,
+        activity_pages: Arc::new(crate::recent_activity::ActivityPages::default()),
+        broker: Arc::clone(&broker),
+        leases: Arc::new(Leases::with_broker(Arc::clone(&broker))),
+        limits,
+    };
+    // One socket per profile that has one (#2156), bound before `start`
+    // returns, and kept in line with the store by the sweeper and by every
+    // create and revoke.
+    let sockets = profile_socket::ProfileSockets::new(shared.clone(), shutdown_rx.clone());
+    broker.attach_sockets(Arc::downgrade(&sockets));
+    if let Some(rows) = profiles::socket_rows(&data_dir) {
+        let _ = sockets.apply(rows);
+    }
     spawn_sweeper(
         Arc::clone(&broker),
         Arc::clone(&accounts),
+        Arc::clone(&sockets),
         shutdown_rx.clone(),
     );
     let accept_task = tokio::spawn(accept_loop(
         listener,
-        Shared {
-            accounts,
-            log,
-            activity_pages: Arc::new(crate::recent_activity::ActivityPages::default()),
-            broker: Arc::clone(&broker),
-            leases: Arc::new(Leases::with_broker(Arc::clone(&broker))),
-            limits,
-        },
-        token,
+        shared,
+        ConnectionAuth::Shared { token },
+        shutdown_rx.clone(),
         shutdown_rx,
     ));
     Ok(BridgeHandle {
@@ -175,7 +190,22 @@ fn start_with(
         broker,
         data_dir,
         socket_path,
+        sockets,
     })
+}
+
+/// What a connection on a given listener is authenticated by.
+pub(crate) enum ConnectionAuth {
+    /// The shared socket: the per-launch token, plus a profile secret for a
+    /// profiled client.
+    Shared { token: String },
+    /// One profile's own socket (#2156): the socket is the credential, so the
+    /// hello carries no token and no secret, and the connection is this profile.
+    /// Unix only: Windows has no per-profile pipe, and authenticating a profile
+    /// on the shared pipe without the launch token would widen it, so the
+    /// variant does not exist there rather than being allowed to go unused.
+    #[cfg(unix)]
+    Profile(crate::subject::ProfileId),
 }
 
 /// What every connection task shares.
@@ -193,6 +223,7 @@ pub(crate) struct Shared {
 fn spawn_sweeper(
     broker: Arc<ConsentBroker>,
     accounts: Arc<dyn BridgeAccounts>,
+    sockets: Arc<profile_socket::ProfileSockets>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     tokio::spawn(async move {
@@ -208,21 +239,33 @@ fn spawn_sweeper(
                     broker.sweep();
                     // A role change or a deleted secret file shows without a reopen.
                     broker.refresh_profiles(accounts.as_ref()).await;
+                    // A profile created or revoked by another process.
+                    sockets.reconcile().await;
                 }
             }
         }
     });
 }
 
-async fn accept_loop(
+/// Accepts on `listener` until `stop`, or until the bridge shuts down. `stop`
+/// only ends the accepting (a profile socket whose profile was revoked); each
+/// connection ends on `shutdown`, or on its own revocation signal.
+pub(crate) async fn accept_loop(
     #[allow(unused_mut)] mut listener: Listener,
     shared: Shared,
-    token: String,
+    auth: ConnectionAuth,
+    mut stop: watch::Receiver<bool>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let mut connections = tokio::task::JoinSet::new();
+    let auth = Arc::new(auth);
     loop {
         tokio::select! {
+            stopped = stop.changed() => {
+                if stopped.is_err() || *stop.borrow() {
+                    break;
+                }
+            }
             _ = shutdown.changed() => {
                 if *shutdown.borrow() {
                     break;
@@ -237,7 +280,7 @@ async fn accept_loop(
                         connections.spawn(serve_connection(
                             stream,
                             shared.clone(),
-                            token.clone(),
+                            Arc::clone(&auth),
                             shutdown.clone(),
                         ));
                     }
@@ -246,7 +289,7 @@ async fn accept_loop(
                         connections.spawn(serve_connection(
                             stream,
                             shared.clone(),
-                            token.clone(),
+                            Arc::clone(&auth),
                             shutdown.clone(),
                         ));
                     }
@@ -279,19 +322,22 @@ async fn write_message(
 async fn serve_connection(
     stream: Stream,
     shared: Shared,
-    token: String,
+    auth: Arc<ConnectionAuth>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let (read_half, mut write_half) = tokio::io::split(stream);
     let mut reader = BufReader::new(read_half);
 
-    let (client, protocol, hello_name) = match read_hello(
-        &mut reader,
-        &token,
-        shared.broker.data_dir(),
-    )
-    .await
-    {
+    let hello = match &*auth {
+        ConnectionAuth::Shared { token } => {
+            read_hello(&mut reader, token, shared.broker.data_dir()).await
+        }
+        #[cfg(unix)]
+        ConnectionAuth::Profile(id) => {
+            read_profile_socket_hello(&mut reader, id, shared.broker.data_dir()).await
+        }
+    };
+    let (client, protocol, hello_name) = match hello {
         Ok(Hello::Accepted {
             identity,
             protocol,
@@ -867,10 +913,95 @@ async fn read_hello<R: tokio::io::AsyncRead + Unpin>(
     })
 }
 
+/// Reads the handshake on one profile's own socket (#2156).
+///
+/// The socket is the credential, so the token is not read and the secret is
+/// never verified. Only this profile can be served: a hello that names another
+/// profile, or presents a controller credential, is refused, so what a
+/// connection sends cannot change whose it is.
+#[cfg(unix)]
+async fn read_profile_socket_hello<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    socket_profile: &crate::subject::ProfileId,
+    data_dir: &std::path::Path,
+) -> std::io::Result<Hello> {
+    let refuse = |reason: &str, message: &str| {
+        Hello::Rejected(WireError::with_reason(
+            ErrorCode::Unauthorized,
+            reason,
+            message,
+        ))
+    };
+    let line = tokio::time::timeout(Duration::from_secs(5), koushi_mcp::ipc::read_frame(reader))
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "handshake timeout"))??;
+    let Ok(ClientMessage::Hello {
+        protocol,
+        client,
+        profile,
+        controller,
+        ..
+    }) = decode_line::<ClientMessage>(&line)
+    else {
+        return Ok(refuse("profile_socket", "a hello is expected first"));
+    };
+    if controller.is_some()
+        || profile
+            .as_ref()
+            .is_some_and(|presented| presented.id != socket_profile.as_str())
+    {
+        return Ok(refuse(
+            "profile_socket",
+            "this socket serves one profile; it cannot be another",
+        ));
+    }
+    if protocol == LEGACY_PROTOCOL {
+        return Ok(Hello::Rejected(WireError::with_reason(
+            ErrorCode::Unsupported,
+            "profile_requires_protocol_2",
+            "a profile needs protocol 2",
+        )));
+    }
+    if !SUPPORTED_PROTOCOLS.contains(&protocol) {
+        return Ok(Hello::Rejected(WireError::with_reason(
+            ErrorCode::Unsupported,
+            "protocol_version",
+            "unsupported bridge protocol",
+        )));
+    }
+    if !koushi_mcp::wire::valid_client_name(&client.name) {
+        return Ok(Hello::Rejected(WireError::with_reason(
+            ErrorCode::Unsupported,
+            "client_name",
+            koushi_mcp::wire::CLIENT_NAME_RULE,
+        )));
+    }
+    let version = if koushi_mcp::wire::valid_client_version(&client.version) {
+        client.version.clone()
+    } else {
+        String::new()
+    };
+    // The row must still exist and still say this is its socket.
+    let Some(row) = profiles::lookup(data_dir, socket_profile).filter(|row| row.socket.is_some())
+    else {
+        return Ok(Hello::Rejected(crate::consent::profile_revoked()));
+    };
+    Ok(Hello::Accepted {
+        identity: ClientIdentity::profiled(
+            row.id.clone(),
+            &row.label,
+            &version,
+            row.account_id.clone(),
+        ),
+        protocol,
+        declared_name: client.name,
+    })
+}
+
 /// Windows named-pipe listener. Kept small: one instance is prepared before the
 /// current one is handed to a connection task.
 #[cfg(windows)]
-struct NamedPipeListener {
+pub(crate) struct NamedPipeListener {
     name: String,
     server: tokio::net::windows::named_pipe::NamedPipeServer,
 }

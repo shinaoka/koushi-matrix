@@ -1,0 +1,32 @@
+{
+  "name": "@koushi/pi-extension",
+  "version": "0.1.0",
+  "description": "Koushi wake events as Pi user messages, with native Koushi tools. Does nothing unless the session is started with --koushi-profile.",
+  "private": true,
+  "type": "module",
+  "license": "MIT OR Apache-2.0",
+  "keywords": ["pi-package"],
+  "koushi": {
+    "ipcProtocol": 2
+  },
+  "pi": {
+    "extensions": ["./src/extension.ts"]
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --experimental-strip-types \"test/*.test.ts\""
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.4.0",
+    "@types/node": "^22.0.0",
+    "typebox": "^1.4.7",
+    "typescript": "^5.9.0"
+  }
+}

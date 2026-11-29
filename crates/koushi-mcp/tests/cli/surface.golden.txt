@@ -17,3 +17,6 @@ delete_message --account-id* --event-id* --room-id* | stdin-only: (none)
 send_thread_reply --account-id* --client-request-id* --reply-to-event-id --room-id* --thread-root-event-id* | stdin-only: body* mentions
 get_draft --account-id* --room-id* --thread-root-event-id | stdin-only: (none)
 draft_message --account-id* --replace --reply-to-event-id --room-id* --thread-root-event-id | stdin-only: body*
+get_room_state --account-id* --room-id* | stdin-only: state_key type*
+list_room_state --account-id* --room-id* | stdin-only: type*
+set_room_state --account-id* --room-id* | stdin-only: content* state_key type*

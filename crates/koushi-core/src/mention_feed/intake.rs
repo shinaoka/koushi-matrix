@@ -13,7 +13,11 @@ use matrix_sdk::{Client, Room, RoomState};
 
 use koushi_state::RoomWakePolicy;
 
-use super::{MentionCandidate, MentionFeed, MentionFeedRegistry, MentionKind, MessageKind};
+use matrix_sdk::deserialized_responses::{EncryptionInfo, VerificationLevel, VerificationState};
+
+use super::{
+    MentionCandidate, MentionFeed, MentionFeedRegistry, MentionKind, MessageKind, SenderTrust,
+};
 
 const HISTORY_CLOCK_SLACK_MS: u64 = 5 * 60 * 1000;
 
@@ -105,6 +109,28 @@ pub(crate) fn message_facts_of(
     }
 }
 
+/// The sending device and the trust the E2EE layer judged when it decrypted the
+/// event (#2159). An unencrypted event has no encryption info and is `Unknown`,
+/// as is an event the SDK could not link to any device. A hint: see
+/// [`SenderTrust`].
+pub(crate) fn sender_facts_of(info: Option<&EncryptionInfo>) -> (Option<String>, SenderTrust) {
+    let Some(info) = info else {
+        return (None, SenderTrust::Unknown);
+    };
+    let trust = match &info.verification_state {
+        VerificationState::Verified => SenderTrust::Verified,
+        VerificationState::Unverified(VerificationLevel::None(_)) => SenderTrust::Unknown,
+        VerificationState::Unverified(_) => SenderTrust::Unverified,
+    };
+    // The SDK says the device id is untrusted data unless the state is verified;
+    // it is carried as a label, never used to decide anything.
+    let device = match trust {
+        SenderTrust::Unknown => None,
+        _ => info.sender_device.as_ref().map(ToString::to_string),
+    };
+    (device, trust)
+}
+
 #[derive(Clone)]
 pub struct MentionIntake {
     feed: MentionFeed,
@@ -146,9 +172,16 @@ impl MentionIntake {
     pub fn register(&self, client: &Client) -> Vec<EventHandlerHandle> {
         let message = self.clone();
         let messages = client.add_event_handler(
-            move |event: OriginalSyncRoomMessageEvent, room: Room, actions: Vec<Action>| {
+            move |event: OriginalSyncRoomMessageEvent,
+                  room: Room,
+                  actions: Vec<Action>,
+                  encryption_info: Option<EncryptionInfo>| {
                 let intake = message.clone();
-                async move { intake.on_message(event, room, actions).await }
+                async move {
+                    intake
+                        .on_message(event, room, actions, encryption_info)
+                        .await
+                }
             },
         );
         let invite = self.clone();
@@ -165,6 +198,7 @@ impl MentionIntake {
         event: OriginalSyncRoomMessageEvent,
         room: Room,
         actions: Vec<Action>,
+        encryption_info: Option<EncryptionInfo>,
     ) {
         let timestamp_ms: u64 = event.origin_server_ts.0.into();
         // History replayed by a first sync is not news.
@@ -208,6 +242,8 @@ impl MentionIntake {
             _ => None,
         };
         let (message_kind, mime_type, size_bytes) = message_facts_of(&event.content.msgtype);
+        // Judged now, as the event was decrypted, and never again.
+        let (sender_device_id, sender_trust) = sender_facts_of(encryption_info.as_ref());
         self.offer(MentionCandidate {
             room_id: room.room_id().to_string(),
             event_id: Some(event.event_id.to_string()),
@@ -218,6 +254,8 @@ impl MentionIntake {
             message_kind: Some(message_kind),
             mime_type,
             size_bytes,
+            sender_device_id,
+            sender_trust: Some(sender_trust),
         })
         .await;
     }
@@ -244,6 +282,8 @@ impl MentionIntake {
             message_kind: None,
             mime_type: None,
             size_bytes: None,
+            sender_device_id: None,
+            sender_trust: None,
         })
         .await;
     }

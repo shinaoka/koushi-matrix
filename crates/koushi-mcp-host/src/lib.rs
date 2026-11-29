@@ -17,6 +17,39 @@ mod events;
 mod grants;
 mod handlers;
 mod profile_limits;
+#[cfg(unix)]
+mod profile_socket;
+/// Windows has no per-profile socket: the shared pipe serves every profile.
+#[cfg(not(unix))]
+mod profile_socket {
+    use std::sync::Arc;
+
+    use crate::profiles::ProfileSocket;
+    use crate::server::Shared;
+    use crate::subject::ProfileId;
+
+    pub(crate) struct ProfileSockets;
+
+    impl ProfileSockets {
+        pub(crate) fn new(
+            _shared: Shared,
+            _shutdown: tokio::sync::watch::Receiver<bool>,
+        ) -> Arc<Self> {
+            Arc::new(Self)
+        }
+        pub(crate) async fn reconcile(self: &Arc<Self>) -> Vec<ProfileId> {
+            Vec::new()
+        }
+        pub(crate) fn apply(
+            self: &Arc<Self>,
+            _rows: Vec<(ProfileId, ProfileSocket)>,
+        ) -> Vec<ProfileId> {
+            Vec::new()
+        }
+        pub(crate) fn close_all(&self) {}
+        pub(crate) async fn join(&self, _grace: std::time::Duration) {}
+    }
+}
 mod profile_state;
 pub mod profile_view;
 mod profiles;
@@ -46,7 +79,7 @@ pub use allowed_rooms::{AllowedRooms, AllowedRoomsView, NarrowingView};
 pub use controller::{CONTROLLER_METHODS, CreatedController};
 pub use grants::{Need, StoreStatus};
 pub use profile_limits::TestLimits;
-pub use profiles::{CreatedProfile, ProfileError, ProfileGrants};
+pub use profiles::{CreatedProfile, ProfileError, ProfileGrants, ProfileSocket};
 pub use room_wake::{RoomWakeError, RoomWakeView};
 pub use server::{BridgeHandle, start, start_with_limits};
 pub use wake_budget::{BudgetWindow, HeldView, WakeBudget};

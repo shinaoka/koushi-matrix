@@ -262,7 +262,7 @@ fn shell_word(text: &str, windows: bool) -> String {
 }
 
 /// The tools the bridge offers, as the MCPB manifest lists them.
-const TOOLS: [(&str, &str); 19] = [
+const TOOLS: [(&str, &str); 22] = [
     ("list_accounts", "List the signed-in Koushi accounts"),
     (
         "list_rooms",
@@ -306,6 +306,12 @@ const TOOLS: [(&str, &str); 19] = [
         "Put a draft in a composer for you to review and send, or revise your own",
     ),
     ("get_draft", "Read back the draft in a composer, unchanged"),
+    ("get_room_state", "Read one room state event"),
+    ("list_room_state", "List the room state events of one type"),
+    (
+        "set_room_state",
+        "Set a room state event of a custom type the owner allowed",
+    ),
 ];
 
 /// The `manifest.json` of the Claude Desktop extension. The launcher is

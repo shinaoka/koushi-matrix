@@ -24,6 +24,9 @@ account and each permission.
 | `send_thread_reply` | Posts a plain-text reply in a thread, optionally quoting and mentioning one message of that thread. `send_message` and `send_thread_reply` take an optional `mentions` list of user ids that is exactly the event's `m.mentions.user_ids`: a reply then does not add the replied-to sender, and an empty list mentions nobody. Omit it to keep the default. | send |
 | `draft_message` | Puts plain text into a room's or a thread's composer as a draft for you to review, edit, and send. Replaces, with `replace`, a draft an assistant staged that you have not touched. Never sends. Refused while Koushi is not admitting sends (Secure Backup not ready), because the message box is read-only then. | draft |
 | `get_draft` | Reads back what a room's or a thread's composer currently holds, and whether it is the assistant's untouched draft, your own text, or empty. Changes nothing. | draft |
+| `get_room_state` | Reads the current value of one room state event of a joined room, for example a broker's published free slots. Room state is never encrypted. | read |
+| `list_room_state` | Lists the current room state events of one type in a joined room, one per state key. | read |
+| `set_room_state` | Sets a room state event of a **custom** type, inside a namespace you allowed for that agent profile (for example `org.example.swarm.*`). `m.*` and other protocol types, including membership, power levels and encryption, are always refused, and so is any type outside the namespaces. It is a grant of its own that only you give for a profile; there is no approval dialog for it. Nothing secret belongs in room state: every member of the room can read it. | profile namespaces; allowed rooms apply |
 | `get_message` | Fetches one message by its event id, with sender, time, the body after its latest edit, reactions, and its thread or reply relation. | read |
 | `react_to_message` | Adds the assistant account's reaction to a message. Repeating it with the same reaction does nothing. | message actions |
 | `unreact_to_message` | Removes every reaction of that account with the given key from a message. | message actions |
@@ -488,6 +491,86 @@ What to expect:
   `subscription_ended`. Lost position and stalls resubscribe automatically.
 - Permission prompts are not relayed: an unattended session needs a permission
   policy that lets it use the Koushi tools without asking.
+
+## Launch an agent session in Pi (extension)
+
+Pi can be woken the same way. The Pi extension in
+`crates/koushi-mcp/pi-extension` (a Pi package) subscribes with an agent profile
+and puts each wake event into the session as a user message, so the agent
+answers it like anything you typed. It also gives Pi its own tools
+(`koushi_list_rooms`, `koushi_read_room_messages`, `koushi_get_message`,
+`koushi_wait_for_mentions`, `koushi_send_message`, `koushi_send_thread_reply`,
+`koushi_list_accounts`), so no MCP registration is needed for this session.
+
+1. Create the profile in Koushi (**App Settings → AI assistants → Agent
+   profiles**) and note its id and secret file path.
+2. Install the extension from the Koushi source for your release, once:
+   `pi install <path to crates/koushi-mcp/pi-extension>` (run `npm ci` in that
+   folder first). To try it for one run, use `pi -e <that folder>` instead.
+3. Start Pi **with the profile on the command line**:
+
+   ```bash
+   pi --koushi-profile <profile id> \
+      --koushi-profile-secret-file <secret file path>
+   ```
+
+What to expect:
+
+- **Opt-in is per session.** The extension loads into every Pi session once
+  installed, but it connects and registers its tools only when
+  `--koushi-profile` is given. The secret file path can also come from
+  `KOUSHI_PROFILE_SECRET_FILE`; an environment variable alone never opts in, and
+  a command-line flag is not inherited by a Pi the agent starts itself.
+- **One session per profile.** A second session with the same profile gets a
+  `profile_busy` note, receives no events, and keeps all the Koushi tools.
+- **Delivery is confirmed by Pi.** Koushi marks an event delivered only when Pi
+  reports the message in its session history. A message Pi never took (no model
+  or login, an abort, a session that closed with the message still queued) is
+  sent again. After a restart a message already in the session history is not
+  injected twice.
+- **Busy agent.** An event that arrives during a turn waits and is handled when
+  the turn ends; it does not interrupt the agent.
+- **Text.** The extension reads the message text with the profile's read
+  permission, in the same envelope for every event
+  (`<koushi_wake cursor=... room_id=... event_id=... sender=...>`); text is cut at
+  16 K characters, and an invite or an unreadable message says so.
+- **Notes.** `profile_busy`, a held wake budget and the end of a subscription
+  appear as notes that do not start a turn. Lost position, stalls and a Koushi
+  restart resubscribe by themselves.
+- **Unattended runs.** Use Pi's interactive or RPC mode: `pi -p` handles one
+  prompt and exits. Tool calls that send messages need a Pi permission setup
+  that allows them without asking.
+
+## Run an agent in a container (one socket per profile)
+
+For an agent that runs in a container while Koushi runs on the host, give the
+profile its own socket instead of the connection secret. The host binds one
+Unix socket per profile; mount that one file into the container and nothing
+else. The container then holds no token, no secret and no other profile's
+socket, and a connection on the file is that profile: it reaches only the
+profile's bound account, with the profile's permissions and allowed rooms.
+
+In the container, start the plugin with the socket path:
+
+```
+koushi-mcp --profile-socket /run/koushi/agent.sock
+```
+
+What the mounted socket allows is exactly what the profile allows. Anyone who
+can open the file on the host can use it, so set its mode: `0600` (owner only,
+the default) or `0660` with a group you name. Revoking the profile removes the
+socket and closes open connections.
+
+### Does a bind-mounted socket work?
+
+Checked on the maintainer's machine on 2026-11-29. Only the first row was
+checked; the other two are expectations, not results.
+
+| Runtime | Result | Limits |
+| --- | --- | --- |
+| Docker Desktop on macOS 29.4.3 | **Works**, checked: a `0600` socket created by a host process was reached from a root container through a bind mount. | Mount the socket **file**, not its directory: connecting through a mounted directory failed with `Operation not supported`. A file mount kept working after the host removed and re-created the socket (a Koushi restart). |
+| Docker Engine on Linux | **Not checked.** Expected to work: the container connects to the host socket by path. | The file mode must allow the container's uid (after any user-namespace mapping): `0600` works for the same uid only, otherwise use `0660` and a group the container user belongs to. A file mount follows the original inode, so after a Koushi restart re-create the container, or mount a directory that holds only that socket. |
+| gVisor (`runsc`) on Linux | **Not checked.** | gVisor can refuse host Unix sockets unless the sandbox is started with host-UDS support (`--host-uds`); verify before relying on it. Same mode and mapping limits as Docker Engine. |
 
 ## Limitations
 

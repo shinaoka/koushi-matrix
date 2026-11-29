@@ -23,6 +23,8 @@ fn candidate(event: &str, sender: &str, room: &str, kind: MentionKind) -> Mentio
         message_kind: None,
         mime_type: None,
         size_bytes: None,
+        sender_device_id: None,
+        sender_trust: None,
     }
 }
 

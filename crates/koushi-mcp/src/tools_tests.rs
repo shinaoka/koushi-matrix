@@ -6,7 +6,7 @@ use super::*;
 #[test]
 fn definitions_are_unique_and_valid() {
     let tools = definitions();
-    assert_eq!(tools.len(), 19);
+    assert_eq!(tools.len(), 22);
     let mut names: Vec<&str> = tools.iter().map(|tool| tool.name).collect();
     names.sort_unstable();
     names.dedup();
@@ -135,7 +135,7 @@ fn wait_for_events_publishes_its_coverage_and_cursor_contract() {
         .iter()
         .filter(|tool| tool.output_schema.is_some())
         .count();
-    assert_eq!(others_typed, 12);
+    assert_eq!(others_typed, 15);
 }
 
 #[test]
@@ -173,8 +173,28 @@ fn read_only_flags_match_the_write_tools() {
             "delete_message",
             "send_thread_reply",
             "draft_message",
+            "set_room_state",
         ]
     );
+}
+
+#[test]
+fn room_state_tools_say_what_they_cannot_do() {
+    for name in ["get_room_state", "list_room_state", "set_room_state"] {
+        let tool = find(name).expect(name);
+        let required = tool.input_schema["required"].as_array().expect("required");
+        assert!(required.iter().any(|value| value == "account_id"), "{name}");
+        assert!(tool.description.contains("never encrypted"), "{name}");
+    }
+    let set = find("set_room_state").expect("set_room_state");
+    for phrase in ["namespace", "m.* types", "always refused", "power levels"] {
+        assert!(set.description.contains(phrase), "{phrase}");
+    }
+    // The namespace list is not an argument: the caller cannot widen it.
+    let properties = set.input_schema["properties"]
+        .as_object()
+        .expect("properties");
+    assert!(!properties.keys().any(|key| key.contains("namespace")));
 }
 
 #[test]

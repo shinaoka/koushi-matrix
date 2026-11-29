@@ -2714,6 +2714,100 @@ until the settings UI lands, so the path is reachable only through the Rust API.
   what an honest plugin is allowed to do; it does not stop a malicious or
   prompt-injected agent from reading another profile's secret file.
 
+### One socket per profile (#2156, host side)
+
+For an agent that runs in a container with Koushi on the host. A profile created
+with a socket path (`ConsentBroker::create_profile_with_socket`) is served on
+that path and nowhere else. The host binds one file per profile, so bind-mounting
+exactly that file gives the container that profile and nothing more.
+
+- **The file is the credential.** A connection on a profile's socket *is* that
+  profile: the hello carries no token (the container has no `endpoint.json`) and
+  no secret, and neither is read. No secret file is written for the profile and
+  the shared socket refuses it (`unauthorized/profile_secret`, whatever is
+  presented), so there is nothing to copy out of the container that works
+  elsewhere. Protocol 2 only.
+- **Mode and group.** The owner sets the path when creating the profile. The
+  file is created `0600`, or `0660` owned by a numeric gid the owner names (the
+  host does not resolve group names). It is bound in a private `0700` staging
+  directory beside the final path, given its mode and group there, and renamed
+  into place, so it is never reachable with wider access than configured. A
+  path must be absolute, not the shared socket, not another profile's, and not
+  an existing file that is not a socket (never replaced).
+- **Unix only.** A per-profile socket needs a Unix-domain socket and peer
+  credentials; Windows keeps the shared named pipe, and a profile cannot
+  authenticate over it, because the shared pipe carries the launch token and
+  accepting a profile there would widen what that token reaches. Profiles are
+  therefore a macOS and Linux feature in this release; Windows has none, and the
+  host refuses a profile socket path there instead of pretending to serve it.
+- **What the container can reach.** The one mounted socket and, through it, the
+  bound account of that profile with the profile's grants and allowed rooms. It
+  cannot name another profile (a hello that carries another profile's id, or a
+  controller credential, is refused `unauthorized/profile_socket` and closed;
+  the profile's own id is accepted and its secret ignored), cannot reach the
+  owner's account or any other (`not_permitted/profile_account`, identical for
+  an account that exists and one that does not), cannot create, widen or
+  rebind any profile or grant (no IPC method exists), and cannot connect after
+  revocation.
+- **What an attacker holding the mounted socket can do.** Exactly what the
+  profile can: read and send within its grants and rooms, hold the push
+  subscription (the real plugin then gets `profile_busy`), and acknowledge
+  wake cursors. Nothing outlives the owner's revoke: revoking deletes the row,
+  removes the socket file, closes every open connection and ends a
+  subscription with `unauthorized/profile_revoked`. This is containment of
+  *what the agent can reach*, not isolation from the host: any host process
+  that can open the file (per its mode) can use it, which is what the mode is
+  for.
+- **Lifecycle.** The bridge binds every profile's socket at start, create binds
+  before it returns (a socket that cannot be bound fails the create and keeps
+  no row), revoke removes it before it returns, and the sweeper reconciles with
+  the store, so a profile created or revoked by another process follows within
+  a sweep. A socket whose file was replaced by a later bridge is not removed by
+  an earlier one (inode check). Windows has no per-profile pipe; the shared
+  pipe serves its profiles.
+- **Launcher.** `koushi-mcp --profile-socket <path>` (or
+  `KOUSHI_PROFILE_SOCKET`) needs no endpoint file, token or secret. It accepts a
+  socket of any owner and mode, because inside a container the uid is whatever
+  the mapping makes it and the host chose the file.
+
+### Room state (#2160, host side)
+
+A broker publishes its labels, free slots, paused flag and queue length as room
+state, and agents read them to choose where to run a job. Three tools serve it:
+`get_room_state`, `list_room_state` and `set_room_state`.
+
+- **Reading** (`get_room_state`, `list_room_state`) works in any room the
+  account has joined, under the `read` permission, like the other reads. It
+  returns the current value from the account's synced state (no history), at
+  most 200 events per list (`truncated` says more exist), and is not restricted
+  by namespace. A room that is not joined is `room_not_found`.
+- **Writing** (`set_room_state`) is for **custom event types only**, and Core
+  decides, not the caller. The profile row holds the owner's `state_namespaces`
+  (`ConsentBroker::set_state_namespaces`, an owner path like the grants; no IPC
+  method reaches it and the call carries no argument that names one). A write is
+  refused as `not_permitted` with a stable reason, before anything is sent:
+  `state_write_not_granted` (no namespace listed, or an unprofiled client),
+  `reserved_event_type` (`m.*`, `org.matrix.*`, `im.vector.*`, `io.element.*`
+  and the bare `m`, case-insensitive), `namespace_not_allowed` (a valid custom
+  type no namespace covers), `room_not_allowed` (the profile's allowed rooms
+  still apply, #2157) and `homeserver_forbidden` (the homeserver's power levels
+  still apply). The reserved check runs before the owner's list is read, so no
+  list can allow `m.room.member`, `m.room.power_levels`, `m.room.encryption` or
+  anything else another member or client depends on; the owner cannot even list
+  such a namespace (`ProfileError::InvalidNamespaces`), and a stored list that
+  does is a damaged store. A namespace is a reverse-DNS prefix ending `.*`
+  (`org.example.swarm.*`, matches types below it, not the bare prefix) or one
+  exact type, lower-case labels, at least two. Content must be a JSON object of
+  at most 16 KiB. The grant is its own, not one of the five permissions, so the
+  approval dialog cannot add it. The send-admission lock (#2165) applies.
+- **Room state is not encrypted**, whatever the room's encryption: every member
+  and the homeserver can read what is written. Nothing secret belongs in it. The
+  tool descriptions and the help page say so.
+- **Not done here:** a wake row of a new kind `state` when an allowed type
+  changes. It is a separate feature with its own budget and allow-list
+  questions, so it is a follow-up. Today a consumer reads state with the tools
+  above when a wake row tells it to look.
+
 ### Wake budget (#2155, host side)
 
 A loop guard Core owns and an agent cannot change: the allow-list and explicit
@@ -2745,6 +2839,89 @@ one: an owner DM therefore brings the rows held before it, in order, and those
 count toward the window. Rows after it are held again if the budget is still
 exceeded. Not decided here: an owner-set budget UI (macOS) and
 `koushi agent status` (#2109).
+
+### Pi adapter (#2127)
+
+The Pi adapter is a TypeScript extension, `crates/koushi-mcp/pi-extension/`. It
+is a second IPC client beside the launcher: a protocol 2 `hello` with the
+profile, then `subscribe`/`ack` as the Claude Code channel does, plus native Pi
+tools (`koushi_list_accounts`, `koushi_list_rooms`, `koushi_read_room_messages`,
+`koushi_get_message`, `koushi_wait_for_mentions`, `koushi_send_message`,
+`koushi_send_thread_reply`) that forward to the same `tools/call` on the
+profile's own connection, so a Pi session needs no MCP configuration. Tool
+requests are not leased: a session that received `profile_busy` keeps them.
+
+**Phase 1 findings** (Pi 1.4.0, read from its source and `docs/extensions.md`; the
+extension was loaded with `pi -e` and its flags listed by `pi --help`; no model
+run was made):
+
+- *Targeting and unintended loading.* A package installed with `pi install`
+  loads into every Pi session. The subscription is therefore opt-in per session
+  by a command-line flag, `--koushi-profile <id>`, with the secret file from
+  `--koushi-profile-secret-file` or `KOUSHI_PROFILE_SECRET_FILE`. A flag is per
+  process, unlike an environment variable, so a Pi the agent itself starts does
+  not inherit it. The environment alone never opts in, and without the flag the
+  extension makes no connection and registers no tool.
+- *Injection.* `pi.sendUserMessage(text, { deliverAs })` injects a real user
+  message and always triggers a turn; it skips extension-command and template
+  expansion unless asked. It returns `void`. Idle, it starts a turn. While the
+  agent streams, `deliverAs` is **required**: without it Pi throws "Agent is
+  already processing", and because the extension API discards the promise, that
+  failure is invisible to the extension (it reaches only Pi's own error log).
+  `"steer"` is delivered after the current tool calls, `"followUp"` after the
+  turn ends. The adapter uses `followUp`, so it never interrupts work.
+- *Delivery evidence.* `sendUserMessage` returning is not a receipt. Pi's
+  `message_end` event for a user message fires as the message enters the session
+  transcript (it is persisted on that same event), for a started turn and a
+  queued follow-up alike. Paths on which Pi drops a message without telling the
+  extension: no model or no credentials, a compaction in progress, another
+  extension's `input` handler returning `handled`, the person aborting (Pi
+  restores queued messages to the editor), and a session that ends with the
+  queue unsent. All of them leave no `message_end`.
+- *Closed session.* The follow-up queue is in memory. A closed session loses the
+  queued messages; they were never acknowledged, so Core redelivers them from
+  the acknowledged cursor to the next session, which reads the cursors already in
+  its transcript and acknowledges those rows without injecting them again.
+- *Unattended runs.* Extensions load in interactive, RPC, JSON and print modes.
+  `-p` is one-shot (the process ends with the first run), so a long-running
+  agent needs interactive or RPC mode. Not run end to end here.
+- *Windows.* The transport is `node:net` on the named pipe the endpoint file
+  names; not exercised on Windows here.
+- *Community bridges* (`pi-matrix-attach`, `pi-matrix-bridge`) were not
+  examined; nothing depends on them.
+
+**Delivery contract.** The extension acknowledges a row only after the
+`message_end` carrying that row's cursor (the injected text is an envelope,
+`<koushi_wake cursor="..." ...>`, and the cursor is how the receipt is matched).
+That is at-least-once up to a point Pi itself reports, which is stronger than
+Claude Code's acknowledge-at-write; "resolved `sendUserMessage()`" is not used
+because the API has no such promise. One injection per row per process: a row
+is injected once, a redelivery of it (lost ack, resync, reconnect) is only
+re-acknowledged, in feed order. If the agent is idle and no receipt arrives
+within 30 s the injection counts as failed: nothing is acknowledged, later rows
+are not acknowledged past it (the cursor is cumulative), and the subscription
+restarts from the acknowledged cursor. The one remaining duplicate is a crash
+between `message_end` and the `ack` when the transcript was not saved.
+
+**Endings.** `profile_busy`: a status note, no retry, tools stay. `SubEnd`:
+`resync_required/expired_cursor|generation_changed` resubscribes with
+`after:"retained"` and tells the session to reconcile with
+`koushi_wait_for_mentions`; `ack_stalled` and `write_stalled` resubscribe
+silently; `account_unavailable` resubscribes with a note; `unauthorized`,
+`not_permitted` and any other code stop with a note. A dropped connection
+reconnects with backoff (1 s to 30 s) and resumes after the acknowledged cursor.
+Status notes (`profile_busy`, `subscription_ended`, `wake_budget`) are Pi custom
+messages delivered with the next turn; they never start one.
+
+**Where it lives and its version.** `crates/koushi-mcp/pi-extension/`, beside the
+launcher whose wire it speaks and the Claude Code plugin. It is a Pi package
+(`pi.extensions` in `package.json`), `private` until a publishing decision. Its
+own version is independent semver; the IPC protocol it speaks is declared in
+`package.json` as `koushi.ipcProtocol` and must equal `PROTOCOL_VERSION`
+(`wire.rs`): the Rust test `tests/pi_extension.rs` and the package's own tests
+both pin it, so a protocol bump cannot ship without moving the extension (and
+its version) in the same change. A host that does not speak the protocol
+answers `unsupported/protocol_version`, which the session is told.
 
 ### Allowed rooms (#2157, host side)
 

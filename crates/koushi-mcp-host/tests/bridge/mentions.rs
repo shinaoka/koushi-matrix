@@ -167,6 +167,8 @@ fn candidate(event: &str, thread_root: Option<&str>) -> MentionCandidate {
         message_kind: None,
         mime_type: None,
         size_bytes: None,
+        sender_device_id: None,
+        sender_trust: None,
     }
 }
 

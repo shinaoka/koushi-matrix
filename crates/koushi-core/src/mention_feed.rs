@@ -109,6 +109,35 @@ impl MessageKind {
     }
 }
 
+/// What the E2EE layer judged about the device that sent a message, at the
+/// moment the event was decrypted (#2159). Recorded in the row and never
+/// re-judged: a device verified later does not change an old row.
+///
+/// **A hint, not a verdict.** `Verified` means the device is signed by the
+/// sender's identity and that identity is verified by the receiving account.
+/// `Unverified` means it is not (a new device, an unsigned device, an unverified
+/// identity). `Unknown` means an unencrypted event, or Koushi could not link the
+/// event to a device. The wake allow-list still matches on the sender's user id
+/// alone; no value here admits or refuses a row. A consumer that wants to act
+/// only on a verified device decides that itself.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SenderTrust {
+    Verified,
+    Unverified,
+    Unknown,
+}
+
+impl SenderTrust {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Unverified => "unverified",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct MentionEntry {
     pub seq: u64,
@@ -129,6 +158,14 @@ pub struct MentionEntry {
     /// The sender's declared `info.size`: a hint, like `mime_type`.
     #[serde(default)]
     pub size_bytes: Option<u64>,
+    /// The device that sent the event, as decryption reported it. Absent for an
+    /// unencrypted event, an invite and a row written before this field existed.
+    #[serde(default)]
+    pub sender_device_id: Option<String>,
+    /// The trust judged at decryption. Absent for an invite and for a row
+    /// written before this field existed; see [`SenderTrust`].
+    #[serde(default)]
+    pub sender_trust: Option<SenderTrust>,
 }
 
 /// What the intake offers before the feed assigns a sequence number.
@@ -147,6 +184,10 @@ pub struct MentionCandidate {
     pub mime_type: Option<String>,
     /// The sender's declared `info.size`: a hint, like `mime_type`.
     pub size_bytes: Option<u64>,
+    /// The sending device, from the event's decryption info.
+    pub sender_device_id: Option<String>,
+    /// The trust judged at decryption; absent for an invite.
+    pub sender_trust: Option<SenderTrust>,
 }
 
 /// The persisted shape. `generation` names this log: a cursor binds to it, so a
@@ -419,6 +460,8 @@ impl MentionFeed {
             message_kind: candidate.message_kind,
             mime_type: candidate.mime_type,
             size_bytes: candidate.size_bytes,
+            sender_device_id: candidate.sender_device_id,
+            sender_trust: candidate.sender_trust,
         });
         next.prune(now_ms());
         let mut committed = false;

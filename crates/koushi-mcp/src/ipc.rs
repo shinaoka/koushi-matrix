@@ -40,25 +40,31 @@ pub struct Client {
 }
 
 async fn open(endpoint_path: &EndpointFile) -> Result<Stream, WireError> {
+    open_transport(&endpoint_path.endpoint, true).await
+}
+
+/// Opens the transport. `owner_only` is the shared socket's rule: the token is
+/// never sent to another OS user or a non-socket. A per-profile socket
+/// (`owner_only = false`) is a bind-mounted file whose owner and group the host
+/// chose; inside a container its uid is whatever the mapping makes it, and the
+/// only thing worth checking is that it is a socket.
+async fn open_transport(path: &str, owner_only: bool) -> Result<Stream, WireError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{FileTypeExt, MetadataExt};
         let unavailable = || WireError::new_without_detail(ErrorCode::KoushiUnavailable);
-        let metadata =
-            std::fs::symlink_metadata(&endpoint_path.endpoint).map_err(|_| unavailable())?;
-        // The token must never be sent to another OS user or a non-socket.
+        let metadata = std::fs::symlink_metadata(path).map_err(|_| unavailable())?;
         // SAFETY: geteuid has no preconditions and returns this process's UID.
         let uid = unsafe { libc::geteuid() };
         if !metadata.file_type().is_socket()
-            || metadata.uid() != uid
-            || metadata.mode() & 0o022 != 0
+            || (owner_only && (metadata.uid() != uid || metadata.mode() & 0o022 != 0))
         {
             return Err(unavailable());
         }
-        let stream = tokio::net::UnixStream::connect(&endpoint_path.endpoint)
+        let stream = tokio::net::UnixStream::connect(path)
             .await
             .map_err(|_| unavailable())?;
-        if stream.peer_cred().map_err(|_| unavailable())?.uid() != uid {
+        if owner_only && stream.peer_cred().map_err(|_| unavailable())?.uid() != uid {
             return Err(unavailable());
         }
         Ok(stream)
@@ -66,8 +72,9 @@ async fn open(endpoint_path: &EndpointFile) -> Result<Stream, WireError> {
     #[cfg(windows)]
     {
         use tokio::net::windows::named_pipe::ClientOptions;
+        let _ = owner_only;
         let stream = loop {
-            match ClientOptions::new().open(&endpoint_path.endpoint) {
+            match ClientOptions::new().open(path) {
                 Ok(stream) => break stream,
                 // A connected instance can be busy while the host creates
                 // the next one. The outer CONNECT_TIMEOUT bounds this wait.
@@ -129,7 +136,40 @@ async fn connect_with_credentials(
     let stream = tokio::time::timeout(CONNECT_TIMEOUT, open(&endpoint_file))
         .await
         .map_err(|_| WireError::new_without_detail(ErrorCode::KoushiUnavailable))??;
+    handshake(
+        stream,
+        requested,
+        endpoint_file.token,
+        client,
+        profile,
+        controller,
+    )
+    .await
+}
 
+/// Connects to one profile's own socket (#2156), the file the host bind-mounts
+/// into the agent's container. The socket is the credential: the host serves
+/// exactly one profile on it, so the hello carries no token (the container has
+/// no `endpoint.json`) and no secret. Protocol 2 only.
+pub async fn connect_profile_socket(
+    socket_path: &Path,
+    client: ClientInfo,
+) -> Result<Client, WireError> {
+    let path = socket_path.to_string_lossy().into_owned();
+    let stream = tokio::time::timeout(CONNECT_TIMEOUT, open_transport(&path, false))
+        .await
+        .map_err(|_| WireError::new_without_detail(ErrorCode::KoushiUnavailable))??;
+    handshake(stream, PROTOCOL_VERSION, String::new(), client, None, None).await
+}
+
+async fn handshake(
+    stream: Stream,
+    requested: u32,
+    token: String,
+    client: ClientInfo,
+    profile: Option<ProfileHello>,
+    controller: Option<ProfileHello>,
+) -> Result<Client, WireError> {
     let (read_half, writer) = tokio::io::split(stream);
     let mut client_socket = Client {
         reader: BufReader::new(read_half),
@@ -140,7 +180,7 @@ async fn connect_with_credentials(
 
     let hello = ClientMessage::Hello {
         protocol: requested,
-        token: endpoint_file.token,
+        token,
         client,
         profile,
         controller,
