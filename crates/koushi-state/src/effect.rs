@@ -91,7 +91,7 @@ pub enum AppEffect {
     PersistSession(SessionInfo),
     PersistSettings {
         request_id: u64,
-        values: SettingsValues,
+        values: Box<SettingsValues>,
         patch: Box<SettingsPatch>,
     },
     PersistRoomPreferences {

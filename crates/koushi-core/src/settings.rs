@@ -18,7 +18,13 @@ use tokio::sync::watch;
 /// Version 5 (#2166) resets `display.hide_redacted` to the new opt-in default
 /// (off). Older builds defaulted it to on and wrote that default into every
 /// saved file, so a stored `true` cannot be told apart from a deliberate choice.
-pub const SETTINGS_SCHEMA_VERSION: u32 = 5;
+///
+/// Version 6 (D8) adds the per-agent-account sender list
+/// (`agent_accounts.wake_senders`). It changes no stored value. The bump exists
+/// because an older build ignores the unknown key and would rewrite the file
+/// without it, which silently returns that account to the device-wide
+/// allow-list; an older build refuses a newer file instead of rewriting it.
+pub const SETTINGS_SCHEMA_VERSION: u32 = 6;
 
 const SCHEMA_VERSION_KEY: &str = "schema_version";
 const LEGACY_NOTIFICATION_ARCHIVE_KEY: &str = "legacy_notification_archive";

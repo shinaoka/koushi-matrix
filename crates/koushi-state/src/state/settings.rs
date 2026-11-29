@@ -376,6 +376,9 @@ impl SettingsValues {
             if let Some(change) = &patch.agent_room_wake {
                 self.agent_accounts.apply_room_wake(change);
             }
+            if let Some(change) = &patch.agent_wake_senders {
+                self.agent_accounts.apply_wake_senders(change);
+            }
             if let Some(imported) = patch.legacy_frontend_preferences_imported {
                 self.legacy_frontend_preferences_imported = imported;
             }
@@ -486,6 +489,9 @@ impl AppSettingsValues {
         }
         if let Some(change) = &patch.agent_room_wake {
             self.agent_accounts.apply_room_wake(change);
+        }
+        if let Some(change) = &patch.agent_wake_senders {
+            self.agent_accounts.apply_wake_senders(change);
         }
         if let Some(value) = patch.legacy_frontend_preferences_imported {
             self.legacy_frontend_preferences_imported = value;
@@ -1072,6 +1078,13 @@ pub struct AgentAccounts {
     /// a profile row) because the feed intake in Core decides from it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub room_wake: BTreeMap<String, BTreeMap<String, RoomWakePolicy>>,
+    /// The owner's per-account list of senders that may wake the agent (D8), by
+    /// agent user id. An account **with** an entry uses it instead of the
+    /// device-wide allow-list ([`MentionAllowedSenders`]); an account without
+    /// one is unchanged. A present but empty list is nobody, never everybody.
+    /// Owner path only: nothing the agent's own connection reaches writes it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub wake_senders: BTreeMap<String, Vec<String>>,
 }
 
 impl AgentAccounts {
@@ -1093,6 +1106,33 @@ impl AgentAccounts {
                 // The overrides belong to the role: an account that later signs
                 // in as an ordinary account must not inherit them.
                 self.room_wake.remove(user_id);
+                self.wake_senders.remove(user_id);
+            }
+        }
+    }
+
+    /// The account's own sender list, or `None` when it has none and the
+    /// device-wide allow-list applies. `Some(&[])` is nobody.
+    pub fn wake_senders_for(&self, user_id: &str) -> Option<&[String]> {
+        self.wake_senders.get(user_id).map(Vec::as_slice)
+    }
+
+    /// Sets (`Some`) or clears (`None`) one account's list, in the canonical
+    /// form of [`MentionAllowedSenders`]: trimmed, de-duplicated, non-empty
+    /// ids. An account that is not an agent account takes none.
+    pub fn apply_wake_senders(&mut self, change: &AgentWakeSendersPatch) {
+        let user_id = change.user_id.trim();
+        if user_id.is_empty() || !self.accounts.contains_key(user_id) {
+            return;
+        }
+        match &change.senders {
+            Some(senders) => {
+                let mut list = senders.clone();
+                canonicalize_user_ids(&mut list);
+                self.wake_senders.insert(user_id.to_owned(), list);
+            }
+            None => {
+                self.wake_senders.remove(user_id);
             }
         }
     }
@@ -1161,6 +1201,22 @@ pub struct AgentRoomWakePatch {
     pub policy: RoomWakePolicy,
 }
 
+/// Sets (`Some`) or clears (`None`) one agent account's own sender list (D8).
+/// `Some(vec![])` is a list that admits nobody; `None` returns the account to
+/// the device-wide allow-list. Owner path only, like [`AgentRoomWakePatch`].
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AgentWakeSendersPatch {
+    pub user_id: String,
+    pub senders: Option<Vec<String>>,
+}
+
+/// Trims, drops empty ids and de-duplicates, keeping the first occurrence.
+fn canonicalize_user_ids(list: &mut Vec<String>) {
+    let mut seen = std::collections::BTreeSet::new();
+    list.iter_mut().for_each(|id| *id = id.trim().to_owned());
+    list.retain(|id| !id.is_empty() && seen.insert(id.clone()));
+}
+
 /// Sets (`Some`) or clears (`None`) one account's agent role. One account per
 /// patch, so two edits cannot overwrite each other's accounts.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1204,11 +1260,8 @@ impl MentionAllowedSenders {
     /// Normalizes a patch: trimmed, de-duplicated, non-empty ids, and a user is
     /// never both added and removed (the later intent, `added`, wins).
     pub fn canonicalize(&mut self) {
-        for list in [&mut self.added, &mut self.removed] {
-            let mut seen = std::collections::BTreeSet::new();
-            list.iter_mut().for_each(|id| *id = id.trim().to_owned());
-            list.retain(|id| !id.is_empty() && seen.insert(id.clone()));
-        }
+        canonicalize_user_ids(&mut self.added);
+        canonicalize_user_ids(&mut self.removed);
         let added = self.added.clone();
         self.removed.retain(|id| !added.contains(id));
     }
@@ -1367,6 +1420,9 @@ pub struct SettingsPatch {
     /// Sets one room's wake policy for an agent account (#2133); app scope.
     #[serde(default)]
     pub agent_room_wake: Option<AgentRoomWakePatch>,
+    /// Sets or clears one agent account's own sender list (D8); app scope.
+    #[serde(default)]
+    pub agent_wake_senders: Option<AgentWakeSendersPatch>,
     #[serde(default)]
     pub legacy_frontend_preferences_imported: Option<bool>,
 }

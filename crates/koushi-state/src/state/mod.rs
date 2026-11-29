@@ -126,9 +126,9 @@ pub use sliding_sync::{
 pub use settings::{
     AccountDisplaySettings, AccountNotificationSettings, AccountSearchCrawlerSettings,
     AccountSettingsValues, AgentAccountPatch, AgentAccountRole, AgentAccounts, AgentRoomWakePatch,
-    AppDisplaySettings, AppSettingsValues, AppearanceSettings, ComposerSendShortcut,
-    ComposerSettings, DisplayDensity, DisplaySettings, EmojiPreference, FontPreference,
-    ImageUploadCompressionMode, ImageUploadCompressionPolicy, KeyboardSettings,
+    AgentWakeSendersPatch, AppDisplaySettings, AppSettingsValues, AppearanceSettings,
+    ComposerSendShortcut, ComposerSettings, DisplayDensity, DisplaySettings, EmojiPreference,
+    FontPreference, ImageUploadCompressionMode, ImageUploadCompressionPolicy, KeyboardSettings,
     LinkPreviewSettingsState, LocaleSettings, McpSettings, MediaSettings, MentionAllowedSenders,
     NotificationSettings, RoomNotificationMode, RoomNotificationModeOperation,
     RoomNotificationSettings, RoomPreference, RoomPreferencesState, RoomUrlPreviews,

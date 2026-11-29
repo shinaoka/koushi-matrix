@@ -5488,7 +5488,7 @@ async fn account_settings_load_failure_is_retryable_and_never_persists_defaults(
             request_id,
             vec![AppEffect::PersistSettings {
                 request_id: request_id.sequence,
-                values: actor.state.settings.values.clone(),
+                values: Box::new(actor.state.settings.values.clone()),
                 patch: Box::new(patch),
             }],
         )
@@ -5523,7 +5523,7 @@ async fn account_settings_load_failure_is_retryable_and_never_persists_defaults(
             app_request_id,
             vec![AppEffect::PersistSettings {
                 request_id: app_request_id.sequence,
-                values: app_values,
+                values: Box::new(app_values),
                 patch: Box::new(app_patch),
             }],
         )

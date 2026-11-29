@@ -192,7 +192,7 @@ pub(crate) fn handle_settings_update_requested(
     let mut effects = vec![
         AppEffect::PersistSettings {
             request_id,
-            values: state.settings.values.clone(),
+            values: Box::new(state.settings.values.clone()),
             patch: Box::new(patch),
         },
         AppEffect::EmitUiEvent(UiEvent::SettingsChanged),

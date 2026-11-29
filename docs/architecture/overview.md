@@ -2534,7 +2534,8 @@ feed per signed-in account, read through `wait_for_mentions`.
   read from the event itself. History older than the log's creation (minus a
   5-minute clock slack) is not news and is skipped.
 - The sender allow-list is checked before commit: a sender outside it is never
-  stored, so it never becomes a row.
+  stored, so it never becomes a row. The list is the receiving account's own
+  (`AgentAccounts.wake_senders`, below) when it has one, else the device-wide one.
 - Rows are committed to the account's encrypted store inside sync processing,
   before the sync response is acknowledged, with a per-account sequence number
   and the event id as the de-duplication key. A failed persist marks the feed
@@ -2556,6 +2557,28 @@ the account's tab while it is not selected, and the tab shows no counts.
 persisted signed-in account, minus the owner's `removed` entries, plus `added`
 entries; agent accounts are not excluded. It is evaluated per event from the
 settings cache.
+
+**Per-account sender list (D8).** `AgentAccounts.wake_senders` maps an agent
+user id to its own list of senders, beside `room_wake`, in the canonical form of
+`MentionAllowedSenders` (trimmed, de-duplicated, non-empty ids). The registry's
+check takes the receiving account: `sender_allowed(receiving, sender)`.
+
+- An account **without** a list is unchanged: the derived default, minus
+  `removed`, plus `added`.
+- An account **with** a list uses that list **instead**: the derived default and
+  the owner's global `added` do not apply to it. A stored empty list is nobody,
+  never everybody.
+- The owner's global `removed` always wins over a per-account entry, and an
+  account's own id never wakes itself, whatever its list says.
+- The check stays in `offer`, before storage, so a non-listed sender still
+  produces no row. The room wake policy gates on top of it.
+- Owner-only: the writer is the typed settings patch `agent_wake_senders`
+  (`None` clears). Clearing the agent role drops the list. No IPC method of an
+  agent connection can write it (`dispatch_surface_tests`). It guards the wake
+  feed only, as the device-wide list does.
+- It is stored in the device settings, so the schema version is 6: an older
+  build, which would drop the unknown key and fall back to the device-wide list
+  (open), refuses the newer file instead of rewriting it.
 
 ### Target (#2124)
 

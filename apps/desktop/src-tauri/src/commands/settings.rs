@@ -36,6 +36,10 @@ pub async fn import_legacy_settings(
     if patch.agent_room_wake.is_some() {
         return Err("agent room wake policy has its own command".to_owned());
     }
+    // D8: a legacy import never carries an agent's sender list.
+    if patch.agent_wake_senders.is_some() {
+        return Err("agent sender lists are not part of a legacy import".to_owned());
+    }
     let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
     let admission = submit_core_command_with_admission(
         state.inner(),

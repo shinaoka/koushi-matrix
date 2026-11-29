@@ -717,3 +717,55 @@ fn settings_store_fresh_install_leaves_deleted_messages_visible() {
     let values = SettingsStore::new(data_dir.path()).load().expect("load");
     assert!(!values.display.hide_redacted);
 }
+
+const WAKE_SENDERS_FILE: &str = r#"{
+  "schema_version": __V__,
+  "agent_accounts": {
+    "accounts": { "@agent:x": {} },
+    "wake_senders": { "@agent:x": ["@coord:x"] }
+  }
+}
+"#;
+
+/// D8: the per-account sender list survives a save and a reload, and a file from
+/// the version before it loads without inventing one.
+#[test]
+fn settings_store_keeps_a_per_account_sender_list_and_adds_none_to_older_files() {
+    let data_dir = tempfile::tempdir().expect("tempdir");
+    write_settings_file(
+        data_dir.path(),
+        &WAKE_SENDERS_FILE.replace("__V__", &SETTINGS_SCHEMA_VERSION.to_string()),
+    );
+    let values = SettingsStore::new(data_dir.path()).load().expect("load");
+    assert_eq!(
+        values.agent_accounts.wake_senders_for("@agent:x"),
+        Some(&["@coord:x".to_owned()][..])
+    );
+
+    let older = tempfile::tempdir().expect("tempdir");
+    let path = write_settings_file(
+        older.path(),
+        r#"{ "schema_version": 5, "agent_accounts": { "accounts": { "@agent:x": {} } } }"#,
+    );
+    let values = SettingsStore::new(older.path()).load().expect("load v5");
+    assert_eq!(values.agent_accounts.wake_senders_for("@agent:x"), None);
+    assert_eq!(
+        persisted_settings_json(&path)["schema_version"],
+        serde_json::json!(SETTINGS_SCHEMA_VERSION)
+    );
+}
+
+/// D8: the version bump is what stops an older build from rewriting the file
+/// without the list. That build refuses a version it does not know, which is
+/// the same check this build applies to a newer file.
+#[test]
+fn settings_store_refuses_a_file_newer_than_it_knows_instead_of_rewriting_it() {
+    let data_dir = tempfile::tempdir().expect("tempdir");
+    let text = WAKE_SENDERS_FILE.replace("__V__", &(SETTINGS_SCHEMA_VERSION + 1).to_string());
+    let path = write_settings_file(data_dir.path(), &text);
+    let error = SettingsStore::new(data_dir.path())
+        .load()
+        .expect_err("a newer file is refused");
+    assert_eq!(error.kind(), SettingsStoreErrorKind::Corrupt);
+    assert_eq!(std::fs::read_to_string(path).expect("untouched"), text);
+}
