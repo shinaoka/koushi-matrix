@@ -589,7 +589,7 @@ pub(crate) fn create_with(
 ) -> Result<CreatedProfile, ProfileError> {
     if let Some(socket) = &socket
         && (!socket.path.is_absolute()
-            || socket.path == PathBuf::from(endpoint::transport_path(data_dir)))
+            || socket.path.as_os_str() == endpoint::transport_path(data_dir).as_str())
     {
         return Err(ProfileError::InvalidSocketPath);
     }
