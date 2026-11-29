@@ -2604,6 +2604,14 @@ Each item names the stage that brings it in.
 - **Core owns every decision.** What wakes an agent, the allow-list and profile
   binding are decided in Core. Plugins forward what they receive and never
   filter.
+- **The person signing in chooses the device display name** (#2158), so a
+  device list can tell machines and agents apart. A blank name means the
+  platform default (`Koushi on <platform>`), which names an unnamed device only.
+  A chosen name is sent as `initial_device_display_name` for password sign-in
+  and kept with the pending browser attempt for OIDC; after the session exists
+  Core renames the homeserver's device record to it unless the record already
+  reads exactly that. Core trims it and cuts it at 128 characters. There is no
+  settings-store field, so `SETTINGS_SCHEMA_VERSION` is unchanged.
 - **Linux sign-in and verification use the CLI**: the password and the recovery
   key are read from stdin and never travel in argv (see Key Management in the
   repository rules). Stage: #2109.

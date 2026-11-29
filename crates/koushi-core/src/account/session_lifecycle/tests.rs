@@ -1,5 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
+use super::chosen_device_display_name;
 use koushi_key::StoredMatrixSession;
 use koushi_protocol::SessionKeyId;
 use koushi_sdk::PersistableMatrixSession;
@@ -439,6 +440,7 @@ async fn oidc_completion_installs_only_a_provisional_quarantined_session() {
                 start_request_id,
                 homeserver: homeserver.clone(),
                 session: login_session,
+                device_display_name: None,
             })
             .await
     );
@@ -517,6 +519,96 @@ async fn oidc_completion_installs_only_a_provisional_quarantined_session() {
         "OIDC completion escaped quarantine before Verified"
     );
     let _ = handle.send(AccountMessage::Shutdown).await;
+}
+
+#[tokio::test]
+async fn oidc_completion_names_the_device_with_the_chosen_name() {
+    // #2158: the name the person typed before the browser round trip is what
+    // the homeserver's device record ends up with, even though the record
+    // starts unnamed and the platform default would otherwise apply.
+    let (homeserver, rename_bodies) = spawn_device_naming_password_server();
+    let login_session = koushi_sdk::login_with_password_with_store(
+        &LoginRequest {
+            homeserver: homeserver.clone(),
+            username: "fixture-user".to_owned(),
+            password: koushi_state::AuthSecret::new("synthetic-password"),
+            device_display_name: None,
+        },
+        None,
+    )
+    .await
+    .expect("fixture login");
+
+    let cred_dir = tempdir().expect("tempdir");
+    let data_dir = tempdir().expect("tempdir");
+    let (handle, mut action_rx, _event_rx) =
+        spawn_actor_with_dirs(cred_dir.path(), data_dir.path());
+    let (_trust_tx, trust_rx) = mpsc::unbounded_channel();
+    let updates = futures_util::stream::unfold(trust_rx, |mut rx| async move {
+        rx.recv().await.map(|trust| (trust, rx))
+    });
+    assert!(
+        handle
+            .send(AccountMessage::ConfigureTrustObservation {
+                observation: koushi_sdk::CurrentDeviceTrustObservation {
+                    current: koushi_state::CurrentDeviceTrustState::Unknown,
+                    updates: Box::pin(updates),
+                },
+            })
+            .await
+    );
+    assert!(
+        handle
+            .send(AccountMessage::ConfigureOidcCompletion {
+                start_request_id: test_request_id(),
+                homeserver,
+                session: login_session,
+                device_display_name: Some("swarm:host-a:agent-1".to_owned()),
+            })
+            .await
+    );
+    assert!(
+        handle
+            .send(AccountMessage::Command(AccountCommand::CompleteOidcLogin {
+                request_id: test_request_id(),
+                callback_url: "http://127.0.0.1/callback?code=fixture&state=fixture".to_owned(),
+                platform: koushi_state::DisplayPlatform::Linux,
+            }))
+            .await
+    );
+    while !matches!(
+        recv_account_action_with_sliding_sync_effects(&handle, &mut action_rx)
+            .await
+            .as_slice(),
+        [AppAction::LoginSucceeded { .. }]
+    ) {}
+
+    {
+        let bodies = rename_bodies.lock().expect("rename record");
+        assert_eq!(bodies.len(), 1, "the device is renamed once");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&bodies[0]).expect("rename body should be JSON");
+        assert_eq!(
+            parsed,
+            serde_json::json!({ "display_name": "swarm:host-a:agent-1" })
+        );
+    }
+    let _ = handle.send(AccountMessage::Shutdown).await;
+}
+
+#[test]
+fn a_chosen_device_name_is_trimmed_blank_means_no_choice_and_long_names_are_cut() {
+    assert_eq!(chosen_device_display_name(None), None);
+    assert_eq!(chosen_device_display_name(Some("  \t ")), None);
+    assert_eq!(
+        chosen_device_display_name(Some("  My Laptop ")).as_deref(),
+        Some("My Laptop")
+    );
+    let long = "x".repeat(500);
+    assert_eq!(
+        chosen_device_display_name(Some(&long)).map(|name| name.chars().count()),
+        Some(128)
+    );
 }
 
 #[tokio::test]
@@ -2500,6 +2592,7 @@ async fn starting_again_does_not_replay_a_retained_authorization() {
                 request_id: second_request_id,
                 homeserver,
                 method: DelegatedAuthMethod::Sso,
+                device_display_name: None,
             }))
             .await
     );

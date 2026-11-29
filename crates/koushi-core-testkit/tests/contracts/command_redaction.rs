@@ -240,6 +240,7 @@ fn auth_discovery_and_oidc_commands_redact_debug_and_do_not_require_ready_sessio
             request_id,
             homeserver: homeserver.clone(),
             method: koushi_state::DelegatedAuthMethod::OAuth,
+            device_display_name: None,
         }),
         CoreCommand::Account(AccountCommand::CompleteOidcLogin {
             request_id,

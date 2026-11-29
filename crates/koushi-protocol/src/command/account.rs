@@ -319,6 +319,11 @@ pub enum AccountCommand {
         /// The user's bounded chosen delegated method (#1267). Core maps this
         /// choice plus validated discovery onto the SDK start selection.
         method: koushi_state::DelegatedAuthMethod,
+        /// The device display name the person signing in chose (#2158), or
+        /// `None` for the platform default. Core keeps it with the pending
+        /// attempt and applies it to the homeserver's device record when the
+        /// browser callback completes the sign-in.
+        device_display_name: Option<String>,
     },
     /// Retire the pending browser (OAuth/SSO) attempt without starting a new
     /// one (#1267). Idempotent: cancelling when nothing is pending succeeds
@@ -618,12 +623,19 @@ impl fmt::Debug for AccountCommand {
                 .field("homeserver", &"Homeserver(..)")
                 .finish(),
             Self::StartOidcLogin {
-                request_id, method, ..
+                request_id,
+                method,
+                device_display_name,
+                ..
             } => formatter
                 .debug_struct("StartOidcLogin")
                 .field("request_id", request_id)
                 .field("homeserver", &"Homeserver(..)")
                 .field("method", method)
+                .field(
+                    "device_display_name",
+                    &device_display_name.as_ref().map(|_| "DeviceName(..)"),
+                )
                 .finish(),
             Self::CancelOidcLogin { request_id } => formatter
                 .debug_struct("CancelOidcLogin")

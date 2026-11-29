@@ -64,6 +64,51 @@ pub(super) fn trace_restore_simple(stage: &'static str, action: &'static str) {
     );
 }
 
+/// The longest device display name Core sends to the homeserver.
+const MAX_DEVICE_DISPLAY_NAME_CHARS: usize = 128;
+
+/// Normalises the name a person typed at sign-in: surrounding whitespace is
+/// dropped, an empty or blank name means "no choice" (the platform default
+/// applies), and an over-long name is cut at a character boundary.
+pub(super) fn chosen_device_display_name(requested: Option<&str>) -> Option<String> {
+    let trimmed = requested?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(
+        trimmed
+            .chars()
+            .take(MAX_DEVICE_DISPLAY_NAME_CHARS)
+            .collect(),
+    )
+}
+
+/// Puts the device's name on the homeserver record after sign-in: the chosen
+/// name wins over whatever the record holds; without a choice the platform
+/// default names an unnamed device only.
+async fn apply_device_display_name(
+    session: &koushi_sdk::MatrixClientSession,
+    chosen: Option<&str>,
+    platform: koushi_state::DisplayPlatform,
+) -> koushi_sdk::MatrixDeviceNameOutcome {
+    let naming = async {
+        match chosen {
+            Some(name) => koushi_sdk::set_device_display_name(session, name).await,
+            None => {
+                koushi_sdk::ensure_device_display_name(
+                    session,
+                    platform.oauth_device_display_name(),
+                )
+                .await
+            }
+        }
+    };
+    match tokio::time::timeout(DEVICE_NAME_TIMEOUT, naming).await {
+        Ok(outcome) => outcome,
+        Err(_) => koushi_sdk::MatrixDeviceNameOutcome::InspectionFailed,
+    }
+}
+
 fn record_device_name_outcome(outcome: koushi_sdk::MatrixDeviceNameOutcome) {
     use koushi_sdk::MatrixDeviceNameOutcome;
 
@@ -166,6 +211,9 @@ pub(super) struct LockedSessionRecord {
 pub(super) struct PendingOidcAttempt {
     pub(super) start_request_id: RequestId,
     pub(super) flow: PendingOidcFlow,
+    /// The device display name the person chose when starting the sign-in
+    /// (#2158), already normalised by [`chosen_device_display_name`].
+    pub(super) device_display_name: Option<String>,
 }
 
 pub(super) enum PendingOidcFlow {
@@ -616,7 +664,9 @@ impl AccountActor {
         request_id: RequestId,
         homeserver: String,
         method: DelegatedAuthMethod,
+        device_display_name: Option<String>,
     ) {
+        let device_display_name = chosen_device_display_name(device_display_name.as_deref());
         let homeserver = match koushi_sdk::resolve_homeserver(&homeserver).await {
             Ok(homeserver) => homeserver,
             Err(error) => {
@@ -689,6 +739,7 @@ impl AccountActor {
                         pending,
                         allocation,
                     },
+                    device_display_name,
                 });
                 record(
                     DiagnosticEvent::new(
@@ -772,7 +823,7 @@ impl AccountActor {
         let PendingOidcAttempt {
             start_request_id,
             flow: pending,
-            ..
+            device_display_name: chosen_device_name,
         } = pending_attempt;
         let homeserver = pending.homeserver().to_owned();
         let method = pending.method();
@@ -843,18 +894,9 @@ impl AccountActor {
             }
         };
 
-        let device_name_outcome = match tokio::time::timeout(
-            DEVICE_NAME_TIMEOUT,
-            koushi_sdk::ensure_device_display_name(
-                &login_session,
-                platform.oauth_device_display_name(),
-            ),
-        )
-        .await
-        {
-            Ok(outcome) => outcome,
-            Err(_) => koushi_sdk::MatrixDeviceNameOutcome::InspectionFailed,
-        };
+        let device_name_outcome =
+            apply_device_display_name(&login_session, chosen_device_name.as_deref(), platform)
+                .await;
         record_device_name_outcome(device_name_outcome);
 
         let info = login_session.info.clone();
@@ -1200,18 +1242,12 @@ impl AccountActor {
 
         let info = login_session.info.clone();
         let account_key = account_key_from_info(&info);
-        let device_name_outcome = match tokio::time::timeout(
-            DEVICE_NAME_TIMEOUT,
-            koushi_sdk::ensure_device_display_name(
-                &login_session,
-                platform.oauth_device_display_name(),
-            ),
+        let device_name_outcome = apply_device_display_name(
+            &login_session,
+            chosen_device_display_name(request.device_display_name.as_deref()).as_deref(),
+            platform,
         )
-        .await
-        {
-            Ok(outcome) => outcome,
-            Err(_) => koushi_sdk::MatrixDeviceNameOutcome::InspectionFailed,
-        };
+        .await;
         record_device_name_outcome(device_name_outcome);
 
         let persistable = match login_session.persistable_session() {
