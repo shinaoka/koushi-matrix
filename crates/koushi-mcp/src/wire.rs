@@ -175,6 +175,12 @@ pub enum ClientMessage {
         /// refused.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         profile: Option<ProfileHello>,
+        /// The owner-created controller credential (#2157), held by the host
+        /// daemon, never by an agent. Protocol 2 only; a connection that
+        /// presents it is a controller, serves no tool, and is never also a
+        /// profile.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        controller: Option<ProfileHello>,
     },
     Request {
         id: u64,

@@ -2737,6 +2737,53 @@ count toward the window. Rows after it are held again if the budget is still
 exceeded. Not decided here: an owner-set budget UI (macOS) and
 `koushi agent status` (#2109).
 
+### Allowed rooms (#2157, host side)
+
+Containment for agents on shared machines: a profile whose context is taken over
+by a hostile prompt must not post in every room its account has joined. **A
+profile writes only in its allowed rooms.** `send_message`, `send_thread_reply`,
+`react_to_message`, `unreact_to_message`, `edit_message` and `delete_message` in
+a room outside them fail with `not_permitted` and the stable reason
+`room_not_allowed`, before any approval is raised and before anything is sent,
+so nothing reaches the homeserver. The message says which layer refused (the
+owner's list, or a job's narrowing) and points at the read-only `allowed_rooms`
+call; it is never a bare `not_permitted`. **Reading is not restricted** (epic
+decision 5): an agent may still read every room its account has joined.
+
+- **The owner's list** is room ids and Space ids in the profile row
+  (`allowed_rooms`, set by `ConsentBroker::set_allowed_rooms`, an owner path like
+  the grants; no IPC method reads it for writing). A Space allows every room
+  below it, sub-Spaces included, as the account's snapshot knows them at the
+  call. **Empty means no restriction**, today's behaviour. A damaged stored list
+  makes the store unusable (fail closed); it is never read as empty.
+- **The controller credential** is created by the owner
+  (`ConsentBroker::create_controller`, `controller.json` + `controller.secret`,
+  one at a time; creating again rotates it) and held by the host daemon that
+  starts and stops agent containers. A connection that presents it in a protocol
+  2 hello (`controller`, never together with `profile`) is a *controller*: it
+  serves no tool, and its methods (`controller/narrow`, `controller/clear`) are
+  dispatched in `controller.rs`, not in the table an agent's connection uses, so
+  an agent has no route to them. `controller/narrow` names rooms/Spaces and a
+  mandatory expiry (at most 24 hours) for one profile.
+- **Narrowing, never widening.** A write must be named by the owner's list (when
+  set) *and* by the live narrowing (when any): the verdict intersects them, so a
+  controller can add no room the owner did not allow and cannot lift an owner
+  restriction; over an empty owner list the narrowing is the whole restriction.
+  A narrowing lapses when the controller clears it, when its expiry passes, when
+  the profile or the controller credential is revoked, or when Koushi restarts
+  (it is memory only, so a restart can only return to the owner's list).
+- **Visibility.** `ProfileView.allowed_rooms` carries the owner's list and the
+  live narrowing (with the time left); the read-only IPC method `allowed_rooms`
+  returns the same for the caller's own profile (`restricted`, `owner`,
+  `narrowing`), so an agent can tell why a send failed. It takes no parameters.
+- **The agent's own connection changes neither setting.** The two mutators
+  (`set_allowed_rooms`, the narrowing writers) are not reachable from
+  `handlers.rs` or `server.rs`'s request path; a test scans both files for them
+  and another asserts the controller methods are absent from `METHODS`.
+
+Not decided here: an owner UI for the list (macOS settings) and
+`koushi agent status`; both read `ProfileView.allowed_rooms`.
+
 ### Open decisions
 
 These are not decided (item 4 was decided in #2132 and is kept so its number
