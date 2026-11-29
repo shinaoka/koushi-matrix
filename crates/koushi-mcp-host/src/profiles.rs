@@ -131,6 +131,12 @@ pub(crate) struct Profile {
     /// (#2160). Empty means the profile has no state-write grant at all. Owner
     /// path only; Core decides what each entry may cover.
     pub(crate) state_namespaces: Vec<String>,
+    /// The rooms the owner surface's dispatcher chose for a `delegate` row
+    /// (owner-surface design, D6/D16). It is intersected with `allowed_rooms`
+    /// for writes **and** reads. `None` on an owner row, which has no such
+    /// restriction; on a delegate row an absent or empty list refuses
+    /// everything ([`Profile::delegate_gate`]).
+    pub(crate) delegate_rooms: Option<AllowedRooms>,
     extra: Map<String, Value>,
 }
 
@@ -150,7 +156,30 @@ impl Profile {
             .and_then(Value::as_str)
             .unwrap_or("owner")
     }
+
+    /// Whether the owner surface's dispatcher made this row. Not Unix-gated:
+    /// the read and write gates consult it on every platform, and a delegate
+    /// row cannot exist where the surface does not.
+    pub(crate) fn is_delegate(&self) -> bool {
+        self.extra.get("created_by").and_then(Value::as_str) == Some(DELEGATE)
+    }
+
+    /// The grant template a delegate row was made from.
+    pub(crate) fn delegate_template(&self) -> Option<&str> {
+        self.extra.get("delegate_template").and_then(Value::as_str)
+    }
+
+    /// The restriction a `delegate` row carries, or `None` for any other row.
+    /// A delegate row with no list, or an empty one, is `Some(empty)`: the
+    /// verdict then refuses every room, never "no restriction".
+    pub(crate) fn delegate_gate(&self) -> Option<AllowedRooms> {
+        self.is_delegate()
+            .then(|| self.delegate_rooms.clone().unwrap_or_default())
+    }
 }
+
+/// `created_by` of a row the owner surface made.
+pub(crate) const DELEGATE: &str = "delegate";
 
 impl std::fmt::Debug for Profile {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -216,6 +245,10 @@ impl Store {
                     row.insert("created_at_ms".to_owned(), json!(profile.created_at_ms));
                     row.insert("wake_budget".to_owned(), profile.wake_budget.to_json());
                     row.insert("allowed_rooms".to_owned(), profile.allowed_rooms.to_json());
+                    match &profile.delegate_rooms {
+                        Some(rooms) => row.insert("delegate_rooms".to_owned(), rooms.to_json()),
+                        None => row.remove("delegate_rooms"),
+                    };
                     match &profile.socket {
                         Some(socket) => row.insert("socket".to_owned(), socket.to_json()),
                         None => row.remove("socket"),
@@ -401,6 +434,11 @@ fn parse_row(value: Value) -> Result<Entry, ()> {
         None => AllowedRooms::default(),
         Some(value) => AllowedRooms::from_json(&value).ok_or(())?,
     };
+    // A damaged delegate list is a damaged store, never "no restriction".
+    let delegate_rooms = match row.remove("delegate_rooms") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(AllowedRooms::from_json(&value).ok_or(())?),
+    };
     // A damaged socket is a damaged store: it must not turn a socket-only
     // profile into one the shared socket can reach.
     let socket = match row.remove("socket") {
@@ -433,6 +471,7 @@ fn parse_row(value: Value) -> Result<Entry, ()> {
         allowed_rooms,
         socket,
         state_namespaces,
+        delegate_rooms,
         extra: row,
     })))
 }
@@ -496,6 +535,9 @@ pub enum ProfileError {
     /// A state namespace Core would not grant (a reserved prefix, a bad
     /// shape), or too many.
     InvalidNamespaces,
+    /// The owner surface's `create` found a live profile for the account, made
+    /// by anyone (D5, I5): one live profile per pool account.
+    SlotInUse,
     /// A file could not be written.
     Io,
 }
@@ -674,6 +716,7 @@ pub(crate) fn create_with(
             allowed_rooms: AllowedRooms::default(),
             socket: socket.clone(),
             state_namespaces: Vec::new(),
+            delegate_rooms: None,
             extra: Map::new(),
         })));
         if save(data_dir, &loaded.store).is_err() {
@@ -685,6 +728,132 @@ pub(crate) fn create_with(
             secret_path: secret_file,
             socket_path: socket.map(|socket| socket.path),
         })
+    })
+    .map_err(|_| ProfileError::Io)?
+}
+
+/// What the owner surface's `create` asks the store for.
+pub(crate) struct DelegateSpec<'a> {
+    pub(crate) label: &'a str,
+    pub(crate) account_id: &'a str,
+    pub(crate) grants: ProfileGrants,
+    pub(crate) template: &'a str,
+    pub(crate) rooms: AllowedRooms,
+    pub(crate) socket: ProfileSocket,
+}
+
+/// Creates a `created_by: "delegate"` profile on its own socket, already
+/// restricted: the row carries `delegate_rooms` from its first write, so there
+/// is no moment at which it exists unrestricted. It is the commit point of the
+/// owner surface's `create` (§5.3). The check that the account has **no live
+/// profile of any creator** runs here, inside the store lock, so two
+/// concurrent creates cannot both pass (I5).
+pub(crate) fn create_delegate(
+    data_dir: &Path,
+    spec: DelegateSpec<'_>,
+    baseline: Option<Baseline>,
+    now_ms: u64,
+) -> Result<CreatedProfile, ProfileError> {
+    if spec.rooms.is_empty() || !spec.rooms.is_valid() {
+        return Err(ProfileError::InvalidAllowedRooms);
+    }
+    let socket = spec.socket;
+    if !socket.path.is_absolute()
+        || socket.path.as_os_str() == endpoint::transport_path(data_dir).as_str()
+    {
+        return Err(ProfileError::InvalidSocketPath);
+    }
+    let label = crate::consent::sanitize(spec.label.trim(), LABEL_CHARS);
+    if label.trim().is_empty() {
+        return Err(ProfileError::InvalidLabel);
+    }
+    let mut id_bytes = [0u8; 16];
+    let mut secret_bytes = [0u8; 32];
+    endpoint::fill_random(&mut id_bytes).map_err(|_| ProfileError::Io)?;
+    endpoint::fill_random(&mut secret_bytes).map_err(|_| ProfileError::Io)?;
+    let id = ProfileId::from_random(id_bytes);
+    let secret = endpoint::base64url(&secret_bytes);
+    with_lock(data_dir, || {
+        let mut loaded = load(data_dir);
+        if !loaded.writable() {
+            return Err(ProfileError::StoreUnusable(loaded.status));
+        }
+        if loaded
+            .store
+            .profiles()
+            .any(|other| other.account_id == spec.account_id)
+        {
+            return Err(ProfileError::SlotInUse);
+        }
+        if loaded
+            .store
+            .profiles()
+            .any(|other| other.socket.as_ref().is_some_and(|s| s.path == socket.path))
+        {
+            return Err(ProfileError::SocketPathInUse);
+        }
+        if let Some(baseline) = baseline {
+            let state = ProfileState {
+                baseline: Some(baseline),
+                ..ProfileState::default()
+            };
+            profile_state::save(data_dir, &id, &state).map_err(|_| ProfileError::Io)?;
+        }
+        let mut extra = Map::new();
+        extra.insert("created_by".to_owned(), json!(DELEGATE));
+        extra.insert("delegate_template".to_owned(), json!(spec.template));
+        loaded.store.entries.push(Entry::Profile(Box::new(Profile {
+            id: id.clone(),
+            label,
+            account_id: spec.account_id.to_owned(),
+            grants: spec.grants,
+            verifier: digest(&secret),
+            created_at_ms: now_ms,
+            wake_budget: WakeBudget::default(),
+            allowed_rooms: AllowedRooms::default(),
+            socket: Some(socket.clone()),
+            state_namespaces: Vec::new(),
+            delegate_rooms: Some(spec.rooms.clone()),
+            extra,
+        })));
+        if save(data_dir, &loaded.store).is_err() {
+            profile_state::remove(data_dir, &id);
+            return Err(ProfileError::Io);
+        }
+        Ok(CreatedProfile {
+            profile_id: id.clone(),
+            secret_path: secret_path(data_dir, &id),
+            socket_path: Some(socket.path),
+        })
+    })
+    .map_err(|_| ProfileError::Io)?
+}
+
+/// Replaces a **delegate** row's room list. Refuses any other row, so the
+/// surface cannot reach an owner-created profile by id.
+pub(crate) fn set_delegate_rooms(
+    data_dir: &Path,
+    id: &ProfileId,
+    rooms: &AllowedRooms,
+) -> Result<(), ProfileError> {
+    if rooms.is_empty() || !rooms.is_valid() {
+        return Err(ProfileError::InvalidAllowedRooms);
+    }
+    with_lock(data_dir, || {
+        let mut loaded = load(data_dir);
+        if !loaded.writable() {
+            return Err(ProfileError::StoreUnusable(loaded.status));
+        }
+        let Some(Entry::Profile(profile)) = loaded
+            .store
+            .entries
+            .iter_mut()
+            .find(|entry| matches!(entry, Entry::Profile(p) if &p.id == id && p.is_delegate()))
+        else {
+            return Err(ProfileError::NotFound);
+        };
+        profile.delegate_rooms = Some(rooms.clone());
+        save(data_dir, &loaded.store).map_err(|_| ProfileError::Io)
     })
     .map_err(|_| ProfileError::Io)?
 }

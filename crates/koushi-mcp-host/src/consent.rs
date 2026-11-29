@@ -395,7 +395,7 @@ impl ConsentBroker {
 
     /// Brings the bound profile sockets in line with the store. A no-op when no
     /// bridge is running: the bridge binds every profile's socket at start.
-    async fn reconcile_sockets(&self) -> Vec<ProfileId> {
+    pub(crate) async fn reconcile_sockets(&self) -> Vec<ProfileId> {
         let sockets = self
             .sockets
             .lock()
@@ -1242,8 +1242,67 @@ impl ConsentBroker {
     /// after, then every live connection of it is signalled and its approvals
     /// end as `unauthorized/profile_revoked`. A send already on the wire
     /// cannot be recalled.
+    ///
+    /// Revoking a profile the owner surface's dispatcher created **holds its
+    /// slot** (D17): the dispatcher's next `create` for that account is
+    /// `slot_held` until the owner releases it, so the program the owner just
+    /// distrusted cannot undo the revoke. The hold is written first (harmless
+    /// if the revoke then fails). The dispatcher's own revoke does not come
+    /// through here.
     pub async fn revoke_profile(&self, id: &ProfileId) -> Result<bool, ProfileError> {
-        let _writer = self.writer.lock().await;
+        let removed = self.revoke_profile_inner(id, true).await?;
+        // The account's per-account lists belong to the profile (I4).
+        #[cfg(unix)]
+        if let Some(surface) = self.owner_surface() {
+            surface.sweep_orphans().await;
+        }
+        Ok(removed)
+    }
+
+    /// `revoke_profile` for the dispatcher's own revoke: no hold.
+    #[cfg(unix)]
+    pub(crate) async fn revoke_delegate_profile(
+        &self,
+        id: &ProfileId,
+    ) -> Result<bool, ProfileError> {
+        self.revoke_profile_inner(id, false).await
+    }
+
+    async fn revoke_profile_inner(&self, id: &ProfileId, hold: bool) -> Result<bool, ProfileError> {
+        let writer = self.writer.lock().await;
+        let removed = self.revoke_unlocked(id, hold).await;
+        drop(writer);
+        self.reconcile_sockets().await;
+        removed
+    }
+
+    /// The owner surface's revoke, for a caller that already holds the writer
+    /// lock (`owner_writer`) and binds or unbinds sockets itself afterwards.
+    #[cfg(unix)]
+    pub(crate) async fn revoke_delegate_unlocked(
+        &self,
+        id: &ProfileId,
+    ) -> Result<bool, ProfileError> {
+        self.revoke_unlocked(id, false).await
+    }
+
+    /// Revoke with the writer lock held by the caller.
+    async fn revoke_unlocked(&self, id: &ProfileId, hold: bool) -> Result<bool, ProfileError> {
+        #[cfg(unix)]
+        if hold {
+            let data_dir = self.data_dir.clone();
+            let wanted = id.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(row) = profiles::lookup(&data_dir, &wanted)
+                    && row.is_delegate()
+                {
+                    crate::owner_surface::hold_slot(&data_dir, &row.account_id);
+                }
+            })
+            .await;
+        }
+        #[cfg(not(unix))]
+        let _ = hold;
         let removed = {
             let data_dir = self.data_dir.clone();
             let id = id.clone();
@@ -1272,8 +1331,6 @@ impl ConsentBroker {
                 .retain(|profile| profile.profile_id != id.as_str());
             self.publish(&inner);
         }
-        drop(_writer);
-        self.reconcile_sockets().await;
         Ok(removed)
     }
 
@@ -1457,7 +1514,7 @@ pub(crate) fn profile_account() -> WireError {
 
 /// The creation baseline of a profile from the feed's head cursor
 /// (`mf1.<generation>.<seq>`).
-fn baseline_from_cursor(cursor: String) -> Option<crate::profile_state::Baseline> {
+pub(crate) fn baseline_from_cursor(cursor: String) -> Option<crate::profile_state::Baseline> {
     let generation = cursor.split('.').nth(1)?.to_owned();
     Some(crate::profile_state::Baseline {
         feed_generation: generation,

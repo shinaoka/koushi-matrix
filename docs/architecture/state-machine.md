@@ -7997,6 +7997,23 @@ stages with one opaque lifecycle correlation. Actor publication means a
 successful generation-fenced InitialItems/ItemsUpdated containing the pending
 row. It does not mean renderer receipt; no renderer receipt channel is added.
 
+## Owner-surface slot hold (stage 3)
+
+A pool account's slot, for the owner surface's `profile/create`, is `free` or
+`held`; the state is `scope.json.held`.
+
+| From | Event | To |
+| --- | --- | --- |
+| free | the owner revokes a `created_by: "delegate"` profile of the account (`ConsentBroker::revoke_profile`); the hold is written before the revoke | held |
+| free | the dispatcher revokes its own profile | free |
+| held | the dispatcher's `create` | held (`slot_held`, nothing written) |
+| held | `release_owner_slot` | free |
+| held | the owner re-enables the surface | held |
+
+Guards: the hold is read under the broker's writer lock, which the hold's write
+also takes, so a `create` that starts after the revoke sees it. A revoke whose
+hold cannot be written still revokes (the emergency action) and reports.
+
 ## Wake-feed row and subscription lifecycle (#2125)
 
 Canon for #2118 as shipped and for the #2124 target; stages are named per item.

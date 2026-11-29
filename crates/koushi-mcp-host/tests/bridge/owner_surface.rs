@@ -381,9 +381,9 @@ async fn an_unknown_request_name_is_refused_by_name_and_changes_nothing() {
     let created = world.enable().await;
     let mut conn = dispatcher(&created).await;
     for method in [
-        "profile/create",
-        "profile/set_senders",
-        "profile/revoke",
+        "profile/set_grants",
+        "profile/set_budget",
+        "settings/update",
         "tools/call",
         "controller/narrow",
     ] {

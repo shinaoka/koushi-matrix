@@ -1,10 +1,11 @@
-//! What the owner surface can do: read two things.
+//! What the owner surface serves: the two reads here, and the five mutations in
+//! `mutate`.
 //!
-//! `Ops` holds the data directory and the account list and nothing else: no
-//! `Shared`, no broker, no dispatcher, no consent path. A request that reaches
-//! the owner socket is served by this value only, so there is nothing an agent
-//! handler could be tricked into calling from here, and nothing here that can
-//! change state.
+//! `Ops` holds the data directory, the account list and the consent broker (the
+//! owner-side writer of profiles). It holds no `Shared`, no dispatcher and no
+//! tool route: a request that reaches the owner socket is served by this value
+//! only, so there is nothing an agent handler could be tricked into calling from
+//! here, and nothing on the agent path that holds an `Ops`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,6 +26,7 @@ const DELEGATE: &str = "delegate";
 pub(crate) struct Ops {
     pub(super) data_dir: PathBuf,
     pub(super) accounts: Arc<dyn BridgeAccounts>,
+    pub(super) broker: Arc<crate::consent::ConsentBroker>,
 }
 
 fn grants_json(grants: &ProfileGrants) -> Value {
@@ -43,13 +45,7 @@ impl Ops {
     pub(crate) fn status(&self) -> Value {
         let scope = match store::load_scope(&self.data_dir) {
             ScopeLoad::Ok(scope) => scope,
-            ScopeLoad::Missing | ScopeLoad::Unusable => Scope {
-                enabled: false,
-                pool: Default::default(),
-                templates: Default::default(),
-                owner_dir: PathBuf::new(),
-                allowed_peer_uids: Vec::new(),
-            },
+            ScopeLoad::Missing | ScopeLoad::Unusable => Scope::default(),
         };
         let accounts = self.accounts.accounts();
         let pool: Vec<Value> = scope
@@ -115,24 +111,57 @@ impl Ops {
             .profiles()
             .filter(|profile| profile.created_by() == DELEGATE)
             .map(|profile| {
-                let state = match accounts.iter().find(|a| a.id == profile.account_id) {
+                let account = accounts.iter().find(|a| a.id == profile.account_id);
+                let snapshot = account.map(|account| account.connection.snapshot());
+                let state = match &snapshot {
                     None => "account_unavailable",
-                    Some(account) if !account.connection.snapshot().is_agent_account() => {
-                        "not_agent_account"
-                    }
+                    Some(snapshot) if !snapshot.is_agent_account() => "not_agent_account",
                     Some(_) => "ok",
                 };
+                let user = profile
+                    .account_id
+                    .strip_prefix("account:")
+                    .unwrap_or_default();
+                let senders = snapshot.as_ref().and_then(|snapshot| {
+                    snapshot
+                        .settings
+                        .values
+                        .agent_accounts
+                        .wake_senders_for(user)
+                        .map(<[String]>::to_vec)
+                });
+                // Core's value, not the dispatcher's memory of what it set.
+                let joined = |id: &String| {
+                    snapshot.as_ref().is_some_and(|snapshot| {
+                        snapshot.rooms.iter().any(|room| &room.room_id == id)
+                            || snapshot.spaces.iter().any(|space| &space.space_id == id)
+                    })
+                };
+                let own = profile.delegate_gate().unwrap_or_default();
+                let rooms: Vec<Value> = own
+                    .rooms
+                    .iter()
+                    .chain(own.spaces.iter())
+                    .map(|id| json!({"room_id": id, "joined": joined(id)}))
+                    .collect();
                 json!({
                     "profile_id": profile.id.as_str(),
                     "label": profile.label,
                     "account_id": profile.account_id,
+                    "template": profile.delegate_template(),
                     "grants": grants_json(&profile.grants),
+                    "senders": senders,
+                    "rooms": rooms,
                     "created_at_ms": profile.created_at_ms,
                     "socket_path": profile.socket.as_ref().map(|s| s.path.to_string_lossy()),
                     "state": state,
                 })
             })
             .collect();
-        Ok(json!({"profiles": rows}))
+        let held: Vec<String> = match store::load_scope(&self.data_dir) {
+            ScopeLoad::Ok(scope) => scope.held.into_iter().collect(),
+            _ => Vec::new(),
+        };
+        Ok(json!({"profiles": rows, "held_slots": held}))
     }
 }
