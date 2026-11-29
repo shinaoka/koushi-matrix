@@ -334,11 +334,26 @@ async fn sync_app_settings(
             role: Some(koushi_state::AgentAccountRole::default()),
         });
     change(&mut values);
+    let wanted_removed = values.mcp.allowed_senders.removed.clone();
+    let wanted_wake = values.agent_accounts.wake_senders.clone();
     support::apply_actions(
         core,
         vec![koushi_state::AppAction::AppSettingsSynchronized { values }],
     )
     .await;
+    // Injected actions are only queued: wait until the Core has reduced them,
+    // or the next request reads a snapshot from before the change.
+    let connection = core.attach();
+    for _ in 0..500 {
+        let settings = connection.snapshot().settings.values;
+        if settings.mcp.allowed_senders.removed == wanted_removed
+            && settings.agent_accounts.wake_senders == wanted_wake
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the app settings did not settle in time");
 }
 
 fn create_params(label: &str) -> Value {
