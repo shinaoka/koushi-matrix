@@ -51,6 +51,9 @@ fn the_request_path_never_calls_a_profile_or_grant_writer() {
         // #2133: the per-room wake policy is the owner's alone.
         "set_room_wake(",
         "agent_room_wake",
+        // D8: an account's sender list is the owner's alone.
+        "agent_wake_senders",
+        "apply_wake_senders(",
         // #2160: the state-write grant is the owner's.
         "set_state_namespaces(",
         "controller_narrow(",

@@ -155,7 +155,10 @@ impl MentionIntake {
     /// anything is stored. The allow-list is checked first: the policy never
     /// admits a sender the list refuses.
     pub(crate) async fn offer(&self, candidate: MentionCandidate) {
-        if !self.registry.sender_allowed(&candidate.sender) {
+        if !self
+            .registry
+            .sender_allowed(self.own_user_id.as_str(), &candidate.sender)
+        {
             return;
         }
         let policy = self

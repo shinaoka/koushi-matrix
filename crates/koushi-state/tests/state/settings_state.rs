@@ -231,7 +231,7 @@ fn show_room_and_member_changes_patch_is_rust_owned_and_persisted() {
         vec![
             AppEffect::PersistSettings {
                 request_id: 91,
-                values: state.settings.values.clone(),
+                values: Box::new(state.settings.values.clone()),
                 patch: Box::new(SettingsPatch {
                     display: Some(display_settings),
                     ..SettingsPatch::default()
@@ -443,7 +443,7 @@ fn notification_settings_patch_is_rust_owned_and_persisted() {
         vec![
             AppEffect::PersistSettings {
                 request_id: 77,
-                values: state.settings.values.clone(),
+                values: Box::new(state.settings.values.clone()),
                 patch: Box::new(SettingsPatch {
                     notifications: Some(notification_settings.clone()),
                     ..SettingsPatch::default()
@@ -486,7 +486,7 @@ fn code_block_wrap_patch_is_rust_owned_and_persisted() {
         vec![
             AppEffect::PersistSettings {
                 request_id: 78,
-                values: state.settings.values.clone(),
+                values: Box::new(state.settings.values.clone()),
                 patch: Box::new(SettingsPatch {
                     display: Some(display_settings.clone()),
                     ..SettingsPatch::default()
@@ -529,7 +529,7 @@ fn hide_redacted_patch_is_rust_owned_and_persisted() {
         vec![
             AppEffect::PersistSettings {
                 request_id: 79,
-                values: state.settings.values.clone(),
+                values: Box::new(state.settings.values.clone()),
                 patch: Box::new(SettingsPatch {
                     display: Some(display_settings.clone()),
                     ..SettingsPatch::default()
@@ -569,7 +569,7 @@ fn composer_math_mode_patch_is_rust_owned_and_persisted() {
         vec![
             AppEffect::PersistSettings {
                 request_id: 82,
-                values: state.settings.values.clone(),
+                values: Box::new(state.settings.values.clone()),
                 patch: Box::new(SettingsPatch {
                     composer: Some(composer_settings.clone()),
                     ..SettingsPatch::default()
@@ -608,7 +608,7 @@ fn image_upload_compression_patch_is_rust_owned_and_persisted() {
         vec![
             AppEffect::PersistSettings {
                 request_id: 80,
-                values: state.settings.values.clone(),
+                values: Box::new(state.settings.values.clone()),
                 patch: Box::new(SettingsPatch {
                     media: Some(media_settings.clone()),
                     ..SettingsPatch::default()
@@ -647,7 +647,7 @@ fn timeline_thread_root_order_patch_is_rust_owned_and_persisted() {
         vec![
             AppEffect::PersistSettings {
                 request_id: 88,
-                values: state.settings.values.clone(),
+                values: Box::new(state.settings.values.clone()),
                 patch: Box::new(SettingsPatch {
                     timeline: Some(timeline_settings.clone()),
                     ..SettingsPatch::default()
@@ -683,7 +683,7 @@ fn settings_update_is_optimistic_and_emits_a_persist_effect() {
         vec![
             AppEffect::PersistSettings {
                 request_id: 42,
-                values: state.settings.values.clone(),
+                values: Box::new(state.settings.values.clone()),
                 patch: Box::new(dark_theme_patch()),
             },
             AppEffect::EmitUiEvent(UiEvent::SettingsChanged),

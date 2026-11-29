@@ -112,7 +112,27 @@ impl MentionFeedRegistry {
             .wake_policy_for(user_id, room_id)
     }
 
-    pub fn sender_allowed(&self, sender: &str) -> bool {
+    /// Whether `sender` may wake `receiving_user_id`'s agent (D8).
+    ///
+    /// An account **with** its own list uses it, instead of the derived default
+    /// and the owner's global `added`; the owner's global `removed` still wins
+    /// over an entry, and the account never wakes itself. An account without a
+    /// list takes the device-wide set exactly as before. Read from the settings
+    /// cache per event, so an edit applies at once.
+    pub fn sender_allowed(&self, receiving_user_id: &str, sender: &str) -> bool {
+        {
+            let settings = self.settings.borrow();
+            if let Some(list) = settings.agent_accounts.wake_senders_for(receiving_user_id) {
+                return sender != receiving_user_id
+                    && list.iter().any(|listed| listed == sender)
+                    && !settings
+                        .mcp
+                        .allowed_senders
+                        .removed
+                        .iter()
+                        .any(|removed| removed == sender);
+            }
+        }
         self.allowed_senders().contains(sender)
     }
 }

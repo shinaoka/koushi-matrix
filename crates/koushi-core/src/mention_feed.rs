@@ -21,7 +21,9 @@
 //! outside the allow-list is never stored, so it never becomes a feed row. This
 //! guards the feed only; the room's own content stays readable through the
 //! other read tools. See [`koushi_state::MentionAllowedSenders`] for the
-//! derived default (the other signed-in accounts).
+//! derived default (the other signed-in accounts). An agent account the owner
+//! gave its own list (`AgentAccounts::wake_senders`, D8) uses that list instead,
+//! minus the owner's global `removed`, and never wakes itself.
 //!
 //! Which *messages* wake the agent is decided here too (#2133): the owner's
 //! per-room [`koushi_state::RoomWakePolicy`] (`all`, `mentions`, `none`) is read
@@ -623,3 +625,5 @@ fn new_generation() -> String {
 mod tests;
 #[cfg(test)]
 mod wake_policy_tests;
+#[cfg(test)]
+mod wake_senders_tests;
