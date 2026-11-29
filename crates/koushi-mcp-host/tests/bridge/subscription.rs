@@ -178,6 +178,8 @@ impl World {
                 message_kind: None,
                 mime_type: None,
                 size_bytes: None,
+                sender_device_id: None,
+                sender_trust: None,
             })
             .await;
         assert_eq!(outcome, koushi_core::mention_feed::RecordOutcome::Recorded);
@@ -204,6 +206,8 @@ impl World {
                 message_kind: None,
                 mime_type: None,
                 size_bytes: None,
+                sender_device_id: None,
+                sender_trust: None,
             })
             .await;
         assert_eq!(outcome, koushi_core::mention_feed::RecordOutcome::Recorded);
@@ -701,6 +705,8 @@ async fn a_feed_that_cannot_save_ends_the_subscription_account_unavailable() {
             message_kind: None,
             mime_type: None,
             size_bytes: None,
+            sender_device_id: None,
+            sender_trust: None,
         })
         .await;
     assert_eq!(outcome, koushi_core::mention_feed::RecordOutcome::Failed);
@@ -1205,6 +1211,8 @@ async fn record_image(world: &World, account: &str, event: &str) {
             message_kind: Some(koushi_core::mention_feed::MessageKind::Image),
             mime_type: Some("image/png".to_owned()),
             size_bytes: Some(2048),
+            sender_device_id: None,
+            sender_trust: None,
         })
         .await;
     assert_eq!(outcome, koushi_core::mention_feed::RecordOutcome::Recorded);
@@ -1304,5 +1312,99 @@ async fn get_attachment_follows_the_profiles_attachments_grant() {
             "{reply}"
         );
     }
+    world.shutdown().await;
+}
+
+/// A message row as the intake records it for a decrypted event: the sending
+/// device and the trust the E2EE layer judged at decryption.
+async fn record_from_device(
+    world: &World,
+    account: &str,
+    event: &str,
+    device: Option<&str>,
+    trust: Option<koushi_core::mention_feed::SenderTrust>,
+) {
+    let outcome = world
+        .feed(account)
+        .record(MentionCandidate {
+            room_id: "!room:example.invalid".to_owned(),
+            event_id: Some(event.to_owned()),
+            sender: "@someone:example.invalid".to_owned(),
+            timestamp_ms: koushi_core::mention_feed::now_ms(),
+            thread_root: None,
+            kind: MentionKind::Mention,
+            message_kind: None,
+            mime_type: None,
+            size_bytes: None,
+            sender_device_id: device.map(str::to_owned),
+            sender_trust: trust,
+        })
+        .await;
+    assert_eq!(outcome, koushi_core::mention_feed::RecordOutcome::Recorded);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_carries_the_sending_device_and_its_trust_and_an_old_row_has_neither() {
+    use koushi_core::mention_feed::SenderTrust;
+    let world = World::start().await;
+    let (id, secret) = world.profile(AGENT_A).await;
+    let mut conn = Conn::profiled(&world, &id, &secret).await;
+    sub_of(&conn.subscribe(None).await);
+
+    record_from_device(
+        &world,
+        AGENT_A,
+        "$trusted",
+        Some("DEVICEA"),
+        Some(SenderTrust::Verified),
+    )
+    .await;
+    record_from_device(
+        &world,
+        AGENT_A,
+        "$stolen",
+        Some("NEWDEVICE"),
+        Some(SenderTrust::Unverified),
+    )
+    .await;
+    record_from_device(&world, AGENT_A, "$clear", None, Some(SenderTrust::Unknown)).await;
+    // Written before the fields existed (or an invite): neither is present.
+    record_from_device(&world, AGENT_A, "$old", None, None).await;
+
+    let mut pushed = Vec::new();
+    while pushed.len() < 4 {
+        let frame = conn
+            .next_frame(Duration::from_secs(10))
+            .await
+            .expect("a push");
+        pushed.extend(frame["rows"].as_array().expect("rows").clone());
+    }
+    // The pull tool shows the same rows with the same fields.
+    let pulled = conn
+        .request(
+            "tools/call",
+            json!({"name":"wait_for_mentions","arguments":{"account_id": AGENT_A,
+                "timeout_ms": 1000, "cursor": world.feed(AGENT_A).cursor_for(0)}}),
+        )
+        .await;
+    let pulled = pulled["result"]["structuredContent"]["mentions"]
+        .as_array()
+        .expect("mentions")
+        .clone();
+    assert_eq!(pulled.len(), 4, "{pulled:?}");
+    for rows in [&pushed, &pulled] {
+        assert_eq!(rows[0]["sender_device_id"], "DEVICEA");
+        assert_eq!(rows[0]["sender_trust"], "verified");
+        assert_eq!(rows[1]["sender_device_id"], "NEWDEVICE");
+        assert_eq!(rows[1]["sender_trust"], "unverified");
+        assert!(rows[2].get("sender_device_id").is_none(), "{}", rows[2]);
+        assert_eq!(rows[2]["sender_trust"], "unknown");
+        for key in ["sender_device_id", "sender_trust"] {
+            assert!(rows[3].get(key).is_none(), "{key}: {}", rows[3]);
+        }
+    }
+    // A stolen token on a new device still wakes the agent: the allow-list
+    // matches the user id, and the trust is only carried, never filtered on.
+    assert_eq!(pushed[1]["event_id"], "$stolen");
     world.shutdown().await;
 }

@@ -14,6 +14,8 @@ fn candidate(event: &str, sender: &str) -> MentionCandidate {
         message_kind: None,
         mime_type: None,
         size_bytes: None,
+        sender_device_id: None,
+        sender_trust: None,
     }
 }
 
@@ -634,5 +636,86 @@ mod message_facts {
         assert_eq!(entry.message_kind, None);
         assert_eq!(entry.mime_type, None);
         assert_eq!(entry.size_bytes, None);
+    }
+}
+
+mod sender_trust {
+    use super::*;
+    use crate::mention_feed::intake::sender_facts_of;
+    use matrix_sdk::deserialized_responses::{
+        AlgorithmInfo, DeviceLinkProblem, EncryptionInfo, VerificationLevel, VerificationState,
+    };
+
+    fn info(state: VerificationState, device: Option<&str>) -> EncryptionInfo {
+        EncryptionInfo {
+            sender: matrix_sdk::ruma::owned_user_id!("@a:example.invalid"),
+            sender_device: device.map(|device| device.into()),
+            forwarder: None,
+            algorithm_info: AlgorithmInfo::MegolmV1AesSha2 {
+                curve25519_key: "k".to_owned(),
+                sender_claimed_keys: Default::default(),
+                session_id: None,
+            },
+            verification_state: state,
+        }
+    }
+
+    #[test]
+    fn a_verified_device_is_verified_and_names_its_device() {
+        let facts = sender_facts_of(Some(&info(VerificationState::Verified, Some("DEV"))));
+        assert_eq!(facts, (Some("DEV".to_owned()), SenderTrust::Verified));
+    }
+
+    #[test]
+    fn a_device_not_signed_by_a_verified_identity_is_unverified() {
+        for level in [
+            VerificationLevel::UnverifiedIdentity,
+            VerificationLevel::UnsignedDevice,
+            VerificationLevel::VerificationViolation,
+            VerificationLevel::MismatchedSender,
+        ] {
+            let facts = sender_facts_of(Some(&info(
+                VerificationState::Unverified(level.clone()),
+                Some("NEW"),
+            )));
+            assert_eq!(
+                facts,
+                (Some("NEW".to_owned()), SenderTrust::Unverified),
+                "{level:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unencrypted_event_or_an_unlinkable_device_is_unknown() {
+        assert_eq!(sender_facts_of(None), (None, SenderTrust::Unknown));
+        let unlinked = info(
+            VerificationState::Unverified(VerificationLevel::None(
+                DeviceLinkProblem::MissingDevice,
+            )),
+            None,
+        );
+        assert_eq!(
+            sender_facts_of(Some(&unlinked)),
+            (None, SenderTrust::Unknown)
+        );
+    }
+
+    #[tokio::test]
+    async fn the_fields_are_committed_and_a_row_written_before_them_still_loads() {
+        let feed = memory_feed();
+        let mut from_device = candidate("$d", "@a:x");
+        from_device.sender_device_id = Some("DEV".to_owned());
+        from_device.sender_trust = Some(SenderTrust::Verified);
+        feed.record(from_device).await;
+        let page = poll(&feed, None).await.expect("page");
+        assert_eq!(page.entries[0].sender_device_id.as_deref(), Some("DEV"));
+        assert_eq!(page.entries[0].sender_trust, Some(SenderTrust::Verified));
+
+        let old = r#"{"seq":1,"room_id":"!r:x","event_id":"$e","sender":"@a:x",
+            "timestamp_ms":5,"thread_root":null,"kind":"mention"}"#;
+        let entry: MentionEntry = serde_json::from_str(old).expect("a pre-change line loads");
+        assert_eq!(entry.sender_device_id, None);
+        assert_eq!(entry.sender_trust, None);
     }
 }

@@ -2077,6 +2077,18 @@ pub(crate) fn mention_row(
     if let Some(size) = entry.size_bytes {
         row["size_bytes"] = json!(size);
     }
+    // The sending device and the trust the E2EE layer judged when the event was
+    // decrypted (#2159), recorded at intake and never re-judged. A hint, not a
+    // verdict: the allow-list matched on the user id alone, so a row from an
+    // `unverified` or `unknown` device was still admitted. A consumer that
+    // starts jobs decides for itself whether to require `verified`. A stolen
+    // token on a new device shows as `unverified`; the device id is a label.
+    if let Some(device) = &entry.sender_device_id {
+        row["sender_device_id"] = json!(device);
+    }
+    if let Some(trust) = entry.sender_trust {
+        row["sender_trust"] = json!(trust.as_str());
+    }
     row
 }
 
