@@ -378,6 +378,15 @@ enum CoreCommandEnvelope {
             >,
         >,
     },
+    /// Room state read or custom-namespace write for an out-of-band caller
+    /// (#2160). Answered on the reply channel only; Core's policy decides a
+    /// write before anything is sent.
+    DirectRoomState {
+        request: crate::room_state::RoomStateRequest,
+        response: oneshot::Sender<
+            Result<crate::room_state::RoomStateResponse, crate::room_state::RoomStateFailure>,
+        >,
+    },
     /// One message read or action for an out-of-band caller (#1628). Answered
     /// on the reply channel only; no timeline actor, app action, or GUI event
     /// is produced.
@@ -428,6 +437,7 @@ impl CoreCommandEnvelope {
             Self::RetentionDiagnostics(_) => panic!("expected public command envelope"),
             Self::DirectSearch { .. } => panic!("expected public command envelope"),
             Self::DirectRoomMessages { .. }
+            | Self::DirectRoomState { .. }
             | Self::DirectMessageAction { .. }
             | Self::DirectComposerDraft { .. }
             | Self::DirectRecentActivity { .. }
@@ -2844,6 +2854,9 @@ impl AppActor {
                 from,
                 response,
             } => Box::pin(self.handle_direct_room_messages(room_id, limit, from, response)).await,
+            CoreCommandEnvelope::DirectRoomState { request, response } => {
+                Box::pin(self.handle_direct_room_state(request, response)).await
+            }
             CoreCommandEnvelope::DirectMessageAction { request, response } => {
                 Box::pin(self.handle_direct_message_action(request, response)).await
             }
@@ -3267,6 +3280,27 @@ impl AppActor {
         })
     }
 
+    async fn handle_direct_room_state(
+        &mut self,
+        request: crate::room_state::RoomStateRequest,
+        response: oneshot::Sender<
+            Result<crate::room_state::RoomStateResponse, crate::room_state::RoomStateFailure>,
+        >,
+    ) -> bool {
+        if response.is_closed() {
+            return false;
+        }
+        if is_ready_session_for_commands(&self.state.session) {
+            let _ = self
+                .account_actor
+                .send(AccountMessage::DirectRoomState { request, response })
+                .await;
+        } else {
+            let _ = response.send(Err(crate::room_state::RoomStateFailure::AccountInactive));
+        }
+        false
+    }
+
     async fn handle_direct_room_messages(
         &mut self,
         room_id: String,
@@ -3388,6 +3422,7 @@ impl AppActor {
             CoreCommandEnvelope::DirectSearch { .. }
             | CoreCommandEnvelope::DirectAttachment { .. }
             | CoreCommandEnvelope::DirectRoomMessages { .. }
+            | CoreCommandEnvelope::DirectRoomState { .. }
             | CoreCommandEnvelope::DirectMessageAction { .. }
             | CoreCommandEnvelope::DirectComposerDraft { .. }
             | CoreCommandEnvelope::DirectRecentActivity { .. }

@@ -506,6 +506,7 @@ impl CoreCommandHandle {
             | CoreCommandEnvelope::DirectSearch { .. }
             | CoreCommandEnvelope::DirectAttachment { .. }
             | CoreCommandEnvelope::DirectRoomMessages { .. }
+            | CoreCommandEnvelope::DirectRoomState { .. }
             | CoreCommandEnvelope::DirectMessageAction { .. }
             | CoreCommandEnvelope::DirectComposerDraft { .. }
             | CoreCommandEnvelope::DirectRecentActivity { .. }
@@ -604,6 +605,7 @@ impl CoreConnectionTestControl {
             CoreCommandEnvelope::DirectSearch { .. }
             | CoreCommandEnvelope::DirectAttachment { .. }
             | CoreCommandEnvelope::DirectRoomMessages { .. }
+            | CoreCommandEnvelope::DirectRoomState { .. }
             | CoreCommandEnvelope::DirectMessageAction { .. }
             | CoreCommandEnvelope::DirectComposerDraft { .. }
             | CoreCommandEnvelope::DirectRecentActivity { .. }
@@ -850,6 +852,26 @@ impl CoreConnection {
         result
             .await
             .map_err(|_| crate::direct_operations::RoomMessagesFailure::AccountInactive)?
+    }
+
+    /// Read a room's state, or write a custom-namespace state event, for an
+    /// out-of-band caller (#2160).
+    ///
+    /// The answer travels only on this caller's reply channel: no app action is
+    /// reduced and no `CoreEvent` is emitted. A write is decided by Core's
+    /// policy ([`crate::room_state::check_write`]) before anything is sent.
+    pub async fn room_state(
+        &self,
+        request: crate::room_state::RoomStateRequest,
+    ) -> Result<crate::room_state::RoomStateResponse, crate::room_state::RoomStateFailure> {
+        let (response, result) = oneshot::channel();
+        self.command_tx
+            .send(CoreCommandEnvelope::DirectRoomState { request, response })
+            .await
+            .map_err(|_| crate::room_state::RoomStateFailure::AccountInactive)?;
+        result
+            .await
+            .map_err(|_| crate::room_state::RoomStateFailure::AccountInactive)?
     }
 
     /// Run one direct (display-independent) message read or action (#1628).

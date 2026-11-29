@@ -127,6 +127,10 @@ pub(crate) struct Profile {
     /// The profile's own socket (#2156). A profile that has one is reached
     /// through it only: it has no secret, and the shared socket refuses it.
     pub(crate) socket: Option<ProfileSocket>,
+    /// The custom event-type namespaces the profile may write as room state
+    /// (#2160). Empty means the profile has no state-write grant at all. Owner
+    /// path only; Core decides what each entry may cover.
+    pub(crate) state_namespaces: Vec<String>,
     extra: Map<String, Value>,
 }
 
@@ -198,6 +202,14 @@ impl Store {
                         Some(socket) => row.insert("socket".to_owned(), socket.to_json()),
                         None => row.remove("socket"),
                     };
+                    if profile.state_namespaces.is_empty() {
+                        row.remove("state_namespaces");
+                    } else {
+                        row.insert(
+                            "state_namespaces".to_owned(),
+                            json!(profile.state_namespaces),
+                        );
+                    }
                     Value::Object(row)
                 }
             })
@@ -377,6 +389,21 @@ fn parse_row(value: Value) -> Result<Entry, ()> {
         None | Some(Value::Null) => None,
         Some(value) => Some(ProfileSocket::from_json(&value).ok_or(())?),
     };
+    // A damaged list is a damaged store: never "no namespaces", and never a
+    // namespace Core would refuse to grant.
+    let state_namespaces = match row.remove("state_namespaces") {
+        None => Vec::new(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .filter(|text| koushi_core::room_state::valid_namespace(text))
+                    .map(str::to_owned)
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or(())?,
+        Some(_) => return Err(()),
+    };
     Ok(Entry::Profile(Box::new(Profile {
         id,
         label,
@@ -387,6 +414,7 @@ fn parse_row(value: Value) -> Result<Entry, ()> {
         wake_budget,
         allowed_rooms,
         socket,
+        state_namespaces,
         extra: row,
     })))
 }
@@ -447,6 +475,9 @@ pub enum ProfileError {
     SocketPathInUse,
     /// The host could not bind the socket, so the profile was not created.
     SocketUnavailable,
+    /// A state namespace Core would not grant (a reserved prefix, a bad
+    /// shape), or too many.
+    InvalidNamespaces,
     /// A file could not be written.
     Io,
 }
@@ -624,6 +655,7 @@ pub(crate) fn create_with(
             wake_budget: WakeBudget::default(),
             allowed_rooms: AllowedRooms::default(),
             socket: socket.clone(),
+            state_namespaces: Vec::new(),
             extra: Map::new(),
         })));
         if save(data_dir, &loaded.store).is_err() {
@@ -778,6 +810,33 @@ pub(crate) fn set_allowed_rooms(
             return Err(ProfileError::NotFound);
         };
         profile.allowed_rooms = allowed.clone();
+        save(data_dir, &loaded.store).map_err(|_| ProfileError::Io)
+    })
+    .map_err(|_| ProfileError::Io)?
+}
+
+/// Stores the profile's state-write namespaces (#2160). Owner path only:
+/// nothing on the IPC reaches it, so the grant is the owner's and the list is
+/// never the caller's.
+pub(crate) fn set_state_namespaces(
+    data_dir: &Path,
+    id: &ProfileId,
+    namespaces: &[String],
+) -> Result<(), ProfileError> {
+    with_lock(data_dir, || {
+        let mut loaded = load(data_dir);
+        if !loaded.writable() {
+            return Err(ProfileError::StoreUnusable(loaded.status));
+        }
+        let Some(Entry::Profile(profile)) = loaded
+            .store
+            .entries
+            .iter_mut()
+            .find(|entry| matches!(entry, Entry::Profile(profile) if &profile.id == id))
+        else {
+            return Err(ProfileError::NotFound);
+        };
+        profile.state_namespaces = namespaces.to_vec();
         save(data_dir, &loaded.store).map_err(|_| ProfileError::Io)
     })
     .map_err(|_| ProfileError::Io)?

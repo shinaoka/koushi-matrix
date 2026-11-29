@@ -2755,6 +2755,44 @@ exactly that file gives the container that profile and nothing more.
   socket of any owner and mode, because inside a container the uid is whatever
   the mapping makes it and the host chose the file.
 
+### Room state (#2160, host side)
+
+A broker publishes its labels, free slots, paused flag and queue length as room
+state, and agents read them to choose where to run a job. Three tools serve it:
+`get_room_state`, `list_room_state` and `set_room_state`.
+
+- **Reading** (`get_room_state`, `list_room_state`) works in any room the
+  account has joined, under the `read` permission, like the other reads. It
+  returns the current value from the account's synced state (no history), at
+  most 200 events per list (`truncated` says more exist), and is not restricted
+  by namespace. A room that is not joined is `room_not_found`.
+- **Writing** (`set_room_state`) is for **custom event types only**, and Core
+  decides, not the caller. The profile row holds the owner's `state_namespaces`
+  (`ConsentBroker::set_state_namespaces`, an owner path like the grants; no IPC
+  method reaches it and the call carries no argument that names one). A write is
+  refused as `not_permitted` with a stable reason, before anything is sent:
+  `state_write_not_granted` (no namespace listed, or an unprofiled client),
+  `reserved_event_type` (`m.*`, `org.matrix.*`, `im.vector.*`, `io.element.*`
+  and the bare `m`, case-insensitive), `namespace_not_allowed` (a valid custom
+  type no namespace covers), `room_not_allowed` (the profile's allowed rooms
+  still apply, #2157) and `homeserver_forbidden` (the homeserver's power levels
+  still apply). The reserved check runs before the owner's list is read, so no
+  list can allow `m.room.member`, `m.room.power_levels`, `m.room.encryption` or
+  anything else another member or client depends on; the owner cannot even list
+  such a namespace (`ProfileError::InvalidNamespaces`), and a stored list that
+  does is a damaged store. A namespace is a reverse-DNS prefix ending `.*`
+  (`org.example.swarm.*`, matches types below it, not the bare prefix) or one
+  exact type, lower-case labels, at least two. Content must be a JSON object of
+  at most 16 KiB. The grant is its own, not one of the five permissions, so the
+  approval dialog cannot add it. The send-admission lock (#2165) applies.
+- **Room state is not encrypted**, whatever the room's encryption: every member
+  and the homeserver can read what is written. Nothing secret belongs in it. The
+  tool descriptions and the help page say so.
+- **Not done here:** a wake row of a new kind `state` when an allowed type
+  changes. It is a separate feature with its own budget and allow-list
+  questions, so it is a follow-up. Today a consumer reads state with the tools
+  above when a wake row tells it to look.
+
 ### Wake budget (#2155, host side)
 
 A loop guard Core owns and an agent cannot change: the allow-list and explicit

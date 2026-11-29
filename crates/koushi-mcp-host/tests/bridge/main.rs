@@ -11,6 +11,7 @@ mod message_actions;
 mod profile_socket;
 mod profiles;
 mod protocol_handshake;
+mod room_state;
 mod send_admission;
 mod send_attachments;
 mod spaces;

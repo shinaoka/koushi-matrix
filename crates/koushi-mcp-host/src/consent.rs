@@ -1005,6 +1005,36 @@ impl ConsentBroker {
         Ok(())
     }
 
+    /// Sets the namespaces the profile may write as room state (owner path,
+    /// #2160). Empty withdraws the grant. Each entry must be something Core
+    /// would grant (`koushi_core::room_state::valid_namespace`): `m.*` and the
+    /// other reserved prefixes can never be listed. Nothing on the IPC reaches
+    /// it, and the next write checks the row afresh.
+    pub async fn set_state_namespaces(
+        &self,
+        id: &ProfileId,
+        namespaces: Vec<String>,
+    ) -> Result<(), ProfileError> {
+        let mut namespaces = namespaces;
+        namespaces.sort();
+        namespaces.dedup();
+        if namespaces.len() > koushi_core::room_state::MAX_NAMESPACES
+            || !namespaces
+                .iter()
+                .all(|pattern| koushi_core::room_state::valid_namespace(pattern))
+        {
+            return Err(ProfileError::InvalidNamespaces);
+        }
+        let _writer = self.writer.lock().await;
+        let data_dir = self.data_dir.clone();
+        let id = id.clone();
+        tokio::task::spawn_blocking(move || {
+            profiles::set_state_namespaces(&data_dir, &id, &namespaces)
+        })
+        .await
+        .map_err(|_| ProfileError::Io)?
+    }
+
     /// Creates the controller credential for the host daemon (owner path,
     /// #2157), replacing any earlier one. The secret is written once to the
     /// returned file. Nothing on the IPC reaches this.

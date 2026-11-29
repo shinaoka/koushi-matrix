@@ -47,6 +47,9 @@ pub(crate) const TOOLS: &[&str] = &[
     "send_thread_reply",
     "draft_message",
     "get_draft",
+    "get_room_state",
+    "list_room_state",
+    "set_room_state",
 ];
 
 /// What a profiled connection may do at all, checked before any tool runs and
@@ -201,6 +204,9 @@ pub(crate) async fn dispatch_tool_call(
         "send_thread_reply" => send_thread_reply(shared, client, &arguments).await,
         "draft_message" => draft_message(shared, client, &arguments).await,
         "get_draft" => get_draft(shared, client, &arguments).await,
+        "get_room_state" => get_room_state(shared, client, &arguments).await,
+        "list_room_state" => list_room_state(shared, client, &arguments).await,
+        "set_room_state" => set_room_state(shared, client, &arguments).await,
         other => Err(WireError::new(
             ErrorCode::Unsupported,
             format!("unknown tool: {other}"),
@@ -787,6 +793,231 @@ fn client_request_id(arguments: &Value) -> Result<&str, WireError> {
         ));
     }
     Ok(id)
+}
+
+/// `state_key` of a room-state call: empty when omitted, a string otherwise.
+fn state_key_argument(arguments: &Value) -> Result<String, WireError> {
+    match arguments.get("state_key") {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(key)) => Ok(key.clone()),
+        Some(_) => Err(WireError::new(
+            ErrorCode::Unsupported,
+            "state_key must be a string",
+        )),
+    }
+}
+
+fn room_state_failure(failure: koushi_core::room_state::RoomStateFailure) -> WireError {
+    use koushi_core::room_state::RoomStateFailure as Failure;
+    match failure {
+        Failure::AccountInactive => {
+            WireError::new(ErrorCode::AccountUnavailable, "account is not signed in")
+        }
+        Failure::RoomNotFound => WireError::new(ErrorCode::RoomNotFound, "the room is not joined"),
+        Failure::Refused(refusal) => WireError::with_reason(
+            ErrorCode::NotPermitted,
+            refusal.reason(),
+            match refusal {
+                koushi_core::room_state::RoomStateRefusal::ReservedEventType => {
+                    "m.* and other protocol event types can never be written; nothing was sent"
+                }
+                koushi_core::room_state::RoomStateRefusal::OutsideNamespace => {
+                    "that event type is outside the namespaces the owner allowed for this profile; nothing was sent"
+                }
+                _ => "the state event is not acceptable; nothing was sent",
+            },
+        ),
+        Failure::Forbidden => WireError::with_reason(
+            ErrorCode::NotPermitted,
+            "homeserver_forbidden",
+            "the homeserver refused: this account's power level does not allow that state event",
+        ),
+        Failure::Unavailable => WireError::new(
+            ErrorCode::Internal,
+            "Koushi could not complete the room state operation",
+        ),
+    }
+}
+
+fn state_event_json(event: &koushi_core::room_state::RoomStateEvent) -> Value {
+    json!({
+        "type": event.event_type,
+        "state_key": event.state_key,
+        "sender": event.sender,
+        "event_id": event.event_id,
+        "origin_server_ts": event.origin_server_ts,
+        "content": event.content,
+    })
+}
+
+/// Reads one room state event (#2160). Any joined room, like other reads.
+async fn get_room_state(
+    shared: &Shared,
+    client: &ClientIdentity,
+    arguments: &Value,
+) -> Result<Value, WireError> {
+    let account_id = required_account_id(arguments)?;
+    let room_id = required_argument(arguments, "room_id")?.to_owned();
+    let event_type = required_argument(arguments, "type")?.to_owned();
+    let state_key = state_key_argument(arguments)?;
+    let connection = authorize(
+        shared,
+        client,
+        &account_id,
+        Need::Read,
+        ConsentContext::default(),
+    )
+    .await?;
+    let response = connection
+        .room_state(koushi_core::room_state::RoomStateRequest::Get {
+            room_id: room_id.clone(),
+            event_type: event_type.clone(),
+            state_key: state_key.clone(),
+        })
+        .await
+        .map_err(room_state_failure)?;
+    // The account can be signed out or locked while the read ran.
+    ready_account_key(&connection.snapshot().session)?;
+    let koushi_core::room_state::RoomStateResponse::Event(event) = response else {
+        return Err(WireError::new(
+            ErrorCode::Internal,
+            "Koushi answered a different request",
+        ));
+    };
+    Ok(json!({
+        "room_id": room_id,
+        "type": event_type,
+        "state_key": state_key,
+        "event": event.as_ref().map(state_event_json),
+    }))
+}
+
+/// Lists the room state events of one type (#2160).
+async fn list_room_state(
+    shared: &Shared,
+    client: &ClientIdentity,
+    arguments: &Value,
+) -> Result<Value, WireError> {
+    let account_id = required_account_id(arguments)?;
+    let room_id = required_argument(arguments, "room_id")?.to_owned();
+    let event_type = required_argument(arguments, "type")?.to_owned();
+    let connection = authorize(
+        shared,
+        client,
+        &account_id,
+        Need::Read,
+        ConsentContext::default(),
+    )
+    .await?;
+    let response = connection
+        .room_state(koushi_core::room_state::RoomStateRequest::List {
+            room_id: room_id.clone(),
+            event_type: event_type.clone(),
+        })
+        .await
+        .map_err(room_state_failure)?;
+    ready_account_key(&connection.snapshot().session)?;
+    let koushi_core::room_state::RoomStateResponse::Events { events, truncated } = response else {
+        return Err(WireError::new(
+            ErrorCode::Internal,
+            "Koushi answered a different request",
+        ));
+    };
+    Ok(json!({
+        "room_id": room_id,
+        "type": event_type,
+        "events": events.iter().map(state_event_json).collect::<Vec<_>>(),
+        "truncated": truncated,
+    }))
+}
+
+/// The namespaces this connection may write room state in, from the profile
+/// row (#2160). Only a profile can hold the grant: an unprofiled client has no
+/// row, and a profile whose owner listed nothing has none either. The list is
+/// the owner's; nothing the caller sends reaches it.
+fn state_write_namespaces(
+    shared: &Shared,
+    client: &ClientIdentity,
+) -> Result<Vec<String>, WireError> {
+    let not_granted = || {
+        WireError::with_reason(
+            ErrorCode::NotPermitted,
+            "state_write_not_granted",
+            "the owner has not allowed this profile to write room state; nothing was sent",
+        )
+    };
+    let GrantSubject::Profile(id) = client.subject() else {
+        return Err(not_granted());
+    };
+    let Some(profile) = crate::profiles::lookup(shared.broker.data_dir(), id) else {
+        return Err(crate::consent::profile_revoked());
+    };
+    if profile.state_namespaces.is_empty() {
+        return Err(not_granted());
+    }
+    Ok(profile.state_namespaces)
+}
+
+/// Sets one custom-namespace state event (#2160). Needs the owner's namespace
+/// grant (its own, not one of the five permissions, so no dialog can add it),
+/// the profile's allowed rooms still apply, and Core refuses `m.*` and anything
+/// outside the namespaces before anything is sent.
+async fn set_room_state(
+    shared: &Shared,
+    client: &ClientIdentity,
+    arguments: &Value,
+) -> Result<Value, WireError> {
+    let account_id = required_account_id(arguments)?;
+    let room_id = required_argument(arguments, "room_id")?.to_owned();
+    let event_type = required_argument(arguments, "type")?.to_owned();
+    let state_key = state_key_argument(arguments)?;
+    let content = match arguments.get("content") {
+        Some(content) if content.is_object() => content.clone(),
+        _ => {
+            return Err(WireError::new(
+                ErrorCode::Unsupported,
+                "content must be a JSON object",
+            ));
+        }
+    };
+    let allowed_namespaces = state_write_namespaces(shared, client)?;
+    let connection = account_connection(&shared.accounts, &account_id)?;
+    ensure_room_allowed(shared, client, &account_id, &room_id)?;
+    ready_account_key(&connection.snapshot().session)?;
+    if !connection.snapshot().conversation_access().send_admitted {
+        return Err(send_not_admitted());
+    }
+    let operation = connection.begin_navigation_operation(
+        koushi_diagnostics::NavigationCause::DirectSend,
+        koushi_diagnostics::NavigationOrigin::Mcp,
+    );
+    let result = async {
+        let response = connection
+            .room_state(koushi_core::room_state::RoomStateRequest::Set {
+                room_id: room_id.clone(),
+                event_type: event_type.clone(),
+                state_key: state_key.clone(),
+                content,
+                allowed_namespaces,
+            })
+            .await
+            .map_err(room_state_failure)?;
+        let koushi_core::room_state::RoomStateResponse::Set { event_id } = response else {
+            return Err(WireError::new(
+                ErrorCode::Internal,
+                "Koushi answered a different request",
+            ));
+        };
+        Ok(json!({
+            "room_id": room_id,
+            "type": event_type,
+            "state_key": state_key,
+            "event_id": event_id,
+        }))
+    }
+    .await;
+    operation.finish(result.is_ok());
+    result
 }
 
 /// Reads one message-like event by id for an out-of-band caller (#1628).

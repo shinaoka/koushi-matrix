@@ -48,6 +48,8 @@ fn the_request_path_never_calls_a_profile_or_grant_writer() {
         // connection. The controller's methods live in `controller.rs`, which
         // the connection loop enters only for a controller hello.
         "set_allowed_rooms(",
+        // #2160: the state-write grant is the owner's.
+        "set_state_namespaces(",
         "controller_narrow(",
         "controller_clear(",
         "create_controller(",
