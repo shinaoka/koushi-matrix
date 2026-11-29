@@ -33,6 +33,9 @@ pub struct AppBackend {
     endpoint_path: std::path::PathBuf,
     client_info: ClientInfo,
     profile: Option<crate::wire::ProfileHello>,
+    /// One profile's own socket (#2156). When set it replaces the endpoint file
+    /// and the secret: the socket is the credential.
+    profile_socket: Option<std::path::PathBuf>,
     client: tokio::sync::Mutex<Option<crate::ipc::Client>>,
 }
 
@@ -42,6 +45,7 @@ impl AppBackend {
             endpoint_path: endpoint_path.into(),
             client_info,
             profile: None,
+            profile_socket: None,
             client: tokio::sync::Mutex::new(None),
         }
     }
@@ -56,6 +60,16 @@ impl AppBackend {
     }
 }
 
+impl AppBackend {
+    /// Connects over one profile's own socket (#2156), with no token and no
+    /// secret.
+    #[must_use]
+    pub fn with_profile_socket(mut self, socket: impl Into<std::path::PathBuf>) -> Self {
+        self.profile_socket = Some(socket.into());
+        self
+    }
+}
+
 impl Backend for AppBackend {
     fn call<'a>(
         &'a self,
@@ -65,14 +79,19 @@ impl Backend for AppBackend {
         Box::pin(async move {
             let mut guard = self.client.lock().await;
             if guard.is_none() {
-                *guard = Some(
-                    crate::ipc::connect_with_profile(
-                        &self.endpoint_path,
-                        self.client_info.clone(),
-                        self.profile.clone(),
-                    )
-                    .await?,
-                );
+                *guard = Some(match &self.profile_socket {
+                    Some(socket) => {
+                        crate::ipc::connect_profile_socket(socket, self.client_info.clone()).await?
+                    }
+                    None => {
+                        crate::ipc::connect_with_profile(
+                            &self.endpoint_path,
+                            self.client_info.clone(),
+                            self.profile.clone(),
+                        )
+                        .await?
+                    }
+                });
             }
             let client = guard.as_mut().expect("client was just connected");
             match client.call(method, params).await {

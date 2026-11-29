@@ -72,6 +72,44 @@ impl ProfileGrants {
     }
 }
 
+/// Where a profile's own socket is (#2156) and who may open it.
+///
+/// The host binds exactly this one path for the profile and serves only that
+/// profile on it, so bind-mounting the file gives a container that profile and
+/// nothing else. The file is created `0600`, or `0660` owned by `group` when
+/// the owner names one (a numeric gid; the host does not resolve names).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProfileSocket {
+    pub path: PathBuf,
+    pub group: Option<u32>,
+}
+
+impl ProfileSocket {
+    /// The permission bits the socket file is created with.
+    pub fn mode(&self) -> u32 {
+        if self.group.is_some() { 0o660 } else { 0o600 }
+    }
+
+    fn to_json(&self) -> Value {
+        let mut object = Map::new();
+        object.insert("path".to_owned(), json!(self.path.to_string_lossy()));
+        if let Some(group) = self.group {
+            object.insert("group".to_owned(), json!(group));
+        }
+        Value::Object(object)
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        let object = value.as_object()?;
+        let path = PathBuf::from(object.get("path")?.as_str()?);
+        let group = match object.get("group") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(u32::try_from(value.as_u64()?).ok()?),
+        };
+        path.is_absolute().then_some(Self { path, group })
+    }
+}
+
 /// One stored profile. The verifier is not secret-equivalent but is still kept
 /// out of `Debug`.
 #[derive(Clone, PartialEq)]
@@ -86,6 +124,9 @@ pub(crate) struct Profile {
     pub(crate) wake_budget: WakeBudget,
     /// Where the profile may write (#2157); empty means no restriction.
     pub(crate) allowed_rooms: AllowedRooms,
+    /// The profile's own socket (#2156). A profile that has one is reached
+    /// through it only: it has no secret, and the shared socket refuses it.
+    pub(crate) socket: Option<ProfileSocket>,
     extra: Map<String, Value>,
 }
 
@@ -153,6 +194,10 @@ impl Store {
                     row.insert("created_at_ms".to_owned(), json!(profile.created_at_ms));
                     row.insert("wake_budget".to_owned(), profile.wake_budget.to_json());
                     row.insert("allowed_rooms".to_owned(), profile.allowed_rooms.to_json());
+                    match &profile.socket {
+                        Some(socket) => row.insert("socket".to_owned(), socket.to_json()),
+                        None => row.remove("socket"),
+                    };
                     Value::Object(row)
                 }
             })
@@ -326,6 +371,12 @@ fn parse_row(value: Value) -> Result<Entry, ()> {
         None => AllowedRooms::default(),
         Some(value) => AllowedRooms::from_json(&value).ok_or(())?,
     };
+    // A damaged socket is a damaged store: it must not turn a socket-only
+    // profile into one the shared socket can reach.
+    let socket = match row.remove("socket") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(ProfileSocket::from_json(&value).ok_or(())?),
+    };
     Ok(Entry::Profile(Box::new(Profile {
         id,
         label,
@@ -335,6 +386,7 @@ fn parse_row(value: Value) -> Result<Entry, ()> {
         created_at_ms,
         wake_budget,
         allowed_rooms,
+        socket,
         extra: row,
     })))
 }
@@ -389,6 +441,12 @@ pub enum ProfileError {
     InvalidBudget,
     /// Allowed rooms with an id that is not a room id, or too many.
     InvalidAllowedRooms,
+    /// The socket path is not absolute, or is the shared socket.
+    InvalidSocketPath,
+    /// Another profile already has that socket path.
+    SocketPathInUse,
+    /// The host could not bind the socket, so the profile was not created.
+    SocketUnavailable,
     /// A file could not be written.
     Io,
 }
@@ -398,7 +456,11 @@ pub enum ProfileError {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CreatedProfile {
     pub profile_id: ProfileId,
+    /// For a profile on its own socket (`socket_path` is set) no secret exists
+    /// and this path names a file that does not exist.
     pub secret_path: PathBuf,
+    /// The profile's own socket, when it has one (#2156).
+    pub socket_path: Option<PathBuf>,
 }
 
 /// How long an owner action waits for the store lock before giving up.
@@ -470,6 +532,7 @@ fn write_secret_file(path: &Path, secret: &str) -> std::io::Result<()> {
 /// without a secret the plugin can read), then the baseline, then the verifier
 /// row. A crash after the file leaves an orphan that authenticates nothing and
 /// [`sweep_orphans`] removes. A failure after the file removes it again.
+#[cfg(test)]
 pub(crate) fn create(
     data_dir: &Path,
     label: &str,
@@ -478,6 +541,35 @@ pub(crate) fn create(
     baseline: Option<Baseline>,
     now_ms: u64,
 ) -> Result<CreatedProfile, ProfileError> {
+    create_with(data_dir, label, account_id, grants, baseline, now_ms, None)
+}
+
+/// [`create`], optionally on a profile socket (#2156). A socket profile gets
+/// no secret file: the verifier row holds the digest of a secret that was
+/// never written anywhere, so nothing can authenticate it on the shared socket.
+pub(crate) fn create_with(
+    data_dir: &Path,
+    label: &str,
+    account_id: &str,
+    grants: ProfileGrants,
+    baseline: Option<Baseline>,
+    now_ms: u64,
+    socket: Option<ProfileSocket>,
+) -> Result<CreatedProfile, ProfileError> {
+    if let Some(socket) = &socket
+        && (!socket.path.is_absolute()
+            || socket.path == PathBuf::from(endpoint::transport_path(data_dir)))
+    {
+        return Err(ProfileError::InvalidSocketPath);
+    }
+    // Something that is not a socket is never replaced; refuse before a row exists.
+    #[cfg(unix)]
+    if let Some(socket) = &socket {
+        use std::os::unix::fs::FileTypeExt;
+        if std::fs::symlink_metadata(&socket.path).is_ok_and(|meta| !meta.file_type().is_socket()) {
+            return Err(ProfileError::InvalidSocketPath);
+        }
+    }
     let label = crate::consent::sanitize(label.trim(), LABEL_CHARS);
     if label.trim().is_empty() {
         return Err(ProfileError::InvalidLabel);
@@ -494,9 +586,19 @@ pub(crate) fn create(
         if !loaded.writable() {
             return Err(ProfileError::StoreUnusable(loaded.status));
         }
-        endpoint::ensure_private_dir(&secret_dir(data_dir)).map_err(|_| ProfileError::Io)?;
+        if let Some(socket) = &socket
+            && loaded
+                .store
+                .profiles()
+                .any(|other| other.socket.as_ref().is_some_and(|s| s.path == socket.path))
+        {
+            return Err(ProfileError::SocketPathInUse);
+        }
         let secret_file = secret_path(data_dir, &id);
-        write_secret_file(&secret_file, &secret).map_err(|_| ProfileError::Io)?;
+        if socket.is_none() {
+            endpoint::ensure_private_dir(&secret_dir(data_dir)).map_err(|_| ProfileError::Io)?;
+            write_secret_file(&secret_file, &secret).map_err(|_| ProfileError::Io)?;
+        }
 
         let cleanup = || {
             let _ = std::fs::remove_file(secret_path(data_dir, &id));
@@ -521,6 +623,7 @@ pub(crate) fn create(
             created_at_ms: now_ms,
             wake_budget: WakeBudget::default(),
             allowed_rooms: AllowedRooms::default(),
+            socket: socket.clone(),
             extra: Map::new(),
         })));
         if save(data_dir, &loaded.store).is_err() {
@@ -530,6 +633,7 @@ pub(crate) fn create(
         Ok(CreatedProfile {
             profile_id: id.clone(),
             secret_path: secret_file,
+            socket_path: socket.map(|socket| socket.path),
         })
     })
     .map_err(|_| ProfileError::Io)?
@@ -545,6 +649,7 @@ pub(crate) fn revoke(data_dir: &Path, id: &ProfileId) -> Result<bool, ProfileErr
             return Err(ProfileError::StoreUnusable(loaded.status));
         }
         let before = loaded.store.entries.len();
+        let socket = loaded.store.find(id).and_then(|row| row.socket.clone());
         loaded
             .store
             .entries
@@ -553,13 +658,46 @@ pub(crate) fn revoke(data_dir: &Path, id: &ProfileId) -> Result<bool, ProfileErr
         if removed {
             save(data_dir, &loaded.store).map_err(|_| ProfileError::Io)?;
         }
-        Ok(removed)
+        Ok((removed, socket))
     })
     .map_err(|_| ProfileError::Io)??;
+    let (removed, socket) = removed;
+    // The row is gone, so no new connection authenticates. The socket file goes
+    // next, so nothing new can even connect.
+    if let Some(socket) = socket {
+        remove_socket_file(&socket.path);
+    }
     let _ = std::fs::remove_file(secret_path(data_dir, id));
     sync_dir(&secret_dir(data_dir));
     profile_state::remove(data_dir, id);
     Ok(removed)
+}
+
+/// Every profile that has its own socket, or `None` when the store cannot be
+/// read: a caller keeps what it has rather than treat that as "all revoked".
+pub(crate) fn socket_rows(data_dir: &Path) -> Option<Vec<(ProfileId, ProfileSocket)>> {
+    let loaded = load(data_dir);
+    (loaded.status == StoreStatus::Ok || loaded.status == StoreStatus::Missing).then(|| {
+        loaded
+            .store
+            .profiles()
+            .filter_map(|profile| Some((profile.id.clone(), profile.socket.clone()?)))
+            .collect()
+    })
+}
+
+/// Removes `path` only when it is a socket. A path the owner pointed at some
+/// other file is never deleted.
+pub(crate) fn remove_socket_file(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_socket()) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// Turns one permission of a profile on or off. The account must be the one
@@ -695,7 +833,13 @@ pub(crate) fn authenticate(data_dir: &Path, presented_id: &str, secret: &str) ->
     });
     let expected = row.as_ref().map_or(dummy, |row| &row.verifier);
     let matched = endpoint::constant_time_eq(&digest(secret), expected);
-    if matched { row } else { None }
+    // A profile on its own socket is reached through that socket only (#2156);
+    // the shared socket never serves it, whatever is presented.
+    if matched && row.as_ref().is_some_and(|row| row.socket.is_none()) {
+        row
+    } else {
+        None
+    }
 }
 
 /// Records a rejected profile connection: a token-only diagnostic (never the

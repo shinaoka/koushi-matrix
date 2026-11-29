@@ -478,6 +478,37 @@ What to expect:
 - Permission prompts are not relayed: an unattended session needs a permission
   policy that lets it use the Koushi tools without asking.
 
+## Run an agent in a container (one socket per profile)
+
+For an agent that runs in a container while Koushi runs on the host, give the
+profile its own socket instead of the connection secret. The host binds one
+Unix socket per profile; mount that one file into the container and nothing
+else. The container then holds no token, no secret and no other profile's
+socket, and a connection on the file is that profile: it reaches only the
+profile's bound account, with the profile's permissions and allowed rooms.
+
+In the container, start the plugin with the socket path:
+
+```
+koushi-mcp --profile-socket /run/koushi/agent.sock
+```
+
+What the mounted socket allows is exactly what the profile allows. Anyone who
+can open the file on the host can use it, so set its mode: `0600` (owner only,
+the default) or `0660` with a group you name. Revoking the profile removes the
+socket and closes open connections.
+
+### Does a bind-mounted socket work?
+
+Checked on the maintainer's machine on 2026-11-29. Only the first row was
+checked; the other two are expectations, not results.
+
+| Runtime | Result | Limits |
+| --- | --- | --- |
+| Docker Desktop on macOS 29.4.3 | **Works**, checked: a `0600` socket created by a host process was reached from a root container through a bind mount. | Mount the socket **file**, not its directory: connecting through a mounted directory failed with `Operation not supported`. A file mount kept working after the host removed and re-created the socket (a Koushi restart). |
+| Docker Engine on Linux | **Not checked.** Expected to work: the container connects to the host socket by path. | The file mode must allow the container's uid (after any user-namespace mapping): `0600` works for the same uid only, otherwise use `0660` and a group the container user belongs to. A file mount follows the original inode, so after a Koushi restart re-create the container, or mount a directory that holds only that socket. |
+| gVisor (`runsc`) on Linux | **Not checked.** | gVisor can refuse host Unix sockets unless the sandbox is started with host-UDS support (`--host-uds`); verify before relying on it. Same mode and mapping limits as Docker Engine. |
+
 ## Limitations
 
 - `read_room_messages` decrypts each page before returning it. A message this

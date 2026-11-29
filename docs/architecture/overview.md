@@ -2705,6 +2705,56 @@ until the settings UI lands, so the path is reachable only through the Rust API.
   what an honest plugin is allowed to do; it does not stop a malicious or
   prompt-injected agent from reading another profile's secret file.
 
+### One socket per profile (#2156, host side)
+
+For an agent that runs in a container with Koushi on the host. A profile created
+with a socket path (`ConsentBroker::create_profile_with_socket`) is served on
+that path and nowhere else. The host binds one file per profile, so bind-mounting
+exactly that file gives the container that profile and nothing more.
+
+- **The file is the credential.** A connection on a profile's socket *is* that
+  profile: the hello carries no token (the container has no `endpoint.json`) and
+  no secret, and neither is read. No secret file is written for the profile and
+  the shared socket refuses it (`unauthorized/profile_secret`, whatever is
+  presented), so there is nothing to copy out of the container that works
+  elsewhere. Protocol 2 only.
+- **Mode and group.** The owner sets the path when creating the profile. The
+  file is created `0600`, or `0660` owned by a numeric gid the owner names (the
+  host does not resolve group names). It is bound in a private `0700` staging
+  directory beside the final path, given its mode and group there, and renamed
+  into place, so it is never reachable with wider access than configured. A
+  path must be absolute, not the shared socket, not another profile's, and not
+  an existing file that is not a socket (never replaced).
+- **What the container can reach.** The one mounted socket and, through it, the
+  bound account of that profile with the profile's grants and allowed rooms. It
+  cannot name another profile (a hello that carries another profile's id, or a
+  controller credential, is refused `unauthorized/profile_socket` and closed;
+  the profile's own id is accepted and its secret ignored), cannot reach the
+  owner's account or any other (`not_permitted/profile_account`, identical for
+  an account that exists and one that does not), cannot create, widen or
+  rebind any profile or grant (no IPC method exists), and cannot connect after
+  revocation.
+- **What an attacker holding the mounted socket can do.** Exactly what the
+  profile can: read and send within its grants and rooms, hold the push
+  subscription (the real plugin then gets `profile_busy`), and acknowledge
+  wake cursors. Nothing outlives the owner's revoke: revoking deletes the row,
+  removes the socket file, closes every open connection and ends a
+  subscription with `unauthorized/profile_revoked`. This is containment of
+  *what the agent can reach*, not isolation from the host: any host process
+  that can open the file (per its mode) can use it, which is what the mode is
+  for.
+- **Lifecycle.** The bridge binds every profile's socket at start, create binds
+  before it returns (a socket that cannot be bound fails the create and keeps
+  no row), revoke removes it before it returns, and the sweeper reconciles with
+  the store, so a profile created or revoked by another process follows within
+  a sweep. A socket whose file was replaced by a later bridge is not removed by
+  an earlier one (inode check). Windows has no per-profile pipe; the shared
+  pipe serves its profiles.
+- **Launcher.** `koushi-mcp --profile-socket <path>` (or
+  `KOUSHI_PROFILE_SOCKET`) needs no endpoint file, token or secret. It accepts a
+  socket of any owner and mode, because inside a container the uid is whatever
+  the mapping makes it and the host chose the file.
+
 ### Wake budget (#2155, host side)
 
 A loop guard Core owns and an agent cannot change: the allow-list and explicit

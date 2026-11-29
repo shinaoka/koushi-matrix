@@ -137,7 +137,8 @@ impl World {
         let channel = Box::new(ChannelRunner {
             endpoint_path,
             client_info,
-            profile: self.profile.clone(),
+            profile: Some(self.profile.clone()),
+            profile_socket: None,
             backend: backend.clone(),
         }) as Box<dyn ChannelFeed>;
         let (stdin, server_in) = tokio::io::duplex(64 * 1024);
