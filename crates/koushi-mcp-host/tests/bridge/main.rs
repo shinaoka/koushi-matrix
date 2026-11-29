@@ -1,4 +1,5 @@
 mod account_admission;
+mod allowed_rooms;
 mod bridge_accounts;
 mod bridge_lifecycle;
 mod claude_channel;

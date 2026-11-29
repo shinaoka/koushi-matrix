@@ -99,7 +99,26 @@ pub async fn connect_with_profile(
     client: ClientInfo,
     profile: Option<ProfileHello>,
 ) -> Result<Client, WireError> {
-    let requested = if profile.is_some() {
+    connect_with_credentials(path, client, profile, None).await
+}
+
+/// Connects as a host controller (#2157): the daemon that starts and stops
+/// agent containers narrows a profile's allowed rooms for a job with it.
+pub async fn connect_as_controller(
+    path: &Path,
+    client: ClientInfo,
+    controller: ProfileHello,
+) -> Result<Client, WireError> {
+    connect_with_credentials(path, client, None, Some(controller)).await
+}
+
+async fn connect_with_credentials(
+    path: &Path,
+    client: ClientInfo,
+    profile: Option<ProfileHello>,
+    controller: Option<ProfileHello>,
+) -> Result<Client, WireError> {
+    let requested = if profile.is_some() || controller.is_some() {
         PROTOCOL_VERSION
     } else {
         LEGACY_PROTOCOL
@@ -124,6 +143,7 @@ pub async fn connect_with_profile(
         token: endpoint_file.token,
         client,
         profile,
+        controller,
     };
     let line =
         encode_line(&hello).map_err(|_| WireError::new_without_detail(ErrorCode::Internal))?;

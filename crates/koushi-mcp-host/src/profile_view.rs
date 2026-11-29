@@ -4,6 +4,7 @@
 
 use serde::Serialize;
 
+use crate::allowed_rooms::{AllowedRooms, AllowedRoomsView};
 use crate::profiles::ProfileGrants;
 use crate::registration::Registration;
 use crate::wake_budget::{HeldView, WakeBudget};
@@ -44,6 +45,9 @@ pub struct ProfileView {
     pub wake_budget: WakeBudgetView,
     /// Set while the profile's subscription is holding rows past its budget.
     pub over_budget: Option<HeldView>,
+    /// Where the profile may write: the owner's list and a live controller
+    /// narrowing (#2157).
+    pub allowed_rooms: AllowedRoomsView,
     /// Launch snippets per client, built in Rust; empty without a launcher.
     pub snippets: Vec<Registration>,
 }
@@ -94,6 +98,7 @@ pub(crate) struct ProfileFacts {
     pub(crate) secret_path: String,
     pub(crate) last_rejected_ms: Option<u64>,
     pub(crate) wake_budget: WakeBudget,
+    pub(crate) allowed_rooms: AllowedRooms,
 }
 
 /// Connections and lease of one profile, kept in memory only.

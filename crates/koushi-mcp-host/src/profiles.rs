@@ -22,6 +22,7 @@ use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::allowed_rooms::AllowedRooms;
 use crate::endpoint;
 use crate::grants::{Need, StoreStatus};
 use crate::profile_state::{self, Baseline, ProfileState};
@@ -83,6 +84,8 @@ pub(crate) struct Profile {
     pub(crate) created_at_ms: u64,
     /// The owner's wake budget (#2155); the default when the row has none.
     pub(crate) wake_budget: WakeBudget,
+    /// Where the profile may write (#2157); empty means no restriction.
+    pub(crate) allowed_rooms: AllowedRooms,
     extra: Map<String, Value>,
 }
 
@@ -98,7 +101,7 @@ impl std::fmt::Debug for Profile {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Entry {
-    Profile(Profile),
+    Profile(Box<Profile>),
     /// A row with no usable profile id. It authorises nothing and is written
     /// back unchanged.
     Raw(Value),
@@ -114,7 +117,7 @@ pub(crate) struct Store {
 impl Store {
     pub(crate) fn profiles(&self) -> impl Iterator<Item = &Profile> {
         self.entries.iter().filter_map(|entry| match entry {
-            Entry::Profile(profile) => Some(profile),
+            Entry::Profile(profile) => Some(&**profile),
             Entry::Raw(_) => None,
         })
     }
@@ -149,6 +152,7 @@ impl Store {
                     row.insert("secret_verifier".to_owned(), json!(hex(&profile.verifier)));
                     row.insert("created_at_ms".to_owned(), json!(profile.created_at_ms));
                     row.insert("wake_budget".to_owned(), profile.wake_budget.to_json());
+                    row.insert("allowed_rooms".to_owned(), profile.allowed_rooms.to_json());
                     Value::Object(row)
                 }
             })
@@ -317,7 +321,12 @@ fn parse_row(value: Value) -> Result<Entry, ()> {
         .remove("wake_budget")
         .map(|value| WakeBudget::from_json(&value))
         .unwrap_or_default();
-    Ok(Entry::Profile(Profile {
+    // A damaged list is a damaged store, never "no restriction".
+    let allowed_rooms = match row.remove("allowed_rooms") {
+        None => AllowedRooms::default(),
+        Some(value) => AllowedRooms::from_json(&value).ok_or(())?,
+    };
+    Ok(Entry::Profile(Box::new(Profile {
         id,
         label,
         account_id,
@@ -325,8 +334,9 @@ fn parse_row(value: Value) -> Result<Entry, ()> {
         verifier,
         created_at_ms,
         wake_budget,
+        allowed_rooms,
         extra: row,
-    }))
+    })))
 }
 
 /// Flushes a directory's entries (a rename, a create, an unlink) to disk, so a
@@ -377,6 +387,8 @@ pub enum ProfileError {
     AccountUnavailable,
     /// A wake budget with a zero limit or window.
     InvalidBudget,
+    /// Allowed rooms with an id that is not a room id, or too many.
+    InvalidAllowedRooms,
     /// A file could not be written.
     Io,
 }
@@ -500,7 +512,7 @@ pub(crate) fn create(
                 return Err(ProfileError::Io);
             }
         }
-        loaded.store.entries.push(Entry::Profile(Profile {
+        loaded.store.entries.push(Entry::Profile(Box::new(Profile {
             id: id.clone(),
             label,
             account_id: account_id.to_owned(),
@@ -508,8 +520,9 @@ pub(crate) fn create(
             verifier: digest(&secret),
             created_at_ms: now_ms,
             wake_budget: WakeBudget::default(),
+            allowed_rooms: AllowedRooms::default(),
             extra: Map::new(),
-        }));
+        })));
         if save(data_dir, &loaded.store).is_err() {
             cleanup();
             return Err(ProfileError::Io);
@@ -601,6 +614,32 @@ pub(crate) fn set_wake_budget(
             return Err(ProfileError::NotFound);
         };
         profile.wake_budget = budget.clone();
+        save(data_dir, &loaded.store).map_err(|_| ProfileError::Io)
+    })
+    .map_err(|_| ProfileError::Io)?
+}
+
+/// Stores the profile's allowed rooms. Owner path only (#2157): nothing on the
+/// IPC reaches it.
+pub(crate) fn set_allowed_rooms(
+    data_dir: &Path,
+    id: &ProfileId,
+    allowed: &AllowedRooms,
+) -> Result<(), ProfileError> {
+    with_lock(data_dir, || {
+        let mut loaded = load(data_dir);
+        if !loaded.writable() {
+            return Err(ProfileError::StoreUnusable(loaded.status));
+        }
+        let Some(Entry::Profile(profile)) = loaded
+            .store
+            .entries
+            .iter_mut()
+            .find(|entry| matches!(entry, Entry::Profile(profile) if &profile.id == id))
+        else {
+            return Err(ProfileError::NotFound);
+        };
+        profile.allowed_rooms = allowed.clone();
         save(data_dir, &loaded.store).map_err(|_| ProfileError::Io)
     })
     .map_err(|_| ProfileError::Io)?

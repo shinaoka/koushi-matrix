@@ -21,7 +21,7 @@ use koushi_mcp::wire::{
     WireError, decode_line, encode_line,
 };
 
-use super::{endpoint, events, handlers, profiles};
+use super::{controller, endpoint, events, handlers, profiles};
 use crate::profile_limits::{Limits, WRITER_CHANNEL};
 use crate::subscription::{self, Leases, PumpStart, SubSlot};
 
@@ -321,6 +321,29 @@ async fn serve_connection(
             drop(write_half);
             let data_dir = shared.broker.data_dir().to_owned();
             tokio::task::spawn_blocking(move || profiles::note_rejected(&data_dir, &presented_id));
+            return;
+        }
+        Ok(Hello::Controller { controller_id }) => {
+            if write_message(
+                &mut write_half,
+                &ServerMessage::HelloOk {
+                    protocol: koushi_mcp::wire::PROTOCOL_VERSION,
+                    connection_id: format!("controller-{}", std::process::id()),
+                    app_version: env!("CARGO_PKG_VERSION").to_owned(),
+                },
+            )
+            .await
+            .is_ok()
+            {
+                controller::serve(
+                    &shared,
+                    &controller_id,
+                    &mut reader,
+                    &mut write_half,
+                    &mut shutdown,
+                )
+                .await;
+            }
             return;
         }
         Ok(Hello::Outdated(name)) => {
@@ -714,6 +737,10 @@ enum Hello {
         protocol: u32,
         declared_name: String,
     },
+    /// A host controller authenticated (#2157). It serves no tool.
+    Controller {
+        controller_id: String,
+    },
     Rejected(WireError),
     /// The token matched and a profile was presented, but it did not verify.
     /// Carries the presented id only to record the rejection.
@@ -747,6 +774,7 @@ async fn read_hello<R: tokio::io::AsyncRead + Unpin>(
         token,
         client,
         profile,
+        controller,
     }) = decode_line::<ClientMessage>(&line)
     else {
         return Ok(unauthorized());
@@ -773,6 +801,30 @@ async fn read_hello<R: tokio::io::AsyncRead + Unpin>(
     } else {
         String::new()
     };
+    if let Some(presented) = controller {
+        // A controller is a protocol 2 peer with no profile: the two
+        // credentials never share a connection.
+        if protocol == LEGACY_PROTOCOL || profile.is_some() {
+            return Ok(Hello::Rejected(WireError::with_reason(
+                ErrorCode::Unsupported,
+                "controller_requires_protocol_2",
+                "a controller needs protocol 2 and no profile",
+            )));
+        }
+        return Ok(
+            if controller::authenticate(data_dir, &presented.id, &presented.secret) {
+                Hello::Controller {
+                    controller_id: presented.id,
+                }
+            } else {
+                Hello::Rejected(WireError::with_reason(
+                    ErrorCode::Unauthorized,
+                    "controller_secret",
+                    "controller id or secret rejected",
+                ))
+            },
+        );
+    }
     let identity = match (protocol, profile) {
         // A v1 peer cannot know the field, so a profile is never accepted on
         // the legacy path.
@@ -863,7 +915,14 @@ impl NamedPipeListener {
 /// Every method `dispatch_method` serves. The table is the gate: an arm that is
 /// not listed here is never reached, so no method can be served without its row
 /// in the no-write test, which is generated from this list.
-pub(crate) const METHODS: &[&str] = &["tools/call", "status", "subscribe", "unsubscribe", "ack"];
+pub(crate) const METHODS: &[&str] = &[
+    "tools/call",
+    "status",
+    "subscribe",
+    "unsubscribe",
+    "ack",
+    "allowed_rooms",
+];
 
 /// Dispatches one IPC request.
 async fn dispatch_method(
@@ -879,6 +938,7 @@ async fn dispatch_method(
             format!("unsupported bridge method: {other}"),
         )),
         "tools/call" => handlers::dispatch_tool_call(shared, client, params).await,
+        "allowed_rooms" => handlers::allowed_rooms(shared, client),
         "status" => Ok(serde_json::json!({
             "protocol": protocol,
             "app_version": env!("CARGO_PKG_VERSION")
@@ -923,6 +983,7 @@ mod tests {
         match hello {
             Hello::Rejected(error) => error.code,
             Hello::Accepted { .. } => panic!("accepted"),
+            Hello::Controller { .. } => panic!("controller"),
             Hello::ProfileRejected(_) => panic!("profile rejected"),
             Hello::Outdated(_) => panic!("outdated"),
         }

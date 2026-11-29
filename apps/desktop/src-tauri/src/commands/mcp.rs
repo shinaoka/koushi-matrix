@@ -85,6 +85,7 @@ pub async fn create_agent_profile(
                 ProfileError::NotFound
                 | ProfileError::AccountMismatch
                 | ProfileError::InvalidBudget
+                | ProfileError::InvalidAllowedRooms
                 | ProfileError::Io => "io",
             },
         },
