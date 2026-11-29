@@ -73,7 +73,11 @@ pub trait ChannelFeed: Send {
 pub struct ChannelRunner {
     pub endpoint_path: PathBuf,
     pub client_info: ClientInfo,
-    pub profile: ProfileHello,
+    /// The secret credential, for a profile served on the shared socket. Absent
+    /// when `profile_socket` is set: that socket is the credential.
+    pub profile: Option<ProfileHello>,
+    /// The profile's own socket (#2156). When set it replaces the endpoint file.
+    pub profile_socket: Option<PathBuf>,
     /// Request path, used to read the text of a woken message.
     pub backend: Arc<dyn Backend>,
 }
@@ -84,6 +88,7 @@ impl ChannelFeed for ChannelRunner {
             endpoint_path: self.endpoint_path.clone(),
             client_info: self.client_info.clone(),
             profile: self.profile.clone(),
+            profile_socket: self.profile_socket.clone(),
             backend: Arc::clone(&self.backend),
         };
         tokio::spawn(async move { runner.run(outbound).await })
@@ -135,12 +140,19 @@ impl ChannelRunner {
         let mut delay = RETRY_MIN;
         let mut announced_unavailable = false;
         loop {
-            let connected = crate::ipc::connect_with_profile(
-                &self.endpoint_path,
-                self.client_info.clone(),
-                Some(self.profile.clone()),
-            )
-            .await;
+            let connected = match &self.profile_socket {
+                Some(socket) => {
+                    crate::ipc::connect_profile_socket(socket, self.client_info.clone()).await
+                }
+                None => {
+                    crate::ipc::connect_with_profile(
+                        &self.endpoint_path,
+                        self.client_info.clone(),
+                        self.profile.clone(),
+                    )
+                    .await
+                }
+            };
             let mut client = match connected {
                 Ok(client) => client,
                 Err(error) => {

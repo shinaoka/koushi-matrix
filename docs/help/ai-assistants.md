@@ -24,6 +24,9 @@ account and each permission.
 | `send_thread_reply` | Posts a plain-text reply in a thread, optionally quoting and mentioning one message of that thread. `send_message` and `send_thread_reply` take an optional `mentions` list of user ids that is exactly the event's `m.mentions.user_ids`: a reply then does not add the replied-to sender, and an empty list mentions nobody. Omit it to keep the default. | send |
 | `draft_message` | Puts plain text into a room's or a thread's composer as a draft for you to review, edit, and send. Replaces, with `replace`, a draft an assistant staged that you have not touched. Never sends. Refused while Koushi is not admitting sends (Secure Backup not ready), because the message box is read-only then. | draft |
 | `get_draft` | Reads back what a room's or a thread's composer currently holds, and whether it is the assistant's untouched draft, your own text, or empty. Changes nothing. | draft |
+| `get_room_state` | Reads the current value of one room state event of a joined room, for example a broker's published free slots. Room state is never encrypted. | read |
+| `list_room_state` | Lists the current room state events of one type in a joined room, one per state key. | read |
+| `set_room_state` | Sets a room state event of a **custom** type, inside a namespace you allowed for that agent profile (for example `org.example.swarm.*`). `m.*` and other protocol types, including membership, power levels and encryption, are always refused, and so is any type outside the namespaces. It is a grant of its own that only you give for a profile; there is no approval dialog for it. Nothing secret belongs in room state: every member of the room can read it. | profile namespaces; allowed rooms apply |
 | `get_message` | Fetches one message by its event id, with sender, time, the body after its latest edit, reactions, and its thread or reply relation. | read |
 | `react_to_message` | Adds the assistant account's reaction to a message. Repeating it with the same reaction does nothing. | message actions |
 | `unreact_to_message` | Removes every reaction of that account with the given key from a message. | message actions |
@@ -477,6 +480,37 @@ What to expect:
   `subscription_ended`. Lost position and stalls resubscribe automatically.
 - Permission prompts are not relayed: an unattended session needs a permission
   policy that lets it use the Koushi tools without asking.
+
+## Run an agent in a container (one socket per profile)
+
+For an agent that runs in a container while Koushi runs on the host, give the
+profile its own socket instead of the connection secret. The host binds one
+Unix socket per profile; mount that one file into the container and nothing
+else. The container then holds no token, no secret and no other profile's
+socket, and a connection on the file is that profile: it reaches only the
+profile's bound account, with the profile's permissions and allowed rooms.
+
+In the container, start the plugin with the socket path:
+
+```
+koushi-mcp --profile-socket /run/koushi/agent.sock
+```
+
+What the mounted socket allows is exactly what the profile allows. Anyone who
+can open the file on the host can use it, so set its mode: `0600` (owner only,
+the default) or `0660` with a group you name. Revoking the profile removes the
+socket and closes open connections.
+
+### Does a bind-mounted socket work?
+
+Checked on the maintainer's machine on 2026-11-29. Only the first row was
+checked; the other two are expectations, not results.
+
+| Runtime | Result | Limits |
+| --- | --- | --- |
+| Docker Desktop on macOS 29.4.3 | **Works**, checked: a `0600` socket created by a host process was reached from a root container through a bind mount. | Mount the socket **file**, not its directory: connecting through a mounted directory failed with `Operation not supported`. A file mount kept working after the host removed and re-created the socket (a Koushi restart). |
+| Docker Engine on Linux | **Not checked.** Expected to work: the container connects to the host socket by path. | The file mode must allow the container's uid (after any user-namespace mapping): `0600` works for the same uid only, otherwise use `0660` and a group the container user belongs to. A file mount follows the original inode, so after a Koushi restart re-create the container, or mount a directory that holds only that socket. |
+| gVisor (`runsc`) on Linux | **Not checked.** | gVisor can refuse host Unix sockets unless the sandbox is started with host-UDS support (`--host-uds`); verify before relying on it. Same mode and mapping limits as Docker Engine. |
 
 ## Limitations
 

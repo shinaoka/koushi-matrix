@@ -86,6 +86,13 @@ pub async fn create_agent_profile(
                 | ProfileError::AccountMismatch
                 | ProfileError::InvalidBudget
                 | ProfileError::InvalidAllowedRooms
+                // The settings page creates profiles with no socket and no
+                // state namespaces; these arise only from the host API (#2156,
+                // #2160).
+                | ProfileError::InvalidSocketPath
+                | ProfileError::SocketPathInUse
+                | ProfileError::SocketUnavailable
+                | ProfileError::InvalidNamespaces
                 | ProfileError::Io => "io",
             },
         },

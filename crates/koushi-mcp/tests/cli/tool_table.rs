@@ -182,10 +182,11 @@ fn no_property_generates_a_cli_option() {
 }
 
 /// Whether a property can carry message text, a query, or a path: a string,
-/// a list of strings, or a list of one-property objects.
+/// a list of strings, a list of one-property objects, or an object whose
+/// content the caller chooses (a room state event's `content`, #2160).
 fn carries_text(property: &Value) -> bool {
     match property["type"].as_str() {
-        Some("string") => true,
+        Some("string" | "object") => true,
         Some("array") => {
             property["items"]["type"] == "string"
                 || property["items"]["properties"]
