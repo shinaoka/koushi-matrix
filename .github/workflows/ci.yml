@@ -183,6 +183,9 @@ jobs:
 
   readme-screenshot:
     name: README screenshot
+    # A required check must fail rather than hang: without this, a stalled network
+    # step in this job blocks every pull request indefinitely (#2188).
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     container:
       image: mcr.microsoft.com/playwright:v1.60.0-noble
