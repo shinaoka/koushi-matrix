@@ -42,6 +42,8 @@ import type {
   McpCreateProfileOutcome,
   McpProfileGrants,
   McpRevokeProfileOutcome,
+  McpSetRoomWakeOutcome,
+  RoomWakePolicy,
   McpExtensionOutcome,
   McpNeed,
   McpRegisterOutcome,
@@ -169,6 +171,7 @@ export interface DesktopApi {
   createClaudeDesktopExtension(): Promise<McpExtensionOutcome>;
   createAgentProfile(label: string, accountId: string, grants: McpProfileGrants): Promise<McpCreateProfileOutcome>;
   revokeAgentProfile(profileId: string): Promise<McpRevokeProfileOutcome>;
+  setAgentRoomWake(profileId: string, roomId: string, policy: RoomWakePolicy): Promise<McpSetRoomWakeOutcome>;
   settlementSnapshot(accountTabId?: string): Promise<DesktopSnapshot>;
   resyncSnapshot(accountTabId?: string): Promise<DesktopSnapshot>;
   getDiagnosticSnapshot(): Promise<DiagnosticLogSnapshot>;

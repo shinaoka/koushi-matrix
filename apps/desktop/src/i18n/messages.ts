@@ -990,6 +990,16 @@ export type MessageId =
   | "settings.agentProfileRevokeExplain"
   | "settings.agentProfileRevokeConfirm"
   | "settings.agentProfileRevokeFailed"
+  | "settings.agentRoomWake"
+  | "settings.agentRoomWakeHint"
+  | "settings.agentRoomWakeNone"
+  | "settings.agentRoomWakeDm"
+  | "settings.agentRoomWakeRoomLabel"
+  | "settings.agentRoomWakeAll"
+  | "settings.agentRoomWakeMentions"
+  | "settings.agentRoomWakeNever"
+  | "settings.agentRoomWakeFailed"
+  | "settings.agentRoomWakeNotJoined"
   | "settings.agentAccountForget"
   | "settings.allowedSenders"
   | "settings.allowedSendersGuarantee"
@@ -3460,6 +3470,16 @@ const en: Catalog = {
   "settings.agentProfileRevokeExplain": "The agent using this profile stops at once (a message already being sent still finishes) and its secret file is deleted. This cannot be undone; create a new profile to connect it again.",
   "settings.agentProfileRevokeConfirm": "Revoke",
   "settings.agentProfileRevokeFailed": "The profile could not be revoked.",
+  "settings.agentRoomWake": "Rooms that wake this agent",
+  "settings.agentRoomWakeHint": "Choose which messages wake the agent in each room. A sender must also be on the allow-list, whatever you choose here. An invitation is always shown as information.",
+  "settings.agentRoomWakeNone": "The agent has not joined any room.",
+  "settings.agentRoomWakeDm": "Direct chat",
+  "settings.agentRoomWakeRoomLabel": "Wake policy for {room}",
+  "settings.agentRoomWakeAll": "Every message",
+  "settings.agentRoomWakeMentions": "Mentions and direct messages",
+  "settings.agentRoomWakeNever": "Never",
+  "settings.agentRoomWakeFailed": "The wake policy could not be changed.",
+  "settings.agentRoomWakeNotJoined": "The agent is not in that room, so nothing was changed.",
   "settings.agentAccountForget": "Remove the agent mark for {user}",
   "settings.allowedSenders": "Who an agent answers",
   "settings.allowedSendersGuarantee": "This list keeps mentions from other senders out of wait_for_mentions. It does not stop those senders' messages from being readable by an assistant that has read access to the room.",
@@ -5968,6 +5988,16 @@ const ja: Catalog = {
   "settings.agentProfileRevokeExplain": "このプロファイルを使っているエージェントはすぐ止まり（送信中のメッセージは最後まで送られます）、シークレットファイルは削除されます。元に戻せません。再び接続するには新しいプロファイルを作成してください。",
   "settings.agentProfileRevokeConfirm": "失効させる",
   "settings.agentProfileRevokeFailed": "プロファイルを失効できませんでした。",
+  "settings.agentRoomWake": "このエージェントを起こすルーム",
+  "settings.agentRoomWakeHint": "ルームごとに、どのメッセージでエージェントを起こすかを選びます。ここでどれを選んでも、送信者は許可リストにも入っている必要があります。招待は常に情報としてだけ表示されます。",
+  "settings.agentRoomWakeNone": "エージェントが参加しているルームはありません。",
+  "settings.agentRoomWakeDm": "ダイレクトチャット",
+  "settings.agentRoomWakeRoomLabel": "{room} の起こし方",
+  "settings.agentRoomWakeAll": "すべてのメッセージ",
+  "settings.agentRoomWakeMentions": "メンションとダイレクトメッセージ",
+  "settings.agentRoomWakeNever": "起こさない",
+  "settings.agentRoomWakeFailed": "起こし方を変更できませんでした。",
+  "settings.agentRoomWakeNotJoined": "エージェントがそのルームにいないため、何も変更されませんでした。",
   "settings.agentAccountForget": "{user} のエージェント設定を削除",
   "settings.allowedSenders": "エージェントが応答する相手",
   "settings.allowedSendersGuarantee": "この一覧は、他の送信者からのメンションを wait_for_mentions に入れないためのものです。それらの送信者のメッセージを、ルームの読み取り権限を持つアシスタントが読めなくなるわけではありません。",

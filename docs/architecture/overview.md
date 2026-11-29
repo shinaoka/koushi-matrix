@@ -2523,7 +2523,8 @@ item as "target"; everything not marked target is shipped.
 **Durable mention feed** (#2118, `crates/koushi-core/src/mention_feed*`). One
 feed per signed-in account, read through `wait_for_mentions`.
 
-- Kinds: `mention`, `dm`, `invite`.
+- Kinds: `mention`, `dm`, `invite`, and `room_all` (#2133: a message in a room the
+  owner set to `all`; see "Per-room wake policy").
 - Sources, all from the account's own sync: a message whose push actions include
   a highlight, or whose `m.mentions.user_ids` names the account, is `mention`;
   otherwise a message in a room where `room.is_direct()` is true is `dm`; a
@@ -2585,8 +2586,8 @@ Each item names the stage that brings it in.
     `m.mentions.user_ids` naming the agent. Push-rule highlights do not count.
 
   The owner can override each room as `all`, `mentions` or `none`. The agent's
-  own events and edits never wake it. Stage: #2131 (Core), #2133 (per-room UI,
-  Release 2).
+  own events and edits never wake it. Stage: #2131 (Core), #2133 (per-room
+  policy and its settings UI, Release 2; see "Per-room wake policy").
 - **The wake feed.** The mention feed becomes the wake feed, with kinds
   `mention`, `dm`, `room_all` (a message in a room overridden to `all`) and
   `invite`. Stage: #2131.
@@ -2791,6 +2792,39 @@ decision 5): an agent may still read every room its account has joined.
 
 Not decided here: an owner UI for the list (macOS settings) and
 `koushi agent status`; both read `ProfileView.allowed_rooms`.
+
+### Per-room wake policy (#2133)
+
+The owner decides, per room, which messages wake an agent: `all`, `mentions` or
+`none`. An unset room is `mentions`, which is the epic's default: a mention
+elsewhere wakes it, and a direct chat wakes it because a DM to an agent is
+addressed to it. A DM is judged as the wake feed judges it today (`m.direct`,
+open decision 1).
+
+- **Core decides, at intake.** `RoomWakePolicy` lives in the device settings
+  next to the agent role (`AgentAccounts.room_wake`, by agent user id and room
+  id; only a room that differs from the default has an entry, and clearing the
+  role drops them). The feed intake reads it from the same settings cache as the
+  allow-list, so the feed never records a row the policy says not to wake: `none`
+  produces no row, `all` adds the `room_all` kind. The allow-list and the policy
+  both apply and the allow-list is checked first; neither widens the other (see
+  "Wake-feed row and subscription lifecycle" in the state machine).
+- **The policy belongs to the agent account**, because the feed does. Two
+  profiles bound to one account share it; revoking a profile does not reset it.
+- **Owner-only write.** The only writer is the desktop's `set_agent_room_wake`
+  command, which calls `ConsentBroker::set_room_wake`: the profile must exist,
+  its account must still be an agent account, and the room must be one the
+  account has joined, else a typed refusal (`profile_not_found`,
+  `account_unavailable`, `not_agent_account`, `room_not_joined`, `io`). It then
+  submits a settings patch to Core. The generic `update_settings` and
+  `import_legacy_settings` commands refuse a patch that carries it. No IPC
+  method reads or writes it; a test scans `handlers.rs` and `server.rs`, and the
+  method table is checked.
+- **Projection.** `ProfileView.room_wake` lists the bound account's joined rooms
+  (direct chats first, then by name) with the policy in force, built in Rust from
+  the account's snapshot on every refresh. The settings page renders that list
+  and a selector per room; it keeps no copy of a policy and changes a value only
+  when Rust publishes it.
 
 ### Open decisions
 

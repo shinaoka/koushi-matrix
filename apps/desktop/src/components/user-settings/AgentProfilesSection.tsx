@@ -13,6 +13,7 @@ import { t, type MessageId } from "../../i18n/messages";
 import { ImeSafeForm, ImeTextField } from "../ImeTextControl";
 import { ModalDialog } from "../ModalDialog";
 import { mcpAccountLabel } from "../useMcpAssistantsState";
+import { AgentRoomWakeList } from "./AgentRoomWakeList";
 
 const NEEDS: readonly McpNeed[] = ["read", "send", "attachments", "message_actions", "draft"];
 const NEED_LABELS: Record<McpNeed, MessageId> = {
@@ -232,6 +233,7 @@ function ProfileRow({ profile, accountName }: { profile: McpProfile; accountName
         ) : null}
       </ul>
       {revokeFailed ? <p className="profile-settings-hint" role="alert">{t("settings.agentProfileRevokeFailed")}</p> : null}
+      <AgentRoomWakeList profileId={profile.profile_id} rooms={profile.room_wake} />
       {snippet ? (
         <div className="settings-profile-launch">
           <label className="profile-settings-field">

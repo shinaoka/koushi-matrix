@@ -127,6 +127,7 @@ describe("TauriDesktopApi", () => {
 
     await api.createAgentProfile("Reviewer", "account:@agent:example.invalid", grants);
     await api.revokeAgentProfile("prof_00112233445566778899aabbccddeeff");
+    await api.setAgentRoomWake("prof_00112233445566778899aabbccddeeff", "!room:example.invalid", "none");
 
     expect(invoke).toHaveBeenCalledWith("create_agent_profile", {
       label: "Reviewer",
@@ -134,6 +135,11 @@ describe("TauriDesktopApi", () => {
       grants
     });
     expect(invoke).toHaveBeenCalledWith("revoke_agent_profile", { profileId: "prof_00112233445566778899aabbccddeeff" });
+    expect(invoke).toHaveBeenCalledWith("set_agent_room_wake", {
+      profileId: "prof_00112233445566778899aabbccddeeff",
+      roomId: "!room:example.invalid",
+      policy: "none"
+    });
   });
 
   test("uses distinct state-only and state-plus-timeline resync commands", async () => {

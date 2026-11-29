@@ -22,6 +22,8 @@ import type {
   McpCreateProfileOutcome,
   McpProfileGrants,
   McpRevokeProfileOutcome,
+  McpSetRoomWakeOutcome,
+  RoomWakePolicy,
   McpExtensionOutcome,
   McpNeed,
   McpRegisterOutcome,
@@ -224,6 +226,10 @@ export class TauriDesktopApi implements DesktopApi {
 
   async revokeAgentProfile(profileId: string): Promise<McpRevokeProfileOutcome> {
     return this.invokeCommand<McpRevokeProfileOutcome>("revoke_agent_profile", { profileId });
+  }
+
+  async setAgentRoomWake(profileId: string, roomId: string, policy: RoomWakePolicy): Promise<McpSetRoomWakeOutcome> {
+    return this.invokeCommand<McpSetRoomWakeOutcome>("set_agent_room_wake", { profileId, roomId, policy });
   }
 
   async createClaudeDesktopExtension(): Promise<McpExtensionOutcome> {

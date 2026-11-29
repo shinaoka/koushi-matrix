@@ -48,6 +48,9 @@ fn the_request_path_never_calls_a_profile_or_grant_writer() {
         // connection. The controller's methods live in `controller.rs`, which
         // the connection loop enters only for a controller hello.
         "set_allowed_rooms(",
+        // #2133: the per-room wake policy is the owner's alone.
+        "set_room_wake(",
+        "agent_room_wake",
         "controller_narrow(",
         "controller_clear(",
         "create_controller(",
@@ -86,6 +89,17 @@ fn an_agent_connection_has_no_controller_method() {
         }
         assert!(
             !crate::server::METHODS.contains(method),
+            "{method} is dispatchable on an agent connection"
+        );
+    }
+}
+
+/// #2133: no method of the agent's connection sets a wake policy.
+#[test]
+fn an_agent_connection_has_no_wake_policy_method() {
+    for method in crate::server::METHODS {
+        assert!(
+            !method.contains("wake_policy") && !method.contains("room_wake"),
             "{method} is dispatchable on an agent connection"
         );
     }

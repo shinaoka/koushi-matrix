@@ -22,6 +22,7 @@ pub mod profile_view;
 mod profiles;
 mod recent_activity;
 pub mod registration;
+mod room_wake;
 mod server;
 mod spaces;
 mod subject;
@@ -46,6 +47,7 @@ pub use controller::{CONTROLLER_METHODS, CreatedController};
 pub use grants::{Need, StoreStatus};
 pub use profile_limits::TestLimits;
 pub use profiles::{CreatedProfile, ProfileError, ProfileGrants};
+pub use room_wake::{RoomWakeError, RoomWakeView};
 pub use server::{BridgeHandle, start, start_with_limits};
 pub use wake_budget::{BudgetWindow, HeldView, WakeBudget};
 

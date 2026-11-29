@@ -12379,6 +12379,33 @@ button.channel-access-pill:focus-visible {
   gap: 6px;
 }
 
+/* Per-room wake policy of an agent profile (#2133). */
+.settings-profile-rooms h5 {
+  margin-block: 8px 2px;
+}
+
+.settings-profile-room-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-profile-room {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.settings-profile-room .settings-assistant-identity {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
 .settings-profile-status {
   display: flex;
   flex-wrap: wrap;

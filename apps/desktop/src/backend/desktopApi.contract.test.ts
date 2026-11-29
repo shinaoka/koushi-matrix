@@ -111,6 +111,7 @@ describe("DesktopApi command contract", () => {
         "createClaudeDesktopExtension",
         "createAgentProfile",
         "revokeAgentProfile",
+        "setAgentRoomWake",
         "saveDiagnosticsReport",
         "currentSessionAccessToken",
         "cancelOidcLogin",
