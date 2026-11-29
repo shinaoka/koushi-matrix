@@ -352,3 +352,57 @@ test("Register asks first, then runs the client's command through Rust", async (
   await expect(settings.getByText("Registered with Claude Code.", { exact: false })).toBeVisible();
 });
 
+
+// #2133: the rooms and policies are Rust's published values; the selector sends
+// the owner's choice through the validated command and shows what Rust publishes.
+test("an agent profile lists its rooms with their wake policy and changes one through the command", async ({ page }) => {
+  const PROFILE = "prof_00112233445566778899aabbccddeeff";
+  const profile = (policy: "all" | "mentions" | "none"): McpAssistantsState["profiles"][number] => ({
+    profile_id: PROFILE,
+    label: "Reviewer",
+    account_id: ACCOUNT,
+    read: true,
+    send: false,
+    attachments: false,
+    message_actions: false,
+    draft: false,
+    status: "ready",
+    connected: false,
+    subscribed: false,
+    last_seen_ms: null,
+    last_rejected_ms: null,
+    wake_budget: { room_limit: 30, room_window_ms: 600_000, account_limit: 120, account_window_ms: 3_600_000, exempt_senders: [] },
+    over_budget: null,
+    allowed_rooms: { owner: { rooms: [], spaces: [] }, narrowing: null },
+    room_wake: [
+      { room_id: "!chat:example.invalid", name: "Member 2", is_dm: true, policy: "mentions" },
+      { room_id: "!work:example.invalid", name: "Synthetic Workspace", is_dm: false, policy }
+    ],
+    snippets: []
+  });
+  await gotoReadyShell(page);
+  await page.evaluate(async (tabs) => {
+    await window.__harness.pushAccountTabs(tabs);
+    window.__harness.clearInvocations();
+  }, accountTabs);
+  await page.getByRole("button", { name: "App Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "App Settings", exact: true });
+  await settings.getByRole("tab", { name: "AI assistants", exact: true }).click();
+  await page.evaluate((state) => window.__harness.pushMcpAssistants(state), mcpState({
+    agent_accounts: [ACCOUNT],
+    profiles: [profile("none")]
+  }));
+
+  const select = settings.getByRole("combobox", { name: "Wake policy for Synthetic Workspace", exact: true });
+  await expect(select).toHaveValue("none");
+  await select.selectOption("all");
+  await expect.poll(() => page.evaluate(() => window.__harness.invocationsOf("set_agent_room_wake").at(-1)?.args))
+    .toMatchObject({ profileId: PROFILE, roomId: "!work:example.invalid", policy: "all" });
+  // The value moves only when Rust publishes it.
+  await expect(select).toHaveValue("none");
+  await page.evaluate((state) => window.__harness.pushMcpAssistants(state), mcpState({
+    agent_accounts: [ACCOUNT],
+    profiles: [profile("all")]
+  }));
+  await expect(select).toHaveValue("all");
+});

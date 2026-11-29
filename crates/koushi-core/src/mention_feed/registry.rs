@@ -102,6 +102,16 @@ impl MentionFeedRegistry {
         )
     }
 
+    /// The owner's wake policy for `user_id`'s agent in `room_id` (#2133), from
+    /// the settings cache like the allow-list, so an edit applies at once. An
+    /// account that is not an agent account has none and reads as the default.
+    pub fn wake_policy(&self, user_id: &str, room_id: &str) -> koushi_state::RoomWakePolicy {
+        self.settings
+            .borrow()
+            .agent_accounts
+            .wake_policy_for(user_id, room_id)
+    }
+
     pub fn sender_allowed(&self, sender: &str) -> bool {
         self.allowed_senders().contains(sender)
     }

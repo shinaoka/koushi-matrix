@@ -580,8 +580,13 @@ export interface McpSettings {
 /** The role has no options (#2130): its presence marks the account. */
 export type AgentAccountRole = Record<string, never>;
 
+/** Which messages in a room wake an agent (#2133). An unset room is `mentions`. */
+export type RoomWakePolicy = "all" | "mentions" | "none";
+
 export interface AgentAccounts {
   readonly accounts: Readonly<Record<string, AgentAccountRole>>;
+  /** Per-room overrides by agent user id; absent when there are none. Read it through `McpProfile.room_wake`, not here. */
+  readonly room_wake?: Readonly<Record<string, Readonly<Record<string, RoomWakePolicy>>>>;
 }
 
 export interface AgentAccountPatch {
@@ -710,9 +715,23 @@ export interface McpProfile {
   over_budget: McpOverBudget | null;
   /** Where the profile may write: the owner's list and a live controller narrowing (#2157); the UI to edit it is not built yet. */
   allowed_rooms: McpAllowedRooms;
+  /** The account's rooms with the owner's wake policy for each, projected in Rust (#2133). */
+  room_wake: McpRoomWake[];
   /** Launch snippets per client, built in Rust and copied verbatim. */
   snippets: McpRegistration[];
 }
+
+export interface McpRoomWake {
+  room_id: string;
+  name: string;
+  is_dm: boolean;
+  policy: RoomWakePolicy;
+}
+
+/** Result of `set_agent_room_wake`; a refusal is a closed reason. */
+export type McpSetRoomWakeOutcome =
+  | { kind: "applied" }
+  | { kind: "refused"; reason: "profile_not_found" | "account_unavailable" | "not_agent_account" | "room_not_joined" | "io" };
 
 /** Room ids and Space ids; both empty means no restriction. */
 export interface McpRoomList {

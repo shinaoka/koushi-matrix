@@ -730,6 +730,7 @@ pub(crate) enum AccountMessage {
         start_request_id: RequestId,
         homeserver: String,
         session: MatrixClientSession,
+        device_display_name: Option<String>,
     },
     #[cfg(test)]
     ConfigurePendingOidc {
@@ -3208,10 +3209,12 @@ impl AccountActor {
                     start_request_id,
                     homeserver,
                     session,
+                    device_display_name,
                 } => {
                     self.pending_oidc_login = Some(PendingOidcAttempt {
                         start_request_id,
                         flow: PendingOidcFlow::Synthetic { homeserver },
+                        device_display_name,
                     });
                     self.oidc_completion_override = Some(session);
                 }
@@ -3223,6 +3226,7 @@ impl AccountActor {
                     self.pending_oidc_login = Some(PendingOidcAttempt {
                         start_request_id,
                         flow: PendingOidcFlow::Synthetic { homeserver },
+                        device_display_name: None,
                     });
                 }
                 #[cfg(test)]
@@ -3678,8 +3682,15 @@ impl AccountActor {
                 request_id,
                 homeserver,
                 method,
+                device_display_name,
             } => {
-                Box::pin(self.handle_start_oidc_login(request_id, homeserver, method)).await;
+                Box::pin(self.handle_start_oidc_login(
+                    request_id,
+                    homeserver,
+                    method,
+                    device_display_name,
+                ))
+                .await;
             }
             AccountCommand::CancelOidcLogin { .. } => {
                 self.handle_cancel_oidc_login();

@@ -8,14 +8,16 @@ const fixture = vi.hoisted(() => ({
   listeners: new Set<(state: McpAssistantsState) => void>(),
   getState: vi.fn(),
   create: vi.fn(),
-  revoke: vi.fn()
+  revoke: vi.fn(),
+  setRoomWake: vi.fn()
 }));
 vi.mock("../../backend/runtimeEnvironment", () => ({ isTauriRuntime: () => true }));
 vi.mock("../../backend/appRuntime", () => ({
   api: {
     getMcpAssistantsState: fixture.getState,
     createAgentProfile: fixture.create,
-    revokeAgentProfile: fixture.revoke
+    revokeAgentProfile: fixture.revoke,
+    setAgentRoomWake: fixture.setRoomWake
   },
   startSessionVerificationWindowDrag: vi.fn()
 }));
@@ -69,6 +71,7 @@ function profile(overrides: Partial<McpProfile> = {}): McpProfile {
     },
     over_budget: null,
     allowed_rooms: { owner: { rooms: [], spaces: [] }, narrowing: null },
+    room_wake: [],
     snippets: [
       { client: "claude_code", client_name: "claude-code", kind: "command", text: RUST_SNIPPET, config_hint: null, action: null },
       { client: "other", client_name: "my-client", kind: "json", text: "{\"from\":\"rust\"}", config_hint: null, action: null }
@@ -201,4 +204,51 @@ test("revoke asks first, then the row leaves when Rust publishes it gone", async
   expect(within(section()).getByRole("article", { name: "Reviewer" })).toBeTruthy();
   publish(state({ profiles: [] }));
   await waitFor(() => expect(within(section()).queryByRole("article", { name: "Reviewer" })).toBeNull());
+});
+
+// #2133: the rooms and their policy are Rust's; React renders them and sends the owner's choice.
+const ROOM_WAKE: McpProfile["room_wake"] = [
+  { room_id: "!chat:example.invalid", name: "Member 2", is_dm: true, policy: "mentions" },
+  { room_id: "!work:example.invalid", name: "Synthetic Workspace", is_dm: false, policy: "none" },
+  { room_id: "!busy:example.invalid", name: "Synthetic Busy Room", is_dm: false, policy: "all" }
+];
+
+test("renders each room with the policy Rust published and a DM marker", async () => {
+  await renderPage(state({ profiles: [profile({ room_wake: ROOM_WAKE })] }));
+  const rooms = within(screen.getByRole("region", { name: "Rooms that wake this agent" }));
+  const policyOf = (name: string) => (rooms.getByRole("combobox", { name: `Wake policy for ${name}` }) as HTMLSelectElement).value;
+  expect(policyOf("Member 2")).toBe("mentions");
+  expect(policyOf("Synthetic Workspace")).toBe("none");
+  expect(policyOf("Synthetic Busy Room")).toBe("all");
+  expect(rooms.getByText("Direct chat")).toBeTruthy();
+});
+
+test("a change sends the owner's choice and the shown value stays Rust's until Rust publishes", async () => {
+  fixture.setRoomWake.mockResolvedValue({ kind: "applied" });
+  const initial = state({ profiles: [profile({ room_wake: ROOM_WAKE })] });
+  await renderPage(initial);
+  const select = () => screen.getByRole("combobox", { name: "Wake policy for Synthetic Workspace" }) as HTMLSelectElement;
+
+  fireEvent.change(select(), { target: { value: "all" } });
+  await waitFor(() => expect(fixture.setRoomWake).toHaveBeenCalledWith(ID, "!work:example.invalid", "all"));
+  // Nothing published yet: React keeps no copy of the policy.
+  expect(select().value).toBe("none");
+
+  publish(state({
+    profiles: [profile({ room_wake: ROOM_WAKE.map(room => room.room_id === "!work:example.invalid" ? { ...room, policy: "all" } : room) })]
+  }));
+  await waitFor(() => expect(select().value).toBe("all"));
+});
+
+test("a refusal says so next to the room and keeps the published value", async () => {
+  fixture.setRoomWake.mockResolvedValue({ kind: "refused", reason: "room_not_joined" });
+  await renderPage(state({ profiles: [profile({ room_wake: ROOM_WAKE })] }));
+  fireEvent.change(screen.getByRole("combobox", { name: "Wake policy for Member 2" }), { target: { value: "none" } });
+  expect((await screen.findByRole("alert")).textContent).toBe("The agent is not in that room, so nothing was changed.");
+  expect((screen.getByRole("combobox", { name: "Wake policy for Member 2" }) as HTMLSelectElement).value).toBe("mentions");
+});
+
+test("a profile whose account has no rooms says so", async () => {
+  await renderPage(state({ profiles: [profile({ room_wake: [] })] }));
+  expect(screen.getByText("The agent has not joined any room.")).toBeTruthy();
 });

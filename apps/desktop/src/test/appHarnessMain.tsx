@@ -1615,6 +1615,7 @@ mock.setCommandResponse("create_agent_profile", () => ({
   profile_id: "prof_00112233445566778899aabbccddeeff"
 }));
 mock.setCommandResponse("revoke_agent_profile", () => "revoked");
+mock.setCommandResponse("set_agent_room_wake", () => ({ kind: "applied" }));
 mock.setCommandResponse("answer_mcp_approval", () => "applied");
 mock.setCommandResponse("set_mcp_permission", () => null);
 mock.setCommandResponse("remove_mcp_assistant", () => null);

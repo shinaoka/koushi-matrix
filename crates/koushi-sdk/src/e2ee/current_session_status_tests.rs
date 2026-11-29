@@ -17,7 +17,7 @@ use super::{
     CurrentDeviceTrustState, CurrentSessionBackupState, MatrixClientSession,
     MatrixCurrentSessionInspectionError, MatrixDeviceNameOutcome, OwnIdentityVerification,
     SessionInfo, classify_current_session_backup, classify_own_identity_verification,
-    ensure_device_display_name,
+    ensure_device_display_name, set_device_display_name,
 };
 
 async fn session(server: &MatrixMockServer) -> MatrixClientSession {
@@ -310,4 +310,41 @@ fn current_session_status_classifies_identity_and_backup_without_secrets() {
         "\"identity_request\""
     );
     assert!(!format!("{error:?}").contains("private"));
+}
+
+#[tokio::test]
+async fn chosen_device_name_overwrites_the_homeserver_record_unless_already_equal() {
+    let server = MatrixMockServer::new().await;
+    let first = session(&server).await;
+    let _devices = mount_device(&server, Some("Koushi on Linux")).await;
+    let _rename = Mock::given(method("PUT"))
+        .and(path("/_matrix/client/v3/devices/DEVICEID"))
+        .and(body_json(json!({ "display_name": "swarm:host-a:agent-1" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount_as_scoped(server.server())
+        .await;
+
+    // A name the platform (or the OIDC provider) already put on the record is
+    // replaced by the one the person chose.
+    assert_eq!(
+        set_device_display_name(&first, "swarm:host-a:agent-1").await,
+        MatrixDeviceNameOutcome::Renamed
+    );
+
+    let same_server = MatrixMockServer::new().await;
+    let same_session = session(&same_server).await;
+    let _devices = mount_device(&same_server, Some("swarm:host-a:agent-1")).await;
+    assert_eq!(
+        set_device_display_name(&same_session, "swarm:host-a:agent-1").await,
+        MatrixDeviceNameOutcome::Present
+    );
+    assert!(
+        same_server
+            .received_requests()
+            .await
+            .expect("request history")
+            .iter()
+            .all(|request| request.method.as_str() != "PUT")
+    );
 }

@@ -239,6 +239,7 @@ fn facts<'a>() -> MessageFacts<'a> {
         push_highlight: false,
         names_account: false,
         is_direct_room: false,
+        policy: koushi_state::RoomWakePolicy::Mentions,
     }
 }
 

@@ -11,6 +11,8 @@ use matrix_sdk::ruma::events::room::message::{
 use matrix_sdk::ruma::push::Action;
 use matrix_sdk::{Client, Room, RoomState};
 
+use koushi_state::RoomWakePolicy;
+
 use matrix_sdk::deserialized_responses::{EncryptionInfo, VerificationLevel, VerificationState};
 
 use super::{
@@ -29,21 +31,40 @@ pub(crate) struct MessageFacts<'a> {
     /// `m.mentions.user_ids` names the account.
     pub(crate) names_account: bool,
     pub(crate) is_direct_room: bool,
+    /// The owner's policy for this room (#2133).
+    pub(crate) policy: RoomWakePolicy,
 }
 
 /// `None` when the event is not for the account's feed. A mute, a dropped
 /// notification or the owner's do-not-disturb never reaches this decision:
 /// `names_account` reads the event itself, so a muted room still counts.
 pub(crate) fn classify_message(facts: &MessageFacts<'_>) -> Option<MentionKind> {
-    if facts.sender == facts.own_user_id || facts.is_replacement {
+    if facts.sender == facts.own_user_id
+        || facts.is_replacement
+        || facts.policy == RoomWakePolicy::None
+    {
         return None;
     }
     if facts.push_highlight || facts.names_account {
         Some(MentionKind::Mention)
     } else if facts.is_direct_room {
+        // A DM to an agent is addressed to it, so it wakes under `mentions`.
         Some(MentionKind::Dm)
+    } else if facts.policy == RoomWakePolicy::All {
+        Some(MentionKind::RoomAll)
     } else {
         None
+    }
+}
+
+/// Whether `policy` lets a row of `kind` in. The single gate `offer` applies,
+/// so a candidate built anywhere is held to the owner's choice. An invitation
+/// is not a room message and is never governed by it.
+pub(crate) fn policy_admits(policy: RoomWakePolicy, kind: MentionKind) -> bool {
+    match kind {
+        MentionKind::Invite => true,
+        MentionKind::Mention | MentionKind::Dm => policy != RoomWakePolicy::None,
+        MentionKind::RoomAll => policy == RoomWakePolicy::All,
     }
 }
 
@@ -130,9 +151,17 @@ impl MentionIntake {
         }
     }
 
-    /// The allow-list is enforced here, before anything is stored.
+    /// The allow-list and the room's wake policy are enforced here, before
+    /// anything is stored. The allow-list is checked first: the policy never
+    /// admits a sender the list refuses.
     pub(crate) async fn offer(&self, candidate: MentionCandidate) {
-        if self.registry.sender_allowed(&candidate.sender) {
+        if !self.registry.sender_allowed(&candidate.sender) {
+            return;
+        }
+        let policy = self
+            .registry
+            .wake_policy(self.own_user_id.as_str(), &candidate.room_id);
+        if policy_admits(policy, candidate.kind) {
             self.feed.record(candidate).await;
         }
     }
@@ -178,6 +207,14 @@ impl MentionIntake {
         if timestamp_ms.saturating_add(HISTORY_CLOCK_SLACK_MS) < self.feed.created_at_ms() {
             return;
         }
+        // The owner's choice for this room decides before any further work:
+        // a room set to `none` costs no direct-chat lookup.
+        let policy = self
+            .registry
+            .wake_policy(self.own_user_id.as_str(), room.room_id().as_str());
+        if policy == RoomWakePolicy::None {
+            return;
+        }
         let names_account = event
             .content
             .mentions
@@ -196,6 +233,7 @@ impl MentionIntake {
             push_highlight,
             names_account,
             is_direct_room,
+            policy,
         }) else {
             return;
         };

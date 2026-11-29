@@ -819,6 +819,7 @@ async fn configure_synthetic_oidc_session(
                 start_request_id: request_id,
                 homeserver,
                 session,
+                device_display_name: None,
             })
             .await
     );

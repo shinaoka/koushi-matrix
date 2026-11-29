@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 
 use koushi_mcp_host::consent::{AnswerOutcome, GrantSubject, McpAssistantsState, ProfileId};
 use koushi_mcp_host::registration::{Platform, RegistrationClient};
-use koushi_mcp_host::{Need, ProfileError, ProfileGrants};
+use koushi_mcp_host::{Need, ProfileError, ProfileGrants, RoomWakeError};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
@@ -102,6 +102,58 @@ pub async fn create_agent_profile(
         match outcome {
             CreateProfileOutcome::Created { .. } => "created",
             CreateProfileOutcome::Failed { reason } => reason,
+        },
+    );
+    Ok(outcome)
+}
+
+/// The outcome of setting a room's wake policy (#2133). A refusal is a closed
+/// reason, never prose.
+#[derive(serde::Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SetRoomWakeOutcome {
+    Applied,
+    Refused { reason: &'static str },
+}
+
+/// Owner action: sets one room's wake policy (`all`, `mentions`, `none`) for a
+/// profile's agent. The host validates the profile, its account's agent role
+/// and that the account has joined the room, then hands Core the settings
+/// patch the feed intake reads. Not an IPC method and not reachable from an
+/// agent's connection.
+#[tauri::command]
+pub async fn set_agent_room_wake(
+    state: State<'_, McpController>,
+    profile_id: String,
+    room_id: String,
+    policy: koushi_state::RoomWakePolicy,
+) -> Result<SetRoomWakeOutcome, ()> {
+    let Some(id) = ProfileId::parse(&profile_id) else {
+        return Ok(SetRoomWakeOutcome::Refused {
+            reason: "profile_not_found",
+        });
+    };
+    let outcome = match state
+        .broker
+        .set_room_wake(&*state.accounts, &id, &room_id, policy)
+        .await
+    {
+        Ok(()) => SetRoomWakeOutcome::Applied,
+        Err(error) => SetRoomWakeOutcome::Refused {
+            reason: match error {
+                RoomWakeError::ProfileNotFound => "profile_not_found",
+                RoomWakeError::AccountUnavailable => "account_unavailable",
+                RoomWakeError::NotAgentAccount => "not_agent_account",
+                RoomWakeError::RoomNotJoined => "room_not_joined",
+                RoomWakeError::Io => "io",
+            },
+        },
+    };
+    record(
+        "mcp.profile.room_wake",
+        match &outcome {
+            SetRoomWakeOutcome::Applied => "applied",
+            SetRoomWakeOutcome::Refused { reason } => reason,
         },
     );
     Ok(outcome)

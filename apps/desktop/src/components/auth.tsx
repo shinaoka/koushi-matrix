@@ -323,6 +323,19 @@ export function AuthScreen({
                 </button>
               ) : null}
             </div>
+            {oidcFlow || passwordLoginAvailable ? (
+              <label className="auth-field">
+                <span>{t("auth.deviceName")}</span>
+                <ImeTextField
+                  autoComplete="off"
+                  name="deviceName"
+                  spellCheck={false}
+                  value={deviceName}
+                  syncKey="login-device-name"
+                  onChange={(event) => onDeviceNameChange(event.target.value)}
+                />
+              </label>
+            ) : null}
             {oidcFlow ? (
               <div className="auth-sso">
                 <button
@@ -367,17 +380,6 @@ export function AuthScreen({
                     name="password"
                     ref={passwordInputRef}
                     onInput={(event) => onPasswordPresenceChange(event.currentTarget.value.length > 0)}
-                  />
-                </label>
-                <label className="auth-field">
-                  <span>{t("auth.deviceName")}</span>
-                  <ImeTextField
-                    autoComplete="off"
-                    name="deviceName"
-                    spellCheck={false}
-                    value={deviceName}
-                    syncKey="login-device-name"
-                    onChange={(event) => onDeviceNameChange(event.target.value)}
                   />
                 </label>
               </>

@@ -8011,6 +8011,18 @@ Canon for #2118 as shipped and for the #2124 target; stages are named per item.
 - **allow-list**: the sender is checked against the effective allow-list before
   anything is stored. A sender outside it ends here; the event produces no row
   and is not retained anywhere.
+- **room policy** (#2133): the owner's per-room wake policy for the agent account
+  is read next, from the same settings cache, and decides what the message is.
+  `none` ends the row here, so a room set to `none` records nothing and costs no
+  direct-chat lookup. `mentions` (an unset room) keeps a message that names the
+  account (`mention`) or arrives in a direct chat (`dm`). `all` also keeps every
+  other message from an allowed sender as `room_all`; a direct chat stays `dm`
+  and a mention stays `mention`. An `invite` is not a room message and is never
+  governed by the policy. **Both gates must pass and the allow-list is checked
+  first**: `all` never admits a sender the allow-list refuses, and an allowed
+  sender never gets past `none`. An edit of the policy applies to the next event;
+  rows already committed are not changed. `offer` applies the same table to every
+  candidate, so a row built anywhere is held to the owner's choice.
 - **committed**: the row gets the next per-account sequence number and is written
   to the account's encrypted store before the sync response is acknowledged. The
   event id de-duplicates a replay. Three failed persists mark the feed unhealthy.

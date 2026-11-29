@@ -408,6 +408,41 @@ pub async fn ensure_device_display_name(
     }
 }
 
+/// Names the current device with the name the person signing in chose, even
+/// when the record already carries another one (the platform default, or a
+/// name the OIDC provider derived). A record that already reads exactly
+/// `display_name` is left alone.
+///
+/// [`ensure_device_display_name`] stays the "name it only if empty" path for a
+/// sign-in where nobody chose a name.
+pub async fn set_device_display_name(
+    session: &MatrixClientSession,
+    display_name: &str,
+) -> MatrixDeviceNameOutcome {
+    let response = match session.client().devices().await {
+        Ok(response) => response,
+        Err(_) => return MatrixDeviceNameOutcome::InspectionFailed,
+    };
+    let Some(current_device) = response
+        .devices
+        .into_iter()
+        .find(|device| device.device_id.as_str() == session.info.device_id)
+    else {
+        return MatrixDeviceNameOutcome::CurrentDeviceMissing;
+    };
+    if current_device.display_name.as_deref() == Some(display_name) {
+        return MatrixDeviceNameOutcome::Present;
+    }
+    match session
+        .client()
+        .rename_device(&current_device.device_id, display_name)
+        .await
+    {
+        Ok(_) => MatrixDeviceNameOutcome::Renamed,
+        Err(_) => MatrixDeviceNameOutcome::RenameFailed,
+    }
+}
+
 fn classify_own_identity_verification(
     identity_present: bool,
     identity_verified: bool,

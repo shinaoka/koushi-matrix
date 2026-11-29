@@ -1458,8 +1458,10 @@ normal QA-title mode and cannot change product title semantics.
   `McpAssistantsState` on `koushi-desktop://mcp` with a
   `get_mcp_assistants_state` getter, and the user's answers through
   `answer_mcp_approval`, `set_mcp_permission`, and `remove_mcp_assistant`, and the
-  owner's agent-profile actions through `create_agent_profile` and
-  `revoke_agent_profile` (the state carries `profiles` and `agent_accounts`, so
+  owner's agent-profile actions through `create_agent_profile`,
+  `revoke_agent_profile` and `set_agent_room_wake` (a room's wake policy, #2133:
+  Core decides it at feed intake, `ProfileView.room_wake` projects each profile's
+  rooms with the policy, and the generic settings commands refuse it; the state carries `profiles` and `agent_accounts`, so
   React neither re-derives the agent-role check nor builds a launch snippet; no
   capability names these commands, so remote content cannot call them);
   `register_mcp_client` and `create_claude_desktop_extension` return closed

@@ -891,11 +891,26 @@ impl ConsentBroker {
             })
             .collect();
         let data_dir = self.data_dir.clone();
-        let Ok(rows) =
+        let Ok(mut rows) =
             tokio::task::spawn_blocking(move || read_profile_facts(&data_dir, &roles)).await
         else {
             return;
         };
+        // #2133: each profile's rooms with the owner's wake policy, from its
+        // account's snapshot. Rust projects it; the page renders it.
+        let snapshots: HashMap<String, koushi_state::AppState> = accounts
+            .accounts()
+            .into_iter()
+            .map(|account| (account.id, account.connection.snapshot()))
+            .collect();
+        for row in &mut rows {
+            if let (Some(state), Some(user_id)) = (
+                snapshots.get(&row.account_id),
+                row.account_id.strip_prefix("account:"),
+            ) {
+                row.room_wake = crate::room_wake::project(state, user_id);
+            }
+        }
         let mut agent_accounts: Vec<String> = accounts
             .accounts()
             .into_iter()
@@ -1002,6 +1017,63 @@ impl ConsentBroker {
                 facts.allowed_rooms = allowed;
             }
         });
+        Ok(())
+    }
+
+    /// Sets one room's wake policy for the profile's agent (owner path, #2133).
+    /// Validated here (the profile exists, its account is an agent account, the
+    /// room is one the account has joined), then submitted to Core as a settings
+    /// patch, which is where the feed intake reads it. Nothing on the IPC
+    /// reaches it. Publishes the profile rows again once Core has applied it.
+    pub async fn set_room_wake(
+        &self,
+        accounts: &dyn crate::BridgeAccounts,
+        id: &ProfileId,
+        room_id: &str,
+        policy: koushi_state::RoomWakePolicy,
+    ) -> Result<(), crate::RoomWakeError> {
+        use crate::RoomWakeError;
+        let data_dir = self.data_dir.clone();
+        let wanted = id.clone();
+        // The row is read afresh: a revoked profile must not take the write.
+        let account_id = tokio::task::spawn_blocking(move || {
+            let loaded = profiles::load(&data_dir);
+            if loaded.status != StoreStatus::Ok {
+                return Err(RoomWakeError::Io);
+            }
+            loaded
+                .store
+                .find(&wanted)
+                .map(|profile| profile.account_id.clone())
+                .ok_or(RoomWakeError::ProfileNotFound)
+        })
+        .await
+        .map_err(|_| RoomWakeError::Io)??;
+        let Some(account) = accounts
+            .accounts()
+            .into_iter()
+            .find(|account| account.id == account_id)
+        else {
+            return Err(RoomWakeError::AccountUnavailable);
+        };
+        let user_id = account_id
+            .strip_prefix("account:")
+            .ok_or(RoomWakeError::AccountUnavailable)?;
+        let patch = crate::room_wake::validated_patch(
+            &account.connection.snapshot(),
+            user_id,
+            room_id,
+            policy,
+        )?;
+        let request_id = account.connection.next_request_id();
+        account
+            .connection
+            .command_with_admission(koushi_protocol::CoreCommand::App(
+                koushi_protocol::AppCommand::UpdateSettings { request_id, patch },
+            ))
+            .await
+            .map_err(|_| RoomWakeError::Io)?;
+        self.refresh_profiles(accounts).await;
         Ok(())
     }
 
@@ -1522,6 +1594,7 @@ fn read_profile_facts(
                     .last_rejected_ms,
                 wake_budget: profile.wake_budget.clone(),
                 allowed_rooms: profile.allowed_rooms.clone(),
+                room_wake: Vec::new(),
             }
         })
         .collect()
@@ -1661,6 +1734,7 @@ fn view(inner: &Inner) -> McpAssistantsState {
                     now,
                 ),
                 over_budget: live.over_budget,
+                room_wake: facts.room_wake.clone(),
                 snippets: launcher_path
                     .map(|launcher| {
                         registration::profile_registrations(

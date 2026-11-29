@@ -11,6 +11,11 @@ pub async fn update_settings(
     app: AppHandle,
     state: State<'_, CoreRuntimeState>,
 ) -> Result<FrontendCommandAdmission, String> {
+    // #2133: a room's wake policy is written only by `set_agent_room_wake`,
+    // which the host validates against the profile and its account's rooms.
+    if patch.agent_room_wake.is_some() {
+        return Err("agent room wake policy has its own command".to_owned());
+    }
     let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
     let admission = submit_core_command_with_admission(
         state.inner(),
@@ -28,6 +33,9 @@ pub async fn import_legacy_settings(
     app: AppHandle,
     state: State<'_, CoreRuntimeState>,
 ) -> Result<FrontendCommandAdmission, String> {
+    if patch.agent_room_wake.is_some() {
+        return Err("agent room wake policy has its own command".to_owned());
+    }
     let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
     let admission = submit_core_command_with_admission(
         state.inner(),

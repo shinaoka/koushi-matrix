@@ -48,6 +48,9 @@ pub struct ProfileView {
     /// Where the profile may write: the owner's list and a live controller
     /// narrowing (#2157).
     pub allowed_rooms: AllowedRoomsView,
+    /// The account's rooms with the owner's wake policy for each (#2133).
+    /// Empty while the account is not signed in on this host.
+    pub room_wake: Vec<crate::room_wake::RoomWakeView>,
     /// Launch snippets per client, built in Rust; empty without a launcher.
     pub snippets: Vec<Registration>,
 }
@@ -99,6 +102,7 @@ pub(crate) struct ProfileFacts {
     pub(crate) last_rejected_ms: Option<u64>,
     pub(crate) wake_budget: WakeBudget,
     pub(crate) allowed_rooms: AllowedRooms,
+    pub(crate) room_wake: Vec<crate::room_wake::RoomWakeView>,
 }
 
 /// Connections and lease of one profile, kept in memory only.

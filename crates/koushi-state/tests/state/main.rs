@@ -3,6 +3,7 @@ mod account_management_state;
 mod account_notifications_state;
 mod active_session_account_management;
 mod activity_state;
+mod agent_room_wake;
 mod alias_submission_failure;
 mod appstate_debug;
 mod assistant_drafts;

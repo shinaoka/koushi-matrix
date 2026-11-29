@@ -22,6 +22,12 @@
 //! guards the feed only; the room's own content stays readable through the
 //! other read tools. See [`koushi_state::MentionAllowedSenders`] for the
 //! derived default (the other signed-in accounts).
+//!
+//! Which *messages* wake the agent is decided here too (#2133): the owner's
+//! per-room [`koushi_state::RoomWakePolicy`] (`all`, `mentions`, `none`) is read
+//! at intake, so a room set to `none` never produces a row. The allow-list and
+//! the policy both have to pass; the allow-list is checked first, and `all`
+//! never admits a sender the list refuses.
 
 mod intake;
 mod registry;
@@ -53,6 +59,9 @@ pub enum MentionKind {
     Mention,
     /// A message in a direct chat.
     Dm,
+    /// A message in a room the owner set to `all` (#2133), which is neither a
+    /// mention nor in a direct chat.
+    RoomAll,
     /// An invitation to a room.
     Invite,
 }
@@ -62,6 +71,7 @@ impl MentionKind {
         match self {
             Self::Mention => "mention",
             Self::Dm => "dm",
+            Self::RoomAll => "room_all",
             Self::Invite => "invite",
         }
     }
@@ -611,3 +621,5 @@ fn new_generation() -> String {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wake_policy_tests;

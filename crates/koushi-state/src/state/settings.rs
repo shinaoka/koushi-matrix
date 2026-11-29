@@ -373,6 +373,9 @@ impl SettingsValues {
             if let Some(change) = &patch.agent_account {
                 self.agent_accounts.apply(change);
             }
+            if let Some(change) = &patch.agent_room_wake {
+                self.agent_accounts.apply_room_wake(change);
+            }
             if let Some(imported) = patch.legacy_frontend_preferences_imported {
                 self.legacy_frontend_preferences_imported = imported;
             }
@@ -480,6 +483,9 @@ impl AppSettingsValues {
         }
         if let Some(change) = &patch.agent_account {
             self.agent_accounts.apply(change);
+        }
+        if let Some(change) = &patch.agent_room_wake {
+            self.agent_accounts.apply_room_wake(change);
         }
         if let Some(value) = patch.legacy_frontend_preferences_imported {
             self.legacy_frontend_preferences_imported = value;
@@ -1060,6 +1066,12 @@ pub struct AgentAccountRole {}
 pub struct AgentAccounts {
     #[serde(default)]
     pub accounts: BTreeMap<String, AgentAccountRole>,
+    /// The owner's per-room wake overrides (#2133), by agent user id and then
+    /// room id. Only a room that differs from [`RoomWakePolicy::default`] has
+    /// an entry, so an absent room is `mentions`. Kept beside the role (not in
+    /// a profile row) because the feed intake in Core decides from it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub room_wake: BTreeMap<String, BTreeMap<String, RoomWakePolicy>>,
 }
 
 impl AgentAccounts {
@@ -1078,9 +1090,75 @@ impl AgentAccounts {
             }
             None => {
                 self.accounts.remove(user_id);
+                // The overrides belong to the role: an account that later signs
+                // in as an ordinary account must not inherit them.
+                self.room_wake.remove(user_id);
             }
         }
     }
+
+    /// What wakes `user_id`'s agent in `room_id` (#2133): the owner's override,
+    /// else the default.
+    pub fn wake_policy_for(&self, user_id: &str, room_id: &str) -> RoomWakePolicy {
+        self.room_wake
+            .get(user_id)
+            .and_then(|rooms| rooms.get(room_id))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Sets one room's policy. The default is stored as no entry, and an
+    /// account that is not an agent account takes none.
+    pub fn apply_room_wake(&mut self, change: &AgentRoomWakePatch) {
+        let user_id = change.user_id.trim();
+        let room_id = change.room_id.trim();
+        if user_id.is_empty() || room_id.is_empty() || !self.accounts.contains_key(user_id) {
+            return;
+        }
+        if change.policy == RoomWakePolicy::default() {
+            if let Some(rooms) = self.room_wake.get_mut(user_id) {
+                rooms.remove(room_id);
+                if rooms.is_empty() {
+                    self.room_wake.remove(user_id);
+                }
+            }
+        } else {
+            self.room_wake
+                .entry(user_id.to_owned())
+                .or_default()
+                .insert(room_id.to_owned(), change.policy);
+        }
+    }
+}
+
+/// Which messages in one room wake an agent (#2133). The owner sets it per
+/// room; an absent room is `Mentions`.
+///
+/// - `Mentions` (the default): a message in a direct chat, or one that names
+///   the agent in `m.mentions`. A DM to an agent is addressed to it, so a DM
+///   wakes it under this policy.
+/// - `All`: every message from an allowed sender.
+/// - `None`: no message wakes it. An invitation is not a room message and is
+///   not affected.
+///
+/// The policy narrows or widens only which *messages* count. It never admits a
+/// sender the allow-list ([`MentionAllowedSenders`]) refuses: both must pass.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomWakePolicy {
+    All,
+    #[default]
+    Mentions,
+    None,
+}
+
+/// Sets one room's wake policy for one agent account. Owner path only: the
+/// desktop's validated command builds it, never the agent's IPC connection.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AgentRoomWakePatch {
+    pub user_id: String,
+    pub room_id: String,
+    pub policy: RoomWakePolicy,
 }
 
 /// Sets (`Some`) or clears (`None`) one account's agent role. One account per
@@ -1286,6 +1364,9 @@ pub struct SettingsPatch {
     /// Marks or unmarks one account as an agent account (#2110); app scope.
     #[serde(default)]
     pub agent_account: Option<AgentAccountPatch>,
+    /// Sets one room's wake policy for an agent account (#2133); app scope.
+    #[serde(default)]
+    pub agent_room_wake: Option<AgentRoomWakePatch>,
     #[serde(default)]
     pub legacy_frontend_preferences_imported: Option<bool>,
 }

@@ -1778,6 +1778,7 @@ pub fn run() {
             commands::mcp::remove_mcp_assistant,
             commands::mcp::create_agent_profile,
             commands::mcp::revoke_agent_profile,
+            commands::mcp::set_agent_room_wake,
             commands::mcp::register_mcp_client,
             commands::mcp::create_claude_desktop_extension,
             commands::app_updates::download_desktop_update,

@@ -127,6 +127,7 @@ describe("TauriDesktopApi", () => {
 
     await api.createAgentProfile("Reviewer", "account:@agent:example.invalid", grants);
     await api.revokeAgentProfile("prof_00112233445566778899aabbccddeeff");
+    await api.setAgentRoomWake("prof_00112233445566778899aabbccddeeff", "!room:example.invalid", "none");
 
     expect(invoke).toHaveBeenCalledWith("create_agent_profile", {
       label: "Reviewer",
@@ -134,6 +135,11 @@ describe("TauriDesktopApi", () => {
       grants
     });
     expect(invoke).toHaveBeenCalledWith("revoke_agent_profile", { profileId: "prof_00112233445566778899aabbccddeeff" });
+    expect(invoke).toHaveBeenCalledWith("set_agent_room_wake", {
+      profileId: "prof_00112233445566778899aabbccddeeff",
+      roomId: "!room:example.invalid",
+      policy: "none"
+    });
   });
 
   test("uses distinct state-only and state-plus-timeline resync commands", async () => {
@@ -203,11 +209,29 @@ describe("TauriDesktopApi", () => {
     });
   });
 
+  test("sends the chosen device name with the OIDC start and omits a blank one", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+
+    const api = new TauriDesktopApi();
+    await api.startOidcLogin("https://example.test", "oauth", "  swarm:host-a:agent-1 ");
+    expect(invoke).toHaveBeenLastCalledWith("start_oidc_login", {
+      homeserver: "https://example.test",
+      method: "oauth",
+      deviceDisplayName: "swarm:host-a:agent-1"
+    });
+
+    await api.startOidcLogin("https://example.test", "oauth", "   ");
+    expect(invoke).toHaveBeenLastCalledWith("start_oidc_login", {
+      homeserver: "https://example.test",
+      method: "oauth"
+    });
+  });
+
   test("passes OIDC login flow commands to Rust", async () => {
     vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
 
     const api = new TauriDesktopApi();
-    await api.startOidcLogin("https://example.test", "oauth");
+    await api.startOidcLogin("https://example.test", "oauth", "");
     await api.completeOidcLogin(
       "https://example.test",
       "koushi-desktop://auth/callback?code=synthetic"
@@ -228,7 +252,7 @@ describe("TauriDesktopApi", () => {
     setRendererSelectedAccountTabId("add:2");
 
     const api = new TauriDesktopApi().forAccountTab("add:2");
-    await api.startOidcLogin("https://example.test", "oauth");
+    await api.startOidcLogin("https://example.test", "oauth", "");
 
     expect(invoke).toHaveBeenCalledWith("start_oidc_login", {
       homeserver: "https://example.test",
@@ -237,7 +261,7 @@ describe("TauriDesktopApi", () => {
     });
 
     setRendererSelectedAccountTabId("account:other");
-    await expect(api.startOidcLogin("https://example.test", "oauth")).rejects.toThrow(
+    await expect(api.startOidcLogin("https://example.test", "oauth", "")).rejects.toThrow(
       "account tab is no longer selected"
     );
     expect(invoke).toHaveBeenCalledTimes(1);

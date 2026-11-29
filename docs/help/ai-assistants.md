@@ -448,6 +448,17 @@ Vertex or Foundry.
    `--profile <id> --profile-secret-file <path> --claude-channel` for a launcher
    started by hand.
 
+Which messages wake the agent is yours to set per room: under **Agent profiles**,
+each profile lists the rooms its account has joined with a selector.
+**Mentions and direct messages** (the default) wakes it for a message that
+mentions it and for any message in a direct chat; **Every message** wakes it for
+every message in that room; **Never** wakes it for nothing in that room. Only
+senders on the allow-list can wake it, whatever you choose, and an invitation
+always shows as information. The setting belongs to the agent account, so two
+profiles of one account share it. A change applies to the next message; wake
+rows already recorded are not changed. A woken message from a room set to **Every
+message** arrives with `kind` `room_all`.
+
 What to expect:
 
 - **Opt-in is per session.** Koushi is not on Claude Code's approved channel

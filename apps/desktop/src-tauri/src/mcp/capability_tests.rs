@@ -8,7 +8,11 @@
 
 use std::path::PathBuf;
 
-const OWNER_COMMANDS: [&str; 2] = ["create_agent_profile", "revoke_agent_profile"];
+const OWNER_COMMANDS: [&str; 3] = [
+    "create_agent_profile",
+    "revoke_agent_profile",
+    "set_agent_room_wake",
+];
 /// The plugins whose permissions a capability may name.
 const PLUGIN_PREFIXES: [&str; 4] = ["core:", "dialog:", "notification:", "opener:"];
 

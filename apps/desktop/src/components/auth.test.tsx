@@ -115,6 +115,25 @@ describe("AuthScreen", () => {
     expect(props.onStartOidcLogin).toHaveBeenCalledWith("oauth");
   });
 
+  it("offers the device name before browser sign-in, not only with a password (#2158)", () => {
+    const { props } = renderAuth({
+      deviceName: "swarm:host-a:agent-1",
+      snapshot: snapshot({
+        session: { kind: "signedOut" },
+        auth: oidcAuth("matrix.org", ["oidc"]),
+      }),
+    });
+
+    const field = screen.getByLabelText("Device name") as HTMLInputElement;
+    expect(field.value).toBe("swarm:host-a:agent-1");
+    const sso = screen.getByRole("button", { name: "Continue with Example ID" });
+    expect(
+      field.compareDocumentPosition(sso) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    sso.click();
+    expect(props.onStartOidcLogin).toHaveBeenCalledWith("oauth");
+  });
+
   it("hides password sign-in when the server only offers single sign-on", () => {
     renderAuth({
       snapshot: snapshot({

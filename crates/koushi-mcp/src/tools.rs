@@ -89,7 +89,7 @@ fn wait_for_mentions_output_schema() -> Value {
                         "sender_id": { "type": "string" },
                         "timestamp_ms": { "type": "integer" },
                         "thread_root_event_id": { "type": ["string", "null"], "description": "Set when the mention is inside a thread." },
-                        "kind": { "type": "string", "enum": ["mention", "dm", "invite"] }
+                        "kind": { "type": "string", "enum": ["mention", "dm", "room_all", "invite"] }
                     },
                     "required": ["cursor", "account_id", "room_id", "event_id", "sender_id", "timestamp_ms", "thread_root_event_id", "kind"]
                 }

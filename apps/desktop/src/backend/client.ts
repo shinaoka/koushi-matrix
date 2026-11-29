@@ -22,6 +22,8 @@ import type {
   McpCreateProfileOutcome,
   McpProfileGrants,
   McpRevokeProfileOutcome,
+  McpSetRoomWakeOutcome,
+  RoomWakePolicy,
   McpExtensionOutcome,
   McpNeed,
   McpRegisterOutcome,
@@ -226,6 +228,10 @@ export class TauriDesktopApi implements DesktopApi {
     return this.invokeCommand<McpRevokeProfileOutcome>("revoke_agent_profile", { profileId });
   }
 
+  async setAgentRoomWake(profileId: string, roomId: string, policy: RoomWakePolicy): Promise<McpSetRoomWakeOutcome> {
+    return this.invokeCommand<McpSetRoomWakeOutcome>("set_agent_room_wake", { profileId, roomId, policy });
+  }
+
   async createClaudeDesktopExtension(): Promise<McpExtensionOutcome> {
     return this.invokeCommand<McpExtensionOutcome>("create_claude_desktop_extension");
   }
@@ -270,11 +276,14 @@ export class TauriDesktopApi implements DesktopApi {
 
   async startOidcLogin(
     homeserver: string,
-    method: DelegatedAuthMethod
+    method: DelegatedAuthMethod,
+    deviceDisplayName: string
   ): Promise<OidcBrowserLaunchResponse> {
+    // A blank name means "no choice": Core applies the platform default.
+    const chosenName = deviceDisplayName.trim() || undefined;
     const args = this.accountTabId === undefined
-      ? { homeserver, method }
-      : { homeserver, method, accountTabId: this.accountTabId };
+      ? { homeserver, method, deviceDisplayName: chosenName }
+      : { homeserver, method, deviceDisplayName: chosenName, accountTabId: this.accountTabId };
     return this.invokeCommand<OidcBrowserLaunchResponse>("start_oidc_login", args);
   }
 

@@ -3498,7 +3498,7 @@ function AccountContent({
         snapshot?.state.domain.session.kind === "locked"
           ? snapshot.state.domain.session.homeserver
           : loginServer;
-      const launch = await api.startOidcLogin(activeHomeserver, method);
+      const launch = await api.startOidcLogin(activeHomeserver, method, loginDeviceName);
       await applyCommandReceipt(launch.settlement);
       setBrowserAttemptPending(true);
       if (launch.outcome === "invalid_authorization_url") {
