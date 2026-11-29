@@ -15,7 +15,7 @@ on:
       # dispatch on any other ref, or one where this input does not match the
       # ref, still runs only on main.
       release_branch:
-        description: "Branch to release from (only next/agent-core is accepted, and only for a pre-release)"
+        description: "Branch to release from (only experimental is accepted, and only for a pre-release)"
         required: false
         type: string
 
@@ -36,8 +36,8 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' ||
       (github.event_name == 'workflow_dispatch' &&
-       inputs.release_branch == 'next/agent-core' &&
-       github.ref == 'refs/heads/next/agent-core')
+       inputs.release_branch == 'experimental' &&
+       github.ref == 'refs/heads/experimental')
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
