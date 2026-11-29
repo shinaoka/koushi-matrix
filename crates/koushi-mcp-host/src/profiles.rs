@@ -165,6 +165,9 @@ impl Profile {
     }
 
     /// The grant template a delegate row was made from.
+    // Unix only, like every other part of the owner surface contract: its only
+    // reader is the delegate path, which needs Unix-domain sockets.
+    #[cfg(unix)]
     pub(crate) fn delegate_template(&self) -> Option<&str> {
         self.extra.get("delegate_template").and_then(Value::as_str)
     }
@@ -733,6 +736,8 @@ pub(crate) fn create_with(
 }
 
 /// What the owner surface's `create` asks the store for.
+/// Unix only, with the surface that is its only constructor.
+#[cfg(unix)]
 pub(crate) struct DelegateSpec<'a> {
     pub(crate) label: &'a str,
     pub(crate) account_id: &'a str,
@@ -748,6 +753,7 @@ pub(crate) struct DelegateSpec<'a> {
 /// owner surface's `create` (§5.3). The check that the account has **no live
 /// profile of any creator** runs here, inside the store lock, so two
 /// concurrent creates cannot both pass (I5).
+#[cfg(unix)]
 pub(crate) fn create_delegate(
     data_dir: &Path,
     spec: DelegateSpec<'_>,
@@ -831,6 +837,7 @@ pub(crate) fn create_delegate(
 
 /// Replaces a **delegate** row's room list. Refuses any other row, so the
 /// surface cannot reach an owner-created profile by id.
+#[cfg(unix)]
 pub(crate) fn set_delegate_rooms(
     data_dir: &Path,
     id: &ProfileId,
