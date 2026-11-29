@@ -11,6 +11,12 @@ lifecycle" in `docs/architecture/state-machine.md`, the MCP paragraph of
 Written against `origin/experimental` at `335972e7`. Line numbers below are for that
 commit.
 
+**Revision 1 (2026-11-29, after the independent review).** Verdict was "accept with
+changes"; all three blockers and all eight important items were verified against the
+code and accepted, and the changes are in the body below. Section 13 lists every
+finding with its disposition and the one place that now says so. Where this note
+disagrees with a should-fix item, section 13 gives the reason.
+
 ## 0. The problem
 
 `shinaoka/agent-swarm` has a **dispatcher**: one process on the superagent machine,
@@ -36,18 +42,20 @@ independent ways.
 | # | Decision |
 | --- | --- |
 | D1 | **A second local socket, `owner.sock`**, with its own listener, its own hello, and a closed request enum. Not an extension of the agent IPC, not a file drop. |
-| D2 | One **delegate credential**, created by the owner in the app, stored as a SHA-256 verifier, secret written once to a `0600` file. The socket is `0600` (or `0660` for an owner-named group) and the host also checks the peer's uid. Rotation replaces it. |
+| D2 | One **delegate credential**, created by the owner in the app, stored as a SHA-256 verifier, secret written once to a `0600` file. The socket is `0600` (or `0660` for an owner-named group) in an owner-chosen directory, and the host also checks the peer's uid. Rotation replaces it with a 60 s overlap. **Topology: the dispatcher runs on the same machine as Koushi and connects directly**; a forwarded socket is not supported (§4). |
 | D3 | Seven requests: `status`, `profile/create`, `profile/list`, `profile/set_senders`, `profile/set_rooms`, `profile/set_wake`, `profile/revoke`. Every other name is refused and audited. |
-| D4 | **Grants are not editable by the dispatcher, and the dispatcher still does not need to edit them.** The owner authors one *grant template*; `profile/create` applies it. The request carries no grant field. |
-| D5 | The dispatcher works inside an **owner-defined scope**: a pool of slot accounts, **the rooms those accounts are already joined to**, a sender ceiling, the template, a socket root. It sees and touches only profiles it created. |
-| D6 | A delegate-created profile is **born restricted**: `create` requires a non-empty sender list and a non-empty room list. There is no window in which it is open. |
+| D4 | **Grants are not editable by the dispatcher, and the dispatcher still does not need to edit them.** The owner authors *grant templates* (`worker`, `advisor`); `profile/create` applies one. The request carries no grant field. |
+| D5 | The dispatcher works inside an **owner-defined scope**: a pool of slot accounts **each with the rooms it is already joined to**, a sender ceiling **per template**, the templates, a socket root. It sees and touches only profiles it created. **The secret grants read of every room the pool's accounts have joined** (§4); `create` is refused unless each account's joined set is inside its scope rooms, and delegate profiles get a room-scoped read gate (D16). |
+| D6 | A delegate-created profile is **born restricted by ordering, not by one write**: sender list first, then the profile row with `delegate_rooms`, then bind. Every intermediate state is closed, and a sweep removes orphans (§5.3). |
 | D7 | Delegate-created profiles are **socket profiles** (#2156). No profile secret ever crosses the surface. |
-| D8 | Allowed senders become **per agent account** (new Core state beside `room_wake`), because today they are device-wide. The owner's global `removed` and the account's own id always win. |
-| D9 | The wake filter is hard **for waking** after D8. It is **not** a content filter: every read tool still returns what a non-listed sender wrote. A read gate is specified here (stage 5) but is a separate decision, and the swarm's claim must be worded "never wake" until it lands. |
-| D10 | Audit: an append-only owner-readable file, the settings page rendering a Rust view of it, and diagnostics tokens without Matrix ids. A request that cannot be audited is refused. |
-| D11 | Off by default, with its **own** switch (not `mcp.enabled`, which defaults to on). Turning it off unbinds the socket; it does **not** revoke the profiles already created. |
-| D15 | **Joining is the owner's precondition.** A slot account enters the pool already joined by the owner to the rooms it will work in; the scope lists those rooms and `set_wake`/`set_rooms` accept only them. `profile/accept_invite` is withdrawn. |
-| D12 | Five stages: per-account senders in Core; the surface perimeter serving two read-only requests; the mutating requests; the owner UI; the optional read gate. |
+| D8 | Allowed senders become **per agent account** (new Core state beside `room_wake`), because today they are device-wide. The owner's global `removed` and the account's own id always win (a new rule for per-account lists). The settings schema version is bumped when the key is first written, so an older build refuses the file instead of dropping the list. |
+| D9 | The wake filter is hard **for waking** after D8. It is **not** a content filter: every read tool still returns what a non-listed sender wrote. A **room-scoped** read gate for delegate profiles (D16) ships with stage 3; the **sender** read gate (stage 5) remains a separate decision, and the swarm's claim must be worded "never wake" until it lands. |
+| D10 | Audit: append-only owner-readable files (mutations in their own file, never coalesced), the settings page rendering a Rust view of it, and diagnostics tokens without Matrix ids. A mutation that cannot be audited is refused; `revoke` is the exception. |
+| D11 | Off by default, with its **own** switch (not `mcp.enabled`, which defaults to on). Turning it off unbinds the socket; it does **not** revoke the profiles already created. Off waits a bounded time for an in-flight request and a recovery sweep closes any half-finished `create` (§9). |
+| D15 | **Joining is the owner's precondition, and `create` checks it.** A slot account enters the pool already joined by the owner to the rooms it will work in; the scope lists those rooms **per account** and `set_wake`/`set_rooms` accept only them. `create` is refused when the account is joined outside its scope rooms. `profile/accept_invite` is withdrawn. |
+| D16 | **Delegate profiles have a room-scoped read gate.** The six read tools of a `created_by: "delegate"` profile are restricted to `owner ∩ delegate` rooms. Stage 3 does not ship without it. |
+| D17 | **An owner revoke sticks.** Revoking a delegate profile in the UI holds its slot; `create` returns `slot_held` until the owner releases it. |
+| D12 | Five stages: per-account senders in Core; the surface perimeter serving two read-only requests; the mutating requests **and the room read gate**; the owner UI; the optional sender read gate. |
 
 ### 1.1 The advisor role (added to the swarm's design on 2026-11-29)
 
@@ -69,7 +77,7 @@ That gives this surface a second kind of profile, and it changes what `set_sende
 
 **D13 — the same surface, an advisor template.** `profile/create` takes a template name; the owner authors two:
 `worker` and `advisor`. The template fixes the grants (D4), so an advisor is born read+send with no draft and no
-attachments, and `set_senders` on it lists **who may ask**, not who may command. Nothing else in the request set
+attachments, and `set_senders` on it lists **who may ask**, not who may command. The sender ceiling is **per template** (§5.2). Nothing else in the request set
 changes: `set_rooms` still bounds where it may reply, `set_wake` still decides DMs versus mentions per room.
 
 **D14 — the advisor's own memory is not the surface's business.** Koushi creates and restricts the *profile*; the memory
@@ -111,7 +119,8 @@ Every line below is something the design depends on.
   (`handlers.rs:129-158`), called from four write paths (`:985`, `:1104`, `:1314`,
   `:1790`). Its own comment says "Reads never call this". An **empty list means no
   restriction** (`handlers.rs:144`, `allowed_rooms.rs:129-143`), and an unprofiled
-  connection has none (`handlers.rs:110-118`).
+  connection has none (`handlers.rs:110-118`). The early return tests only
+  `allowed_rooms.is_empty() && narrowing.is_none()`; §5.3 changes it.
 - **The host controller** (#2157, `controller.rs`) is the precedent: a credential
   created by the owner (`consent.rs:1113`), verifier-only storage (`controller.rs:70-121`),
   its two methods dispatched in `controller::handle` (`:129-173`), not in the agent
@@ -142,10 +151,13 @@ Every line below is something the design depends on.
 
 ### Why A is structural
 
-- **Different file, different directory.** `owner/` is `0700`; the socket is not a
-  profile socket, so nothing that bind-mounts a profile socket into an agent's
+- **Different file, different directory.** `owner/` is `0700` by default; the socket is
+  not a profile socket, so nothing that bind-mounts a profile socket into an agent's
   container ever sees it. An agent on the shared socket or on a profile socket has no
-  path to open.
+  path to open. A dispatcher under a **different uid** cannot traverse a `0700`
+  directory, so the owner may set `owner_dir` (§5.2) to a directory of mode `0710`
+  with a group; `owner_dir` is validated at enable time and must not be inside any
+  directory that is bind-mounted into an agent.
 - **Different handler type.** The owner connection is served by `owner_surface::serve`,
   which holds an `OwnerOps` value (six functions, section 5) and nothing else: no
   `Shared`, no `dispatch_tool_call`, no `ClientIdentity`. The agent handlers hold no
@@ -163,6 +175,11 @@ Every line below is something the design depends on.
   agent hello field is `Unauthorized`. See section 11.
 
 ### The limit of structure
+
+Stage 2 also adds the peer check: `accept_loop` ignores the peer address today
+(`Ok((stream, _addr))`, `server.rs:277`), so the owner listener is new code that calls
+tokio's `UnixStream::peer_cred` for uid and gid; pid is optional on macOS and the audit
+records it only when present.
 
 All of this is inside one OS user unless the owner arranges otherwise. A process of
 the same OS user that is not sandboxed can open `owner.sock` and read
@@ -189,13 +206,26 @@ unavailable and the settings page says so.
   the environment, a log, a diagnostic, a snapshot DTO or the UI. Verification is
   constant time over hashes, with a dummy verifier when none exists (the controller's
   `authenticate`, `controller.rs:109-121`).
-- The dispatcher reads the file (it is on the same machine) and sends
-  `OwnerHello{credential_id, secret}`. The owner can place the file where the
-  dispatcher's user can read it by choosing the socket group (§5.2).
-- **Peer check.** The host reads the connecting peer's uid, gid and pid (`SO_PEERCRED`
-  on Linux, `LOCAL_PEERCRED`/`getpeereid` on macOS) and requires the uid to be the
-  app's own or one of the uids the owner listed. The peer's uid and pid go into the
-  audit entry as the **caller**. This is defence in depth and an audit source; the
+- The dispatcher reads the file and sends `OwnerHello{credential_id, secret}`. The
+  owner can place the file where the dispatcher's user can read it by choosing
+  `owner_dir` and the socket group (§5.2).
+- **Topology (decided).** D2 assumes the dispatcher process runs **on the machine that
+  runs Koushi**, under the same uid or a uid the owner listed, and connects to
+  `owner.sock` directly. If the socket were forwarded (SSH `-L`/`-R`), the peer check
+  would see only `sshd` and the secret would have been copied off the machine; that
+  topology is **not supported** by the bearer secret. A dispatcher on another machine
+  needs the `kind: "ed25519"` proof (below) and an owner-run forwarder, and is an open
+  point for the owner (§12), not something stage 2 provides. The agents the dispatcher
+  starts run elsewhere and reach Koushi only through their profile sockets.
+- **Path length.** macOS `sun_path` is 104 bytes (Linux 108). The default
+  `~/Library/Application Support/<id>/mcp/owner/owner.sock` is likely over that, and
+  nothing in the repository checks it. `bind` checks the byte length of the final and
+  the staging path and fails with the closed error `socket_path_too_long` naming the
+  limit; the owner then picks a shorter `owner_dir`/`socket_root`.
+- **Peer check.** The host reads the connecting peer's uid and gid (`peer_cred`) and
+  requires the uid to be the app's own or one of the uids the owner listed, **before a
+  connection slot is allocated** (so a wrong-uid process cannot occupy one). The
+  peer's uid (and pid where available) go into the audit entry as the **caller**. This is defence in depth and an audit source; the
   secret is the authentication, because on a single-user machine the dispatcher and an
   agent have the same uid.
 - **Alternatives, and why not first.** A public-key signature over a host nonce would
@@ -208,10 +238,31 @@ unavailable and the settings page says so.
   uid and no credential to rotate or audit by.
 - One delegate credential per device. A second would need a second audit identity and
   a second scope; there is no use case.
+- **Rotation overlaps.** `rotate` keeps the previous verifier valid for **60 s** for
+  new hellos only, so the dispatcher can re-read the file without being down; after
+  that the old verifier is deleted and live connections on it end with
+  `credential_rotated`. Rotation for a suspected leak is "rotate, then wait 60 s"; the
+  owner UI offers "rotate now, no overlap" for that case.
+- **Slots are counted after authentication.** The four-connection limit applies to
+  authenticated connections; unauthenticated ones are limited by the 5 s handshake
+  timeout and a separate small pre-auth cap, so a same-uid process cannot starve the
+  real dispatcher by holding slots.
 
 ### What an attacker holding the dispatcher's secret can do
 
-Needs: the secret file, a connection to the `0600`/group socket, and passing the peer
+**Plainly: the secret grants read of every room the pool's accounts have joined, and of
+every sender in them.** `create` hands over a working profile, so the holder becomes
+that agent, and allowed rooms bound **writes only** (`ensure_room_allowed`: "Reads never
+call this"; four write callers, `handlers.rs:129-158`). Neither `delegate_rooms` nor the
+sender list limits reads. Three controls bound this, all in stage 3: (1) `create` is
+refused unless the slot account's joined rooms are inside its scope rooms (D15), (2) the
+room read gate (D16) restricts the six read tools of a delegate profile to
+`owner ∩ delegate` rooms, (3) a scope room whose current members are not in the
+ceiling ∪ pool ∪ the owner's accounts is refused at `create`; a **later joiner** to a
+scope room is the residual hole and is stated, not solved. Without (1) and (2) one
+compromised dispatcher reads across all jobs; stage 3 does not ship without them.
+
+Needs: the secret file, a connection to the socket, and passing the peer
 check. Then, **within the owner's scope and only on profiles the surface itself
 created**:
 
@@ -221,12 +272,14 @@ created**:
 - change the senders (inside the ceiling), the rooms (non-empty), a wake policy
   (inside the profile's rooms) of those profiles; list and revoke them;
 - **become that agent**: connect to the socket of a profile it created and use the
-  template grants in the rooms it chose. This is inherent: the dispatcher starts the
-  agents, so it must be able to hand them a working profile. The bound on it is the
-  template, the pool and the owner's room list, and the owner sees every such profile
-  with a "created by dispatcher" badge.
+  template grants, **read and write in the rooms the room gate admits** (owner ∩
+  delegate). This is inherent: the dispatcher starts the agents, so it must be able to
+  hand them a working profile. The bound on it is the template, the pool and the room
+  gate, and the owner sees every such profile with a "created by dispatcher" badge.
 
-It **cannot**: reach any account outside the pool or learn the pool's size; touch
+It **cannot, through the surface itself** (the owner socket has no tool route; reading
+happens only by becoming a profiled agent, bounded as above): reach any account outside
+the pool or learn the pool's size; touch
 any owner-created profile; add or widen a grant, state namespace or wake budget; add a
 sender outside the ceiling or remove the owner's `removed`; make a sender list or room
 list empty-meaning-open; read, send or search anything through the surface itself;
@@ -247,13 +300,13 @@ table does not list is `invalid_params/unknown_field`, which is how "grants" and
 
 | Method | Params | Result | Rule |
 | --- | --- | --- | --- |
-| `status` | none | `{role:"owner_delegate", app_version, surface_enabled:true}` | Always served. |
-| `profile/create` | `slot_account`, `label`, `senders[]`, `rooms[]` (and optional `spaces[]`) | `{profile_id, socket_path, account_id}` | `slot_account` must be in the pool and an agent account, with no live profile; `senders` non-empty and inside the ceiling; `rooms` ∪ `spaces` non-empty and valid. Grants are the template. A repeat of the same `(slot_account, label)` returns the existing profile (idempotent). |
-| `profile/list` | none | rows of the profiles this surface created | id, label, account id, status, connected, subscribed, grants (read-only), senders, rooms, wake overrides, `revoked_by` tombstones (§9). |
-| `profile/set_senders` | `profile_id`, `senders[]` | `{profile_id}` | Non-empty, inside the ceiling. |
-| `profile/set_rooms` | `profile_id`, `rooms[]`, `spaces[]` | `{profile_id}` | Non-empty, valid. Writes the **delegate** list, which is intersected with the owner's (§5.3). |
-| `profile/set_wake` | `profile_id`, `room_id`, `policy` | `{profile_id}` | Room must be one the account has joined and, when the profile has a room list, inside it. |
-| `profile/revoke` | `profile_id` | `{revoked: bool}` | Idempotent. |
+| `status` | none | `{role:"owner_delegate", app_version, template_names, scope_rooms}` | Always served. (`surface_enabled` is dropped: it is always true when served.) |
+| `profile/create` | `slot_account`, `template`, `label`, `senders[]`, `rooms[]` (and optional `spaces[]`) | `{profile_id, socket_path, account_id}` | `slot_account` must be in the pool, an agent account, **not held** (`slot_held`), with no live profile (checked inside the writer lock and the store lock, §5.2); `senders` non-empty and inside the **template's** live ceiling; `rooms` ∪ `spaces` non-empty, inside the **account's** scope rooms and **currently joined** (`room_not_in_scope` ≠ `room_not_joined`); the account's joined set must be inside its scope rooms (`joined_outside_scope`); scope rooms' members must be inside ceiling ∪ pool ∪ owner accounts (`room_member_outside_ceiling`). Grants are the template. It **resets** the account's sender list and wake overrides (§5.3). A repeat of the same `(slot_account, label)` with identical parameters returns the existing profile; **different parameters are `conflict`**. |
+| `profile/list` | none | rows of the profiles this surface created | id, label, template, account id, status (`not_agent_account` if the role was lost), connected, subscribed, grants (read-only), senders, rooms with `joined: bool` each, wake overrides, owner-edit badges, `revoked_by` tombstones and held slots (§9). |
+| `profile/set_senders` | `profile_id`, `senders[]` | `{profile_id}` | Non-empty, inside the template's live ceiling. |
+| `profile/set_rooms` | `profile_id`, `rooms[]`, `spaces[]` | `{profile_id}` | Non-empty, inside the account's scope rooms and joined. Writes the **delegate** list, which is intersected with the owner's (§5.3). |
+| `profile/set_wake` | `profile_id`, `room_id`, `policy` | `{profile_id}` | `policy` is `none` or `mentions` only; **`all` is owner-only** (§5.3). Room must be joined and inside the profile's rooms. |
+| `profile/revoke` | `profile_id` | `{revoked: bool}` | Idempotent. Clears the account's sender list and wake overrides. Does **not** hold the slot (the dispatcher is releasing its own work). |
 
 Anything else, including `profile/set_grants`, `profile/set_budget`,
 `profile/set_state`, `controller/*`, `tools/call`, `subscribe`, `settings/*`,
@@ -272,7 +325,14 @@ list. So the answer is a **grant template** the owner authors once in the app
 and default). `profile/create` applies it. The dispatcher cannot choose, only create or
 not create. If the swarm later needs two roles (a reader and a sender), the owner
 defines named templates and `create` takes a template **name** from that list; still
-owner-authored. Stage 3 ships one template.
+owner-authored. Stage 3 ships `worker` and `advisor` (D13).
+
+Gaps decided now (D4): `message_actions` (edit, react) is a template flag, default off,
+owner-set. `state_namespaces` and `wake_budget` stay owner-only and are **not** in the
+template, so a delegate-created worker cannot be given room state (#2160) until a later
+design adds named namespaces to a template; that is a stated constraint, not an
+oversight. A template change does not alter existing profiles (correct), so stage 4
+adds "apply template to dispatcher profiles" with a preview of the grant diff.
 
 The template defaults to `read` only. Until the owner raises it, a created agent can
 read and wake but not send, which is safe and visibly wrong, not silently broad.
@@ -284,13 +344,24 @@ under a file lock; same fail-closed rules as `profiles.json`: missing, malformed
 newer-schema grants nothing, and is never overwritten):
 
 - `enabled` (default `false`);
-- `pool`: agent-account user ids the dispatcher may bind. An account that loses its
-  agent role leaves the pool in effect (the profile answers `not_agent_account`, as in
-  #2132);
-- `sender_ceiling`: user ids the dispatcher may list as senders. Default: the derived
-  device-wide allow-list at the time of enabling (the owner's own non-agent accounts).
-  The owner adds a person or a coordinating agent account here deliberately;
-- `template`: the grant flags of §5.1;
+- `pool`: `{agent_user_id: [room_id]}`: the agent accounts the dispatcher may bind
+  **and, per account, the rooms that account is joined to** (D15). One global room list
+  would let a slot be aimed at a room only another slot joined. An account that loses
+  its agent role leaves the pool in effect and `profile/list` shows the row as
+  `not_agent_account`, not as healthy;
+- `sender_ceiling`: **per template**: `{worker: [...], advisor: [...]}`. The enabling
+  default (the owner's non-agent accounts) is only a **suggestion** shown in the UI;
+  the check is made **live** at every `create` and `set_senders`: a sender must be in
+  the template's list, **currently signed in**, and not in the owner's global `removed`.
+  A snapshot would admit accounts the owner has since signed out or removed. For the
+  `worker` template a sender may **not** be the slot account itself or **any pool
+  account** (so worker-to-worker wake cannot come back through the ceiling; `intake.rs:42`
+  stops only self-wake). For `advisor`, pool accounts started as `worker` may be listed
+  (workers ask advisors), not advisor slot accounts;
+- `held`: slot account ids held after an owner revoke (§9);
+- `templates`: the grant flags of §5.1, by name;
+- `owner_dir`: where `owner.sock`, the secret file and the audit live (default
+  `<data_dir>/mcp/owner`, `0700`); see §3 for different-uid use and §4 for path length;
 - `socket_root` and `socket_group`: where the profile sockets of delegate-created
   profiles are created and with which mode (`0600`, or `0660` for a named group), the
   same inputs `ProfileSocket` takes. The dispatcher never names a path, so it cannot
@@ -301,8 +372,16 @@ Ownership: a profile row gains `created_by: "owner" | "delegate"`. The surface r
 writes only `delegate` rows. The UI shows a badge and a "Revoke all dispatcher
 profiles" button, the one-click answer to "I lost trust in the dispatcher".
 
-One live delegate profile per pool account. That makes a per-account sender list
-(D8) identical to a per-profile one, and makes `create` naturally idempotent.
+One live delegate profile per pool account. **Today nothing enforces this**:
+`create_with` checks only socket-path collisions, and `create_profile_inner` runs its
+account checks before it takes `self.writer`, so two concurrent creates would both
+pass. Stage 3 adds the check **inside** the writer lock and inside `with_lock` (the
+profile store lock): a live profile, of any `created_by`, for the account refuses
+`create` (`slot_in_use`). An owner-created profile for the same account made later in
+the UI **shares the per-account lists** (D8 is per account); the last writer wins and
+the owner UI says so on both profiles. That makes a per-account sender list identical to
+a per-profile one for delegate profiles, and makes `create` idempotent only for the same
+`(slot_account, label)` and identical parameters.
 
 ### 5.3 Born restricted (D6) and the owner always wins
 
@@ -312,11 +391,42 @@ Two facts today make a naive "create, then set" unsafe:
 2. the sender list is device-wide, so a fresh profile would be woken by whoever the
    owner's global list admits.
 
-So `create` takes the sender and room lists as required, non-empty parameters and
-applies them in the same store write that creates the row. There is no moment at which
-a delegate-created profile has an empty list. The two `set` calls reject an empty list;
-**the dispatcher can narrow and re-aim, never lift**. To stop an agent entirely it
-revokes the profile.
+The earlier draft said `create` applies both lists "in the same store write". That is
+false: rooms live in `profiles.json` under `with_lock` (`profiles.rs:615`), while senders
+and wake policy live in Core settings behind the `UpdateSettings` command, a different
+writer, and `create_profile_inner` writes the row, refreshes, then binds the socket and
+revokes on bind failure (`consent.rs:845-868`). A crash between the steps would leave a
+profile with **no sender list**, which under D8 means the device-wide default: open.
+
+**The commit order (D6), each step closed on its own:**
+
+1. **Reset and write the account's sender list and clear its wake overrides** (one
+   `UpdateSettings` patch). A sender list with no profile is restrictive and harmless
+   when orphaned: nothing reads it for anyone.
+2. **Write the profile row** with `created_by: "delegate"` and `delegate_rooms`. The row
+   is the **commit point**: before it, nothing exists that can be used; after it, the
+   profile is already restricted.
+3. **Bind the socket.** On failure the profile is revoked, as today, and step 1's list is
+   cleared with it.
+
+**Recovery.** The sweeper (`spawn_sweeper`, and once at start and on enable) deletes any
+per-account sender list and wake override of a **pool account that has no live profile**.
+It never touches an account outside the pool, so owner-set lists elsewhere are safe.
+
+**Fail-closed rows.** A `created_by: "delegate"` row with an empty `delegate_rooms` is
+treated as **refuse every write and every read**, never as "no restriction".
+
+**The `ensure_room_allowed` early return.** `allowed_rooms.is_empty() && narrowing.is_none()`
+returns `Ok`. A delegate profile whose owner list is empty and whose only restriction is
+`delegate_rooms` would pass it and be open. The early return must also test
+`delegate_rooms`: it returns `Ok` only when the owner list, the delegate list **and** the
+narrowing are all absent. Required test: **owner list empty, delegate list non-empty,
+write in a room outside it is refused**.
+
+The two `set` calls reject an empty list; **the dispatcher can narrow and re-aim, never
+lift**, with one correction to the earlier wording: `set_wake` is capped at `none` and
+`mentions`. `all` widens relative to the default, so it is owner-only; "never lift" is
+then true for wake policy too.
 
 Rooms are two lists with an intersection, never one list with two writers: the profile
 row gets a `delegate_rooms` field, and the write verdict becomes
@@ -325,7 +435,15 @@ row gets a `delegate_rooms` field, and the write verdict becomes
 still binds. The controller (#2157) stays as it is; it is a different holder with a
 different job.
 
-### 5.4 Joining is the owner's precondition, not the surface's job (D15)
+**The room read gate (D16).** The same verdict is applied to the six read tools
+(`read_room_messages`, `get_message`, `search_messages`, `wait_for_events`,
+`read_recent_activity`, `get_attachment`) for profiles with `created_by: "delegate"`:
+a room outside `owner ∩ delegate` is refused (search and recent-activity results are
+filtered to admitted rooms). Owner-created profiles keep today's read behaviour. This is
+a smaller change than the sender `read_filter` of stage 5 and defends against the more
+important case: one agent reading another job's room.
+
+### 5.4 Joining is the owner's precondition, and it is checked (D15)
 
 "Invite it to the job's room" is the dispatcher's own Matrix account acting, and a Matrix
 invitation is **not membership**: until the slot account itself joins, every read and
@@ -336,18 +454,29 @@ agent would widen what an agent may do; `set_wake` would then fail anyway
 
 **Decision (owner, 2026-11-29): the owner joins first.** A slot account enters the `pool`
 only after the owner has **already joined it to the rooms it will work in**. The scope
-therefore carries `rooms`: the room ids the pool's accounts are known to be joined to, and
-`profile/set_wake` and `profile/set_rooms` accept **only those ids**. A room the owner
-adds later is added to `scope.json` in the same step as the invitation, and the dispatcher
-then sees it in the next `status`.
+therefore carries, **per pool account**, the room ids it is known to be joined to, and
+`profile/set_wake` and `profile/set_rooms` accept **only those ids**. The precondition is
+**checked, not assumed**: `create` reads the account's joined set from its snapshot and is
+refused (`joined_outside_scope`) when the account is joined to a room outside its scope
+rooms; `create` and every `set_*` also check the **live** joined set, because the owner may
+list a room that the slot has since left or been kicked from (`room_not_joined`, a token
+distinct from `room_not_in_scope`, so "not in scope" is not confused with "scope says yes
+but the account is not there"). A room the owner adds later is added to `scope.json` in the
+same step as the invitation, and the dispatcher then sees it in the next `status`.
 
 Consequences, all of them wanted:
 
 - A missing join is a **visible setup error** ("this room is not in the scope"), not a
   half-provisioned agent that silently cannot work.
 - The dispatcher never needs a join, so **no agent gains the ability to enter a room by
-  itself**; the invitation in the wake feed (`kind: "invite"`) remains the agent's signal
-  that something is pending with the owner.
+  itself**. The agent's own signal is weak (reads and writes fail with "the room is not
+  joined"; an `invite` row appears only for a sender on its list and the agent has no tool
+  to act on it), so the **reporting is Koushi's**: `profile/list` carries `joined: bool`
+  per room, and the dispatcher must not rely on the agent's feed.
+- **The rooms are standing rooms, not per-job rooms.** The swarm's "dispatcher creates the
+  job room" flow cannot work under D15: a room created after the pool was joined is not
+  in the scope. The owner may not intend this operational constraint; it is the price of
+  the precondition and is called out for the swarm design.
 - The old proposal, `profile/accept_invite`, is **withdrawn**. If the operational cost of
   joining by hand becomes real, it comes back as its own design note with its own
   constraints (only an invite already pending, only from a sender on the profile's list).
@@ -357,41 +486,63 @@ Consequences, all of them wanted:
 | Never | How it is made structurally true |
 | --- | --- |
 | Reach another account | `create` checks the pool and the agent role; every other request resolves `profile_id` among `created_by: "delegate"` rows only; there is no account-level request. A foreign or unknown id is `unknown_profile`, identical for both. |
-| Read messages, search, fetch an attachment | The surface holds `OwnerOps` and no `Shared`/dispatcher; a test builds the owner handler and asserts it has no route to a tool. |
+| Read messages, search, fetch an attachment **through the surface itself** | The surface holds `OwnerOps` and no `Shared`/dispatcher; a test builds the owner handler and asserts it has no route to a tool. Reading by **becoming a profiled agent** is bounded by D16 (§4). |
 | Send as the account | Same. It creates profiles with the template; it cannot call `send_message`. (It can hand the agent a profile that sends, §4.) |
 | Change the app's own settings | Core writes happen through exactly two typed patches built in the host (`AgentRoomWakePatch`, and the new per-account sender patch of D8). The surface never accepts patch JSON. A test diffs the whole settings file after every request and asserts only those keys changed. |
 | Create or widen a grant | No grant field exists in any request (`deny_unknown_fields`); grants come from the template; `set_*` do not touch grants. |
 | Disable the wake filter's floor | The floor is four invariants, §8.4, enforced in Core and in the request validation: no empty-means-everyone, never the account itself, the owner's `removed` wins, allow-list before policy. |
 | Touch owner-created profiles, the scope, the credential or the audit file | Different rows, different files, no request for them. |
+| Undo an owner's revoke | A revoke by the owner holds the slot (D17); `create` returns `slot_held` until the owner releases it. |
 
 Also never exposed: approvals, wake budget, state namespaces, agent role changes,
 sign-in/out, `mcp.enabled`.
 
 ## 7. D10 — audit
 
-Every request on the owner socket, granted or refused, and every handshake outcome,
-is recorded.
+Every authenticated request on the owner socket, granted or refused, and every handshake
+outcome, is recorded, with these retention rules:
 
-- **Authoritative record:** `<data_dir>/mcp/owner/audit.jsonl` (`0600`, append-only,
-  rotated at 1 MiB, four files kept). One line: time, `credential_id`, peer uid/gid/pid,
-  method, the profile label and id, a parameter digest (counts, and the ids themselves,
-  because this file never leaves the machine), `outcome` (`granted` | `refused`) and a
-  closed `reason` token (`not_in_owner_surface`, `account_outside_pool`,
-  `sender_outside_ceiling`, `empty_list`, `unknown_profile`, `credential_rotated`,
-  `surface_off`, `peer_rejected`, `audit_unavailable`, `rate_limited`, and so on).
-  Refusals before authentication (wrong secret, wrong peer) are recorded with the peer
-  and no credential id.
+- **Two files, because one can be flushed.** `<owner_dir>/audit-mutations.jsonl` holds
+  `create`, `set_*`, `revoke`, `rotate`, enable/disable and the owner's holds/releases.
+  **Granted mutations are never coalesced and never rotated out by reads.** It rotates at
+  1 MiB, with eight files kept. `<owner_dir>/audit.jsonl` holds reads (`status`,
+  `profile/list`), refusals and handshake outcomes, rotated at 1 MiB, four files kept.
+  A holder of the secret could otherwise erase history with `status` calls (60 req/min ×
+  ~300 B fills 4 MiB in about four hours). **Reads are counted** in the log (per minute),
+  not written one line each once the per-minute count passes a bound.
+- **Escapes are closed, coalesced.** A frame that does not parse into the request enum
+  (`unparseable_frame`), a connection refused for the limit, and a pre-auth timeout are
+  each recorded as a coalesced refusal line with a count per minute and the peer.
+  Coalescing applies only to refusals, never to a granted mutation.
+- **Order.** A mutation writes an `intent` line before the effect and an `outcome` line
+  after it. A crash between them leaves an `intent` without an `outcome`, which the
+  recovery sweep (§9) reports; the alternative (one line after) is rejected because a
+  crash would then hide the effect.
+- **Line format.** time, `credential_id`, peer uid/gid/(pid), method, the profile label
+  and id, a parameter digest (counts and the ids themselves, because this file never
+  leaves the machine), `outcome` (`granted` | `refused`) and a closed `reason` token
+  (`not_in_owner_surface`, `account_outside_pool`, `sender_outside_ceiling`, `empty_list`,
+  `unknown_profile`, `credential_rotated`, `surface_off`, `peer_rejected`,
+  `audit_unavailable`, `rate_limited`, `slot_held`, `slot_in_use`, `conflict`,
+  `room_not_in_scope`, `room_not_joined`, `joined_outside_scope`, `unparseable_frame`,
+  and so on). Refusals before authentication (wrong secret, wrong peer) are recorded with
+  the peer and no credential id.
 - **Settings page:** the "Dispatcher access" section renders the last 50 entries from a
   Rust view (`OwnerSurfaceView.audit`), plus connected/last-seen, the list of
-  dispatcher-created profiles, and a "last rejected" time. React draws; Core decides.
+  dispatcher-created profiles, held slots, and a "last rejected" time. React draws; Core
+  decides.
 - **Diagnostics:** only tokens (`mcp.owner_surface`, method, outcome, reason). **No
   Matrix user, room or event ids**, because the diagnostics buffer is exported with bug
   reports and the repository rule is that diagnostics carry no private account data.
-- **Fail closed:** if the audit line cannot be written, the request is refused with
-  `audit_unavailable`. Reads count: `profile/list` is audited too.
-- **Flood:** at most 60 requests per minute per credential, then `rate_limited`;
+- **Fail closed, with one exception.** If the mutation audit line cannot be written, a
+  mutation is refused with `audit_unavailable`. **`profile/revoke` (and the owner's own
+  hold/revoke-all) proceeds** and reports loudly (a diagnostics token and a banner in the
+  UI), because revoke is the emergency action and must not depend on a writable disk. A
+  read is served when only the read audit is unwritable, with the same loud report.
+- **Flood:** at most 60 requests per minute **per credential**, then `rate_limited`;
   further refusals in the same minute are coalesced into one audit line with a count.
-- The dispatcher has no request that reads or clears the audit.
+- The dispatcher has no request that reads or clears the audit. The files are **not
+  tamper-evident against the same uid**; a same-uid process can edit them.
 
 ## 8. D8, D9 — what the wake filter actually is
 
@@ -440,14 +591,33 @@ receiving account: `sender_allowed(receiving_user_id, sender)`
   existing owners.
 - An account **with** a list uses that list **instead of** the derived default (so a
   coordinator agent can be listed for one slot), **minus the owner's global `removed`**.
-- An empty stored list is **nobody**, never everybody.
+  **The meaning changes for those accounts**: the owner's global `added` no longer applies
+  to them (the list replaces the device-wide set), and the existing UI text ("who may wake
+  your assistants") would be wrong for them. "Global `removed` always wins" is a **new
+  rule for per-account lists**: inside the global lists `MentionAllowedSenders::canonicalize`
+  makes `added` win over `removed` (`settings.rs:1206-1214`). Stage 4 is the first UI and
+  must show the per-account list and that it shadows the global one; stage 1 changes the
+  existing text where it would mislead.
+- An empty stored list is **nobody**, never everybody. This rule exists nowhere today; it
+  needs the test in §11.
+- **Lifecycle.** The per-account state (`wake_senders` and `room_wake`) is keyed by
+  account and **outlives the profile**; a reused slot would inherit the previous job's
+  list and `all` overrides. `create` therefore resets both, and revoke (dispatcher or
+  owner) clears both. Test: create, set, revoke, create again, expect defaults.
+- **Older readers.** `AgentAccounts` has no `deny_unknown_fields` (it deliberately avoids it,
+  `settings.rs:1054`), so an older build that loads and saves the settings **drops the
+  unknown `wake_senders` key** and the account silently reverts to the device-wide default,
+  i.e. open. The mitigation is the schema version: the first stage that writes the key
+  bumps `SETTINGS_SCHEMA_VERSION` (`crates/koushi-core/src/settings.rs:21`), and an older
+  build then refuses the file as newer-than-known (`settings.rs:219`) instead of rewriting
+  it. Stage 1 carries a round-trip test of both behaviours.
 
 This is what makes the claim "per profile" true. It is hard for waking because the
 check stays in `offer`, before storage: a non-listed sender produces no row and no push.
 
 **D9 (not changed here).** The filter stays a **wake filter**. Making it a content filter
 is a behaviour change to every read tool and to what agents can see, so it is a
-separate decision. The design records its shape (stage 5): a per-profile
+separate decision, **after** the room read gate of D16 ships in stage 3. The design records its shape (stage 5): a per-profile
 `read_filter: wake_senders` flag, on for delegate-created profiles, under which the
 profiled read tools (`read_room_messages`, `get_message`, `search_messages`,
 `wait_for_events`, `read_recent_activity`, `get_attachment`) replace the body of an
@@ -461,8 +631,10 @@ listed sender's message. So the honest swarm wording is:
 > gate lands, and never for room metadata.
 
 The swarm design should downgrade the row until stage 5 or pair it with its own
-controls (agents only join job rooms the dispatcher created and only the listed
-accounts are invited).
+controls. If neither the room gate (D16) nor the joined-set check (D15) is in place, the
+swarm row reads "wake only" and the Settings page must not say who "can reach" an agent.
+A non-listed sender can still reach the model through any read tool for any **unprofiled**
+client on the shared socket; stage 5 covers `GrantSubject::Profile` only.
 
 ### 8.4 The floor
 
@@ -488,9 +660,13 @@ lower any of them, and each has a Core or host test:
   file once and binds `owner.sock`. The page shows the credential id, the secret file
   path and the socket path, never the secret.
 - Off: the listener is unbound and the socket file removed; open connections get one
-  final `Error{Unauthorized, reason:"surface_off"}` and close once the request in
-  flight finishes (each mutating request is one atomic store write, so an off never
-  leaves half a profile). The credential, scope and audit are kept so that "on" again is
+  final `Error{Unauthorized, reason:"surface_off"}`. **Off waits for an in-flight request
+  for at most 10 s**; then it stops waiting and the connection is dropped. A mutating
+  request is **not** one atomic write (§5.3), so an off during `create` can leave an
+  orphan sender list or a row without a bound socket: the **recovery sweep** (§5.3 and
+  at every enable and start) deletes orphan lists of pool accounts with no live profile
+  and revokes a delegate row whose socket is not bound, and it reports any `intent`
+  audit line without an `outcome`. The commit point is the profile row. The credential, scope and audit are kept so that "on" again is
   one click. **The profiles already created are not revoked**: agents running on
   `agentd` machines keep their sockets and grants until the owner revokes them, one by
   one or with "Revoke all dispatcher profiles". A dispatcher that finds the socket gone
@@ -503,11 +679,12 @@ lower any of them, and each has a Core or host test:
 | Event | What happens |
 | --- | --- |
 | Secret rotated | The verifier is replaced; live connections end at their next request with `Unauthorized/credential_rotated` (the controller's `still_current` check, `controller.rs:123-126`). Profiles it created stay: ownership is `created_by: "delegate"`, not a credential id, so rotation orphans nothing. The new secret file is written; the dispatcher re-reads it. Audit keeps the old id. |
-| Owner revokes a delegate profile in the UI | The dispatcher's next request on it is `unknown_profile`. `profile/revoke` is idempotent (`revoked:false`). `profile/list` is the source of truth, and carries a bounded tombstone list (`revoked_by:"owner"`, 64 entries / 7 days) so the dispatcher stops the job instead of re-creating the profile in a loop. The slot account becomes free but is not blacklisted. |
+| Owner revokes a delegate profile in the UI | **The slot is held** (D17): the hold is written first (harmless if the revoke then fails), then the profile is revoked and the account's lists are cleared. The dispatcher's next request on it is `unknown_profile`; `create` for the slot returns `slot_held` until the owner presses **Release**. "Revoke all dispatcher profiles" holds every slot. `profile/list` is the source of truth and carries held slots and a bounded tombstone list (`revoked_by:"owner"`, 64 entries / 7 days) so the dispatcher stops the job instead of re-creating the profile in a loop. A revoke by the dispatcher itself does not hold. |
 | Owner edits a delegate profile's lists in the UI | The owner's lists are separate (rooms) or last-writer (senders); the next `profile/list` shows the truth. The surface does not re-assert its own values. |
-| Dispatcher not running | Nothing depends on it. The listener is passive, holds no state per dispatcher, and the app, every profile and every agent work without it. At most four concurrent owner connections, a 5 s handshake timeout and a 60 s idle timeout. |
+| Dispatcher not running | Nothing depends on it. The listener is passive, holds no state per dispatcher, and the app, every profile and every agent work without it. At most four concurrent **authenticated** owner connections, a 5 s handshake timeout and a 60 s idle timeout. |
 | App not running | The socket does not exist; the dispatcher retries with backoff. Running agents also need Koushi, as today. |
-| Retry after a timeout | `create` is idempotent on `(slot_account, label)`; the `set` calls are idempotent by value; `revoke` is idempotent. |
+| Retry after a timeout | `create` is idempotent on `(slot_account, label)` with identical parameters (different parameters are `conflict`); the `set` calls are idempotent by value; `revoke` is idempotent. |
+| Slot account loses its agent role | The row shows `not_agent_account` in `profile/list`; it is not healthy and does not leave the pool silently. |
 | Scope shrinks (pool or ceiling) | Existing profiles keep what they have; the next `set_senders`/`create` is checked against the new scope. The UI shows a profile now outside the ceiling. |
 
 ## 10. Staging (D12)
@@ -515,7 +692,7 @@ lower any of them, and each has a Core or host test:
 All stages leave Koushi working and unreachable until the owner enables the surface.
 
 **Stage 1 — Per-account allowed senders in Core (D8).** `AgentAccounts.wake_senders`,
-the typed patch, `registry.sender_allowed(account, sender)`, `intake` passing
+the settings schema version bump (§8.3), the typed patch, `registry.sender_allowed(account, sender)`, `intake` passing
 `own_user_id`, the canon amendment to the allow-list step in the wake-feed lifecycle.
 No new authority: the owner's UI (or a follow-up) is the only writer. *Proves*, at Core
 and host level, not UI: a non-listed sender produces no row and no push for account A
@@ -528,31 +705,37 @@ deletes the list; existing owners with no per-account list see byte-identical be
 **Stage 2 — The perimeter: transport, credential, audit, off-by-default.** `owner_surface`
 module (listener copied from `profile_socket.rs`'s bind-in-staging-and-rename),
 `OwnerHello`, credential file and verifier, peer check, `scope.json` with `enabled`,
-the audit file and the `OwnerSurfaceView`. Serves **only** `status` and `profile/list`.
+the audit files, `owner_dir`, the path-length check and the `OwnerSurfaceView`. Serves **only** `status` and `profile/list`.
 Host API only: `ConsentBroker::enable_owner_surface`, `rotate_*`, `disable_*`. *Proves*
 (section 11): no agent route reaches it, every other method is refused and audited,
 off means no socket, rotation closes a live connection, an unauditable request is
 refused. Landing the perimeter before any authority lets review concentrate on
 authentication and separation alone.
 
-**Stage 3 — The mutating requests.** `profile/create`, `set_senders`, `set_rooms`,
-`set_wake`, `revoke`; `created_by`; the template; the pool and ceiling checks;
-`delegate_rooms` in `verdict`; born-restricted creation; tombstones. *Proves*: the
-invariant table in section 11. Review concentrates on the scope arithmetic.
+**Stage 3 — The mutating requests and the room read gate.** `profile/create`,
+`set_senders`, `set_rooms`, `set_wake`, `revoke`; `created_by`; the templates; the pool,
+per-account rooms and per-template live ceiling checks; `delegate_rooms` in `verdict` and
+in the `ensure_room_allowed` early return; **the room read gate of D16**; the commit
+order, the sweeper and the slot hold; tombstones. **Stage 3 cannot ship without the room
+read gate and the joined-set check (D15/D16)**: they are what make "the dispatcher cannot
+read" true in the sense of §4. *Proves*: the invariant table in section 11. Review
+concentrates on the scope arithmetic.
 
 **Stage 4 — Owner UI.** "Dispatcher access" section (enable, pool, ceiling, template,
-socket group, rotate, remove, audit, badge, "Revoke all dispatcher profiles"), `Tauri`
+socket group, rotate, remove, audit, badge, "Revoke all dispatcher profiles", "Release slot", "apply template to dispatcher profiles", per-account sender lists with the shadowing note, an owner-edit badge), `Tauri`
 commands on the settings window's capability only, with the same remote-origin refusal
 test as #2132 PR 3. The Linux owner path needs the CLI of #2109; until then a Linux
 headless owner cannot provision it, which is stated in the stage, not hidden. *Proves*
 headless: a vitest in `apps/desktop` beside `AiAssistantsSection.test.tsx` with a fake
 backend, the secret absent from the DOM, enable/disable/rotate flows, and the badge.
 
-**Stage 5 — Read gate (decision pending).** D9's `read_filter`, on only for
+**Stage 5 — Sender read gate (decision pending; not a precondition for stage 3).** D9's `read_filter`, on only for
 delegate-created profiles, and the canon sentence. *Proves*: a host test where a
 non-listed sender's message is returned by none of the six read tools except as the
 placeholder, and that structure fields survive. Not started until the reviewer decides
-whether the cost (agents lose room context from strangers) is wanted.
+whether the cost (agents lose room context from strangers) is wanted. Stage 3 does not
+wait for it, because D16 and D15 bound the read surface to rooms, and a scope room's
+members are checked at `create`.
 
 Why this order: stage 1 is independently valuable and makes "per profile" true; stage 2
 adds a perimeter that grants nothing; stage 3 is the only stage that adds authority; the
@@ -576,14 +759,30 @@ proofs for the claims that matter are host/bridge tests; the UI is confirmation.
 | Every request is audited, granted or refused, with caller and reason (stage 2/3) | Bridge | After each case above, read `audit.jsonl`: one line, the right method, outcome, reason, uid/pid. A read-only audit directory makes the next request `audit_unavailable` and no state changes. |
 | A request set, and nothing more (stage 3) | Bridge | Send each name from a list of every agent method, every Tauri command name, `profile/set_grants`, `profile/set_budget`, `controller/*`, `settings/*`: `not_in_owner_surface`, `profiles.json`, `scope.json` and the settings file byte-identical. |
 | Scope (stage 3) | Bridge | Create for an account outside the pool, a non-agent account, an account with a live profile, the owner's own account: all refused with no foreign-account difference in shape. A sender outside the ceiling, an empty list, an empty room list, a Space id not joined: refused. |
-| Born restricted (stage 3) | Bridge | After `create`, with the surface killed mid-way (crash points around the store write), the row either does not exist or has non-empty sender and room lists. Never an open profile. |
-| Owner always wins (stage 3) | Bridge | Owner sets a room list and the dispatcher a different one: a write is allowed only in the intersection. The owner's `removed` sender stays refused after `set_senders`. The owner revoking a delegate profile makes the dispatcher's next call `unknown_profile`. |
+| Born restricted, by ordering (stage 3) | Bridge | Kill the surface at each of the three commit steps (§5.3): after the sender list, after the row, before bind. At every point the profile is either absent or has non-empty sender list and `delegate_rooms`; the orphan list is removed by the sweep; a delegate row with an empty `delegate_rooms` refuses every read and write. Never an open profile. |
+| Early return (stage 3) | Bridge | Owner list empty, delegate list non-empty: a write in a room outside the delegate list is refused. |
+| Room read gate (D16, stage 3) | Bridge | A delegate profile reads and searches only `owner ∩ delegate` rooms with each of the six tools; a room outside is refused or filtered; an owner-created profile is unchanged. |
+| Joined-set check (D15, stage 3) | Bridge | `create` for an account joined to a room outside its scope rooms: `joined_outside_scope`; a scope room with a member outside ceiling ∪ pool ∪ owner accounts: `room_member_outside_ceiling`; a listed room the slot has left: `room_not_joined`, distinct from `room_not_in_scope`. |
+| Slot hold (D17, stage 3) | Bridge | After an owner revoke, the dispatcher's next `create` is `slot_held`; after release it succeeds; a dispatcher revoke does not hold. |
+| Lifecycle reset (stage 3) | Bridge | create, set senders and wake `all` (by the owner), revoke, create again: defaults. |
+| One live profile per account (stage 3) | Bridge | Two concurrent `create` for one slot: exactly one succeeds; the same key with different parameters is `conflict`; an owner-created live profile for the slot refuses `create`. |
+| Per-template ceiling (stage 3) | Bridge | A `worker` profile cannot list the slot account or any pool account as a sender; the ceiling is checked against the live signed-in set: an account signed out since enabling is refused. |
+| Wake cap (stage 3) | Bridge | `set_wake` with `all` is refused. |
+| Rotation overlap (stage 2) | Bridge | During the 60 s window a second connection with the previous secret authenticates; after it, neither the old secret nor an old live connection works. |
+| Pre-auth starvation (stage 2) | Bridge | Four unauthenticated connections of the same uid do not prevent an authenticated connection. |
+| Revoke with the audit unwritable (stage 3) | Bridge | `revoke` proceeds and a loud report is emitted; `create` is refused. |
+| Audit escapes (stage 2) | Bridge | Unparseable frames, over-limit connections and pre-auth timeouts each produce a coalesced line; 1000 `status` calls do not remove a granted mutation from `audit-mutations.jsonl`. |
+| Path length (stage 2) | Unit | A path over the platform `sun_path` limit fails with `socket_path_too_long`. |
+| Older readers (stage 1) | Core unit | A settings file with `wake_senders` is read by a build with the older schema version as newer-than-known and not rewritten. |
+| Slot loses its role (stage 3) | Bridge | The row is `not_agent_account` in `profile/list`. |
+| Owner edit visible (stage 4) | vitest | The owner narrows a list; the dispatcher's next `set_senders` is accepted (last writer wins) and the UI shows a badge. |
+| Owner always wins (stage 3) | Bridge | Owner sets a room list and the dispatcher a different one: a write is allowed only in the intersection. The owner's `removed` sender stays refused after `set_senders`. The owner revoking a delegate profile makes the dispatcher's next call on it `unknown_profile`. |
 | No grant change (stage 3) | Bridge | The grants of a created profile equal the template after every `set_*`; a request with a `grants` field is `invalid_params/unknown_field`. A template change by the owner does not alter existing profiles. |
 | Only its own profiles (stage 3) | Bridge | An owner-created profile is invisible to `profile/list` and `unknown_profile` to every `set_*`/`revoke`. |
-| App settings untouched (stage 3) | Bridge | A full settings-file diff after each granted request contains only `agent_accounts.room_wake` and `agent_accounts.wake_senders`. |
+| App settings untouched (stage 3) | Bridge | A full settings-file diff after each granted request contains only `agent_accounts.room_wake` and `agent_accounts.wake_senders` (and the schema version key, once). |
 | Secret hygiene | Unit | The delegate secret is absent from `Debug`, diagnostics, snapshot DTOs, argv and the audit file; the file is created `0600` with `O_EXCL`; a stale orphan is swept. |
 | Headless UI (stage 4) | vitest | Enable flow, secret absent from DOM, audit rows, badge, revoke-all, remote-origin capability refusal. |
-| Read gate (stage 5) | Bridge | The six read tools return the placeholder for a non-listed sender and keep structure fields. |
+| Sender read gate (stage 5) | Bridge | The six read tools return the placeholder for a non-listed sender and keep structure fields. |
 
 ## 12. Open points for the reviewer
 
@@ -591,10 +790,12 @@ proofs for the claims that matter are host/bridge tests; the UI is confirmation.
    enters the pool, and the scope lists those rooms. `profile/accept_invite` is withdrawn.
    The reviewer should still check the failure mode: a schedule that names a room outside
    the scope must be refused with the same sentence the owner sees, not silently skipped.
-2. **Bearer secret versus a signed hello (D2).** The design uses the repository's usual
-   secret-file pattern and reserves `kind` in the hello for a public-key proof. If the
-   dispatcher will run under a different OS user or machine, the reviewer may prefer the
-   signature first.
+2. **Bearer secret versus a signed hello (D2), and topology.** The design uses the
+   repository's usual secret-file pattern, **assumes the dispatcher is on the machine that
+   runs Koushi** (§4), and reserves `kind` in the hello for a public-key proof. A
+   dispatcher on another machine (forwarded socket) is **not supported** by stage 2 and is
+   a decision for the owner: either run the dispatcher on that machine, or build the
+   signed hello and an owner-run forwarder first.
 3. **One template or named templates (D4).** One in stage 3. The swarm should say
    whether it needs reader and sender roles before stage 3 starts.
 4. **Read gate (D9).** Whether to build it at all. Until then the swarm's claim must
@@ -603,10 +804,43 @@ proofs for the claims that matter are host/bridge tests; the UI is confirmation.
    verified sender device is a further per-profile switch and is not proposed here.
 6. **Same-user isolation.** Does not exist (§3). The surface is for agents that run on
    other machines or in containers that get only a profile socket.
-7. **Limits** (4 connections, 60 requests per minute, 50 audit rows shown, 1 MiB × 4,
-   64 tombstones / 7 days, 5 s / 60 s timeouts) are starting values, not API.
+7. **Limits** are starting values, not API. **Per credential:** 60 requests per minute,
+   the 60 s rotation overlap. **Per device:** 4 authenticated connections, the pre-auth cap,
+   5 s / 60 s timeouts, 50 audit rows shown, audit files (1 MiB × 8 mutations, × 4
+   reads), 64 tombstones / 7 days, the 10 s off wait.
 8. **Canon edits** land with the implementing stages: the allow-list step in
    `state-machine.md` (stage 1); an "Owner surface" paragraph in the Agent Path and the
    MCP rule in `REPOSITORY_RULES.md` (stage 2); the template and ownership rules
    (stage 3).
 9. **Windows.** No owner surface in stage 1, like profile sockets.
+
+## 13. Disposition of the independent review (revision 1)
+
+Every finding was checked against the code it names. All were accepted; the two places
+where this note chose a narrower form than the reviewer suggested say why.
+
+| Finding | Disposition | Where |
+| --- | --- | --- |
+| B1 the dispatcher can read | Accepted in full: plain statement, `create` refused when the joined set leaves the scope, room read gate in stage 3 (not stage 5) | §4, §5.2, §5.4, D15, D16 |
+| B2 born restricted is not one write | Accepted: sender list, then row, then bind; sweeper; fail-closed empty `delegate_rooms`; `ensure_room_allowed` early return tests `delegate_rooms` | §5.3 |
+| B3 owner revoke does not stick | Accepted: revoke by the owner holds the slot, `slot_held` until release | §9, D17 |
+| I1 per-template ceiling, live validation | Accepted | §5.2 |
+| I2 directory, path length, topology | Accepted; topology decided as same machine, remote is an open owner decision | §3, §4, §12.2 |
+| I3 device-wide meaning changes, older readers | Accepted; older readers solved by a schema version bump | §8.3 |
+| I4 per-account state outlives the profile | Accepted: reset on `create`, clear on revoke | §8.3, §5.3 |
+| I5 one live profile per account | Accepted: check inside the writer lock and `with_lock`; `conflict` on changed parameters | §5.2 |
+| I6 audit holes | Accepted: two files, escapes coalesced, intent/outcome, revoke proceeds | §7 |
+| I7 "atomic write" wrong | Accepted: commit point defined, 10 s bounded off, recovery sweep | §9 |
+| I8 stage 5 vs stage 3 | Accepted: stage 3 needs the room gate and joined-set check; stage 5 is not a precondition | §10 |
+| D15 per-account scope, `room_not_joined`, `joined: bool`, standing rooms | Accepted | §5.2, §5.4 |
+| D4 template gaps | Accepted: `message_actions` in, namespaces and budget stay owner-only, "apply template" in stage 4 | §5.1 |
+| D3 `set_wake: all` | Accepted: capped at `none`/`mentions` | §5.3 |
+| D2 starvation, rotation overlap | Accepted: slots counted after authentication, 60 s overlap | §4 |
+| D1 `peer_cred` | Accepted | §3 |
+| Test table, minor items | Accepted; added to §11, `status` returns scope and templates, `not_agent_account`, tamper note, limits split | §5, §7, §11, §12 |
+
+Two narrower choices: the reviewer's "pool-closed default" idea (a pool account with no
+list wakes nobody) was **not** adopted because Core would then need the host's `scope.json`;
+the commit order and sweeper reach the same safety without that coupling. The sender read
+gate stays out of stage 3 on the reviewer's own reasoning (I8), with the room gate and the
+member check as the substitute and the later-joiner residual stated.
