@@ -88,6 +88,8 @@ export function navigationSnapshot(overrides: Partial<{
   local_viewed_event_id: string | null;
   server_confirmed_read_event_id: string | null;
   read_state_sync: TimelineReadStateSync;
+  not_sent_transaction_ids: string[];
+  sending_transaction_ids: string[];
 }> = {}) {
   return {
     read_marker_event_id: null,

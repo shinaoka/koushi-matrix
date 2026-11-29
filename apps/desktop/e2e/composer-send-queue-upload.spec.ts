@@ -3,6 +3,7 @@ import { roomTimelineKey, threadTimelineKey } from "../src/domain/coreEvents";
 import { t } from "../src/i18n/messages";
 import {
   HARNESS_ROOM_ID,
+  HARNESS_ROOM_KEY,
   gotoReadyShell,
   invocationCount,
   pushTimelineDiffs,
@@ -39,6 +40,43 @@ async function attachFile(
   await page
     .locator('input[type="file"][aria-label="Attach file input"]')
     .setInputFiles(file);
+}
+
+/** #2181: the unsent bar and its aggregate actions follow the room's send
+ * state, which Core publishes on the navigation snapshot. */
+async function pushUnsentTransactions(
+  page: Page,
+  notSent: string[],
+  sending: string[] = []
+): Promise<void> {
+  await page.evaluate(
+    async ({ key, notSent, sending }) => {
+      await window.__harness.pushCoreEvent({
+        kind: "Timeline",
+        event: {
+          NavigationUpdated: {
+            key,
+            snapshot: {
+              read_marker_event_id: null,
+              read_marker_display_event_id: null,
+              first_unread_event_id: null,
+              first_unread_display_event_id: null,
+              unread_event_count: 0,
+              unread_position: "none",
+              newer_event_count: 0,
+              can_jump_to_bottom: false,
+              local_viewed_event_id: null,
+              server_confirmed_read_event_id: null,
+              read_state_sync: "synced",
+              ...(notSent.length ? { not_sent_transaction_ids: notSent } : {}),
+              ...(sending.length ? { sending_transaction_ids: sending } : {})
+            }
+          }
+        }
+      } as never);
+    },
+    { key: HARNESS_ROOM_KEY, notSent, sending }
+  );
 }
 
 function makeSendQueueItem(
@@ -1445,6 +1483,7 @@ test("send queue rows dispatch retry and cancel commands from Rust-owned send st
     kind: "sending"
   });
   await seedTimelineItems(page, [firstFailed, secondFailed, sending]);
+  await pushUnsentTransactions(page, ["txn-failed-first", "txn-failed-second"]);
 
   const firstRow = page.locator('[data-item-id="txn:txn-failed-first"]');
   const secondRow = page.locator('[data-item-id="txn:txn-failed-second"]');
@@ -1478,6 +1517,7 @@ test("send queue rows dispatch retry and cancel commands from Rust-owned send st
       }
     }
   ], 2, 3);
+  await pushUnsentTransactions(page, ["txn-failed-second"]);
   await expect(firstRow).toHaveAttribute("data-send-state", "sending");
   await expect(firstRow.getByText("Sending")).toBeVisible();
   await expect(firstRow.getByRole("button", { name: "Resend" })).toHaveCount(0);
@@ -1492,6 +1532,7 @@ test("send queue rows dispatch retry and cancel commands from Rust-owned send st
       transactionId: "txn-failed-second"
     });
   await pushTimelineDiffs(page, [{ Remove: { index: 1 } }], 2, 4);
+  await pushUnsentTransactions(page, []);
   await expect(secondRow).toHaveCount(0);
 
   await page.evaluate(() => window.__harness.clearInvocations());
@@ -1529,6 +1570,7 @@ test("send queue room bar resends failed transactions in timeline order", async 
       reason: "recoverable"
     })
   ]);
+  await pushUnsentTransactions(page, ["txn-fifo-first", "txn-fifo-second"]);
 
   await page.evaluate(() => window.__harness.clearInvocations());
   await page.getByRole("button", { name: "Resend all" }).click();

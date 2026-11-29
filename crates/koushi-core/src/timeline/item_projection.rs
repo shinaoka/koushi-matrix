@@ -3739,6 +3739,24 @@ impl SendStateAuthority {
         self.statuses.values().any(is_recoverable_failure)
     }
 
+    /// The room-wide unsent fact: every transaction the table holds as not sent
+    /// and every one still sending, as rows would derive them, whether or not a
+    /// row is loaded. Sorted so the snapshot compares stably.
+    pub(super) fn unsent_transaction_ids(&self) -> (Vec<String>, Vec<String>) {
+        let mut not_sent = Vec::new();
+        let mut sending = Vec::new();
+        for id in self.statuses.keys() {
+            match self.derive(None, Some(id)) {
+                Some(TimelineSendState::NotSent { .. }) => not_sent.push(id.clone()),
+                Some(TimelineSendState::Sending) => sending.push(id.clone()),
+                _ => {}
+            }
+        }
+        not_sent.sort();
+        sending.sort();
+        (not_sent, sending)
+    }
+
     /// Derives every rendered row of one projection from the room's authority.
     pub(super) fn apply_all(&self, rows: &mut [TimelineItem]) {
         for item in rows {

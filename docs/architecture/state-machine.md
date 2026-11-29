@@ -3046,6 +3046,14 @@ that tolerance; the observation consumer treats the edges as +-1 row.
   to their Thread timeline. Canonical positions are retained, including hidden
   replies, so an existing unthreaded read marker can still define the boundary.
   Room own-message divider advancement likewise excludes thread replies.
+- The navigation snapshot also carries the room-wide send state
+  (`not_sent_transaction_ids`, `sending_transaction_ids`; absent when empty),
+  derived from the actor's send table, not from the bounded display window
+  (#2181). The unsent bar and its Resend all / Cancel all follow it, so they
+  stay while the failed row is outside the loaded window; the aggregate actions
+  address transactions by id and do not need the row. A `sending` request counts
+  toward the bar only for a reader who cannot write (#2135). The snapshot is
+  re-emitted after every send-table change (retry, cancel, queue update).
 - With no unread main-conversation event, the Room `read_marker_display_event_id`
   names a displayed row by its activity identity: the last row whose content is
   at or before the boundary. A read thread root that latest-reply ordering moved

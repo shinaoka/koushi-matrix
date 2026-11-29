@@ -44,6 +44,8 @@ fn navigation(window: Option<TimelineDisplayWindow>) -> CoreEvent {
             local_viewed_event_id: None,
             server_confirmed_read_event_id: None,
             read_state_sync: TimelineReadStateSync::NotRequested,
+            not_sent_transaction_ids: Vec::new(),
+            sending_transaction_ids: Vec::new(),
         }),
     })
 }
