@@ -183,12 +183,16 @@ fn start_with(
     let owner_surface = crate::owner_surface::OwnerSurface::new(
         Arc::clone(&accounts),
         data_dir.clone(),
+        Arc::clone(&broker),
         shutdown_rx.clone(),
     );
     #[cfg(unix)]
     {
         broker.attach_owner_surface(Arc::downgrade(&owner_surface));
         owner_surface.bind_if_enabled();
+        // A create that did not finish leaves a sender list with no profile.
+        let surface = Arc::clone(&owner_surface);
+        tokio::spawn(async move { surface.sweep_orphans().await });
     }
     spawn_sweeper(
         Arc::clone(&broker),
@@ -259,6 +263,10 @@ fn spawn_sweeper(
                 }
                 _ = ticker.tick() => {
                     broker.sweep();
+                    #[cfg(unix)]
+                    if let Some(surface) = broker.owner_surface() {
+                        surface.sweep_orphans().await;
+                    }
                     // A role change or a deleted secret file shows without a reopen.
                     broker.refresh_profiles(accounts.as_ref()).await;
                     // A profile created or revoked by another process.

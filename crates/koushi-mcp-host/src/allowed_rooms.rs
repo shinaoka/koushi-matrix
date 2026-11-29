@@ -121,16 +121,30 @@ pub(crate) enum Refusal {
     Owner,
     /// A controller narrowing does not name the room.
     Narrowed,
+    /// The owner surface's dispatcher did not name the room, or the delegate
+    /// row has no list at all (which refuses everything).
+    Delegate,
 }
 
 /// The write verdict: the owner's list (when set) and the live narrowing (when
 /// any) must both name the room.
+///
+/// `delegate` is `Some` only for a row the owner surface created (D6/D16). It
+/// is intersected with the owner's list, never merged into it, and an **empty**
+/// delegate list refuses every room: for a delegate row "no list" is closed,
+/// not open.
 pub(crate) fn verdict(
     owner: &AllowedRooms,
+    delegate: Option<&AllowedRooms>,
     narrowing: Option<&AllowedRooms>,
     room_id: &str,
     spaces: &[SpaceSummary],
 ) -> Result<(), Refusal> {
+    if let Some(delegate) = delegate
+        && !delegate.permits(room_id, spaces)
+    {
+        return Err(Refusal::Delegate);
+    }
     if !owner.is_empty() && !owner.permits(room_id, spaces) {
         return Err(Refusal::Owner);
     }
@@ -190,6 +204,9 @@ pub(crate) fn refusal_error(refusal: Refusal) -> koushi_mcp::wire::WireError {
         Refusal::Narrowed => {
             "this agent profile may not write in this room right now: a job narrowed its allowed rooms; call allowed_rooms to see them"
         }
+        Refusal::Delegate => {
+            "this agent profile may not use this room: it is outside the rooms the dispatcher set for it; call allowed_rooms to see them"
+        }
     };
     WireError::with_reason(ErrorCode::NotPermitted, "room_not_allowed", message)
 }
@@ -232,21 +249,52 @@ mod tests {
     fn the_narrowing_never_widens_the_owners_list() {
         let owner = rooms(&["!one", "!two"], &[]);
         let narrowing = rooms(&["!two", "!three"], &[]);
-        assert_eq!(verdict(&owner, Some(&narrowing), "!two", &[]), Ok(()));
+        assert_eq!(verdict(&owner, None, Some(&narrowing), "!two", &[]), Ok(()));
         assert_eq!(
-            verdict(&owner, Some(&narrowing), "!one", &[]),
+            verdict(&owner, None, Some(&narrowing), "!one", &[]),
             Err(Refusal::Narrowed)
         );
         // Named by the narrowing only: the owner's list still refuses.
         assert_eq!(
-            verdict(&owner, Some(&narrowing), "!three", &[]),
+            verdict(&owner, None, Some(&narrowing), "!three", &[]),
             Err(Refusal::Owner)
         );
     }
 
     #[test]
+    fn a_delegate_list_is_intersected_and_an_empty_one_refuses_everything() {
+        let owner = rooms(&["!one", "!two"], &[]);
+        let delegate = rooms(&["!two", "!three"], &[]);
+        assert_eq!(verdict(&owner, Some(&delegate), None, "!two", &[]), Ok(()));
+        assert_eq!(
+            verdict(&owner, Some(&delegate), None, "!one", &[]),
+            Err(Refusal::Delegate)
+        );
+        // Named by the delegate only: the owner's list still refuses.
+        assert_eq!(
+            verdict(&owner, Some(&delegate), None, "!three", &[]),
+            Err(Refusal::Owner)
+        );
+        // The review's case: owner list empty, delegate list non-empty.
+        let none = AllowedRooms::default();
+        assert_eq!(verdict(&none, Some(&delegate), None, "!two", &[]), Ok(()));
+        assert_eq!(
+            verdict(&none, Some(&delegate), None, "!elsewhere", &[]),
+            Err(Refusal::Delegate)
+        );
+        // A delegate row with no list is closed.
+        assert_eq!(
+            verdict(&none, Some(&none), None, "!two", &[]),
+            Err(Refusal::Delegate)
+        );
+    }
+
+    #[test]
     fn an_empty_owner_list_is_no_restriction() {
-        assert_eq!(verdict(&AllowedRooms::default(), None, "!any", &[]), Ok(()));
+        assert_eq!(
+            verdict(&AllowedRooms::default(), None, None, "!any", &[]),
+            Ok(())
+        );
     }
 
     #[test]

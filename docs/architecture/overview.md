@@ -3026,12 +3026,12 @@ open decision 1).
   and a selector per room; it keeps no copy of a policy and changes a value only
   when Rust publishes it.
 
-### Owner surface (stage 2: the perimeter)
+### Owner surface (stages 2 and 3: the perimeter and the mutating requests)
 
 Governed by `docs/plans/2026-11-29-owner-surface-for-a-dispatch-program.md`.
 A second local socket, `owner.sock` under the owner directory (default
 `<data_dir>/mcp/owner`, `0700`), lets a dispatch program ask the app two
-questions. It is **off by default** and, in this stage, **read-only**.
+questions and, since stage 3, five mutations. It is **off by default**.
 
 - **Off by default.** The switch is `scope.json.enabled`, written only by
   `ConsentBroker::enable_owner_surface` / `disable_owner_surface` (owner path;
@@ -3043,22 +3043,81 @@ questions. It is **off by default** and, in this stage, **read-only**.
   socket and removes the file, open connections get one `surface_off` error, and
   the credential, scope and audit are kept. Unix only.
 - **Structurally apart from agents.** Its own listener and connection handler
-  serve an `Ops` value that holds the data directory and the account list and
-  nothing else: no `Shared`, no dispatcher, no consent path. The hello and the
+  serve an `Ops` value that holds the data directory, the account list and the
+  consent broker (the owner-side profile writer): no `Shared`, no dispatcher, no
+  tool route. The hello and the
   request frame are their own types that refuse unknown fields, so an agent
   hello or `tools/call` does not parse into them. The peer's uid must be the
   app's own or one the owner listed. This is no boundary between two processes
   of one OS user, who can read the secret file as they can read `endpoint.json`.
-- **A closed request set of two.** `status` (enabled, the pool with the rooms
-  each pool account is joined to, the templates; nothing secret) and
-  `profile/list` (only profiles whose row says `created_by: "delegate"`; none
-  exist until the mutating requests of stage 3). Any other well-formed method is
-  refused as `not_in_owner_surface`.
+- **A closed request set of seven.** `status` (enabled, the pool with the rooms
+  each pool account is joined to, the templates; nothing secret), `profile/list`
+  (only rows whose `created_by` is `delegate`, with senders, rooms with a
+  `joined` flag, and the held slots), and the five mutations below. Any other
+  well-formed method is refused as `not_in_owner_surface`; a field a request
+  does not list (a grant, a path, an account, a budget) is `unknown_field`.
+- **The mutations** (`owner_surface/mutate.rs`): `profile/create`,
+  `profile/set_senders`, `profile/set_rooms`, `profile/set_wake`,
+  `profile/revoke`. Each is checked against `scope.json` and the live account
+  snapshots and refuses with a closed reason token (`account_outside_pool`,
+  `not_agent_account`, `unknown_template`, `slot_held`, `slot_in_use`,
+  `conflict`, `empty_list`, `sender_outside_ceiling`, `room_not_in_scope`,
+  `room_not_joined`, `joined_outside_scope`, `policy_not_allowed`,
+  `unknown_profile`, `socket_path_too_long`, `audit_unavailable`). Grants are the
+  owner's template; no request carries one. The sender ceiling is **per
+  template** and checked live (the user is signed in on this host, not in the
+  owner's global `removed`, never the slot account; a `worker` may not list any
+  pool account; an `advisor` may list a pool account only while it runs a live
+  `worker` profile). `set_wake` accepts `none` and `mentions`; `all` is the
+  owner's. `revoke` is idempotent and answers the same for an unknown id and an
+  owner-made row.
+- **Born restricted, by ordering.** `create` writes, in this order, (1) the
+  account's sender list with its wake overrides cleared (restrictive and
+  harmless if orphaned), (2) the profile row, which already carries
+  `created_by: "delegate"` and `delegate_rooms` and is the **commit point**,
+  (3) the socket bind. A failure after step 1 fails the request and clears the
+  list; the recovery sweep (start, every sweeper tick, and an owner revoke)
+  removes the lists of a pool account that has no live profile and revokes a
+  delegate row whose socket is not bound. One live profile per slot is decided
+  under the broker's writer lock and again inside the profile-store lock; the
+  same key and parameters is a replay, the same label with other parameters is
+  `conflict`, any other live profile is `slot_in_use`.
+- **The room gate (D16).** A `delegate` row carries `delegate_rooms`. Writes use
+  `owner ∩ delegate ∩ controller narrowing` (`allowed_rooms::verdict`), and the
+  `ensure_room_allowed` early return tests the delegate list as well, so an
+  owner list that is empty cannot open a delegate row. The same verdict gates the
+  reads of such a row: `read_room_messages`, `get_message`, `get_attachment`
+  (refused before any approval is raised), `search_messages` (a search with no
+  room list is narrowed to the admitted rooms), `read_recent_activity` and
+  `wait_for_events` (results are filtered). A delegate row with no list refuses
+  every room. Owner-created rows and unprofiled clients are unchanged.
+  `create` is also refused when the slot account is joined to a room (or Space)
+  outside its scope rooms (`joined_outside_scope`). The room-member check of the
+  design (`room_member_outside_ceiling`) is not made: the account snapshot has no
+  member list. A later joiner to a scope room is the residual hole.
+- **An owner revoke sticks.** `ConsentBroker::revoke_profile` on a delegate row
+  first writes the slot into `scope.json.held` (and audits `owner/hold`); the
+  dispatcher's `create` for that account is `slot_held` until
+  `release_owner_slot`. A dispatcher's own `revoke` does not hold. A re-enable
+  keeps the holds.
+- **Rotation.** `ConsentBroker::rotate_owner_credential` replaces the credential
+  id and secret; a live connection is refused at its next request with
+  `credential_rotated` and closed, the old secret authenticates nothing, and the
+  profiles stay. There is no overlap window.
+- **Rate.** At most 60 requests in any sliding minute **per connection**; the
+  next is `rate_limited` (code `busy`). A run of refusals is one audit line, and
+  reads and refusals live in `audit.jsonl`, so no number of `status` calls moves
+  a mutation out of `audit-mutations.jsonl`.
 - **Audit.** Every request, granted or refused, and every handshake outcome is
   one JSON line (time, credential id, peer uid/gid/pid, method, outcome, reason)
-  in `<owner_dir>/audit.jsonl`; the owner's enable and disable (and, later,
-  granted mutations) go to `<owner_dir>/audit-mutations.jsonl`, which reads and
-  refusals cannot rotate out. Both are append-only, `0600` and rotated by size.
+  in `<owner_dir>/audit.jsonl`; the owner's enable, disable, rotate, hold and
+  release, and every mutation, go to `<owner_dir>/audit-mutations.jsonl`, which
+  reads and refusals cannot rotate out. A mutation writes an `intent` line
+  before its effect and an outcome line (`granted` or `failed`) after it, tied
+  by `op`; an `intent` with no outcome (the process ended in between) is
+  answered at the next start by an `unfinished` line and a diagnostics token.
+  A mutation whose intent cannot be written does not happen, except `revoke`,
+  which goes ahead and reports. Both are append-only, `0600` and rotated by size.
   A request that cannot be audited is refused (`audit_unavailable`).
 - **Socket path length.** A path over `sun_path` (104 bytes on macOS, 108 on
   Linux; the staging path beside the socket counts) is refused at enable time

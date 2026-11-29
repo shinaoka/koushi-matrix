@@ -318,6 +318,7 @@ fn create_row_unlocked(data: &Path) -> ProfileId {
         allowed_rooms: crate::allowed_rooms::AllowedRooms::default(),
         socket: None,
         state_namespaces: Vec::new(),
+        delegate_rooms: None,
         extra: Map::new(),
     })));
     save(data, &loaded.store).unwrap();

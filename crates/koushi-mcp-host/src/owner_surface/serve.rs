@@ -19,7 +19,9 @@ use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::sync::{Semaphore, watch};
 
 use super::audit::{Audit, Caller, Line, Outcome};
+use super::mutate::Journal;
 use super::ops::Ops;
+use super::request::{Rejected, Request};
 use super::store;
 
 type Stream = tokio::net::UnixStream;
@@ -98,19 +100,41 @@ struct RequestFrame {
     params: Value,
 }
 
-/// The closed request set of this stage.
-enum Request {
-    Status,
-    ProfileList,
+/// Requests one connection may make in any sliding minute. Counted per
+/// connection, apart from the audit: a refusal costs no audit line past the
+/// first, so a flood cannot push history out of either file.
+const REQUESTS_PER_MINUTE: usize = 60;
+const RATE_WINDOW: Duration = Duration::from_secs(60);
+
+/// The sliding window of one connection.
+struct Rate {
+    stamps: std::collections::VecDeque<std::time::Instant>,
+    /// Refusals in the current run of refusals, coalesced into one audit line.
+    refused: u32,
 }
 
-impl Request {
-    fn parse(method: &str) -> Option<Self> {
-        match method {
-            "status" => Some(Self::Status),
-            "profile/list" => Some(Self::ProfileList),
-            _ => None,
+impl Rate {
+    fn new() -> Self {
+        Self {
+            stamps: std::collections::VecDeque::new(),
+            refused: 0,
         }
+    }
+
+    /// Counts a request; `false` when it is over the limit.
+    fn admit(&mut self, now: std::time::Instant) -> bool {
+        while self
+            .stamps
+            .front()
+            .is_some_and(|first| now.duration_since(*first) >= RATE_WINDOW)
+        {
+            self.stamps.pop_front();
+        }
+        if self.stamps.len() >= REQUESTS_PER_MINUTE {
+            return false;
+        }
+        self.stamps.push_back(now);
+        true
     }
 }
 
@@ -142,13 +166,7 @@ async fn audit(ctx: &Arc<Context>, line: Line) -> bool {
 }
 
 fn refused(caller: &Caller, method: &str, reason: &'static str) -> Line {
-    Line {
-        caller: caller.clone(),
-        method: method.to_owned(),
-        outcome: Outcome::Refused,
-        reason,
-        mutation: false,
-    }
+    Line::new(caller.clone(), method, Outcome::Refused, reason, false)
 }
 
 async fn send(writer: &mut (impl AsyncWriteExt + Unpin), message: &ServerMessage) -> bool {
@@ -314,6 +332,7 @@ async fn connection(
         return;
     }
 
+    let mut rate = Rate::new();
     loop {
         let line = tokio::select! {
             _ = stop.changed() => {
@@ -327,6 +346,54 @@ async fn connection(
                 _ => return,
             },
         };
+        // A rotated credential ends the connection: its next request is refused
+        // once, and then it is closed. A request already running when the
+        // owner rotated has completed; none starts after it.
+        let current = {
+            let owner_dir = ctx.owner_dir.clone();
+            tokio::task::spawn_blocking(move || store::current_id(&owner_dir))
+                .await
+                .ok()
+                .flatten()
+        };
+        if current != caller.credential_id {
+            audit(&ctx, refused(&caller, "request", "credential_rotated")).await;
+            send(
+                &mut writer,
+                &error(
+                    ErrorCode::Unauthorized,
+                    "credential_rotated",
+                    "the owner credential was replaced",
+                ),
+            )
+            .await;
+            return;
+        }
+        if !rate.admit(std::time::Instant::now()) {
+            rate.refused += 1;
+            // One line for the run, not one per refused request.
+            if rate.refused == 1 {
+                audit(&ctx, refused(&caller, "request", "rate_limited")).await;
+            }
+            let reply = ServerMessage::failure(
+                request_id(&line),
+                WireError::with_reason(
+                    ErrorCode::Busy,
+                    "rate_limited",
+                    "too many requests; at most 60 a minute",
+                ),
+            );
+            if !send(&mut writer, &reply).await {
+                return;
+            }
+            continue;
+        }
+        if rate.refused > 1 {
+            let mut summary = refused(&caller, "request", "rate_limited");
+            summary.detail = Some(serde_json::json!({"coalesced": rate.refused}));
+            audit(&ctx, summary).await;
+        }
+        rate.refused = 0;
         let reply = respond(&ctx, &caller, &line).await;
         if !send(&mut writer, &reply).await {
             return;
@@ -334,10 +401,18 @@ async fn connection(
     }
 }
 
+/// The id of a frame, for a reply to a request that is not served.
+fn request_id(line: &str) -> u64 {
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .and_then(|value| value.get("id").and_then(Value::as_u64))
+        .unwrap_or(0)
+}
+
 /// Serves one frame: parse, audit, answer. (Every refusal is audited before its
 /// reply is sent, so a peer that has the reply can rely on the line existing.)
-/// A request that cannot be audited is
-/// refused, so nothing is answered that the owner cannot later see.
+/// A read that cannot be audited is refused, and so is a mutation (except
+/// `revoke`), so nothing is answered that the owner cannot later see.
 async fn respond(ctx: &Arc<Context>, caller: &Caller, line: &str) -> ServerMessage {
     let Ok(frame) = serde_json::from_str::<RequestFrame>(line) else {
         audit(ctx, refused(caller, "?", "unparseable_frame")).await;
@@ -357,33 +432,41 @@ async fn respond(ctx: &Arc<Context>, caller: &Caller, line: &str) -> ServerMessa
             WireError::with_reason(ErrorCode::Unsupported, reason, message),
         )
     };
-    let Some(request) = Request::parse(&frame.method).filter(|_| frame.r#type == "request") else {
-        audit(ctx, refused(caller, &frame.method, "not_in_owner_surface")).await;
-        return refuse(
-            "not_in_owner_surface",
-            "this request is not in the owner surface",
-        );
+    let parsed = if frame.r#type == "request" {
+        Request::parse(&frame.method, &frame.params)
+    } else {
+        Err(Rejected::NotListed)
     };
-    // Neither request takes a parameter; a listed field is not a way in.
-    if !(frame.params.is_null() || frame.params.as_object().is_some_and(|o| o.is_empty())) {
-        audit(ctx, refused(caller, &frame.method, "unknown_field")).await;
-        return refuse("unknown_field", "this request takes no parameters");
+    let request = match parsed {
+        Ok(request) => request,
+        Err(Rejected::NotListed) => {
+            audit(ctx, refused(caller, &frame.method, "not_in_owner_surface")).await;
+            return refuse(
+                "not_in_owner_surface",
+                "this request is not in the owner surface",
+            );
+        }
+        Err(Rejected::UnknownField) => {
+            audit(ctx, refused(caller, &frame.method, "unknown_field")).await;
+            return refuse("unknown_field", "a field this request does not list");
+        }
+        Err(Rejected::InvalidParams) => {
+            audit(ctx, refused(caller, &frame.method, "invalid_params")).await;
+            return refuse("invalid_params", "the parameters are not valid");
+        }
+    };
+    if request.is_mutation() {
+        return mutate(ctx, caller, id, &frame.method, request).await;
     }
     let ops = Arc::clone(&ctx.ops);
     let answered = tokio::task::spawn_blocking(move || match request {
         Request::Status => Ok(ops.status()),
-        Request::ProfileList => ops.profile_list(),
+        _ => ops.profile_list(),
     })
     .await
     .unwrap_or_else(|_| Err(WireError::new_without_detail(ErrorCode::Internal)));
     let line = match &answered {
-        Ok(_) => Line {
-            caller: caller.clone(),
-            method: frame.method.clone(),
-            outcome: Outcome::Granted,
-            reason: "ok",
-            mutation: false,
-        },
+        Ok(_) => Line::new(caller.clone(), &frame.method, Outcome::Granted, "ok", false),
         Err(_) => refused(caller, &frame.method, "unavailable"),
     };
     if !audit(ctx, line).await {
@@ -399,5 +482,27 @@ async fn respond(ctx: &Arc<Context>, caller: &Caller, line: &str) -> ServerMessa
     match answered {
         Ok(value) => ServerMessage::success(id, value),
         Err(error) => ServerMessage::failure(id, error),
+    }
+}
+
+/// A mutation: `intent` line, effect, outcome line (see `mutate::Journal`).
+async fn mutate(
+    ctx: &Arc<Context>,
+    caller: &Caller,
+    id: u64,
+    method: &str,
+    request: Request,
+) -> ServerMessage {
+    let journal = Journal::new(Arc::clone(&ctx.audit), caller.clone(), method);
+    let result = ctx.ops.mutate(request, &journal).await;
+    let written = journal.finish(&result).await;
+    match result {
+        // The effect has happened; a missing outcome line is reported loudly by
+        // the journal and does not turn a success into a failure.
+        Ok(value) => {
+            let _ = written;
+            ServerMessage::success(id, value)
+        }
+        Err(refuse) => ServerMessage::failure(id, refuse.into_wire()),
     }
 }

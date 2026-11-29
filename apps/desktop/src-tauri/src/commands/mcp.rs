@@ -93,6 +93,8 @@ pub async fn create_agent_profile(
                 | ProfileError::SocketPathInUse
                 | ProfileError::SocketUnavailable
                 | ProfileError::InvalidNamespaces
+                // Only the owner surface's dispatcher creates a delegate row.
+                | ProfileError::SlotInUse
                 | ProfileError::Io => "io",
             },
         },

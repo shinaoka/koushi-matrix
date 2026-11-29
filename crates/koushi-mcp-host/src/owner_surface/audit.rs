@@ -30,6 +30,11 @@ pub(crate) enum Outcome {
     Refused,
     /// A mutation's line before its effect.
     Intent,
+    /// A mutation whose intent was written and whose effect then failed.
+    Failed,
+    /// Written by the recovery sweep for an intent that has no outcome: the
+    /// process ended between the effect and its line.
+    Unfinished,
 }
 
 impl Outcome {
@@ -38,6 +43,8 @@ impl Outcome {
             Self::Granted => "granted",
             Self::Refused => "refused",
             Self::Intent => "intent",
+            Self::Failed => "failed",
+            Self::Unfinished => "unfinished",
         }
     }
 }
@@ -67,6 +74,31 @@ pub(crate) struct Line {
     /// A request that changes state. Its intent and granted lines go to the
     /// mutation file and are never coalesced.
     pub(crate) mutation: bool,
+    /// Ties a mutation's intent line to its outcome line.
+    pub(crate) op: Option<String>,
+    /// Profile label and id, and the parameters (ids and counts: this file
+    /// never leaves the machine). Never a secret.
+    pub(crate) detail: Option<serde_json::Value>,
+}
+
+impl Line {
+    pub(crate) fn new(
+        caller: Caller,
+        method: &str,
+        outcome: Outcome,
+        reason: &'static str,
+        mutation: bool,
+    ) -> Self {
+        Self {
+            caller,
+            method: method.to_owned(),
+            outcome,
+            reason,
+            mutation,
+            op: None,
+            detail: None,
+        }
+    }
 }
 
 pub(crate) struct Audit {
@@ -109,7 +141,7 @@ impl Audit {
                 }
             })
             .collect();
-        let entry = json!({
+        let mut entry = json!({
             "time_ms": crate::profiles::now_ms(),
             "credential_id": line.caller.credential_id,
             "peer": {"uid": line.caller.uid, "gid": line.caller.gid, "pid": line.caller.pid},
@@ -117,6 +149,14 @@ impl Audit {
             "outcome": line.outcome.as_str(),
             "reason": line.reason,
         });
+        if let Some(object) = entry.as_object_mut() {
+            if let Some(op) = &line.op {
+                object.insert("op".to_owned(), json!(op));
+            }
+            if let Some(detail) = &line.detail {
+                object.insert("detail".to_owned(), detail.clone());
+            }
+        }
         let mut bytes = serde_json::to_vec(&entry).map_err(std::io::Error::other)?;
         bytes.push(b'\n');
         let _guard = self
@@ -134,6 +174,60 @@ impl Audit {
             .open(&path)?;
         file.write_all(&bytes)?;
         file.sync_data()
+    }
+}
+
+impl Audit {
+    /// Intent lines (in the live mutation file and the one before it) whose
+    /// `op` has no outcome line: what a crash between an effect and its line
+    /// leaves. Each is answered with an `unfinished` line so the gap is
+    /// described once, never hidden and never reported twice. Returns the
+    /// methods concerned.
+    pub(crate) fn describe_unfinished(&self) -> Vec<String> {
+        use std::collections::BTreeMap;
+        let mut open: BTreeMap<String, (String, serde_json::Value)> = BTreeMap::new();
+        for name in [format!("{MUTATIONS_FILE}.1"), MUTATIONS_FILE.to_owned()] {
+            let Ok(text) = std::fs::read_to_string(self.dir.join(name)) else {
+                continue;
+            };
+            for value in text
+                .lines()
+                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            {
+                let Some(op) = value.get("op").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                if value.get("outcome").and_then(|v| v.as_str()) == Some("intent") {
+                    let method = value
+                        .get("method")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("?")
+                        .to_owned();
+                    open.insert(
+                        op.to_owned(),
+                        (method, value.get("detail").cloned().unwrap_or_default()),
+                    );
+                } else {
+                    open.remove(op);
+                }
+            }
+        }
+        let mut methods = Vec::new();
+        for (op, (method, detail)) in open {
+            let mut line = Line::new(
+                Caller::owner(),
+                &method,
+                Outcome::Unfinished,
+                "intent_without_outcome",
+                true,
+            );
+            line.op = Some(op);
+            line.detail = Some(detail);
+            if self.record(&line).is_ok() {
+                methods.push(method);
+            }
+        }
+        methods
     }
 }
 

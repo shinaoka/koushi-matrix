@@ -7,13 +7,7 @@ use super::{CreatedOwnerSurface, OwnerSurfaceConfig, OwnerSurfaceError, SUN_PATH
 use crate::consent::ConsentBroker;
 
 fn mutation(method: &str, outcome: Outcome, reason: &'static str) -> Line {
-    Line {
-        caller: Caller::owner(),
-        method: method.to_owned(),
-        outcome,
-        reason,
-        mutation: true,
-    }
+    Line::new(Caller::owner(), method, outcome, reason, true)
 }
 
 impl ConsentBroker {
@@ -48,6 +42,15 @@ impl ConsentBroker {
             },
             owner_dir: owner_dir.clone(),
             allowed_peer_uids: config.allowed_peer_uids.clone(),
+            sender_ceiling: config.sender_ceiling.clone(),
+            // Enabling again keeps the owner's holds: a hold is the owner's
+            // decision, and a re-enable must not quietly lift it.
+            held: match store::load_scope(&data_dir) {
+                ScopeLoad::Ok(previous) => previous.held,
+                _ => Default::default(),
+            },
+            socket_root: config.socket_root.clone(),
+            socket_group: config.socket_group,
         };
         let prepared = {
             let (data_dir, owner_dir, scope) = (data_dir.clone(), owner_dir.clone(), scope.clone());
@@ -155,5 +158,97 @@ impl ConsentBroker {
         })
         .await;
         Ok(true)
+    }
+
+    /// Replaces the delegate credential (owner path): a new id and secret in the
+    /// same `0600` file, the old verifier gone. The dispatcher's open
+    /// connections are closed at their next request with `credential_rotated`,
+    /// and the old secret authenticates nothing. There is no overlap window:
+    /// the dispatcher is refused until it re-reads the file. The profiles it
+    /// created stay (ownership is `created_by`, not a credential id). Audited
+    /// before and after.
+    pub async fn rotate_owner_credential(&self) -> Result<CreatedOwnerSurface, OwnerSurfaceError> {
+        let _writer = self.owner_writer().await;
+        let data_dir = self.data_dir().to_owned();
+        let scope = {
+            let data_dir = data_dir.clone();
+            tokio::task::spawn_blocking(move || store::load_scope(&data_dir))
+                .await
+                .map_err(|_| OwnerSurfaceError::Io)?
+        };
+        let scope = match scope {
+            ScopeLoad::Ok(scope) => scope,
+            ScopeLoad::Missing => return Err(OwnerSurfaceError::Io),
+            ScopeLoad::Unusable => return Err(OwnerSurfaceError::ScopeUnusable),
+        };
+        let owner_dir = scope.owner_dir.clone();
+        let dir = owner_dir.clone();
+        tokio::task::spawn_blocking(
+            move || -> Result<(Option<String>, String), OwnerSurfaceError> {
+                let audit = Audit::new(&dir);
+                audit
+                    .record(&mutation("owner/rotate", Outcome::Intent, "intent"))
+                    .map_err(|_| OwnerSurfaceError::AuditUnavailable)?;
+                match store::rotate_credential(&dir) {
+                    Ok((old, new)) => {
+                        let mut line =
+                            mutation("owner/rotate", Outcome::Granted, "credential_rotated");
+                        line.detail = Some(
+                            serde_json::json!({"old_credential_id": old, "new_credential_id": new}),
+                        );
+                        if audit.record(&line).is_err() {
+                            crate::owner_surface::record("audit_unavailable");
+                        }
+                        Ok((old, new))
+                    }
+                    Err(_) => {
+                        let _ = audit.record(&mutation("owner/rotate", Outcome::Failed, "io"));
+                        Err(OwnerSurfaceError::Io)
+                    }
+                }
+            },
+        )
+        .await
+        .map_err(|_| OwnerSurfaceError::Io)?
+        .map(|(_, new)| CreatedOwnerSurface {
+            credential_id: new,
+            secret_path: store::secret_path(&owner_dir),
+            socket_path: owner_dir.join(store::SOCKET_NAME),
+            listening: self.owner_surface().is_some(),
+        })
+    }
+
+    /// Releases a slot held by an owner revoke (owner path), so the dispatcher
+    /// may `create` for it again. Audited. Returns whether it was held.
+    pub async fn release_owner_slot(&self, account_id: &str) -> Result<bool, OwnerSurfaceError> {
+        let _writer = self.owner_writer().await;
+        let data_dir = self.data_dir().to_owned();
+        let account_id = account_id.to_owned();
+        tokio::task::spawn_blocking(move || -> Result<bool, OwnerSurfaceError> {
+            let ScopeLoad::Ok(scope) = store::load_scope(&data_dir) else {
+                return Err(OwnerSurfaceError::ScopeUnusable);
+            };
+            let released = store::set_held(&data_dir, &account_id, false)
+                .map_err(|_| OwnerSurfaceError::Io)?;
+            if released {
+                let mut line = mutation("owner/release", Outcome::Granted, "ok");
+                line.detail = Some(serde_json::json!({"slot_account": account_id}));
+                if Audit::new(&scope.owner_dir).record(&line).is_err() {
+                    crate::owner_surface::record("audit_unavailable");
+                }
+            }
+            Ok(released)
+        })
+        .await
+        .map_err(|_| OwnerSurfaceError::Io)?
+    }
+
+    /// Runs the owner surface's recovery sweep now (the sweeper runs it on
+    /// every tick). For the tests, which cannot wait for a tick.
+    #[doc(hidden)]
+    pub async fn sweep_owner_surface(&self) {
+        if let Some(surface) = self.owner_surface() {
+            surface.sweep_orphans().await;
+        }
     }
 }

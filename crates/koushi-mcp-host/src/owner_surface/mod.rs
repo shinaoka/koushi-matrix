@@ -1,10 +1,12 @@
 //! The owner surface (owner-surface design, stage 2): the perimeter.
 //!
 //! A second local socket, `owner.sock`, with its own listener, hello and a
-//! closed request set of two reads (`status`, `profile/list`), authenticated by
-//! the delegate credential the owner provisions, **off by default**, and every
-//! request audited. No request here changes state; the mutating requests are a
-//! later stage, reviewed separately.
+//! closed request set (two reads, `status` and `profile/list`, and five
+//! mutations, `profile/create`, `set_senders`, `set_rooms`, `set_wake` and
+//! `revoke`), authenticated by the delegate credential the owner provisions,
+//! **off by default**, and every request audited. The mutations are validated
+//! against the owner's `scope.json` in `mutate`; the requests it serves are the
+//! only way the dispatcher changes anything.
 //!
 //! Why an agent cannot reach it: it is a different file in a different
 //! directory (`0700`), served by `serve::accept_loop` over an [`ops::Ops`] that
@@ -16,7 +18,9 @@
 
 mod audit;
 mod broker;
+mod mutate;
 mod ops;
+mod request;
 mod serve;
 mod store;
 #[cfg(test)]
@@ -29,6 +33,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use crate::BridgeAccounts;
+use crate::consent::ConsentBroker;
 use crate::profile_socket;
 use crate::profiles::ProfileSocket;
 pub use store::OwnerSurfaceConfig;
@@ -60,6 +65,32 @@ pub enum OwnerSurfaceError {
     /// The socket could not be bound.
     BindFailed,
     Io,
+}
+
+/// Records, without anything private, that the owner's revoke held a slot.
+/// Owner path: called with the broker's writer lock held. A hold that cannot be
+/// written is reported and does not stop the revoke.
+pub(crate) fn hold_slot(data_dir: &Path, account_id: &str) {
+    let scope_dir = match store::load_scope(data_dir) {
+        store::ScopeLoad::Ok(scope) => scope.owner_dir,
+        _ => return,
+    };
+    match store::set_held(data_dir, account_id, true) {
+        Ok(_) => {
+            let mut line = audit::Line::new(
+                audit::Caller::owner(),
+                "owner/hold",
+                audit::Outcome::Granted,
+                "ok",
+                true,
+            );
+            line.detail = Some(serde_json::json!({"slot_account": account_id}));
+            if audit::Audit::new(&scope_dir).record(&line).is_err() {
+                record("audit_unavailable");
+            }
+        }
+        Err(_) => record("slot_hold_unwritable"),
+    }
 }
 
 /// What the owner gets from enabling: where the dispatcher finds the socket and
@@ -118,14 +149,98 @@ impl OwnerSurface {
     pub(crate) fn new(
         accounts: Arc<dyn BridgeAccounts>,
         data_dir: PathBuf,
+        broker: Arc<ConsentBroker>,
         shutdown: watch::Receiver<bool>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            ops: Arc::new(ops::Ops { data_dir, accounts }),
+            ops: Arc::new(ops::Ops {
+                data_dir,
+                accounts,
+                broker,
+            }),
             shutdown,
             bound: Mutex::new(None),
             retiring: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The recovery sweep (§5.3, §9): a per-account sender list or wake override
+    /// of a **pool account that has no live profile** is what a create that did
+    /// not finish leaves (or what an owner revoke leaves behind), so it is
+    /// removed; an account outside the pool is never touched. A delegate row
+    /// whose socket is not bound is revoked. It runs under the writer lock, so
+    /// it cannot remove the list of a create that has written step 1 and not
+    /// yet the row.
+    pub(crate) async fn sweep_orphans(&self) {
+        let data_dir = self.ops.data_dir.clone();
+        let loaded = {
+            let data_dir = data_dir.clone();
+            tokio::task::spawn_blocking(move || {
+                (
+                    store::load_scope(&data_dir),
+                    crate::profiles::load(&data_dir),
+                )
+            })
+            .await
+        };
+        let Ok((store::ScopeLoad::Ok(scope), profiles)) = loaded else {
+            return;
+        };
+        if !profiles.writable() {
+            return;
+        }
+        {
+            let _writer = self.ops.broker.owner_writer().await;
+            // Read again under the lock: a create may have finished meanwhile.
+            let live = crate::profiles::load(&data_dir);
+            if !live.writable() {
+                return;
+            }
+            for account_id in scope.pool.keys() {
+                if live
+                    .store
+                    .profiles()
+                    .any(|row| &row.account_id == account_id)
+                {
+                    continue;
+                }
+                let Some(account) = self
+                    .ops
+                    .accounts
+                    .accounts()
+                    .into_iter()
+                    .find(|account| &account.id == account_id)
+                else {
+                    continue;
+                };
+                let Some(user) = account_id.strip_prefix("account:") else {
+                    continue;
+                };
+                if mutate::has_lists(&account.connection.snapshot(), user) {
+                    let _ = mutate::reset_account_lists(&account, None).await;
+                    record("orphan_lists_removed");
+                }
+            }
+        }
+        for id in self.ops.broker.reconcile_sockets().await {
+            let is_delegate =
+                crate::profiles::lookup(&data_dir, &id).is_some_and(|row| row.is_delegate());
+            if is_delegate {
+                let _ = self.ops.broker.revoke_delegate_profile(&id).await;
+            }
+        }
+    }
+
+    /// Reports an `intent` audit line that has no outcome (the process ended
+    /// between an effect and its line). Called once at start.
+    pub(crate) fn describe_unfinished(&self) {
+        if let store::ScopeLoad::Ok(scope) = store::load_scope(&self.ops.data_dir)
+            && !audit::Audit::new(&scope.owner_dir)
+                .describe_unfinished()
+                .is_empty()
+        {
+            record("intent_without_outcome");
+        }
     }
 
     /// Binds the socket if the owner switched the surface on. Called when the
@@ -134,6 +249,7 @@ impl OwnerSurface {
     pub(crate) fn bind_if_enabled(&self) {
         match store::load_scope(&self.ops.data_dir) {
             store::ScopeLoad::Ok(scope) if scope.enabled => {
+                self.describe_unfinished();
                 if self
                     .bind(&scope.owner_dir, &scope.allowed_peer_uids)
                     .is_err()

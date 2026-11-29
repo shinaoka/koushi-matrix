@@ -7,13 +7,7 @@ use super::audit::{Audit, Caller, Line, MUTATIONS_FILE, Outcome, READS_FILE};
 use super::{OwnerSurfaceError, check_socket_path, serve, store};
 
 fn line(method: &str, outcome: Outcome, mutation: bool) -> Line {
-    Line {
-        caller: Caller::owner(),
-        method: method.to_owned(),
-        outcome,
-        reason: "ok",
-        mutation,
-    }
+    Line::new(Caller::owner(), method, outcome, "ok", mutation)
 }
 
 fn count(path: &Path) -> usize {
@@ -119,6 +113,10 @@ fn only_a_delegate_row_is_listed() {
     let ops = super::ops::Ops {
         data_dir: dir.path().to_owned(),
         accounts: std::sync::Arc::new(NoAccounts),
+        broker: crate::consent::ConsentBroker::new(
+            dir.path().to_owned(),
+            crate::consent::ConsentMode::FailClosed,
+        ),
     };
     let listed = ops.profile_list().expect("list");
     let ids: Vec<_> = listed["profiles"]
@@ -139,4 +137,53 @@ impl crate::BridgeAccounts for NoAccounts {
     fn accounts(&self) -> Vec<crate::BridgeAccount> {
         Vec::new()
     }
+}
+
+#[test]
+fn an_intent_without_an_outcome_is_described_once_and_never_hidden() {
+    let dir = tempfile::tempdir().expect("dir");
+    let audit = Audit::new(dir.path());
+    let tied = |method: &str, op: &str, outcome: Outcome| {
+        let mut entry = line(method, outcome, true);
+        entry.op = Some(op.to_owned());
+        audit.record(&entry).expect("record");
+    };
+    // One mutation finished; one stopped between its effect and its line.
+    tied("profile/create", "aa", Outcome::Intent);
+    tied("profile/create", "aa", Outcome::Granted);
+    tied("profile/set_senders", "bb", Outcome::Intent);
+
+    assert_eq!(audit.describe_unfinished(), ["profile/set_senders"]);
+    let text = std::fs::read_to_string(dir.path().join(MUTATIONS_FILE)).expect("file");
+    let last: serde_json::Value =
+        serde_json::from_str(text.lines().last().expect("a line")).expect("json");
+    assert_eq!(last["outcome"], "unfinished");
+    assert_eq!(last["reason"], "intent_without_outcome");
+    assert_eq!(last["op"], "bb");
+    // Described once: the next sweep finds nothing open.
+    assert!(audit.describe_unfinished().is_empty());
+}
+
+#[test]
+fn rotation_gives_a_new_id_and_secret_and_the_old_ones_stop_working() {
+    let dir = tempfile::tempdir().expect("dir");
+    let first = store::ensure_credential(dir.path()).expect("credential");
+    let old_secret = std::fs::read_to_string(store::secret_path(dir.path()))
+        .expect("secret")
+        .trim()
+        .to_owned();
+    let (old, new) = store::rotate_credential(dir.path()).expect("rotate");
+    assert_eq!(old.as_deref(), Some(first.as_str()));
+    assert_ne!(new, first);
+    let new_secret = std::fs::read_to_string(store::secret_path(dir.path()))
+        .expect("secret")
+        .trim()
+        .to_owned();
+    assert_ne!(new_secret, old_secret);
+    assert_eq!(store::authenticate(dir.path(), &first, &old_secret), None);
+    assert_eq!(
+        store::authenticate(dir.path(), &new, &new_secret),
+        Some(new.clone())
+    );
+    assert_eq!(store::current_id(dir.path()), Some(new));
 }

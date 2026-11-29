@@ -5,7 +5,7 @@
 //! `scope.json` fails closed like `profiles.json`: missing, malformed or from a
 //! newer schema grants nothing, and is never overwritten by an enable.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -38,6 +38,14 @@ pub struct OwnerSurfaceConfig {
     pub owner_dir: Option<PathBuf>,
     /// Uids other than the app's own that may connect.
     pub allowed_peer_uids: Vec<u32>,
+    /// Who may wake a created profile, **per template** (`worker`, `advisor`):
+    /// user ids. The check is made live at every `create` and `set_senders`
+    /// (signed in, not in the owner's `removed`); this is only the ceiling.
+    pub sender_ceiling: BTreeMap<String, Vec<String>>,
+    /// Where the sockets of created profiles are made (default
+    /// `<owner_dir>/sockets`) and the group that may open them.
+    pub socket_root: Option<PathBuf>,
+    pub socket_group: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -86,16 +94,40 @@ struct ScopeFile {
     templates: BTreeMap<String, GrantsFile>,
     owner_dir: PathBuf,
     allowed_peer_uids: Vec<u32>,
+    #[serde(default)]
+    sender_ceiling: BTreeMap<String, Vec<String>>,
+    /// Slots held after an owner revoke (D17).
+    #[serde(default)]
+    held: BTreeSet<String>,
+    #[serde(default)]
+    socket_root: Option<PathBuf>,
+    #[serde(default)]
+    socket_group: Option<u32>,
 }
 
 /// The stored scope.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Scope {
     pub(crate) enabled: bool,
     pub(crate) pool: BTreeMap<String, Vec<String>>,
     pub(crate) templates: BTreeMap<String, ProfileGrants>,
     pub(crate) owner_dir: PathBuf,
     pub(crate) allowed_peer_uids: Vec<u32>,
+    pub(crate) sender_ceiling: BTreeMap<String, Vec<String>>,
+    /// Pool accounts the owner revoked a dispatcher profile of: `create` is
+    /// refused for them until the owner releases the slot.
+    pub(crate) held: BTreeSet<String>,
+    pub(crate) socket_root: Option<PathBuf>,
+    pub(crate) socket_group: Option<u32>,
+}
+
+impl Scope {
+    /// Where created profiles' sockets are made.
+    pub(crate) fn socket_dir(&self) -> PathBuf {
+        self.socket_root
+            .clone()
+            .unwrap_or_else(|| self.owner_dir.join("sockets"))
+    }
 }
 
 pub(crate) enum ScopeLoad {
@@ -148,6 +180,10 @@ pub(crate) fn load_scope(data_dir: &Path) -> ScopeLoad {
                 .collect(),
             owner_dir: file.owner_dir,
             allowed_peer_uids: file.allowed_peer_uids,
+            sender_ceiling: file.sender_ceiling,
+            held: file.held,
+            socket_root: file.socket_root,
+            socket_group: file.socket_group,
         }),
         _ => ScopeLoad::Unusable,
     }
@@ -175,6 +211,10 @@ pub(crate) fn write_scope(data_dir: &Path, scope: &Scope) -> std::io::Result<()>
             .collect(),
         owner_dir: scope.owner_dir.clone(),
         allowed_peer_uids: scope.allowed_peer_uids.clone(),
+        sender_ceiling: scope.sender_ceiling.clone(),
+        held: scope.held.clone(),
+        socket_root: scope.socket_root.clone(),
+        socket_group: scope.socket_group,
     };
     let mut bytes = serde_json::to_vec_pretty(&file).map_err(std::io::Error::other)?;
     bytes.push(b'\n');
@@ -250,6 +290,43 @@ pub(crate) fn ensure_credential(owner_dir: &Path) -> std::io::Result<String> {
         .as_bytes(),
     )?;
     Ok(id)
+}
+
+/// The credential id in force, for the connection's `still current` check.
+pub(crate) fn current_id(owner_dir: &Path) -> Option<String> {
+    stored(owner_dir).map(|(id, _)| id)
+}
+
+/// Replaces the credential (owner path): a new id and a new secret, written to
+/// the same `0600` file, and the old verifier gone. A live connection holds the
+/// old id, so its next request finds it no longer current and is closed with
+/// `credential_rotated`. There is **no overlap window**: the dispatcher is
+/// refused until it re-reads the file. Returns `(old_id, new_id)`.
+pub(crate) fn rotate_credential(owner_dir: &Path) -> std::io::Result<(Option<String>, String)> {
+    let old = current_id(owner_dir);
+    // `ensure_credential` keeps a credential that exists, so the old row goes
+    // first; between the two there is no credential, which authenticates
+    // nothing, and a crash there leaves "no credential" (closed).
+    let _ = std::fs::remove_file(credential_path(owner_dir));
+    let new = ensure_credential(owner_dir)?;
+    Ok((old, new))
+}
+
+/// Holds or releases a slot in `scope.json` (owner path, under the broker's
+/// writer lock). A missing or unusable scope is not written.
+pub(crate) fn set_held(data_dir: &Path, account_id: &str, held: bool) -> std::io::Result<bool> {
+    let ScopeLoad::Ok(mut scope) = load_scope(data_dir) else {
+        return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+    };
+    let changed = if held {
+        scope.held.insert(account_id.to_owned())
+    } else {
+        scope.held.remove(account_id)
+    };
+    if changed {
+        write_scope(data_dir, &scope)?;
+    }
+    Ok(changed)
 }
 
 /// Verifies a presented id and secret in constant time against the stored

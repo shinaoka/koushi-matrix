@@ -117,12 +117,21 @@ pub(crate) fn allowed_rooms(shared: &Shared, client: &ClientIdentity) -> Result<
         return Err(crate::consent::profile_revoked());
     };
     let narrowing = shared.broker.active_narrowing(id);
-    Ok(crate::allowed_rooms::AllowedRoomsView::new(
+    let mut view = crate::allowed_rooms::AllowedRoomsView::new(
         &profile.allowed_rooms,
         narrowing.as_ref(),
         std::time::Instant::now(),
     )
-    .to_json())
+    .to_json();
+    // A delegate row's dispatcher-chosen rooms bind reads as well as writes
+    // (D16), so the agent is told, and `restricted` is true even when the
+    // owner's own list is empty.
+    if let (Some(delegate), Some(object)) = (profile.delegate_gate(), view.as_object_mut()) {
+        object.insert("delegate".to_owned(), delegate.to_json());
+        object.insert("restricted".to_owned(), Value::Bool(true));
+        object.insert("applies_to_reads".to_owned(), Value::Bool(true));
+    }
+    Ok(view)
 }
 
 /// Refuses a write in a room the profile may not write in (#2157), before any
@@ -141,7 +150,10 @@ fn ensure_room_allowed(
         return Err(crate::consent::profile_revoked());
     };
     let narrowing = shared.broker.active_narrowing(id);
-    if profile.allowed_rooms.is_empty() && narrowing.is_none() {
+    // A delegate row is restricted by its own list even when the owner's list
+    // is empty: the early return must test it too, or that row would be open.
+    let delegate = profile.delegate_gate();
+    if profile.allowed_rooms.is_empty() && delegate.is_none() && narrowing.is_none() {
         return Ok(());
     }
     let spaces = account_connection(&shared.accounts, account_id)?
@@ -150,11 +162,77 @@ fn ensure_room_allowed(
         .clone();
     crate::allowed_rooms::verdict(
         &profile.allowed_rooms,
+        delegate.as_ref(),
         narrowing.as_ref().map(|narrowing| &narrowing.rooms),
         room_id,
         &spaces,
     )
     .map_err(crate::allowed_rooms::refusal_error)
+}
+
+/// The room read gate (owner-surface design, D16): for a profile the owner
+/// surface created, the rooms its reads may touch are `owner ∩ delegate`.
+/// Owner-created profiles and unprofiled clients keep reading every joined room.
+struct ReadGate {
+    owner: crate::allowed_rooms::AllowedRooms,
+    delegate: crate::allowed_rooms::AllowedRooms,
+    spaces: Vec<koushi_state::SpaceSummary>,
+}
+
+impl ReadGate {
+    fn permits(&self, room_id: &str) -> bool {
+        crate::allowed_rooms::verdict(
+            &self.owner,
+            Some(&self.delegate),
+            None,
+            room_id,
+            &self.spaces,
+        )
+        .is_ok()
+    }
+
+    fn refusal() -> WireError {
+        crate::allowed_rooms::refusal_error(crate::allowed_rooms::Refusal::Delegate)
+    }
+}
+
+/// The gate for this connection, or `None` when it has none.
+fn read_gate(
+    shared: &Shared,
+    client: &ClientIdentity,
+    account_id: &str,
+) -> Result<Option<ReadGate>, WireError> {
+    let GrantSubject::Profile(id) = client.subject() else {
+        return Ok(None);
+    };
+    let Some(profile) = crate::profiles::lookup(shared.broker.data_dir(), id) else {
+        return Err(crate::consent::profile_revoked());
+    };
+    let Some(delegate) = profile.delegate_gate() else {
+        return Ok(None);
+    };
+    let spaces = account_connection(&shared.accounts, account_id)?
+        .snapshot()
+        .spaces
+        .clone();
+    Ok(Some(ReadGate {
+        owner: profile.allowed_rooms.clone(),
+        delegate,
+        spaces,
+    }))
+}
+
+/// Refuses a read of a room outside the delegate gate, before anything is read.
+fn ensure_room_readable(
+    shared: &Shared,
+    client: &ClientIdentity,
+    account_id: &str,
+    room_id: &str,
+) -> Result<(), WireError> {
+    match read_gate(shared, client, account_id)? {
+        Some(gate) if !gate.permits(room_id) => Err(ReadGate::refusal()),
+        _ => Ok(()),
+    }
 }
 
 /// One `tools/call` request.
@@ -550,6 +628,32 @@ async fn search_messages(
             })
             .unwrap_or_default();
 
+        // D16: a delegate profile searches only the rooms its gate admits. A
+        // search with no room list means "every joined room", so the gate
+        // replaces it with the admitted ones; a named room outside is refused.
+        let room_ids = match read_gate(shared, client, &account_id)? {
+            None => room_ids,
+            Some(gate) if room_ids.is_empty() => {
+                let admitted: Vec<String> = connection
+                    .snapshot()
+                    .rooms
+                    .iter()
+                    .filter(|room| gate.permits(&room.room_id))
+                    .map(|room| room.room_id.clone())
+                    .collect();
+                if admitted.is_empty() {
+                    return Ok(json!({ "results": [], "total": 0 }));
+                }
+                admitted
+            }
+            Some(gate) => {
+                if room_ids.iter().any(|room| !gate.permits(room)) {
+                    return Err(ReadGate::refusal());
+                }
+                room_ids
+            }
+        };
+
         let room_names: std::collections::HashMap<String, String> = connection
             .snapshot()
             .rooms
@@ -630,6 +734,7 @@ async fn read_room_messages(
             .filter(|token| !token.is_empty())
             .map(str::to_owned);
 
+        ensure_room_readable(shared, client, &account_id, &room_id)?;
         let page = connection
             .read_room_messages(room_id.clone(), limit, from)
             .await
@@ -1042,6 +1147,7 @@ async fn get_message(
         koushi_diagnostics::NavigationOrigin::Mcp,
     );
     let result = async {
+        ensure_room_readable(shared, client, &account_id, &room_id)?;
         let view = match connection
             .direct_message_action(koushi_core::DirectMessageRequest::Read {
                 room_id: room_id.clone(),
@@ -2112,6 +2218,7 @@ async fn read_recent_activity(
                 "account or authorization changed during the read",
             ));
         }
+        let gate = read_gate(shared, client, &account_id)?;
         let state = current.snapshot();
         if !read.matches_session(&state) {
             return Err(WireError::new(
@@ -2130,7 +2237,8 @@ async fn read_recent_activity(
             .rooms
             .iter()
             .filter(|room| {
-                room.tags.low_priority.is_none()
+                gate.as_ref().is_none_or(|gate| gate.permits(&room.room_id))
+                    && room.tags.low_priority.is_none()
                     && !state
                         .room_notification_settings
                         .get(&room.room_id)
@@ -2179,10 +2287,22 @@ async fn wait_for_events(
         .unwrap_or(25)
         .min(remaining);
 
-    let waited = events::wait_for_events(&shared.log, &account_id, cursor, timeout_s).await?;
+    let mut waited = events::wait_for_events(&shared.log, &account_id, cursor, timeout_s).await?;
     // The account can be signed out or locked while the wait ran: a quiet feed
     // of an account that is no longer usable is not an empty result (#1580).
     account_connection(&shared.accounts, &account_id)?;
+    // D16: a record of a room outside the delegate gate is not returned. The
+    // cursor still advances over it, so the agent does not see a gap.
+    if let Some(gate) = read_gate(shared, client, &account_id)?
+        && let Some(events) = waited.get_mut("events").and_then(Value::as_array_mut)
+    {
+        events.retain(|event| {
+            event
+                .get("room_id")
+                .and_then(Value::as_str)
+                .is_some_and(|room| gate.permits(room))
+        });
+    }
     Ok(waited)
 }
 
@@ -2352,6 +2472,9 @@ async fn get_attachment(
     // The profile-aware path shared by every tool: a profile is checked against
     // its own `attachments` grant, a named client against its stored grant.
     let connection = account_connection(&shared.accounts, &account_id)?;
+    // D16, before any approval can be raised: an unattended swarm cannot answer
+    // a dialog for a room it may not read.
+    ensure_room_readable(shared, client, &account_id, &room_id)?;
     let room_label = joined_room_label(&connection, &room_id);
     let connection = authorize(
         shared,
