@@ -616,6 +616,84 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["room_id", "thread_root_event_id", "reply_to_event_id", "status"]
             })),
         },
+        ToolDefinition {
+            name: "get_room_state",
+            description: "Read the current value of one room state event of a room this account has joined, such as a broker's published labels or free slots. type is the event type and state_key picks one event of it (empty for the usual single event); event is null when nobody set it. No history is returned, only the current value. Room state is never encrypted: every member and the homeserver can read it. Needs the read permission. Reading is not limited to any namespace.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "account_id": account_id_property(),
+                    "room_id": { "type": "string", "description": "Room id of a room this account is joined to." },
+                    "type": { "type": "string", "description": "The state event type, for example org.example.swarm.broker." },
+                    "state_key": { "type": "string", "description": "The state key; empty when omitted." }
+                },
+                "required": ["account_id", "room_id", "type"],
+                "additionalProperties": false
+            }),
+            read_only: true,
+            output_schema: Some(json!({
+                "type": "object",
+                "properties": {
+                    "room_id": { "type": "string" },
+                    "type": { "type": "string" },
+                    "state_key": { "type": "string" },
+                    "event": { "type": ["object", "null"], "description": "type, state_key, sender, event_id, origin_server_ts and content of the current event, or null." }
+                },
+                "required": ["room_id", "type", "state_key", "event"]
+            })),
+        },
+        ToolDefinition {
+            name: "list_room_state",
+            description: "List the current room state events of one type in a room this account has joined, one per state key, ordered by state key, for example every broker that published its capacity. At most 200 are returned and truncated says whether more exist. Room state is never encrypted. Needs the read permission.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "account_id": account_id_property(),
+                    "room_id": { "type": "string", "description": "Room id of a room this account is joined to." },
+                    "type": { "type": "string", "description": "The state event type." }
+                },
+                "required": ["account_id", "room_id", "type"],
+                "additionalProperties": false
+            }),
+            read_only: true,
+            output_schema: Some(json!({
+                "type": "object",
+                "properties": {
+                    "room_id": { "type": "string" },
+                    "type": { "type": "string" },
+                    "events": { "type": "array", "items": { "type": "object" } },
+                    "truncated": { "type": "boolean" }
+                },
+                "required": ["room_id", "type", "events", "truncated"]
+            })),
+        },
+        ToolDefinition {
+            name: "set_room_state",
+            description: "Set one room state event of a custom type, visible to every member of the room. Only event types inside a namespace the owner allowed for this profile can be written (for example org.example.swarm.*); Koushi decides that, not the caller. m.* types and other protocol types are always refused, so membership, power levels, encryption and anything else other members depend on cannot be changed here. The call is refused with not_permitted and reason state_write_not_granted when the owner allowed no namespace, namespace_not_allowed outside it, reserved_event_type for a protocol type, and room_not_allowed outside the profile's allowed rooms; nothing is sent in those cases. The homeserver's power levels still apply (reason homeserver_forbidden). Room state is never encrypted: never put a secret in it. content is a JSON object of at most 16 KiB. Writing state needs no approval and is not a permission the dialog can add: the owner grants it for a profile.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "account_id": account_id_property(),
+                    "room_id": { "type": "string", "description": "Room id of a room this account is joined to." },
+                    "type": { "type": "string", "description": "The custom state event type, inside an allowed namespace." },
+                    "state_key": { "type": "string", "description": "The state key; empty when omitted." },
+                    "content": { "type": "object", "description": "The event content, a JSON object." }
+                },
+                "required": ["account_id", "room_id", "type", "content"],
+                "additionalProperties": false
+            }),
+            read_only: false,
+            output_schema: Some(json!({
+                "type": "object",
+                "properties": {
+                    "room_id": { "type": "string" },
+                    "type": { "type": "string" },
+                    "state_key": { "type": "string" },
+                    "event_id": { "type": "string" }
+                },
+                "required": ["room_id", "type", "state_key", "event_id"]
+            })),
+        },
     ]
 }
 

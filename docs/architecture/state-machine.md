@@ -8023,6 +8023,38 @@ Canon for #2118 as shipped and for the #2124 target; stages are named per item.
   `resync_required`; it never restarts at the head. Acknowledgement does not
   delete a row.
 
+### Sender device and trust in a row (#2159)
+
+A wake row from an encrypted event carries `sender_device_id` and `sender_trust`,
+both optional, recorded **at intake** from the event's decryption info and never
+read from the event at push time, like `message_kind`, `mime_type` and
+`size_bytes`. They are `#[serde(default)]` on the stored row, so a log written
+before them still loads and its rows push with both absent. An invite row, which
+has no decrypted event, carries neither.
+
+`sender_trust` is judged when the event is decrypted and not re-judged: a device
+verified later does not change an old row.
+
+| Value | Meaning |
+| --- | --- |
+| `verified` | the device is signed by the sender's identity, and that identity is verified by the receiving account |
+| `unverified` | it is not: a new device, an unsigned device, an unverified or changed identity, or an event whose sender does not match the device that made its session |
+| `unknown` | an unencrypted event, or the event could not be linked to a device. `sender_device_id` is absent |
+
+**What a consumer may conclude.** `verified` is the one value that says the event
+came from a device the receiving account has reason to trust. `unverified` and
+`unknown` are **hints, not verdicts**: they do not say the sender is an attacker
+(an owner's new phone is `unverified` until verified) or that the sender is who
+they claim. `sender_device_id` is a label, untrusted unless the trust is
+`verified`. **The allow-list still matches on the sender's user id alone**: an
+`unverified` or `unknown` row is admitted, written and pushed exactly like a
+`verified` one, and nothing in Core filters on the value. A consumer that acts on
+requests with consequences (a broker that starts jobs) decides for itself whether
+to require `verified`, and treats a missing `sender_trust` (an old row) as
+`unknown`. Not decided here: a per-profile "wake only for verified devices"
+switch that would hold other rows back; it is a follow-up and would be Core's
+decision, not the consumer's.
+
 ### Subscription lease (#2132)
 
 States: `free` → `held(connection)` → `free`. The map is in memory only: a

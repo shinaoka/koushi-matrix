@@ -312,6 +312,10 @@ pub struct ConsentBroker {
     /// The wake-budget ledgers (#2155). Only the owner paths below change a
     /// budget or reset a ledger; the IPC has no method for either.
     budgets: crate::wake_budget::Budgets,
+    /// The running bridge's profile sockets (#2156), so creating or revoking a
+    /// profile binds or removes its socket before the call returns. Weak: the
+    /// bridge handle owns them, and the sockets hold this broker.
+    sockets: Mutex<std::sync::Weak<crate::profile_socket::ProfileSockets>>,
 }
 
 impl ConsentBroker {
@@ -344,7 +348,32 @@ impl ConsentBroker {
             state,
             revocations: Mutex::new(HashMap::new()),
             budgets: crate::wake_budget::Budgets::default(),
+            sockets: Mutex::new(std::sync::Weak::new()),
         })
+    }
+
+    pub(crate) fn attach_sockets(
+        &self,
+        sockets: std::sync::Weak<crate::profile_socket::ProfileSockets>,
+    ) {
+        *self
+            .sockets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = sockets;
+    }
+
+    /// Brings the bound profile sockets in line with the store. A no-op when no
+    /// bridge is running: the bridge binds every profile's socket at start.
+    async fn reconcile_sockets(&self) -> Vec<ProfileId> {
+        let sockets = self
+            .sockets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .upgrade();
+        match sockets {
+            Some(sockets) => sockets.reconcile().await,
+            None => Vec::new(),
+        }
     }
 
     pub fn mode(&self) -> ConsentMode {
@@ -761,6 +790,34 @@ impl ConsentBroker {
         account_id: &str,
         grants: ProfileGrants,
     ) -> Result<CreatedProfile, ProfileError> {
+        self.create_profile_inner(accounts, label, account_id, grants, None)
+            .await
+    }
+
+    /// Creates a profile that is reached through its own socket (#2156), the
+    /// file a host bind-mounts into the agent's container. The socket is bound
+    /// before this returns. No secret is written: the socket is the credential,
+    /// and the shared socket never serves this profile.
+    pub async fn create_profile_with_socket(
+        &self,
+        accounts: &dyn crate::BridgeAccounts,
+        label: &str,
+        account_id: &str,
+        grants: ProfileGrants,
+        socket: crate::profiles::ProfileSocket,
+    ) -> Result<CreatedProfile, ProfileError> {
+        self.create_profile_inner(accounts, label, account_id, grants, Some(socket))
+            .await
+    }
+
+    async fn create_profile_inner(
+        &self,
+        accounts: &dyn crate::BridgeAccounts,
+        label: &str,
+        account_id: &str,
+        grants: ProfileGrants,
+        socket: Option<crate::profiles::ProfileSocket>,
+    ) -> Result<CreatedProfile, ProfileError> {
         let Some(account) = accounts
             .accounts()
             .into_iter()
@@ -784,19 +841,26 @@ impl ConsentBroker {
         let label = label.to_owned();
         let account_id = account_id.to_owned();
         let created = tokio::task::spawn_blocking(move || {
-            profiles::create(
+            profiles::create_with(
                 &data_dir,
                 &label,
                 &account_id,
                 grants,
                 baseline,
                 profiles::now_ms(),
+                socket,
             )
         })
         .await
         .map_err(|_| ProfileError::Io)??;
         drop(_writer);
         self.refresh_profiles(accounts).await;
+        // A socket the host cannot bind is no use to the container: the profile
+        // is not kept.
+        if self.reconcile_sockets().await.contains(&created.profile_id) {
+            let _ = self.revoke_profile(&created.profile_id).await;
+            return Err(ProfileError::SocketUnavailable);
+        }
         Ok(created)
     }
 
@@ -941,6 +1005,36 @@ impl ConsentBroker {
         Ok(())
     }
 
+    /// Sets the namespaces the profile may write as room state (owner path,
+    /// #2160). Empty withdraws the grant. Each entry must be something Core
+    /// would grant (`koushi_core::room_state::valid_namespace`): `m.*` and the
+    /// other reserved prefixes can never be listed. Nothing on the IPC reaches
+    /// it, and the next write checks the row afresh.
+    pub async fn set_state_namespaces(
+        &self,
+        id: &ProfileId,
+        namespaces: Vec<String>,
+    ) -> Result<(), ProfileError> {
+        let mut namespaces = namespaces;
+        namespaces.sort();
+        namespaces.dedup();
+        if namespaces.len() > koushi_core::room_state::MAX_NAMESPACES
+            || !namespaces
+                .iter()
+                .all(|pattern| koushi_core::room_state::valid_namespace(pattern))
+        {
+            return Err(ProfileError::InvalidNamespaces);
+        }
+        let _writer = self.writer.lock().await;
+        let data_dir = self.data_dir.clone();
+        let id = id.clone();
+        tokio::task::spawn_blocking(move || {
+            profiles::set_state_namespaces(&data_dir, &id, &namespaces)
+        })
+        .await
+        .map_err(|_| ProfileError::Io)?
+    }
+
     /// Creates the controller credential for the host daemon (owner path,
     /// #2157), replacing any earlier one. The secret is written once to the
     /// returned file. Nothing on the IPC reaches this.
@@ -1054,6 +1148,35 @@ impl ConsentBroker {
                 .await
                 .map_err(|_| ProfileError::Io)??
         };
+        self.signal_revoked(id);
+        let subject = GrantSubject::Profile(id.clone());
+        {
+            let mut inner = self.lock();
+            inner.denied.retain(|key| key.subject != subject);
+            inner.narrowings.remove(id);
+            inner.pending.retain_mut(|pending| {
+                let keep = pending.key.subject != subject;
+                if !keep {
+                    pending.resolve(Outcome::Revoked);
+                }
+                keep
+            });
+            inner.seen.remove(&subject);
+            inner.live.remove(id);
+            self.budgets.forget(id);
+            inner
+                .profiles
+                .retain(|profile| profile.profile_id != id.as_str());
+            self.publish(&inner);
+        }
+        drop(_writer);
+        self.reconcile_sockets().await;
+        Ok(removed)
+    }
+
+    /// Tells every live connection of `id` that the profile is gone. Also used
+    /// when a revoke from another process is noticed.
+    pub(crate) fn signal_revoked(&self, id: &ProfileId) {
         if let Some(signal) = self
             .revocations
             .lock()
@@ -1062,25 +1185,6 @@ impl ConsentBroker {
         {
             let _ = signal.send(true);
         }
-        let subject = GrantSubject::Profile(id.clone());
-        let mut inner = self.lock();
-        inner.denied.retain(|key| key.subject != subject);
-        inner.narrowings.remove(id);
-        inner.pending.retain_mut(|pending| {
-            let keep = pending.key.subject != subject;
-            if !keep {
-                pending.resolve(Outcome::Revoked);
-            }
-            keep
-        });
-        inner.seen.remove(&subject);
-        inner.live.remove(id);
-        self.budgets.forget(id);
-        inner
-            .profiles
-            .retain(|profile| profile.profile_id != id.as_str());
-        self.publish(&inner);
-        Ok(removed)
     }
 
     /// When a connection last presented this profile with a wrong secret.

@@ -316,6 +316,8 @@ fn create_row_unlocked(data: &Path) -> ProfileId {
         created_at_ms: 1,
         wake_budget: crate::wake_budget::WakeBudget::default(),
         allowed_rooms: crate::allowed_rooms::AllowedRooms::default(),
+        socket: None,
+        state_namespaces: Vec::new(),
         extra: Map::new(),
     })));
     save(data, &loaded.store).unwrap();

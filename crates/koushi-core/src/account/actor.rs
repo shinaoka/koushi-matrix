@@ -190,6 +190,14 @@ pub(crate) enum AccountMessage {
             >,
         >,
     },
+    /// Room state read or custom-namespace write (#2160). Answered on the reply
+    /// channel only.
+    DirectRoomState {
+        request: crate::room_state::RoomStateRequest,
+        response: tokio::sync::oneshot::Sender<
+            Result<crate::room_state::RoomStateResponse, crate::room_state::RoomStateFailure>,
+        >,
+    },
     /// One message read or action for an out-of-band caller (#1628). Answered
     /// on the reply channel only: no app action, no GUI event, no timeline
     /// actor, and no receipt or unread change.
@@ -2077,6 +2085,9 @@ impl AccountActor {
                     Box::pin(self.handle_direct_room_messages(room_id, limit, from, response))
                         .await;
                 }
+                AccountMessage::DirectRoomState { request, response } => {
+                    self.handle_direct_room_state(request, response);
+                }
                 AccountMessage::DirectMessageAction { request, response } => {
                     Box::pin(self.handle_direct_message_action(request, response)).await;
                 }
@@ -3585,6 +3596,37 @@ impl AccountActor {
             task.abort();
             let _ = Box::pin(task).await;
         }
+    }
+
+    /// Room state for an out-of-band caller (#2160). The session resolves the
+    /// room; Core's policy decides a write before the client is touched.
+    fn handle_direct_room_state(
+        &mut self,
+        request: crate::room_state::RoomStateRequest,
+        response: tokio::sync::oneshot::Sender<
+            Result<crate::room_state::RoomStateResponse, crate::room_state::RoomStateFailure>,
+        >,
+    ) {
+        let Some(session) = self.session.clone() else {
+            let _ = response.send(Err(crate::room_state::RoomStateFailure::AccountInactive));
+            return;
+        };
+        self.direct_room_messages_tasks
+            .retain(|task| !task.is_finished());
+        self.direct_room_messages_tasks
+            .push(crate::executor::spawn(async move {
+                let work = crate::room_state::run(session, request);
+                tokio::pin!(work);
+                let mut response = response;
+                tokio::select! {
+                    outcome = &mut work => {
+                        if !response.is_closed() {
+                            let _ = response.send(outcome);
+                        }
+                    }
+                    _ = response.closed() => {}
+                }
+            }));
     }
 
     /// Read one page of a room's recent timeline for an out-of-band caller
