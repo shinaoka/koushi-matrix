@@ -177,7 +177,7 @@ impl ProfileSockets {
     }
 }
 
-fn remove_if_inode(path: &Path, inode: u64) {
+pub(crate) fn remove_if_inode(path: &Path, inode: u64) {
     use std::os::unix::fs::MetadataExt;
     if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.ino() == inode) {
         profiles::remove_socket_file(path);
@@ -190,7 +190,7 @@ fn remove_if_inode(path: &Path, inode: u64) {
 /// its mode and group there, and renamed into place, so it is never reachable
 /// with wider access than the owner configured. An existing socket at the path
 /// is stale and replaced; anything else is left alone and the bind fails.
-fn bind(config: &ProfileSocket) -> std::io::Result<(Listener, u64)> {
+pub(crate) fn bind(config: &ProfileSocket) -> std::io::Result<(Listener, u64)> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
     let path: &Path = &config.path;
     let parent = path

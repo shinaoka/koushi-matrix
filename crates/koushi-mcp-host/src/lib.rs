@@ -16,6 +16,8 @@ mod endpoint;
 mod events;
 mod grants;
 mod handlers;
+#[cfg(unix)]
+mod owner_surface;
 mod profile_limits;
 #[cfg(unix)]
 mod profile_socket;
@@ -78,6 +80,8 @@ pub fn method_names() -> &'static [&'static str] {
 pub use allowed_rooms::{AllowedRooms, AllowedRoomsView, NarrowingView};
 pub use controller::{CONTROLLER_METHODS, CreatedController};
 pub use grants::{Need, StoreStatus};
+#[cfg(unix)]
+pub use owner_surface::{CreatedOwnerSurface, OwnerSurfaceConfig, OwnerSurfaceError};
 pub use profile_limits::TestLimits;
 pub use profiles::{CreatedProfile, ProfileError, ProfileGrants, ProfileSocket};
 pub use room_wake::{RoomWakeError, RoomWakeView};

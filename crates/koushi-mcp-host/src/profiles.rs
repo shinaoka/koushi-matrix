@@ -134,6 +134,24 @@ pub(crate) struct Profile {
     extra: Map<String, Value>,
 }
 
+impl Profile {
+    /// Who made the profile: `delegate` for a row the owner surface created,
+    /// `owner` for everything else, including rows written before the field
+    /// existed. The field lives in the row's preserved extra keys, so the file
+    /// format is unchanged and an owner row is byte-identical to before.
+    ///
+    /// Unix only, like the owner surface that is its only reader (a profile
+    /// socket needs Unix-domain sockets). Gated here so the Windows build does
+    /// not carry an accessor nothing can call.
+    #[cfg(unix)]
+    pub(crate) fn created_by(&self) -> &str {
+        self.extra
+            .get("created_by")
+            .and_then(Value::as_str)
+            .unwrap_or("owner")
+    }
+}
+
 impl std::fmt::Debug for Profile {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter

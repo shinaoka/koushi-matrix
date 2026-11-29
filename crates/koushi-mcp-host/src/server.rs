@@ -49,6 +49,9 @@ pub struct BridgeHandle {
     socket_path: PathBuf,
     /// The per-profile sockets (#2156).
     sockets: Arc<profile_socket::ProfileSockets>,
+    /// The owner surface's listener, bound only when the owner switched it on.
+    #[cfg(unix)]
+    owner_surface: Arc<crate::owner_surface::OwnerSurface>,
 }
 
 impl BridgeHandle {
@@ -80,6 +83,8 @@ impl BridgeHandle {
                 let _ = task.await;
             }
             self.sockets.join(SHUTDOWN_GRACE).await;
+            #[cfg(unix)]
+            self.owner_surface.join(SHUTDOWN_GRACE).await;
             self.broker.reset();
             self.remove_files();
         }
@@ -87,6 +92,8 @@ impl BridgeHandle {
 
     fn remove_files(&self) {
         self.sockets.close_all();
+        #[cfg(unix)]
+        self.owner_surface.close_all();
         endpoint::remove(&self.data_dir);
         // Harmless on Windows: the pipe vanishes with the process, and the
         // path is not a filesystem entry there.
@@ -170,6 +177,19 @@ fn start_with(
     if let Some(rows) = profiles::socket_rows(&data_dir) {
         let _ = sockets.apply(rows);
     }
+    // The owner surface is off unless the owner switched it on: with no
+    // `scope.json` this binds nothing and creates nothing.
+    #[cfg(unix)]
+    let owner_surface = crate::owner_surface::OwnerSurface::new(
+        Arc::clone(&accounts),
+        data_dir.clone(),
+        shutdown_rx.clone(),
+    );
+    #[cfg(unix)]
+    {
+        broker.attach_owner_surface(Arc::downgrade(&owner_surface));
+        owner_surface.bind_if_enabled();
+    }
     spawn_sweeper(
         Arc::clone(&broker),
         Arc::clone(&accounts),
@@ -191,6 +211,8 @@ fn start_with(
         data_dir,
         socket_path,
         sockets,
+        #[cfg(unix)]
+        owner_surface,
     })
 }
 

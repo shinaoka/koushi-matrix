@@ -3026,6 +3026,44 @@ open decision 1).
   and a selector per room; it keeps no copy of a policy and changes a value only
   when Rust publishes it.
 
+### Owner surface (stage 2: the perimeter)
+
+Governed by `docs/plans/2026-11-29-owner-surface-for-a-dispatch-program.md`.
+A second local socket, `owner.sock` under the owner directory (default
+`<data_dir>/mcp/owner`, `0700`), lets a dispatch program ask the app two
+questions. It is **off by default** and, in this stage, **read-only**.
+
+- **Off by default.** The switch is `scope.json.enabled`, written only by
+  `ConsentBroker::enable_owner_surface` / `disable_owner_surface` (owner path;
+  no IPC method, tool or controller call reaches them). With no `scope.json`
+  the bridge creates no directory, binds nothing and nothing listens. Enabling
+  creates the delegate credential (a SHA-256 verifier row; the secret is written
+  once to a `0600` `delegate.secret`) and binds the socket; it creates no
+  profile and changes no grant, setting or account. Disabling unbinds the
+  socket and removes the file, open connections get one `surface_off` error, and
+  the credential, scope and audit are kept. Unix only.
+- **Structurally apart from agents.** Its own listener and connection handler
+  serve an `Ops` value that holds the data directory and the account list and
+  nothing else: no `Shared`, no dispatcher, no consent path. The hello and the
+  request frame are their own types that refuse unknown fields, so an agent
+  hello or `tools/call` does not parse into them. The peer's uid must be the
+  app's own or one the owner listed. This is no boundary between two processes
+  of one OS user, who can read the secret file as they can read `endpoint.json`.
+- **A closed request set of two.** `status` (enabled, the pool with the rooms
+  each pool account is joined to, the templates; nothing secret) and
+  `profile/list` (only profiles whose row says `created_by: "delegate"`; none
+  exist until the mutating requests of stage 3). Any other well-formed method is
+  refused as `not_in_owner_surface`.
+- **Audit.** Every request, granted or refused, and every handshake outcome is
+  one JSON line (time, credential id, peer uid/gid/pid, method, outcome, reason)
+  in `<owner_dir>/audit.jsonl`; the owner's enable and disable (and, later,
+  granted mutations) go to `<owner_dir>/audit-mutations.jsonl`, which reads and
+  refusals cannot rotate out. Both are append-only, `0600` and rotated by size.
+  A request that cannot be audited is refused (`audit_unavailable`).
+- **Socket path length.** A path over `sun_path` (104 bytes on macOS, 108 on
+  Linux; the staging path beside the socket counts) is refused at enable time
+  with `SocketPathTooLong`, before anything is created.
+
 ### Open decisions
 
 These are not decided (item 4 was decided in #2132 and is kept so its number
