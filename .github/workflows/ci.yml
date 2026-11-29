@@ -53,6 +53,28 @@ jobs:
       - name: Check site translations (stale entries only warn)
         run: node site/check-translations.mjs
 
+  pi-extension:
+    # #2127: the Pi extension is TypeScript beside the launcher it speaks to, so
+    # the Rust gate never runs its tests. Its manifest's IPC protocol is pinned
+    # to the launcher's PROTOCOL_VERSION by crates/koushi-mcp/tests/pi_extension.rs.
+    name: Pi extension (typecheck / unit tests)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/koushi-mcp/pi-extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: crates/koushi-mcp/pi-extension/package-lock.json
+      - run: npm ci
+      - name: Typecheck
+        run: npx tsc --noEmit
+      - name: Unit tests (mocked IPC)
+        run: npm test
+
   frontend:
     name: Frontend (typecheck / vitest / build / secret-scan)
     runs-on: ubuntu-latest

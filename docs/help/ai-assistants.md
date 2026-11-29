@@ -481,6 +481,55 @@ What to expect:
 - Permission prompts are not relayed: an unattended session needs a permission
   policy that lets it use the Koushi tools without asking.
 
+## Launch an agent session in Pi (extension)
+
+Pi can be woken the same way. The Pi extension in
+`crates/koushi-mcp/pi-extension` (a Pi package) subscribes with an agent profile
+and puts each wake event into the session as a user message, so the agent
+answers it like anything you typed. It also gives Pi its own tools
+(`koushi_list_rooms`, `koushi_read_room_messages`, `koushi_get_message`,
+`koushi_wait_for_mentions`, `koushi_send_message`, `koushi_send_thread_reply`,
+`koushi_list_accounts`), so no MCP registration is needed for this session.
+
+1. Create the profile in Koushi (**App Settings → AI assistants → Agent
+   profiles**) and note its id and secret file path.
+2. Install the extension from the Koushi source for your release, once:
+   `pi install <path to crates/koushi-mcp/pi-extension>` (run `npm ci` in that
+   folder first). To try it for one run, use `pi -e <that folder>` instead.
+3. Start Pi **with the profile on the command line**:
+
+   ```bash
+   pi --koushi-profile <profile id> \
+      --koushi-profile-secret-file <secret file path>
+   ```
+
+What to expect:
+
+- **Opt-in is per session.** The extension loads into every Pi session once
+  installed, but it connects and registers its tools only when
+  `--koushi-profile` is given. The secret file path can also come from
+  `KOUSHI_PROFILE_SECRET_FILE`; an environment variable alone never opts in, and
+  a command-line flag is not inherited by a Pi the agent starts itself.
+- **One session per profile.** A second session with the same profile gets a
+  `profile_busy` note, receives no events, and keeps all the Koushi tools.
+- **Delivery is confirmed by Pi.** Koushi marks an event delivered only when Pi
+  reports the message in its session history. A message Pi never took (no model
+  or login, an abort, a session that closed with the message still queued) is
+  sent again. After a restart a message already in the session history is not
+  injected twice.
+- **Busy agent.** An event that arrives during a turn waits and is handled when
+  the turn ends; it does not interrupt the agent.
+- **Text.** The extension reads the message text with the profile's read
+  permission, in the same envelope for every event
+  (`<koushi_wake cursor=... room_id=... event_id=... sender=...>`); text is cut at
+  16 K characters, and an invite or an unreadable message says so.
+- **Notes.** `profile_busy`, a held wake budget and the end of a subscription
+  appear as notes that do not start a turn. Lost position, stalls and a Koushi
+  restart resubscribe by themselves.
+- **Unattended runs.** Use Pi's interactive or RPC mode: `pi -p` handles one
+  prompt and exits. Tool calls that send messages need a Pi permission setup
+  that allows them without asking.
+
 ## Run an agent in a container (one socket per profile)
 
 For an agent that runs in a container while Koushi runs on the host, give the
