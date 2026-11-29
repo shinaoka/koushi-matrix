@@ -316,6 +316,10 @@ pub struct ConsentBroker {
     /// profile binds or removes its socket before the call returns. Weak: the
     /// bridge handle owns them, and the sockets hold this broker.
     sockets: Mutex<std::sync::Weak<crate::profile_socket::ProfileSockets>>,
+    /// The running bridge's owner surface (owner-surface design, stage 2). Only
+    /// the owner paths in `owner_surface::broker` use it.
+    #[cfg(unix)]
+    owner_surface: Mutex<std::sync::Weak<crate::owner_surface::OwnerSurface>>,
 }
 
 impl ConsentBroker {
@@ -349,7 +353,34 @@ impl ConsentBroker {
             revocations: Mutex::new(HashMap::new()),
             budgets: crate::wake_budget::Budgets::default(),
             sockets: Mutex::new(std::sync::Weak::new()),
+            #[cfg(unix)]
+            owner_surface: Mutex::new(std::sync::Weak::new()),
         })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn attach_owner_surface(
+        &self,
+        surface: std::sync::Weak<crate::owner_surface::OwnerSurface>,
+    ) {
+        *self
+            .owner_surface
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = surface;
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn owner_surface(&self) -> Option<Arc<crate::owner_surface::OwnerSurface>> {
+        self.owner_surface
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .upgrade()
+    }
+
+    /// Serialises the owner paths with the other store writers.
+    #[cfg(unix)]
+    pub(crate) async fn owner_writer(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.writer.lock().await
     }
 
     pub(crate) fn attach_sockets(

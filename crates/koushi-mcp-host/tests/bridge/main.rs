@@ -8,6 +8,7 @@ mod consent_broker;
 mod draft_message;
 mod mentions;
 mod message_actions;
+mod owner_surface;
 mod profile_socket;
 mod profiles;
 mod protocol_handshake;
