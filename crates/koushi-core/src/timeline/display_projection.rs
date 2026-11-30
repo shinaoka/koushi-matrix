@@ -1815,13 +1815,24 @@ fn decorate_event_item(item: &TimelineItem) -> Option<TimelineItem> {
     Some(item)
 }
 
+/// The thread-root row for `root`, rendering `content` with the projection's
+/// thread aggregate and row metadata on top.
+///
+/// `content` is the live canonical root item whenever the root is in the loaded
+/// window: the SDK has already applied its edits, reactions, redaction and
+/// late decryption. The projection's stored copy (`root.item`) stands in only
+/// for a root outside the window. It is seeded from the live item, and root
+/// hydration replaces it with an item built from a raw-event fetch that folds
+/// in no edits, so it has no source of content the live item lacks while it
+/// can trail the live item; reply quotes on both resolve from the actor's one
+/// quote ledger.
 fn root_display_item(
     root: &ThreadRootDisplayData,
-    fallback: &TimelineItem,
+    content: &TimelineItem,
     activity_event_id: String,
     display_timestamp_ms: Option<u64>,
 ) -> TimelineItem {
-    let mut item = root.item.clone().unwrap_or_else(|| fallback.clone());
+    let mut item = content.clone();
     let summary = item
         .thread_summary
         .get_or_insert(koushi_protocol::event::ThreadSummaryDto {
@@ -2446,3 +2457,7 @@ mod own_avatar_tests;
 #[cfg(test)]
 #[path = "display_projection/send_state_tests.rs"]
 mod send_state_tests;
+
+#[cfg(test)]
+#[path = "display_projection/thread_root_live_item_tests.rs"]
+mod thread_root_live_item_tests;

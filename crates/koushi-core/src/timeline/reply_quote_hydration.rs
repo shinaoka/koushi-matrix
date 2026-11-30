@@ -916,9 +916,10 @@ impl TimelineActor {
     }
 
     /// Resolve quotes on the thread-root items the shared projection retains
-    /// for this room. The room draws a thread root from that copy, which a
-    /// canonical `Set` never reaches, so a quote that settles after the root
-    /// was seeded would otherwise stay `Loading` on the root's row. Returns
+    /// for this room. The room draws a thread root outside the loaded window
+    /// from that copy, which a canonical `Set` never reaches, so a quote that
+    /// settles after the root was seeded would otherwise stay `Loading` on the
+    /// root's row. Returns
     /// true when a retained root changed and the display must be reprojected.
     pub(super) fn overlay_reply_quotes_on_thread_roots(&self, refresh: &HashSet<String>) -> bool {
         if !matches!(self.key.kind, TimelineKind::Room { .. }) {
