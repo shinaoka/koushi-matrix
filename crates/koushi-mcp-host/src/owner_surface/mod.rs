@@ -25,6 +25,7 @@ mod serve;
 mod store;
 #[cfg(test)]
 mod tests;
+mod view;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -62,6 +63,9 @@ pub enum OwnerSurfaceError {
     ScopeUnusable,
     /// The mutation audit line could not be written, so nothing was changed.
     AuditUnavailable,
+    /// What the owner was shown is not what would be applied now; nothing was
+    /// changed, and the owner looks again.
+    Stale,
     /// The socket could not be bound.
     BindFailed,
     Io,
@@ -318,6 +322,14 @@ impl OwnerSurface {
             task,
         });
         Ok(())
+    }
+
+    /// Whether the listener is bound.
+    pub(crate) fn is_bound(&self) -> bool {
+        self.bound
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
     }
 
     fn release(&self, entry: Bound) {

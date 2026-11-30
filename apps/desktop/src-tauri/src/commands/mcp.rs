@@ -317,6 +317,380 @@ pub async fn create_claude_desktop_extension(
     Ok(outcome)
 }
 
+// ---- Dispatcher access (owner surface, stage 4) ----------------------------
+//
+// Owner actions, like the profile commands above: no capability names them, so
+// remote content cannot invoke them (see `mcp::capability_tests`), and nothing
+// on an agent's or the dispatcher's connection reaches them. The delegate
+// secret leaves Rust only in the response of a fresh enable or a rotation; no
+// view carries it, and nothing here logs it.
+
+/// What the owner chose in the page's scope form. Where there is no owner
+/// surface (not Unix) the commands answer "unsupported" without reading it.
+#[cfg_attr(not(unix), allow(dead_code))]
+#[derive(serde::Deserialize)]
+pub struct OwnerScopeInput {
+    pool: std::collections::BTreeMap<String, Vec<String>>,
+    templates: std::collections::BTreeMap<String, koushi_mcp_host::GrantFlags>,
+    sender_ceiling: std::collections::BTreeMap<String, Vec<String>>,
+    socket_group: Option<u32>,
+}
+
+/// The result of an owner action, with the view read afterwards so the page
+/// draws the new state. `secret` is set only by a fresh credential.
+#[derive(serde::Serialize)]
+pub struct OwnerActionOutcome {
+    ok: bool,
+    reason: Option<&'static str>,
+    secret: Option<String>,
+    count: usize,
+    view: koushi_mcp_host::OwnerSurfaceView,
+}
+
+/// `Preview` is built only where the surface exists; elsewhere every preview
+/// is `Failed { reason: "unsupported" }`.
+#[cfg_attr(not(unix), allow(dead_code))]
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OwnerTemplatePreviewOutcome {
+    Preview(koushi_mcp_host::TemplatePreview),
+    Failed { reason: &'static str },
+}
+
+#[cfg(unix)]
+fn owner_reason(error: koushi_mcp_host::OwnerSurfaceError) -> &'static str {
+    use koushi_mcp_host::OwnerSurfaceError as E;
+    match error {
+        E::SocketPathTooLong { .. } => "socket_path_too_long",
+        E::InvalidOwnerDir => "invalid_owner_dir",
+        E::ScopeUnusable => "scope_unusable",
+        E::AuditUnavailable => "audit_unavailable",
+        E::Stale => "stale",
+        E::BindFailed => "bind_failed",
+        E::Io => "io",
+    }
+}
+
+#[cfg(unix)]
+async fn owner_outcome(
+    state: &McpController,
+    result: Result<(Option<String>, usize), &'static str>,
+) -> OwnerActionOutcome {
+    state.broker.refresh_profiles(&*state.accounts).await;
+    let view = state.broker.owner_surface_view(&*state.accounts).await;
+    let (ok, reason, secret, count) = match result {
+        Ok((secret, count)) => (true, None, secret, count),
+        Err(reason) => (false, Some(reason), None, 0),
+    };
+    OwnerActionOutcome {
+        ok,
+        reason,
+        secret,
+        count,
+        view,
+    }
+}
+
+#[cfg(not(unix))]
+fn owner_unsupported() -> OwnerActionOutcome {
+    OwnerActionOutcome {
+        ok: false,
+        reason: Some("unsupported"),
+        secret: None,
+        count: 0,
+        view: koushi_mcp_host::OwnerSurfaceView::unsupported(),
+    }
+}
+
+/// The page's view of the owner surface. Carries no secret.
+#[tauri::command]
+pub async fn get_owner_surface_view(
+    state: State<'_, McpController>,
+) -> Result<koushi_mcp_host::OwnerSurfaceView, ()> {
+    #[cfg(unix)]
+    {
+        Ok(state.broker.owner_surface_view(&*state.accounts).await)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = state;
+        Ok(koushi_mcp_host::OwnerSurfaceView::unsupported())
+    }
+}
+
+/// Switches the surface on, or saves a changed scope while it is on. The
+/// secret comes back only when this created the credential.
+#[tauri::command]
+pub async fn enable_owner_surface(
+    state: State<'_, McpController>,
+    scope: OwnerScopeInput,
+) -> Result<OwnerActionOutcome, ()> {
+    #[cfg(unix)]
+    {
+        let result = enable_owner(&state, scope).await;
+        record(
+            "mcp.owner_surface.enable",
+            result.as_ref().map_or_else(|reason| *reason, |_| "enabled"),
+        );
+        Ok(owner_outcome(&state, result).await)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state, scope);
+        Ok(owner_unsupported())
+    }
+}
+
+#[cfg(unix)]
+async fn enable_owner(
+    state: &McpController,
+    scope: OwnerScopeInput,
+) -> Result<(Option<String>, usize), &'static str> {
+    // The pool is the owner's choice among agent accounts the app has signed
+    // in, with rooms those accounts have joined; anything else is refused here,
+    // not left for the dispatcher to run into.
+    let accounts = state.accounts.accounts();
+    for (account_id, rooms) in &scope.pool {
+        let Some(account) = accounts.iter().find(|account| &account.id == account_id) else {
+            return Err("invalid_scope");
+        };
+        let snapshot = account.connection.snapshot();
+        if !snapshot.is_agent_account()
+            || rooms
+                .iter()
+                .any(|room| !snapshot.rooms.iter().any(|joined| &joined.room_id == room))
+        {
+            return Err("invalid_scope");
+        }
+    }
+    let known_template = |name: &String| name == "worker" || name == "advisor";
+    let user_id =
+        |id: &String| id.starts_with('@') && id.contains(':') && !id.contains(char::is_whitespace);
+    if !scope.templates.keys().all(known_template)
+        || !scope.sender_ceiling.keys().all(known_template)
+        || !scope.sender_ceiling.values().flatten().all(user_id)
+    {
+        return Err("invalid_scope");
+    }
+    let before = state.broker.owner_credential_id().await;
+    // An edit keeps what the page does not show (the directory, the peer uids
+    // and the socket root).
+    let mut config = state
+        .broker
+        .owner_surface_config()
+        .await
+        .unwrap_or_default();
+    config.pool = scope.pool;
+    config.templates = scope
+        .templates
+        .into_iter()
+        .map(|(name, grants)| (name, grants.into()))
+        .collect();
+    config.sender_ceiling = scope.sender_ceiling;
+    config.socket_group = scope.socket_group;
+    let created = state
+        .broker
+        .enable_owner_surface(config)
+        .await
+        .map_err(owner_reason)?;
+    // Shown once, and only for a credential this call made.
+    let secret = if before.as_deref() == Some(created.credential_id.as_str()) {
+        None
+    } else {
+        state.broker.read_owner_secret().await
+    };
+    Ok((secret, 0))
+}
+
+/// Switches the surface off: unbinds the socket. Profiles already created are
+/// not revoked.
+#[tauri::command]
+pub async fn disable_owner_surface(
+    state: State<'_, McpController>,
+) -> Result<OwnerActionOutcome, ()> {
+    #[cfg(unix)]
+    {
+        let result = state
+            .broker
+            .disable_owner_surface()
+            .await
+            .map(|_| (None, 0))
+            .map_err(owner_reason);
+        record(
+            "mcp.owner_surface.disable",
+            result
+                .as_ref()
+                .map_or_else(|reason| *reason, |_| "disabled"),
+        );
+        Ok(owner_outcome(&state, result).await)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = state;
+        Ok(owner_unsupported())
+    }
+}
+
+/// Replaces the delegate secret. The new one comes back once.
+#[tauri::command]
+pub async fn rotate_owner_credential(
+    state: State<'_, McpController>,
+) -> Result<OwnerActionOutcome, ()> {
+    #[cfg(unix)]
+    {
+        let result = match state.broker.rotate_owner_credential().await {
+            Ok(_) => match state.broker.read_owner_secret().await {
+                Some(secret) => Ok((Some(secret), 0)),
+                None => Err("io"),
+            },
+            Err(error) => Err(owner_reason(error)),
+        };
+        record(
+            "mcp.owner_surface.rotate",
+            result.as_ref().map_or_else(|reason| *reason, |_| "rotated"),
+        );
+        Ok(owner_outcome(&state, result).await)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = state;
+        Ok(owner_unsupported())
+    }
+}
+
+/// Deletes the delegate credential and secret file and switches the surface
+/// off. Profiles already created are not revoked.
+#[tauri::command]
+pub async fn remove_owner_credential(
+    state: State<'_, McpController>,
+) -> Result<OwnerActionOutcome, ()> {
+    #[cfg(unix)]
+    {
+        let result = state
+            .broker
+            .remove_owner_credential()
+            .await
+            .map(|()| (None, 0))
+            .map_err(owner_reason);
+        record(
+            "mcp.owner_surface.remove",
+            result.as_ref().map_or_else(|reason| *reason, |_| "removed"),
+        );
+        Ok(owner_outcome(&state, result).await)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = state;
+        Ok(owner_unsupported())
+    }
+}
+
+/// Revokes every dispatcher-created profile and holds their slots.
+#[tauri::command]
+pub async fn revoke_dispatcher_profiles(
+    state: State<'_, McpController>,
+) -> Result<OwnerActionOutcome, ()> {
+    #[cfg(unix)]
+    {
+        let result = state
+            .broker
+            .revoke_all_dispatcher_profiles()
+            .await
+            .map(|count| (None, count))
+            .map_err(owner_reason);
+        record(
+            "mcp.owner_surface.revoke_all",
+            result.as_ref().map_or_else(|reason| *reason, |_| "revoked"),
+        );
+        Ok(owner_outcome(&state, result).await)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = state;
+        Ok(owner_unsupported())
+    }
+}
+
+/// Lets the dispatcher create a profile for a slot the owner revoked.
+#[tauri::command]
+pub async fn release_owner_slot(
+    state: State<'_, McpController>,
+    account_id: String,
+) -> Result<OwnerActionOutcome, ()> {
+    #[cfg(unix)]
+    {
+        let result = state
+            .broker
+            .release_owner_slot(&account_id)
+            .await
+            .map(|released| (None, usize::from(released)))
+            .map_err(owner_reason);
+        record(
+            "mcp.owner_surface.release",
+            result
+                .as_ref()
+                .map_or_else(|reason| *reason, |_| "released"),
+        );
+        Ok(owner_outcome(&state, result).await)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state, account_id);
+        Ok(owner_unsupported())
+    }
+}
+
+/// What applying the templates would change; changes nothing.
+#[tauri::command]
+pub async fn preview_owner_template(
+    state: State<'_, McpController>,
+) -> Result<OwnerTemplatePreviewOutcome, ()> {
+    #[cfg(unix)]
+    {
+        Ok(match state.broker.preview_owner_template().await {
+            Ok(preview) => OwnerTemplatePreviewOutcome::Preview(preview),
+            Err(error) => OwnerTemplatePreviewOutcome::Failed {
+                reason: owner_reason(error),
+            },
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = state;
+        Ok(OwnerTemplatePreviewOutcome::Failed {
+            reason: "unsupported",
+        })
+    }
+}
+
+/// Applies the templates to the dispatcher profiles, if what would change is
+/// still what `preview_owner_template` showed (`fingerprint`).
+#[tauri::command]
+pub async fn apply_owner_template(
+    state: State<'_, McpController>,
+    fingerprint: String,
+) -> Result<OwnerActionOutcome, ()> {
+    #[cfg(unix)]
+    {
+        let result = state
+            .broker
+            .apply_owner_template(&fingerprint)
+            .await
+            .map(|count| (None, count))
+            .map_err(owner_reason);
+        record(
+            "mcp.owner_surface.apply_template",
+            result.as_ref().map_or_else(|reason| *reason, |_| "applied"),
+        );
+        Ok(owner_outcome(&state, result).await)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state, fingerprint);
+        Ok(owner_unsupported())
+    }
+}
+
 /// Outcome codes only; the client's output and paths stay out of diagnostics.
 fn record(source: &'static str, outcome: &'static str) {
     koushi_diagnostics::record(

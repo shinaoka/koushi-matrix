@@ -271,6 +271,41 @@ next time Koushi saves a change. A row without `draft` grants no drafts. If Kous
 has access and the settings page says so; Koushi does not overwrite a file it
 cannot read, so fix or remove it.
 
+## Dispatcher access (for a dispatch program)
+
+A program that starts and stops agents for you (a *dispatcher*) can be given a
+small, separate door into Koushi. It is **off until you turn it on** in
+App Settings → AI assistants → **Dispatcher access**. Through that door the
+dispatcher can only create and revoke profiles for the agent accounts you put in
+its pool, with the permissions of the template you chose; it can never widen
+them, never read messages by itself, and never use an account outside the pool.
+
+- **Turn it on** by choosing the agent accounts it may use, the rooms each may
+  work in, what the `worker` and `advisor` templates may do, and who may wake
+  them. Koushi then shows the **delegate secret once**. Copy it into the
+  dispatcher's configuration; Koushi will not show it again (it stays only in a
+  private file next to the socket). **Rotate secret** replaces it at once and
+  disconnects the dispatcher; **Remove secret** deletes it.
+- **Turn it off** to unbind the socket. This does **not** revoke the profiles
+  the dispatcher already created; **Revoke all dispatcher profiles** does that,
+  and holds each slot until you press **Release slot**.
+- **Apply template to dispatcher profiles** shows what would change for every
+  dispatcher profile, and applies it only after you confirm. Profiles you made
+  yourself are never touched. Profiles the dispatcher created carry a
+  **Dispatcher** badge in the agent profile list.
+- **Recent dispatcher activity** lists the newest requests with who made them,
+  the outcome and the reason. The log is append-only, lives next to the socket,
+  and holds no message text and no secrets.
+- **Per-account sender lists.** An agent account can have its own list of senders
+  that may wake it. It *shadows* the device-wide list: the device-wide "Added"
+  senders do not apply to that account, and the device-wide "Removed" list still
+  wins. On an account a dispatcher profile uses, the dispatcher can change the
+  list too; the last writer wins.
+
+**Linux:** until the command-line owner command (#2109) exists, a headless Linux
+owner cannot provision dispatcher access. Set it up from the Koushi window. The
+feature needs Unix sockets, so it is not available on Windows.
+
 ## Step 3: use it
 
 Ask in normal language, for example:

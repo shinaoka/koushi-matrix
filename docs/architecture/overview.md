@@ -3026,7 +3026,7 @@ open decision 1).
   and a selector per room; it keeps no copy of a policy and changes a value only
   when Rust publishes it.
 
-### Owner surface (stages 2 and 3: the perimeter and the mutating requests)
+### Owner surface (stages 2 to 4: the perimeter, the mutating requests and the owner UI)
 
 Governed by `docs/plans/2026-11-29-owner-surface-for-a-dispatch-program.md`.
 A second local socket, `owner.sock` under the owner directory (default
@@ -3122,6 +3122,52 @@ questions and, since stage 3, five mutations. It is **off by default**.
 - **Socket path length.** A path over `sun_path` (104 bytes on macOS, 108 on
   Linux; the staging path beside the socket counts) is refused at enable time
   with `SocketPathTooLong`, before anything is created.
+
+- **The owner UI (stage 4): "Dispatcher access".** A section of App Settings →
+  AI assistants, and the only place the surface is switched on. Rust owns the
+  view (`OwnerSurfaceView`: state, whether the socket is bound, credential id,
+  secret-file and socket paths, the pool with each slot's rooms and hold, the
+  templates, the per-template sender ceiling, the socket group, the newest 50
+  audit rows, and the agent accounts and rooms the scope form may offer); React
+  draws it and dispatches nine owner commands (`get_owner_surface_view`,
+  `enable_owner_surface`, `disable_owner_surface`, `rotate_owner_credential`,
+  `remove_owner_credential`, `revoke_dispatcher_profiles`, `release_owner_slot`,
+  `preview_owner_template`, `apply_owner_template`). Like the profile commands
+  of #2132, **no capability names them** and the app has no `AppManifest`, so
+  Tauri refuses them from a remote origin; `mcp::capability_tests` pins that
+  for each name. (There is one local window and no separate settings-window
+  capability, so "the settings window's capability only" is met by naming them
+  in none.)
+  - *The secret is shown once.* A view never carries it. `enable_owner_surface`
+    and `rotate_owner_credential` read it from the `0600` file and return it in
+    their one response, and an enable that kept the existing credential returns
+    none. React holds it in a single component state slot, drops it when the
+    owner dismisses it, runs another action or leaves the page, and no later
+    read can bring it back. It is never logged and no audit row has it.
+  - *Off hides what would do nothing.* While the surface is off, disabled or
+    unusable, the section offers only turning it on (disabled while the MCP
+    bridge is off); rotate, remove, revoke-all, release and template apply
+    appear only while it is on. Turning off unbinds the socket and does not
+    revoke profiles already created; "Remove secret" deletes the credential and
+    secret file, switches it off and keeps the scope, the holds and the audit.
+  - *Revoke all and template apply.* "Revoke all dispatcher profiles" asks for
+    confirmation and revokes each `delegate` row through `revoke_profile`, so
+    every slot is held. "Apply template to dispatcher profiles" previews the
+    grant diff (`TemplatePreview`, with a fingerprint of exactly those changes);
+    `apply_owner_template` writes only if the fingerprint still matches
+    (otherwise `stale`), audits `owner/apply_template` before the effect, and
+    never touches an owner-made row.
+  - *Badge and sender lists.* `ProfileView.delegate` and `delegate_template`
+    draw a "Dispatcher" badge on a dispatcher-created profile and on no other.
+    Per-account sender lists are edited under AI assistants through the
+    `agent_wake_senders` settings patch; the page says a per-account list
+    **shadows** the device-wide one (the global `added` does not apply to that
+    account, the global `removed` still wins) and that on an account a dispatcher
+    profile uses, the last writer wins.
+  - *Linux.* The owner path on Linux needs the command-line owner command of
+    #2109. Until it exists a **headless Linux owner cannot provision** the
+    surface; the section's help text and the help page say so. The surface
+    itself is Unix only, and other platforms show a note and no control.
 
 ### Open decisions
 

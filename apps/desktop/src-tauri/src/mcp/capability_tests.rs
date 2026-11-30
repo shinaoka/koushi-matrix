@@ -1,4 +1,5 @@
-//! The owner's profile commands must not be reachable by remote content (#2132).
+//! The owner's profile commands, and the dispatcher-access commands (owner
+//! surface, stage 4), must not be reachable by remote content (#2132).
 //!
 //! Tauri refuses an app command from a remote origin unless a capability with a
 //! `remote` scope grants it, and the app has no `AppManifest`, so no capability
@@ -8,10 +9,22 @@
 
 use std::path::PathBuf;
 
-const OWNER_COMMANDS: [&str; 3] = [
+const OWNER_COMMANDS: [&str; 12] = [
     "create_agent_profile",
     "revoke_agent_profile",
     "set_agent_room_wake",
+    // Dispatcher access (owner surface, stage 4). Same arrangement: in no
+    // capability, so remote content is refused; the section lives in the one
+    // local window and there is no separate settings-window capability.
+    "get_owner_surface_view",
+    "enable_owner_surface",
+    "disable_owner_surface",
+    "rotate_owner_credential",
+    "remove_owner_credential",
+    "revoke_dispatcher_profiles",
+    "release_owner_slot",
+    "preview_owner_template",
+    "apply_owner_template",
 ];
 /// The plugins whose permissions a capability may name.
 const PLUGIN_PREFIXES: [&str; 4] = ["core:", "dialog:", "notification:", "opener:"];

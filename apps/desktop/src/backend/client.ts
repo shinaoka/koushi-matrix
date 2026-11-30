@@ -22,6 +22,10 @@ import type {
   McpCreateProfileOutcome,
   McpProfileGrants,
   McpRevokeProfileOutcome,
+  OwnerActionOutcome,
+  OwnerScopeInput,
+  OwnerSurfaceView,
+  OwnerTemplatePreviewOutcome,
   McpSetRoomWakeOutcome,
   RoomWakePolicy,
   McpExtensionOutcome,
@@ -226,6 +230,42 @@ export class TauriDesktopApi implements DesktopApi {
 
   async revokeAgentProfile(profileId: string): Promise<McpRevokeProfileOutcome> {
     return this.invokeCommand<McpRevokeProfileOutcome>("revoke_agent_profile", { profileId });
+  }
+
+  async getOwnerSurfaceView(): Promise<OwnerSurfaceView> {
+    return this.invokeCommand<OwnerSurfaceView>("get_owner_surface_view");
+  }
+
+  async enableOwnerSurface(scope: OwnerScopeInput): Promise<OwnerActionOutcome> {
+    return this.invokeCommand<OwnerActionOutcome>("enable_owner_surface", { scope });
+  }
+
+  async disableOwnerSurface(): Promise<OwnerActionOutcome> {
+    return this.invokeCommand<OwnerActionOutcome>("disable_owner_surface");
+  }
+
+  async rotateOwnerCredential(): Promise<OwnerActionOutcome> {
+    return this.invokeCommand<OwnerActionOutcome>("rotate_owner_credential");
+  }
+
+  async removeOwnerCredential(): Promise<OwnerActionOutcome> {
+    return this.invokeCommand<OwnerActionOutcome>("remove_owner_credential");
+  }
+
+  async revokeDispatcherProfiles(): Promise<OwnerActionOutcome> {
+    return this.invokeCommand<OwnerActionOutcome>("revoke_dispatcher_profiles");
+  }
+
+  async releaseOwnerSlot(accountId: string): Promise<OwnerActionOutcome> {
+    return this.invokeCommand<OwnerActionOutcome>("release_owner_slot", { accountId });
+  }
+
+  async previewOwnerTemplate(): Promise<OwnerTemplatePreviewOutcome> {
+    return this.invokeCommand<OwnerTemplatePreviewOutcome>("preview_owner_template");
+  }
+
+  async applyOwnerTemplate(fingerprint: string): Promise<OwnerActionOutcome> {
+    return this.invokeCommand<OwnerActionOutcome>("apply_owner_template", { fingerprint });
   }
 
   async setAgentRoomWake(profileId: string, roomId: string, policy: RoomWakePolicy): Promise<McpSetRoomWakeOutcome> {

@@ -53,6 +53,12 @@ pub struct ProfileView {
     pub room_wake: Vec<crate::room_wake::RoomWakeView>,
     /// Launch snippets per client, built in Rust; empty without a launcher.
     pub snippets: Vec<Registration>,
+    /// Made by the owner surface's dispatcher (owner-surface stage 4): the
+    /// page draws a badge on it. Rows the owner made, and rows written before
+    /// the field existed, are `false`.
+    pub delegate: bool,
+    /// The grant template a dispatcher row was made from.
+    pub delegate_template: Option<String>,
 }
 
 /// A profile's wake budget as the settings page shows it.
@@ -103,6 +109,8 @@ pub(crate) struct ProfileFacts {
     pub(crate) wake_budget: WakeBudget,
     pub(crate) allowed_rooms: AllowedRooms,
     pub(crate) room_wake: Vec<crate::room_wake::RoomWakeView>,
+    pub(crate) delegate: bool,
+    pub(crate) delegate_template: Option<String>,
 }
 
 /// Connections and lease of one profile, kept in memory only.
