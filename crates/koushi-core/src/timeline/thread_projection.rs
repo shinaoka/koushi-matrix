@@ -1197,25 +1197,89 @@ async fn load_thread_root_projection_item_from_room(
         Ok((cache, _drop_handles)) => cache
             .find_event_relations(&root_event_id, None)
             .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|event| serde_json::from_str(event.raw().json().get()).ok())
-            .collect(),
+            .unwrap_or_default(),
         Err(_) => Vec::new(),
     };
+    let item = thread_root_projection_item_from_loaded_events(
+        key,
+        own_user_id,
+        activity,
+        &loaded,
+        &relation_events,
+        sender_label,
+        sender_avatar,
+    )
+    .ok_or(OperationFailureKind::Sdk)?;
+    Ok((item, reply_quote_media))
+}
+
+/// The root row of a loaded thread root, from the root event and the cached
+/// events that relate to it (reactions and edits).
+fn thread_root_projection_item_from_loaded_events(
+    key: &TimelineKey,
+    own_user_id: Option<&matrix_sdk::ruma::UserId>,
+    activity: &ThreadRootProjectionActivity,
+    root: &matrix_sdk::deserialized_responses::TimelineEvent,
+    relation_events: &[matrix_sdk::deserialized_responses::TimelineEvent],
+    sender_label: Option<String>,
+    sender_avatar: Option<AvatarImage>,
+) -> Option<TimelineItem> {
+    let mut raw: serde_json::Value = serde_json::from_str(root.raw().json().get()).ok()?;
+    // The live timeline item shows the root after its latest valid edit, so the
+    // hydrated row must too; otherwise it replaces the edited row with the
+    // original text.
+    let is_redacted = raw
+        .get("unsigned")
+        .and_then(|unsigned| unsigned.get("redacted_because"))
+        .is_some();
+    let is_edited = !is_redacted
+        && super::direct_message::latest_valid_edit(root, relation_events)
+            .is_some_and(|edit| apply_root_replacement(&mut raw, edit));
     let context = ThreadRootProjectionRenderContext {
         sender_label,
         sender_avatar,
+        is_edited,
         reactions: reaction_groups_from_cached_relation_events(
-            relation_events,
-            root_event_id.as_str(),
+            relation_events
+                .iter()
+                .filter_map(|event| serde_json::from_str(event.raw().json().get()).ok())
+                .collect(),
+            activity.root_event_id.as_str(),
             own_user_id,
         ),
     };
-    let item =
-        thread_root_projection_item_from_raw_with_context(key, own_user_id, activity, raw, context)
-            .ok_or(OperationFailureKind::Sdk)?;
-    Ok((item, reply_quote_media))
+    thread_root_projection_item_from_raw_with_context(key, own_user_id, activity, raw, context)
+}
+
+/// Replaces the root's content with the edit's `m.new_content`. An edit never
+/// changes relations, so a root that is itself a reply stays one. Returns
+/// whether the edit carried replacement content.
+fn apply_root_replacement(
+    raw: &mut serde_json::Value,
+    edit: &matrix_sdk::deserialized_responses::TimelineEvent,
+) -> bool {
+    let Ok(edit_raw) = serde_json::from_str::<serde_json::Value>(edit.raw().json().get()) else {
+        return false;
+    };
+    let Some(mut new_content) = edit_raw
+        .get("content")
+        .and_then(|content| content.get("m.new_content"))
+        .filter(|new_content| new_content.is_object())
+        .cloned()
+    else {
+        return false;
+    };
+    if let Some(relates_to) = raw
+        .get("content")
+        .and_then(|content| content.get("m.relates_to"))
+        .cloned()
+    {
+        new_content["m.relates_to"] = relates_to;
+    } else if let Some(new_content) = new_content.as_object_mut() {
+        new_content.remove("m.relates_to");
+    }
+    raw["content"] = new_content;
+    true
 }
 
 fn thread_root_projection_activity_from_item(
@@ -1482,6 +1546,8 @@ struct ThreadRootProjectionRenderContext {
     sender_label: Option<String>,
     sender_avatar: Option<AvatarImage>,
     reactions: Vec<ReactionGroup>,
+    /// The content is the root's latest valid edit.
+    is_edited: bool,
 }
 
 /// #1237: the reply target a raw thread projection should show.
@@ -1641,7 +1707,7 @@ fn thread_root_projection_item_from_raw_with_context(
             && own_user_id
                 .zip(sender.as_deref())
                 .is_some_and(|(own, event_sender)| own.as_str() == event_sender),
-        is_edited: false,
+        is_edited: context.is_edited,
         can_edit: !is_redacted
             && actionable_body.is_some()
             && own_user_id

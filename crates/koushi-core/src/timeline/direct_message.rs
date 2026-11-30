@@ -167,7 +167,7 @@ fn relations_of(
 /// Only a replacement the SDK's own validity rules accept can change the
 /// displayed text; an invalid one is ignored, exactly as the timeline ignores
 /// it.
-fn latest_valid_edit<'a>(
+pub(super) fn latest_valid_edit<'a>(
     target: &TimelineEvent,
     relations: &'a [TimelineEvent],
 ) -> Option<&'a TimelineEvent> {

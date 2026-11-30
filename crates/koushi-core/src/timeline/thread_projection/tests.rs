@@ -50,7 +50,8 @@ use super::{
     ThreadAttentionTracker, ThreadRootProjectionFetchRegistry, overlay_thread_summary_diff,
     reaction_groups_from_cached_relation_events, thread_attention_observation_from_event_origin,
     thread_root_item_with_authoritative_aggregate, thread_root_projection_activity_from_item,
-    thread_root_projection_item_from_raw, thread_summary_affected_root_event_ids,
+    thread_root_projection_item_from_loaded_events, thread_root_projection_item_from_raw,
+    thread_summary_affected_root_event_ids,
 };
 
 #[test]
@@ -2028,4 +2029,150 @@ fn the_thread_root_row_is_repainted_only_where_the_reaction_groups_differ() {
             .is_none(),
         "an unchanged reaction set emits nothing"
     );
+}
+
+fn plaintext_event(value: serde_json::Value) -> matrix_sdk::deserialized_responses::TimelineEvent {
+    let raw = matrix_sdk::ruma::serde::Raw::new(&value).expect("raw event");
+    matrix_sdk::deserialized_responses::TimelineEvent::from_plaintext(raw.cast_unchecked())
+}
+
+fn edited_root_activity() -> ThreadRootProjectionActivity {
+    ThreadRootProjectionActivity {
+        room_id: "!room:test".to_owned(),
+        root_event_id: "$root:test".to_owned(),
+        activity_event_id: "$reply:test".to_owned(),
+        activity_timestamp_ms: Some(1_700_000_100_000),
+        activity_sender: Some("@bob:test".to_owned()),
+        activity_sender_label: Some("Bob".to_owned()),
+        activity_body_preview: Some("a reply".to_owned()),
+    }
+}
+
+fn root_edit(event_id: &str, sender: &str, ts: u64, body: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "m.room.message",
+        "event_id": event_id,
+        "sender": sender,
+        "origin_server_ts": ts,
+        "content": {
+            "msgtype": "m.text",
+            "body": format!("* {body}"),
+            "m.new_content": { "msgtype": "m.text", "body": body },
+            "m.relates_to": { "rel_type": "m.replace", "event_id": "$root:test" }
+        }
+    })
+}
+
+/// A thread root sent cut short and then edited: the hydrated root row in the
+/// room timeline shows the edited text with its edited marker, exactly like the
+/// live timeline item and the thread pane do.
+#[test]
+fn a_hydrated_thread_root_shows_its_latest_valid_edit() {
+    let root = plaintext_event(serde_json::json!({
+        "type": "m.room.message",
+        "event_id": "$root:test",
+        "sender": "@alice:test",
+        "origin_server_ts": 1_700_000_000_000_u64,
+        "content": { "msgtype": "m.text", "body": "the first draft i" }
+    }));
+    let relations = vec![
+        plaintext_event(root_edit(
+            "$edit-1:test",
+            "@alice:test",
+            1_700_000_006_000,
+            "the first draft is",
+        )),
+        plaintext_event(root_edit(
+            "$edit-2:test",
+            "@alice:test",
+            1_700_000_007_000,
+            "the first draft is done",
+        )),
+        // Someone else cannot edit Alice's message, however new it is.
+        plaintext_event(root_edit(
+            "$forged:test",
+            "@mallory:test",
+            1_700_000_009_000,
+            "forged text",
+        )),
+    ];
+
+    let item = thread_root_projection_item_from_loaded_events(
+        &room_key(),
+        None,
+        &edited_root_activity(),
+        &root,
+        &relations,
+        None,
+        None,
+    )
+    .expect("a loaded root yields a row");
+
+    assert_eq!(timeline_item_event_id(&item), Some("$root:test"));
+    assert_eq!(item.body.as_deref(), Some("the first draft is done"));
+    assert!(item.is_edited);
+    assert_eq!(item.timestamp_ms, Some(1_700_000_000_000));
+}
+
+#[test]
+fn a_hydrated_thread_root_without_an_edit_keeps_its_own_text() {
+    let root = plaintext_event(serde_json::json!({
+        "type": "m.room.message",
+        "event_id": "$root:test",
+        "sender": "@alice:test",
+        "origin_server_ts": 1_700_000_000_000_u64,
+        "content": { "msgtype": "m.text", "body": "the original" }
+    }));
+
+    let item = thread_root_projection_item_from_loaded_events(
+        &room_key(),
+        None,
+        &edited_root_activity(),
+        &root,
+        &[],
+        None,
+        None,
+    )
+    .expect("a loaded root yields a row");
+
+    assert_eq!(item.body.as_deref(), Some("the original"));
+    assert!(!item.is_edited);
+}
+
+/// An edit replaces the text, not the relations: a root that replied to an
+/// earlier message keeps its reply after the edit.
+#[test]
+fn a_hydrated_reply_root_keeps_its_reply_target_after_an_edit() {
+    let root = plaintext_event(serde_json::json!({
+        "type": "m.room.message",
+        "event_id": "$root:test",
+        "sender": "@alice:test",
+        "origin_server_ts": 1_700_000_000_000_u64,
+        "content": {
+            "msgtype": "m.text",
+            "body": "agreed, wit",
+            "m.relates_to": { "m.in_reply_to": { "event_id": "$earlier:test" } }
+        }
+    }));
+    let relations = vec![plaintext_event(root_edit(
+        "$edit:test",
+        "@alice:test",
+        1_700_000_006_000,
+        "agreed, with one caveat",
+    ))];
+
+    let item = thread_root_projection_item_from_loaded_events(
+        &room_key(),
+        None,
+        &edited_root_activity(),
+        &root,
+        &relations,
+        None,
+        None,
+    )
+    .expect("a loaded root yields a row");
+
+    assert_eq!(item.body.as_deref(), Some("agreed, with one caveat"));
+    assert!(item.is_edited);
+    assert_eq!(item.in_reply_to_event_id.as_deref(), Some("$earlier:test"));
 }
