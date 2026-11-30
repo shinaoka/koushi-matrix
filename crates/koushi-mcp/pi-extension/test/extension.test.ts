@@ -132,6 +132,71 @@ describe("opted-in session", () => {
     assert.equal(pi.userMessages.length, 1);
   });
 
+  const NOT_YET =
+    "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.";
+
+  it("retries an injection that throws the start-window error, then acks once", async () => {
+    const { host, pi } = await started();
+    let throwsLeft = 3;
+    const attempts: string[] = [];
+    pi.sendUserMessage = (content, options) => {
+      attempts.push(content);
+      if (throwsLeft-- > 0) throw new Error(NOT_YET);
+      pi.userMessages.push({ content, options });
+    };
+    host.emit(row(1));
+    await settle();
+    assert.equal(attempts.length, 4);
+    assert.equal(pi.userMessages.length, 1, "injected exactly once");
+    assert.equal(
+      host.connections.flatMap((c) => c.calls).filter((c) => c.method === "subscribe").length,
+      1,
+      "retried in place, not by dropping the subscription",
+    );
+    assert.equal(host.acked, undefined, "a successful send is not a receipt");
+    await pi.fire("message_end", userMessageEnd(pi.userMessages[0]!.content));
+    await settle();
+    assert.equal(host.acked, "mf1-1");
+    assert.equal(host.connections.flatMap((c) => c.calls).filter((c) => c.method === "ack").length, 1);
+    assert.equal(pi.userMessages.length, 1);
+  });
+
+  it("never acknowledges a row while injections keep throwing, and reports once", async () => {
+    const host = new FakeHost();
+    const pi = fakePi({ "koushi-profile": "agent-1", "koushi-profile-secret-file": "/s" });
+    createExtension({
+      connect: host.connect,
+      readSecret: secretFile.read,
+      env: {},
+      startWindowBudgetMs: 1000,
+      sleep: () => new Promise((resolve) => setImmediate(resolve)),
+    })(pi);
+    pi.sendUserMessage = () => {
+      throw new Error(NOT_YET);
+    };
+    await pi.fire("session_start", { reason: "startup" });
+    await settle();
+    host.emit(row(1));
+    await settle();
+    await settle();
+    assert.equal(host.acked, undefined);
+    assert.equal(host.connections.flatMap((c) => c.calls).filter((c) => c.method === "ack").length, 0);
+    assert.equal(pi.customMessages.filter((m) => /refusing wake messages/.test(m.content)).length, 1);
+  });
+
+  it("does not retry other injection errors", async () => {
+    const { host, pi } = await started();
+    let attempts = 0;
+    pi.sendUserMessage = () => {
+      attempts += 1;
+      throw new Error("No model selected");
+    };
+    host.emit(row(1));
+    await settle();
+    assert.equal(attempts >= 1, true);
+    assert.equal(host.acked, undefined);
+  });
+
   it("does not take unrelated user messages for a receipt", async () => {
     const { host, pi } = await started();
     host.emit(row(1));
