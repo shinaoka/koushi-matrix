@@ -325,7 +325,9 @@ pub async fn create_claude_desktop_extension(
 // secret leaves Rust only in the response of a fresh enable or a rotation; no
 // view carries it, and nothing here logs it.
 
-/// What the owner chose in the page's scope form.
+/// What the owner chose in the page's scope form. Where there is no owner
+/// surface (not Unix) the commands answer "unsupported" without reading it.
+#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(serde::Deserialize)]
 pub struct OwnerScopeInput {
     pool: std::collections::BTreeMap<String, Vec<String>>,
@@ -345,6 +347,9 @@ pub struct OwnerActionOutcome {
     view: koushi_mcp_host::OwnerSurfaceView,
 }
 
+/// `Preview` is built only where the surface exists; elsewhere every preview
+/// is `Failed { reason: "unsupported" }`.
+#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OwnerTemplatePreviewOutcome {

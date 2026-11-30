@@ -195,7 +195,8 @@ mod page {
 
     use super::NoAccounts;
     use crate::consent::{ConsentBroker, ConsentMode, ProfileId};
-    use crate::owner_surface::{OwnerSurfaceConfig, OwnerSurfaceError, SurfaceState, store};
+    use crate::owner_surface::{OwnerSurfaceConfig, OwnerSurfaceError, store};
+    use crate::owner_view::SurfaceState;
     use crate::{ProfileGrants, profiles};
 
     fn rows(grants: serde_json::Value, ids: &[(&str, &str, &str)]) -> String {

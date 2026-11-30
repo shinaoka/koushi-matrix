@@ -38,10 +38,6 @@ use crate::consent::ConsentBroker;
 use crate::profile_socket;
 use crate::profiles::ProfileSocket;
 pub use store::OwnerSurfaceConfig;
-pub use view::{
-    AuditRowView, AuditView, CandidateRoom, CandidateSlot, GrantChange, GrantFlags,
-    OwnerSurfaceView, PoolSlotView, SurfaceState, TemplatePreview,
-};
 
 /// How long a disable waits for a request that is running.
 const DISABLE_GRACE: Duration = Duration::from_secs(10);
