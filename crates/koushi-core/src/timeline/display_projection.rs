@@ -1820,8 +1820,12 @@ fn decorate_event_item(item: &TimelineItem) -> Option<TimelineItem> {
 ///
 /// `content` is the live canonical root item whenever the root is in the loaded
 /// window: the SDK has already applied its edits, reactions, redaction and
-/// late decryption. The projection's stored copy (`root.item`) only stands in
-/// for a root outside the window, so it must never override the live item.
+/// late decryption. The projection's stored copy (`root.item`) stands in only
+/// for a root outside the window. It is seeded from the live item, and root
+/// hydration replaces it with an item built from a raw-event fetch that folds
+/// in no edits, so it has no source of content the live item lacks while it
+/// can trail the live item; reply quotes on both resolve from the actor's one
+/// quote ledger.
 fn root_display_item(
     root: &ThreadRootDisplayData,
     content: &TimelineItem,
