@@ -3346,6 +3346,18 @@ Invariants:
   than kept. `get_draft` reports the stored reply target so
   the assistant can see whether the user kept or cancelled it. Attachments are
   still not staged.
+- **`send_message` answers when the send is decided (#2194).** The call
+  returns as soon as the send has succeeded or failed, never at the end of its
+  60-second budget for a failure the homeserver already gave. Core delivers an
+  unrecoverable send-queue failure to the waiting request as
+  `OperationFailed` (`TimelineFailureKind::Forbidden` for HTTP 403 /
+  `M_FORBIDDEN`, e.g. power levels that forbid the account from posting); a
+  recoverable failure is retried by the queue and stays unanswered. The host
+  maps `Forbidden` to `not_permitted` / `homeserver_refused` (retrying cannot
+  help; the text stays in Koushi as Not sent), the admission lock to
+  `not_permitted` / `send_not_admitted`, and only a homeserver that gives no
+  answer in the budget to `timeout` / `send_unanswered` (the send may still be
+  delivered). The tool description tells the model what each code means.
 - **Polling today; push is the target.** As shipped, MCP cannot wake a host
   that is not calling, so an agent polls. Two feeds exist. `wait_for_events` is
   a long-poll of at most 50 s over a sampled feed: the host samples each joined

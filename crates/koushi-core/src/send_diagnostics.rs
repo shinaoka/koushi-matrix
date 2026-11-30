@@ -1,7 +1,13 @@
+use koushi_protocol::failure::TimelineFailureKind;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct SendFailureDiagnostic {
     pub(crate) reason: &'static str,
     pub(crate) recoverable: bool,
+    /// The typed refusal a waiting caller is told (#2194). Only an
+    /// unrecoverable failure is delivered as one; a recoverable failure keeps
+    /// retrying and is not an answer yet.
+    pub(crate) kind: koushi_protocol::failure::TimelineFailureKind,
 }
 
 pub(crate) fn classify_send_failure(
@@ -33,6 +39,32 @@ pub(crate) fn classify_send_failure(
     SendFailureDiagnostic {
         reason,
         recoverable,
+        kind: classify_send_failure_kind(error),
+    }
+}
+
+/// The homeserver's own refusal (HTTP 403 or `M_FORBIDDEN`, for example a room
+/// whose power levels forbid the account from posting) is `Forbidden`; any
+/// other failure keeps the coarse kind.
+fn classify_send_failure_kind(error: &matrix_sdk::Error) -> TimelineFailureKind {
+    use matrix_sdk::Error;
+    use matrix_sdk::ruma::api::error::ErrorKind;
+    if matches!(
+        error,
+        Error::SecureBackupRequired | Error::SecureBackupSendAdmissionClosed
+    ) {
+        return TimelineFailureKind::SecureBackupRequired;
+    }
+    if let Some(api_error) = error.as_client_api_error()
+        && (matches!(api_error.error_kind(), Some(ErrorKind::Forbidden))
+            || api_error.status_code.as_u16() == 403)
+    {
+        return TimelineFailureKind::Forbidden;
+    }
+    match error {
+        Error::Http(error) if http_error_is_timeout(error) => TimelineFailureKind::Timeout,
+        Error::Http(_) => TimelineFailureKind::Network,
+        _ => TimelineFailureKind::Sdk,
     }
 }
 

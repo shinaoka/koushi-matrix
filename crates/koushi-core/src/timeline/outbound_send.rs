@@ -3761,6 +3761,7 @@ impl SendCompletionCoordinator {
             }
             ObservedSendTerminal::SendError { diagnostic } => {
                 let recoverable = diagnostic.recoverable;
+                let failure_kind = diagnostic.kind;
                 let pending = self.pending_sends.get_mut(correlation)?;
                 if pending.failure_reported {
                     return None;
@@ -3789,14 +3790,25 @@ impl SendCompletionCoordinator {
                         pending.projection = None;
                     }
                 }
-                Some(timeline_send_terminal_handoff(
+                let mut handoff = timeline_send_terminal_handoff(
                     &pending.key,
                     pending.client_txn_id.clone(),
                     pending.submission_id.clone(),
                     SendCompletionTerminal::Failed {
                         settles_composer: pending.settles_composer,
                     },
-                ))
+                );
+                // #2194: an unrecoverable failure is the send's answer. Without
+                // it a caller waiting on this request (the MCP host) learns
+                // nothing until its own deadline. A recoverable failure is
+                // retried by the queue, so it stays unanswered.
+                if !recoverable {
+                    handoff.failure = Some(TimelineSendFailureDelivery {
+                        request_id: pending.request_id,
+                        failure: CoreFailure::TimelineOperationFailed { kind: failure_kind },
+                    });
+                }
+                Some(handoff)
             }
             ObservedSendTerminal::Cancelled => {
                 let mut pending = self.pending_sends.remove(correlation)?;

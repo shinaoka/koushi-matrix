@@ -780,7 +780,7 @@ fn send_not_admitted() -> WireError {
 }
 
 /// Maps a failed `send_message` command to the closed MCP error vocabulary
-/// (#2165). Only the admission lock is told apart; every other failure keeps
+/// (#2165, #2194). The admission lock and a homeserver refusal are told apart; every other failure keeps
 /// one readable sentence, and no `Debug` rendering of an internal type may
 /// reach `message`.
 fn send_failure(failure: koushi_core::CoreFailure) -> WireError {
@@ -789,6 +789,16 @@ fn send_failure(failure: koushi_core::CoreFailure) -> WireError {
         CoreFailure::TimelineOperationFailed {
             kind: TimelineFailureKind::SecureBackupRequired,
         } => send_not_admitted(),
+        // #2194: the homeserver refused the event (HTTP 403 `M_FORBIDDEN`,
+        // e.g. the room's power levels forbid this account from posting).
+        // Retrying cannot help, so it is a refusal, not a fault.
+        CoreFailure::TimelineOperationFailed {
+            kind: TimelineFailureKind::Forbidden,
+        } => WireError::with_reason(
+            ErrorCode::NotPermitted,
+            "homeserver_refused",
+            "the homeserver refused the message (HTTP 403 M_FORBIDDEN); this account may not post in the room",
+        ),
         _ => WireError::new(ErrorCode::Internal, "the message could not be sent"),
     }
 }
@@ -2152,7 +2162,13 @@ async fn wait_send_completed(
     loop {
         let event = tokio::time::timeout_at(deadline, connection.recv_event())
             .await
-            .map_err(|_| WireError::new(ErrorCode::Internal, "send timed out"))?;
+            .map_err(|_| {
+                WireError::with_reason(
+                    ErrorCode::Timeout,
+                    "send_unanswered",
+                    "the homeserver did not answer in time; the message may still be sent",
+                )
+            })?;
         match event {
             Ok(CoreEvent::Timeline(TimelineEvent::SendCompleted {
                 request_id: completed,

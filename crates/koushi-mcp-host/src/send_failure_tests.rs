@@ -24,7 +24,6 @@ fn other_failures_read_as_a_sentence_without_type_names() {
         TimelineFailureKind::Sdk,
         TimelineFailureKind::Timeout,
         TimelineFailureKind::QueueOverflow,
-        TimelineFailureKind::Forbidden,
     ] {
         let error = send_failure(CoreFailure::TimelineOperationFailed { kind });
         assert_eq!(error.code, ErrorCode::Internal);
@@ -40,4 +39,59 @@ fn other_failures_read_as_a_sentence_without_type_names() {
     ] {
         assert!(!error.message.contains('{') && !error.message.contains("Failed"));
     }
+}
+
+/// #2194: a room whose power levels forbid the account is a refusal the
+/// assistant can act on, with the homeserver's status named.
+#[test]
+fn a_homeserver_refusal_is_not_permitted_with_the_status() {
+    let error = send_failure(CoreFailure::TimelineOperationFailed {
+        kind: TimelineFailureKind::Forbidden,
+    });
+    assert_eq!(error.code, ErrorCode::NotPermitted);
+    assert_eq!(error.reason.as_deref(), Some("homeserver_refused"));
+    assert!(error.message.contains("403"), "{}", error.message);
+}
+
+fn wait_key() -> TimelineKey {
+    TimelineKey::room(
+        koushi_protocol::ids::AccountKey("@a:example.invalid".to_owned()),
+        "!room:example.invalid",
+    )
+}
+
+/// #2194: the refusal ends the wait at once, with the permission code, long
+/// before the deadline.
+#[tokio::test]
+async fn a_refused_send_returns_at_once_with_the_permission_code() {
+    let (mut connection, control) = koushi_core::CoreConnection::new_for_testing(8);
+    let request_id = connection.next_request_id();
+    control.send_event(CoreEvent::OperationFailed {
+        request_id,
+        failure: CoreFailure::TimelineOperationFailed {
+            kind: TimelineFailureKind::Forbidden,
+        },
+    });
+    let started = std::time::Instant::now();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    let error = wait_send_completed(&mut connection, request_id, &wait_key(), deadline)
+        .await
+        .expect_err("refused");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert_eq!(error.code, ErrorCode::NotPermitted);
+    assert_eq!(error.reason.as_deref(), Some("homeserver_refused"));
+}
+
+/// A homeserver that never answers still ends at the deadline, with a code
+/// that differs from the refusal.
+#[tokio::test]
+async fn an_unanswered_send_times_out_with_the_timeout_code() {
+    let (mut connection, _control) = koushi_core::CoreConnection::new_for_testing(8);
+    let request_id = connection.next_request_id();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(200);
+    let error = wait_send_completed(&mut connection, request_id, &wait_key(), deadline)
+        .await
+        .expect_err("unanswered");
+    assert_eq!(error.code, ErrorCode::Timeout);
+    assert_eq!(error.reason.as_deref(), Some("send_unanswered"));
 }
