@@ -2359,6 +2359,7 @@ fn pending_projection_uses_exact_ids_and_converges_with_or_without_local_echo() 
             diagnostic: SendFailureDiagnostic {
                 reason: "http",
                 recoverable: true,
+                kind: TimelineFailureKind::Network,
             },
         },
     );
@@ -2616,6 +2617,7 @@ fn send_failure_trace_records_only_closed_failure_fields() {
         SendFailureDiagnostic {
             reason: "http",
             recoverable: true,
+            kind: TimelineFailureKind::Network,
         },
     );
 
@@ -3831,6 +3833,7 @@ fn send_completion_coordinator_preserves_submission_id_for_terminal_paths() {
             diagnostic: SendFailureDiagnostic {
                 reason: "http",
                 recoverable: true,
+                kind: TimelineFailureKind::Network,
             },
         },
     );
@@ -3853,6 +3856,64 @@ fn send_completion_coordinator_preserves_submission_id_for_terminal_paths() {
     let cancelled = terminal_rx.try_recv().expect("submission cancellation");
     assert!(cancelled.action.is_none());
     assert!(cancelled.completion.is_none());
+}
+
+/// Drives one SDK `SendError` through the coordinator and returns the handoff.
+fn send_error_handoff(
+    request: u64,
+    recoverable: bool,
+    kind: TimelineFailureKind,
+) -> TimelineSendTerminalHandoff {
+    let key = room_key();
+    let coordinator = SharedSendCompletionCoordinator::default();
+    let (ingress, mut terminal_rx) = TimelineSendTerminalIngress::channel();
+    let mut registration = SendCompletionRegistration::begin(
+        Arc::clone(&coordinator),
+        ingress.clone(),
+        key.clone(),
+        "client-refused".to_owned(),
+        None,
+        fake_rid(request),
+        true,
+    );
+    registration.activate();
+    registration.bind("sdk-refused".to_owned());
+    apply_send_completion_observation_and_handoff(
+        &coordinator,
+        &ingress,
+        key.room_id(),
+        SendCompletionObservation::SendError {
+            sdk_transaction_id: "sdk-refused".to_owned(),
+            diagnostic: SendFailureDiagnostic {
+                reason: "http",
+                recoverable,
+                kind,
+            },
+        },
+    );
+    terminal_rx.try_recv().expect("send error terminal")
+}
+
+/// #2194: a homeserver refusal reaches the waiting request as a typed failure
+/// at once, instead of only as a "Not sent" row.
+#[test]
+fn an_unrecoverable_send_error_answers_the_waiting_request() {
+    let handoff = send_error_handoff(7500, false, TimelineFailureKind::Forbidden);
+    let failure = handoff.failure.expect("the refusal is delivered");
+    assert_eq!(failure.request_id, fake_rid(7500));
+    assert!(matches!(
+        failure.failure,
+        CoreFailure::TimelineOperationFailed {
+            kind: TimelineFailureKind::Forbidden
+        }
+    ));
+}
+
+/// A recoverable failure is retried by the queue, so it is not an answer.
+#[test]
+fn a_recoverable_send_error_stays_unanswered() {
+    let handoff = send_error_handoff(7501, true, TimelineFailureKind::Network);
+    assert!(handoff.failure.is_none());
 }
 
 #[test]

@@ -156,6 +156,21 @@ fn send_message_describes_its_attachment_contract() {
     );
 }
 
+/// #2194: the model reads what each failure code means.
+#[test]
+fn send_message_describes_what_each_failure_code_means() {
+    let tool = find("send_message").expect("tool");
+    for phrase in [
+        "homeserver_refused",
+        "retrying cannot help",
+        "send_not_admitted",
+        "timeout (reason send_unanswered)",
+        "may still be delivered",
+    ] {
+        assert!(tool.description.contains(phrase), "{phrase}");
+    }
+}
+
 #[test]
 fn read_only_flags_match_the_write_tools() {
     let writes: Vec<&str> = definitions()

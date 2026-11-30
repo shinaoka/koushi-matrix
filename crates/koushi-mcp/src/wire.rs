@@ -57,6 +57,10 @@ pub enum ErrorCode {
     /// Another connection of the same agent profile already holds its push
     /// subscription (#2132). Requests on this connection keep working.
     ProfileBusy,
+    /// The homeserver did not answer within the call's budget (#2194). Not a
+    /// refusal: the outcome is unknown, so the send may still complete. A
+    /// refusal is `not_permitted` with a reason.
+    Timeout,
     /// An unexpected internal failure; no detail crosses the boundary.
     Internal,
 }
@@ -77,6 +81,7 @@ impl ErrorCode {
             Self::Unsupported => "unsupported",
             Self::ResyncRequired => "resync_required",
             Self::ProfileBusy => "profile_busy",
+            Self::Timeout => "timeout",
             Self::Internal => "internal",
         }
     }
