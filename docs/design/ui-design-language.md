@@ -214,6 +214,11 @@ Search results / Settings as modes (Rust-owned `thread` + right-panel mode).
   applies `avatar-c1` through `avatar-c8` using stable Matrix IDs before
   display labels. Image avatars still win; the palette is visible only for
   fallback text avatars.
+- A fallback avatar is the person: every surface that shows a person (Account
+  Settings, pinned list, one-to-one DM row and header included) draws it through
+  `EntityAvatar` seeded with the person's user id, so the circle is that
+  person's `avatar-c*` colour and the letter is `--avatar-contrast`. A DM whose
+  partner cannot be resolved (`dmPeerUserId` is null) keeps the room id seed.
 - Rail: `WorkspaceRail` (in `App.tsx`); room list: `Sidebar` sections →
   Favourites/People/Rooms/Low-priority; right panel: `ContextualRightPanel` +
   panels in `src/components/`.

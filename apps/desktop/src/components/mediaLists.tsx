@@ -32,6 +32,7 @@ import {
 } from "./TimelineView";
 import { ImeSafeForm } from "./ImeTextControl";
 import { Composer, ScheduledSendTimeAdjustments } from "./composer";
+import { EntityAvatar } from "./Shell";
 import { Tooltip } from "./Tooltip";
 import { documentFromText, plainBodyFromDocument } from "../domain/composerDocument";
 import {
@@ -424,13 +425,13 @@ function PinnedEventsList({
                 onOpen?.(roomId, event.event_id, event.thread_root_event_id ?? null)
               }
             >
-              <span className="pinned-event-avatar" aria-hidden="true">
-                {avatarSource ? (
-                  <img src={avatarSource} alt={undefined} />
-                ) : (
-                  avatarInitial(senderLabel)
-                )}
-              </span>
+              <EntityAvatar
+                avatar={profile?.avatar ?? null}
+                className="pinned-event-avatar"
+                colorSeed={event.sender}
+                fallback={avatarInitial(senderLabel)}
+                sourceUrl={avatarSource}
+              />
               <span className="pinned-event-details">
                 <span className="pinned-event-sender" dir="auto">
                   {senderLabel}

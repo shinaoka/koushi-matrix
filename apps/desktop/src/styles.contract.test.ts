@@ -113,6 +113,20 @@ describe("styles.css token system", () => {
     expect(css).toContain("--line: #e5e8ec;");
   });
 
+  test("no per-surface rule colours a person's initials avatar (#2199)", () => {
+    // EntityAvatar's fallback decides the circle (avatar-cN) and the letter
+    // (--avatar-contrast); these sites only own size and shape.
+    for (const selector of [
+      ".profile-settings-avatar",
+      ".settings-account-owner-avatar",
+      ".pinned-event-avatar"
+    ]) {
+      const block = selectorBlock(selector);
+      expect(block, selector).not.toMatch(/(^|[\s;])background:/);
+      expect(block, selector).not.toMatch(/(^|[\s;])color:/);
+    }
+  });
+
   test("defines the eight-color avatar palette and fallback classes", () => {
     for (const token of [
       "--avatar-1",
