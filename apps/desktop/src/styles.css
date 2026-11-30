@@ -912,6 +912,10 @@ button:disabled {
   block-size: 22px;
   overflow: hidden;
   border-radius: 50%;
+  /* #2197: the initial sits on its own palette circle, so it takes the circle's
+     content colour (as .avatar and .rail-account-avatar do), never the tab's
+     name colour that it would otherwise inherit. */
+  color: var(--avatar-contrast);
   font-size: 11px;
   font-weight: 750;
 }
@@ -12168,6 +12172,13 @@ button.channel-access-pill:focus-visible {
   flex: 0 0 auto;
 }
 
+/* #2195: muted text belongs to the access label only. The bell's count pill is
+   filled with --unread, so it keeps --brand-contrast from its own rule; this
+   shared rule used to override that with grey on blue (1.20:1). */
+.workspace-access-badge {
+  color: var(--text-muted);
+}
+
 .workspace-access-icon,
 .workspace-header-icon {
   display: inline-flex;
@@ -12180,7 +12191,6 @@ button.channel-access-pill:focus-visible {
   padding-inline: var(--room-count-padding-inline);
   border-radius: var(--r-pill);
   border: 1px solid var(--line);
-  color: var(--text-muted);
   font-size: var(--room-count-font-size);
   line-height: var(--room-count-block-size);
   white-space: nowrap;
