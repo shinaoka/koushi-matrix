@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import { avatarColorClass } from "./Shell";
 import { UserSettingsPanel, AppSettingsDialog } from "./UserSettingsPanel";
 import { readyDesktopSnapshotFixture } from "../test/desktopApiFixture";
 import type { NotificationAuthorization } from "../domain/desktopNotification";
@@ -373,6 +374,31 @@ describe("UserSettingsPanel", () => {
     expect(renderInitials("Firstname Lastname")).toBe("F");
     expect(renderInitials("😀 Smile")).toBe("😀");
     expect(renderInitials(null)).toBe("D");
+  });
+
+  test("draws both Account Settings avatars as the person: their id's colour (#2199)", () => {
+    const userId = "@émile:example.invalid";
+    const markup = renderToStaticMarkup(
+      <UserSettingsPanel
+        currentSession={{ homeserver: "https://matrix.org", user_id: userId, device_id: "FAKEDEVICE" }}
+        e2eeTrust={e2eeTrust}
+        localEncryption={{ kind: "healthy" }}
+        platform="linux"
+        accountManagement={idleAccountManagement}
+        accountManagementCapabilities={idleAccountManagementCapabilities}
+        savedSessions={[]}
+        profile={{ ...profile, own: { display_name: "Émile", avatar: null } }}
+        settings={settings}
+        {...handlers}
+      />
+    );
+    const container = document.createElement("div");
+    container.innerHTML = markup;
+    for (const site of [".profile-settings-avatar", ".settings-account-owner-avatar"]) {
+      const fallback = container.querySelector(`${site} .avatar-fallback`);
+      expect(fallback, site).not.toBeNull();
+      expect(fallback?.classList.contains(avatarColorClass(userId)), site).toBe(true);
+    }
   });
 
   test("renders Manage account & devices only when the active session has a safe URL", () => {

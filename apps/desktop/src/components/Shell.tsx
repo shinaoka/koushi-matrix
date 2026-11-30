@@ -1813,11 +1813,7 @@ function RoomButton({
   onRequestAvatarThumbnail?: (mxcUri: string) => void | Promise<void | (() => void)>;
 }) {
   const sourceRoom = roomById.get(room.room_id);
-  const dmUserIds = sourceRoom?.dm_user_ids ?? [];
-  const dmUserId =
-    kind === "dm" && sourceRoom?.is_dm && dmUserIds.length === 1
-      ? dmUserIds[0]
-      : null;
+  const dmUserId = kind === "dm" ? dmPeerUserId(sourceRoom) : null;
   const isOnlineDm = dmUserId ? presence[dmUserId] === "online" : false;
   const displayCount = room.display_count ?? room.unread_count;
   // #1827: the guide promises `99+` for every red count over 99.
@@ -1920,7 +1916,7 @@ function RoomButton({
         <EntityAvatar
           avatar={room.avatar}
           className={`room-avatar ${kind === "dm" ? "is-user" : "is-room"}`}
-          colorSeed={room.room_id}
+          colorSeed={dmUserId ?? room.room_id}
           fallback={avatarInitial(roomListItemLabel(room))}
           onRequestAvatarThumbnail={onRequestAvatarThumbnail}
         />
@@ -2151,6 +2147,17 @@ export function EntityAvatar({
       )}
     </span>
   );
+}
+
+/**
+ * #2199: a one-to-one DM's avatar stands for the other person, so its colour
+ * seed is that person's user id. A DM whose partner cannot be named (no member
+ * resolved, or several) has no person to stand for and keeps the room id seed.
+ */
+export function dmPeerUserId(
+  room: { is_dm: boolean; dm_user_ids: readonly string[] } | null | undefined
+): string | null {
+  return room?.is_dm && room.dm_user_ids.length === 1 ? room.dm_user_ids[0] : null;
 }
 
 export function avatarColorClass(seed: string): string {
