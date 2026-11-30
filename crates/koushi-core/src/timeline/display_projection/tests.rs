@@ -1564,7 +1564,6 @@ fn edited_thread_root_keeps_latest_document_through_service_and_display() {
         latest_body_preview: Some("reply".into()),
         latest_timestamp_ms: Some(2),
     });
-    let stale_fallback = root.clone();
     for body in ["original", "first edit", "second edit"] {
         root.actions.editable_document = Some(koushi_state::ComposerDocument::new(vec![
             koushi_state::ComposerInline::Text { text: body.into() },
@@ -1572,16 +1571,17 @@ fn edited_thread_root_keeps_latest_document_through_service_and_display() {
         service.seed_canonical_root("!room:example.test", &root);
         let data = service.display_data_for_room("!room:example.test");
         assert_eq!(data.len(), 1);
-        let display = super::root_display_item(
-            &data[0],
-            &stale_fallback,
-            "$reply:example.test".into(),
-            Some(2),
-        );
-        assert_eq!(
-            display.actions.editable_document.unwrap().plain_body(),
-            body
-        );
+        let stored = data[0].item.as_ref().expect("seeded root copy");
+        // In the window the row renders the live root; outside it, the
+        // service's copy. Both carry the latest revision.
+        for content in [&root, stored] {
+            let display =
+                super::root_display_item(&data[0], content, "$reply:example.test".into(), Some(2));
+            assert_eq!(
+                display.actions.editable_document.unwrap().plain_body(),
+                body
+            );
+        }
     }
 }
 
