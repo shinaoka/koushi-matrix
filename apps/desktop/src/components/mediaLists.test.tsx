@@ -10,6 +10,7 @@ import {
   RoomMediaGallery,
   ScheduledMessagesList
 } from "./mediaLists";
+import { avatarColorClass } from "./Shell";
 import { MediaViewer, mediaViewerEntryFromGallery } from "./mediaViewer";
 import type { TimelineMediaGalleryItem } from "../domain/types";
 
@@ -36,6 +37,31 @@ describe("people-facing media list labels", () => {
 
     expect(screen.getByText("Pinned Alias")).toBeTruthy();
     expect(screen.queryByText("@private:example.invalid")).toBeNull();
+  });
+
+  it("draws a pinned sender's initial on that person's colour in the avatar text colour (#2199)", () => {
+    const sender = "@carol:example.invalid";
+    const { container } = render(
+      <PinnedEventsList
+        roomId="!room:example.invalid"
+        pinnedEvents={[
+          {
+            event_id: "$pinned:example.invalid",
+            sender,
+            sender_label: "Carol",
+            body_preview: "Pinned body",
+            redacted: false
+          }
+        ]}
+        canWrite
+        onUnpin={() => undefined}
+      />
+    );
+    const fallback = container.querySelector(".pinned-event-avatar .avatar-fallback");
+    expect(fallback).not.toBeNull();
+    // The same class the account tab, rail button and timeline derive from the id.
+    expect(fallback?.classList.contains(avatarColorClass(sender))).toBe(true);
+    expect(fallback?.textContent).toBe("C");
   });
 
   it("navigates by the owning room and exact event ID from a pinned row", () => {
