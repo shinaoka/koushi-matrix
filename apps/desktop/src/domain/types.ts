@@ -254,6 +254,8 @@ export interface SettingsPatch {
   mcp_allowed_senders?: MentionAllowedSenders;
   /** Marks (a role) or unmarks (`null`) one account as an agent account; app scope. */
   agent_account?: AgentAccountPatch;
+  /** Sets (a list; `[]` admits nobody) or clears (`null`) one agent account's own sender list (D8); app scope. */
+  agent_wake_senders?: AgentWakeSendersPatch;
   media?: MediaSettings;
   timeline?: TimelineSettings;
   sidebar?: SidebarSettings;
@@ -585,8 +587,15 @@ export type RoomWakePolicy = "all" | "mentions" | "none";
 
 export interface AgentAccounts {
   readonly accounts: Readonly<Record<string, AgentAccountRole>>;
+  /** An agent account's own list of senders that may wake it (D8); absent for an account without one. A present list shadows the device-wide allow-list. */
+  readonly wake_senders?: Readonly<Record<string, readonly string[]>>;
   /** Per-room overrides by agent user id; absent when there are none. Read it through `McpProfile.room_wake`, not here. */
   readonly room_wake?: Readonly<Record<string, Readonly<Record<string, RoomWakePolicy>>>>;
+}
+
+export interface AgentWakeSendersPatch {
+  user_id: string;
+  senders: string[] | null;
 }
 
 export interface AgentAccountPatch {
@@ -719,6 +728,10 @@ export interface McpProfile {
   room_wake: McpRoomWake[];
   /** Launch snippets per client, built in Rust and copied verbatim. */
   snippets: McpRegistration[];
+  /** Made by the owner surface's dispatcher (owner-surface stage 4): drawn with a badge. */
+  delegate: boolean;
+  /** The grant template a dispatcher profile was made from. */
+  delegate_template: string | null;
 }
 
 export interface McpRoomWake {
@@ -750,6 +763,86 @@ export type McpProfileGrants = Record<McpNeed, boolean>;
 export type McpCreateProfileOutcome =
   | { kind: "created"; profile_id: string }
   | { kind: "failed"; reason: "invalid_label" | "not_agent_account" | "account_unavailable" | "store_unusable" | "io" };
+
+/** Dispatcher access (owner-surface stage 4). Rust decides every field; no field here is, or ever carries, the delegate secret. */
+export type OwnerSurfaceState = "off" | "on" | "disabled" | "unusable" | "unsupported";
+export type OwnerTemplateName = "worker" | "advisor";
+export type OwnerGrantFlags = Record<McpNeed, boolean>;
+
+export interface OwnerPoolSlot {
+  account_id: string;
+  available: boolean;
+  agent_account: boolean;
+  scope_rooms: string[];
+  held: boolean;
+}
+
+export interface OwnerCandidateSlot {
+  account_id: string;
+  rooms: { room_id: string; name: string }[];
+}
+
+export interface OwnerAuditRow {
+  time_ms: number;
+  method: string;
+  outcome: string;
+  reason: string;
+  caller: "owner" | "dispatcher" | "unauthenticated";
+  credential_id: string | null;
+  peer_uid: number | null;
+}
+
+export interface OwnerSurfaceView {
+  state: OwnerSurfaceState;
+  enabled: boolean;
+  /** The socket is bound right now. */
+  listening: boolean;
+  credential_id: string | null;
+  secret_path: string | null;
+  socket_path: string | null;
+  pool: OwnerPoolSlot[];
+  templates: Record<string, OwnerGrantFlags>;
+  sender_ceiling: Record<string, string[]>;
+  socket_group: number | null;
+  socket_root: string | null;
+  held_slots: string[];
+  dispatcher_profiles: number;
+  audit: { dir: string | null; rows: OwnerAuditRow[]; unreadable: boolean };
+  candidate_slots: OwnerCandidateSlot[];
+  candidate_senders: string[];
+}
+
+/** What the scope form submits; the host validates it against the signed-in agent accounts. */
+export interface OwnerScopeInput {
+  pool: Record<string, string[]>;
+  templates: Record<string, OwnerGrantFlags>;
+  sender_ceiling: Record<string, string[]>;
+  socket_group: number | null;
+}
+
+/** The result of an owner action, with the view read afterwards. `secret` is set only by a fresh credential and is shown once. */
+export interface OwnerActionOutcome {
+  ok: boolean;
+  reason: string | null;
+  secret: string | null;
+  count: number;
+  view: OwnerSurfaceView;
+}
+
+export interface OwnerGrantChange {
+  profile_id: string;
+  label: string;
+  account_id: string;
+  template: string;
+  from: OwnerGrantFlags;
+  to: OwnerGrantFlags;
+  gained: McpNeed[];
+  lost: McpNeed[];
+}
+
+export type OwnerTemplatePreviewOutcome =
+  | { kind: "preview"; changes: OwnerGrantChange[]; unchanged: number; orphaned: string[]; fingerprint: string }
+  | { kind: "failed"; reason: string };
 
 export type McpRevokeProfileOutcome = "revoked" | "not_found" | "failed";
 

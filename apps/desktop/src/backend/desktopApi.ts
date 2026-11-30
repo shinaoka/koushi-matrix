@@ -42,6 +42,10 @@ import type {
   McpCreateProfileOutcome,
   McpProfileGrants,
   McpRevokeProfileOutcome,
+  OwnerActionOutcome,
+  OwnerScopeInput,
+  OwnerSurfaceView,
+  OwnerTemplatePreviewOutcome,
   McpSetRoomWakeOutcome,
   RoomWakePolicy,
   McpExtensionOutcome,
@@ -171,6 +175,18 @@ export interface DesktopApi {
   createClaudeDesktopExtension(): Promise<McpExtensionOutcome>;
   createAgentProfile(label: string, accountId: string, grants: McpProfileGrants): Promise<McpCreateProfileOutcome>;
   revokeAgentProfile(profileId: string): Promise<McpRevokeProfileOutcome>;
+  /** Dispatcher access (owner-surface stage 4). Owner commands: no capability names them. */
+  getOwnerSurfaceView(): Promise<OwnerSurfaceView>;
+  /** Enables the surface or saves a changed scope; `secret` is set only when this created the credential. */
+  enableOwnerSurface(scope: OwnerScopeInput): Promise<OwnerActionOutcome>;
+  disableOwnerSurface(): Promise<OwnerActionOutcome>;
+  /** Replaces the delegate secret; the new one comes back once in `secret`. */
+  rotateOwnerCredential(): Promise<OwnerActionOutcome>;
+  removeOwnerCredential(): Promise<OwnerActionOutcome>;
+  revokeDispatcherProfiles(): Promise<OwnerActionOutcome>;
+  releaseOwnerSlot(accountId: string): Promise<OwnerActionOutcome>;
+  previewOwnerTemplate(): Promise<OwnerTemplatePreviewOutcome>;
+  applyOwnerTemplate(fingerprint: string): Promise<OwnerActionOutcome>;
   setAgentRoomWake(profileId: string, roomId: string, policy: RoomWakePolicy): Promise<McpSetRoomWakeOutcome>;
   settlementSnapshot(accountTabId?: string): Promise<DesktopSnapshot>;
   resyncSnapshot(accountTabId?: string): Promise<DesktopSnapshot>;

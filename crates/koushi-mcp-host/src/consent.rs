@@ -1683,6 +1683,8 @@ fn read_profile_facts(
                 wake_budget: profile.wake_budget.clone(),
                 allowed_rooms: profile.allowed_rooms.clone(),
                 room_wake: Vec::new(),
+                delegate: profile.is_delegate(),
+                delegate_template: profile.delegate_template_name(),
             }
         })
         .collect()
@@ -1823,6 +1825,8 @@ fn view(inner: &Inner) -> McpAssistantsState {
                 ),
                 over_budget: live.over_budget,
                 room_wake: facts.room_wake.clone(),
+                delegate: facts.delegate,
+                delegate_template: facts.delegate_template.clone(),
                 snippets: launcher_path
                     .map(|launcher| {
                         registration::profile_registrations(

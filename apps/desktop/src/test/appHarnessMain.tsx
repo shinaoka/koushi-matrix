@@ -1615,6 +1615,38 @@ mock.setCommandResponse("create_agent_profile", () => ({
   profile_id: "prof_00112233445566778899aabbccddeeff"
 }));
 mock.setCommandResponse("revoke_agent_profile", () => "revoked");
+// Dispatcher access: the harness never enables it, so the page shows only the enable form.
+const harnessOwnerView = {
+  state: "off",
+  enabled: false,
+  listening: false,
+  credential_id: null,
+  secret_path: null,
+  socket_path: null,
+  pool: [],
+  templates: {},
+  sender_ceiling: {},
+  socket_group: null,
+  socket_root: null,
+  held_slots: [],
+  dispatcher_profiles: 0,
+  audit: { dir: null, rows: [], unreadable: false },
+  candidate_slots: [],
+  candidate_senders: []
+};
+mock.setCommandResponse("get_owner_surface_view", () => harnessOwnerView);
+for (const command of [
+  "enable_owner_surface",
+  "disable_owner_surface",
+  "rotate_owner_credential",
+  "remove_owner_credential",
+  "revoke_dispatcher_profiles",
+  "release_owner_slot",
+  "apply_owner_template"
+]) {
+  mock.setCommandResponse(command, () => ({ ok: false, reason: "io", secret: null, count: 0, view: harnessOwnerView }));
+}
+mock.setCommandResponse("preview_owner_template", () => ({ kind: "failed", reason: "scope_unusable" }));
 mock.setCommandResponse("set_agent_room_wake", () => ({ kind: "applied" }));
 mock.setCommandResponse("answer_mcp_approval", () => "applied");
 mock.setCommandResponse("set_mcp_permission", () => null);

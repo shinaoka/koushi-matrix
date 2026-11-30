@@ -1463,7 +1463,12 @@ normal QA-title mode and cannot change product title semantics.
   Core decides it at feed intake, `ProfileView.room_wake` projects each profile's
   rooms with the policy, and the generic settings commands refuse it; the state carries `profiles` and `agent_accounts`, so
   React neither re-derives the agent-role check nor builds a launch snippet; no
-  capability names these commands, so remote content cannot call them);
+  capability names these commands, so remote content cannot call them; the
+  owner-surface UI's nine commands (`get_owner_surface_view` and the enable,
+  disable, rotate, remove, revoke-all, release-slot and template commands) and
+  `OwnerSurfaceView`, `OwnerActionOutcome` and `TemplatePreview` follow the same
+  rule, `ProfileView.delegate` marks a dispatcher profile, and the delegate
+  secret is in no view, only in the one response of a fresh enable or rotation);
   `register_mcp_client` and `create_claude_desktop_extension` return closed
   outcome DTOs (`McpRegisterOutcome`, `McpExtensionOutcome`).
   React renders that state; it never decides a grant, retries an answer, or

@@ -970,6 +970,90 @@ export type MessageId =
   | "settings.agentProfileFailedAccount"
   | "settings.agentProfileFailedStore"
   | "settings.agentProfileStatusReady"
+  | "settings.dispatcherTitle"
+  | "settings.dispatcherDescription"
+  | "settings.dispatcherLinuxNote"
+  | "settings.dispatcherUnsupported"
+  | "settings.dispatcherUnusable"
+  | "settings.dispatcherBridgeOff"
+  | "settings.dispatcherEnable"
+  | "settings.dispatcherSaveScope"
+  | "settings.dispatcherDisable"
+  | "settings.dispatcherRotate"
+  | "settings.dispatcherRemove"
+  | "settings.dispatcherRefresh"
+  | "settings.dispatcherOffExplain"
+  | "settings.dispatcherRotateExplain"
+  | "settings.dispatcherSecretRegion"
+  | "settings.dispatcherSecretOnce"
+  | "settings.dispatcherSecretCopy"
+  | "settings.dispatcherSecretCopied"
+  | "settings.dispatcherSecretDone"
+  | "settings.dispatcherCredential"
+  | "settings.dispatcherSecretFile"
+  | "settings.dispatcherSocket"
+  | "settings.dispatcherListening"
+  | "settings.dispatcherNotListening"
+  | "settings.dispatcherScopeLegend"
+  | "settings.dispatcherPoolNone"
+  | "settings.dispatcherPoolRooms"
+  | "settings.dispatcherHeld"
+  | "settings.dispatcherReleaseSlot"
+  | "settings.dispatcherReleaseSlotFor"
+  | "settings.dispatcherTemplateLine"
+  | "settings.dispatcherNone"
+  | "settings.dispatcherSocketGroup"
+  | "settings.dispatcherSocketGroupNone"
+  | "settings.dispatcherEditScope"
+  | "settings.dispatcherPoolLegend"
+  | "settings.dispatcherNoCandidates"
+  | "settings.dispatcherTemplateLegend"
+  | "settings.dispatcherCeilingLegend"
+  | "settings.dispatcherAuditTitle"
+  | "settings.dispatcherAuditNone"
+  | "settings.dispatcherAuditTime"
+  | "settings.dispatcherAuditCaller"
+  | "settings.dispatcherAuditRequest"
+  | "settings.dispatcherAuditOutcome"
+  | "settings.dispatcherAuditReason"
+  | "settings.dispatcherCallerOwner"
+  | "settings.dispatcherCallerDispatcher"
+  | "settings.dispatcherCallerUnauthenticated"
+  | "settings.dispatcherAuditNote"
+  | "settings.dispatcherAuditUnreadable"
+  | "settings.dispatcherRevokeAll"
+  | "settings.dispatcherRevokeAllTitle"
+  | "settings.dispatcherRevokeAllExplain"
+  | "settings.dispatcherRevokeAllConfirm"
+  | "settings.dispatcherRemoveTitle"
+  | "settings.dispatcherRemoveExplain"
+  | "settings.dispatcherRemoveConfirm"
+  | "settings.dispatcherApplyTemplate"
+  | "settings.dispatcherPreviewRegion"
+  | "settings.dispatcherPreviewExplain"
+  | "settings.dispatcherPreviewNone"
+  | "settings.dispatcherPreviewApply"
+  | "settings.dispatcherPreviewUnchanged"
+  | "settings.dispatcherPreviewOrphaned"
+  | "settings.dispatcherErrStale"
+  | "settings.dispatcherErrScope"
+  | "settings.dispatcherErrPath"
+  | "settings.dispatcherErrAudit"
+  | "settings.dispatcherErrBind"
+  | "settings.dispatcherErrIo"
+  | "settings.dispatcherBadge"
+  | "settings.dispatcherBadgeTemplate"
+  | "settings.agentSenderLists"
+  | "settings.agentSenderListsShadow"
+  | "settings.agentSenderListsDevice"
+  | "settings.agentSenderListsOwn"
+  | "settings.agentSenderListsUseDevice"
+  | "settings.agentSenderListsRemove"
+  | "settings.agentSenderListsRemoveShort"
+  | "settings.agentSenderListsAdd"
+  | "settings.agentSenderListsAddLabel"
+  | "settings.agentSenderListsEmpty"
+  | "settings.agentSenderListsDispatcher"
   | "settings.agentProfileStatusAccountUnavailable"
   | "settings.agentProfileStatusNotAgentAccount"
   | "settings.agentProfileStatusSecretMissing"
@@ -3450,6 +3534,90 @@ const en: Catalog = {
   "settings.agentProfileFailedAccount": "That account cannot be used for a profile. Choose an agent account that is signed in.",
   "settings.agentProfileFailedStore": "The profile could not be saved. Check disk space and the profile folder, then try again.",
   "settings.agentProfileStatusReady": "Ready",
+  "settings.dispatcherTitle": "Dispatcher access",
+  "settings.dispatcherDescription": "Let a dispatch program on this computer create and manage agent profiles for the agent accounts you choose, through a separate local socket. It is off until you turn it on.",
+  "settings.dispatcherLinuxNote": "Until the command-line owner path (#2109) exists, a headless Linux owner cannot provision this surface; set it up here, in the Koushi window.",
+  "settings.dispatcherUnsupported": "This platform has no dispatcher access: it needs Unix-domain sockets.",
+  "settings.dispatcherUnusable": "The dispatcher access file cannot be used, so nothing here can be changed. Koushi has left it as it is.",
+  "settings.dispatcherBridgeOff": "Turn on “Let AI assistants connect” first: the socket is bound only while it is on.",
+  "settings.dispatcherEnable": "Turn on dispatcher access",
+  "settings.dispatcherSaveScope": "Save scope",
+  "settings.dispatcherDisable": "Turn off dispatcher access",
+  "settings.dispatcherRotate": "Rotate secret",
+  "settings.dispatcherRemove": "Remove secret",
+  "settings.dispatcherRefresh": "Refresh",
+  "settings.dispatcherOffExplain": "Turning it off unbinds the socket. It does not revoke profiles the dispatcher already created; use “Revoke all dispatcher profiles” for that.",
+  "settings.dispatcherRotateExplain": "Rotating gives a new secret at once and ends the dispatcher's connection. There is no overlap, so the dispatcher must read the new secret file.",
+  "settings.dispatcherSecretRegion": "Delegate secret",
+  "settings.dispatcherSecretOnce": "Copy this secret now. Koushi will not show it again; it stays only in the secret file.",
+  "settings.dispatcherSecretCopy": "Copy secret",
+  "settings.dispatcherSecretCopied": "Copied",
+  "settings.dispatcherSecretDone": "I have stored it",
+  "settings.dispatcherCredential": "Credential: {id}",
+  "settings.dispatcherSecretFile": "Secret file: {path}",
+  "settings.dispatcherSocket": "Socket: {path}",
+  "settings.dispatcherListening": "The socket is bound.",
+  "settings.dispatcherNotListening": "The socket is not bound; it is bound when the MCP bridge runs.",
+  "settings.dispatcherScopeLegend": "Current scope",
+  "settings.dispatcherPoolNone": "No accounts in the pool.",
+  "settings.dispatcherPoolRooms": "Rooms in scope: {count}",
+  "settings.dispatcherHeld": "Slot held",
+  "settings.dispatcherReleaseSlot": "Release slot",
+  "settings.dispatcherReleaseSlotFor": "Release slot for {account}",
+  "settings.dispatcherTemplateLine": "{template}: grants {grants}; wake senders {senders}",
+  "settings.dispatcherNone": "none",
+  "settings.dispatcherSocketGroup": "Socket group: {group}",
+  "settings.dispatcherSocketGroupNone": "Socket group: none (only you can open a profile's socket)",
+  "settings.dispatcherEditScope": "Edit scope",
+  "settings.dispatcherPoolLegend": "Accounts the dispatcher may use",
+  "settings.dispatcherNoCandidates": "Mark an account as an agent account first (see Agent accounts above).",
+  "settings.dispatcherTemplateLegend": "Template {template}",
+  "settings.dispatcherCeilingLegend": "Senders that may wake a {template}",
+  "settings.dispatcherAuditTitle": "Recent dispatcher activity",
+  "settings.dispatcherAuditNone": "No requests yet.",
+  "settings.dispatcherAuditTime": "Time",
+  "settings.dispatcherAuditCaller": "Caller",
+  "settings.dispatcherAuditRequest": "Request",
+  "settings.dispatcherAuditOutcome": "Outcome",
+  "settings.dispatcherAuditReason": "Reason",
+  "settings.dispatcherCallerOwner": "Owner",
+  "settings.dispatcherCallerDispatcher": "Dispatcher",
+  "settings.dispatcherCallerUnauthenticated": "Not authenticated",
+  "settings.dispatcherAuditNote": "The audit is append-only: Koushi only adds lines, and the dispatcher has no request that reads or erases it. It lives in {dir}. It holds no message text and no secrets.",
+  "settings.dispatcherAuditUnreadable": "The audit files could not be read.",
+  "settings.dispatcherRevokeAll": "Revoke all dispatcher profiles",
+  "settings.dispatcherRevokeAllTitle": "Revoke all dispatcher profiles?",
+  "settings.dispatcherRevokeAllExplain": "Every profile the dispatcher created stops working now, and each slot is held until you release it, so the dispatcher cannot create it again. This cannot be undone.",
+  "settings.dispatcherRevokeAllConfirm": "Revoke all",
+  "settings.dispatcherRemoveTitle": "Remove the dispatcher secret?",
+  "settings.dispatcherRemoveExplain": "The secret and its credential are deleted and the socket is unbound. Profiles already created keep working until you revoke them.",
+  "settings.dispatcherRemoveConfirm": "Remove",
+  "settings.dispatcherApplyTemplate": "Apply template to dispatcher profiles",
+  "settings.dispatcherPreviewRegion": "Template changes",
+  "settings.dispatcherPreviewExplain": "Applying sets each dispatcher profile's permissions to its template's. Your own profiles are never changed.",
+  "settings.dispatcherPreviewNone": "Every dispatcher profile already matches its template.",
+  "settings.dispatcherPreviewApply": "Apply these changes",
+  "settings.dispatcherPreviewUnchanged": "Already matching: {count}",
+  "settings.dispatcherPreviewOrphaned": "Left alone (template no longer defined): {labels}",
+  "settings.dispatcherErrStale": "The dispatcher profiles changed since you looked. Review the changes again.",
+  "settings.dispatcherErrScope": "Pick agent accounts that are signed in here, and rooms they have joined.",
+  "settings.dispatcherErrPath": "The socket path is too long for this system.",
+  "settings.dispatcherErrAudit": "Koushi could not write the audit, so it changed nothing.",
+  "settings.dispatcherErrBind": "The socket could not be bound.",
+  "settings.dispatcherErrIo": "Koushi could not do that. Nothing was changed.",
+  "settings.dispatcherBadge": "Dispatcher",
+  "settings.dispatcherBadgeTemplate": "Dispatcher · {template}",
+  "settings.agentSenderLists": "Per-account sender lists",
+  "settings.agentSenderListsShadow": "A list set here for an agent account shadows the device-wide list for that account: the device-wide “Added” senders do not apply to it, while the device-wide “Removed” list still wins. An empty own list wakes nobody.",
+  "settings.agentSenderListsDevice": "Uses the device-wide list.",
+  "settings.agentSenderListsOwn": "Give {user} its own list",
+  "settings.agentSenderListsUseDevice": "Use the device-wide list for {user}",
+  "settings.agentSenderListsRemove": "Remove {sender} from {user}",
+  "settings.agentSenderListsRemoveShort": "Remove",
+  "settings.agentSenderListsAdd": "Add sender",
+  "settings.agentSenderListsAddLabel": "Add a sender to {user}'s list",
+  "settings.agentSenderListsEmpty": "The list is empty: nobody wakes this agent.",
+  "settings.agentSenderListsDispatcher": "A dispatcher profile uses this account, so the dispatcher can change this list too; the last writer wins.",
   "settings.agentProfileStatusAccountUnavailable": "Account not signed in",
   "settings.agentProfileStatusNotAgentAccount": "Account is no longer an agent account",
   "settings.agentProfileStatusSecretMissing": "Secret file is missing",
@@ -5968,6 +6136,90 @@ const ja: Catalog = {
   "settings.agentProfileFailedAccount": "このアカウントはプロファイルに使えません。サインイン済みのエージェントアカウントを選んでください。",
   "settings.agentProfileFailedStore": "プロファイルを保存できませんでした。ディスクの空きとプロファイルのフォルダを確認して、もう一度お試しください。",
   "settings.agentProfileStatusReady": "利用可能",
+  "settings.dispatcherTitle": "ディスパッチャーのアクセス",
+  "settings.dispatcherDescription": "この Mac 上のディスパッチプログラムが、選んだエージェントアカウントのプロファイルを、専用のローカルソケット経由で作成・管理できるようにします。オンにするまでは無効です。",
+  "settings.dispatcherLinuxNote": "コマンドライン用のオーナー経路（#2109）ができるまでは、ヘッドレスの Linux オーナーはこの機能を準備できません。Koushi のウィンドウからここで設定してください。",
+  "settings.dispatcherUnsupported": "このプラットフォームにはディスパッチャーのアクセス機能がありません（Unix ドメインソケットが必要です）。",
+  "settings.dispatcherUnusable": "ディスパッチャーのアクセス設定ファイルを使用できないため、ここでは何も変更できません。ファイルはそのままにしてあります。",
+  "settings.dispatcherBridgeOff": "先に「AI アシスタントの接続を許可」をオンにしてください。ソケットはオンの間だけ開かれます。",
+  "settings.dispatcherEnable": "ディスパッチャーのアクセスをオンにする",
+  "settings.dispatcherSaveScope": "範囲を保存",
+  "settings.dispatcherDisable": "ディスパッチャーのアクセスをオフにする",
+  "settings.dispatcherRotate": "シークレットを更新",
+  "settings.dispatcherRemove": "シークレットを削除",
+  "settings.dispatcherRefresh": "再読み込み",
+  "settings.dispatcherOffExplain": "オフにするとソケットを閉じます。ディスパッチャーが作成済みのプロファイルは無効になりません。無効にするには「ディスパッチャーのプロファイルをすべて取り消す」を使います。",
+  "settings.dispatcherRotateExplain": "更新すると新しいシークレットがすぐに発行され、ディスパッチャーの接続は切れます。猶予期間はないため、ディスパッチャーは新しいシークレットファイルを読み直す必要があります。",
+  "settings.dispatcherSecretRegion": "委任シークレット",
+  "settings.dispatcherSecretOnce": "このシークレットを今すぐコピーしてください。Koushi は再表示しません。シークレットファイルにだけ残ります。",
+  "settings.dispatcherSecretCopy": "シークレットをコピー",
+  "settings.dispatcherSecretCopied": "コピーしました",
+  "settings.dispatcherSecretDone": "保管しました",
+  "settings.dispatcherCredential": "認証情報: {id}",
+  "settings.dispatcherSecretFile": "シークレットファイル: {path}",
+  "settings.dispatcherSocket": "ソケット: {path}",
+  "settings.dispatcherListening": "ソケットは開いています。",
+  "settings.dispatcherNotListening": "ソケットは開いていません。MCP ブリッジが動いている間に開かれます。",
+  "settings.dispatcherScopeLegend": "現在の範囲",
+  "settings.dispatcherPoolNone": "プールにアカウントがありません。",
+  "settings.dispatcherPoolRooms": "範囲内のルーム: {count}",
+  "settings.dispatcherHeld": "スロット保留中",
+  "settings.dispatcherReleaseSlot": "スロットを解除",
+  "settings.dispatcherReleaseSlotFor": "{account} のスロットを解除",
+  "settings.dispatcherTemplateLine": "{template}: 権限 {grants}、起動できる送信者 {senders}",
+  "settings.dispatcherNone": "なし",
+  "settings.dispatcherSocketGroup": "ソケットのグループ: {group}",
+  "settings.dispatcherSocketGroupNone": "ソケットのグループ: なし（プロファイルのソケットを開けるのはあなただけ）",
+  "settings.dispatcherEditScope": "範囲を編集",
+  "settings.dispatcherPoolLegend": "ディスパッチャーが使えるアカウント",
+  "settings.dispatcherNoCandidates": "先にアカウントをエージェントアカウントに設定してください（上の「エージェントアカウント」）。",
+  "settings.dispatcherTemplateLegend": "テンプレート {template}",
+  "settings.dispatcherCeilingLegend": "{template} を起動できる送信者",
+  "settings.dispatcherAuditTitle": "ディスパッチャーの最近の操作",
+  "settings.dispatcherAuditNone": "まだリクエストはありません。",
+  "settings.dispatcherAuditTime": "時刻",
+  "settings.dispatcherAuditCaller": "呼び出し元",
+  "settings.dispatcherAuditRequest": "リクエスト",
+  "settings.dispatcherAuditOutcome": "結果",
+  "settings.dispatcherAuditReason": "理由",
+  "settings.dispatcherCallerOwner": "オーナー",
+  "settings.dispatcherCallerDispatcher": "ディスパッチャー",
+  "settings.dispatcherCallerUnauthenticated": "未認証",
+  "settings.dispatcherAuditNote": "監査ログは追記専用です。Koushi は行を追加するだけで、ディスパッチャーには読み取りも消去もできません。保存先は {dir} です。メッセージ本文やシークレットは含まれません。",
+  "settings.dispatcherAuditUnreadable": "監査ログを読み取れませんでした。",
+  "settings.dispatcherRevokeAll": "ディスパッチャーのプロファイルをすべて取り消す",
+  "settings.dispatcherRevokeAllTitle": "ディスパッチャーのプロファイルをすべて取り消しますか？",
+  "settings.dispatcherRevokeAllExplain": "ディスパッチャーが作成したプロファイルはすべて直ちに使えなくなり、各スロットは解除するまで保留されるため、ディスパッチャーは作り直せません。この操作は元に戻せません。",
+  "settings.dispatcherRevokeAllConfirm": "すべて取り消す",
+  "settings.dispatcherRemoveTitle": "ディスパッチャーのシークレットを削除しますか？",
+  "settings.dispatcherRemoveExplain": "シークレットと認証情報を削除し、ソケットを閉じます。作成済みのプロファイルは、取り消すまで引き続き使えます。",
+  "settings.dispatcherRemoveConfirm": "削除",
+  "settings.dispatcherApplyTemplate": "ディスパッチャーのプロファイルにテンプレートを適用",
+  "settings.dispatcherPreviewRegion": "テンプレートによる変更",
+  "settings.dispatcherPreviewExplain": "適用すると、各ディスパッチャープロファイルの権限がそのテンプレートの権限になります。あなた自身のプロファイルは変更されません。",
+  "settings.dispatcherPreviewNone": "すべてのディスパッチャープロファイルは既にテンプレートと一致しています。",
+  "settings.dispatcherPreviewApply": "この変更を適用",
+  "settings.dispatcherPreviewUnchanged": "既に一致: {count}",
+  "settings.dispatcherPreviewOrphaned": "変更なし（テンプレートが未定義）: {labels}",
+  "settings.dispatcherErrStale": "確認した後にディスパッチャーのプロファイルが変わりました。変更内容をもう一度確認してください。",
+  "settings.dispatcherErrScope": "ここでサインイン中のエージェントアカウントと、そのアカウントが参加済みのルームを選んでください。",
+  "settings.dispatcherErrPath": "ソケットのパスがこのシステムでは長すぎます。",
+  "settings.dispatcherErrAudit": "監査ログを書き込めなかったため、何も変更していません。",
+  "settings.dispatcherErrBind": "ソケットを開けませんでした。",
+  "settings.dispatcherErrIo": "実行できませんでした。何も変更していません。",
+  "settings.dispatcherBadge": "ディスパッチャー",
+  "settings.dispatcherBadgeTemplate": "ディスパッチャー · {template}",
+  "settings.agentSenderLists": "アカウントごとの送信者リスト",
+  "settings.agentSenderListsShadow": "ここでエージェントアカウントに設定したリストは、そのアカウントについて端末全体のリストを上書きします。端末全体の「追加」は適用されず、「除外」は引き続き優先されます。空のリストは誰も起こしません。",
+  "settings.agentSenderListsDevice": "端末全体のリストを使用しています。",
+  "settings.agentSenderListsOwn": "{user} に専用リストを設定",
+  "settings.agentSenderListsUseDevice": "{user} に端末全体のリストを使う",
+  "settings.agentSenderListsRemove": "{user} から {sender} を削除",
+  "settings.agentSenderListsRemoveShort": "削除",
+  "settings.agentSenderListsAdd": "送信者を追加",
+  "settings.agentSenderListsAddLabel": "{user} のリストに送信者を追加",
+  "settings.agentSenderListsEmpty": "リストが空です。このエージェントを起こせる人はいません。",
+  "settings.agentSenderListsDispatcher": "このアカウントはディスパッチャーのプロファイルが使っているため、ディスパッチャーもこのリストを変更できます。最後に書いた方が有効です。",
   "settings.agentProfileStatusAccountUnavailable": "アカウントがサインインしていません",
   "settings.agentProfileStatusNotAgentAccount": "アカウントがエージェントアカウントではなくなりました",
   "settings.agentProfileStatusSecretMissing": "シークレットファイルがありません",

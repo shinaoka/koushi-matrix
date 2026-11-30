@@ -25,6 +25,7 @@ mod serve;
 mod store;
 #[cfg(test)]
 mod tests;
+mod view;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -37,6 +38,10 @@ use crate::consent::ConsentBroker;
 use crate::profile_socket;
 use crate::profiles::ProfileSocket;
 pub use store::OwnerSurfaceConfig;
+pub use view::{
+    AuditRowView, AuditView, CandidateRoom, CandidateSlot, GrantChange, GrantFlags,
+    OwnerSurfaceView, PoolSlotView, SurfaceState, TemplatePreview,
+};
 
 /// How long a disable waits for a request that is running.
 const DISABLE_GRACE: Duration = Duration::from_secs(10);
@@ -62,6 +67,9 @@ pub enum OwnerSurfaceError {
     ScopeUnusable,
     /// The mutation audit line could not be written, so nothing was changed.
     AuditUnavailable,
+    /// What the owner was shown is not what would be applied now; nothing was
+    /// changed, and the owner looks again.
+    Stale,
     /// The socket could not be bound.
     BindFailed,
     Io,
@@ -318,6 +326,14 @@ impl OwnerSurface {
             task,
         });
         Ok(())
+    }
+
+    /// Whether the listener is bound.
+    pub(crate) fn is_bound(&self) -> bool {
+        self.bound
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
     }
 
     fn release(&self, entry: Bound) {

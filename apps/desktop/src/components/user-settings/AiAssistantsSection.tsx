@@ -20,6 +20,8 @@ import type {
 import { t } from "../../i18n/messages";
 import { AgentAccountsSection, AllowedSendersSection } from "./AgentAccountsSection";
 import { AgentProfilesSection } from "./AgentProfilesSection";
+import { AgentSenderListsSection } from "./AgentSenderListsSection";
+import { DispatcherAccessSection } from "./DispatcherAccessSection";
 import { mcpAccountId, mcpAccountLabel, useMcpAssistantsState } from "../useMcpAssistantsState";
 import { MCP_ALLOW_ARMING_DELAY_MS, mcpAllowLabel, mcpWantsText, useArmed } from "../McpApprovalDialog";
 
@@ -105,9 +107,16 @@ export function AiAssistantsSection({
           accountTabs={accountTabs}
         />
       ) : null}
+      {state ? <DispatcherAccessSection accountTabs={accountTabs} bridgeRunning={state.bridge === "running"} /> : null}
       <AllowedSendersSection
         allowed={settings.allowed_senders}
         accountTabs={accountTabs}
+        isSaving={isSaving}
+        onUpdateSettings={onUpdateSettings}
+      />
+      <AgentSenderListsSection
+        agentAccounts={agentAccounts}
+        dispatcherAccounts={state ? state.profiles.filter(profile => profile.delegate).map(profile => profile.account_id) : []}
         isSaving={isSaving}
         onUpdateSettings={onUpdateSettings}
       />

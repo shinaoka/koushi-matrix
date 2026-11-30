@@ -227,7 +227,7 @@ pub(crate) fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
 }
 
-fn digest_hex(secret: &str) -> String {
+pub(super) fn digest_hex(secret: &str) -> String {
     Sha256::digest(secret.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -310,6 +310,19 @@ pub(crate) fn rotate_credential(owner_dir: &Path) -> std::io::Result<(Option<Str
     let _ = std::fs::remove_file(credential_path(owner_dir));
     let new = ensure_credential(owner_dir)?;
     Ok((old, new))
+}
+
+/// Deletes the credential row and the secret file (owner path). The caller
+/// has switched the surface off.
+pub(crate) fn remove_credential(owner_dir: &Path) -> std::io::Result<()> {
+    for path in [credential_path(owner_dir), secret_path(owner_dir)] {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// Holds or releases a slot in `scope.json` (owner path, under the broker's

@@ -206,6 +206,13 @@ function ProfileRow({ profile, accountName }: { profile: McpProfile; accountName
         <span className="mcp-approval-icon" aria-hidden="true"><KeyRound size={16} /></span>
         <span className="settings-assistant-identity">
           <strong dir="auto">{profile.label}</strong>
+          {profile.delegate ? (
+            <span className="settings-toggle-description" data-badge="dispatcher">
+              {profile.delegate_template
+                ? t("settings.dispatcherBadgeTemplate", { template: profile.delegate_template })
+                : t("settings.dispatcherBadge")}
+            </span>
+          ) : null}
           <span className="settings-toggle-description" dir="auto">{accountName}</span>
           <span className="settings-toggle-description">{grantNames.join(" · ")}</span>
         </span>

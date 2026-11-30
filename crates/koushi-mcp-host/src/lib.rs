@@ -81,7 +81,11 @@ pub use allowed_rooms::{AllowedRooms, AllowedRoomsView, NarrowingView};
 pub use controller::{CONTROLLER_METHODS, CreatedController};
 pub use grants::{Need, StoreStatus};
 #[cfg(unix)]
-pub use owner_surface::{CreatedOwnerSurface, OwnerSurfaceConfig, OwnerSurfaceError};
+pub use owner_surface::{
+    AuditRowView, AuditView, CandidateRoom, CandidateSlot, CreatedOwnerSurface, GrantChange,
+    GrantFlags, OwnerSurfaceConfig, OwnerSurfaceError, OwnerSurfaceView, PoolSlotView,
+    SurfaceState, TemplatePreview,
+};
 pub use profile_limits::TestLimits;
 pub use profiles::{CreatedProfile, ProfileError, ProfileGrants, ProfileSocket};
 pub use room_wake::{RoomWakeError, RoomWakeView};

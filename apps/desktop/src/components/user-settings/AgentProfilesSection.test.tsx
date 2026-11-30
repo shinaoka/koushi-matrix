@@ -76,6 +76,8 @@ function profile(overrides: Partial<McpProfile> = {}): McpProfile {
       { client: "claude_code", client_name: "claude-code", kind: "command", text: RUST_SNIPPET, config_hint: null, action: null },
       { client: "other", client_name: "my-client", kind: "json", text: "{\"from\":\"rust\"}", config_hint: null, action: null }
     ],
+    delegate: false,
+    delegate_template: null,
     ...overrides
   };
 }

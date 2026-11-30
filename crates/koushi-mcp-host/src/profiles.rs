@@ -172,6 +172,18 @@ impl Profile {
         self.extra.get("delegate_template").and_then(Value::as_str)
     }
 
+    /// `delegate_template` on every platform, for the settings page's badge.
+    pub(crate) fn delegate_template_name(&self) -> Option<String> {
+        self.is_delegate()
+            .then(|| {
+                self.extra
+                    .get("delegate_template")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .flatten()
+    }
+
     /// The restriction a `delegate` row carries, or `None` for any other row.
     /// A delegate row with no list, or an empty one, is `Some(empty)`: the
     /// verdict then refuses every room, never "no restriction".
@@ -977,6 +989,33 @@ pub(crate) fn set_grant(
             return Err(ProfileError::AccountMismatch);
         }
         profile.grants.set(need, allowed);
+        save(data_dir, &loaded.store).map_err(|_| ProfileError::Io)
+    })
+    .map_err(|_| ProfileError::Io)?
+}
+
+/// Replaces all five permissions of a profile at once (owner path: the
+/// owner's "apply template to dispatcher profiles"). The binding never moves.
+#[cfg(unix)]
+pub(crate) fn set_grants(
+    data_dir: &Path,
+    id: &ProfileId,
+    grants: ProfileGrants,
+) -> Result<(), ProfileError> {
+    with_lock(data_dir, || {
+        let mut loaded = load(data_dir);
+        if !loaded.writable() {
+            return Err(ProfileError::StoreUnusable(loaded.status));
+        }
+        let Some(Entry::Profile(profile)) = loaded
+            .store
+            .entries
+            .iter_mut()
+            .find(|entry| matches!(entry, Entry::Profile(profile) if &profile.id == id))
+        else {
+            return Err(ProfileError::NotFound);
+        };
+        profile.grants = grants;
         save(data_dir, &loaded.store).map_err(|_| ProfileError::Io)
     })
     .map_err(|_| ProfileError::Io)?
