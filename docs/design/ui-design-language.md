@@ -123,6 +123,28 @@ Keep the existing CSS-grid shell (`.app-grid`), four columns:
   splitting (future responsive pass — not v1-blocking).
 - Vertical rhythm: 62px header band shared by sidebar/timeline/right panel.
 
+### 4.1 Scroll ownership and edge placement
+
+Two rules. Each came from reports that were one defect in several places
+(#2207, #2209, #2210, #2212): a panel, a menu or the composer slid out of the
+window, and a blank band was left behind.
+
+1. **An element that holds a variable-length list owns its own height and
+   overflow.** It is a clipped box (`min-height: 0`, a `minmax(0, 1fr)` row, or
+   `max-block-size`) around a list with `overflow-y: auto`. If it does not,
+   the document scrolls instead: the nearest overflow ancestor takes the wheel
+   and the focus, and `body`/`.desktop` (`overflow: hidden`) hide the result
+   without stopping it. A box that sits beside content (the composer next to the
+   timeline) gives way in one named part, the list, and keeps every other part
+   at its height.
+2. **An element placed relative to a row flips at the edge of its scroll port.**
+   A popup anchored to a row is drawn in the body-level `FloatingLayer` and
+   placed by `useFloatingPlacement`: on the preferred side when it fits there,
+   on the other side when it fits there, otherwise on the roomier side at a
+   reduced `max-block-size` with its own `overflow-y: auto`. Never position it
+   from inside the row: a row is `contain: layout`, so a popup inside it is
+   painted under every later row. `anchoredListStyle` writes the box.
+
 ## 5. Navigation & menu structure (Element-aligned)
 
 Mirror Element's left-panel structure; map onto existing components.

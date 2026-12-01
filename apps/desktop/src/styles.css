@@ -2781,13 +2781,9 @@ button:disabled {
   grid-row: 3;
 }
 
-/* The reaction emoji picker and the Forward destination list are not listed
-   here: both render in the body-level floating layer, so neither needs the
-   message list lifted above the sticky timeline navigation. */
-.timeline-scroll:has(.message-action-menu) > .message-list {
-  position: relative;
-  z-index: 12;
-}
+/* The "…" menu, the reaction emoji picker and the Forward destination list are
+   not listed here: all three render in the body-level floating layer, so none
+   of them needs the message list lifted above the sticky timeline navigation. */
 
 .timeline-navigation-bar {
   position: sticky;
@@ -3859,25 +3855,28 @@ button:disabled {
   display: inline-grid;
 }
 
+/* #2212: the "…" menu lives in the body-level floating layer, like the Forward
+   list below. A row is \`contain: layout\`, so a menu positioned from inside it is
+   painted under every later row. The layer owns \`left\`, \`top\`/\`bottom\`, the
+   inline size and an inline \`max-block-size\` taken from the room the anchor
+   leaves on the side it chose; this box scrolls its own rows past that. The
+   padding sits on the inner list, so the measured content is the whole box. */
 .message-action-menu {
-  position: absolute;
-  z-index: 40;
+  position: fixed;
+  z-index: 80;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 12px 32px rgb(15 23 42 / 16%);
+}
+
+.message-action-menu-list {
   display: grid;
   min-width: 156px;
   padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  box-shadow: 0 12px 32px rgb(15 23 42 / 16%);
-  inset-inline-end: 0;
-}
-
-.message-action-menu.is-above {
-  inset-block-end: 28px;
-}
-
-.message-action-menu.is-below {
-  inset-block-start: 28px;
 }
 
 /* #2078: the Forward destination list lives in the body-level floating layer.
@@ -5324,11 +5323,13 @@ button.reply-quote-thumbnail:focus-visible {
   white-space: nowrap;
 }
 
+/* #2212: drawn in the body-level floating layer (a row is \`contain: layout\`, so a
+   list inside it was painted under every later row). The layer owns the
+   position, the inline size and \`max-block-size\`; #2111's cap is the ceiling,
+   and the names scroll here past it. */
 .reaction-tooltip {
-  position: absolute;
+  position: fixed;
   z-index: var(--receipt-tooltip-z-index);
-  inset-inline-start: 0;
-  inset-block-end: calc(100% + var(--receipt-tooltip-offset-block));
   min-inline-size: var(--receipt-tooltip-min-inline-size);
   max-inline-size: min(
     var(--receipt-tooltip-max-inline-size),
@@ -5344,17 +5345,9 @@ button.reply-quote-thumbnail:focus-visible {
   font-size: var(--receipt-tooltip-font-size);
   font-weight: 600;
   line-height: 1.35;
-  opacity: 0;
-  pointer-events: none;
-  /* #2111: a group can name up to `REACTION_SENDER_PREVIEW_LIMIT` people. The
-     box wraps and then scrolls instead of growing over the timeline. */
   max-block-size: min(40vh, 220px);
   overflow-y: auto;
-  transform: translateY(var(--receipt-tooltip-translate-block));
-  transition:
-    opacity var(--motion-tooltip-duration) ease,
-    transform var(--motion-tooltip-duration) ease;
-  visibility: hidden;
+  overscroll-behavior: contain;
   white-space: normal;
 }
 
@@ -5366,27 +5359,6 @@ button.reply-quote-thumbnail:focus-visible {
 
 .reaction-pill:hover {
   background: var(--surface-hover);
-}
-
-/* #2111: the pane clips its rows, so a tall tooltip flips below the chip when the
-   space above it cannot hold the box (`placeReactionTooltip`). */
-.reaction-tooltip-below {
-  inset-block-end: auto;
-  inset-block-start: calc(100% + var(--receipt-tooltip-offset-block));
-  transform: translateY(calc(-1 * var(--receipt-tooltip-translate-block)));
-}
-
-.reaction-pill:hover .reaction-tooltip,
-.reaction-pill:focus .reaction-tooltip,
-.reaction-pill:focus-visible .reaction-tooltip,
-.reaction-pill-shell:hover .reaction-tooltip,
-.reaction-pill-shell:focus-within .reaction-tooltip {
-  opacity: 1;
-  /* The visible box takes the wheel so its overflow can be read; a press inside
-     it is stopped by the chip's own handler. */
-  pointer-events: auto;
-  transform: translateY(0);
-  visibility: visible;
 }
 
 .reaction-pill:focus-visible {
@@ -6057,9 +6029,15 @@ button.message-media-type-tile:focus-visible .message-media-type-overlay {
   position: relative;
 }
 
+/* #2209: the room list is an anchored list in the floating layer, like
+   \`.message-forward-menu\`. The layer owns the box (\`left\`, \`top\`/\`bottom\`,
+   the inline size and \`max-block-size\`); the rows past that cap scroll here,
+   so the viewer behind it never does. */
 .media-viewer-forward-menu {
-  inset-block-start: 0;
-  inset-inline-end: calc(100% + 8px);
+  position: fixed;
+  z-index: 80;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .media-viewer-menu-item {
@@ -6151,6 +6129,32 @@ mark {
 
 .composer.is-editor-only {
   margin: 0;
+}
+
+/* #2210: the composer owns its height. \`.main-pane\` keeps the timeline at a floor
+   and gives the rest to the composer; a content-sized composer would then run
+   past the pane's bottom edge, with the Send row below the window, as soon as
+   the mention list opened over a long draft. The composer may shrink below its
+   content, and two parts give way, each scrolling its own content: the list
+   (to a floor, first) and the text area (to its own \`min-block-size\`). The
+   toolbar and the button row keep their height, so Send stays in the window. */
+.composer {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+.composer > * {
+  flex: 0 0 auto;
+}
+
+.composer > .composer-autocomplete {
+  flex: 0 1 auto;
+  min-block-size: var(--composer-autocomplete-min-block-size, 56px);
+}
+
+.composer > .composer-inline-editor {
+  flex: 0 1 auto;
 }
 
 .composer-sending-as {
@@ -6405,6 +6409,7 @@ mark {
   display: grid;
   gap: 4px;
   max-height: 240px;
+  overscroll-behavior: contain;
   margin: 8px 10px 0;
   padding: 4px;
   overflow: auto;
