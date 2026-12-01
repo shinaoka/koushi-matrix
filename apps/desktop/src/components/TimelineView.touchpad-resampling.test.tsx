@@ -123,12 +123,22 @@ function setup(touchpadScrollResampling: boolean) {
   };
 }
 
+/**
+ * A wheel event as WebKitGTK delivers it, with the legacy wheelDeltaY (120 per
+ * tick) that jsdom does not model. Touchpad ticks are 40 px.
+ */
+function webkitWheel(deltaY: number, wheelDeltaY = Math.trunc(-3 * deltaY)): WheelEvent {
+  const event = new WheelEvent("wheel", { deltaY, deltaMode: 0, bubbles: true, cancelable: true });
+  Object.defineProperty(event, "wheelDeltaY", { value: wheelDeltaY });
+  return event;
+}
+
 function swipe(timeline: HTMLElement, events: number): { prevented: boolean[]; deltas: number[] } {
   const prevented: boolean[] = [];
   const deltas: number[] = [];
   for (let index = 0; index < events; index += 1) {
     const deltaY = swipeDelta(index);
-    const event = new WheelEvent("wheel", { deltaY, deltaMode: 0, bubbles: true, cancelable: true });
+    const event = webkitWheel(deltaY);
     act(() => {
       timeline.dispatchEvent(event);
     });
@@ -151,14 +161,13 @@ it("resamples a 250 Hz touchpad swipe into even, scaled, user-owned frames", () 
     vi.advanceTimersByTime(300);
   });
 
-  // The first delta proves nothing yet and scrolls natively; the timeline owns
-  // every later one.
-  expect(prevented[0]).toBe(false);
-  expect(prevented.slice(1).every(Boolean)).toBe(true);
+  // WebKitGTK marks every touchpad delta precise: the timeline owns the whole
+  // gesture, first delta included.
+  expect(prevented.every(Boolean)).toBe(true);
 
-  // Chromium's distance for the resampled part of the swipe.
-  const resampledInput = deltas.slice(1).reduce((sum, delta) => sum + delta, 0);
-  expect(view.scrollTop - before).toBeCloseTo(resampledInput * TOUCHPAD_SCROLL.speed, 0);
+  // Chromium's distance for the swipe.
+  const input = deltas.reduce((sum, delta) => sum + delta, 0);
+  expect(view.scrollTop - before).toBeCloseTo(input * TOUCHPAD_SCROLL.speed, 0);
 
   // The mounted window follows the reader (the point of the in-frame commit):
   // `scrollTop - paddingTop` is the one overscan screen of rows mounted above the
@@ -192,10 +201,11 @@ it("leaves touchpad input to the browser when resampling is off", () => {
   expect(prevented.some(Boolean)).toBe(false);
 });
 
-it("leaves whole-pixel wheel input to the browser", () => {
+it("leaves a fast mouse-wheel spin to the browser, fractional notches included", () => {
   const view = setup(true);
+  // One notch in a 729 px WebKitGTK window: 1.5 ticks of pow(729, 2/3) = 81 px.
   for (let index = 0; index < 10; index += 1) {
-    const event = new WheelEvent("wheel", { deltaY: -40, deltaMode: 0, bubbles: true, cancelable: true });
+    const event = webkitWheel(-121.5, 180);
     act(() => {
       view.timeline.dispatchEvent(event);
     });
@@ -210,12 +220,7 @@ it("stops a glide when a jump takes the viewport", () => {
   const view = setup(true);
   // A flick: fractional deltas ramping up at 4 ms.
   for (let index = 0; index < 12; index += 1) {
-    const event = new WheelEvent("wheel", {
-      deltaY: -(15 + index * 3.5) - 0.3,
-      deltaMode: 0,
-      bubbles: true,
-      cancelable: true
-    });
+    const event = webkitWheel(-(15 + index * 3.5) - 0.3);
     act(() => {
       view.timeline.dispatchEvent(event);
       vi.advanceTimersByTime(4);

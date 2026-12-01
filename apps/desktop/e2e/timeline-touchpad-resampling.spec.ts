@@ -173,14 +173,10 @@ test("a WebKitGTK touchpad swipe moves Chromium's distance as the reader's own s
     return;
   }
 
-  // The timeline owns the gesture once two fractional deltas arrive at
-  // touchpad cadence (a slow timer may delay that by an event or two).
-  const owned = result.prevented.filter(Boolean).length;
-  expect(owned).toBeGreaterThanOrEqual(40);
-  const ownedInput = result.deltas.reduce(
-    (sum, delta, index) => sum + (result.prevented[index] ? delta : 0),
-    0
-  );
+  // Every delta carries WebKitGTK's touchpad wheelDeltaY: the timeline owns
+  // the whole gesture, however the harness timers space it.
+  expect(result.prevented.every(Boolean)).toBe(true);
+  const input = result.deltas.reduce((sum, delta) => sum + delta, 0);
 
   // Chromium's distance on screen (scrolling up moves content down). Rows
   // mounting next to the tracked one settle its offset by a few pixels (3.9 px
@@ -189,7 +185,7 @@ test("a WebKitGTK touchpad swipe moves Chromium's distance as the reader's own s
   // which the jsdom component test pins to under a pixel.
   expect(result.rowSettled).not.toBeNull();
   const moved = result.rowSettled! - result.rowBefore;
-  const expected = -ownedInput * SPEED;
+  const expected = -input * SPEED;
   expect(Math.abs(moved - expected)).toBeLessThanOrEqual(Math.max(3, expected * 0.015));
 
   // Per-frame evenness is pinned by the resampler unit test and the jsdom

@@ -3,10 +3,18 @@ import { describe, expect, it } from "vitest";
 import {
   TOUCHPAD_SCROLL,
   TouchpadScrollResampler,
+  isPreciseWheelDelta,
   touchpadScrollResamplingEnabled
 } from "./touchpadScrollResampler";
 
 const FRAME_MS = 1000 / 60;
+
+/** WebKitGTK's wheelDeltaY for a precise delta: 120 per 40 px tick, truncated. */
+const preciseWheelDelta = (deltaY: number) => Math.trunc(-3 * deltaY);
+
+/** Offer a touchpad delta as WebKitGTK delivers it. */
+const touchpad = (resampler: TouchpadScrollResampler, deltaY: number, now: number) =>
+  resampler.wheel(deltaY, now, preciseWheelDelta(deltaY));
 
 type Run = { steps: number[]; consumed: number; native: number; inputSum: number };
 
@@ -30,7 +38,7 @@ function drive(
     while (nextEvent < events && startMs + nextEvent * intervalMs <= frameAt) {
       const deltaY = deltaAt(nextEvent);
       run.inputSum += deltaY;
-      if (resampler.wheel(deltaY, startMs + nextEvent * intervalMs) === "resample") run.consumed += 1;
+      if (touchpad(resampler, deltaY, startMs + nextEvent * intervalMs) === "resample") run.consumed += 1;
       else run.native += 1;
       nextEvent += 1;
     }
@@ -63,10 +71,9 @@ describe("TouchpadScrollResampler", () => {
     const resampler = new TouchpadScrollResampler();
     const run = drive(resampler, 100, slowSwipeDelta);
     const total = run.steps.reduce((sum, step) => sum + step, 0);
-    // Only the first event goes native (gesture detection); the rest is scaled.
-    expect(run.native).toBe(1);
-    const resampledInput = run.inputSum - slowSwipeDelta(0);
-    expect(total).toBeCloseTo(resampledInput * TOUCHPAD_SCROLL.speed, 0);
+    // Every touchpad delta is scaled, the first one included.
+    expect(run.native).toBe(0);
+    expect(total).toBeCloseTo(run.inputSum * TOUCHPAD_SCROLL.speed, 0);
     // A slow release does not glide: Chromium did not fling these.
     expect(resampler.active).toBe(false);
   });
@@ -99,15 +106,6 @@ describe("TouchpadScrollResampler", () => {
     expect(glideStart).toBeLessThan(releasePerFrame * TOUCHPAD_SCROLL.flingVelocityScale * 1.2);
   });
 
-  it("leaves whole-pixel wheel input (mouse notches, test drivers) to the browser", () => {
-    const resampler = new TouchpadScrollResampler();
-    const run = drive(resampler, 10, () => -120, { intervalMs: 4 });
-    expect(run.consumed).toBe(0);
-    expect(run.steps.every((step) => step === 0)).toBe(true);
-    expect(resampler.wheel(-2, 5000)).toBe("native");
-    expect(resampler.wheel(-20, 5004)).toBe("native");
-  });
-
   // A mouse wheel as WebKitGTK 2.54 delivers it (measured on a Logitech G304
   // under KDE Wayland, 729 px window): each notch is 1.5 ticks of
   // pow(729, 2/3) = 81 px, so deltaY 121.5 and wheelDeltaY -180. A fast spin
@@ -118,7 +116,7 @@ describe("TouchpadScrollResampler", () => {
     6, 8, 177, 10, 7, 7, 6, 8, 171, 12, 8, 7, 6, 6, 7, 173, 11, 7, 7, 7, 7, 7, 600, 650, 700
   ];
 
-  it("leaves fractional mouse-wheel notches to the browser, however fast they come", () => {
+  it("leaves mouse-wheel notches to the browser, however fast they come", () => {
     const resampler = new TouchpadScrollResampler();
     let t = 1000;
     const decisions = [resampler.wheel(NOTCH.deltaY, t, NOTCH.wheelDeltaY)];
@@ -131,7 +129,7 @@ describe("TouchpadScrollResampler", () => {
     expect(resampler.active).toBe(false);
   });
 
-  it("does not carry touchpad memory into a mouse notch, and a notch stops a glide", () => {
+  it("leaves a mouse notch native right after a touchpad gesture, and the notch stops the glide", () => {
     const flick = (index: number) => -(15 + index * 3.5) - 0.3;
     const resampler = new TouchpadScrollResampler();
     drive(resampler, 12, flick, { tailMs: 150 });
@@ -143,32 +141,18 @@ describe("TouchpadScrollResampler", () => {
     expect(resampler.wheel(-NOTCH.deltaY, t + 6, -NOTCH.wheelDeltaY)).toBe("native");
   });
 
-  it("still resamples touchpad deltas that carry WebKitGTK's 40 px tick", () => {
-    // Precise deltas are 40 px per tick and wheelDeltaY is 120 per tick,
-    // truncated: a recorded 10.65625 px delta came with wheelDeltaY -31.
-    const resampler = new TouchpadScrollResampler();
-    let resampled = 0;
-    for (let index = 0; index < 40; index += 1) {
-      const deltaY = slowSwipeDelta(index);
-      if (resampler.wheel(deltaY, 1000 + index * 4, Math.trunc(-3 * deltaY)) === "resample") resampled += 1;
-    }
-    expect(resampled).toBe(39);
-    expect(resampler.wheel(10.65625, 1000 + 40 * 4, -31)).toBe("resample");
+  it("owns a touchpad gesture from its first delta, whole-pixel or not", () => {
+    const fractional = new TouchpadScrollResampler();
+    expect(touchpad(fractional, -3.4, 1000)).toBe("resample");
+    const whole = new TouchpadScrollResampler();
+    expect(touchpad(whole, -4, 1000)).toBe("resample");
   });
 
-  it("needs a second fractional delta at touchpad cadence to start", () => {
+  it("leaves events without WebKitGTK's wheelDeltaY to the browser", () => {
     const resampler = new TouchpadScrollResampler();
-    expect(resampler.wheel(-3.4, 1000)).toBe("native");
-    // Too slow for a touchpad stream: still native.
-    expect(resampler.wheel(-3.4, 1100)).toBe("native");
-    expect(resampler.wheel(-3.4, 1104)).toBe("resample");
-  });
-
-  it("takes a fractional delta soon after a touchpad gesture as the touchpad", () => {
-    const resampler = new TouchpadScrollResampler();
-    drive(resampler, 100, slowSwipeDelta);
+    expect(resampler.wheel(-3.4, 1000, undefined)).toBe("native");
+    expect(resampler.wheel(-3.4, 1004, undefined)).toBe("native");
     expect(resampler.active).toBe(false);
-    expect(resampler.wheel(-2.7, 1000 + 100 * 4 + 300)).toBe("resample");
   });
 
   it("stops a glide on a reverse swipe and boosts it on a same-direction flick", () => {
@@ -176,7 +160,7 @@ describe("TouchpadScrollResampler", () => {
     const reverse = new TouchpadScrollResampler();
     drive(reverse, 12, flick, { tailMs: 150 });
     expect(reverse.active).toBe(true);
-    reverse.wheel(3.3, 2000);
+    touchpad(reverse, 3.3, 2000);
     const afterReverse = reverse.frame(2016.7);
     expect(afterReverse.step).toBeGreaterThanOrEqual(0);
 
@@ -219,5 +203,27 @@ describe("touchpadScrollResamplingEnabled", () => {
     expect(touchpadScrollResamplingEnabled("macos", macWebKit)).toBe(false);
     expect(touchpadScrollResamplingEnabled("windows", chromiumLinux)).toBe(false);
     expect(touchpadScrollResamplingEnabled(undefined, webkitGtk)).toBe(false);
+  });
+});
+
+describe("isPreciseWheelDelta", () => {
+  it("tells WebKitGTK's touchpad deltas from mouse-wheel ticks", () => {
+    // Touchpad pairs recorded from WebKitGTK 2.54.3 (deltaY, wheelDeltaY).
+    for (const [deltaY, wheelDeltaY] of [
+      [8.484375, -25],
+      [10.65625, -31],
+      [25.46875, -76],
+      [0.59375, -1],
+      [0.203125, 0],
+      [-3.546875, 10]
+    ]) {
+      expect(isPreciseWheelDelta(deltaY, wheelDeltaY)).toBe(true);
+    }
+    // A G304 notch (1.5 ticks of 81 px), a whole-pixel notch (1.5 ticks of
+    // 80 px) and a high-resolution wheel's quarter tick (81 px step).
+    expect(isPreciseWheelDelta(121.5, -180)).toBe(false);
+    expect(isPreciseWheelDelta(-120, 180)).toBe(false);
+    expect(isPreciseWheelDelta(20.25, -30)).toBe(false);
+    expect(isPreciseWheelDelta(-3.4, undefined)).toBe(false);
   });
 });
