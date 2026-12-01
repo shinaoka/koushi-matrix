@@ -791,6 +791,37 @@ describe("ContextualRightPanel pinned messages under the send lock", () => {
     expect(onUnpinPinnedEvent).not.toHaveBeenCalled();
   });
 
+  // #2207: more pins than fit must scroll inside the panel, not overflow it.
+  // jsdom has no layout, so this pins the structure the stylesheet bounds
+  // (styles.contract.test.ts asserts the overflow rules on these classes).
+  test("keeps many pins in one list inside the clipped pinned section", () => {
+    const base = pinnedSnapshot();
+    const interactions = base.state.domain.room_interactions[room.room_id];
+    const many = Array.from({ length: 30 }, (_, index) => ({
+      ...interactions.pinned_events[0],
+      event_id: `$pin-${index}:example.invalid`,
+      body_preview: `Pin number ${index}`
+    }));
+    const snapshot = {
+      ...base,
+      state: {
+        ...base.state,
+        domain: {
+          ...base.state.domain,
+          room_interactions: {
+            [room.room_id]: { ...interactions, pinned_events: many }
+          }
+        }
+      }
+    } as unknown as DesktopSnapshot;
+    const { container } = renderPanel({ mode: "pinned", snapshot });
+
+    const section = container.querySelector(".thread-pane > .pinned-events");
+    const list = section?.querySelector(":scope > .pinned-events-list");
+    expect(section).not.toBeNull();
+    expect(list?.querySelectorAll(".pinned-event")).toHaveLength(30);
+  });
+
   test("offers unpin again once the lock clears", () => {
     const onUnpinPinnedEvent = vi.fn();
     renderPanel({
