@@ -2910,8 +2910,24 @@ button:disabled {
   text-transform: uppercase;
 }
 
+/* #2207: the pinned list scrolls inside its own box, the way the Threads and
+   Files panels do (.threads-list-panel / .threads-list: a clipped grid panel
+   whose list row is bounded and overflow-y: auto). Without the clip the section
+   overflowed the pane's minmax(0, 1fr) row, so focusing a pin scrolled the
+   window's overflow-hidden ancestors instead of the list. */
+.pinned-events {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+  overflow: hidden;
+}
+
 .pinned-events-list {
   display: grid;
+  align-content: start;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .pinned-event {
