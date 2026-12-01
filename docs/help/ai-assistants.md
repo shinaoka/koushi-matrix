@@ -402,11 +402,11 @@ A client loops like this:
 
 An empty result means no new row arrived during the wait, not that the account
 was not mentioned before the feed existed. Koushi starts recording at the feed's
-creation, so history from before then is not replayed. Only
-`m.mentions.user_ids` is read from a message body: an `@room` mention and a
-legacy body mention are not entries, and an edit that adds a mention is skipped.
-A message that could not be decrypted when it arrived is not retried when its
-key arrives.
+creation, so older history is not replayed; a few minutes of clock slack are
+allowed. For explicit mentions, only `m.mentions.user_ids` is read from a
+message body: an `@room` mention and a legacy body mention are not entries, and
+an edit that adds a mention is skipped. A message that could not be decrypted
+when it arrived is not retried when its key arrives.
 
 A sender outside **Who an agent answers** never becomes a row. The list does not
 stop the assistant from reading that sender's messages through the other read
