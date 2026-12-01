@@ -2323,8 +2323,12 @@ UI responsibilities:
   WebKitGTK delivers touchpad deltas at the touchpad's own rate with no frame
   alignment, scaling or fling, so frames move unevenly and a swipe travels less
   than in Chromium. A gesture is a stream of fractional pixel-mode deltas at
-  touchpad cadence; whole-pixel wheels, Ctrl+wheel, horizontal input and a
-  gesture that starts over a nested scroller that can still move stay native.
+  touchpad cadence; mouse-wheel input stays native, as do Ctrl+wheel,
+  horizontal input and a gesture that starts over a nested scroller that can
+  still move. A mouse notch is told apart by its tick size, not by whole pixels:
+  WebKitGTK scales touchpad ticks by a fixed 40 px and wheel ticks by a
+  window-height step, so a notch can be fractional (121.5 px) and arrive at
+  touchpad cadence during a fast spin.
   Each resampled step and each fling step is genuine wheel intent, marked
   through the same input path as a wheel event before the page moves. A
   non-transaction viewport write (jump, live edge, room restore, edit reveal),

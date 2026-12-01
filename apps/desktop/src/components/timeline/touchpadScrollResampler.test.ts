@@ -108,6 +108,54 @@ describe("TouchpadScrollResampler", () => {
     expect(resampler.wheel(-20, 5004)).toBe("native");
   });
 
+  // A mouse wheel as WebKitGTK 2.54 delivers it (measured on a Logitech G304
+  // under KDE Wayland, 729 px window): each notch is 1.5 ticks of
+  // pow(729, 2/3) = 81 px, so deltaY 121.5 and wheelDeltaY -180. A fast spin
+  // sends notches 3-14 ms apart, in bursts about 170 ms apart.
+  const NOTCH = { deltaY: 121.5, wheelDeltaY: -180 };
+  const MEASURED_SPIN_GAPS_MS = [
+    573, 704, 714, 736, 599, 516, 478, 50, 429, 37, 438, 40, 5015, 14, 10, 7, 6, 5, 6, 3, 6, 6, 193, 9, 7, 6, 4, 6, 6,
+    6, 8, 177, 10, 7, 7, 6, 8, 171, 12, 8, 7, 6, 6, 7, 173, 11, 7, 7, 7, 7, 7, 600, 650, 700
+  ];
+
+  it("leaves fractional mouse-wheel notches to the browser, however fast they come", () => {
+    const resampler = new TouchpadScrollResampler();
+    let t = 1000;
+    const decisions = [resampler.wheel(NOTCH.deltaY, t, NOTCH.wheelDeltaY)];
+    for (const gap of MEASURED_SPIN_GAPS_MS) {
+      t += gap;
+      decisions.push(resampler.wheel(NOTCH.deltaY, t, NOTCH.wheelDeltaY));
+      expect(resampler.frame(t + 1).step).toBe(0);
+    }
+    expect(decisions.filter((decision) => decision === "resample")).toHaveLength(0);
+    expect(resampler.active).toBe(false);
+  });
+
+  it("does not carry touchpad memory into a mouse notch, and a notch stops a glide", () => {
+    const flick = (index: number) => -(15 + index * 3.5) - 0.3;
+    const resampler = new TouchpadScrollResampler();
+    drive(resampler, 12, flick, { tailMs: 150 });
+    expect(resampler.active).toBe(true);
+    const t = 1000 + 12 * 4 + 150;
+    expect(resampler.wheel(-NOTCH.deltaY, t, -NOTCH.wheelDeltaY)).toBe("native");
+    expect(resampler.active).toBe(false);
+    expect(resampler.frame(t + FRAME_MS).step).toBe(0);
+    expect(resampler.wheel(-NOTCH.deltaY, t + 6, -NOTCH.wheelDeltaY)).toBe("native");
+  });
+
+  it("still resamples touchpad deltas that carry WebKitGTK's 40 px tick", () => {
+    // Precise deltas are 40 px per tick and wheelDeltaY is 120 per tick,
+    // truncated: a recorded 10.65625 px delta came with wheelDeltaY -31.
+    const resampler = new TouchpadScrollResampler();
+    let resampled = 0;
+    for (let index = 0; index < 40; index += 1) {
+      const deltaY = slowSwipeDelta(index);
+      if (resampler.wheel(deltaY, 1000 + index * 4, Math.trunc(-3 * deltaY)) === "resample") resampled += 1;
+    }
+    expect(resampled).toBe(39);
+    expect(resampler.wheel(10.65625, 1000 + 40 * 4, -31)).toBe("resample");
+  });
+
   it("needs a second fractional delta at touchpad cadence to start", () => {
     const resampler = new TouchpadScrollResampler();
     expect(resampler.wheel(-3.4, 1000)).toBe("native");

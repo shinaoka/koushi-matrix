@@ -4626,7 +4626,10 @@ export const TimelineView = memo(function TimelineView({
       // belongs on the curve. Fall back to now if the clocks disagree.
       const now = performance.now();
       const inputTime = Math.abs(now - event.timeStamp) < 1000 ? event.timeStamp : now;
-      if (resampler.wheel(event.deltaY, inputTime) !== "resample") return;
+      // WebKit keeps the legacy wheelDeltaY (not in the DOM typings); it tells a
+      // mouse-wheel notch from touchpad input.
+      const { wheelDeltaY } = event as WheelEvent & { wheelDeltaY?: number };
+      if (resampler.wheel(event.deltaY, inputTime, wheelDeltaY) !== "resample") return;
       event.preventDefault();
       if (frame === null) frame = window.requestAnimationFrame(runFrame);
     };

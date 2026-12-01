@@ -87,6 +87,23 @@ function isFractional(value: number): boolean {
 }
 
 /**
+ * Whether WebKitGTK reports this delta as a mouse-wheel tick rather than
+ * precise (touchpad) input. WebKitGTK (GTK3, `webkitWebViewBaseScrollEvent`)
+ * scales precise deltas by a fixed 40 px per tick and mouse-wheel ticks by
+ * pow(view height, 2/3) px, and exposes the ticks as the legacy `wheelDeltaY`
+ * (120 per tick, truncated). A touchpad delta therefore has
+ * wheelDeltaY = -3 × deltaY; a mouse notch does not (1.5 ticks of 81 px in a
+ * 729 px window: deltaY 121.5, wheelDeltaY -180). Notches are fractional
+ * whenever that step is odd, so a fractional delta alone is not the touchpad.
+ * An event without `wheelDeltaY` (another engine, a synthetic event) or a
+ * sub-tick delta that truncates to 0 says nothing either way.
+ */
+export function isMouseWheelTick(deltaY: number, wheelDeltaY: number | undefined): boolean {
+  if (!wheelDeltaY) return false;
+  return Math.abs(wheelDeltaY + 3 * deltaY) > 1.5;
+}
+
+/**
  * Turns WebKitGTK touchpad wheel deltas into evenly spaced per-frame scroll
  * steps, scaled and followed by a fling, to match Chromium. Pure: the caller
  * supplies times, applies the steps and reports when a step could not move.
@@ -107,11 +124,19 @@ export class TouchpadScrollResampler {
   }
 
   /**
-   * Offer one vertical pixel-mode wheel delta. "resample" means the caller
-   * must prevent the default scroll; this resampler now owns the movement.
+   * Offer one vertical pixel-mode wheel delta with the event's legacy
+   * `wheelDeltaY`. "resample" means the caller must prevent the default
+   * scroll; this resampler now owns the movement.
    */
-  wheel(deltaY: number, now: number): TouchpadWheelDecision {
+  wheel(deltaY: number, now: number, wheelDeltaY?: number): TouchpadWheelDecision {
     if (deltaY === 0) return this.samples.length > 0 ? "resample" : "native";
+    if (isMouseWheelTick(deltaY, wheelDeltaY)) {
+      // A mouse wheel scrolls natively; turning it stops a glide, as in
+      // Chromium, and ends the touchpad memory.
+      this.cancel();
+      this.lastTouchpadT = Number.NEGATIVE_INFINITY;
+      return "native";
+    }
     if (this.samples.length === 0) {
       if (!this.startsTouchpadGesture(deltaY, now)) {
         this.pendingNative = { t: now, deltaY };

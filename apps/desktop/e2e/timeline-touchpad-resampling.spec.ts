@@ -10,7 +10,7 @@
  * `linux` platform, so WebKit resamples and Chromium stays native.
  *
  * A real touchpad cannot be driven headlessly; the swipe is a stream of
- * synthetic fractional wheel deltas. WebKit clamps nested timers, so the
+ * synthetic fractional wheel deltas carrying WebKitGTK's touchpad wheelDeltaY. WebKit clamps nested timers, so the
  * stream runs at a uniform 8 ms (a real touchpad sends every ~4 ms).
  */
 import { expect, test, type Page } from "@playwright/test";
@@ -144,7 +144,10 @@ function swipeUp(page: Page): Promise<SwipeResult> {
     const deltas: number[] = [];
     for (let index = 0; index < 45; index += 1) {
       const deltaY = -(5.3 + 0.6 * Math.sin(index * 1.7));
-      const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY, deltaMode: 0 });
+      // WebKitGTK reports a touchpad delta's ticks (40 px each) as the legacy
+      // wheelDeltaY, 120 per tick, truncated.
+      const init = { bubbles: true, cancelable: true, deltaY, deltaMode: 0, wheelDeltaY: Math.trunc(-3 * deltaY) };
+      const event = new WheelEvent("wheel", init as WheelEventInit);
       container.dispatchEvent(event);
       prevented.push(event.defaultPrevented);
       deltas.push(deltaY);
@@ -198,4 +201,26 @@ test("a WebKitGTK touchpad swipe moves Chromium's distance as the reader's own s
   // content after it settles.
   expect(result.rowLater).not.toBeNull();
   expect(Math.abs(result.rowLater! - result.rowSettled!)).toBeLessThanOrEqual(1);
+});
+
+test("a fast mouse-wheel spin stays native even when its notches are fractional", async ({
+  page,
+  browserName
+}) => {
+  await openSeededTimeline(page, 400);
+  const result = await page.evaluate(() => {
+    const container = document.querySelector<HTMLElement>("[data-testid=timeline-view]")!;
+    // One G304 notch as WebKitGTK delivers it in a 729 px window: 1.5 ticks
+    // of pow(729, 2/3) = 81 px. A fast spin sends notches 3-14 ms apart;
+    // dispatched back to back here, faster still.
+    return Array.from({ length: 8 }, () => {
+      const init = { bubbles: true, cancelable: true, deltaY: -121.5, deltaMode: 0, wheelDeltaY: 180 };
+      const event = new WheelEvent("wheel", init as WheelEventInit);
+      container.dispatchEvent(event);
+      return { prevented: event.defaultPrevented, wheelDeltaY: (event as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY };
+    });
+  });
+  expect(result.map((event) => event.prevented)).toEqual(Array(8).fill(false));
+  // The engine keeps the legacy tick count the timeline tells the devices apart by.
+  if (browserName === "webkit") expect(result.every((event) => event.wheelDeltaY === 180)).toBe(true);
 });
