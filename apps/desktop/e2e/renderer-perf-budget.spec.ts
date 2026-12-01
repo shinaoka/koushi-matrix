@@ -407,14 +407,11 @@ test.describe("resampled touchpad scroll", () => {
         };
         requestAnimationFrame(sample);
         for (let index = 0; index < frames; index += 1) {
-          container.dispatchEvent(
-            new WheelEvent("wheel", {
-              bubbles: true,
-              cancelable: true,
-              deltaY: -(5.3 + 0.6 * Math.sin(index * 1.7)),
-              deltaMode: 0
-            })
-          );
+          const deltaY = -(5.3 + 0.6 * Math.sin(index * 1.7));
+          // A touchpad delta as WebKitGTK delivers it: wheelDeltaY is its
+          // ticks (40 px each) x 120, truncated.
+          const init = { bubbles: true, cancelable: true, deltaY, deltaMode: 0, wheelDeltaY: Math.trunc(-3 * deltaY) };
+          container.dispatchEvent(new WheelEvent("wheel", init as WheelEventInit));
           await sleep(8);
         }
         await sleep(300);
