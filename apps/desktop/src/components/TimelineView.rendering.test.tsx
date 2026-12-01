@@ -50,6 +50,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/// #2212: the who-reacted list is drawn in the floating layer while its chip is
+/// hovered or focused, so a test reads it after pointing at the chip.
+function hoverFirstReaction(): void {
+  const shell = document.querySelector(".reaction-pill-shell");
+  expect(shell).not.toBeNull();
+  act(() => {
+    fireEvent.pointerEnter(shell!);
+  });
+}
+
 describe("TimelineView", () => {
 
   it.each(["en", "ja"] as const)("renders content-policy notices and replacement navigation in %s", async (locale) => {
@@ -1122,6 +1132,9 @@ describe("TimelineView", () => {
 
     await waitFor(() => {
       expect(screen.getByText("😢")).toBeTruthy();
+    });
+    hoverFirstReaction();
+    await waitFor(() => {
       expect(screen.getByText("Ken Alias and Satoshi reacted with 😢")).toBeTruthy();
     });
   });
@@ -1179,6 +1192,10 @@ describe("TimelineView", () => {
     });
 
     await waitFor(() => {
+      expect(document.querySelector(".reaction-pill-shell")).not.toBeNull();
+    });
+    hoverFirstReaction();
+    await waitFor(() => {
       expect(screen.getByText("Xuanzhe Xia reacted with 👍")).toBeTruthy();
     });
   });
@@ -1234,6 +1251,10 @@ describe("TimelineView", () => {
       });
     });
 
+    await waitFor(() => {
+      expect(document.querySelector(".reaction-pill-shell")).not.toBeNull();
+    });
+    hoverFirstReaction();
     await waitFor(() => {
       // Five reactors, five names: no "N more" behind a cap the renderer cannot
       // see past.

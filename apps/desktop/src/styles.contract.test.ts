@@ -310,23 +310,43 @@ describe("styles.css token system", () => {
     expect(css).not.toMatch(/text-align:\s*(?:left|right)\b/);
   });
 
-  test("timeline message action menus open toward the upper inline-start side", () => {
-    const baseBlock = selectorBlock(".message-action-menu");
-    expect(baseBlock).toContain("inset-inline-end: 0;");
-    const aboveBlock = selectorBlock(".message-action-menu.is-above");
-    expect(aboveBlock).toContain("inset-block-end: 28px;");
-    const belowBlock = selectorBlock(".message-action-menu.is-below");
-    expect(belowBlock).toContain("inset-block-start: 28px;");
-    expect(baseBlock).not.toContain("inset-block-end");
+  test("the row's \"…\" menu is a bounded scroll box in the floating layer (#2212)", () => {
+    const block = selectorBlock(".message-action-menu");
+    // Viewport-fixed: a row is `contain: layout`, so a menu positioned from inside
+    // it is painted under every later row.
+    expect(block).toContain("position: fixed;");
+    expect(block).toContain("overflow-y: auto;");
+    expect(block).toContain("overscroll-behavior: contain;");
+    // One owner for the box: the layer writes the position and the size.
+    expect(block).not.toContain("inline-size");
+    expect(block).not.toContain("inset-");
+    expect(css).not.toContain(".message-action-menu.is-above");
+    expect(css).not.toContain(".message-action-menu.is-below");
   });
 
-  test("timeline message action menus can stack above sticky timeline navigation", () => {
-    const block = selectorBlock(".timeline-scroll:has(.message-action-menu) > .message-list");
-    expect(block).toContain("position: relative;");
-    expect(block).toContain("z-index: 12;");
-    // The reaction emoji picker and the Forward destination list render in the
-    // body-level floating layer, so neither needs the message list lifted.
+  test("timeline message action menus no longer lift the message list", () => {
+    // The "…" menu, the reaction emoji picker and the Forward destination list
+    // render in the body-level floating layer, so none needs the message list
+    // lifted above the sticky timeline navigation.
+    expect(css).not.toContain(".timeline-scroll:has(.message-action-menu)");
     expect(css).not.toContain(":has(.message-action-menu, .message-forward-menu, .timeline-reaction-emoji-picker)");
+  });
+
+  test("the image viewer's Forward list is a bounded scroll box in the floating layer (#2209)", () => {
+    const block = lastSelectorBlock(".media-viewer-forward-menu");
+    expect(block).toContain("position: fixed;");
+    expect(block).toContain("overflow-y: auto;");
+    expect(block).toContain("overscroll-behavior: contain;");
+    expect(block).not.toContain("inset-");
+  });
+
+  test("the composer owns its height so the mention list cannot push it off the window (#2210)", () => {
+    expect(css).toMatch(/\n\.composer \{[^}]*display: flex;[^}]*min-block-size: 0;[^}]*\}/);
+    // Every part keeps its height; only the list gives way, and it scrolls.
+    expect(selectorBlock(".composer > *")).toContain("flex: 0 0 auto;");
+    expect(selectorBlock(".composer > .composer-autocomplete")).toContain("flex: 0 1 auto;");
+    expect(selectorBlock(".composer > .composer-inline-editor")).toContain("flex: 0 1 auto;");
+    expect(lastSelectorBlock(".composer-autocomplete")).toContain("overflow: auto;");
   });
 
   test("the Forward destination list is a bounded scroll box (#2078)", () => {
@@ -672,7 +692,8 @@ describe("styles.css token system", () => {
     ]);
     // #314: the reader popup is a viewport-fixed floating panel, so offset and
     // the hover transition tokens no longer belong to this block. The tokens
-    // stay defined because `.reaction-tooltip` is still a row-local popup.
+    // stay defined for `.reaction-tooltip`, which is a floating-layer list too
+    // since #2212 and takes its offset from the placement resolver.
     // #2098: the width cap is this block's own now — the popup is sized from
     // its content (`inline-size: max-content`) up to these two tokens.
     const readerPopupBlock = selectorBlock(".receipt-tooltip");
@@ -693,10 +714,11 @@ describe("styles.css token system", () => {
     ]) {
       expect(readerPopupBlock).not.toContain(rowLocalOnly);
     }
-    expectBlockUses(selectorBlock(".reaction-tooltip"), [
-      "--receipt-tooltip-offset-block",
-      "--receipt-tooltip-min-inline-size"
-    ]);
+    const reactionList = selectorBlock(".reaction-tooltip");
+    expectBlockUses(reactionList, ["--receipt-tooltip-min-inline-size"]);
+    // #2212: viewport-fixed in the floating layer, bounded, scrolling its names.
+    expect(reactionList).toContain("position: fixed;");
+    expect(reactionList).toContain("overflow-y: auto;");
   });
 
   test("hover actions float over the row instead of the timestamp flow", () => {

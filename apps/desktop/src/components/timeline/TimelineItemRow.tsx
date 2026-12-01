@@ -23,7 +23,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type CSSProperties,
   type FormEvent,
   type MouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -43,9 +42,12 @@ import { contextMenuItems } from "../../domain/contextMenus";
 import { MESSAGE_PLACEHOLDER_PATTERN, t, type MessageId } from "../../i18n/messages";
 import { menuTabTarget, onMenuKeyDown } from "../ContextMenuSurface";
 import {
+  FORWARD_LIST_COMFORTABLE_BLOCK_SIZE_PX,
+  FORWARD_LIST_INLINE_SIZE_PX,
+  FORWARD_LIST_PREFERRED_BLOCK_SIZE_PX,
   FloatingLayer,
-  useFloatingPlacement,
-  type FloatingPlacementResult
+  anchoredListStyle,
+  useFloatingPlacement
 } from "../floatingLayer";
 import { LazyEmojiPicker } from "../LazyEmojiPicker";
 import { Tooltip } from "../Tooltip";
@@ -239,42 +241,11 @@ function selectedRangeText(selection: Selection): string {
   return parts.join("\n");
 }
 
-/// The Forward destination list (#2078): a column wide enough for a room name,
-/// as tall as the space its anchor leaves, and scrollable past that. The cap is
-/// what a large window is allowed to use; a side counts as roomy from
-/// `FORWARD_LIST_COMFORTABLE_BLOCK_SIZE_PX`, so a message near the bottom edge
-/// opens the list upwards instead of showing three rows of it.
-const FORWARD_LIST_INLINE_SIZE_PX = 240;
-const FORWARD_LIST_PREFERRED_BLOCK_SIZE_PX = 640;
-const FORWARD_LIST_COMFORTABLE_BLOCK_SIZE_PX = 240;
+/// How long the who-reacted list outlives the pointer leaving its chip (#2212).
+const REACTION_TOOLTIP_CLOSE_DELAY_MS = 120;
 
-/**
- * Position the destination list at a resolved placement.
- *
- * The list is content-sized (a shorter list must not draw an empty box), so an
- * `above` box anchors its block-end edge: the resolver's `top` assumes a box
- * exactly `blockSize` tall and would otherwise float a short list far away from
- * the item that opened it. The titlebar-safe and viewport clamping stay in the
- * resolver; this only pins the edge that must not move.
- */
-export function forwardListStyle(
-  resolved: FloatingPlacementResult | null
-): CSSProperties | undefined {
-  if (!resolved) {
-    // Not hidden: the layer resolves the placement in a layout effect, so the
-    // first commit never reaches the screen, and a hidden panel cannot take the
-    // focus that opening it asks for.
-    return undefined;
-  }
-  return {
-    inlineSize: `${resolved.inlineSize}px`,
-    left: `${resolved.left}px`,
-    maxBlockSize: `${resolved.blockSize}px`,
-    ...(resolved.placement === "above"
-      ? { bottom: `${window.innerHeight - (resolved.top + resolved.blockSize)}px` }
-      : { top: `${resolved.top}px` })
-  };
-}
+/// The Forward list's box is the shared anchored-list box (#2078, #2209).
+export const forwardListStyle = anchoredListStyle;
 
 /**
  * Whether any part of a Forward row is inside the box that scrolls it (#2078).
@@ -613,7 +584,6 @@ function TimelineItemRowView({
   const [isForwardMenuOpen, setForwardMenuOpen] = useState(false);
   const forwardMenuItemRef = useRef<HTMLDivElement>(null);
   const forwardMenuListRef = useRef<HTMLDivElement>(null);
-  const [actionMenuPlacement, setActionMenuPlacement] = useState<"above" | "below">("above");
   const [revealedSpoilers, setRevealedSpoilers] = useState<ReadonlySet<string>>(
     () => new Set()
   );
@@ -636,9 +606,16 @@ function TimelineItemRowView({
   // clips its rows (`.message-list { overflow: hidden }`, #2078), so a box above
   // a chip near the pane's top edge is cut off. Flip it below when the space
   // above the chip cannot hold it.
-  const [tooltipBelow, setTooltipBelow] = useState(false);
+  // #2212: the who-reacted list is drawn in the body-level layer, so a later row
+  // can never paint over it. One list is open at a time: the chip it belongs to.
+  const [openReactionTooltip, setOpenReactionTooltip] = useState<string | null>(null);
+  const reactionTooltipAnchorRef = useRef<HTMLElement | null>(null);
+  const reactionTooltipRef = useRef<HTMLSpanElement>(null);
+  const reactionTooltipCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const actionMenuControlRef = useRef<HTMLDivElement>(null);
   const actionMenuTriggerRef = useRef<HTMLButtonElement>(null);
+  const actionMenuListRef = useRef<HTMLDivElement>(null);
+  const actionMenuContentRef = useRef<HTMLDivElement>(null);
   const firstActionMenuItemRef = useRef<HTMLButtonElement>(null);
   const requestedLinkPreviewsRef = useRef<Set<string>>(new Set());
 
@@ -688,6 +665,49 @@ function TimelineItemRowView({
     placement: "below"
   });
 
+  const reactionTooltipPlacement = useFloatingPlacement({
+    align: "start",
+    anchorRef: reactionTooltipAnchorRef,
+    contentRef: reactionTooltipRef,
+    enabled: openReactionTooltip !== null,
+    placement: "above"
+  });
+
+  useEffect(() => {
+    if (openReactionTooltip === null) {
+      return undefined;
+    }
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        setOpenReactionTooltip(null);
+      }
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [openReactionTooltip]);
+
+  useEffect(
+    () => () => {
+      if (reactionTooltipCloseTimerRef.current !== null) {
+        clearTimeout(reactionTooltipCloseTimerRef.current);
+      }
+    },
+    []
+  );
+
+  // #2212: the "…" menu is a viewport-placed panel in the body layer too. A row
+  // is `contain: layout`, so a menu positioned from inside it is painted under
+  // every later row. The resolver asks both sides of the anchor: above when the
+  // menu fits there, below when it fits there, else the roomier side at a
+  // reduced height, and the box scrolls its own rows past that.
+  const actionMenuPlacement = useFloatingPlacement({
+    align: "end",
+    anchorRef: actionMenuControlRef,
+    contentRef: actionMenuContentRef,
+    enabled: isActionMenuOpen,
+    placement: "above"
+  });
+
   // A submenu takes the focus, so ↓/↑ work without a pointer and Escape can
   // return to the item that opened it. A layout effect, so the focus lands
   // inside the same commit that inserted the panel: the click that opened it
@@ -712,6 +732,7 @@ function TimelineItemRowView({
       if (
         !control ||
         control.contains(event.target as Node) ||
+        actionMenuListRef.current?.contains(event.target as Node) ||
         forwardMenuListRef.current?.contains(event.target as Node)
       ) {
         return;
@@ -869,14 +890,6 @@ function TimelineItemRowView({
     onDownloadMedia(roomId, eventId);
   }, [eventId, onDownloadMedia, roomId]);
   const openActionMenu = useCallback(() => {
-    const control = actionMenuControlRef.current;
-    if (control) {
-      const controlRect = control.getBoundingClientRect();
-      const panelTop =
-        control.closest<HTMLElement>(".main-pane")?.getBoundingClientRect().top ?? 0;
-      const availableAbove = controlRect.top - panelTop;
-      setActionMenuPlacement(availableAbove < 180 ? "below" : "above");
-    }
     setReactionPickerOpen(false);
     setForwardMenuOpen(false);
     setActionMenuOpen((current) => !current);
@@ -1317,21 +1330,24 @@ function TimelineItemRowView({
       openReactionSenders(reactionKey, anchor);
     }, REACTION_LONG_PRESS_MS);
   }
-  function placeReactionTooltip(event: React.SyntheticEvent<HTMLElement>) {
-    const shell = event.currentTarget;
-    const tooltip = shell.querySelector(".reaction-tooltip");
-    const pane = shell.closest(".message-list");
-    if (!(tooltip instanceof HTMLElement) || pane === null) return;
-    const roomAbove = shell.getBoundingClientRect().top - pane.getBoundingClientRect().top;
-    // `offsetHeight` is the capped, laid-out height even while the box is only
-    // `visibility: hidden`, so this measures what the reader would be shown.
-    const below = tooltip.offsetHeight > roomAbove;
-    setTooltipBelow((current) => (current === below ? current : below));
+  /** The pointer crosses a gap between the chip and the list, so closing waits a beat. */
+  function cancelReactionTooltipClose() {
+    if (reactionTooltipCloseTimerRef.current !== null) {
+      clearTimeout(reactionTooltipCloseTimerRef.current);
+      reactionTooltipCloseTimerRef.current = null;
+    }
   }
-  /** The tooltip's own scroll offset is stale after a move, so it starts at the top. */
-  function resetReactionTooltipScroll(event: React.SyntheticEvent<HTMLElement>) {
-    const tooltip = event.currentTarget.querySelector(".reaction-tooltip");
-    if (tooltip instanceof HTMLElement) tooltip.scrollTop = 0;
+  function showReactionTooltip(event: React.SyntheticEvent<HTMLElement>, pillKey: string) {
+    cancelReactionTooltipClose();
+    reactionTooltipAnchorRef.current = event.currentTarget;
+    setOpenReactionTooltip(pillKey);
+  }
+  function scheduleReactionTooltipClose() {
+    cancelReactionTooltipClose();
+    reactionTooltipCloseTimerRef.current = setTimeout(() => {
+      reactionTooltipCloseTimerRef.current = null;
+      setOpenReactionTooltip(null);
+    }, REACTION_TOOLTIP_CLOSE_DELAY_MS);
   }
   /**
    * A touch pointer is captured implicitly, so sliding off the chip never fires
@@ -1540,19 +1556,36 @@ function TimelineItemRowView({
         )}
       </Tooltip>
       {isActionMenuOpen ? (
+        <FloatingLayer>
         <div
-          className={`message-action-menu is-${actionMenuPlacement}`}
+          ref={actionMenuListRef}
+          className="message-action-menu"
           role="menu"
           aria-label={t("timeline.messageActions")}
+          style={forwardListStyle(actionMenuPlacement)}
           onKeyDown={(event) => {
             if (event.key === "Escape") {
               event.preventDefault();
               closeActionMenu();
               return;
             }
+            if (event.key === "Tab") {
+              // The menu is in the body-level layer, so the browser's Tab walk
+              // never visits its rows in document order: walk it here, and
+              // leave the menu at either end.
+              event.preventDefault();
+              const next = menuTabTarget(event.currentTarget, event.shiftKey);
+              if (next) {
+                next.focus();
+              } else {
+                closeActionMenu();
+              }
+              return;
+            }
             onMenuKeyDown(event, event.currentTarget);
           }}
         >
+          <div ref={actionMenuContentRef} className="message-action-menu-list">
           {senderAliasTarget ? (
             <button
               ref={firstActionMenuItemRef}
@@ -1709,7 +1742,9 @@ function TimelineItemRowView({
               ) : null}
             </div>
           ) : null}
+          </div>
         </div>
+        </FloatingLayer>
       ) : null}
     </div>
   ) : null;
@@ -2007,35 +2042,44 @@ function TimelineItemRowView({
                         cancelReactionLongPress();
                         openReactionSenders(reaction.key, event.currentTarget);
                       }}
-                      onFocus={(event) => {
-                        resetReactionTooltipScroll(event);
-                        placeReactionTooltip(event);
+                      onFocus={(event) => showReactionTooltip(event, pillKey)}
+                      onBlur={(event) => {
+                        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                          scheduleReactionTooltipClose();
+                        }
                       }}
                       onPointerDown={(event) => startReactionLongPress(event, reaction.key)}
-                      onPointerEnter={(event) => {
-                        resetReactionTooltipScroll(event);
-                        placeReactionTooltip(event);
-                      }}
+                      onPointerEnter={(event) => showReactionTooltip(event, pillKey)}
                       onPointerMove={trackReactionLongPress}
                       onPointerUp={cancelReactionLongPress}
                       onPointerCancel={cancelReactionLongPress}
-                      onPointerLeave={cancelReactionLongPress}
+                      onPointerLeave={() => {
+                        cancelReactionLongPress();
+                        scheduleReactionTooltipClose();
+                      }}
                     >
                       {pill}
                     </span>
                   );
-                  const tooltip = reactionTooltip ? (
-                    <span
-                      className={`reaction-tooltip${tooltipBelow ? " reaction-tooltip-below" : ""}`}
-                      role="tooltip"
-                      dir="auto"
-                      // The tooltip scrolls when the list of names outgrows it;
-                      // a press inside it must not toggle the reaction.
-                      onClick={(event) => event.stopPropagation()}
-                    >
-                      {reactionTooltip}
-                    </span>
-                  ) : null;
+                  const tooltip =
+                    reactionTooltip && openReactionTooltip === pillKey ? (
+                      <FloatingLayer>
+                        <span
+                          ref={reactionTooltipRef}
+                          className="reaction-tooltip"
+                          role="tooltip"
+                          dir="auto"
+                          style={forwardListStyle(reactionTooltipPlacement)}
+                          // Entering the list keeps it open; it scrolls when the
+                          // names outgrow it, and a press inside must not toggle
+                          // the reaction.
+                          onPointerEnter={cancelReactionTooltipClose}
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          {reactionTooltip}
+                        </span>
+                      </FloatingLayer>
+                    ) : null;
                   if (!eventId) {
                     return shell(
                       <span

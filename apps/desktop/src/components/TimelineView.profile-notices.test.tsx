@@ -171,7 +171,7 @@ describe("TimelineView profile notices (#2041)", () => {
     // #2041: the read-only menu moves onto the line, so Copy and View source
     // stay reachable without a bar; a state event has no Forward to offer.
     fireEvent.click(scoped.getByRole("button", { name: "Message actions" }));
-    const menu = scoped.getByRole("menu", { name: "Message actions" });
+    const menu = screen.getByRole("menu", { name: "Message actions" });
     expect(within(menu).getByRole("menuitem", { name: "Copy message" })).toBeTruthy();
     expect(within(menu).getByRole("menuitem", { name: "View source" })).toBeTruthy();
     expect(within(menu).queryByRole("menuitem", { name: "Forward message" })).toBeNull();
