@@ -113,6 +113,20 @@ describe("styles.css token system", () => {
     expect(css).toContain("--line: #e5e8ec;");
   });
 
+  test("the pinned list scrolls inside a clipped panel like Threads and Files (#2207)", () => {
+    // Same pattern as .threads-list-panel / .threads-list: a clipped, bounded
+    // panel and an overflow-y: auto list. The clip also keeps focus from
+    // scrolling the window's overflow-hidden ancestors.
+    const panel = lastSelectorBlock(".pinned-events");
+    expect(panel).toMatch(/overflow:\s*hidden/);
+    expect(panel).toMatch(/min-height:\s*0/);
+    expect(panel).toMatch(/grid-template-rows:\s*auto minmax\(0, 1fr\)/);
+    const list = selectorBlock(".pinned-events-list");
+    expect(list).toMatch(/overflow-y:\s*auto/);
+    expect(list).toMatch(/min-height:\s*0/);
+    expect(selectorBlock(".threads-list-panel")).toMatch(/overflow:\s*hidden/);
+  });
+
   test("defines the eight-color avatar palette and fallback classes", () => {
     for (const token of [
       "--avatar-1",
