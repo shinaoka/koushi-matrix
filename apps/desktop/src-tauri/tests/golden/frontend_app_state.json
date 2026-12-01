@@ -1423,6 +1423,7 @@
           ],
           "display_name": "Fixture Space",
           "join_rule": "knockRestricted",
+          "order": "m",
           "parent_side_child_room_ids": [
             "!room:example.invalid",
             "!low-priority-room:example.invalid",
@@ -1588,10 +1589,7 @@
             "icon": "L",
             "name": "Local Space"
           }
-        },
-        "space_order": [
-          "!space:example.invalid"
-        ]
+        }
       },
       "room_address_availability": {
         "availability": "inUse",

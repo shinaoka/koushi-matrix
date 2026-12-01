@@ -163,8 +163,8 @@ pub use room_operations::{
     preview_room_address, query_public_room_directory, random_room_address_suffix, remove_room_tag,
     room_can_send_text_message, room_has_active_member_no_sync, room_is_joined,
     set_room_notification_mode, set_room_tag, set_space_child, set_space_child_suggested,
-    start_direct_message, unpin_event, update_room_member_power_level, update_room_setting,
-    update_space_member_power_level,
+    set_space_order, start_direct_message, unpin_event, update_room_member_power_level,
+    update_room_setting, update_space_member_power_level,
 };
 
 pub use space_children::{

@@ -257,6 +257,7 @@ fn sidebar_badges_include_plain_unread_counts_and_keep_display_semantics() {
         topic: None,
         child_room_ids: vec!["plain".to_owned(), "notified".to_owned()],
         parent_side_child_room_ids: vec!["plain".to_owned(), "notified".to_owned()],
+        order: None,
     }];
     let rooms = vec![
         RoomSummary {
@@ -463,6 +464,7 @@ fn dm_in_multiple_spaces_appears_under_each() {
             topic: None,
             child_room_ids: vec!["room-a".to_owned(), "dm-multi".to_owned()],
             parent_side_child_room_ids: vec!["room-a".to_owned(), "dm-multi".to_owned()],
+            order: None,
         },
         SpaceSummary {
             space_id: "space-b".to_owned(),
@@ -473,6 +475,7 @@ fn dm_in_multiple_spaces_appears_under_each() {
             topic: None,
             child_room_ids: vec!["dm-multi".to_owned()],
             parent_side_child_room_ids: vec!["dm-multi".to_owned()],
+            order: None,
         },
     ];
     let multi_rooms = vec![
@@ -585,6 +588,7 @@ fn sidebar_items_carry_rust_owned_room_and_space_avatars() {
         topic: None,
         child_room_ids: vec!["room-a".to_owned(), "dm-a".to_owned()],
         parent_side_child_room_ids: vec!["room-a".to_owned(), "dm-a".to_owned()],
+        order: None,
     }];
     let rooms = vec![
         RoomSummary {
@@ -1119,6 +1123,7 @@ fn active_sort_prioritizes_attention_before_newer_activity_and_keeps_stable_fall
 fn active_sort_orders_sidebar_rooms_and_dms_in_home_and_active_space() {
     let spaces = vec![SpaceSummary {
         space_id: "space-a".to_owned(),
+        order: None,
         raw_name: None,
         display_name: "Space A".to_owned(),
         avatar: None,
@@ -1645,6 +1650,7 @@ fn default_sidebar_order_is_recent_conversation_order_in_home_and_every_space() 
         topic: None,
         child_room_ids: child_room_ids.clone(),
         parent_side_child_room_ids: child_room_ids,
+        order: None,
     }];
     let mut room_unread = active_sort_room("room-unread", false, &["space-a"], &[], Some(500));
     room_unread.unread_count = 4;

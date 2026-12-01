@@ -223,6 +223,12 @@ pub(crate) enum AccountMessage {
         >,
     },
     Command(AccountCommand),
+    /// AppActor's planned `m.space_order` writes for a Space reorder; RoomActor
+    /// performs them (state-machine canon, "Space rail order").
+    WriteSpaceOrders {
+        request_id: RequestId,
+        writes: Vec<koushi_state::SpaceOrderWrite>,
+    },
     /// `AccountCommand::ExportHistory` with the Rust-resolved catalog locale
     /// Element's `export_date` is formatted in.
     ExportHistory {
@@ -2019,6 +2025,13 @@ impl AccountActor {
                 }
                 AccountMessage::RoomCommand(room_command) => {
                     Box::pin(self.route_room_command(room_command)).await;
+                }
+                AccountMessage::WriteSpaceOrders { request_id, writes } => {
+                    let _ =
+                        Box::pin(self.room_actor.send(
+                            crate::room::RoomMessage::WriteSpaceOrders { request_id, writes },
+                        ))
+                        .await;
                 }
                 AccountMessage::ReadReceiptWindow {
                     source,

@@ -1,5 +1,10 @@
 # Local Space Order Preference Design
 
+> **Superseded (2026-12-01):** Space order now follows each Space's
+> `m.space_order` room account data, as Element does; Koushi keeps no local
+> Space order ledger. See
+> [Space rail order](../../architecture/state-machine.md#space-rail-order).
+
 Date: 2026-08-07
 
 ## Summary

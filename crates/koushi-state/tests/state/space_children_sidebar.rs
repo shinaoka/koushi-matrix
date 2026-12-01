@@ -72,6 +72,7 @@ fn state_with_children(children: Vec<SpaceChildSummary>) -> AppState {
         topic: None,
         child_room_ids: vec!["!joined:example.invalid".to_owned()],
         parent_side_child_room_ids: vec!["!joined:example.invalid".to_owned()],
+        order: None,
     }];
     state.rooms = vec![joined_room("!joined:example.invalid", "Joined Room")];
     state.space_children = SpaceChildrenState {
@@ -619,6 +620,7 @@ fn a_joined_subspace_is_never_in_the_not_joined_lane() {
         topic: None,
         child_room_ids: Vec::new(),
         parent_side_child_room_ids: Vec::new(),
+        order: None,
     });
 
     let sidebar = compose_sidebar_for_state(&state);

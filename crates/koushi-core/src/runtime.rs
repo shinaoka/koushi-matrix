@@ -22,6 +22,7 @@ mod room_activity;
 mod scheduled_send;
 #[cfg(test)]
 mod secure_backup_admission_tests;
+mod space_order;
 
 pub(crate) use crate::executor::AbortOnDrop;
 
@@ -5689,6 +5690,16 @@ impl AppActor {
                             .await;
                         observation.finish(&self.state);
                         return state_changed;
+                    }
+                    // Space rail order is `m.space_order` account data planned
+                    // from AppActor's Space list (state-machine canon, "Space
+                    // rail order"); RoomActor only performs the writes.
+                    koushi_protocol::command::RoomCommand::ReorderSpaces {
+                        request_id,
+                        space_ids,
+                    } => {
+                        let reordered = Box::pin(self.reorder_spaces(request_id, space_ids)).await;
+                        return state_changed || reordered;
                     }
                     _ => {}
                 }

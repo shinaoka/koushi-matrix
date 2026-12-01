@@ -195,8 +195,6 @@ pub struct NavigationState {
     pub space_local_presentations: SpaceLocalPresentations,
     #[serde(default)]
     pub legacy_frontend_preferences_imported: bool,
-    #[serde(default)]
-    pub space_order: Vec<String>,
     /// Legacy non-DM-only memory. Retained so an older build and already
     /// persisted `navigation.v1` payloads keep working; superseded by
     /// `last_selection_by_space_id`.
@@ -225,7 +223,6 @@ impl Default for NavigationState {
             home_selection: HomeSelection::default(),
             space_local_presentations: SpaceLocalPresentations::default(),
             legacy_frontend_preferences_imported: false,
-            space_order: Vec::new(),
             last_room_by_space_id: BTreeMap::new(),
             last_selection_by_space_id: BTreeMap::new(),
             room_scroll_anchors: BTreeMap::new(),
@@ -251,7 +248,6 @@ impl fmt::Debug for NavigationState {
                 "legacy_frontend_preferences_imported",
                 &self.legacy_frontend_preferences_imported,
             )
-            .field("space_order_count", &self.space_order.len())
             .field("last_room_count", &self.last_room_by_space_id.len())
             .field(
                 "last_selection_count",

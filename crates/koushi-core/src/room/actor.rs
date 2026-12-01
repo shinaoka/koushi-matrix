@@ -67,6 +67,11 @@ pub(crate) enum RoomMessage {
     },
     /// Route a `RoomCommand` to the actor.
     Command(RoomCommand),
+    /// Write AppActor's planned `m.space_order` orders as room account data.
+    WriteSpaceOrders {
+        request_id: RequestId,
+        writes: Vec<koushi_state::SpaceOrderWrite>,
+    },
     #[cfg(any(test, feature = "test-hooks"))]
     TestCommand {
         command: RoomCommand,
@@ -870,6 +875,9 @@ impl RoomActor {
                 RoomMessage::MissingSpaceChildLinks { links } => {
                     self.handle_missing_space_child_links(links).await;
                 }
+                RoomMessage::WriteSpaceOrders { request_id, writes } => {
+                    Box::pin(self.handle_write_space_orders(request_id, writes)).await;
+                }
                 RoomMessage::LocalUserAliasesUpdated { aliases } => {
                     self.handle_mention_local_aliases_updated(aliases).await;
                 }
@@ -1302,13 +1310,10 @@ impl RoomActor {
                 // navigation-enrichment ingress; this actor must never project
                 // a selection.
             }
-            RoomCommand::ReorderSpaces {
-                request_id: _,
-                space_ids,
-            } => {
-                // Pure navigation preference: project to reducer; no domain event.
-                // One-shot navigation MUST be delivered reliably (see reduce_reliable).
-                Box::pin(self.reduce_reliable(vec![AppAction::ReorderSpaces { space_ids }])).await;
+            RoomCommand::ReorderSpaces { .. } => {
+                // AppActor plans Space reorders from its own Space list and
+                // sends only the resulting writes (`WriteSpaceOrders`); it never
+                // routes the command here.
             }
             RoomCommand::MarkRoomAsRead {
                 request_id,

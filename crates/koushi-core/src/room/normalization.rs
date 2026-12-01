@@ -31,6 +31,7 @@ pub(super) fn normalize_spaces(snapshot: &koushi_sdk::MatrixRoomListSnapshot) ->
                 // display union so add-existing eligibility stays parent-side
                 // (#1007); it is a subset of `child_room_ids`.
                 parent_side_child_room_ids: space.child_room_ids.clone(),
+                order: space.order.clone(),
             }
         })
         .collect()

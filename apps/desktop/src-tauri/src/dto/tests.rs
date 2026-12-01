@@ -885,6 +885,7 @@ fn frontend_snapshot_serializes_profile_and_summary_avatars() {
         topic: None,
         child_room_ids: vec![],
         parent_side_child_room_ids: vec![],
+        order: None,
     });
     state.rooms.push(RoomSummary {
         display_name_placeholder: None,
@@ -1541,6 +1542,7 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
     // spaces + rooms
     state.spaces.push(SpaceSummary {
         space_id: "!space:example.invalid".to_owned(),
+        order: Some("m".to_owned()),
         raw_name: Some("Fixture Space Canonical Name".to_owned()),
         display_name: "Fixture Space".to_owned(),
         avatar: None,
@@ -1766,7 +1768,6 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
             },
         )])),
         legacy_frontend_preferences_imported: true,
-        space_order: vec!["!space:example.invalid".to_owned()],
         last_room_by_space_id: BTreeMap::from([(
             "!space:example.invalid".to_owned(),
             "!room:example.invalid".to_owned(),

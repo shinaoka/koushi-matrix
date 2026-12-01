@@ -452,7 +452,6 @@ pub fn build_state_delta(
         || previous.navigation.active_room_id != next.navigation.active_room_id
         || previous.navigation.revealed_sidebar_section
             != next.navigation.revealed_sidebar_section
-        || previous.navigation.space_order != next.navigation.space_order
         || previous.navigation.space_local_presentations
             != next.navigation.space_local_presentations
         || previous.settings.values.room_list_sort != next.settings.values.room_list_sort
@@ -659,6 +658,9 @@ fn audit_app_state_delta_slices(state: &AppState) {
         sync_generation: _,
         navigation: _,
         spaces: _,
+        // Echoes are applied to `spaces[*].order` and the Space order, which
+        // the `spaces` slice publishes; the echo map never crosses itself.
+        space_order_echoes: _,
         rooms: _,
         invites: _,
         invite_workflow: _,

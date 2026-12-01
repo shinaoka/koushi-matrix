@@ -34,6 +34,7 @@ fn space(join_rule: Option<RoomJoinRule>) -> SpaceSummary {
         topic: None,
         child_room_ids: Vec::new(),
         parent_side_child_room_ids: Vec::new(),
+        order: None,
     }
 }
 

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel, record};
 use koushi_protocol::event::{CoreEvent, IntentNoOpReason, IntentOutcome};
@@ -225,12 +225,8 @@ impl super::AppActor {
         &mut self,
         action: AppAction,
     ) -> (Vec<AppEffect>, DeferredReducerSideEffects) {
-        let explicit_navigation_preference_mutation = matches!(
-            &action,
-            AppAction::ReorderSpaces { .. }
-                | AppAction::SpaceOrderPreferenceRemoved { .. }
-                | AppAction::NavigationPreferenceUpdated { .. }
-        );
+        let explicit_navigation_preference_mutation =
+            matches!(&action, AppAction::NavigationPreferenceUpdated { .. });
         let composer_draft_transition = composer_draft_transition_policy(&action);
         let destructive_state_before = (composer_draft_transition
             == ComposerDraftTransitionPolicy::Discard)
@@ -358,48 +354,6 @@ impl super::AppActor {
         if composer_draft_session_key(&self.state) != previous_session {
             self.view_scopes.retire_session();
             self.composer_draft_reload_required = true;
-        }
-        if previous_navigation.space_order != self.state.navigation.space_order
-            || explicit_navigation_preference_mutation
-        {
-            let visible_space_ids = self
-                .state
-                .spaces
-                .iter()
-                .map(|space| space.space_id.as_str())
-                .collect::<BTreeSet<_>>();
-            let missing_space_count = self
-                .state
-                .navigation
-                .space_order
-                .iter()
-                .filter(|space_id| !visible_space_ids.contains(space_id.as_str()))
-                .count();
-            let outcome = if explicit_navigation_preference_mutation {
-                if previous_navigation.space_order != self.state.navigation.space_order {
-                    "accepted"
-                } else {
-                    "rejected_or_noop"
-                }
-            } else {
-                "projected"
-            };
-            record(
-                DiagnosticEvent::new(DiagnosticLevel::Debug, "core.space_order", "projected")
-                    .field(DiagnosticField::token("outcome", outcome))
-                    .field(DiagnosticField::count(
-                        "ledger_entries",
-                        self.state.navigation.space_order.len() as u64,
-                    ))
-                    .field(DiagnosticField::count(
-                        "visible_spaces",
-                        self.state.spaces.len() as u64,
-                    ))
-                    .field(DiagnosticField::count(
-                        "missing_space_count",
-                        missing_space_count as u64,
-                    )),
-            );
         }
         let destructive_state_changed = destructive_state_before
             .as_ref()
@@ -554,7 +508,7 @@ impl super::AppActor {
                 == NavigationPersistenceStatus::LoadFailed(key_id.clone());
             if !load_failed || explicit_preference_mutation {
                 if explicit_preference_mutation {
-                    // Space reordering and preference edits stay immediate.
+                    // Preference edits stay immediate.
                     self.persist_navigation(key_id, navigation).await;
                 } else {
                     // Scroll anchors change ~10x/sec while the wheel moves, and
@@ -566,13 +520,9 @@ impl super::AppActor {
                 record(
                     DiagnosticEvent::new(
                         DiagnosticLevel::Warn,
-                        "core.space_order",
+                        "core.navigation_store",
                         "persistence_skipped_after_load_failure",
                     )
-                    .field(DiagnosticField::count(
-                        "ledger_entries",
-                        navigation.space_order.len() as u64,
-                    ))
                     .field(DiagnosticField::boolean(
                         "explicit_preference_mutation",
                         false,

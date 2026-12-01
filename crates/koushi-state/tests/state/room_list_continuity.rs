@@ -25,6 +25,7 @@ fn test_space(space_id: &str) -> SpaceSummary {
         topic: None,
         child_room_ids: Vec::new(),
         parent_side_child_room_ids: Vec::new(),
+        order: None,
     }
 }
 

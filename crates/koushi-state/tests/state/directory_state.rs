@@ -72,6 +72,7 @@ fn space() -> SpaceSummary {
         topic: None,
         child_room_ids: vec![LEFT_ROOM.to_owned()],
         parent_side_child_room_ids: vec![LEFT_ROOM.to_owned()],
+        order: None,
     }
 }
 

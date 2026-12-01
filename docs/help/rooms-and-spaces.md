@@ -23,6 +23,12 @@ contains it, or Home for a room in no Space, rather than assuming it has
 disappeared. The clock button opens the
 [scheduled messages panel](messaging.md#schedule-a-message).
 
+To reorder Spaces in the left rail, drag a Space onto the position you want.
+The order is saved to your Matrix account, so Element and Koushi on your other
+devices show the same order, and a change made there appears here. Spaces you
+have never reordered, in Koushi or Element, follow a fixed order that does not
+depend on their names.
+
 ## Read or change a Space description
 
 When you select a Space that has a description, it appears at the top of the

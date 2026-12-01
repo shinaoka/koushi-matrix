@@ -47,6 +47,7 @@ fn space_badge_equals_the_visible_non_muted_room_counts() {
             "!thread:example.invalid".into(),
         ],
         parent_side_child_room_ids: vec![],
+        order: None,
     };
     let rooms = [
         room("!plain:example.invalid", 2, 0, 0),
@@ -80,6 +81,7 @@ fn muted_room_keeps_local_unread_but_does_not_inflate_space_badge() {
         topic: None,
         child_room_ids: vec!["!muted:example.invalid".into()],
         parent_side_child_room_ids: vec![],
+        order: None,
     };
     let settings = HashMap::from([(
         "!muted:example.invalid".into(),

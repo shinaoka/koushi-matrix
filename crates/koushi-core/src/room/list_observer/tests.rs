@@ -3,7 +3,8 @@ use super::{
     RoomListObservationCommand, additional_room_list_pages, direct_account_data_initial_reason,
     missing_space_child_links, normalize_and_project_entries, project_room_list_snapshot,
     room_list_identity_counts, room_list_projection_admits_authority, room_list_range_is_complete,
-    room_stop_matches_generation, run_live_room_list_observation_with_sources,
+    room_stop_matches_generation, room_updates_require_room_list_projection,
+    run_live_room_list_observation_with_sources,
 };
 
 use crate::direct_message_classification::DirectClassificationState;
@@ -186,6 +187,7 @@ fn missing_space_child_links_detects_parent_only_relationship() {
     let snapshot = MatrixRoomListSnapshot {
         spaces: vec![MatrixRoomListSpace {
             space_id: "!space:example.test".to_owned(),
+            order: None,
             raw_name: None,
             display_name: "My Space".to_owned(),
             avatar_mxc_uri: None,
@@ -230,6 +232,7 @@ fn missing_space_child_links_skips_reciprocal_relationship() {
     let snapshot = MatrixRoomListSnapshot {
         spaces: vec![MatrixRoomListSpace {
             space_id: "!space:example.test".to_owned(),
+            order: None,
             raw_name: None,
             display_name: "My Space".to_owned(),
             avatar_mxc_uri: None,
@@ -1299,6 +1302,7 @@ fn missing_space_child_links_includes_domainless_room_ids() {
     let snapshot = MatrixRoomListSnapshot {
         spaces: vec![MatrixRoomListSpace {
             space_id: "!space:example.test".to_owned(),
+            order: None,
             raw_name: None,
             display_name: "My Space".to_owned(),
             avatar_mxc_uri: None,
@@ -1421,4 +1425,39 @@ async fn live_room_list_projects_each_rooms_own_access_condition() {
         "a non-restricted rule carries no allow-condition claim"
     );
     harness.stop().await;
+}
+
+/// A Space reordered on another device (or in Element) arrives as room
+/// account data only, with no state event; it must still re-project the room
+/// list, or the rail keeps the old order.
+#[test]
+fn space_order_account_data_alone_requires_room_list_projection() {
+    use matrix_sdk_base::sync::{JoinedRoomUpdate, RoomUpdates};
+
+    let update_with = |event_type: &str| {
+        let mut joined = JoinedRoomUpdate::default();
+        joined.account_data.push(
+            serde_json::from_value(serde_json::json!({
+                "type": event_type,
+                "content": { "order": "m" },
+            }))
+            .expect("raw account data"),
+        );
+        let mut updates = RoomUpdates::default();
+        updates.joined.insert(
+            matrix_sdk::ruma::owned_room_id!("!space:example.org"),
+            joined,
+        );
+        updates
+    };
+
+    assert!(room_updates_require_room_list_projection(&update_with(
+        "org.matrix.msc3230.space_order"
+    )));
+    assert!(room_updates_require_room_list_projection(&update_with(
+        "m.space_order"
+    )));
+    assert!(!room_updates_require_room_list_projection(&update_with(
+        "m.fully_read"
+    )));
 }

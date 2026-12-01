@@ -1236,10 +1236,6 @@ impl RoomActor {
         {
             return Err(LeaveFailure::Ack);
         }
-        self.reduce_reliable(vec![AppAction::SpaceOrderPreferenceRemoved {
-            space_id: left_room_id.clone(),
-        }])
-        .await;
         self.reduce_reliable(vec![AppAction::RoomLeftLocally {
             room_id: left_room_id.clone(),
         }])
@@ -1485,6 +1481,37 @@ impl RoomActor {
                 .await;
                 self.emit_failure(request_id, CoreFailure::RoomOperationFailed { kind });
             }
+        }
+    }
+
+    /// Writes each planned `m.space_order`. A failed write ends its echo; the
+    /// rest still run, since each Space's order is independent account data.
+    pub(super) async fn handle_write_space_orders(
+        &self,
+        request_id: RequestId,
+        writes: Vec<koushi_state::SpaceOrderWrite>,
+    ) {
+        let mut first_failure = None;
+        for write in writes {
+            let result = match &self.session {
+                Some(session) => {
+                    koushi_sdk::set_space_order(session, &write.space_id, &write.order)
+                        .await
+                        .map_err(|error| classify_room_error(&error))
+                }
+                None => Err(RoomFailureKind::Sdk),
+            };
+            if let Err(kind) = result {
+                first_failure.get_or_insert(kind);
+                self.reduce_reliable(vec![AppAction::SpaceOrderWriteFailed {
+                    space_id: write.space_id,
+                    order: write.order,
+                }])
+                .await;
+            }
+        }
+        if let Some(kind) = first_failure {
+            self.emit_failure(request_id, CoreFailure::RoomOperationFailed { kind });
         }
     }
 

@@ -9,11 +9,9 @@ use crate::{
 };
 
 use super::{
-    apply_space_order_preference,
     avatar::{collect_known_avatar_thumbnails, preserve_avatar_thumbnail},
-    clear_active_room_for_navigation, is_complete_space_order, is_session_ready,
-    preferred_selection_in_space, recompute_room_list_projection,
-    remember_active_room_for_current_space, reorder_visible_space_order,
+    clear_active_room_for_navigation, is_session_ready, preferred_selection_in_space,
+    recompute_room_list_projection, remember_active_room_for_current_space,
     select_active_room_for_navigation,
 };
 
@@ -96,8 +94,6 @@ pub(crate) fn handle_navigation_loaded(
 
     let previous_active_space_id = state.navigation.active_space_id.clone();
     state.navigation = normalize_navigation_state(navigation);
-    super::normalize_space_order_preference(&mut state.navigation.space_order);
-    apply_space_order_preference(&mut state.spaces, &state.navigation.space_order);
     let space_changed = previous_active_space_id != state.navigation.active_space_id;
     let space_members_changed = space_changed
         && super::space_members::handle_selected(state, state.navigation.active_space_id.clone());
@@ -496,43 +492,73 @@ fn select_space(
     effects
 }
 
-pub(crate) fn handle_reorder_spaces(
+pub(crate) fn handle_space_order_writes_requested(
     state: &mut AppState,
-    space_ids: Vec<String>,
+    writes: Vec<crate::SpaceOrderWrite>,
 ) -> Vec<AppEffect> {
     if !is_session_ready(state) {
         return Vec::new();
     }
 
-    if !is_complete_space_order(&state.spaces, &space_ids) {
+    let mut changed = false;
+    for write in writes {
+        let Some(space) = state
+            .spaces
+            .iter_mut()
+            .find(|space| space.space_id == write.space_id)
+        else {
+            continue;
+        };
+        // A Space already showing an echo keeps the synced order its first
+        // write replaced: sync still carries that value until a write lands.
+        let replaced = state
+            .space_order_echoes
+            .get(&write.space_id)
+            .map_or_else(|| space.order.clone(), |echo| echo.replaced.clone());
+        space.order = Some(write.order.clone());
+        state.space_order_echoes.insert(
+            write.space_id,
+            crate::SpaceOrderEcho {
+                order: write.order,
+                replaced,
+            },
+        );
+        changed = true;
+    }
+    if !changed {
         return Vec::new();
     }
-
-    if !reorder_visible_space_order(&mut state.navigation.space_order, &state.spaces, &space_ids) {
-        return Vec::new();
-    }
-    apply_space_order_preference(&mut state.spaces, &state.navigation.space_order);
+    crate::sort_spaces_by_order(&mut state.spaces);
     vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
 }
 
-pub(crate) fn handle_space_order_preference_removed(
+pub(crate) fn handle_space_order_write_failed(
     state: &mut AppState,
     space_id: String,
+    order: String,
 ) -> Vec<AppEffect> {
-    if !is_session_ready(state) {
+    // A failure for an order the echo no longer shows (a later drag replaced
+    // it) changes nothing.
+    if state
+        .space_order_echoes
+        .get(&space_id)
+        .map(|echo| &echo.order)
+        != Some(&order)
+    {
         return Vec::new();
     }
-
-    let previous_len = state.navigation.space_order.len();
-    state
-        .navigation
-        .space_order
-        .retain(|candidate| candidate != &space_id);
-    if state.navigation.space_order.len() == previous_len {
-        return Vec::new();
+    let echo = state
+        .space_order_echoes
+        .remove(&space_id)
+        .expect("echo checked above");
+    if let Some(space) = state
+        .spaces
+        .iter_mut()
+        .find(|space| space.space_id == space_id)
+    {
+        space.order = echo.replaced;
     }
-
-    apply_space_order_preference(&mut state.spaces, &state.navigation.space_order);
+    crate::sort_spaces_by_order(&mut state.spaces);
     vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
 }
 

@@ -69,6 +69,7 @@ fn navigation_state() -> AppState {
                 topic: None,
                 child_room_ids: vec![SPACE_ROOM.to_owned()],
                 parent_side_child_room_ids: vec![SPACE_ROOM.to_owned()],
+                order: None,
             },
             koushi_state::SpaceSummary {
                 space_id: EMPTY_SPACE.to_owned(),
@@ -79,6 +80,7 @@ fn navigation_state() -> AppState {
                 topic: None,
                 child_room_ids: Vec::new(),
                 parent_side_child_room_ids: Vec::new(),
+                order: None,
             },
         ],
         ..AppState::default()

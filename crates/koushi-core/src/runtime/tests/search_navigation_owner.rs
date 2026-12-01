@@ -969,6 +969,7 @@ async fn cancelling_restores_the_previous_space_and_room() {
             topic: None,
             child_room_ids: vec![SPACE_ROOM.to_owned()],
             parent_side_child_room_ids: vec![SPACE_ROOM.to_owned()],
+            order: None,
         }],
         Some(SPACE_ROOM),
     ));
@@ -1004,6 +1005,7 @@ fn space_only_prior_state() -> AppState {
             topic: None,
             child_room_ids: vec![SPACE_ROOM.to_owned()],
             parent_side_child_room_ids: vec![SPACE_ROOM.to_owned()],
+            order: None,
         }],
         None,
     );

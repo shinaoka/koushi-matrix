@@ -1613,6 +1613,37 @@ and cleans a leftover V1. Persistence, retry, correlation, actor projection,
 and completion are fenced by session, actor, target, and operation identity.
 Diagnostics expose only closed stage/failure/count/delay-bucket fields.
 
+### Space rail order
+
+The Space rail follows Element's top-level Space order. Each Space carries
+the `order` of its `m.space_order` room account data (MSC3230) as last synced,
+`SpaceSummary.order`. The projection sorts Spaces with an order first,
+ascending by that string then by room ID, then Spaces without one by room ID.
+Koushi keeps no device-local Space order: a Space missing from one room-list
+snapshot simply is not shown, and returns at the position its own account data
+gives it.
+
+- `ReorderSpaces` carries the complete visible order. AppActor rejects an
+  order that is not a permutation of the current Spaces, then plans the fewest
+  `order` writes that make the sort produce it: Spaces whose existing orders
+  already ascend keep them, a trailing run of order-less Spaces already in
+  room-ID order stays order-less, and the rest get new strings strictly
+  between their neighbours (printable ASCII, at most 50 characters; when no
+  such string fits, the planner rewrites every ordered position).
+- `SpaceOrderWritesRequested` applies the planned orders to the projection as
+  local echoes, each remembering the order it replaced, re-sorts, and emits
+  `RoomListChanged`. AppActor then hands the writes to RoomActor, which writes
+  each as room account data.
+- An echo ends when a room-list update carries an order for that Space other
+  than the one the echo replaced (the write synced back, or another client
+  changed it), or when `SpaceOrderWriteFailed` reports that write's failure;
+  a failure for an order the echo no longer holds is ignored. Until then the
+  echo overrides the synced order, so a second drag plans from the first
+  drag's result.
+- A sync update whose only change for a joined room is room account data still
+  wakes room-list projection when it carries `m.space_order`, so an order
+  changed on another device reaches the rail.
+
 ## Room Tags
 
 Room tags are Rust-owned room-list state. `RoomSummary.tags` carries the

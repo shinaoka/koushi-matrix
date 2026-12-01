@@ -1258,11 +1258,7 @@ impl AppActor {
                 self.navigation_persistence_status =
                     NavigationPersistenceStatus::Loaded(key_id.clone());
                 record(
-                    DiagnosticEvent::new(DiagnosticLevel::Info, "core.space_order", "loaded")
-                        .field(DiagnosticField::count(
-                            "ledger_entries",
-                            navigation.space_order.len() as u64,
-                        ))
+                    DiagnosticEvent::new(DiagnosticLevel::Info, "core.navigation_store", "loaded")
                         .field(DiagnosticField::token("result", "success")),
                 );
                 navigation
@@ -1271,8 +1267,12 @@ impl AppActor {
                 self.navigation_persistence_status =
                     NavigationPersistenceStatus::LoadFailed(key_id.clone());
                 record(
-                    DiagnosticEvent::new(DiagnosticLevel::Error, "core.space_order", "load_failed")
-                        .field(DiagnosticField::token("result", "failure")),
+                    DiagnosticEvent::new(
+                        DiagnosticLevel::Error,
+                        "core.navigation_store",
+                        "load_failed",
+                    )
+                    .field(DiagnosticField::token("result", "failure")),
                 );
                 NavigationState::default()
             }
@@ -1350,7 +1350,6 @@ impl AppActor {
         navigation: NavigationState,
         trigger: &'static str,
     ) -> bool {
-        let ledger_entries = navigation.space_order.len() as u64;
         let status_key_id = key_id.clone();
         let store = self.composer_draft_store_actor.clone();
         let result =
@@ -1360,10 +1359,13 @@ impl AppActor {
                 self.navigation_persistence_status =
                     NavigationPersistenceStatus::Loaded(status_key_id);
                 record(
-                    DiagnosticEvent::new(DiagnosticLevel::Info, "core.space_order", "persisted")
-                        .field(DiagnosticField::count("ledger_entries", ledger_entries))
-                        .field(DiagnosticField::token("trigger", trigger))
-                        .field(DiagnosticField::token("result", "success")),
+                    DiagnosticEvent::new(
+                        DiagnosticLevel::Info,
+                        "core.navigation_store",
+                        "persisted",
+                    )
+                    .field(DiagnosticField::token("trigger", trigger))
+                    .field(DiagnosticField::token("result", "success")),
                 );
                 true
             }
@@ -1373,10 +1375,9 @@ impl AppActor {
                 record(
                     DiagnosticEvent::new(
                         DiagnosticLevel::Error,
-                        "core.space_order",
+                        "core.navigation_store",
                         "persist_failed",
                     )
-                    .field(DiagnosticField::count("ledger_entries", ledger_entries))
                     .field(DiagnosticField::token("trigger", trigger))
                     .field(DiagnosticField::token("result", "failure")),
                 );
