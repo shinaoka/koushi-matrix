@@ -215,7 +215,10 @@ describe("isPreciseWheelDelta", () => {
       [25.46875, -76],
       [0.59375, -1],
       [0.203125, 0],
-      [-3.546875, 10]
+      [-3.546875, 10],
+      // Recorded at page zoom 1.44 and 0.69: zoom scales neither field.
+      [2.171875, -6],
+      [5.921875, -17]
     ]) {
       expect(isPreciseWheelDelta(deltaY, wheelDeltaY)).toBe(true);
     }
@@ -225,5 +228,18 @@ describe("isPreciseWheelDelta", () => {
     expect(isPreciseWheelDelta(-120, 180)).toBe(false);
     expect(isPreciseWheelDelta(20.25, -30)).toBe(false);
     expect(isPreciseWheelDelta(-3.4, undefined)).toBe(false);
+  });
+
+  it("rejects a mouse tick in the smallest window the app allows", () => {
+    // The window's minimum height is 620 px (tauri.conf.json), so a mouse tick
+    // is at least floor(620^(2/3)) = 72 px. Only a view about 253 px tall
+    // would give the 40 px precise step.
+    const step = Math.floor(Math.pow(620, 2 / 3));
+    expect(step).toBe(72);
+    expect(isPreciseWheelDelta(step, -120)).toBe(false);
+    expect(isPreciseWheelDelta(1.5 * step, -180)).toBe(false);
+    // A high-resolution wheel's eighth of a tick still misses by far more
+    // than truncation.
+    expect(isPreciseWheelDelta(step / 8, -15)).toBe(false);
   });
 });

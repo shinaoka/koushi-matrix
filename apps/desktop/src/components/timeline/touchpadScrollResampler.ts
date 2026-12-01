@@ -79,20 +79,30 @@ export type TouchpadScrollFrame = {
 };
 
 /**
- * Whether WebKitGTK marked this delta as precise (touchpad) input, read from
- * the event itself rather than guessed from its size or timing.
+ * Whether WebKitGTK treated this delta as precise (touchpad) input. The flag
+ * itself is not exposed to the page; this derives it, per event, from two
+ * fields WebKit computes from it, instead of guessing from delta size or
+ * timing.
  *
- * WebKitGTK (GTK3, `webkitWebViewBaseScrollEvent`) sets
- * `hasPreciseScrollingDeltas` from the GDK source device (anything but a
- * mouse) and scales the device's ticks by a step: a fixed 40 px when precise,
- * pow(view height, 2/3) px for a mouse wheel. The legacy `wheelDeltaY` is the
- * ticks × 120, truncated. So a precise delta always has
- * wheelDeltaY = -3 × deltaY (within truncation), and a mouse wheel never does
- * in any window taller than about 260 px: one notch in a 729 px window is
- * 1.5 ticks of 81 px, deltaY 121.5 with wheelDeltaY -180. Mouse deltas are
- * fractional whenever that step is odd, so whole pixels say nothing about the
- * device. An event without `wheelDeltaY` is not WebKitGTK's and is not
- * precise.
+ * WebKitGTK on GTK3 (`webkitWebViewBaseScrollEvent`, what Tauri links on
+ * Linux) sets `hasPreciseScrollingDeltas` for smooth scroll events from any
+ * GDK source but a mouse, and scales the ticks by a step: a fixed 40 px when
+ * precise, pow(view height, 2/3) px for a mouse wheel. The DOM `wheelDeltaY`
+ * is the ticks × 120, truncated. So a precise delta always has
+ * wheelDeltaY = -3 × deltaY (within truncation), and a mouse wheel never
+ * does: its step is 40 px only in a view about 253 px tall, and the window's
+ * 620 px minimum height keeps it at 72 px or more. One notch in a 729 px view
+ * is 1.5 ticks of 81 px, deltaY 121.5 with wheelDeltaY -180; mouse deltas are
+ * fractional whenever the step is odd, so whole pixels say nothing about the
+ * device. Page zoom scales neither field: measured on WebKitGTK 2.54.3 at
+ * zoom 0.69, 1 and 1.44, touchpad deltas stay within 0.98 of the ratio and a
+ * notch stays 121.5 px / -180. An event without `wheelDeltaY` is not
+ * WebKitGTK's and is not precise.
+ *
+ * GTK4 only: WebKitGTK built on GTK 4.7+ scales precise ticks by 2.5
+ * (GtkScrolledWindow's multiplier), so its ratio is -48 and this test would
+ * take every touchpad event for a mouse. A move of the Linux webview to GTK4
+ * needs a different test.
  */
 export function isPreciseWheelDelta(deltaY: number, wheelDeltaY: number | undefined): boolean {
   if (wheelDeltaY === undefined) return false;
@@ -120,7 +130,9 @@ export class TouchpadScrollResampler {
   /**
    * Offer one vertical pixel-mode wheel delta with the event's legacy
    * `wheelDeltaY`. "resample" means the caller must prevent the default
-   * scroll; this resampler now owns the movement.
+   * scroll; this resampler now owns the movement. A mouse-wheel tick stops a
+   * glide. A zero vertical delta has no ticks to tell a device by (WebKitGTK
+   * sends one when the fingers lift); it stays with a running gesture.
    */
   wheel(deltaY: number, now: number, wheelDeltaY: number | undefined): TouchpadWheelDecision {
     if (deltaY === 0) return this.samples.length > 0 ? "resample" : "native";
