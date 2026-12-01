@@ -1589,7 +1589,10 @@
             "icon": "L",
             "name": "Local Space"
           }
-        }
+        },
+        "space_order": [
+          "!space:example.invalid"
+        ]
       },
       "room_address_availability": {
         "availability": "inUse",

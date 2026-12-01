@@ -1768,6 +1768,7 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
             },
         )])),
         legacy_frontend_preferences_imported: true,
+        legacy_space_order: vec!["!space:example.invalid".to_owned()],
         last_room_by_space_id: BTreeMap::from([(
             "!space:example.invalid".to_owned(),
             "!room:example.invalid".to_owned(),

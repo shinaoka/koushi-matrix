@@ -66,7 +66,8 @@ fn populated_state() -> AppState {
         PRIVATE_ROOM.to_owned(),
         koushi_state::SpaceOrderEcho {
             order: "m".to_owned(),
-            replaced: None,
+            earlier: Vec::new(),
+            synced: None,
         },
     );
     state.thread_unread.insert(

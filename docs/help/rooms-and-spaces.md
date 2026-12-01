@@ -25,8 +25,10 @@ disappeared. The clock button opens the
 
 To reorder Spaces in the left rail, drag a Space onto the position you want.
 The order is saved to your Matrix account, so Element and Koushi on your other
-devices show the same order, and a change made there appears here. Spaces you
-have never reordered, in Koushi or Element, follow a fixed order that does not
+devices show the same order, and a change made there appears here. An order
+you set in an earlier Koushi version carries over to your account the first
+time Koushi syncs after updating, unless you have already ordered Spaces in
+Element. Spaces you have never reordered follow a fixed order that does not
 depend on their names.
 
 ## Read or change a Space description

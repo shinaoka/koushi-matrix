@@ -3,8 +3,9 @@ use crate::{
     sidebar::compose_sidebar_for_state,
     state::{
         AppState, EventNavigationFailureKind, EventNavigationSource, EventNavigationState,
-        NavigationState, RoomListFilter, ScheduledSendsListState, SearchScope, SearchState,
-        SidebarSectionKind, SidebarSectionReveal, SpaceConversationSurface, sidebar_scope_key,
+        NavigationState, RoomListFilter, RoomListReadiness, RoomListSource,
+        ScheduledSendsListState, SearchScope, SearchState, SidebarSectionKind,
+        SidebarSectionReveal, SpaceConversationSurface, sidebar_scope_key,
     },
 };
 
@@ -107,6 +108,8 @@ pub(crate) fn handle_navigation_loaded(
     if space_children_changed {
         effects.push(AppEffect::EmitUiEvent(UiEvent::SpaceChildrenChanged));
     }
+    // The live room list may have arrived first.
+    effects.extend(seed_legacy_space_order(state));
     effects
 }
 
@@ -492,44 +495,17 @@ fn select_space(
     effects
 }
 
-pub(crate) fn handle_space_order_writes_requested(
+pub(crate) fn handle_reorder_spaces(
     state: &mut AppState,
-    writes: Vec<crate::SpaceOrderWrite>,
+    space_ids: Vec<String>,
 ) -> Vec<AppEffect> {
     if !is_session_ready(state) {
         return Vec::new();
     }
-
-    let mut changed = false;
-    for write in writes {
-        let Some(space) = state
-            .spaces
-            .iter_mut()
-            .find(|space| space.space_id == write.space_id)
-        else {
-            continue;
-        };
-        // A Space already showing an echo keeps the synced order its first
-        // write replaced: sync still carries that value until a write lands.
-        let replaced = state
-            .space_order_echoes
-            .get(&write.space_id)
-            .map_or_else(|| space.order.clone(), |echo| echo.replaced.clone());
-        space.order = Some(write.order.clone());
-        state.space_order_echoes.insert(
-            write.space_id,
-            crate::SpaceOrderEcho {
-                order: write.order,
-                replaced,
-            },
-        );
-        changed = true;
-    }
-    if !changed {
+    let Some(writes) = crate::plan_space_order_writes(&state.spaces, &space_ids) else {
         return Vec::new();
-    }
-    crate::sort_spaces_by_order(&mut state.spaces);
-    vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
+    };
+    show_and_write_space_orders(state, writes)
 }
 
 pub(crate) fn handle_space_order_write_failed(
@@ -537,29 +513,56 @@ pub(crate) fn handle_space_order_write_failed(
     space_id: String,
     order: String,
 ) -> Vec<AppEffect> {
-    // A failure for an order the echo no longer shows (a later drag replaced
-    // it) changes nothing.
-    if state
-        .space_order_echoes
-        .get(&space_id)
-        .map(|echo| &echo.order)
-        != Some(&order)
+    if crate::space_order::fail_space_order_write(
+        &mut state.space_order_echoes,
+        &mut state.spaces,
+        &space_id,
+        &order,
+    ) {
+        vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Carries a pre-`m.space_order` local order into the account once, after a
+/// live authoritative room list and the navigation store are both present.
+/// The legacy order is dropped either way, so it is never seeded twice.
+pub(crate) fn seed_legacy_space_order(state: &mut AppState) -> Vec<AppEffect> {
+    let live = matches!(
+        state.room_list.readiness,
+        RoomListReadiness::Ready {
+            source: RoomListSource::Live,
+            ..
+        }
+    );
+    if !is_session_ready(state)
+        || !live
+        || state.spaces.is_empty()
+        || state.navigation.legacy_space_order.is_empty()
     {
         return Vec::new();
     }
-    let echo = state
-        .space_order_echoes
-        .remove(&space_id)
-        .expect("echo checked above");
-    if let Some(space) = state
-        .spaces
-        .iter_mut()
-        .find(|space| space.space_id == space_id)
-    {
-        space.order = echo.replaced;
+    let legacy_order = std::mem::take(&mut state.navigation.legacy_space_order);
+    let writes = crate::space_order::legacy_space_order_writes(&state.spaces, &legacy_order);
+    show_and_write_space_orders(state, writes)
+}
+
+fn show_and_write_space_orders(
+    state: &mut AppState,
+    writes: Vec<crate::SpaceOrderWrite>,
+) -> Vec<AppEffect> {
+    if !crate::space_order::apply_space_order_writes(
+        &mut state.space_order_echoes,
+        &mut state.spaces,
+        &writes,
+    ) {
+        return Vec::new();
     }
-    crate::sort_spaces_by_order(&mut state.spaces);
-    vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
+    vec![
+        AppEffect::EmitUiEvent(UiEvent::RoomListChanged),
+        AppEffect::WriteSpaceOrders { writes },
+    ]
 }
 
 pub(crate) fn handle_select_room(state: &mut AppState, room_id: String) -> Vec<AppEffect> {

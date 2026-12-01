@@ -2585,8 +2585,11 @@ async fn matrix_room_list_snapshot_from_items(
     .await
 }
 
-/// The Space's `m.space_order` (MSC3230) as the SDK stores it; matrix-sdk-ui's
-/// `SpaceService` reads the same event for Element X's top-level Space order.
+/// The Space's `m.space_order` (MSC3230), as matrix-sdk-ui's `SpaceService`
+/// reads it. Both event types are covered: ruma deserializes the stable
+/// `m.space_order` alias into the same event as Element's unstable
+/// `org.matrix.msc3230.space_order`, and the SDK stores room account data under
+/// the deserialized event's type, so either lands under this one key.
 async fn matrix_space_order(room: &matrix_sdk::Room) -> Option<String> {
     use matrix_sdk::ruma::events::space_order::SpaceOrderEventContent;
     let raw = room
@@ -3777,14 +3780,15 @@ mod space_order_snapshot_tests {
     use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
     use serde_json::json;
 
-    /// The snapshot carries each Space's `m.space_order`, written by Element
-    /// under its unstable type, so the rail can sort as Element does.
+    /// The snapshot carries each Space's `m.space_order`, whether written under
+    /// Element's unstable type or the stable one.
     #[tokio::test]
     async fn room_list_snapshot_reads_the_space_order_account_data() {
         let server = MatrixMockServer::new().await;
         let client = server.client_builder().build().await;
         let ordered = room_id!("!ordered:example.org");
         let unordered = room_id!("!unordered:example.org");
+        let stable = room_id!("!stable:example.org");
         let space_create = |room| {
             EventFactory::new()
                 .room(room)
@@ -3811,6 +3815,15 @@ mod space_order_snapshot_tests {
                     )
                     .add_joined_room(
                         JoinedRoomBuilder::new(unordered).add_state_event(space_create(unordered)),
+                    )
+                    .add_joined_room(
+                        JoinedRoomBuilder::new(stable)
+                            .add_state_event(space_create(stable))
+                            .add_account_data_bulk([serde_json::from_value(json!({
+                                "type": "m.space_order",
+                                "content": { "order": "stable" },
+                            }))
+                            .expect("raw account data")]),
                     );
             })
             .await;
@@ -3826,5 +3839,6 @@ mod space_order_snapshot_tests {
         };
         assert_eq!(order_of(ordered.as_str()), Some("abc".to_owned()));
         assert_eq!(order_of(unordered.as_str()), None);
+        assert_eq!(order_of(stable.as_str()), Some("stable".to_owned()));
     }
 }

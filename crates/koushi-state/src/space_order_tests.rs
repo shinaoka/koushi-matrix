@@ -217,25 +217,73 @@ fn permutations<'a>(items: &mut Vec<&'a str>, start: usize, visit: &mut impl FnM
     }
 }
 
+fn write(space_id: &str, order: &str) -> SpaceOrderWrite {
+    SpaceOrderWrite {
+        space_id: space_id.to_owned(),
+        order: order.to_owned(),
+    }
+}
+
 #[test]
-fn echoes_override_until_a_different_order_syncs() {
-    let mut echoes = BTreeMap::from([(
-        "!a".to_owned(),
-        SpaceOrderEcho {
-            order: "z".to_owned(),
-            replaced: None,
-        },
-    )]);
-
-    // The write has not synced back: the echo still shows.
+fn echoes_follow_this_clients_writes_and_end_on_anyone_elses() {
+    let mut echoes = BTreeMap::new();
     let mut spaces = vec![space("!a", None)];
-    reconcile_space_order_echoes(&mut echoes, &mut spaces);
-    assert_eq!(spaces[0].order.as_deref(), Some("z"));
-    assert!(echoes.contains_key("!a"));
+    apply_space_order_writes(&mut echoes, &mut spaces, &[write("!a", "b")]);
+    apply_space_order_writes(&mut echoes, &mut spaces, &[write("!a", "c")]);
+    assert_eq!(spaces[0].order.as_deref(), Some("c"));
 
-    // Any other order (ours, or another client's) ends the echo.
-    let mut spaces = vec![space("!a", Some("q"))];
-    reconcile_space_order_echoes(&mut echoes, &mut spaces);
-    assert_eq!(spaces[0].order.as_deref(), Some("q"));
+    // Nothing synced yet: the newest write shows.
+    let mut synced = vec![space("!a", None)];
+    reconcile_space_order_echoes(&mut echoes, &mut synced, true);
+    assert_eq!(synced[0].order.as_deref(), Some("c"));
+
+    // The earlier write lands first: still ours, so "c" keeps showing.
+    let mut synced = vec![space("!a", Some("b"))];
+    reconcile_space_order_echoes(&mut echoes, &mut synced, true);
+    assert_eq!(synced[0].order.as_deref(), Some("c"));
+
+    // Another client's order ends the echo.
+    let mut synced = vec![space("!a", Some("q"))];
+    reconcile_space_order_echoes(&mut echoes, &mut synced, true);
+    assert_eq!(synced[0].order.as_deref(), Some("q"));
     assert!(echoes.is_empty());
+}
+
+#[test]
+fn only_the_newest_writes_failure_restores_the_synced_order() {
+    let mut echoes = BTreeMap::new();
+    let mut spaces = vec![space("!a", Some("s"))];
+    apply_space_order_writes(&mut echoes, &mut spaces, &[write("!a", "b")]);
+    apply_space_order_writes(&mut echoes, &mut spaces, &[write("!a", "c")]);
+
+    assert!(!fail_space_order_write(&mut echoes, &mut spaces, "!a", "b"));
+    assert_eq!(spaces[0].order.as_deref(), Some("c"));
+    assert_eq!(echoes["!a"].earlier, Vec::<String>::new());
+
+    assert!(fail_space_order_write(&mut echoes, &mut spaces, "!a", "c"));
+    assert_eq!(spaces[0].order.as_deref(), Some("s"));
+    assert!(echoes.is_empty());
+}
+
+#[test]
+fn a_provisional_list_keeps_echoes_for_spaces_it_omits() {
+    let mut echoes = BTreeMap::new();
+    let mut spaces = vec![space("!a", None)];
+    apply_space_order_writes(&mut echoes, &mut spaces, &[write("!a", "b")]);
+    reconcile_space_order_echoes(&mut echoes, &mut [], false);
+    assert!(echoes.contains_key("!a"));
+    reconcile_space_order_echoes(&mut echoes, &mut [], true);
+    assert!(echoes.is_empty());
+}
+
+#[test]
+fn the_old_local_order_is_seeded_only_into_an_unordered_account() {
+    let spaces = vec![space("!a", None), space("!b", None), space("!c", None)];
+    let writes = legacy_space_order_writes(&spaces, &["!c".to_owned(), "!a".to_owned()]);
+    let mut after = spaces.clone();
+    apply(&mut after, &writes);
+    assert_eq!(ids(&after), ["!c", "!a", "!b"]);
+
+    let ordered = vec![space("!a", Some("m")), space("!b", None)];
+    assert!(legacy_space_order_writes(&ordered, &["!b".to_owned(), "!a".to_owned()]).is_empty());
 }

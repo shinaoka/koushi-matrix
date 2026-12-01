@@ -1507,8 +1507,8 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
         AppAction::SelectSpaceWithoutRoom { space_id } => {
             navigation::handle_select_space_without_room(state, space_id)
         }
-        AppAction::SpaceOrderWritesRequested { writes } => {
-            navigation::handle_space_order_writes_requested(state, writes)
+        AppAction::ReorderSpaces { space_ids } => {
+            navigation::handle_reorder_spaces(state, space_ids)
         }
         AppAction::SpaceOrderWriteFailed { space_id, order } => {
             navigation::handle_space_order_write_failed(state, space_id, order)

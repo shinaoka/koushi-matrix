@@ -32,14 +32,16 @@ pub struct SpaceOrderWrite {
     pub order: String,
 }
 
-/// A written order shown before sync confirms it.
+/// Written orders shown before sync confirms them.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SpaceOrderEcho {
-    /// The order this echo shows.
+    /// The newest order written for this Space: what the rail shows.
     pub order: String,
-    /// The synced order the first in-flight write replaced. A room-list update
-    /// carrying any other order ends the echo.
-    pub replaced: Option<String>,
+    /// Earlier writes still in flight, oldest first. Sync carrying one of them
+    /// is this client's own earlier write landing, not a change elsewhere.
+    pub earlier: Vec<String>,
+    /// The order sync last carried for this Space.
+    pub synced: Option<String>,
 }
 
 /// Element's top-level Space comparison (`compare_top_level_space_rooms` in
@@ -260,22 +262,137 @@ fn digits_to_order(digits: &[u8]) -> String {
         .collect()
 }
 
-/// Applies in-flight echoes to a fresh room-list projection, ending each echo
-/// whose Space now carries an order other than the one it replaced.
+/// Shows `writes` as echoes and re-sorts. Returns whether any Space changed.
+pub(crate) fn apply_space_order_writes(
+    echoes: &mut BTreeMap<String, SpaceOrderEcho>,
+    spaces: &mut [SpaceSummary],
+    writes: &[SpaceOrderWrite],
+) -> bool {
+    let mut changed = false;
+    for write in writes {
+        let Some(space) = spaces
+            .iter_mut()
+            .find(|space| space.space_id == write.space_id)
+        else {
+            continue;
+        };
+        match echoes.get_mut(&write.space_id) {
+            Some(echo) => {
+                let previous = std::mem::replace(&mut echo.order, write.order.clone());
+                echo.earlier.push(previous);
+            }
+            None => {
+                // No echo yet, so the Space shows what sync last carried.
+                echoes.insert(
+                    write.space_id.clone(),
+                    SpaceOrderEcho {
+                        order: write.order.clone(),
+                        earlier: Vec::new(),
+                        synced: space.order.clone(),
+                    },
+                );
+            }
+        }
+        space.order = Some(write.order.clone());
+        changed = true;
+    }
+    if changed {
+        sort_spaces_by_order(spaces);
+    }
+    changed
+}
+
+/// One write failed. When it is the newest write for its Space, the echo ends
+/// and the Space shows what sync last carried. Returns whether any Space
+/// changed.
+pub(crate) fn fail_space_order_write(
+    echoes: &mut BTreeMap<String, SpaceOrderEcho>,
+    spaces: &mut [SpaceSummary],
+    space_id: &str,
+    order: &str,
+) -> bool {
+    let Some(echo) = echoes.get_mut(space_id) else {
+        return false;
+    };
+    if echo.order != order {
+        echo.earlier.retain(|earlier| earlier != order);
+        return false;
+    }
+    let echo = echoes.remove(space_id).expect("echo found above");
+    if let Some(space) = spaces.iter_mut().find(|space| space.space_id == space_id) {
+        space.order = echo.synced;
+    }
+    sort_spaces_by_order(spaces);
+    true
+}
+
+/// Applies in-flight echoes to a fresh room-list projection. An echo ends when
+/// sync carries its newest order, or an order this client did not write
+/// (another client changed it). An authoritative projection also drops echoes
+/// for Spaces it no longer lists.
 pub(crate) fn reconcile_space_order_echoes(
     echoes: &mut BTreeMap<String, SpaceOrderEcho>,
     spaces: &mut [SpaceSummary],
+    authoritative: bool,
 ) {
-    for space in spaces {
-        let Some(echo) = echoes.get(&space.space_id) else {
+    for space in spaces.iter_mut() {
+        let Some(echo) = echoes.get_mut(&space.space_id) else {
             continue;
         };
-        if space.order == echo.replaced {
-            space.order = Some(echo.order.clone());
-        } else {
+        let synced = space.order.take();
+        if synced.as_deref() == Some(echo.order.as_str()) {
+            space.order = synced;
             echoes.remove(&space.space_id);
+            continue;
         }
+        let own_earlier = synced
+            .as_ref()
+            .and_then(|synced| echo.earlier.iter().position(|earlier| earlier == synced));
+        if let Some(position) = own_earlier {
+            echo.earlier.drain(..=position);
+            echo.synced = synced;
+        } else if synced != echo.synced {
+            space.order = synced;
+            echoes.remove(&space.space_id);
+            continue;
+        }
+        space.order = Some(echo.order.clone());
     }
+    if authoritative {
+        echoes.retain(|space_id, _| spaces.iter().any(|space| &space.space_id == space_id));
+    }
+}
+
+/// The writes that carry a pre-`m.space_order` local Koushi order into the
+/// account once: only while no listed Space has an order yet, so an order set
+/// in Element (or already seeded from another device) always wins. Spaces the
+/// old order never saw follow it in room-ID order.
+pub(crate) fn legacy_space_order_writes(
+    spaces: &[SpaceSummary],
+    legacy_order: &[String],
+) -> Vec<SpaceOrderWrite> {
+    if spaces.iter().any(|space| space.order.is_some()) {
+        return Vec::new();
+    }
+    let position = legacy_order
+        .iter()
+        .enumerate()
+        .map(|(position, space_id)| (space_id.as_str(), position))
+        .collect::<BTreeMap<_, _>>();
+    let mut requested = spaces
+        .iter()
+        .map(|space| space.space_id.clone())
+        .collect::<Vec<_>>();
+    requested.sort_by_cached_key(|space_id| {
+        (
+            position
+                .get(space_id.as_str())
+                .copied()
+                .unwrap_or(usize::MAX),
+            space_id.clone(),
+        )
+    });
+    plan_space_order_writes(spaces, &requested).unwrap_or_default()
 }
 
 #[cfg(test)]

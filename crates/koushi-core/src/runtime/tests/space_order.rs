@@ -112,3 +112,55 @@ async fn reorder_shows_an_echo_and_hands_the_planned_writes_to_the_account_actor
 
     actor_task.abort();
 }
+
+#[tokio::test]
+async fn the_first_live_room_list_seeds_the_old_local_order_through_the_account_actor() {
+    let data_dir = tempfile::tempdir().expect("runtime data directory");
+    let mut state = AppState {
+        session: SessionState::Ready(SessionInfo {
+            homeserver: "https://example.invalid".to_owned(),
+            user_id: "@synthetic:example.invalid".to_owned(),
+            device_id: "SYNTHETIC".to_owned(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        }),
+        ..AppState::default()
+    };
+    state.navigation.legacy_space_order = vec![SPACE_B.to_owned(), SPACE_A.to_owned()];
+    state.room_list.readiness = koushi_state::RoomListReadiness::Loading {
+        source: koushi_state::RoomListSource::Live,
+        generation: 1,
+    };
+    let (actor, _command_tx, action_tx, mut account_rx, _event_rx, mut snapshot_rx, ..) =
+        app_actor_event_navigation_fixture(data_dir.path(), state);
+    let actor_task = tokio::spawn(actor.run());
+
+    action_tx
+        .send(vec![AppAction::RoomListSnapshotAuthoritative {
+            generation: 1,
+            source: koushi_state::RoomListSource::Live,
+            spaces: vec![space(SPACE_A), space(SPACE_B)],
+            rooms: Vec::new(),
+            invites: Vec::new(),
+        }])
+        .await
+        .expect("live room list");
+
+    wait_for_snapshot(&mut snapshot_rx, |state| {
+        rail(state) == [SPACE_B, SPACE_A] && state.navigation.legacy_space_order.is_empty()
+    })
+    .await;
+    let writes = loop {
+        match tokio::time::timeout(Duration::from_secs(5), account_rx.recv())
+            .await
+            .expect("account message")
+            .expect("account channel")
+        {
+            AccountMessage::WriteSpaceOrders { writes, .. } => break writes,
+            _ => continue,
+        }
+    };
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].space_id, SPACE_B);
+
+    actor_task.abort();
+}

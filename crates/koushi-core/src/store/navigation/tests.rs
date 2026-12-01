@@ -25,6 +25,7 @@ fn navigation_state_is_encrypted_and_rejects_corruption() {
             )]),
         ),
         legacy_frontend_preferences_imported: true,
+        legacy_space_order: Vec::new(),
         last_room_by_space_id: std::collections::BTreeMap::from([(
             "!space:test.example.com".to_owned(),
             "!room:test.example.com".to_owned(),
@@ -96,6 +97,7 @@ fn legacy_navigation_json_loads_and_next_save_migrates_to_encrypted_file() {
         home_selection: koushi_state::HomeSelection::default(),
         space_local_presentations: koushi_state::SpaceLocalPresentations::default(),
         legacy_frontend_preferences_imported: false,
+        legacy_space_order: Vec::new(),
         last_room_by_space_id: std::collections::BTreeMap::from([(
             "!space:test.example.com".to_owned(),
             "!room:test.example.com".to_owned(),
@@ -154,6 +156,7 @@ fn default_navigation_removes_encrypted_and_legacy_files() {
         home_selection: koushi_state::HomeSelection::default(),
         space_local_presentations: koushi_state::SpaceLocalPresentations::default(),
         legacy_frontend_preferences_imported: false,
+        legacy_space_order: Vec::new(),
         last_room_by_space_id: std::collections::BTreeMap::new(),
         last_selection_by_space_id: std::collections::BTreeMap::new(),
         room_scroll_anchors: std::collections::BTreeMap::new(),
@@ -199,6 +202,7 @@ fn encrypted_navigation_state_preserves_room_scroll_anchor() {
         home_selection: koushi_state::HomeSelection::default(),
         space_local_presentations: koushi_state::SpaceLocalPresentations::default(),
         legacy_frontend_preferences_imported: false,
+        legacy_space_order: Vec::new(),
         last_room_by_space_id: std::collections::BTreeMap::from([(
             "!space:test.example.com".to_owned(),
             "!room:test.example.com".to_owned(),
@@ -263,4 +267,7 @@ fn legacy_navigation_json_without_scroll_anchors_loads_with_empty_map() {
         loaded.active_room_id.as_deref(),
         Some("!room:test.example.com")
     );
+    // The pre-`m.space_order` local order survives load so the first live
+    // room list can seed it into the account once.
+    assert_eq!(loaded.legacy_space_order, ["!space:test.example.com"]);
 }

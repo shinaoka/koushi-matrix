@@ -1541,6 +1541,8 @@ export interface NavigationState {
   home_selection: HomeSelection;
   space_local_presentations: Record<string, SpaceLocalPresentation>;
   legacy_frontend_preferences_imported: boolean;
+  /** Pre-`m.space_order` local Space order awaiting its one-time seed into the account; React never reads it. */
+  space_order?: string[];
   /** Legacy non-DM-only memory, superseded by `last_selection_by_space_id`. */
   last_room_by_space_id?: Record<string, string>;
   last_selection_by_space_id?: Record<string, SpaceNavigationSelection>;

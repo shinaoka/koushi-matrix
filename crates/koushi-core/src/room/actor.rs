@@ -15,6 +15,7 @@ use crate::executor;
 use crate::timeline::TimelineSubscriptionResidencyHandle;
 #[cfg(any(test, feature = "test-hooks"))]
 use crate::timeline::{RoomMembershipTransition, VisibleRoomObservation};
+use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel, record};
 use koushi_protocol::command::RoomCommand;
 use koushi_protocol::event::CoreEvent;
 use koushi_protocol::failure::{CoreFailure, RoomFailureKind};
@@ -1311,9 +1312,16 @@ impl RoomActor {
                 // a selection.
             }
             RoomCommand::ReorderSpaces { .. } => {
-                // AppActor plans Space reorders from its own Space list and
-                // sends only the resulting writes (`WriteSpaceOrders`); it never
-                // routes the command here.
+                // AppActor reduces Space reorders and sends only the planned
+                // writes (`WriteSpaceOrders`); reaching here is a routing bug.
+                record(
+                    DiagnosticEvent::new(
+                        DiagnosticLevel::Warn,
+                        "core.space_order",
+                        "unexpected_room_actor_route",
+                    )
+                    .field(DiagnosticField::token("command", "reorder_spaces")),
+                );
             }
             RoomCommand::MarkRoomAsRead {
                 request_id,

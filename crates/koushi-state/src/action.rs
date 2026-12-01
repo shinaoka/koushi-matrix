@@ -1345,10 +1345,10 @@ pub enum AppAction {
     SelectSpaceWithoutRoom {
         space_id: String,
     },
-    /// A drag-reorder's planned `m.space_order` writes, shown as echoes until
-    /// sync confirms them (state-machine canon, "Space rail order").
-    SpaceOrderWritesRequested {
-        writes: Vec<crate::SpaceOrderWrite>,
+    /// The complete visible Space order a drag produced; the reducer plans the
+    /// `m.space_order` writes (state-machine canon, "Space rail order").
+    ReorderSpaces {
+        space_ids: Vec<String>,
     },
     /// One planned write failed; its echo ends if it still shows `order`.
     SpaceOrderWriteFailed {

@@ -398,7 +398,11 @@ fn handle_room_list_updated_with_crawler(
         })
         .map(str::to_owned);
     let had_active_room_before_update = state.navigation.active_room_id.is_some();
-    crate::space_order::reconcile_space_order_echoes(&mut state.space_order_echoes, &mut spaces);
+    crate::space_order::reconcile_space_order_echoes(
+        &mut state.space_order_echoes,
+        &mut spaces,
+        authoritative,
+    );
     crate::sort_spaces_by_order(&mut spaces);
     state.spaces = spaces;
     // The renderable allow-target subset depends on which Spaces are joined
@@ -703,10 +707,11 @@ pub(crate) fn handle_room_list_snapshot_authoritative(
     preserve_known_invite_avatar_thumbnails(state, &mut invites);
     state.room_list.readiness = RoomListReadiness::Ready { source, generation };
     state.invites = invites;
-    let effects = handle_room_list_updated_with_crawler(state, spaces, rooms, true, true);
+    let mut effects = handle_room_list_updated_with_crawler(state, spaces, rooms, true, true);
     if state.room_list.active_filter == RoomListFilter::Invites {
         recompute_room_list_projection(state);
     }
+    effects.extend(super::navigation::seed_legacy_space_order(state));
     effects
 }
 

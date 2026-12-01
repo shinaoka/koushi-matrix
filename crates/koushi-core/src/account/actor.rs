@@ -2027,11 +2027,24 @@ impl AccountActor {
                     Box::pin(self.route_room_command(room_command)).await;
                 }
                 AccountMessage::WriteSpaceOrders { request_id, writes } => {
-                    let _ =
-                        Box::pin(self.room_actor.send(
-                            crate::room::RoomMessage::WriteSpaceOrders { request_id, writes },
-                        ))
-                        .await;
+                    let forwarded = Box::pin(self.room_actor.send(
+                        crate::room::RoomMessage::WriteSpaceOrders {
+                            request_id,
+                            writes: writes.clone(),
+                        },
+                    ))
+                    .await;
+                    if !forwarded {
+                        // RoomActor is gone: no write runs, so every echo ends.
+                        let failures = writes
+                            .into_iter()
+                            .map(|write| AppAction::SpaceOrderWriteFailed {
+                                space_id: write.space_id,
+                                order: write.order,
+                            })
+                            .collect();
+                        let _ = self.action_tx.send(failures).await;
+                    }
                 }
                 AccountMessage::ReadReceiptWindow {
                     source,

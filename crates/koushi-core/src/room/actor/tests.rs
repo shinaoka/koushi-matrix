@@ -331,7 +331,7 @@ async fn reorder_spaces_command_is_never_projected_by_room_actor() {
 }
 
 #[tokio::test]
-async fn failed_space_order_writes_each_end_their_echo() {
+async fn a_failed_space_order_write_stops_and_ends_every_remaining_echo() {
     let (action_tx, mut action_rx) = mpsc::channel(16);
     let (event_tx, mut event_rx) = broadcast::channel(16);
     let handle = RoomActor::spawn(
@@ -344,7 +344,8 @@ async fn failed_space_order_writes_each_end_their_echo() {
         order: order.to_owned(),
     };
 
-    // No session: every write fails, each reported for its own echo.
+    // No session: the first write fails, so it and the unattempted second end
+    // their echoes together.
     handle
         .send(RoomMessage::WriteSpaceOrders {
             request_id: make_request_id(1),
@@ -355,23 +356,24 @@ async fn failed_space_order_writes_each_end_their_echo() {
         })
         .await;
 
-    for (space, expected_order) in [
-        ("!space-a:example.test", "a"),
-        ("!space-b:example.test", "b"),
-    ] {
-        let actions = action_rx.recv().await.expect("write failure");
-        assert!(
-            matches!(
-                actions.as_slice(),
-                [AppAction::SpaceOrderWriteFailed { space_id, order }]
-                    if space_id == space && order == expected_order
-            ),
-            "got {actions:?}"
-        );
-    }
+    let actions = action_rx.recv().await.expect("write failures");
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [
+                AppAction::SpaceOrderWriteFailed { space_id: first, order: first_order },
+                AppAction::SpaceOrderWriteFailed { space_id: second, order: second_order },
+            ] if first == "!space-a:example.test"
+                && first_order == "a"
+                && second == "!space-b:example.test"
+                && second_order == "b"
+        ),
+        "got {actions:?}"
+    );
     assert!(matches!(
         event_rx.recv().await,
-        Ok(koushi_protocol::event::CoreEvent::OperationFailed { request_id, .. }) if request_id == make_request_id(1)
+        Ok(koushi_protocol::event::CoreEvent::OperationFailed { request_id, .. })
+            if request_id == make_request_id(1)
     ));
 }
 
