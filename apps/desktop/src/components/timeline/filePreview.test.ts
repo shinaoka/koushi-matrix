@@ -75,11 +75,15 @@ describe("markdown attachments (#2097)", () => {
     expect(filePreviewKind(fileTypeCategory("notes.rst", null, "File"))).toBe("none");
   });
 
-  it("lets a specific type win over a .md name", () => {
+  it("lets a non-text type win over a .md name", () => {
     expect(isMarkdownAttachment("plan.md", "application/pdf")).toBe(false);
-    expect(filePreviewKind(fileTypeCategory("plan.md", "application/pdf", "File"))).toBe("pdf");
     expect(isMarkdownAttachment("plan.md", "image/png")).toBe(false);
-    expect(fileTypeCategory("plan.md", "image/png", "File")).toBe("image");
+  });
+
+  it("keeps a .md name a document under a text or JSON mislabel", () => {
+    for (const mimetype of ["text/html", "text/x-c", "application/json"]) {
+      expect(isMarkdownAttachment("plan.md", mimetype)).toBe(true);
+    }
   });
 });
 

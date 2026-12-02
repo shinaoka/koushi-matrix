@@ -397,10 +397,15 @@ describe("fileTypeCategory", () => {
     expect(fileTypeCategory("notes.markdown", null, "File")).toBe("text");
   });
 
-  it("lets a MIME type that names a format beat the extension", () => {
-    expect(fileTypeCategory("plan.md", "application/pdf", "File")).toBe("pdf");
-    expect(fileTypeCategory("plan.md", "image/png", "File")).toBe("image");
-    expect(fileTypeCategory("huge.txt", "video/mp4", "File")).toBe("video");
+  it("lets the extension decide the tile over a specific MIME type", () => {
+    expect(fileTypeCategory("clip.ts", "video/mp2t", "File")).toBe("text");
+    expect(fileTypeCategory("report.docx", "application/zip", "File")).toBe("document");
+    expect(fileTypeCategory("book.xlsx", "application/zip", "File")).toBe("spreadsheet");
+    expect(fileTypeCategory("data.tsv", "text/tab-separated-values", "File")).toBe("spreadsheet");
+    expect(fileTypeCategory("letter.rtf", "text/rtf", "File")).toBe("document");
+    expect(fileTypeCategory("photo.png", "application/octet-stream", "File")).toBe("image");
+    expect(fileTypeCategory("plan.md", "application/pdf", "File")).toBe("text");
+    expect(fileTypeCategory("huge.txt", "video/mp4", "File")).toBe("text");
   });
 
   it("falls back to the MIME type when there is no known extension", () => {
@@ -485,6 +490,9 @@ describe("markdown document preview by extension (#2119)", () => {
 
   it("does not let a .md name override a specific non-document type", async () => {
     readDownloadedMarkdown.mockResolvedValue(DOCUMENT_DTO);
+    // The extension still picks the tile (text), so the plain-text preview path
+    // is the pre-#2119 one; what must not happen is the Markdown document.
+    readDownloadedText.mockResolvedValue("not a document");
     const card = renderWithDocumentPanel(
       { ...textMedia(2048, "plan.md"), mimetype: "image/png" },
       "image/png"
@@ -492,7 +500,6 @@ describe("markdown document preview by extension (#2119)", () => {
 
     await waitFor(() => expect(card.querySelector(".message-media-type-tile")).not.toBeNull());
     expect(card.querySelector(".message-media-doc-preview")).toBeNull();
-    expect(card.querySelector(".message-media-text-preview")).toBeNull();
     expect(readDownloadedMarkdown).not.toHaveBeenCalled();
   });
 });

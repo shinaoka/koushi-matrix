@@ -99,19 +99,6 @@ const EXTENSION_FACTS: Record<string, ExtensionFacts> = {
   typ: { category: "text" }
 };
 
-/**
- * MIME types that name no format: a client that could not sniff the file sends
- * one of these, and `text/plain` says "some text" without saying which text
- * format. The filename extension decides for them (#2119).
- */
-const GENERIC_MIME_TYPES = new Set([
-  "",
-  "application/octet-stream",
-  "binary/octet-stream",
-  "application/unknown",
-  "text/plain"
-]);
-
 /** The MIME types that themselves name a Markdown document (#2097). */
 const MARKDOWN_MIME_TYPES = new Set(["text/markdown", "text/x-markdown"]);
 
@@ -164,11 +151,14 @@ function mimeCategory(mimetype: string | null): FileTypeCategory | null {
 }
 
 /**
- * Whether the MIME type names a format, so it beats the filename extension. A
- * generic type (#2119) or one this table does not know does not.
+ * Whether the MIME type names a NON-TEXT format (PDF, image, video, audio,
+ * archive, spreadsheet, slides, word-processing document). Only this overrides a
+ * Markdown filename (#2119): a `text/*` or JSON type, a generic type or an
+ * unknown one leaves `.md`/`.markdown` a Markdown document.
  */
-export function mimeTypeNamesAKnownFormat(mimetype: string | null): boolean {
-  return !GENERIC_MIME_TYPES.has(normalizedMimeType(mimetype)) && mimeCategory(mimetype) !== null;
+export function mimeTypeNamesNonTextFormat(mimetype: string | null): boolean {
+  const category = mimeCategory(mimetype);
+  return category !== null && category !== "text" && category !== "other";
 }
 
 /** Whether the MIME type itself says the attachment is a Markdown document. */
@@ -186,15 +176,8 @@ export function fileTypeCategory(
   mimetype: string | null,
   kind: TimelineMediaKind
 ): FileTypeCategory {
-  const fromMimeType = mimeCategory(mimetype);
-  const fromFilename = extensionFacts(filename)?.category ?? null;
-  // #2119: a MIME type that names a format is authoritative, so a `.md` name
-  // never turns a PDF or an image into text; a generic or absent type leaves the
-  // decision to the extension table, which is how `.markdown` reaches the same
-  // preview as `.md`.
-  const category =
-    mimeTypeNamesAKnownFormat(mimetype) && fromMimeType !== null
-      ? fromMimeType
-      : fromFilename ?? fromMimeType;
+  // The extension decides the tile; a generic, absent or unknown MIME type, and
+  // a file with no usable extension, fall through to the other source.
+  const category = extensionFacts(filename)?.category ?? mimeCategory(mimetype);
   return category ?? (kind === "Audio" ? "audio" : kind === "Video" ? "video" : "other");
 }

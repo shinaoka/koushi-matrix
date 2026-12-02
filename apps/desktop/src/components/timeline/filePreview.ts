@@ -2,7 +2,7 @@ import {
   type FileTypeCategory,
   isMarkdownFilename,
   isMarkdownMimeType,
-  mimeTypeNamesAKnownFormat
+  mimeTypeNamesNonTextFormat
 } from "./fileTypeCategory";
 
 /**
@@ -105,7 +105,7 @@ export function isMarkdownAttachment(filename: string, mimetype: string | null):
   if (isMarkdownMimeType(mimetype)) {
     return true;
   }
-  // A MIME type that names a format decides for the file, the way it decides the
-  // card's category; a generic or unknown one leaves the name to answer.
-  return !mimeTypeNamesAKnownFormat(mimetype) && isMarkdownFilename(filename);
+  // Only a MIME type naming a non-text format (PDF, image, ...) overrides the
+  // name; a text/* or JSON type, a generic or an unknown one leaves it to answer.
+  return !mimeTypeNamesNonTextFormat(mimetype) && isMarkdownFilename(filename);
 }
