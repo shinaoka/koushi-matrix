@@ -22,6 +22,14 @@ import {
 } from "lucide-react";
 
 import { NativeModal } from "./ModalDialog";
+import {
+  FORWARD_LIST_COMFORTABLE_BLOCK_SIZE_PX,
+  FORWARD_LIST_INLINE_SIZE_PX,
+  FORWARD_LIST_PREFERRED_BLOCK_SIZE_PX,
+  FloatingLayer,
+  anchoredListStyle,
+  useFloatingPlacement
+} from "./floatingLayer";
 import { Tooltip } from "./Tooltip";
 import { onMenuKeyDown } from "./ContextMenuSurface";
 import { t } from "../i18n/messages";
@@ -266,6 +274,8 @@ export function MediaViewer({
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const actionMenuControlRef = useRef<HTMLDivElement>(null);
   const firstActionMenuItemRef = useRef<HTMLButtonElement>(null);
+  const forwardControlRef = useRef<HTMLDivElement>(null);
+  const forwardMenuListRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{
     pointerId: number;
     x: number;
@@ -342,6 +352,20 @@ export function MediaViewer({
     setPan((current) => clampPan(current, next));
   };
 
+  // #2209: the room list is the same anchored list as the message row's Forward
+  // list (#2078): a viewport-placed panel in the layer, bounded by the room the
+  // Forward item leaves and scrolling its own rows. Inside \`.media-viewer\` it was
+  // part of the viewer's scrollable content, so the wheel scrolled the viewer.
+  const forwardMenuPlacement = useFloatingPlacement({
+    align: "end",
+    anchorRef: forwardControlRef,
+    blockSize: FORWARD_LIST_PREFERRED_BLOCK_SIZE_PX,
+    comfortableBlockSize: FORWARD_LIST_COMFORTABLE_BLOCK_SIZE_PX,
+    enabled: isForwardMenuOpen,
+    inlineSize: FORWARD_LIST_INLINE_SIZE_PX,
+    placement: "below"
+  });
+
   const closeActionMenu = useCallback(() => {
     setActionMenuOpen(false);
     setForwardMenuOpen(false);
@@ -376,7 +400,11 @@ export function MediaViewer({
     }
     const handlePointerDown = (event: PointerEvent) => {
       const control = actionMenuControlRef.current;
-      if (!control || control.contains(event.target as Node)) {
+      if (
+        !control ||
+        control.contains(event.target as Node) ||
+        forwardMenuListRef.current?.contains(event.target as Node)
+      ) {
         return;
       }
       closeActionMenu();
@@ -831,7 +859,7 @@ export function MediaViewer({
                   }}
                 >
                   {canForward ? (
-                    <div className="media-viewer-forward-control">
+                    <div className="media-viewer-forward-control" ref={forwardControlRef}>
                       <button
                         ref={firstActionMenuItemRef}
                         className="media-viewer-menu-item"
@@ -845,23 +873,31 @@ export function MediaViewer({
                         <span>{t("timeline.forwardMessage")}</span>
                       </button>
                       {isForwardMenuOpen ? (
-                        <div className="media-viewer-forward-menu" role="menu">
-                          {actions.forwardDestinations.map((destination) => (
-                            <button
-                              className="media-viewer-menu-item"
-                              type="button"
-                              role="menuitem"
-                              key={destination.room_id}
-                              onClick={() => {
-                                actions.onForward(destination.room_id);
-                                onClose();
-                              }}
-                            >
-                              <MessageCircle size={17} aria-hidden="true" />
-                              <span dir="auto">{destination.display_name}</span>
-                            </button>
-                          ))}
-                        </div>
+                        <FloatingLayer>
+                          <div
+                            ref={forwardMenuListRef}
+                            className="media-viewer-forward-menu"
+                            role="menu"
+                            aria-label={t("timeline.forwardMessage")}
+                            style={anchoredListStyle(forwardMenuPlacement)}
+                          >
+                            {actions.forwardDestinations.map((destination) => (
+                              <button
+                                className="media-viewer-menu-item"
+                                type="button"
+                                role="menuitem"
+                                key={destination.room_id}
+                                onClick={() => {
+                                  actions.onForward(destination.room_id);
+                                  onClose();
+                                }}
+                              >
+                                <MessageCircle size={17} aria-hidden="true" />
+                                <span dir="auto">{destination.display_name}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </FloatingLayer>
                       ) : null}
                     </div>
                   ) : null}

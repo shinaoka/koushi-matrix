@@ -808,7 +808,7 @@ describe("TimelineView", () => {
     expect(onReply).toHaveBeenCalledTimes(1);
 
     fireEvent.click(within(row!).getByRole("button", { name: "Message actions" }));
-    const menu = within(row!).getByRole("menu", { name: "Message actions" });
+    const menu = screen.getByRole("menu", { name: "Message actions" });
     expect(within(menu).queryByRole("menuitem", { name: "Reply to message" })).toBeNull();
   });
 
@@ -1074,7 +1074,7 @@ describe("TimelineView", () => {
 
     fireEvent.click(within(row!).getByRole("button", { name: "Message actions" }));
     fireEvent.click(
-      within(row!).getByRole("menuitem", { name: "Set alias for Unknown user" })
+      screen.getByRole("menuitem", { name: "Set alias for Unknown user" })
     );
 
     fireEvent.change(screen.getByRole("textbox", { name: "Alias" }), {
@@ -1127,8 +1127,8 @@ describe("TimelineView", () => {
     expect(row).not.toBeNull();
 
     fireEvent.click(within(row!).getByRole("button", { name: "Message actions" }));
-    const menu = within(row!).getByRole("menu");
-    const items = within(row!).getAllByRole("menuitem");
+    const menu = screen.getByRole("menu");
+    const items = within(menu).getAllByRole("menuitem");
     expect(items.length).toBeGreaterThanOrEqual(2);
 
     // The first item is focused when the menu opens; arrows rove and wrap.

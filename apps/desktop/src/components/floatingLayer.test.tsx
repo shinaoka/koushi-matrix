@@ -8,6 +8,7 @@ import {
   FLOATING_LAYER_ANCHOR_GAP_PX as GAP,
   FLOATING_LAYER_VIEWPORT_MARGIN_PX as MARGIN,
   type FloatingPlacementInput,
+  anchoredListStyle,
   floatingPlacementStyle,
   pinnedPanelSize,
   resolveFloatingPlacement,
@@ -209,6 +210,59 @@ describe("resolveFloatingPlacement", () => {
 
     expect(ltr.left).toBe(600);
     expect(rtl.left).toBe(640 - 240);
+  });
+});
+
+describe("row popups choose a side from the room each side leaves (#2212)", () => {
+  // A row menu is 158px tall and prefers to open upwards; the Forward list
+  // prefers downwards. Either way an anchor at the bottom edge opens upwards,
+  // and one at the top edge opens downwards.
+  const menu = { blockSize: 158, align: "end" as const };
+
+  it("opens a menu anchored near the bottom edge upwards", () => {
+    for (const placement of ["above", "below"] as const) {
+      const result = resolveFloatingPlacement(
+        input({ ...menu, placement, anchor: { top: 760, right: 340, bottom: 784, left: 300 } })
+      );
+      expect(result.placement).toBe("above");
+      expect(result.top + result.blockSize).toBeLessThanOrEqual(760);
+    }
+  });
+
+  it("opens a menu anchored near the top edge downwards", () => {
+    const result = resolveFloatingPlacement(
+      input({ ...menu, placement: "above", anchor: { top: 40, right: 340, bottom: 64, left: 300 } })
+    );
+    expect(result.placement).toBe("below");
+    expect(result.top).toBeGreaterThanOrEqual(64);
+  });
+
+  it("keeps the preferred side when an anchor in the middle has room on both", () => {
+    const anchor = { top: 380, right: 340, bottom: 404, left: 300 };
+    expect(resolveFloatingPlacement(input({ ...menu, placement: "above", anchor })).placement).toBe("above");
+    expect(resolveFloatingPlacement(input({ ...menu, placement: "below", anchor })).placement).toBe("below");
+  });
+
+  it("bounds the menu to the roomier side when neither side fits", () => {
+    const result = resolveFloatingPlacement(
+      input({ ...menu, placement: "above", anchor: { top: 150, right: 340, bottom: 174, left: 300 }, viewport: { height: 280, width: 1280 } })
+    );
+    // 150 above, 106 below: the roomier side, at a reduced height.
+    expect(result.placement).toBe("above");
+    expect(result.blockSize).toBeLessThan(158);
+    expect(result.top).toBeGreaterThanOrEqual(MARGIN);
+    expect(result.top + result.blockSize).toBeLessThanOrEqual(150);
+  });
+
+  it("writes the reduced height as max-block-size and pins the edge that must not move", () => {
+    const above = resolveFloatingPlacement(
+      input({ ...menu, anchor: { top: 760, right: 340, bottom: 784, left: 300 } })
+    );
+    const style = anchoredListStyle(above);
+    expect(style?.maxBlockSize).toBe(`${above.blockSize}px`);
+    expect(style?.bottom).toBe(`${window.innerHeight - (above.top + above.blockSize)}px`);
+    expect(style).not.toHaveProperty("top");
+    expect(anchoredListStyle(null)).toBeUndefined();
   });
 });
 

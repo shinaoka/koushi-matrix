@@ -1677,7 +1677,11 @@ test("local aliases dispatch typed account command and render Rust-projected lab
   });
   await timelineAliasRow.hover();
   await timelineAliasRow.getByRole("button", { name: "Message actions" }).click();
-  await timelineAliasRow.getByRole("menuitem", { name: "Edit alias for Desk Alias" }).click();
+  // #2212: the row menu is drawn in the body-level layer, not inside the row.
+  await page
+    .getByRole("menu", { name: "Message actions" })
+    .getByRole("menuitem", { name: "Edit alias for Desk Alias" })
+    .click();
   const timelineAliasInput = page.getByRole("textbox", { name: "Alias" });
   const timelineAliasDialog = page.getByRole("dialog", { name: "Alias for Desk Alias" });
   await expect(timelineAliasDialog).toBeVisible();
