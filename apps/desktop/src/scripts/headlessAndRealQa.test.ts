@@ -139,6 +139,100 @@ describe("desktop release scripts", () => {
     }
   );
 
+  // #2106: the runner advertised a scenario name in its usage text that no lane
+  // accepted, and `--run --scenario=encryption_debug` skipped the SDK lane, ran
+  // no Core stage, and exited 0. Every advertised name must either run or be
+  // rejected at admission, so these cases pin admission on fixed arguments: the
+  // `--cargo-profile=bogus` sentinel is rejected after all scenario admission,
+  // so reaching it proves a name was accepted, and the whole set runs without a
+  // homeserver, a toolchain, or a network.
+  function admissionFailure(args: string[]): string {
+    try {
+      runScript("scripts/desktop-headless-local-qa.mjs", args);
+    } catch (error) {
+      const failure = error as { message?: string; stderr?: Buffer | string };
+      return `${failure.message ?? ""}\n${String(failure.stderr ?? "")}`;
+    }
+    return "";
+  }
+
+  function assertAdmitted(scenario: string, extraArgs: string[] = []) {
+    const text = admissionFailure([
+      "--run",
+      ...extraArgs,
+      `--scenario=${scenario}`,
+      "--cargo-profile=bogus"
+    ]);
+    expect(text, `${scenario} never reached the later argument checks`).toContain(
+      "--cargo-profile must be dev, ci, or release"
+    );
+    expect(text).not.toContain("is not accepted by any headless QA lane");
+    expect(text).not.toContain("requires --core");
+  }
+
+  test.each(["encryption_debug", "not_a_scenario"])(
+    "headless local QA rejects the scenario name %s it cannot run",
+    (scenario) => {
+      for (const extraArgs of [[], ["--core"]]) {
+        const text = admissionFailure(["--run", ...extraArgs, `--scenario=${scenario}`]);
+
+        expect(text).toContain(
+          `--scenario=${scenario} is not accepted by any headless QA lane`
+        );
+        // It failed at admission: no homeserver was started, nothing was skipped.
+        expect(text).not.toContain("headless SDK QA skipped");
+        expect(text).not.toContain("is not installed");
+      }
+    }
+  );
+
+  test("headless local QA admits every scenario name it advertises", async () => {
+    // The same helper the runner uses, so the test cannot disagree with it about
+    // which names the Core registry accepts.
+    const { registeredScenarios } = (await import(
+      "../../../../scripts/lib/headless-qa-lanes.mjs"
+    )) as { registeredScenarios: (source: string) => string[] };
+    const registered = new Set(
+      registeredScenarios(
+        readFileSync(
+          new URL(
+            "../../../../crates/koushi-qa/src/bin/headless_core_qa/registry.rs",
+            import.meta.url
+          ),
+          "utf8"
+        )
+      )
+    );
+    const listed = runScript("scripts/desktop-headless-local-qa.mjs", ["--list"])
+      .split("\n")
+      .map((line) => /^scenario ([a-z0-9_]+)$/.exec(line.trim())?.[1])
+      .filter((name) => name !== undefined);
+    const usage = runScript("scripts/desktop-headless-local-qa.mjs");
+    // The usage text lists `--scenario=a|b[,scenario...]`, so split the alternation
+    // before the optional-repeat suffix.
+    const usageList = /--scenario=([^ \]]+)/.exec(usage)?.[1] ?? "";
+    const advertised = usageList.split("[")[0].split("|");
+
+    expect(registered.size).toBeGreaterThan(0);
+    expect(listed.length).toBeGreaterThan(0);
+    expect(advertised.length).toBeGreaterThan(0);
+    for (const name of new Set([...listed, ...advertised])) {
+      // An advertised name must be a scenario a lane really runs, so the usage
+      // text and `--list` cannot drift away from the Core registry again.
+      if (name !== "all") expect(registered, `${name} is advertised`).toContain(name);
+      // `--core` so the core-only names pass their own admission guard; nothing
+      // beyond argument admission runs here.
+      assertAdmitted(name, ["--core"]);
+    }
+  });
+
+  test.each(["session_status", "timeline_stress", "scroll_back_cached_history"])(
+    "headless local QA --core accepts the advertised scenario %s",
+    (scenario) => {
+      assertAdmitted(scenario, ["--core"]);
+    }
+  );
+
   test("headless local QA admits the cached-history scroll-back run with --core", () => {
     // --fixture-run is rejected after the --core guards, so reaching that rejection
     // proves the scenario itself passed the --core guard without running a lane.
