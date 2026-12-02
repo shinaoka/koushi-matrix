@@ -605,7 +605,17 @@ async fn resolve_aggregate_refresh(
         .client()
         .get_room(&room_id)
         .ok_or(OperationFailureKind::NotFound)?;
-    let item = if refresh.hydrate_root {
+    // #2239: a stored root copy is built once, from the cache as it was when
+    // the root was hydrated. A live `m.replace` of that root reaches this
+    // device as a cached relation event and changes no timeline item, so the
+    // actor schedules an aggregate refresh, not new rows. Re-read the copy
+    // whenever the cached edit it was built from moved; an unchanged root keeps
+    // the aggregate-only refresh.
+    let client = session.client();
+    let root_edit_moved = !refresh.canonical_root_active
+        && cached_root_edit_event_id(&client, &room_id, &root_event_id).await
+            != refresh.root_edit_event_id;
+    let item = if refresh.hydrate_root || root_edit_moved {
         Some(
             load_thread_root_projection_item_from_room(&room, key, own_user_id, &refresh.activity)
                 .await?,

@@ -1793,6 +1793,193 @@ async fn hydrated_thread_root_ignores_a_cached_replacement_of_another_event() {
     assert!(!item.is_edited);
 }
 
+/// #2239: the stored copy is built once, from a raw event fetch plus the edits
+/// the cache held at that moment. A later live `m.replace` of that root is
+/// cached only as a relation event, and the root is already hydrated, so
+/// nothing re-reads the copy: the row kept the pre-edit body and lost the
+/// Edited marker until the thread was reopened. A refresh whose cached edit
+/// moved must re-read the root it already holds.
+#[tokio::test]
+async fn aggregate_refresh_rereads_an_already_hydrated_root_after_a_live_edit() {
+    use koushi_sdk::MatrixClientSession;
+    use koushi_state::{SessionAuthenticationMethod, SessionInfo};
+    use matrix_sdk::ruma::events::AnySyncTimelineEvent;
+    use matrix_sdk::ruma::room_id;
+    use matrix_sdk::ruma::serde::Raw;
+    use matrix_sdk_test::JoinedRoomBuilder;
+
+    use crate::threads_list::ThreadRootProjectionRefreshResult;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!live-edited-root:test");
+    server.sync_joined_room(&client, room_id).await;
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        SessionInfo {
+            homeserver: server.server().uri(),
+            user_id: client
+                .user_id()
+                .expect("mock client user id")
+                .to_string(),
+            device_id: client
+                .device_id()
+                .expect("mock client device id")
+                .to_string(),
+            authentication_method: SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let raw = |value: serde_json::Value| -> Raw<AnySyncTimelineEvent> {
+        Raw::new(&value).expect("raw event").cast_unchecked()
+    };
+    // The window keeps the reply and sends the root's row to the projection.
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .set_timeline_limited()
+                .set_timeline_prev_batch("before-edit")
+                .add_timeline_event(raw(serde_json::json!({
+                    "type": "m.room.message",
+                    "event_id": "$root:test",
+                    "sender": "@bob:test",
+                    "origin_server_ts": 1_000_u64,
+                    "content": { "msgtype": "m.text", "body": "the first draft" }
+                })))
+                .add_timeline_event(raw(serde_json::json!({
+                    "type": "m.room.message",
+                    "event_id": "$reply:test",
+                    "sender": "@bob:test",
+                    "origin_server_ts": 2_000_u64,
+                    "content": {
+                        "msgtype": "m.text",
+                        "body": "a reply",
+                        "m.relates_to": {
+                            "rel_type": "m.thread",
+                            "event_id": "$root:test",
+                            "is_falling_back": true,
+                            "m.in_reply_to": { "event_id": "$root:test" }
+                        }
+                    }
+                }))),
+        )
+        .await;
+
+    let key = TimelineKey::room(
+        koushi_protocol::ids::AccountKey(client.user_id().expect("user").to_string()),
+        room_id.as_str(),
+    );
+    let own_user_id = client.user_id().map(ToOwned::to_owned);
+    let activity = ThreadRootProjectionActivity {
+        room_id: room_id.to_string(),
+        root_event_id: "$root:test".to_owned(),
+        activity_event_id: "$reply:test".to_owned(),
+        activity_timestamp_ms: Some(2_000),
+        activity_sender: Some("@bob:test".to_owned()),
+        activity_sender_label: None,
+        activity_body_preview: Some("a reply".to_owned()),
+    };
+    let mut service = ThreadRootProjectionService::default();
+    assert!(matches!(
+        service.observe(activity.clone()),
+        ThreadRootProjectionDecision::StartFetch(_)
+    ));
+    // The accepted activity schedules its aggregate refresh while the root is
+    // still pending, so the refresh hydrates the root itself.
+    let refresh = service
+        .schedule_aggregate_refresh(&activity, AggregateRefreshCause::InitialHydration, true, false)
+        .expect("initial aggregate refresh");
+    assert!(refresh.hydrate_root);
+    assert_eq!(refresh.root_edit_event_id, None);
+    // The fetch worker's two calls.
+    let hydrated =
+        super::load_thread_root_projection_item(&session, &key, own_user_id.as_deref(), &activity)
+            .await
+            .expect("the hydrated root outside the window");
+    assert_eq!(hydrated.item.body.as_deref(), Some("the first draft"));
+    assert_eq!(hydrated.root_edit_event_id, None);
+    service
+        .mark_ready(
+            &activity,
+            hydrated.item,
+            hydrated.root_edit_event_id,
+        )
+        .expect("hydration terminal");
+    let resolved = super::resolve_aggregate_refresh(
+        &session,
+        &key,
+        own_user_id.as_deref(),
+        &refresh,
+    )
+    .await
+    .expect("initial aggregate");
+    assert!(
+        matches!(
+            &resolved,
+            ThreadRootProjectionRefreshResult::Hydrated { item, .. }
+                if item.body.as_deref() == Some("the first draft")
+        ),
+        "the initial refresh re-reads the unedited root"
+    );
+    service.complete_refresh(&refresh, Ok(resolved));
+
+    // The edit reaches this device over sync; nothing in the window changes and
+    // the root's row is already hydrated.
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(raw(serde_json::json!({
+                "type": "m.room.message",
+                "event_id": "$edit:test",
+                "sender": "@bob:test",
+                "origin_server_ts": 3_000_u64,
+                "content": {
+                    "msgtype": "m.text",
+                    "body": "* the first draft is done",
+                    "m.new_content": {
+                        "msgtype": "m.text",
+                        "body": "the first draft is done"
+                    },
+                    "m.relates_to": { "rel_type": "m.replace", "event_id": "$root:test" }
+                }
+            }))),
+        )
+        .await;
+
+    let refresh = service
+        .schedule_aggregate_refresh(&activity, AggregateRefreshCause::SelectedActivity, true, false)
+        .expect("live aggregate refresh");
+    assert!(
+        !refresh.hydrate_root,
+        "the copy is hydrated; only a moved cached edit makes it stale"
+    );
+    let resolved = super::resolve_aggregate_refresh(
+        &session,
+        &key,
+        own_user_id.as_deref(),
+        &refresh,
+    )
+    .await
+    .expect("live aggregate");
+    assert!(
+        matches!(
+            &resolved,
+            ThreadRootProjectionRefreshResult::Hydrated { .. }
+        ),
+        "a live edit of an already-hydrated root must be re-read"
+    );
+    service.complete_refresh(&refresh, Ok(resolved));
+    let item = service
+        .root_item(room_id.as_str(), "$root:test")
+        .expect("the retained root");
+    assert_eq!(
+        item.body.as_deref(),
+        Some("the first draft is done"),
+        "the row shows the live edit, not the copy's pre-edit body"
+    );
+    assert!(item.is_edited, "the re-read root carries the Edited marker");
+}
+
 /// The projection the room timeline keeps for `$root:test` while the root is
 /// outside the loaded window, with `$reply:test` as the thread's latest reply.
 async fn hydrate_outside_window_root(
