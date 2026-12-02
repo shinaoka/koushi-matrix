@@ -1811,6 +1811,23 @@ function RoomButton({
   const dmUserId = kind === "dm" ? dmPeerUserId(sourceRoom) : null;
   const isOnlineDm = dmUserId ? presence[dmUserId] === "online" : false;
   const displayCount = room.display_count ?? room.unread_count;
+  const isLowPriority = room.tags?.low_priority != null;
+  // #2218: a low-priority conversation keeps its local count but is excluded
+  // from the aggregate totals, so its badge is neutral instead of attention
+  // red. The distinction is announced, including when the row is also muted.
+  const unreadBreakdownTitle = t(
+    isLowPriority
+      ? room.is_muted
+        ? "room.lowPriorityMutedUnreadBreakdown"
+        : "room.lowPriorityUnreadBreakdown"
+      : room.is_muted
+        ? "room.mutedUnreadBreakdown"
+        : "room.unreadBreakdown",
+    {
+      main: room.main_unread_count ?? room.unread_count ?? 0,
+      threads: room.thread_unread_count ?? 0,
+    }
+  );
   // #1827: the guide promises `99+` for every red count over 99.
   const displayCountLabel = displayCount > 99 ? "99+" : displayCount;
   // #1327: a joined ordinary room row shows its own access condition; while it
@@ -1979,10 +1996,8 @@ function RoomButton({
         {displayCount > 0 ? (
           <span
             className="room-count"
-            title={t(room.is_muted ? "room.mutedUnreadBreakdown" : "room.unreadBreakdown", {
-              main: room.main_unread_count ?? 0,
-              threads: room.thread_unread_count ?? 0,
-            })}
+            data-priority={isLowPriority ? "low" : undefined}
+            title={unreadBreakdownTitle}
           >
             {displayCountLabel}
           </span>
