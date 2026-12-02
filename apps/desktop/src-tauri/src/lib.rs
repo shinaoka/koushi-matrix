@@ -1839,6 +1839,7 @@ pub fn run() {
             commands::native_attention::notification::open_native_attention_notification_settings,
             commands::room::select_room_list_filter,
             commands::room::mark_room_as_read,
+            commands::room::mark_room_and_threads_as_read,
             commands::room::mark_room_as_unread,
             commands::room::force_rotate_outbound_session,
             commands::room::set_room_notification_mode,

@@ -1902,7 +1902,15 @@ function RoomButton({
               Boolean(sourceRoom?.latest_event?.event_id) &&
               !sourceRoom?.latest_event?.is_redacted &&
               !sourceRoom?.latest_event?.relation_type &&
-              !sourceRoom?.latest_event?.thread_root_event_id
+              !sourceRoom?.latest_event?.thread_root_event_id,
+            // #2216: unlike the main-timeline action, the room-wide action is
+            // offered for thread-only unread and resolves its own receipt
+            // boundary in Rust, so a latest thread reply is no obstacle.
+            canMarkRoomAndThreadsAsRead:
+              (room.main_unread_count ?? room.unread_count) > 0 ||
+              (room.thread_unread_count ?? sourceRoom?.thread_unread_count ?? 0) > 0 ||
+              room.has_unread_content === true ||
+              sourceRoom?.marked_unread === true
           })
         );
       }}

@@ -30,6 +30,7 @@ export type ContextMenuActionId =
   | "setRoomLowPriority"
   | "removeRoomLowPriority"
   | "markRoomAsRead"
+  | "markRoomAndThreadsAsRead"
   | "markRoomAsUnread"
   | "leaveRoom"
   | "openSpaceInfo"
@@ -76,6 +77,8 @@ export type ContextMenuRequest =
       tags?: RoomTags;
       dmUserIds?: string[];
       canMarkRoomAsRead?: boolean;
+      /** #2216: the room has main or thread unread the room-wide action covers. */
+      canMarkRoomAndThreadsAsRead?: boolean;
     }
   | {
       kind: "space";
@@ -172,6 +175,9 @@ export function contextMenuItems(request: ContextMenuRequest): ContextMenuItem[]
           ? { id: "removeRoomLowPriority", labelMessageId: "context.removeFromLowPriority" }
           : { id: "setRoomLowPriority", labelMessageId: "context.addToLowPriority" },
         ...(request.canMarkRoomAsRead ? [{ id: "markRoomAsRead" as const, labelMessageId: "room.markAsRead" as const }] : []),
+        ...(request.canMarkRoomAndThreadsAsRead
+          ? [{ id: "markRoomAndThreadsAsRead" as const, labelMessageId: "room.markAllAsRead" as const }]
+          : []),
         { id: "markRoomAsUnread", labelMessageId: "room.markAsUnread" },
         // #373: last, destructive, and confirmation-gated by the caller. DM copy
         // differs only for readability — both ids drive the same Matrix

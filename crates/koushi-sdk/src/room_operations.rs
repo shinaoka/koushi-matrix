@@ -1882,6 +1882,64 @@ pub async fn mark_room_as_read(
         .map_err(MatrixRoomOperationError::from_sdk_error)
 }
 
+/// What the room-wide read command actually wrote.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MatrixRoomMarkAllAsReadOutcome {
+    /// A remote event was available and received the fully-read marker plus a
+    /// private unthreaded receipt.
+    ReceiptsSent { event_id: String },
+    /// The room had no remote event, so only the server-side manual unread
+    /// flag could be cleared.
+    ClearedUnreadFlag,
+}
+
+impl MatrixRoomMarkAllAsReadOutcome {
+    pub fn event_id(&self) -> Option<&str> {
+        match self {
+            Self::ReceiptsSent { event_id } => Some(event_id),
+            Self::ClearedUnreadFlag => None,
+        }
+    }
+}
+
+/// Mark the whole conversation read, including threads the user never opened.
+///
+/// Issue #2216: the room's latest remote event is the right boundary even when
+/// it is itself a thread reply. The receipt is deliberately unthreaded: per
+/// the Matrix spec it covers earlier events in the main timeline and in every
+/// thread, which is the only way to read a thread that has no local cache. The
+/// privacy policy stays the same as `mark_room_as_read`: a fully-read marker
+/// and a private receipt, never a public one.
+pub async fn mark_room_and_threads_as_read(
+    session: &MatrixClientSession,
+    room_id: &str,
+) -> Result<MatrixRoomMarkAllAsReadOutcome, MatrixRoomOperationError> {
+    let room = matrix_room(session, room_id)?;
+    match room.latest_event() {
+        matrix_sdk::latest_events::LatestEventValue::Remote(timeline_event) => {
+            let Some(event_id) = timeline_event.event_id() else {
+                room.set_unread_flag(false)
+                    .await
+                    .map_err(MatrixRoomOperationError::from_sdk_error)?;
+                return Ok(MatrixRoomMarkAllAsReadOutcome::ClearedUnreadFlag);
+            };
+            let event_id = event_id.to_string();
+            mark_room_as_read(session, room_id, &event_id).await?;
+            Ok(MatrixRoomMarkAllAsReadOutcome::ReceiptsSent { event_id })
+        }
+        matrix_sdk::latest_events::LatestEventValue::None
+        | matrix_sdk::latest_events::LatestEventValue::RemoteInvite { .. }
+        | matrix_sdk::latest_events::LatestEventValue::LocalIsSending(_)
+        | matrix_sdk::latest_events::LatestEventValue::LocalHasBeenSent { .. }
+        | matrix_sdk::latest_events::LatestEventValue::LocalCannotBeSent(_) => {
+            room.set_unread_flag(false)
+                .await
+                .map_err(MatrixRoomOperationError::from_sdk_error)?;
+            Ok(MatrixRoomMarkAllAsReadOutcome::ClearedUnreadFlag)
+        }
+    }
+}
+
 pub async fn mark_room_as_unread(
     session: &MatrixClientSession,
     room_id: &str,
@@ -2225,3 +2283,133 @@ mod space_member_role_convergence_tests {
 mod topic_commit_tests;
 
 mod topic_commit;
+
+#[cfg(test)]
+mod mark_all_as_read_tests {
+    use matrix_sdk::{
+        ruma::{
+            event_id, events::RoomAccountDataEventContent,
+            events::marked_unread::MarkedUnreadEventContent, room_id, user_id,
+        },
+        test_utils::mocks::MatrixMockServer,
+    };
+    use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+    use super::{MatrixClientSession, MatrixRoomMarkAllAsReadOutcome, SessionInfo};
+
+    async fn session_for(server: &MatrixMockServer) -> MatrixClientSession {
+        let client = server.client_builder().build().await;
+        let info = SessionInfo {
+            homeserver: server.server().uri(),
+            user_id: client.user_id().expect("mock user").to_string(),
+            device_id: client.device_id().expect("mock device").to_string(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        };
+        MatrixClientSession {
+            client,
+            info,
+            diagnostic_counters: koushi_diagnostics::DiagnosticCounterContext::registered(),
+        }
+    }
+
+    /// #2216: a thread reply is the newest remote event. The unthreaded receipt
+    /// must target it, which is what covers the thread and the main timeline.
+    #[tokio::test]
+    async fn mark_all_as_read_sends_one_unthreaded_private_receipt_at_the_thread_reply() {
+        let server = MatrixMockServer::new().await;
+        let session = session_for(&server).await;
+        let room_id = room_id!("!room:example.test");
+        let root_id = event_id!("$root:example.test");
+        let reply_id = event_id!("$reply:example.test");
+        let factory = EventFactory::new()
+            .room(room_id)
+            .sender(user_id!("@alice:example.test"));
+        let root = factory
+            .text_msg("thread root")
+            .event_id(root_id)
+            .in_thread(root_id, root_id);
+        let reply = factory
+            .text_msg("thread reply")
+            .event_id(reply_id)
+            .in_thread(root_id, reply_id);
+        server
+            .sync_room(
+                &session.client(),
+                JoinedRoomBuilder::new(room_id)
+                    .add_timeline_event(root)
+                    .add_timeline_event(reply),
+            )
+            .await;
+        server.mock_send_read_markers().ok().expect(1).mount().await;
+
+        let outcome = super::mark_room_and_threads_as_read(&session, room_id.as_str())
+            .await
+            .expect("room-wide read succeeds");
+
+        assert_eq!(
+            outcome,
+            MatrixRoomMarkAllAsReadOutcome::ReceiptsSent {
+                event_id: reply_id.to_string()
+            }
+        );
+        let requests = server.received_requests().await.expect("captured requests");
+        let read_marker_requests = requests
+            .iter()
+            .filter(|request| request.url.path().ends_with("/read_markers"))
+            .collect::<Vec<_>>();
+        assert_eq!(read_marker_requests.len(), 1);
+        let body: serde_json::Value =
+            serde_json::from_slice(&read_marker_requests[0].body).expect("read markers JSON body");
+        assert_eq!(body["m.fully_read"], reply_id.as_str());
+        assert_eq!(body["m.read.private"], reply_id.as_str());
+        assert!(
+            body.get("m.read").is_none(),
+            "the room-wide read keeps the private receipt policy"
+        );
+        server.verify().await;
+    }
+
+    /// #2216: without a remote event to target, the read path still clears the
+    /// room's manual unread flag instead of failing.
+    #[tokio::test]
+    async fn mark_all_as_read_clears_the_manual_unread_flag_without_a_remote_event() {
+        let server = MatrixMockServer::new().await;
+        let session = session_for(&server).await;
+        let room_id = room_id!("!room:example.test");
+        let factory = EventFactory::new()
+            .room(room_id)
+            .sender(user_id!("@alice:example.test"));
+        server
+            .sync_room(
+                &session.client(),
+                JoinedRoomBuilder::new(room_id).add_account_data(factory.marked_unread(true)),
+            )
+            .await;
+        let room = session.client().get_room(room_id).expect("joined room");
+        assert!(room.is_marked_unread());
+        server
+            .mock_set_room_account_data(MarkedUnreadEventContent::new(false).event_type())
+            .ok()
+            .expect(1)
+            .mount()
+            .await;
+
+        let outcome = super::mark_room_and_threads_as_read(&session, room_id.as_str())
+            .await
+            .expect("room-wide read clears the flag");
+
+        assert_eq!(outcome, MatrixRoomMarkAllAsReadOutcome::ClearedUnreadFlag);
+        let requests = server.received_requests().await.expect("captured requests");
+        let account_data_requests = requests
+            .iter()
+            .filter(|request| {
+                request
+                    .url
+                    .path()
+                    .ends_with("/account_data/m.marked_unread")
+            })
+            .count();
+        assert_eq!(account_data_requests, 1);
+        server.verify().await;
+    }
+}

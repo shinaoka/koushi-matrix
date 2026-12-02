@@ -2222,6 +2222,7 @@ mock.setCommandResponse(
   })
 );
 mock.setCommandResponse("mark_room_as_read", () => currentSnapshot);
+  mock.setCommandResponse("mark_room_and_threads_as_read", () => currentSnapshot);
 mock.setCommandResponse("mark_room_as_unread", () => currentSnapshot);
 function applyHarnessLeave(roomId: string): DesktopSnapshot {
   const removedSpace = currentSnapshot.state.domain.spaces.find((space) => space.space_id === roomId);

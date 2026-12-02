@@ -200,6 +200,7 @@ impl CoreCommand {
                 | RoomCommand::ReorderSpaces { request_id, .. }
                 | RoomCommand::SelectRoom { request_id, .. }
                 | RoomCommand::MarkRoomAsRead { request_id, .. }
+                | RoomCommand::MarkRoomAndThreadsAsRead { request_id, .. }
                 | RoomCommand::MarkRoomAsUnread { request_id, .. }
                 | RoomCommand::ForceRotateOutboundSession { request_id, .. }
                 | RoomCommand::SetRoomNotificationMode { request_id, .. }

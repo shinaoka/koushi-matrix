@@ -1096,6 +1096,25 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
             room_id,
             kind,
         } => room::handle_room_marked_as_read_failed(state, request_id, room_id, kind),
+        AppAction::RoomAndThreadsMarkedAsReadRequested {
+            request_id,
+            room_id,
+        } => room::handle_room_and_threads_marked_as_read_requested(state, request_id, room_id),
+        AppAction::RoomAndThreadsMarkedAsReadSucceeded {
+            request_id,
+            room_id,
+            boundary_event_id,
+        } => room::handle_room_and_threads_marked_as_read_succeeded(
+            state,
+            request_id,
+            room_id,
+            boundary_event_id,
+        ),
+        AppAction::RoomAndThreadsMarkedAsReadFailed {
+            request_id,
+            room_id,
+            kind,
+        } => room::handle_room_and_threads_marked_as_read_failed(state, request_id, room_id, kind),
         AppAction::RoomMarkedAsUnreadRequested {
             request_id,
             room_id,

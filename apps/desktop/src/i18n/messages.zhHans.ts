@@ -827,6 +827,7 @@ export const zhHans: Catalog = {
   "roomList.failed": "无法加载房间",
   "roomList.provisionalCached": "正在显示已保存的会话。同步尚未完成，房间或消息可能缺失或已过期，未读数为本机保存的最后数值。",
   "room.markAsRead": "将房间时间线标为已读",
+  "room.markAllAsRead": "全部标为已读",
   "room.markAsUnread": "标为未读",
   "room.manuallyMarkedUnread": "已手动标为未读",
   "search.indexingPending": "正在为消息历史记录建立索引。稍后可能会出现更多匹配结果。",

@@ -2033,3 +2033,6 @@ mod native_attention_mark_read;
 
 #[path = "tests/room_read_boundary_settlement.rs"]
 mod room_read_boundary_settlement;
+
+#[path = "tests/room_mark_all_as_read.rs"]
+mod room_mark_all_as_read;
