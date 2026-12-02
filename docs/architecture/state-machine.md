@@ -2660,6 +2660,13 @@ stateDiagram-v2
 - A retained root body stays renderable during aggregate refresh and after an
   aggregate failure. Pending/failed display placeholders apply only when no
   root body has been accepted; operation status remains on the service record.
+- A hydrated root is the root's current content, not its first revision:
+  hydration folds the newest valid `m.replace` from the cached relation events
+  into the root's content, using the same selection `get_message` uses, keeps
+  the root's own relations, and sets `is_edited` (#2205). An edit that never
+  reached this device is not in the cache; that is a known limitation, not a
+  projection rule, so the row must not be given a second, frontend-side edit
+  layer.
 - Rust State mirrors only explicit Observed/Ready/Failed/Cleared/RoomCleared
   actions. It does not keep an active-window set, roll activity backward, or
   reject a terminal because the current window omitted a reply.

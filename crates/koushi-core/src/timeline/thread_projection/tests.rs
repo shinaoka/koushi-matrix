@@ -1667,6 +1667,158 @@ async fn thread_root_fetch_classifies_invisible_root_errors() {
     }
 }
 
+/// #2205: the room timeline draws a thread root outside the loaded window from
+/// the projection's stored copy, and hydration builds that copy from a raw
+/// event fetch. The `m.replace` that edited the root is only a cached relation
+/// event, so hydration has to apply it; otherwise the row keeps the pre-edit
+/// body and loses the Edited marker while the thread pane shows the edit.
+#[tokio::test]
+async fn hydrated_thread_root_outside_the_window_carries_its_cached_edit() {
+    use matrix_sdk::ruma::events::AnySyncTimelineEvent;
+    use matrix_sdk::ruma::room_id;
+    use matrix_sdk::ruma::serde::Raw;
+    use matrix_sdk_test::JoinedRoomBuilder;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!edited-root-outside-window:test");
+    let room = server.sync_joined_room(&client, room_id).await;
+    let raw = |value: serde_json::Value| -> Raw<AnySyncTimelineEvent> {
+        Raw::new(&value).expect("raw event").cast_unchecked()
+    };
+    // The edit and the reply reached this device over sync before the root left
+    // the loaded window. The window only keeps the reply, which is what sends
+    // the root's row to the projection.
+    let sync = JoinedRoomBuilder::new(room_id)
+        .set_timeline_limited()
+        .set_timeline_prev_batch("before-edit")
+        .add_timeline_event(raw(serde_json::json!({
+            "type": "m.room.message",
+            "event_id": "$root:test",
+            "sender": "@bob:test",
+            "origin_server_ts": 1_000_u64,
+            "content": {
+                "msgtype": "m.text",
+                "body": "the first draft",
+                // The root is itself a reply, so the edit must not drop the
+                // relation it was sent with.
+                "m.relates_to": { "m.in_reply_to": { "event_id": "$earlier:test" } }
+            }
+        })))
+        .add_timeline_event(raw(serde_json::json!({
+            "type": "m.room.message",
+            "event_id": "$edit:test",
+            "sender": "@bob:test",
+            "origin_server_ts": 2_000_u64,
+            "content": {
+                "msgtype": "m.text",
+                "body": "* the first draft is done",
+                "m.new_content": { "msgtype": "m.text", "body": "the first draft is done" },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": "$root:test" }
+            }
+        })))
+        .add_timeline_event(raw(serde_json::json!({
+            "type": "m.room.message",
+            "event_id": "$reply:test",
+            "sender": "@bob:test",
+            "origin_server_ts": 3_000_u64,
+            "content": {
+                "msgtype": "m.text",
+                "body": "a reply",
+                "m.relates_to": {
+                    "rel_type": "m.thread",
+                    "event_id": "$root:test",
+                    "is_falling_back": true,
+                    "m.in_reply_to": { "event_id": "$root:test" }
+                }
+            }
+        })));
+    server.sync_room(&client, sync).await;
+
+    let item = hydrate_outside_window_root(&room, &client).await;
+    assert_eq!(
+        item.body.as_deref(),
+        Some("the first draft is done"),
+        "hydration must fold in the cached edit"
+    );
+    assert!(item.is_edited, "the edited root carries the Edited marker");
+    assert_eq!(
+        item.in_reply_to_event_id.as_deref(),
+        Some("$earlier:test"),
+        "the edit replaces the content, not the root's own relations"
+    );
+}
+
+/// A replacement only edits the event it names: a cached `m.replace` for some
+/// other event must leave the root's row alone (#2205).
+#[tokio::test]
+async fn hydrated_thread_root_ignores_a_cached_replacement_of_another_event() {
+    use matrix_sdk::ruma::events::AnySyncTimelineEvent;
+    use matrix_sdk::ruma::room_id;
+    use matrix_sdk::ruma::serde::Raw;
+    use matrix_sdk_test::JoinedRoomBuilder;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!unrelated-edit:test");
+    let room = server.sync_joined_room(&client, room_id).await;
+    let raw = |value: serde_json::Value| -> Raw<AnySyncTimelineEvent> {
+        Raw::new(&value).expect("raw event").cast_unchecked()
+    };
+    let sync = JoinedRoomBuilder::new(room_id)
+        .set_timeline_limited()
+        .add_timeline_event(raw(serde_json::json!({
+            "type": "m.room.message",
+            "event_id": "$root:test",
+            "sender": "@bob:test",
+            "origin_server_ts": 1_000_u64,
+            "content": { "msgtype": "m.text", "body": "the root" }
+        })))
+        .add_timeline_event(raw(serde_json::json!({
+            "type": "m.room.message",
+            "event_id": "$edit:test",
+            "sender": "@bob:test",
+            "origin_server_ts": 2_000_u64,
+            "content": {
+                "msgtype": "m.text",
+                "body": "* someone else's message",
+                "m.new_content": { "msgtype": "m.text", "body": "someone else's message" },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": "$other:test" }
+            }
+        })));
+    server.sync_room(&client, sync).await;
+
+    let item = hydrate_outside_window_root(&room, &client).await;
+    assert_eq!(item.body.as_deref(), Some("the root"));
+    assert!(!item.is_edited);
+}
+
+/// The projection the room timeline keeps for `$root:test` while the root is
+/// outside the loaded window, with `$reply:test` as the thread's latest reply.
+async fn hydrate_outside_window_root(
+    room: &matrix_sdk::Room,
+    client: &matrix_sdk::Client,
+) -> TimelineItem {
+    let activity = ThreadRootProjectionActivity {
+        room_id: room.room_id().to_string(),
+        root_event_id: "$root:test".to_owned(),
+        activity_event_id: "$reply:test".to_owned(),
+        activity_timestamp_ms: Some(3_000),
+        activity_sender: Some("@bob:test".to_owned()),
+        activity_sender_label: None,
+        activity_body_preview: Some("a reply".to_owned()),
+    };
+    let key = TimelineKey::room(
+        koushi_protocol::ids::AccountKey("@a:test".to_owned()),
+        room.room_id().as_str(),
+    );
+    let (item, _media) =
+        super::load_thread_root_projection_item_from_room(room, &key, client.user_id(), &activity)
+            .await
+            .expect("the hydrated root outside the window");
+    item
+}
+
 /// #1237: a raw thread reply whose `m.thread` relation carries the
 /// `is_falling_back` compatibility target must not project that target as a
 /// reply in the thread pane; a genuine in-thread reply keeps its own quote.
