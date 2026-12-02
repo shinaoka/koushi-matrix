@@ -1484,6 +1484,10 @@ impl TimelineActor {
                     .window_metadata(self.navigation_items.len()),
             );
         }
+        snapshot.pending_send_transactions = super::outbound_send::unsent_send_transactions(
+            &self.send_statuses,
+            &self.pending_send_projections,
+        );
         snapshot
     }
     pub(super) fn emit_navigation_if_changed(&mut self) {
@@ -1700,6 +1704,7 @@ pub(super) fn derive_timeline_navigation_snapshot_with_read_state(
     });
     let mut snapshot = TimelineNavigationSnapshot {
         display_window: None,
+        pending_send_transactions: Vec::new(),
         read_marker_event_id: server_confirmed_read_event_id.clone(),
         read_marker_display_event_id: display_marker,
         first_unread_event_id: None,

@@ -484,8 +484,15 @@ export type TimelineUnreadPosition =
   | "belowViewport"
   | "unknown";
 
+/** #2181: room-wide unsent send state, independent of the bounded display window. */
+export interface TimelinePendingSendTransaction {
+  transaction_id: string;
+  send_state: TimelineSendState;
+}
+
 export interface TimelineNavigationSnapshot {
   display_window?: { revision: number; first_event_id: string | null; last_event_id: string | null; reaches_live_end: boolean } | null;
+  pending_send_transactions?: TimelinePendingSendTransaction[];
   read_marker_event_id: string | null;
   read_marker_display_event_id: string | null;
   first_unread_event_id: string | null;

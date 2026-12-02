@@ -553,10 +553,27 @@ impl fmt::Debug for TimelineDisplayWindow {
             .finish_non_exhaustive()
     }
 }
+
+/// #2181: one transaction the room's send table still owns as unsent.
+///
+/// This is room-wide state, not a row: the bounded display window may not hold
+/// the transaction any more, while Resend all / Cancel all must still reach it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TimelinePendingSendTransaction {
+    pub transaction_id: String,
+    pub send_state: TimelineSendState,
+}
+
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TimelineNavigationSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_window: Option<TimelineDisplayWindow>,
+    /// #2181: every transaction the room's send table still owns as unsent,
+    /// independent of the bounded display window. The unsent bar and its
+    /// Resend all / Cancel all targets come from this list, never from the rows
+    /// that happen to be loaded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_send_transactions: Vec<TimelinePendingSendTransaction>,
     pub read_marker_event_id: Option<String>,
     pub read_marker_display_event_id: Option<String>,
     pub first_unread_event_id: Option<String>,

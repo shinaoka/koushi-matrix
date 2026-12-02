@@ -2014,6 +2014,15 @@
           "first_unread_event_id": "$unread:example.test",
           "local_viewed_event_id": "$read:example.test",
           "newer_event_count": 3,
+          "pending_send_transactions": [
+            {
+              "send_state": {
+                "kind": "notSent",
+                "reason": "recoverable"
+              },
+              "transaction_id": "t-failed"
+            }
+          ],
           "read_marker_display_event_id": "$read:example.test",
           "read_marker_event_id": "$read:example.test",
           "read_state_sync": "synced",

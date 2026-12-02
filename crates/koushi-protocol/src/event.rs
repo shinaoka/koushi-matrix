@@ -29,9 +29,10 @@ pub use timeline::{
     TimelineMedia, TimelineMediaKind, TimelineMediaSource, TimelineMediaThumbnail,
     TimelineMegolmSessionReason, TimelineMessageActions, TimelineMessageKind,
     TimelineMessageSource, TimelineNavigationSnapshot, TimelineNoticeCategory, TimelineNoticeI18n,
-    TimelineNoticeI18nKey, TimelineReadStateSync, TimelineResyncReason, TimelineSendFailureReason,
-    TimelineSendState, TimelineSpoilerSpan, TimelineUnableToDecrypt, TimelineUnableToDecryptReason,
-    TimelineUnreadPosition, TimelineViewportObservation,
+    TimelineNoticeI18nKey, TimelinePendingSendTransaction, TimelineReadStateSync,
+    TimelineResyncReason, TimelineSendFailureReason, TimelineSendState, TimelineSpoilerSpan,
+    TimelineUnableToDecrypt, TimelineUnableToDecryptReason, TimelineUnreadPosition,
+    TimelineViewportObservation,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

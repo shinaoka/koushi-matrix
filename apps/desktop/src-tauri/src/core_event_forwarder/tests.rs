@@ -273,8 +273,9 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
             TimelineGapPosition, TimelineItem, TimelineItemId, TimelineMedia, TimelineMediaKind,
             TimelineMediaSource, TimelineMediaThumbnail, TimelineMegolmSessionReason,
             TimelineMessageActions, TimelineMessageKind, TimelineMessageSource,
-            TimelineNavigationSnapshot, TimelineResyncReason, TimelineSendFailureReason,
-            TimelineSendState, TimelineSpoilerSpan, TimelineUnreadPosition,
+            TimelineNavigationSnapshot, TimelinePendingSendTransaction, TimelineResyncReason,
+            TimelineSendFailureReason, TimelineSendState, TimelineSpoilerSpan,
+            TimelineUnreadPosition,
         },
         failure::{CoreFailure, TimelineFailureKind},
         ids::{RequestId, RuntimeConnectionId, TimelineBatchId, TimelineGeneration},
@@ -1074,6 +1075,12 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
             key: key.clone(),
             snapshot: Box::new(TimelineNavigationSnapshot {
                 display_window: None,
+                pending_send_transactions: vec![TimelinePendingSendTransaction {
+                    transaction_id: "t-failed".to_owned(),
+                    send_state: TimelineSendState::NotSent {
+                        reason: TimelineSendFailureReason::Recoverable,
+                    },
+                }],
                 read_marker_event_id: Some("$read:example.test".to_owned()),
                 read_marker_display_event_id: Some("$read:example.test".to_owned()),
                 first_unread_event_id: Some("$unread:example.test".to_owned()),

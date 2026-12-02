@@ -33,6 +33,7 @@ fn navigation(window: Option<TimelineDisplayWindow>) -> CoreEvent {
         key: key(),
         snapshot: Box::new(TimelineNavigationSnapshot {
             display_window: window,
+            pending_send_transactions: Vec::new(),
             read_marker_event_id: None,
             read_marker_display_event_id: None,
             first_unread_event_id: None,

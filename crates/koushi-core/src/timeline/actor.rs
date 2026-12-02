@@ -1182,10 +1182,13 @@ impl TimelineActor {
         self.send_statuses
             .insert(transaction_id.to_owned(), send_state);
         let diffs = self.reproject_display_items();
-        if diffs.is_empty() {
-            return;
+        if !diffs.is_empty() {
+            self.emit_items_updated(diffs);
         }
-        self.emit_items_updated(diffs);
+        // #2181: the bar is room-wide send state, not a row. Publish the new
+        // unsent list even when no display row changed (for example, the failed
+        // row was evicted from the bounded window).
+        self.emit_navigation_if_changed();
     }
 
     pub(super) async fn refresh_pending_send_projection(
@@ -1252,6 +1255,9 @@ impl TimelineActor {
         if !diffs.is_empty() && !self.emit_items_updated(diffs) {
             return false;
         }
+        // #2181: a pending send that has no canonical row yet still belongs to
+        // the room-wide unsent list the bar acts on.
+        self.emit_navigation_if_changed();
         true
     }
 

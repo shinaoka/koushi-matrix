@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
@@ -34,8 +34,8 @@ use crate::composer_draft_lifecycle::ForwardedComposerDraftPermit;
 use crate::executor;
 use koushi_protocol::command::UploadMediaRequest;
 use koushi_protocol::event::{
-    CoreEvent, TimelineEvent, TimelineItem, TimelineItemId, TimelineSendFailureReason,
-    TimelineSendState,
+    CoreEvent, TimelineEvent, TimelineItem, TimelineItemId, TimelinePendingSendTransaction,
+    TimelineSendFailureReason, TimelineSendState,
 };
 use koushi_protocol::failure::{CoreFailure, TimelineFailureKind};
 use koushi_protocol::ids::{RequestId, TimelineKey, TimelineKind};
@@ -438,6 +438,67 @@ pub(super) fn resolved_send_failures(
             )
         })
         .collect()
+}
+
+/// #2181: the room-wide unsent list the renderer's bar and its bulk actions
+/// use. It is derived from the send table (plus still-pending manager
+/// projections), never from the bounded display window, so evicting the row
+/// cannot remove the only way to retry or cancel it.
+pub(super) fn unsent_send_transactions(
+    statuses: &HashMap<String, TimelineSendState>,
+    projections: &[PendingSendProjection],
+) -> Vec<TimelinePendingSendTransaction> {
+    let authority = SendStateAuthority::new(statuses);
+    let mut unsent = BTreeMap::new();
+    for (transaction_id, observed) in statuses {
+        let Some(state) = authority.derive(Some(observed), Some(transaction_id)) else {
+            continue;
+        };
+        if is_unsent_for_bar(&state) {
+            unsent.insert(transaction_id.clone(), state);
+        }
+    }
+    // A request the SDK has not bound yet has no send-table entry. Keep it
+    // visible until binding replaces its client transaction id with the SDK id.
+    for projection in projections {
+        if !matches!(
+            projection.phase,
+            PendingSendPhase::Pending | PendingSendPhase::FailedRecoverable
+        ) {
+            continue;
+        }
+        let transaction_id = projection
+            .sdk_transaction_id
+            .as_deref()
+            .unwrap_or(projection.client_txn_id.as_str());
+        if unsent.contains_key(transaction_id) {
+            continue;
+        }
+        let Some(state) =
+            authority.derive(projection.item.send_state.as_ref(), Some(transaction_id))
+        else {
+            continue;
+        };
+        if is_unsent_for_bar(&state) {
+            unsent.insert(transaction_id.to_owned(), state);
+        }
+    }
+    unsent
+        .into_iter()
+        .map(
+            |(transaction_id, send_state)| TimelinePendingSendTransaction {
+                transaction_id,
+                send_state,
+            },
+        )
+        .collect()
+}
+
+fn is_unsent_for_bar(state: &TimelineSendState) -> bool {
+    matches!(
+        state,
+        TimelineSendState::Sending | TimelineSendState::NotSent { .. }
+    )
 }
 
 /// Only row-bearing diffs count as publication, never coordinator insertion,
@@ -2303,6 +2364,7 @@ impl TimelineActor {
                 let sdk_txn_str = related_to.to_string();
                 self.send_statuses
                     .insert(sdk_txn_str.clone(), TimelineSendState::Sending);
+                self.emit_navigation_if_changed();
                 let (transaction_id, request_id) =
                     media_upload_progress_identity(&self.send_completion, &self.key, &sdk_txn_str);
 

@@ -2,7 +2,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { CoreEventPayload, TimelineItem, TimelineItemId } from "../domain/coreEvents";
-import { KEY, baseTransport, message } from "./timelineViewTestSupport";
+import { KEY, baseTransport, message, navigationSnapshot } from "./timelineViewTestSupport";
 import { setActiveLocaleProfile } from "../i18n/messages";
 import { TimelineView, clearTimelineViewportSessionMemoryForTests } from "./TimelineView";
 
@@ -38,6 +38,24 @@ it("renders the unsent bar outside the timeline's scroll content", async () => {
     emit({
       kind: "Timeline",
       event: { InitialItems: { request_id: null, key: KEY, generation: 1, items: [failed] } } as never
+    })
+  );
+  act(() =>
+    emit({
+      kind: "Timeline",
+      event: {
+        NavigationUpdated: {
+          key: KEY,
+          snapshot: navigationSnapshot({
+            pending_send_transactions: [
+              {
+                transaction_id: "1",
+                send_state: { kind: "notSent", reason: "recoverable" }
+              }
+            ]
+          })
+        }
+      } as never
     })
   );
   const bar = await screen.findByTestId("timeline-send-bar");

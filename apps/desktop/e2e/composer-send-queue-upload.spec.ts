@@ -3,12 +3,53 @@ import { roomTimelineKey, threadTimelineKey } from "../src/domain/coreEvents";
 import { t } from "../src/i18n/messages";
 import {
   HARNESS_ROOM_ID,
+  HARNESS_ROOM_KEY,
   gotoReadyShell,
   invocationCount,
   pushTimelineDiffs,
   seedTimelineItems
 } from "./support/basicOperations";
 
+/**
+ * #2181: the unsent bar and its bulk actions come from the room's send state,
+ * which Core publishes in the navigation snapshot, not from the rows the
+ * harness seeds. The harness has no send table, so a spec that seeds unsent
+ * transactions publishes the same room-wide list Core derives from it; the
+ * list order is the order Resend all / Cancel all must dispatch.
+ */
+async function pushUnsentTransactions(page: Page, transactionIds: string[]): Promise<void> {
+  await page.evaluate(
+    async ({ key, ids }) => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await window.__harness.pushCoreEvent({
+        kind: "Timeline",
+        event: {
+          NavigationUpdated: {
+            key,
+            snapshot: {
+              pending_send_transactions: ids.map((transactionId) => ({
+                transaction_id: transactionId,
+                send_state: { kind: "notSent", reason: "recoverable" }
+              })),
+              read_marker_event_id: null,
+              read_marker_display_event_id: null,
+              first_unread_event_id: null,
+              first_unread_display_event_id: null,
+              unread_event_count: 0,
+              unread_position: "none",
+              newer_event_count: 0,
+              can_jump_to_bottom: false,
+              local_viewed_event_id: null,
+              server_confirmed_read_event_id: null,
+              read_state_sync: "synced"
+            }
+          }
+        }
+      } as any);
+    },
+    { key: HARNESS_ROOM_KEY, ids: transactionIds }
+  );
+}
 
 async function canvasPngBuffer(page: Page, width: number, height: number): Promise<Buffer> {
   const base64 = await page.evaluate(
@@ -1445,6 +1486,11 @@ test("send queue rows dispatch retry and cancel commands from Rust-owned send st
     kind: "sending"
   });
   await seedTimelineItems(page, [firstFailed, secondFailed, sending]);
+  await pushUnsentTransactions(page, [
+    "txn-failed-first",
+    "txn-failed-second",
+    "txn-sending"
+  ]);
 
   const firstRow = page.locator('[data-item-id="txn:txn-failed-first"]');
   const secondRow = page.locator('[data-item-id="txn:txn-failed-second"]');
@@ -1529,6 +1575,9 @@ test("send queue room bar resends failed transactions in timeline order", async 
       reason: "recoverable"
     })
   ]);
+  // Timeline order: the room's unsent list is what Resend all follows, so the
+  // harness publishes it in the order Core keeps the room's queue in.
+  await pushUnsentTransactions(page, ["txn-fifo-first", "txn-fifo-second"]);
 
   await page.evaluate(() => window.__harness.clearInvocations());
   await page.getByRole("button", { name: "Resend all" }).click();

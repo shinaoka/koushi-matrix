@@ -5,7 +5,7 @@
 use std::{sync::Arc, time::Duration};
 
 use koushi_protocol::{
-    event::CoreEvent,
+    event::{CoreEvent, TimelineEvent},
     ids::{AccountKey, TimelineKey},
 };
 use koushi_sdk::MatrixClientSession;
@@ -116,7 +116,26 @@ async fn cancelling_while_the_send_queue_is_closed_removes_only_that_request() {
 
     // Let the actor settle: it must hold both requests as Sending (replayed
     // by `subscribe`) before the command names one of them.
-    while let Ok(Ok(_)) = tokio::time::timeout(Duration::from_millis(300), events.recv()).await {}
+    let mut published_unsent = Vec::new();
+    while let Ok(Ok(event)) = tokio::time::timeout(Duration::from_millis(300), events.recv()).await
+    {
+        if let CoreEvent::Timeline(TimelineEvent::NavigationUpdated { snapshot, .. }) = event
+            && !snapshot.pending_send_transactions.is_empty()
+        {
+            published_unsent = snapshot
+                .pending_send_transactions
+                .iter()
+                .map(|transaction| transaction.transaction_id.clone())
+                .collect();
+        }
+    }
+    published_unsent.sort();
+    let mut expected_unsent = vec![first_txn.clone(), second_txn.clone()];
+    expected_unsent.sort();
+    assert_eq!(
+        published_unsent, expected_unsent,
+        "navigation carries the room-wide unsent sends, not just the rows"
+    );
 
     actor
         .send(TimelineActorMessage::CancelSend {
