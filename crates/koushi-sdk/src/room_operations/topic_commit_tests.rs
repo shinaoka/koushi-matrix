@@ -123,7 +123,7 @@ async fn topic_commit_returns_current_remote_supersession_instead_of_requested_v
     let factory = EventFactory::new().sender(session.client().user_id().unwrap());
     // Product sliding sync provides committed State::After batches. Preserve
     // the earlier canonical proof even if the owner consumes after supersession.
-    use matrix_sdk::ruma::api::client::sync::sync_events::v5 as sliding;
+    use matrix_sdk::ruma::api::client::sync::sync_events::msc4186 as sliding;
     for (topic, id) in [
         ("local", sent),
         ("newer remote", event_id!("$later-remote:example.org")),
@@ -145,7 +145,7 @@ async fn topic_commit_returns_current_remote_supersession_instead_of_requested_v
 
 #[tokio::test]
 async fn timeline_only_topic_does_not_settle_before_authoritative_sliding_sync_state() {
-    use matrix_sdk::ruma::api::client::sync::sync_events::v5 as sliding;
+    use matrix_sdk::ruma::api::client::sync::sync_events::msc4186 as sliding;
     let server = MatrixMockServer::new().await;
     let session = session(&server).await;
     let room_id = room_id!("!topic-sliding:example.org");

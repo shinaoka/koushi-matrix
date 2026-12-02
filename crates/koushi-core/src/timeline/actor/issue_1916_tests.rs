@@ -118,7 +118,7 @@ async fn a_backward_page_that_reveals_only_sdk_skipped_items_promises_no_prepend
         factory
             .text_msg(format!("Synthetic m{index}"))
             .sender(alice)
-            .event_id(&id(index))
+            .event_id(id(index))
             .server_ts(1_000 + index as u64 * 1_000)
     };
 

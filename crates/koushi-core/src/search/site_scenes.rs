@@ -93,7 +93,7 @@ async fn run_scenes() -> BTreeMap<String, SceneResults> {
                 .room(&rid)
                 .sender(matrix_sdk::ruma::UserId::parse(&message.sender).unwrap())
                 .text_msg(message.body.as_str())
-                .event_id(&matrix_sdk::ruma::EventId::parse(&message.event_id).unwrap())
+                .event_id(matrix_sdk::ruma::EventId::parse(&message.event_id).unwrap())
                 .server_ts(message.origin_server_ts)
                 .into_event();
             builder = builder.add_timeline_event(event.raw().clone());

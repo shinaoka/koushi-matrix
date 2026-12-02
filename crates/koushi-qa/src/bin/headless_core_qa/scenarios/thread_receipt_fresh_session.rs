@@ -513,11 +513,11 @@ async fn print_server_receipts(session: &koushi_sdk::MatrixClientSession, rooms:
         return;
     };
     let user_id = session.client().user_id().map(ToString::to_string);
-    let mut initial = sync_events::v5::Request::new();
+    let mut initial = sync_events::msc4186::Request::new();
     initial.conn_id = Some("qa-receipts".to_owned());
     initial.extensions.receipts.enabled = Some(true);
     for room in rooms {
-        let mut subscription = sync_events::v5::request::RoomSubscription::default();
+        let mut subscription = sync_events::msc4186::request::RoomSubscription::default();
         subscription.timeline_limit = 20_u32.into();
         if let Ok(room_id) = OwnedRoomId::try_from(room.room_id.as_str()) {
             initial.room_subscriptions.insert(room_id, subscription);

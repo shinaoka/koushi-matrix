@@ -325,7 +325,7 @@ impl AccountActor {
 
         let response = session
             .client()
-            .send(get_all_delayed_events::unstable::Request::new())
+            .send(get_all_delayed_events::msc4140::Request::new())
             .await
             .ok()?;
         Some(!crate::scheduled_send::delayed_event_still_scheduled(
@@ -482,7 +482,7 @@ impl AccountActor {
         let content =
             build_scheduled_message_content(body, thread_root_event_id, formatting_options)
                 .map_err(|_| ())?;
-        let request = delayed_message_event::unstable::Request::new(
+        let request = delayed_message_event::msc4140::Request::new(
             room_id,
             TransactionId::new(),
             DelayParameters::Timeout {
@@ -510,7 +510,7 @@ impl AccountActor {
         action: matrix_sdk::ruma::api::client::delayed_events::update_delayed_event::UpdateAction,
     ) -> Result<(), ()> {
         let request =
-            matrix_sdk::ruma::api::client::delayed_events::update_delayed_event::unstable_v1::Request::new(
+            matrix_sdk::ruma::api::client::delayed_events::update_delayed_event::msc4140_v1::Request::new(
                 delay_id, action,
             );
         session

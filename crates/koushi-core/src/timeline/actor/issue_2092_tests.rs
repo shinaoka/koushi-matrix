@@ -110,7 +110,7 @@ impl LiveEdge {
     async fn open(room_name: &str) -> Self {
         let server = MatrixMockServer::new().await;
         let client = server.client_builder().build().await;
-        let room_id = Box::leak(Box::new(
+        let room_id: &'static matrix_sdk::ruma::RoomId = Box::leak(Box::new(
             matrix_sdk::ruma::RoomId::parse(room_name).expect("synthetic room id"),
         ));
         let alice = user_id!("@alice:example.invalid");
@@ -119,7 +119,7 @@ impl LiveEdge {
             factory
                 .text_msg(format!("Synthetic m{index}"))
                 .sender(alice)
-                .event_id(&id(index))
+                .event_id(id(index))
                 .server_ts(1_000 + index as u64 * 1_000)
         };
 

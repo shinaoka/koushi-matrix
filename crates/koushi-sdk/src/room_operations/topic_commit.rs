@@ -132,7 +132,7 @@ mod tests {
     use super::*;
     use matrix_sdk::{
         ruma::{
-            api::client::sync::sync_events::v5 as sliding, event_id, events::StateEventType,
+            api::client::sync::sync_events::msc4186 as sliding, event_id, events::StateEventType,
             room_id,
         },
         test_utils::mocks::MatrixMockServer,

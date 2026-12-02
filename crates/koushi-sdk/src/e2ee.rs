@@ -4068,7 +4068,10 @@ mod megolm_send_parity_tests {
             .await;
         Mock::given(method("PUT"))
             .and(path_regex(ROOM_SEND_PATH))
-            .respond_with(ResponseTemplate::new(200).set_body_json(&*test_json::EVENT_ID))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "event_id": "$h29iv0s8:example.com" })),
+            )
             .mount(server.server())
             .await;
 

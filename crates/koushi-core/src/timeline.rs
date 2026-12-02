@@ -87,6 +87,19 @@ mod typing;
 
 pub(crate) use diagnostics::record_thread_summary_reconciliation;
 
+/// The room's `m.fully_read` marker, read from room account data.
+pub(crate) async fn room_fully_read_event_id(room: &matrix_sdk::Room) -> Option<String> {
+    use matrix_sdk::ruma::events::fully_read::FullyReadEventContent;
+
+    room.account_data_static::<FullyReadEventContent>()
+        .await
+        .ok()
+        .flatten()?
+        .deserialize()
+        .ok()
+        .map(|event| event.content.event_id.to_string())
+}
+
 #[cfg(test)]
 pub(crate) use focused_build::FOCUSED_TIMELINE_BUILD_TIMEOUT;
 #[cfg(test)]

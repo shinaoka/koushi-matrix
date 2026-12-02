@@ -2324,13 +2324,13 @@ impl TimelineActor {
             receipt_event_id,
         )
         .await;
-        let fully_read_event_id = matrix_sdk::ruma::RoomId::parse(self.key.room_id())
+        let fully_read_event_id = match matrix_sdk::ruma::RoomId::parse(self.key.room_id())
             .ok()
             .and_then(|room_id| self.session.client().get_room(&room_id))
-            .and_then(|room| {
-                room.fully_read_event_id()
-                    .map(|event_id| event_id.to_string())
-            });
+        {
+            Some(room) => super::room_fully_read_event_id(&room).await,
+            None => None,
+        };
         self.publish_authoritative_read_observation(
             read_state_key_for_command(&self.key, ReadCommandKind::FullyRead),
             fully_read_event_id,

@@ -2130,9 +2130,7 @@ impl TimelineActor {
                 .send(vec![AppAction::FullyReadMarkerUpdated {
                     room_id,
                     event_id: {
-                        initial_fully_read_event_id = room
-                            .fully_read_event_id()
-                            .map(|event_id| event_id.to_string());
+                        initial_fully_read_event_id = super::room_fully_read_event_id(&room).await;
                         initial_fully_read_event_id.clone()
                     },
                 }])

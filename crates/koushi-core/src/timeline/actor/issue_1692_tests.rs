@@ -176,7 +176,7 @@ async fn back_paginated_pages_behind_a_superseded_reply_stay_visible_at_the_live
         let builder = factory
             .text_msg(format!("Synthetic {name}"))
             .sender(alice)
-            .event_id(&id(name))
+            .event_id(id(name))
             .server_ts(ts);
         match root {
             Some(root) => {

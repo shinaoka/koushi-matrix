@@ -145,7 +145,9 @@ async fn send_sliding_sync_invite_list_probe(
 ) -> MatrixSlidingSyncInviteListSupport {
     use matrix_sdk::{
         config::RequestConfig,
-        ruma::{api::client::sync::sync_events::v5 as http, assign, presence::PresenceState, uint},
+        ruma::{
+            api::client::sync::sync_events::msc4186 as http, assign, presence::PresenceState, uint,
+        },
     };
 
     let list = assign!(http::request::List::default(), {
