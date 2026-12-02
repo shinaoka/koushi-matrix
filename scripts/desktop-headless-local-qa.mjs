@@ -27,6 +27,7 @@ import {
   tuwunelConfig,
   waitForHomeserver
 } from "./lib/local-homeserver-qa.mjs";
+import { registeredScenarios } from "./lib/headless-qa-lanes.mjs";
 import {
   assertNoLocalPaths,
   assertNoMatrixIdentifiers,
@@ -46,6 +47,12 @@ import { seedHistoryKeyRecoveryFixture } from "./lib/history-key-recovery-fixtur
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const localSecretsRoot = join(repoRoot, ".local-secrets", "headless-local-qa");
+// The scenarios `headless-core-qa` accepts: the single source (`--list` and the
+// usage text are hand-maintained subsets of it).
+const coreRegistryPath = join(
+  repoRoot,
+  "crates/koushi-qa/src/bin/headless_core_qa/registry.rs"
+);
 const checks = [
   "scenario history_key_recovery_window",
   "scenario safety",
@@ -167,6 +174,22 @@ async function run() {
     throw new Error(`legacy fallback scenarios are obsolete: ${retiredScenario}`);
   }
 
+  // #2106: a name no lane accepts used to pass admission, skip the fixed SDK
+  // suite, start no Core stage, and exit 0. Such a name has to fail here, from
+  // its arguments alone, and before any homeserver is started. `encryption_debug`
+  // was retired with the temporary Megolm debug controls and is one of these.
+  const acceptedScenarios = new Set([
+    "all",
+    ...registeredScenarios(readFileSync(coreRegistryPath, "utf8"))
+  ]);
+  const unknownScenario = scenarios.find((scenario) => !acceptedScenarios.has(scenario));
+  if (unknownScenario !== undefined) {
+    throw new Error(
+      `--scenario=${unknownScenario} is not accepted by any headless QA lane; ` +
+        "see docs/agents/qa-lanes.md for the scenarios this runner accepts"
+    );
+  }
+
   if (
     (e2eeRecipientSecondDeviceOption || e2eePauseSyncBeforeMultiDeviceSendOption) &&
     !runCoreQa
@@ -279,7 +302,6 @@ async function runForServer(serverKind, scenario) {
 
     if (
       scenario !== "timeline_stress" &&
-      scenario !== "encryption_debug" &&
       scenario !== "avatar_demand" &&
       scenario !== "account_notifications" &&
       scenario !== "notification_delivery" &&
@@ -718,8 +740,12 @@ function safeTimestamp() {
 
 function printUsage() {
   console.log(
-    "Usage: desktop-headless-local-qa.mjs --run [--server=tuwunel|synapse|both] [--scenario=all|session_status|device_cleanup|timeline_reconnect|timeline_stress|encryption_debug|directory|room_management|room_people_projection|activity|composer|credential_health|native_attention|send_queue|live_signals|link_preview|search_crawler|search_crawler_catchup|read_state_convergence|cached_read_before_first_sync|hidden_state_acl|thread_late_joiner|mcp_message_actions|account_notifications|user_verification[,scenario...]] [--core] [--cargo-profile=dev|ci|release] [--fixture-run=<local-run-dir>] [--e2ee-recipient-second-device] [--e2ee-pause-sync-before-multi-device-send]"
+    "Usage: desktop-headless-local-qa.mjs --run [--server=tuwunel|synapse|both] [--scenario=all|session_status|device_cleanup|timeline_reconnect|timeline_stress|directory|room_management|room_people_projection|activity|composer|credential_health|native_attention|send_queue|live_signals|link_preview|search_crawler|search_crawler_catchup|read_state_convergence|cached_read_before_first_sync|hidden_state_acl|thread_late_joiner|mcp_message_actions|account_notifications|user_verification[,scenario...]] [--core] [--cargo-profile=dev|ci|release] [--fixture-run=<local-run-dir>] [--e2ee-recipient-second-device] [--e2ee-pause-sync-before-multi-device-send]"
   );
+  console.log(
+    "  --scenario  A scenario name any headless QA lane does not accept is rejected before a homeserver starts;"
+  );
+  console.log("              the accepted names are the headless-core-qa registry (docs/agents/qa-lanes.md).");
   console.log("Starts a disposable local homeserver and runs non-GUI Matrix SDK QA.");
   console.log("  --server=both  Runs the positive Sliding Sync fixtures: Tuwunel and Synapse.");
   console.log("  --server=synapse  Runs local Synapse in Docker.");

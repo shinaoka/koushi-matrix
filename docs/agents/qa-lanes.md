@@ -16,6 +16,11 @@ selection, probing, or forcing, so no lane takes a backend argument.
   `timeline_legacy_*` scenarios are rejected by the runners. If you find one in
   a doc, plan, or transcript, it is a historical artifact — see
   [history.md](history.md).
+- A `--scenario` name that no headless lane registers is rejected at admission
+  with a non-zero exit that names it, before any homeserver starts. The
+  headless runner reads the accepted names from the Core registry, so an
+  advertised name that lost its `QaStage`/`QaScenario` arm (#2106,
+  `encryption_debug`) cannot silently run nothing and exit 0.
 - `--server=synapse` needs a working Docker runtime; the runner verifies it
   before starting. Retained local fixture directories and generated files must
   remain editable and recursively removable by the invoking host user after
