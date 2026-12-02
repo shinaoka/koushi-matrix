@@ -33,17 +33,21 @@ async fn session(server: &MatrixMockServer) -> MatrixClientSession {
 
 async fn mount_device(
     server: &MatrixMockServer,
+    session: &MatrixClientSession,
     display_name: Option<&str>,
 ) -> wiremock::MockGuard {
+    let client = session.client();
+    let user_id = client.user_id().expect("mock user id");
+    let device_id = client.device_id().expect("mock device id");
     server
         .mock_devices()
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "devices": [{
-                    "device_id": "DEVICEID",
+                    "device_id": device_id,
                     "display_name": display_name,
                     "last_seen_ip": "private.invalid",
                     "last_seen_ts": 1_u64,
-                    "user_id": "@example:localhost"
+                    "user_id": user_id
             }]
         })))
         .expect(1)
@@ -71,7 +75,7 @@ fn sign_json_for_test(
 async fn current_session_status_finds_current_device_display_name() {
     let server = MatrixMockServer::new().await;
     let session = session(&server).await;
-    let _devices = mount_device(&server, Some("Koushi Workstation")).await;
+    let _devices = mount_device(&server, &session, Some("Koushi Workstation")).await;
     let _identity = server
         .mock_query_keys()
         .ok()
@@ -140,7 +144,7 @@ async fn current_session_status_classifies_server_and_crypto_failures_coarsely()
 
     let identity_server = MatrixMockServer::new().await;
     let identity_session = session(&identity_server).await;
-    let _devices = mount_device(&identity_server, None).await;
+    let _devices = mount_device(&identity_server, &identity_session, None).await;
     let _identity = identity_server
         .mock_query_keys()
         .error500()
@@ -157,7 +161,7 @@ async fn current_session_status_classifies_server_and_crypto_failures_coarsely()
 async fn current_session_status_reads_owner_cross_signing_and_unverified_own_identity() {
     let server = MatrixMockServer::new().await;
     let session = session(&server).await;
-    let _devices = mount_device(&server, Some("Signed device")).await;
+    let _devices = mount_device(&server, &session, Some("Signed device")).await;
     let client = session.client();
     let user_id = client.user_id().expect("mock user id");
     let device_id = client.device_id().expect("mock device id");
@@ -230,9 +234,11 @@ async fn current_session_status_reads_owner_cross_signing_and_unverified_own_ide
 async fn oauth_device_name_renames_only_an_empty_authoritative_name() {
     let server = MatrixMockServer::new().await;
     let session = session(&server).await;
-    let _devices = mount_device(&server, Some("   ")).await;
+    let _devices = mount_device(&server, &session, Some("   ")).await;
+    let client = session.client();
+    let device_id = client.device_id().expect("mock device id");
     let _rename = Mock::given(method("PUT"))
-        .and(path("/_matrix/client/v3/devices/DEVICEID"))
+        .and(path(format!("/_matrix/client/v3/devices/{device_id}")))
         .and(body_json(json!({ "display_name": "Koushi on Linux" })))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
         .expect(1)
@@ -249,7 +255,7 @@ async fn oauth_device_name_renames_only_an_empty_authoritative_name() {
 async fn oauth_device_name_preserves_existing_name_and_maps_failures_coarsely() {
     let named_server = MatrixMockServer::new().await;
     let named_session = session(&named_server).await;
-    let _devices = mount_device(&named_server, Some("Custom device")).await;
+    let _devices = mount_device(&named_server, &named_session, Some("Custom device")).await;
     assert_eq!(
         ensure_device_display_name(&named_session, "Koushi on Linux").await,
         MatrixDeviceNameOutcome::Present
@@ -265,9 +271,11 @@ async fn oauth_device_name_preserves_existing_name_and_maps_failures_coarsely() 
 
     let failed_server = MatrixMockServer::new().await;
     let failed_session = session(&failed_server).await;
-    let _devices = mount_device(&failed_server, None).await;
+    let _devices = mount_device(&failed_server, &failed_session, None).await;
+    let client = failed_session.client();
+    let device_id = client.device_id().expect("mock device id");
     let _rename = Mock::given(method("PUT"))
-        .and(path("/_matrix/client/v3/devices/DEVICEID"))
+        .and(path(format!("/_matrix/client/v3/devices/{device_id}")))
         .respond_with(ResponseTemplate::new(500).set_body_string("private raw failure"))
         .expect(1)
         .mount_as_scoped(failed_server.server())

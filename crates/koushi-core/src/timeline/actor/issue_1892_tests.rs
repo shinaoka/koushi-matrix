@@ -129,7 +129,7 @@ async fn a_repeated_viewport_observation_publishes_nothing() {
         factory
             .text_msg(format!("Synthetic {name}"))
             .sender(alice)
-            .event_id(&id(name))
+            .event_id(id(name))
             .server_ts(ts)
     };
 

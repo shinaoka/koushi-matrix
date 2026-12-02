@@ -620,7 +620,8 @@ impl SyncActor {
         self.diagnostics
             .runtime_profile(match client.sliding_sync_version() {
                 matrix_sdk::sliding_sync::Version::None => SlidingSyncSdkVersion::None,
-                matrix_sdk::sliding_sync::Version::Native => SlidingSyncSdkVersion::Native,
+                matrix_sdk::sliding_sync::Version::Unstable
+                | matrix_sdk::sliding_sync::Version::Stable => SlidingSyncSdkVersion::Native,
             });
         self.ignored_user_list_forwarder = Some(IgnoredUserListForwarder::register(
             &client,

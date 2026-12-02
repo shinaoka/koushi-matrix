@@ -505,7 +505,7 @@ pub async fn fetch_link_preview(
     preview_url.set_query(None);
     preview_url.query_pairs_mut().append_pair("url", url);
 
-    let mut request = client.http_client().get(preview_url);
+    let mut request = client.http_client().raw().get(preview_url);
     if let Some(token) = client.access_token() {
         request = request.header("Authorization", format!("Bearer {token}"));
     }

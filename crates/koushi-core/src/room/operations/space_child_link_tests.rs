@@ -163,7 +163,7 @@ async fn adding_a_domainless_room_writes_a_routed_child_and_settles_linked() {
     server
         .sync_room(
             &client,
-            JoinedRoomBuilder::new(&RoomId::parse(DOMAINLESS).unwrap()),
+            JoinedRoomBuilder::new(RoomId::parse(DOMAINLESS).unwrap()),
         )
         .await;
     expect_child_put(&server, &own_server, 1).await;
