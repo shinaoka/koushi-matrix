@@ -190,6 +190,51 @@ pub(super) enum QaStage {
     CachedReadBeforeFirstSync,
 }
 
+/// Which headless local QA stages cover a registered scenario (#2245).
+///
+/// The local QA runner starts two stage sets against one disposable homeserver:
+/// the fixed `headless-local-qa` Matrix SDK suite, which runs the same login,
+/// create/join and send/receive operations for every name, and the Core
+/// scenario itself, which only runs with `--core`. Which of them says anything
+/// about a name used to be two hand-written lists in
+/// `scripts/desktop-headless-local-qa.mjs`, so a scenario added here could
+/// leave both stale: a core-only name missing from the skip list ran the generic
+/// SDK suite and exited 0 without `--core`.
+///
+/// This is lane contract data, not binary behaviour. `scenarioCoverage` in
+/// `scripts/lib/headless-qa-lanes.mjs` parses `QaScenario::coverage`, and the
+/// runner derives its `--list`, its usage text, its fixed-SDK-stage skip and
+/// its `--core` admission guards from it. Keep one
+/// `Self::Variant => QaCoverage::Role,` line per scenario and keep the match
+/// exhaustive: a scenario added to this enum must be classified before it
+/// compiles.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum QaCoverage {
+    /// The fixed SDK suite still runs and the name is admitted without `--core`.
+    SdkSuite,
+    /// The fixed SDK suite still runs, but only the Core stage proves this name,
+    /// so admission requires `--core` (#2079).
+    SdkSuiteRequiringCore,
+    /// The fixed SDK suite exercises nothing this name is about, so the runner
+    /// skips it; only the Core stage covers the name, so admission requires
+    /// `--core`.
+    CoreOnly,
+}
+
+impl QaCoverage {
+    /// The runner skips its fixed SDK stage for this scenario.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn skips_fixed_sdk_suite(self) -> bool {
+        matches!(self, Self::CoreOnly)
+    }
+
+    /// Admission requires `--core` for this scenario.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn requires_core(self) -> bool {
+        !matches!(self, Self::SdkSuite)
+    }
+}
+
 /// Refuse to run against the OS keychain. Debug and qa-bin release builds both
 /// check the env var and the structurally resolved backend before any login.
 pub(super) fn assert_file_credential_store_active() -> Result<(), String> {
@@ -281,6 +326,62 @@ impl QaScenario {
             other => Err(format!(
                 "{ENV_QA_SCENARIO} must be one of all, safety, login_sync, session_status, credential_health, native_attention, e2ee_trust, e2ee_login_store, device_cleanup, invites_dm, room_space, directory, room_management, room_people_projection, timeline, timeline_reconnect, timeline_stress, activity, composer, reply, media, live_signals, thread, edit_redact_search, redact_edit_convergence, search_crawler, search_crawler_catchup, room_history_export, scheduled_send, restore_cleanup, link_preview, read_state_convergence, hidden_state_acl, thread_late_joiner, thread_receipt_fresh_session, history_key_recovery_window, idle_sync_gap_inspection, scroll_back_cached_history, avatar_demand, account_notifications, user_verification, notification_delivery, mcp_message_actions; got {other}"
             )),
+        }
+    }
+
+    /// The headless local QA lane contract for this scenario: which stages
+    /// cover it and whether `--core` is required (#2245). See [`QaCoverage`].
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn coverage(self) -> QaCoverage {
+        match self {
+            Self::AvatarDemand => QaCoverage::CoreOnly,
+            Self::AccountNotifications => QaCoverage::CoreOnly,
+            Self::UserVerification => QaCoverage::CoreOnly,
+            Self::All => QaCoverage::SdkSuite,
+            Self::Safety => QaCoverage::SdkSuite,
+            Self::LoginSync => QaCoverage::SdkSuite,
+            Self::SessionStatus => QaCoverage::SdkSuite,
+            Self::CredentialHealth => QaCoverage::SdkSuite,
+            Self::NativeAttention => QaCoverage::SdkSuite,
+            Self::E2eeTrust => QaCoverage::SdkSuite,
+            Self::E2eeLoginStore => QaCoverage::SdkSuite,
+            Self::DeviceCleanup => QaCoverage::SdkSuite,
+            Self::GateRestore => QaCoverage::SdkSuite,
+            Self::GateNegative => QaCoverage::SdkSuite,
+            Self::GateNoProof => QaCoverage::SdkSuite,
+            Self::InvitesDm => QaCoverage::SdkSuite,
+            Self::RoomSpace => QaCoverage::SdkSuite,
+            Self::Directory => QaCoverage::SdkSuite,
+            Self::RoomManagement => QaCoverage::SdkSuite,
+            Self::RoomPeopleProjection => QaCoverage::SdkSuite,
+            Self::Timeline => QaCoverage::SdkSuite,
+            Self::TimelineReconnect => QaCoverage::SdkSuite,
+            Self::TimelineStress => QaCoverage::CoreOnly,
+            Self::Activity => QaCoverage::SdkSuite,
+            Self::Composer => QaCoverage::SdkSuite,
+            Self::Reply => QaCoverage::SdkSuite,
+            Self::Media => QaCoverage::SdkSuite,
+            Self::LiveSignals => QaCoverage::SdkSuite,
+            Self::Thread => QaCoverage::SdkSuite,
+            Self::EditRedactSearch => QaCoverage::SdkSuite,
+            Self::RedactEditConvergence => QaCoverage::SdkSuiteRequiringCore,
+            Self::SearchCrawler => QaCoverage::SdkSuite,
+            Self::SearchCrawlerCatchup => QaCoverage::SdkSuiteRequiringCore,
+            Self::RoomHistoryExport => QaCoverage::SdkSuite,
+            Self::ScheduledSend => QaCoverage::SdkSuite,
+            Self::SendQueue => QaCoverage::SdkSuite,
+            Self::RestoreCleanup => QaCoverage::SdkSuite,
+            Self::LinkPreview => QaCoverage::SdkSuite,
+            Self::ReadStateConvergence => QaCoverage::SdkSuiteRequiringCore,
+            Self::HiddenStateAcl => QaCoverage::SdkSuiteRequiringCore,
+            Self::ThreadLateJoiner => QaCoverage::SdkSuiteRequiringCore,
+            Self::ThreadReceiptFreshSession => QaCoverage::SdkSuiteRequiringCore,
+            Self::HistoryKeyRecoveryWindow => QaCoverage::CoreOnly,
+            Self::IdleSyncGapInspection => QaCoverage::SdkSuite,
+            Self::ScrollBackCachedHistory => QaCoverage::CoreOnly,
+            Self::NotificationDelivery => QaCoverage::CoreOnly,
+            Self::McpMessageActions => QaCoverage::SdkSuiteRequiringCore,
+            Self::CachedReadBeforeFirstSync => QaCoverage::SdkSuiteRequiringCore,
         }
     }
 

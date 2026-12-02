@@ -6,7 +6,11 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { laneCoverageViolations, registeredScenarios } from "./lib/headless-qa-lanes.mjs";
+import {
+  laneCoverageViolations,
+  registeredScenarios,
+  scenarioCoverage
+} from "./lib/headless-qa-lanes.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const registryPath = join(
@@ -14,11 +18,21 @@ const registryPath = join(
   "crates/koushi-qa/src/bin/headless_core_qa/registry.rs"
 );
 
-const registered = registeredScenarios(readFileSync(registryPath, "utf8"));
+const registrySource = readFileSync(registryPath, "utf8");
+const registered = registeredScenarios(registrySource);
+// #2245: the local QA runner derives its fixed-SDK skip and its `--core`
+// admission guards from `QaScenario::coverage`, so a registered scenario the
+// table does not classify would leave one of them stale. `scenarioCoverage`
+// throws instead of defaulting.
+const coverage = scenarioCoverage(registrySource);
 const violations = laneCoverageViolations(registered);
 if (violations.length > 0) {
   for (const violation of violations) console.error(`headless QA lanes: ${violation}`);
   console.error("Update scripts/lib/headless-qa-lanes.mjs (see docs/agents/qa-lanes.md).");
   process.exit(1);
 }
-console.log(`headless QA lanes ok (${registered.length} scenarios)`);
+const coreOnly = [...coverage].filter(([, role]) => role === "CoreOnly").map(([name]) => name);
+console.log(
+  `headless QA lanes ok (${registered.length} scenarios, ${coverage.size} classified, ` +
+    `${coreOnly.length} core-only)`
+);

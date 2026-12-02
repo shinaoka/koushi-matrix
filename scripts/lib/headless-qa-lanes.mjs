@@ -96,18 +96,86 @@ export const SERVER_EXCLUDED_SCENARIOS = Object.freeze({
 
 export const SCENARIO_TIMEOUT_MS = 600000;
 
-const scenarioArm = /^\s*"([a-z0-9_]+)"\s*=>\s*Ok\(Self::[A-Za-z0-9]+\)/;
+const scenarioArm = /^\s*"([a-z0-9_]+)"\s*=>\s*Ok\(Self::([A-Za-z0-9]+)\)/;
+const coverageArm = /^\s*Self::([A-Za-z0-9]+)\s*=>\s*QaCoverage::([A-Za-z0-9]+)\s*,/;
+const coverageRoles = new Set(["SdkSuite", "SdkSuiteRequiringCore", "CoreOnly"]);
+
+// The lines of `QaScenario::<name>` in registry.rs, up to the function that
+// follows it (`should_run_stage`, which both readers rely on as the end marker).
+function registryFunctionBody(registrySource, name) {
+  const marker = `fn ${name}`;
+  const start = registrySource.indexOf(marker);
+  if (start < 0) throw new Error(`registry.rs: QaScenario::${name} not found`);
+  const end = registrySource.indexOf("fn should_run_stage", start);
+  if (end < 0) throw new Error("registry.rs: fn should_run_stage not found");
+  return registrySource.slice(start, end);
+}
+
+// `from_env_value` arms as { name, variant }, in registry order.
+function registeredEntries(registrySource) {
+  const entries = [];
+  for (const line of registryFunctionBody(registrySource, "from_env_value").split("\n")) {
+    const match = scenarioArm.exec(line);
+    if (match !== null) entries.push({ name: match[1], variant: match[2] });
+  }
+  return entries;
+}
 
 // Scenario names accepted by `QaScenario::from_env_value` in registry.rs.
 export function registeredScenarios(registrySource) {
-  const start = registrySource.indexOf("fn from_env_value");
-  if (start < 0) throw new Error("registry.rs: QaScenario::from_env_value not found");
-  const end = registrySource.indexOf("fn should_run_stage", start);
-  const body = registrySource.slice(start, end < 0 ? undefined : end);
-  return body
-    .split("\n")
-    .map((line) => scenarioArm.exec(line)?.[1])
-    .filter((name) => name !== undefined && name !== "all");
+  return registeredEntries(registrySource)
+    .map((entry) => entry.name)
+    .filter((name) => name !== "all");
+}
+
+// `QaCoverage` role for every registered scenario, in registry order (#2245).
+//
+// `QaScenario::coverage` in registry.rs is the single source: which stages cover
+// a scenario used to be a skip chain and one `--core` guard per name in
+// `scripts/desktop-headless-local-qa.mjs`, so a scenario registered in Rust could
+// leave both stale and a core-only name could exit 0 from the fixed SDK suite
+// alone. A registered scenario the table does not classify is an error, never a
+// silent default.
+export function scenarioCoverage(registrySource) {
+  const roles = new Map();
+  for (const line of registryFunctionBody(registrySource, "coverage(self)").split("\n")) {
+    const match = coverageArm.exec(line);
+    if (match === null) continue;
+    const [, variant, role] = match;
+    if (!coverageRoles.has(role)) {
+      throw new Error(`registry.rs: unknown QaCoverage role ${role} for ${variant}`);
+    }
+    roles.set(variant, role);
+  }
+  const coverage = new Map();
+  for (const { name, variant } of registeredEntries(registrySource)) {
+    // `all` is the aggregate pseudo-scenario, not a scenario a stage covers.
+    if (name === "all") continue;
+    const role = roles.get(variant);
+    if (role === undefined) {
+      throw new Error(`registry.rs: QaScenario::coverage classifies no role for ${name}`);
+    }
+    coverage.set(name, role);
+  }
+  return coverage;
+}
+
+// Registered scenarios the local QA runner runs without its fixed SDK stage: the
+// fixed suite exercises nothing they are about, only the Core stage covers them,
+// so running it would report a pass for the name it did not test.
+export function sdkSkippedScenarios(registrySource) {
+  return [...scenarioCoverage(registrySource)]
+    .filter(([, role]) => role === "CoreOnly")
+    .map(([name]) => name);
+}
+
+// Registered scenarios the local QA runner admits only with `--core`. Every
+// `CoreOnly` scenario is here too: skipping the fixed suite without running the
+// Core stage would leave the name with no coverage at all.
+export function coreRequiredScenarios(registrySource) {
+  return [...scenarioCoverage(registrySource)]
+    .filter(([, role]) => role !== "SdkSuite")
+    .map(([name]) => name);
 }
 
 export function laneCoverageViolations(
