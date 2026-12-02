@@ -411,6 +411,13 @@ pub enum RoomCommand {
         room_id: String,
         event_id: String,
     },
+    /// Room-wide read: the main timeline and every known thread, including
+    /// threads the user never opened (#2216). Core resolves the room's latest
+    /// remote event, which may itself be a thread reply.
+    MarkRoomAndThreadsAsRead {
+        request_id: RequestId,
+        room_id: String,
+    },
     MarkRoomAsUnread {
         request_id: RequestId,
         room_id: String,
@@ -787,6 +794,14 @@ impl fmt::Debug for RoomCommand {
                 .field("request_id", request_id)
                 .field("room_id", &"RoomId(..)")
                 .field("event_id", &"EventId(..)")
+                .finish(),
+            Self::MarkRoomAndThreadsAsRead {
+                request_id,
+                room_id: _,
+            } => formatter
+                .debug_struct("MarkRoomAndThreadsAsRead")
+                .field("request_id", request_id)
+                .field("room_id", &"RoomId(..)")
                 .finish(),
             Self::MarkRoomAsUnread {
                 request_id,

@@ -64,6 +64,36 @@ export const NIGHTLY_SCENARIOS = Object.freeze([
 // Registered scenarios deliberately in no automated lane, with the reason.
 export const EXCLUDED_SCENARIOS = Object.freeze({});
 
+// Nightly scenarios a named server cannot satisfy, each with the reason and the
+// condition that lifts the skip. The scenario stays in NIGHTLY_SCENARIOS, so
+// every other server's lane is unchanged. `scripts/headless-qa-lane.mjs` prints
+// an explicit `SKIPPED (server exclusion)` line naming the scenario and the
+// reason, and `scripts/nightly-qa-record-passes.mjs` does not count a skipped
+// scenario as a pass. Do not list the scenario anywhere else to hide it.
+//
+// `thread_receipt_fresh_session` is skipped on tuwunel only: Tuwunel 2.0.0's
+// Simplified Sliding Sync receipt packing keeps one slot per user per event
+// (`pack_receipts_fallible` / `merge_receipts`; extend overwrites the earlier
+// scope), so the unthreaded `m.read` never reaches the client:
+// `num_unread_messages` stays 2 and `room_activity_unread_count` is 2 + 0.
+// There is nothing client-side to change. #1715 is the open upstream blocker
+// tracker. Remove this server exclusion once a Tuwunel release packs threaded
+// receipts and honours MSC4102 (the condition tracked in #1715); the synapse
+// lane keeps running the scenario, where receipt merging is green.
+export const SERVER_EXCLUDED_SCENARIOS = Object.freeze({
+  tuwunel: Object.freeze({
+    thread_receipt_fresh_session:
+      "Tuwunel 2.0.0 Simplified Sliding Sync receipt packing keeps one slot per " +
+      "user per event (pack_receipts_fallible / merge_receipts; extend overwrites " +
+      "the earlier scope), so the unthreaded m.read never reaches the " +
+      "client: num_unread_messages stays 2 and room_activity_unread_count is " +
+      "2 + 0. There is nothing client-side to change. #1715 is the open upstream " +
+      "blocker tracker; remove this server exclusion once a Tuwunel release packs " +
+      "threaded receipts and honours MSC4102 (the condition tracked in #1715). " +
+      "The synapse lane keeps running the scenario."
+  })
+});
+
 export const SCENARIO_TIMEOUT_MS = 600000;
 
 const scenarioArm = /^\s*"([a-z0-9_]+)"\s*=>\s*Ok\(Self::[A-Za-z0-9]+\)/;
@@ -86,7 +116,8 @@ export function laneCoverageViolations(
     coveredByAll = COVERED_BY_ALL,
     prCi = PR_CI_SCENARIOS,
     nightly = NIGHTLY_SCENARIOS,
-    excluded = EXCLUDED_SCENARIOS
+    excluded = EXCLUDED_SCENARIOS,
+    serverExcluded = SERVER_EXCLUDED_SCENARIOS
   } = {}
 ) {
   const violations = [];
@@ -103,6 +134,20 @@ export function laneCoverageViolations(
       violations.push(`excluded scenario has no reason: ${name}`);
     }
   }
+  for (const [server, perServer] of Object.entries(serverExcluded)) {
+    if (!["tuwunel", "synapse"].includes(server)) {
+      violations.push(`server exclusion names unknown server: ${server}`);
+    }
+    for (const [name, reason] of Object.entries(perServer)) {
+      if (!known.has(name)) violations.push(`${server} excludes unregistered scenario: ${name}`);
+      if (!nightly.includes(name)) {
+        violations.push(`${server} excludes a scenario outside the nightly lane: ${name}`);
+      }
+      if (typeof reason !== "string" || reason.trim() === "") {
+        violations.push(`${server} exclusion has no reason: ${name}`);
+      }
+    }
+  }
   for (const name of registered) {
     const automated = [coveredByAll, prCi, nightly].some((names) => names.includes(name));
     if (automated && Object.hasOwn(excluded, name)) {
@@ -113,4 +158,21 @@ export function laneCoverageViolations(
     }
   }
   return violations;
+}
+
+// Split a lane's scenario list into what this server runs and what it skips
+// explicitly. A skip carries its reason so the lane can name it instead of
+// silently dropping the scenario.
+export function scenarioPlan(laneScenarios, server, serverExcluded = SERVER_EXCLUDED_SCENARIOS) {
+  const excluded = serverExcluded[server] ?? {};
+  const run = [];
+  const skipped = [];
+  for (const scenario of laneScenarios) {
+    if (Object.hasOwn(excluded, scenario)) {
+      skipped.push({ scenario, reason: excluded[scenario] });
+    } else {
+      run.push(scenario);
+    }
+  }
+  return { run, skipped };
 }

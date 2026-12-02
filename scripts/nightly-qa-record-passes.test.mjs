@@ -50,10 +50,16 @@ test("the Actions bot login is accepted in both forms", () => {
 
 test("the focused job passes every nightly scenario it did not record as failed", () => {
   const [failed, ...rest] = NIGHTLY_SCENARIOS;
-  assert.deepEqual(passedScenarios([{ scenario: failed, stage: "unknown" }]), rest);
-  assert.deepEqual(passedScenarios([]), [...NIGHTLY_SCENARIOS]);
+  assert.deepEqual(passedScenarios([{ scenario: failed, stage: "unknown" }], "synapse"), rest);
+  assert.deepEqual(passedScenarios([], "synapse"), [...NIGHTLY_SCENARIOS]);
+});
+
+test("a server-excluded scenario is not recorded as a pass", () => {
+  const excluded = "thread_receipt_fresh_session";
+  assert.ok(!passedScenarios([], "tuwunel").includes(excluded));
+  assert.ok(passedScenarios([], "synapse").includes(excluded));
 });
 
 test("a lane that wrote no failure record passed nothing", () => {
-  assert.deepEqual(passedScenarios(undefined), []);
+  assert.deepEqual(passedScenarios(undefined, "synapse"), []);
 });

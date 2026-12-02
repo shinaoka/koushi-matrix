@@ -20,7 +20,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { NIGHTLY_SCENARIOS } from "./lib/headless-qa-lanes.mjs";
+import { NIGHTLY_SCENARIOS, scenarioPlan } from "./lib/headless-qa-lanes.mjs";
 
 export const PASSES_TO_CLOSE = 3;
 export const PASS_MARKER = "<!-- nightly-qa:pass";
@@ -63,13 +63,14 @@ export function recordedRunIds(comments) {
   );
 }
 
-// The focused job's passing scenarios: the nightly lane minus its recorded
-// failures. With no failure record the lane runner itself did not finish, and
-// nothing is known to have passed.
-export function passedScenarios(failures) {
+// The focused job's passing scenarios: the nightly lane this server actually
+// runs, minus its recorded failures. A server-excluded scenario is not a pass.
+// With no failure record the lane runner itself did not finish, and nothing is
+// known to have passed.
+export function passedScenarios(failures, server) {
   if (failures === undefined) return [];
   const failed = new Set(failures.map(({ scenario }) => scenario));
-  return NIGHTLY_SCENARIOS.filter((scenario) => !failed.has(scenario));
+  return scenarioPlan(NIGHTLY_SCENARIOS, server).run.filter((scenario) => !failed.has(scenario));
 }
 
 function gh(args) {
@@ -134,11 +135,10 @@ function main() {
     );
     process.exit(2);
   }
-  const scenarios = scenario !== undefined
-    ? [scenario]
-    : passedScenarios(existsSync(failuresPath)
-      ? JSON.parse(readFileSync(failuresPath, "utf8"))
-      : undefined);
+  const failures = failuresPath !== undefined && existsSync(failuresPath)
+    ? JSON.parse(readFileSync(failuresPath, "utf8"))
+    : undefined;
+  const scenarios = scenario !== undefined ? [scenario] : passedScenarios(failures, server);
   for (const passed of scenarios) recordPass(server, passed, runId, runUrl);
 }
 

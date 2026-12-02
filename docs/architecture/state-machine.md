@@ -1189,6 +1189,17 @@ stateDiagram-v2
   SDK confirms the read marker, and a confirmed main-scope read boundary settles
   the room's main counters earlier (see
   [room-list settlement](#room-list-settlement)).
+- The explicit room-wide **Mark all as read** (#2216) resolves the room's latest
+  remote event in Rust, without opening the room, and sends the same private
+  fully-read marker plus private receipt pair `mark_room_as_read` sends at that
+  event. The receipt is deliberately unthreaded: per the Matrix spec it covers
+  earlier events in the main timeline and in every thread, which is the only way
+  to read a thread with no local cache. A room whose latest event is not a
+  remote event only clears the manual unread flag.
+  `RoomAndThreadsMarkedAsReadSucceeded` carries the written boundary and settles
+  the room's main counters and every observed per-root thread-unread entry only
+  while the room list still shows that boundary event; a list that moved on
+  keeps its counts. A failed write changes no counter.
 - Requested mark-read/unread actions are accepted only for known rooms in a
   Ready session and emit `RoomListChanged`.
 
@@ -2711,6 +2722,13 @@ stateDiagram-v2
 - A retained root body stays renderable during aggregate refresh and after an
   aggregate failure. Pending/failed display placeholders apply only when no
   root body has been accepted; operation status remains on the service record.
+- A hydrated root is the root's current content, not its first revision:
+  hydration folds the newest valid `m.replace` from the cached relation events
+  into the root's content, using the same selection `get_message` uses, keeps
+  the root's own relations, and sets `is_edited` (#2205). An edit that never
+  reached this device is not in the cache; that is a known limitation, not a
+  projection rule, so the row must not be given a second, frontend-side edit
+  layer.
 - Rust State mirrors only explicit Observed/Ready/Failed/Cleared/RoomCleared
   actions. It does not keep an active-window set, roll activity backward, or
   reject a terminal because the current window omitted a reply.
@@ -4101,9 +4119,12 @@ stateDiagram-v2
 - Timeline CoreEvents preserve raw sender MXIDs only as identity fields.
   `CoreConnection` projects `TimelineItem.sender_label`,
   `ReplyQuote.sender_label`, and `ThreadSummaryDto.latest_sender_label` from
-  the latest Rust `AppState.profile` before events reach consumers. Timeline
-  GUI surfaces render those label fields; they must not display raw sender ids
-  except as explicit identity/debug/source data.
+  the latest Rust `AppState.profile` before events reach consumers. The label
+  falls back to the Matrix account name (the user-id localpart, else the full
+  id) when no alias or display name resolves, so a known sender is not shown as
+  an unknown user. Timeline GUI surfaces render those label fields; they must
+  not display raw sender ids except as explicit identity/debug/source data, and
+  they must not synthesize the account-name fallback themselves.
 - When `ProfileChanged` follows a profile or local-alias transition, the core
   runtime emits a keyless `TimelineEvent::DisplayLabelsUpdated` containing
   Rust-resolved `user_id -> display_label` patches. Timeline stores may apply
@@ -5460,7 +5481,8 @@ stateDiagram-v2
 - Login failure classification (#1268): the SDK boundary classifies a password /
   OAuth / SSO failure into a bounded `AuthFailureDetail` (authentication method,
   stage, transport vs received response, optional HTTP status, optional
-  allowlisted Matrix error kind, retryable) instead of matching error text.
+  allowlisted Matrix error kind, optional server retry hint in whole seconds,
+  retryable) instead of matching error text.
   Core derives the coarse `LoginFailureKind`, the UI `AuthFailureKind`, the
   cleanup evidence, and the diagnostic fields from that value; no substring of
   an SDK error, response body, token, callback URL, account identifier, or server
@@ -5468,7 +5490,7 @@ stateDiagram-v2
   bounded `reason` on the `login_failed` `AppError`, which React maps to
   localized copy. The diagnostic event reuses the #1265 bounded vocabulary
   (`method`, `stage`, `transport`, `httpStatus`, `matrixErrorKind`,
-  `retryable`).
+  `retryAfterSecs`, `retryable`).
 - Discovery completion actions are accepted only while the reducer is still
   `Discovering` the same homeserver. Late completions from older discovery
   requests are ignored.

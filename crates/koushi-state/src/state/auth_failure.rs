@@ -137,6 +137,11 @@ pub struct AuthFailureDetail {
     pub http_status: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matrix_error_kind: Option<AuthMatrixErrorKind>,
+    /// The server's retry hint, in whole seconds, when it refused with a
+    /// transient error (for example `M_LIMIT_EXCEEDED`). This is a duration,
+    /// never raw server text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<u64>,
     pub retryable: bool,
 }
 
@@ -148,6 +153,7 @@ impl AuthFailureDetail {
             transport: AuthFailureTransport::Local,
             http_status: None,
             matrix_error_kind: None,
+            retry_after_secs: None,
             retryable: false,
         }
     }
@@ -174,8 +180,15 @@ impl AuthFailureDetail {
             transport: AuthFailureTransport::HttpResponse,
             http_status,
             matrix_error_kind,
+            retry_after_secs: None,
             retryable,
         }
+    }
+
+    /// Attach the server's retry hint (whole seconds) to a response failure.
+    pub const fn with_retry_after(mut self, retry_after_secs: Option<u64>) -> Self {
+        self.retry_after_secs = retry_after_secs;
+        self
     }
 
     pub const fn no_response(method: AuthMethod, stage: AuthFailureStage) -> Self {
@@ -185,6 +198,7 @@ impl AuthFailureDetail {
             transport: AuthFailureTransport::NoResponse,
             http_status: None,
             matrix_error_kind: None,
+            retry_after_secs: None,
             retryable: true,
         }
     }
@@ -196,6 +210,7 @@ impl AuthFailureDetail {
             transport: AuthFailureTransport::Timeout,
             http_status: None,
             matrix_error_kind: None,
+            retry_after_secs: None,
             retryable: true,
         }
     }

@@ -2136,3 +2136,6 @@ fn subspaces_on_the_flat_rail_sort_by_their_own_order() {
     );
     assert_eq!(space_ids(&state), [SPACE_A, SPACE_B]);
 }
+
+#[path = "tests/room_mark_all_as_read.rs"]
+mod room_mark_all_as_read;

@@ -351,6 +351,8 @@ pub fn resolve_optional_user_display_name(
         .local_aliases
         .get(user_id)
         .map(String::as_str)
+        .map(str::trim)
+        .filter(|alias| !alias.is_empty())
         .or_else(|| {
             upstream_display_name
                 .map(str::trim)
@@ -373,6 +375,40 @@ pub fn resolve_optional_user_display_name(
                 .filter(|display_name| !display_name.is_empty())
         })
         .map(str::to_owned)
+}
+
+/// The single producer of the timeline sender label (#2215).
+///
+/// This is [`resolve_optional_user_display_name`] with the Matrix account-name
+/// fallback: a known sender whose alias and display names are all empty is
+/// labelled with the user-id localpart, never the generic unknown-user
+/// placeholder. A missing or empty user id, or a value without a usable Matrix
+/// localpart, still returns `None`, so the renderer keeps its localized
+/// placeholder.
+pub fn resolve_timeline_user_display_label(
+    profiles: &ProfileState,
+    user_id: &str,
+    upstream_display_name: Option<&str>,
+    own_user_id: Option<&str>,
+) -> Option<String> {
+    let user_id = user_id.trim();
+    if user_id.is_empty() {
+        return None;
+    }
+    resolve_optional_user_display_name(profiles, user_id, upstream_display_name, own_user_id)
+        .or_else(|| matrix_account_name(user_id).map(str::to_owned))
+}
+
+/// The Matrix account name for a user id: its localpart.
+///
+/// Timeline labels use this after the alias/upstream/own-profile resolution
+/// fails, so a sender without a display name is still shown as the person's
+/// account name rather than a generic unknown-user label (#2215). A value
+/// without both a localpart and a server name has no usable identity and
+/// returns `None`, so callers keep their localized placeholder.
+pub fn matrix_account_name(user_id: &str) -> Option<&str> {
+    let (localpart, server_name) = user_id.trim().strip_prefix('@')?.split_once(':')?;
+    (!localpart.is_empty() && !server_name.is_empty()).then_some(localpart)
 }
 
 pub fn original_user_display_name(
@@ -634,4 +670,69 @@ impl ProfileUpdateState {
 pub enum ProfileUpdateRequest {
     SetDisplayName { display_name: Option<String> },
     SetAvatar { mime_type: String, byte_count: u64 },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProfileState, matrix_account_name, resolve_timeline_user_display_label};
+
+    #[test]
+    fn matrix_account_name_uses_the_localpart_only_for_a_usable_id() {
+        assert_eq!(matrix_account_name("@alice:example.invalid"), Some("alice"));
+        assert_eq!(matrix_account_name(" @bob:example.invalid "), Some("bob"));
+        // Values that cannot supply a localpart and a server name have no
+        // usable identity, so the renderer keeps its localized placeholder.
+        assert_eq!(matrix_account_name("not-a-user-id"), None);
+        assert_eq!(matrix_account_name("@nohomeserver"), None);
+        assert_eq!(matrix_account_name("@:example.invalid"), None);
+        assert_eq!(matrix_account_name("@alice:"), None);
+    }
+
+    #[test]
+    fn timeline_display_label_is_the_single_account_name_fallback() {
+        let mut profiles = ProfileState::default();
+        profiles
+            .local_aliases
+            .insert("@aliased:example.invalid".to_owned(), "Alias".to_owned());
+
+        // An alias or display name still wins.
+        assert_eq!(
+            resolve_timeline_user_display_label(
+                &profiles,
+                "@aliased:example.invalid",
+                Some("Upstream"),
+                None,
+            )
+            .as_deref(),
+            Some("Alias")
+        );
+        assert_eq!(
+            resolve_timeline_user_display_label(
+                &profiles,
+                "@upstream:example.invalid",
+                Some("Upstream"),
+                None,
+            )
+            .as_deref(),
+            Some("Upstream")
+        );
+
+        // No usable name: the account name (localpart) is the fallback.
+        assert_eq!(
+            resolve_timeline_user_display_label(
+                &profiles,
+                "@builder-bot:example.invalid",
+                None,
+                None,
+            )
+            .as_deref(),
+            Some("builder-bot")
+        );
+
+        // No usable identity at all: keep the localized placeholder.
+        assert_eq!(
+            resolve_timeline_user_display_label(&profiles, "   ", None, None),
+            None
+        );
+    }
 }

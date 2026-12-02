@@ -779,6 +779,8 @@ export type MessageId =
   | "room.unreadCount"
   | "room.unreadBreakdown"
   | "room.mutedUnreadBreakdown"
+  | "room.lowPriorityUnreadBreakdown"
+  | "room.lowPriorityMutedUnreadBreakdown"
   | "roomList.category"
   | "roomList.categoryDms"
   | "roomList.categoryRooms"
@@ -829,6 +831,7 @@ export type MessageId =
   | "roomList.failed"
   | "roomList.provisionalCached"
   | "room.markAsRead"
+  | "room.markAllAsRead"
   | "room.markAsUnread"
   | "room.manuallyMarkedUnread"
   | "search.indexingPending"
@@ -3208,6 +3211,8 @@ const en: Catalog = {
   "room.unreadCount": "{count} unread",
   "room.unreadBreakdown": "Room messages {main} · thread replies {threads}",
   "room.mutedUnreadBreakdown": "Muted, excluded from totals · room messages {main} · thread replies {threads}",
+  "room.lowPriorityUnreadBreakdown": "Low priority, excluded from totals · room messages {main} · thread replies {threads}",
+  "room.lowPriorityMutedUnreadBreakdown": "Low priority and muted, excluded from totals · room messages {main} · thread replies {threads}",
   "roomList.category": "Room list category",
   "roomList.categoryDms": "DMs",
   "roomList.categoryRooms": "Rooms",
@@ -3259,6 +3264,7 @@ const en: Catalog = {
   "roomList.failed": "Rooms could not be loaded",
   "roomList.provisionalCached": "Showing saved conversations. Rooms and messages may be missing or out of date, and unread counts are the last values saved on this device.",
   "room.markAsRead": "Mark room timeline as read",
+  "room.markAllAsRead": "Mark all as read",
   "room.markAsUnread": "Mark as unread",
   "room.manuallyMarkedUnread": "Manually marked unread",
   "search.indexingPending": "Indexing message history. More matches may appear shortly.",
@@ -5681,6 +5687,8 @@ const ja: Catalog = {
   "room.unreadCount": "未読 {count} 件",
   "room.unreadBreakdown": "ルーム本文 {main} 件・スレッド返信 {threads} 件",
   "room.mutedUnreadBreakdown": "ミュート中（合計の対象外）・ルーム本文 {main} 件・スレッド返信 {threads} 件",
+  "room.lowPriorityUnreadBreakdown": "低優先（合計の対象外）・ルーム本文 {main} 件・スレッド返信 {threads} 件",
+  "room.lowPriorityMutedUnreadBreakdown": "低優先かつミュート中（合計の対象外）・ルーム本文 {main} 件・スレッド返信 {threads} 件",
   "roomList.category": "ルームリストのカテゴリ",
   "roomList.categoryDms": "DM",
   "roomList.categoryRooms": "ルーム",
@@ -5732,6 +5740,7 @@ const ja: Catalog = {
   "roomList.failed": "ルームを読み込めませんでした",
   "roomList.provisionalCached": "保存済みの会話を表示しています。同期が完了していないため、ルームやメッセージが欠けていたり古い可能性があります。未読数は端末に保存されている最後の値です。",
   "room.markAsRead": "ルーム本文を既読にする",
+  "room.markAllAsRead": "すべて既読にする",
   "room.markAsUnread": "未読にする",
   "room.manuallyMarkedUnread": "手動で未読に設定",
   "search.indexingPending": "メッセージ履歴をインデックス中です。まもなく追加の一致が表示される場合があります。",

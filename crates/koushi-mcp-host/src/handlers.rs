@@ -524,15 +524,22 @@ fn send_not_admitted() -> WireError {
 }
 
 /// Maps a failed `send_message` command to the closed MCP error vocabulary
-/// (#2165). Only the admission lock is told apart; every other failure keeps
-/// one readable sentence, and no `Debug` rendering of an internal type may
-/// reach `message`.
+/// (#2165, #2194). A homeserver refusal and the admission lock are told apart;
+/// every other failure keeps one readable sentence, and no `Debug` rendering
+/// of an internal type may reach `message`.
 fn send_failure(failure: koushi_core::CoreFailure) -> WireError {
     use koushi_core::{CoreFailure, TimelineFailureKind};
     match failure {
         CoreFailure::TimelineOperationFailed {
             kind: TimelineFailureKind::SecureBackupRequired,
         } => send_not_admitted(),
+        CoreFailure::TimelineOperationFailed {
+            kind: TimelineFailureKind::Forbidden,
+        } => WireError::with_reason(
+            ErrorCode::NotPermitted,
+            "homeserver_refused",
+            "the homeserver refused the message (403 Forbidden)",
+        ),
         _ => WireError::new(ErrorCode::Internal, "the message could not be sent"),
     }
 }
@@ -1616,7 +1623,13 @@ async fn wait_send_completed(
     loop {
         let event = tokio::time::timeout_at(deadline, connection.recv_event())
             .await
-            .map_err(|_| WireError::new(ErrorCode::Internal, "send timed out"))?;
+            .map_err(|_| {
+                WireError::with_reason(
+                    ErrorCode::Timeout,
+                    "send_unanswered",
+                    "the send was not answered before its deadline; it may still complete",
+                )
+            })?;
         match event {
             Ok(CoreEvent::Timeline(TimelineEvent::SendCompleted {
                 request_id: completed,

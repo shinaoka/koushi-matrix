@@ -929,6 +929,95 @@ fn timeline_items_project_redacted_visibility_from_settings() {
     assert!(!items[1].is_hidden);
 }
 #[test]
+fn timeline_sender_label_falls_back_to_the_matrix_account_name() {
+    // #2215: a sender with no display name is still a person, so the label
+    // falls back to the Matrix account name (the user-id localpart) instead of
+    // leaving React to render a generic unknown-user label.
+    let mut state = AppState::default();
+    let mut item = timeline_item_fixture("$account-name:example.invalid", false);
+
+    item.sender = Some("@alice:example.invalid".to_owned());
+    item.sender_label = None;
+    project_timeline_item_display_labels(&mut item, &state);
+    assert_eq!(item.sender_label.as_deref(), Some("alice"));
+
+    // The same resolver reaches the reply quote, the thread summary, and the
+    // reaction sender preview, so every people-facing label agrees.
+    item.reply_quote = Some(ReplyQuote {
+        event_id: "$quoted:example.invalid".to_owned(),
+        sender: Some("@alice:example.invalid".to_owned()),
+        sender_label: None,
+        body_preview: Some("quoted".to_owned()),
+        formatted: None,
+        mentioned_user_ids: Vec::new(),
+        media: None,
+        permalink: None,
+        can_open: true,
+        state: ReplyQuoteState::Ready,
+    });
+    item.thread_summary = Some(ThreadSummaryDto {
+        reply_count: 1,
+        latest_event_id: Some("$reply:example.invalid".to_owned()),
+        latest_sender: Some("@alice:example.invalid".to_owned()),
+        latest_sender_label: None,
+        latest_body_preview: Some("reply".to_owned()),
+        latest_timestamp_ms: Some(2),
+        unread_count: 0,
+    });
+    item.reactions.push(ReactionGroup {
+        key: "👍".to_owned(),
+        count: 1,
+        reacted_by_me: false,
+        my_reaction_event_id: None,
+        sender_preview: vec![ReactionSender {
+            user_id: "@alice:example.invalid".to_owned(),
+            display_label: None,
+        }],
+    });
+    project_timeline_item_display_labels(&mut item, &state);
+    assert_eq!(
+        item.reply_quote
+            .as_ref()
+            .and_then(|quote| quote.sender_label.as_deref()),
+        Some("alice")
+    );
+    assert_eq!(
+        item.thread_summary
+            .as_ref()
+            .and_then(|summary| summary.latest_sender_label.as_deref()),
+        Some("alice")
+    );
+    assert_eq!(
+        item.reactions[0].sender_preview[0].display_label.as_deref(),
+        Some("alice")
+    );
+
+    // A malformed id has no usable localpart, so the renderer keeps its
+    // localized unknown-user placeholder instead of promoting the whole id.
+    item.sender = Some("not-a-matrix-user-id".to_owned());
+    item.sender_label = None;
+    project_timeline_item_display_labels(&mut item, &state);
+    assert_eq!(item.sender_label, None);
+
+    // A real display name still wins over the account-name fallback.
+    state.profile.users.insert(
+        "@carol:example.invalid".to_owned(),
+        koushi_state::UserProfile {
+            user_id: "@carol:example.invalid".to_owned(),
+            display_name: Some("Carol Upstream".to_owned()),
+            display_label: String::new(),
+            original_display_label: String::new(),
+            mention_search_terms: Vec::new(),
+            avatar: None,
+        },
+    );
+    item.sender = Some("@carol:example.invalid".to_owned());
+    item.sender_label = None;
+    project_timeline_item_display_labels(&mut item, &state);
+    assert_eq!(item.sender_label.as_deref(), Some("Carol Upstream"));
+}
+
+#[test]
 fn timeline_display_policy_update_serializes_and_redacts_debug() {
     let event = TimelineEvent::DisplayPolicyUpdated {
         hide_redacted: true,
@@ -995,12 +1084,12 @@ fn derive_display_label_updates_resolves_from_profile_state() {
         .expect("alice in updates");
     assert_eq!(alice.display_label, "Alice Alias");
 
-    // Bob: alias is empty -> falls through to MXID since no upstream
+    // Bob: alias is empty -> falls through to the account name (localpart)
     let bob = updates
         .iter()
         .find(|u| u.user_id == "@bob:example.invalid")
         .expect("bob in updates");
-    assert_eq!(bob.display_label, "@bob:example.invalid");
+    assert_eq!(bob.display_label, "bob");
 
     // Carol: upstream display_name in users, no alias -> label = upstream
     let carol = updates
@@ -1044,7 +1133,7 @@ fn derive_display_label_updates_resolves_from_profile_state() {
         .iter()
         .find(|u| u.user_id == "@unknown:example.invalid")
         .expect("additional user id in updates");
-    assert_eq!(unknown.display_label, "@unknown:example.invalid");
+    assert_eq!(unknown.display_label, "unknown");
 }
 #[test]
 fn media_download_events_redact_routing_and_source_ref_in_debug() {

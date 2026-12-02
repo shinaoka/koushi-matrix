@@ -91,9 +91,15 @@ test("room people labels never promote raw Matrix ids in timeline metadata", asy
   await expect(row.getByText("Sender Alias", { exact: true })).toBeVisible();
   await expect(row.getByText("Unknown user", { exact: true })).toBeVisible();
   await expect(row.getByText(/Latest Alias: Latest reply/)).toBeVisible();
+  // #2212: the who-reacted list is drawn in the body-level layer and mounts
+  // only while its chip is hovered or focused, so open it and read it there.
+  await row.getByRole("button", { name: /✅/ }).hover();
+  const reactionList = page.getByRole("tooltip");
   await expect(
-    row.getByText("Known Reactor and Unknown user reacted with ✅", { exact: true })
-  ).toBeAttached();
+    reactionList.getByText("Known Reactor and Unknown user reacted with ✅", { exact: true })
+  ).toBeVisible();
+  await expect(reactionList).not.toContainText("@raw-");
+  await expect(reactionList).not.toContainText("@missing-reactor:example.invalid");
   await expect(row).not.toContainText("@raw-");
   await expect(row).not.toContainText("@missing-reactor:example.invalid");
 });
@@ -626,14 +632,14 @@ test("message action menu copies Rust-owned body and permalink values", async ({
   const row = page.locator('[data-event-id="$actions-copy:example.invalid"]');
   await row.hover();
   await row.getByRole("button", { name: "Message actions" }).click();
-  await row.getByRole("menuitem", { name: "Copy message" }).click();
+  await page.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Copy message" }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(
     "Copy body from Rust timeline item"
   );
 
   await row.hover();
   await row.getByRole("button", { name: "Message actions" }).click();
-  await row.getByRole("menuitem", { name: "Copy permalink" }).click();
+  await page.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Copy permalink" }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(
     "https://matrix.to/#/!harness-room%3Aexample.invalid/%24actions-copy%3Aexample.invalid"
   );
@@ -676,7 +682,7 @@ test("message action menu dispatches source and forward through typed Rust contr
   await page.evaluate(() => window.__harness.clearInvocations());
   await row.hover();
   await row.getByRole("button", { name: "Message actions" }).click();
-  await row.getByRole("menuitem", { name: "View source" }).click();
+  await page.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "View source" }).click();
 
   await expect.poll(() => invocationCount(page, "load_message_source")).toBeGreaterThanOrEqual(1);
   await expect
@@ -725,7 +731,7 @@ test("message action menu dispatches source and forward through typed Rust contr
 
   await row.hover();
   await row.getByRole("button", { name: "Message actions" }).click();
-  await row.getByRole("menuitem", { name: "Forward" }).click();
+  await page.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Forward" }).click();
   // #2078: the destination list renders in the body-level floating layer, so it
   // is no longer scoped to the row.
   await page.locator(".message-forward-menu").getByRole("menuitem", { name: "Harness Room" }).click();

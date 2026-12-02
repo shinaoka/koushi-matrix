@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use futures_util::{StreamExt, future::join_all};
 use koushi_state::{
-    AppAction, OperationFailureKind, ReplyQuoteState, ThreadRootAttention, ThreadsListItem,
-    ThreadsListScope,
+    AppAction, OperationFailureKind, ProfileState, ReplyQuoteState, ThreadRootAttention,
+    ThreadsListItem, ThreadsListScope, resolve_timeline_user_display_label,
 };
 use matrix_sdk::ruma::RoomId;
 use matrix_sdk_ui::timeline::thread_list_service::{
@@ -1850,7 +1850,10 @@ fn project_item(room_id: &str, item: &SdkThreadListItem) -> ThreadsListItem {
         room_id: room_id.to_owned(),
         root_event_id: item.root_event.event_id.to_string(),
         root_sender: item.root_event.sender.to_string(),
-        root_sender_label: sender_label(&item.root_event.sender_profile),
+        root_sender_label: sender_label(
+            &item.root_event.sender_profile,
+            item.root_event.sender.as_str(),
+        ),
         root_body_preview: body_preview(item.root_event.content.as_ref()),
         root_timestamp_ms: Some(item.root_event.timestamp.0.into()),
         latest_event_id: item.latest_event.as_ref().map(|e| e.event_id.to_string()),
@@ -1858,7 +1861,7 @@ fn project_item(room_id: &str, item: &SdkThreadListItem) -> ThreadsListItem {
         latest_sender_label: item
             .latest_event
             .as_ref()
-            .and_then(|e| sender_label(&e.sender_profile)),
+            .and_then(|e| sender_label(&e.sender_profile, e.sender.as_str())),
         latest_body_preview: item
             .latest_event
             .as_ref()
@@ -1894,11 +1897,15 @@ fn end_reached(services: &BTreeMap<String, Arc<ThreadListService>>) -> bool {
     })
 }
 
-fn sender_label(profile: &TimelineDetails<matrix_sdk_ui::timeline::Profile>) -> Option<String> {
-    match profile {
-        TimelineDetails::Ready(profile) => profile.display_name.clone(),
+fn sender_label(
+    profile: &TimelineDetails<matrix_sdk_ui::timeline::Profile>,
+    user_id: &str,
+) -> Option<String> {
+    let upstream = match profile {
+        TimelineDetails::Ready(profile) => profile.display_name.as_deref(),
         _ => None,
-    }
+    };
+    resolve_timeline_user_display_label(&ProfileState::default(), user_id, upstream, None)
 }
 
 fn body_preview(content: Option<&matrix_sdk_ui::timeline::TimelineItemContent>) -> Option<String> {
@@ -1926,7 +1933,8 @@ pub(crate) fn authoritative_thread_aggregate_from_sdk(
         reply_count: aggregate.num_replies,
         latest_event_id: latest.map(|event| event.event_id.to_string()),
         latest_sender: latest.map(|event| event.sender.to_string()),
-        latest_sender_label: latest.and_then(|event| sender_label(&event.sender_profile)),
+        latest_sender_label: latest
+            .and_then(|event| sender_label(&event.sender_profile, event.sender.as_str())),
         latest_body_preview: latest.and_then(|event| body_preview(event.content.as_ref())),
         latest_timestamp_ms: latest.map(|event| event.timestamp.0.into()),
     }

@@ -417,6 +417,9 @@ fn record_auth_failure_detail(stage: &'static str, detail: AuthFailureDetail) {
     if let Some(kind) = detail.matrix_error_kind {
         event = event.field(DiagnosticField::token("matrix_error_kind", kind.token()));
     }
+    if let Some(retry_after_secs) = detail.retry_after_secs {
+        event = event.field(DiagnosticField::count("retry_after_secs", retry_after_secs));
+    }
     record(event);
 }
 

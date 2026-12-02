@@ -165,6 +165,19 @@ describe("context menu registry", () => {
       .map((item) => item.id)).toContain("markRoomAsRead");
   });
 
+  test("offers mark all as read for thread-only unread without the timeline-only action", () => {
+    const items = contextMenuItems({
+      kind: "room",
+      roomId: "!room:example.invalid",
+      canMarkRoomAndThreadsAsRead: true
+    });
+    expect(items.map((item) => item.id)).toContain("markRoomAndThreadsAsRead");
+    expect(items.map((item) => item.id)).not.toContain("markRoomAsRead");
+    expect(items.find((item) => item.id === "markRoomAndThreadsAsRead")?.labelMessageId).toBe(
+      "room.markAllAsRead"
+    );
+  });
+
   test("one-to-one DM room menu exposes User info without adding it to group rooms", () => {
     const dmItems = contextMenuItems({
       kind: "room",

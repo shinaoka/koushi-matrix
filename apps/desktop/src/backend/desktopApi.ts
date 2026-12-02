@@ -205,6 +205,7 @@ export interface DesktopApi {
   setRoomUrlPreviewOverride(roomId: string, enabled: boolean): Promise<CommandAdmission>;
   selectRoomListFilter(filter: RoomListFilter): Promise<CommandAdmission>;
   markRoomAsRead(roomId: string, eventId: string): Promise<CommandAdmission>;
+  markRoomAndThreadsAsRead(roomId: string): Promise<CommandAdmission>;
   markRoomAsUnread(roomId: string, unread: boolean): Promise<CommandAdmission>;
   forceRotateOutboundSession(roomId: string): Promise<CommandSettlement>;
   setRoomNotificationMode(roomId: string, mode: RoomNotificationMode): Promise<CommandAdmission>;

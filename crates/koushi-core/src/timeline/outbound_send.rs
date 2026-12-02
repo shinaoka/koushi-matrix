@@ -3726,6 +3726,7 @@ impl SendCompletionCoordinator {
             }
             ObservedSendTerminal::SendError { diagnostic } => {
                 let recoverable = diagnostic.recoverable;
+                let kind = diagnostic.kind;
                 let pending = self.pending_sends.get_mut(correlation)?;
                 if pending.failure_reported {
                     return None;
@@ -3754,14 +3755,23 @@ impl SendCompletionCoordinator {
                         pending.projection = None;
                     }
                 }
-                Some(timeline_send_terminal_handoff(
+                let mut handoff = timeline_send_terminal_handoff(
                     &pending.key,
                     pending.client_txn_id.clone(),
                     pending.submission_id.clone(),
                     SendCompletionTerminal::Failed {
                         settles_composer: pending.settles_composer,
                     },
-                ))
+                );
+                if !recoverable {
+                    // A terminal refusal is this request's answer, not a state
+                    // to be discovered when the caller's wait expires.
+                    handoff.failure = Some(TimelineSendFailureDelivery {
+                        request_id: pending.request_id,
+                        failure: CoreFailure::TimelineOperationFailed { kind },
+                    });
+                }
+                Some(handoff)
             }
             ObservedSendTerminal::Cancelled => {
                 let mut pending = self.pending_sends.remove(correlation)?;

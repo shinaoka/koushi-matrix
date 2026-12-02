@@ -2337,10 +2337,12 @@ fn login_failure_kinds_come_from_typed_details() {
         Some(429),
         Some(AuthMatrixErrorKind::LimitExceeded),
         true,
-    );
+    )
+    .with_retry_after(Some(334));
     assert_eq!(login_failure_kind(limited), LoginFailureKind::RateLimited);
     assert_eq!(auth_failure_kind(limited), AuthFailureKind::RateLimited);
     assert!(limited.retryable);
+    assert_eq!(limited.retry_after_secs, Some(334));
 
     // A received 5xx response is a server failure, never a transport failure.
     let server = AuthFailureDetail::http_response(
