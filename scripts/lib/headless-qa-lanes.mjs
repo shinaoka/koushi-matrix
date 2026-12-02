@@ -73,8 +73,8 @@ export const EXCLUDED_SCENARIOS = Object.freeze({});
 //
 // `thread_receipt_fresh_session` is skipped on tuwunel only: Tuwunel 2.0.0's
 // Simplified Sliding Sync receipt packing keeps one slot per user per event
-// (`pack_receipts_fallible` / `merge_receipts`; the later scope overwrites the
-// earlier one), so the unthreaded `m.read` never reaches the client:
+// (`pack_receipts_fallible` / `merge_receipts`; extend overwrites the earlier
+// scope), so the unthreaded `m.read` never reaches the client:
 // `num_unread_messages` stays 2 and `room_activity_unread_count` is 2 + 0.
 // There is nothing client-side to change. #1715 is the open upstream blocker
 // tracker. Remove this server exclusion once a Tuwunel release packs threaded
@@ -84,8 +84,8 @@ export const SERVER_EXCLUDED_SCENARIOS = Object.freeze({
   tuwunel: Object.freeze({
     thread_receipt_fresh_session:
       "Tuwunel 2.0.0 Simplified Sliding Sync receipt packing keeps one slot per " +
-      "user per event (pack_receipts_fallible / merge_receipts; the later scope " +
-      "overwrites the earlier one), so the unthreaded m.read never reaches the " +
+      "user per event (pack_receipts_fallible / merge_receipts; extend overwrites " +
+      "the earlier scope), so the unthreaded m.read never reaches the " +
       "client: num_unread_messages stays 2 and room_activity_unread_count is " +
       "2 + 0. There is nothing client-side to change. #1715 is the open upstream " +
       "blocker tracker; remove this server exclusion once a Tuwunel release packs " +

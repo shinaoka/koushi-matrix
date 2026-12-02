@@ -223,7 +223,8 @@ is the single source for which automation runs each scenario:
   scenario and the reason, and the pass recorder does not count a skipped
   scenario as a pass. `thread_receipt_fresh_session` is skipped on `tuwunel`
   only: Tuwunel 2.0.0's Simplified Sliding Sync receipt packing keeps one slot
-  per user per event, so the unthreaded receipt never reaches the client
+  per user per event (`pack_receipts_fallible` / `merge_receipts`; extend
+  overwrites), so the unthreaded receipt never reaches the client
   (`num_unread_messages` stays 2, `room_activity_unread_count` = 2 + 0) and no
   client change can fix it. #1715 is the open upstream blocker tracker; remove
   the exclusion once a Tuwunel release packs threaded receipts and honours
