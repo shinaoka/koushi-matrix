@@ -34,7 +34,7 @@ import {
   assertRequiredTokens,
   requiredTokensForHeadlessScenario
 } from "./lib/qa-token-contract.mjs";
-import { writeValidatedQaOutputFiles } from "./lib/qa-output-artifacts.mjs";
+import { QaRunFailure, writeValidatedQaOutputFiles } from "./lib/qa-output-artifacts.mjs";
 import { assertSdkSubmoduleSynced } from "./lib/sdk-submodule-status.mjs";
 import {
   classifyAvatarReceiptReadback,
@@ -404,28 +404,24 @@ function runHeadlessQa({
       timeout: timeoutMs
     }
   );
-  writeValidatedQaOutputFiles({
-    directory: dirname(logPath),
-    label: "sdk",
-    stdout: result.stdout,
-    stderr: result.stderr,
-    validate: (output) =>
-      assertQaOutputIsPrivate("headless SDK QA", output, [
-        ["passwordA", passwordA],
-        ["passwordB", passwordB]
-      ])
-  });
+  try {
+    writeValidatedQaOutputFiles({
+      directory: dirname(logPath),
+      label: "sdk",
+      stdout: result.stdout,
+      stderr: result.stderr,
+      status: result.status,
+      timedOut: result.error?.code === "ETIMEDOUT",
+      validate: (output) =>
+        assertQaOutputIsPrivate("headless SDK QA", output, [
+          ["passwordA", passwordA],
+          ["passwordB", passwordB]
+        ])
+    });
+  } catch (error) {
+    throw qaRunFailure("headless SDK QA", serverKind, error);
+  }
   appendQaOutput(logPath, result.stdout, result.stderr);
-  if (result.error?.code === "ETIMEDOUT") {
-    throw new Error(
-      `headless SDK QA timed out for ${serverKind}; child output omitted after private-data validation`
-    );
-  }
-  if (result.status !== 0) {
-    throw new Error(
-      `headless SDK QA failed for ${serverKind} with status ${result.status ?? "unknown"}; child output omitted after private-data validation`
-    );
-  }
   return result.stdout;
 }
 
@@ -528,21 +524,23 @@ function runCoreHeadlessQa({
       timeout: timeoutMs
     }
   );
-  writeValidatedQaOutputFiles({
-    directory: dirname(logPath),
-    label: `core-${qaLabel}`,
-    stdout: result.stdout,
-    stderr: result.stderr,
-    validate: (output) =>
-      assertQaOutputIsPrivate("headless core QA", output, [
-        ["passwordA", passwordA],
-        ["passwordB", passwordB],
-        ["passwordC", passwordC]
-      ])
-  });
-  appendQaOutput(logPath, result.stdout, result.stderr);
-  if (result.status !== 0) {
-    if (result.error?.code === "ETIMEDOUT") {
+  try {
+    writeValidatedQaOutputFiles({
+      directory: dirname(logPath),
+      label: `core-${qaLabel}`,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      status: result.status,
+      timedOut: result.error?.code === "ETIMEDOUT",
+      validate: (output) =>
+        assertQaOutputIsPrivate("headless core QA", output, [
+          ["passwordA", passwordA],
+          ["passwordB", passwordB],
+          ["passwordC", passwordC]
+        ])
+    });
+  } catch (error) {
+    if (error instanceof QaRunFailure && error.reason === "timeout") {
       // #1191: the outer runner deadline killed the scenario before it could
       // report its own stage. Record a validated, identifier-free coordinate so
       // the lane can tell a stalled scenario from the outer deadline.
@@ -550,19 +548,29 @@ function runCoreHeadlessQa({
         join(dirname(logPath), `core-${qaLabel}-stderr.log`),
         `Headless core QA failed: timeout ${scenario}: ${lastQaProgressToken(result.stdout)}\n`
       );
-      throw new Error(
-        `headless core QA (${qaLabel}) timed out for ${serverKind}; child output omitted after private-data validation`
-      );
     }
-    throw new Error(
-      `headless core QA (${qaLabel}) failed for ${serverKind} with status ${result.status ?? "unknown"}; child output omitted after private-data validation`
-    );
+    throw qaRunFailure(`headless core QA (${qaLabel})`, serverKind, error);
   }
+  appendQaOutput(logPath, result.stdout, result.stderr);
   const requiredTokens = requiredTokensForHeadlessScenario(scenario);
   if (requiredTokens.length > 0) {
     assertRequiredTokens(result.stdout, requiredTokens, `headless core QA ${scenario}`);
   }
   return result.stdout;
+}
+
+function qaRunFailure(label, serverKind, error) {
+  if (!(error instanceof QaRunFailure)) {
+    return error;
+  }
+  if (error.reason === "timeout") {
+    return new Error(
+      `${label} timed out for ${serverKind}; child output omitted because the failed run's output was not validated for private data`
+    );
+  }
+  return new Error(
+    `${label} failed for ${serverKind} with status ${error.status ?? "unknown"}; child output omitted because the failed run's output was not validated for private data`
+  );
 }
 
 function assertQaOutputIsPrivate(label, result, secrets) {
