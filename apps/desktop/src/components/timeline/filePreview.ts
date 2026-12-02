@@ -1,4 +1,9 @@
-import type { FileTypeCategory } from "./fileTypeCategory";
+import {
+  type FileTypeCategory,
+  isMarkdownFilename,
+  isMarkdownMimeType,
+  mimeTypeNamesAKnownFormat
+} from "./fileTypeCategory";
 
 /**
  * #2096: what a file attachment can show inline, decided from the category the
@@ -92,11 +97,15 @@ export function textPreviewLines(
 /**
  * #2097: a shared Markdown document, by extension or MIME type. Only `.md` /
  * `.markdown` is rendered as a document; `.txt`, `.rst` and other text types
- * keep the plain-text preview.
+ * keep the plain-text preview (#2119: the extension table this asks is the same
+ * one the card's category comes from, so a generic or absent MIME type cannot
+ * hide the document path the name promises).
  */
 export function isMarkdownAttachment(filename: string, mimetype: string | null): boolean {
-  if (/\.(md|markdown)$/i.test(filename.trim())) {
+  if (isMarkdownMimeType(mimetype)) {
     return true;
   }
-  return (mimetype ?? "").split(";")[0].trim().toLowerCase() === "text/markdown";
+  // A MIME type that names a format decides for the file, the way it decides the
+  // card's category; a generic or unknown one leaves the name to answer.
+  return !mimeTypeNamesAKnownFormat(mimetype) && isMarkdownFilename(filename);
 }

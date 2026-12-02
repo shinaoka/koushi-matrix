@@ -4,20 +4,27 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const readDownloadedText = vi.fn<(sourceRef: string) => Promise<string>>();
+const readDownloadedMarkdown = vi.fn<
+  (sourceRef: string) => Promise<TimelineFormattedBodyDto>
+>();
 vi.mock("../../backend/linkMediaRuntime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../backend/linkMediaRuntime")>()),
-  readDownloadedText: (sourceRef: string) => readDownloadedText(sourceRef)
+  readDownloadedText: (sourceRef: string) => readDownloadedText(sourceRef),
+  readDownloadedMarkdown: (sourceRef: string) => readDownloadedMarkdown(sourceRef)
 }));
 
 import { TimelineMediaAttachment } from "./TimelineMedia";
 import { fileTypeCategory } from "./fileTypeCategory";
+import { MarkdownDocumentOpenerContext } from "./MarkdownDocumentContext";
 import type { TimelineItem } from "../../domain/coreEvents";
 import type { MediaTransferProgress } from "../../domain/coreEvents";
 import type { TimelineMediaDownloadState } from "../../domain/types";
+import type { TimelineFormattedBodyDto } from "../../backend/linkMediaPort";
 import { t } from "../../i18n/messages";
 
 afterEach(() => {
   cleanup();
+  readDownloadedMarkdown.mockReset();
   readDownloadedText.mockReset();
 });
 
@@ -381,10 +388,19 @@ describe("timeline file card previews (#2096)", () => {
 });
 
 describe("fileTypeCategory", () => {
-  it("prefers the filename extension over the MIME type", () => {
+  it("uses the filename extension when the MIME type names no format", () => {
     expect(fileTypeCategory("slides.pptx", "application/octet-stream", "File")).toBe("slides");
     expect(fileTypeCategory("table.CSV", "text/plain", "File")).toBe("spreadsheet");
     expect(fileTypeCategory("paper.pdf", null, "File")).toBe("pdf");
+    // #2119: `.markdown` is in the same table as `.md`.
+    expect(fileTypeCategory("notes.markdown", "application/octet-stream", "File")).toBe("text");
+    expect(fileTypeCategory("notes.markdown", null, "File")).toBe("text");
+  });
+
+  it("lets a MIME type that names a format beat the extension", () => {
+    expect(fileTypeCategory("plan.md", "application/pdf", "File")).toBe("pdf");
+    expect(fileTypeCategory("plan.md", "image/png", "File")).toBe("image");
+    expect(fileTypeCategory("huge.txt", "video/mp4", "File")).toBe("video");
   });
 
   it("falls back to the MIME type when there is no known extension", () => {
@@ -406,5 +422,77 @@ describe("fileTypeCategory", () => {
     expect(fileTypeCategory("recording", "application/octet-stream", "Video")).toBe("video");
     expect(fileTypeCategory("blob", "application/octet-stream", "File")).toBe("other");
     expect(fileTypeCategory(".hidden", null, "File")).toBe("other");
+  });
+});
+
+// #2119: a client or homeserver that sends a generic MIME type for a `.markdown`
+// file must not hide the document preview the extension promises, and the same
+// fallback must not invent a document for anything else.
+describe("markdown document preview by extension (#2119)", () => {
+  const DOCUMENT_DTO = {
+    html: "<h1>Release plan</h1><p>Intro with <strong>bold</strong>.</p>",
+    plain_text: "Release plan\nIntro with bold.",
+    code_blocks: []
+  };
+
+  function renderWithDocumentPanel(
+    media: NonNullable<TimelineItem["media"]>,
+    downloadMimeType: string
+  ): HTMLElement {
+    render(
+      <MarkdownDocumentOpenerContext.Provider value={vi.fn()}>
+        <TimelineMediaAttachment
+          media={media}
+          progress={null}
+          downloadState={readyDownload(downloadMimeType)}
+          canDownload
+          onDownload={vi.fn()}
+          onOpenMediaViewer={vi.fn()}
+          saveName={null}
+          viewerEntry={viewerEntry}
+        />
+      </MarkdownDocumentOpenerContext.Provider>
+    );
+    const card = document.querySelector<HTMLElement>(".message-media");
+    if (!card) throw new Error("file card not rendered");
+    return card;
+  }
+
+  it("draws notes.markdown as a document with a generic MIME type", async () => {
+    readDownloadedMarkdown.mockResolvedValue(DOCUMENT_DTO);
+    const card = renderWithDocumentPanel(
+      { ...textMedia(2048, "notes.markdown"), mimetype: "application/octet-stream" },
+      "application/octet-stream"
+    );
+
+    await waitFor(() => expect(card.querySelector(".message-media-doc-preview")).not.toBeNull());
+    expect(card.querySelector(".message-media-doc-preview")?.textContent).toContain("Release plan");
+    expect(card.querySelector(".message-media-text-preview")).toBeNull();
+    expect(readDownloadedMarkdown).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an unknown extension with a generic MIME type off the document path", async () => {
+    readDownloadedMarkdown.mockResolvedValue(DOCUMENT_DTO);
+    const card = renderWithDocumentPanel(
+      { ...textMedia(2048, "notes.zzz"), mimetype: "application/octet-stream" },
+      "application/octet-stream"
+    );
+
+    await waitFor(() => expect(card.querySelector(".message-media-type-tile")).not.toBeNull());
+    expect(card.querySelector(".message-media-doc-preview")).toBeNull();
+    expect(readDownloadedMarkdown).not.toHaveBeenCalled();
+  });
+
+  it("does not let a .md name override a specific non-document type", async () => {
+    readDownloadedMarkdown.mockResolvedValue(DOCUMENT_DTO);
+    const card = renderWithDocumentPanel(
+      { ...textMedia(2048, "plan.md"), mimetype: "image/png" },
+      "image/png"
+    );
+
+    await waitFor(() => expect(card.querySelector(".message-media-type-tile")).not.toBeNull());
+    expect(card.querySelector(".message-media-doc-preview")).toBeNull();
+    expect(card.querySelector(".message-media-text-preview")).toBeNull();
+    expect(readDownloadedMarkdown).not.toHaveBeenCalled();
   });
 });
