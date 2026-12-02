@@ -4,6 +4,11 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ReactionSenders } from "./ReactionSenders";
+import {
+  PersonListPopover,
+  personListBoundaryElement,
+  type PersonListRow
+} from "./PersonListPopover";
 import type { ReactionSender } from "../../domain/coreEvents";
 
 function senders(...labels: string[]): ReactionSender[] {
@@ -148,6 +153,79 @@ describe("ReactionSenders", () => {
     expect(dialog.textContent).toContain("59 more");
     // The box ends exactly on the pane's bottom edge, so its last rows and the
     // "N more" line can be scrolled to instead of being clipped below it.
+    expect(
+      Number.parseFloat(dialog.style.top) +
+        Number.parseFloat(dialog.style.maxBlockSize)
+    ).toBe(784);
+  });
+
+  it("grows the cap back when the busy popover receives its rows", async () => {
+    // #2248 review: the resolver's `blockSize` is min(measured, room), so writing
+    // it back as `max-block-size` made the popup measure its own cap. A list that
+    // opened on its loading row stayed ~30px tall when the rows arrived; the cap
+    // must come from the room instead, and the bottom must still land on the
+    // pane's bottom edge.
+    vi.stubGlobal("innerWidth", 1280);
+    vi.stubGlobal("innerHeight", 800);
+    const pane = document.createElement("div");
+    pane.className = "main-pane";
+    const anchor = document.createElement("span");
+    pane.appendChild(anchor);
+    document.body.appendChild(pane);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        if (this === anchor) return new DOMRect(600, 120, 20, 28);
+        if (this === pane) return new DOMRect(0, 100, 1280, 684);
+        if (this.classList.contains("receipt-tooltip")) {
+          // Layout clips the box to `max-block-size` (it is overflow:auto), so
+          // the next measurement can never see more than the applied cap.
+          const applied = this.style.maxBlockSize.endsWith("px")
+            ? Number.parseFloat(this.style.maxBlockSize)
+            : 420;
+          const rowCount = this.querySelectorAll(".receipt-reader-row").length;
+          const contentBlock = rowCount === 0 ? 30 : 30 + rowCount * 200;
+          return new DOMRect(700, 0, 260, Math.min(contentBlock, applied));
+        }
+        return new DOMRect(0, 0, 0, 0);
+      }
+    );
+    const rows = (...names: string[]): PersonListRow[] =>
+      names.map((name, index) => ({
+        user_id: `@reactor-${index}:example.invalid`,
+        display_name: name,
+        initials: name[0],
+        avatar: null
+      }));
+    const popover = (list: PersonListRow[], busy: boolean) => (
+      <PersonListPopover
+        anchorRef={{ current: anchor }}
+        busy={busy}
+        label="Reacted with 👍"
+        loadingText="Loading"
+        open
+        overflowCount={Math.max(0, 62 - list.length)}
+        overflowText={`${Math.max(0, 62 - list.length)} more`}
+        resolveBoundaryElement={personListBoundaryElement}
+        rows={list}
+        totalCount={62}
+        onClose={vi.fn()}
+      />
+    );
+    const view = render(popover([], true));
+    const dialog = screen.getByRole("dialog", { name: "Reacted with 👍" });
+    // The anchor leaves 14px above and 630px below the pane: the loading row
+    // measures 30px, but the cap is already the room below (154 + 630 = 784).
+    await waitFor(() => expect(dialog.style.maxBlockSize).toBe("630px"));
+    expect(dialog.style.top).toBe("154px");
+
+    view.rerender(popover(rows("Alice", "Bob", "Carol"), false));
+
+    await waitFor(() => expect(dialog.textContent).toContain("59 more"));
+    expect(dialog.style.maxBlockSize).toBe("630px");
+    expect(dialog.style.top).toBe("154px");
+    expect(dialog.style.overflowY).toBe("auto");
+    // The last rows and the "59 more" line stay reachable because the drawn box
+    // ends exactly on the pane's bottom edge.
     expect(
       Number.parseFloat(dialog.style.top) +
         Number.parseFloat(dialog.style.maxBlockSize)

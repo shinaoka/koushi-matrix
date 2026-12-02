@@ -13,6 +13,7 @@ import { forwardListStyle } from "./TimelineItemRow";
 function placement(overrides: Partial<FloatingPlacementResult>): FloatingPlacementResult {
   return {
     align: "end",
+    availableBlockSize: 400,
     blockSize: 400,
     bounds: { bottom: window.innerHeight - 16, left: 16, right: 1264, top: 16 },
     inlineSize: 240,

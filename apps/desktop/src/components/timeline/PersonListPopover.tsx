@@ -229,8 +229,12 @@ export function PersonListPopover({
           // past the pane's bottom edge, where its last rows and "N more" line
           // could not be reached. The content still sizes the box below this
           // cap, and the popup scrolls its rows past it.
+          // Use the room, not `blockSize`: that one is min(measured, room), and
+          // feeding it back would make the next measurement read its own cap, so
+          // a list opened with only its loading row could never grow (#2248
+          // review). `availableBlockSize` depends on the anchor and bounds alone.
           maxBlockSize: floatingPlacement
-            ? `${floatingPlacement.blockSize}px`
+            ? `${floatingPlacement.availableBlockSize}px`
             : "min(60vh, 420px)",
           overflowY: "auto"
         }}
