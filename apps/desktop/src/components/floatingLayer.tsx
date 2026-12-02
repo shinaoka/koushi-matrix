@@ -76,6 +76,14 @@ export interface FloatingPlacementResult {
   inlineSize: number;
   blockSize: number;
   /**
+   * Room the chosen side leaves between the bounds and the anchor, before the
+   * panel's own size caps it. A panel that caps itself to this value and
+   * scrolls its content must use it rather than `blockSize`: `blockSize` is
+   * `min(measured, room)`, so feeding it back as `max-block-size` would make the
+   * panel measure its own cap and never grow back (#2248 review).
+   */
+  availableBlockSize: number;
+  /**
    * Rectangle the panel was clamped into. A panel the user resized keeps its
    * own rectangle inside these bounds instead of the anchor-derived one.
    */
@@ -188,6 +196,7 @@ export function resolveFloatingPlacement(
 
   return {
     align,
+    availableBlockSize: availableBlock,
     blockSize,
     bounds,
     inlineSize,
@@ -204,6 +213,9 @@ function placementsEqual(
   return (
     current != null &&
     current.align === next.align &&
+    // The cap a scrolling panel derives from the room must be refreshed even
+    // when the drawn box keeps its size (#2248 review).
+    current.availableBlockSize === next.availableBlockSize &&
     current.blockSize === next.blockSize &&
     current.bounds.bottom === next.bounds.bottom &&
     current.bounds.left === next.bounds.left &&

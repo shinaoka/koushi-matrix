@@ -928,6 +928,86 @@ fn timeline_items_project_redacted_visibility_from_settings() {
     assert!(!items[1].is_redacted);
     assert!(!items[1].is_hidden);
 }
+
+#[test]
+fn reaction_sender_preview_resolves_every_room_member_display_name() {
+    // #2246: the compact receipt path hydrates only the three newest reactors
+    // into `profiles.users`, while the room observation holds every member.
+    // The reaction sender labels must read it, as the reader list already does.
+    let room_id = "!room:example.invalid";
+    let mut state = AppState::default();
+    let profile = |user_id: &str, display_name: &str| koushi_state::UserProfile {
+        user_id: user_id.to_owned(),
+        display_name: Some(display_name.to_owned()),
+        display_label: display_name.to_owned(),
+        original_display_label: display_name.to_owned(),
+        mention_search_terms: Vec::new(),
+        avatar: None,
+    };
+    let senders = [
+        ("@m01:example.invalid", "M01 Tester"),
+        ("@m02:example.invalid", "M02 Tester"),
+        ("@m03:example.invalid", "M03 Tester"),
+        ("@m04:example.invalid", "M04 Tester"),
+    ];
+    state.profile.room_users.insert(
+        room_id.to_owned(),
+        senders
+            .iter()
+            .map(|(user_id, display_name)| ((*user_id).to_owned(), profile(user_id, display_name)))
+            .collect(),
+    );
+    // Exactly what the receipt path leaves in the account-wide cache: the
+    // three most recent reactors only. The earliest reactor is absent there.
+    for (user_id, display_name) in &senders[1..] {
+        state
+            .profile
+            .users
+            .insert((*user_id).to_owned(), profile(user_id, display_name));
+    }
+    let mut item = timeline_item_fixture("$reacted:example.invalid", false);
+    item.reactions.push(ReactionGroup {
+        key: "👍".to_owned(),
+        count: senders.len() as u32,
+        reacted_by_me: false,
+        my_reaction_event_id: None,
+        sender_preview: senders
+            .iter()
+            .map(|(user_id, _)| ReactionSender {
+                user_id: (*user_id).to_owned(),
+                display_label: None,
+            })
+            .collect(),
+    });
+    let mut event = TimelineEvent::InitialItems {
+        request_id: None,
+        cause_request_id: None,
+        key: TimelineKey::room(AccountKey("@me:example.invalid".to_owned()), room_id),
+        actor_generation: 0,
+        generation: TimelineGeneration(0),
+        items: vec![item],
+    };
+
+    project_timeline_event_display_labels(&mut event, &state);
+
+    let TimelineEvent::InitialItems { items, .. } = event else {
+        panic!("expected InitialItems");
+    };
+    assert_eq!(
+        items[0].reactions[0]
+            .sender_preview
+            .iter()
+            .map(|sender| sender.display_label.as_deref())
+            .collect::<Vec<_>>(),
+        vec![
+            Some("M01 Tester"),
+            Some("M02 Tester"),
+            Some("M03 Tester"),
+            Some("M04 Tester"),
+        ]
+    );
+}
+
 #[test]
 fn timeline_sender_label_falls_back_to_the_matrix_account_name() {
     // #2215: a sender with no display name is still a person, so the label
