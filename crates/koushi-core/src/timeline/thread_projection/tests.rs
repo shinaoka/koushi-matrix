@@ -1899,7 +1899,10 @@ async fn hydrated_thread_root_ignores_an_edit_without_replacement_content() {
         Some("the first draft"),
         "the root keeps the body the replacement never carried"
     );
-    assert!(!item.is_edited, "nothing was folded in, so nothing was edited");
+    assert!(
+        !item.is_edited,
+        "nothing was folded in, so nothing was edited"
+    );
 }
 
 /// #2239: the stored copy is built once, from a raw event fetch plus the edits
@@ -1927,10 +1930,7 @@ async fn aggregate_refresh_rereads_an_already_hydrated_root_after_a_live_edit() 
         client.clone(),
         SessionInfo {
             homeserver: server.server().uri(),
-            user_id: client
-                .user_id()
-                .expect("mock client user id")
-                .to_string(),
+            user_id: client.user_id().expect("mock client user id").to_string(),
             device_id: client
                 .device_id()
                 .expect("mock client device id")
@@ -1996,7 +1996,12 @@ async fn aggregate_refresh_rereads_an_already_hydrated_root_after_a_live_edit() 
     // The accepted activity schedules its aggregate refresh while the root is
     // still pending, so the refresh hydrates the root itself.
     let refresh = service
-        .schedule_aggregate_refresh(&activity, AggregateRefreshCause::InitialHydration, true, false)
+        .schedule_aggregate_refresh(
+            &activity,
+            AggregateRefreshCause::InitialHydration,
+            true,
+            false,
+        )
         .expect("initial aggregate refresh");
     assert!(refresh.hydrate_root);
     assert_eq!(refresh.root_edit_event_id, None);
@@ -2008,20 +2013,12 @@ async fn aggregate_refresh_rereads_an_already_hydrated_root_after_a_live_edit() 
     assert_eq!(hydrated.item.body.as_deref(), Some("the first draft"));
     assert_eq!(hydrated.root_edit_event_id, None);
     service
-        .mark_ready(
-            &activity,
-            hydrated.item,
-            hydrated.root_edit_event_id,
-        )
+        .mark_ready(&activity, hydrated.item, hydrated.root_edit_event_id)
         .expect("hydration terminal");
-    let resolved = super::resolve_aggregate_refresh(
-        &session,
-        &key,
-        own_user_id.as_deref(),
-        &refresh,
-    )
-    .await
-    .expect("initial aggregate");
+    let resolved =
+        super::resolve_aggregate_refresh(&session, &key, own_user_id.as_deref(), &refresh)
+            .await
+            .expect("initial aggregate");
     assert!(
         matches!(
             &resolved,
@@ -2056,20 +2053,21 @@ async fn aggregate_refresh_rereads_an_already_hydrated_root_after_a_live_edit() 
         .await;
 
     let refresh = service
-        .schedule_aggregate_refresh(&activity, AggregateRefreshCause::SelectedActivity, true, false)
+        .schedule_aggregate_refresh(
+            &activity,
+            AggregateRefreshCause::SelectedActivity,
+            true,
+            false,
+        )
         .expect("live aggregate refresh");
     assert!(
         !refresh.hydrate_root,
         "the copy is hydrated; only a moved cached edit makes it stale"
     );
-    let resolved = super::resolve_aggregate_refresh(
-        &session,
-        &key,
-        own_user_id.as_deref(),
-        &refresh,
-    )
-    .await
-    .expect("live aggregate");
+    let resolved =
+        super::resolve_aggregate_refresh(&session, &key, own_user_id.as_deref(), &refresh)
+            .await
+            .expect("live aggregate");
     assert!(
         matches!(
             &resolved,

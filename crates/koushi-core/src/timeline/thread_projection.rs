@@ -194,7 +194,9 @@ impl TimelineManagerActor {
             .lock()
             .expect("thread-root projection service lock must not be poisoned");
         let record = match result {
-            Ok((item, root_edit_event_id)) => service.mark_ready(&activity, item, root_edit_event_id),
+            Ok((item, root_edit_event_id)) => {
+                service.mark_ready(&activity, item, root_edit_event_id)
+            }
             Err(failure_kind) => service.mark_failed(&activity, failure_kind),
         };
         let Some(record) = record else {
@@ -1267,17 +1269,18 @@ fn newest_cached_replacement_event_id(
         else {
             continue;
         };
-        if relates_to.get("rel_type").and_then(serde_json::Value::as_str)
+        if relates_to
+            .get("rel_type")
+            .and_then(serde_json::Value::as_str)
             != Some("m.replace")
-            || relates_to.get("event_id").and_then(serde_json::Value::as_str)
+            || relates_to
+                .get("event_id")
+                .and_then(serde_json::Value::as_str)
                 != Some(root_event_id)
         {
             continue;
         }
-        let Some(event_id) = event
-            .get("event_id")
-            .and_then(serde_json::Value::as_str)
-        else {
+        let Some(event_id) = event.get("event_id").and_then(serde_json::Value::as_str) else {
             continue;
         };
         let candidate = (

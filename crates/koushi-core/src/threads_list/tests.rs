@@ -1546,7 +1546,8 @@ fn a_refetched_root_keeps_the_reply_quote_already_resolved_for_it() {
         "$other:example.invalid",
         ReplyQuoteState::Loading,
     ));
-    service.mark_ready(&activity, fetched, None)
+    service
+        .mark_ready(&activity, fetched, None)
         .expect("retargeted");
     let quote = retained_quote(&service);
     assert_eq!(quote.event_id, "$other:example.invalid");
