@@ -192,15 +192,15 @@ async fn a_terminal_refusal_leaves_a_resendable_not_sent_row() {
             .expect("the refusal reaches the actor")
             .expect("the actor event stream stays open");
         rendered.absorb(&event);
-        if let Some(row) = rendered.row(&transaction_id) {
-            if matches!(
+        if let Some(row) = rendered.row(&transaction_id)
+            && matches!(
                 row.send_state,
                 Some(TimelineSendState::NotSent {
                     reason: TimelineSendFailureReason::Unrecoverable,
                 })
-            ) {
-                break row.clone();
-            }
+            )
+        {
+            break row.clone();
         }
     };
 
