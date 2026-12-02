@@ -12,6 +12,7 @@ import {
   selectedServers,
   synapseDockerfile,
   synapseEntrypoint,
+  tuwunelConfig,
   waitForHomeserver
 } from "./local-homeserver-qa.mjs";
 
@@ -173,6 +174,24 @@ test("Synapse fixture pins matrixdotorg/synapse v1.157.0", () => {
 
 test("Synapse fixture raises the separate per-room join limit for population QA", () => {
   assert.match(synapseEntrypoint(), /\nrc_joins_per_room:\n  per_second: 1000\n  burst_count: 1000\n/);
+});
+
+test("Tuwunel fixture raises the repeated-login limits for QA", () => {
+  const config = tuwunelConfig({
+    serverName: "localhost:8008",
+    port: 8008,
+    dataDir: "/tmp/tuwunel-config-test"
+  });
+
+  for (const bucket of ["account", "address", "failed"]) {
+    assert.match(
+      config,
+      new RegExp(
+        `\\[global\\.rate_limiting\\.login\\.${bucket}\\]\\nper_second = 1000\\nburst_count = 1000\\n`
+      ),
+      `Tuwunel's ${bucket} login bucket must not throttle repeated QA sign-ins`
+    );
+  }
 });
 
 test("Synapse positive fixture enables simplified Sliding Sync", () => {
