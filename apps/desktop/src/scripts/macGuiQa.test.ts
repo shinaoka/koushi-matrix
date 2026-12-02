@@ -14,7 +14,9 @@ describe("desktop release scripts", () => {
     expect(source).not.toContain("stdout=${stdout");
     expect(source).not.toContain("stderr=${stderr");
     expect(source).not.toContain("see ${logPath}");
-    expect(source).toContain("child output omitted after private-data validation");
+    expect(source).toContain(
+      "child output omitted because the failed run's output was not validated for private data"
+    );
   });
 
   test("headless local QA configs bind only to loopback disposable stores", () => {

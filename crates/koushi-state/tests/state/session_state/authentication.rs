@@ -781,6 +781,31 @@ fn auth_failure_detail_mirrors_the_bounded_secure_backup_shape() {
         })
     );
 
+    // A rate limit carries the server's retry hint as whole seconds (#2226).
+    let rate_limited = serde_json::to_value(
+        AuthFailureDetail::http_response(
+            AuthMethod::Password,
+            AuthFailureStage::PasswordLogin,
+            Some(429),
+            Some(AuthMatrixErrorKind::LimitExceeded),
+            true,
+        )
+        .with_retry_after(Some(334)),
+    )
+    .expect("detail serializes");
+    assert_eq!(
+        rate_limited,
+        serde_json::json!({
+            "method": "password",
+            "stage": "passwordLogin",
+            "transport": "httpResponse",
+            "httpStatus": 429,
+            "matrixErrorKind": "limitExceeded",
+            "retryAfterSecs": 334,
+            "retryable": true
+        })
+    );
+
     // A failure that produced no response omits the status and kind entirely.
     let transport_only = serde_json::to_value(AuthFailureDetail::no_response(
         AuthMethod::OAuth,
