@@ -382,7 +382,8 @@ pub(crate) enum TimelineMessage {
         key: TimelineKey,
         actor_generation: u64,
         activity: ThreadRootProjectionActivity,
-        result: Result<TimelineItem, OperationFailureKind>,
+        /// The frozen root item and the newest cached edit it was built from.
+        result: Result<(TimelineItem, Option<String>), OperationFailureKind>,
     },
     /// Start aggregate refreshes after an accepted Room-window commit. A
     /// refresh whose root item is still pending starts the existing bounded

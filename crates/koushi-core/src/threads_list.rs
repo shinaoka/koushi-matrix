@@ -69,6 +69,10 @@ pub(crate) struct AggregateRefresh {
     /// The canonical root item is present in the bounded Room window.
     pub canonical_root_active: bool,
     pub hydrate_root: bool,
+    /// #2239: the newest cached `m.replace` the stored root copy was built from
+    /// (`None` when it was built from the root's original content). A refresh
+    /// re-reads the copy when the cache now holds a different one.
+    pub root_edit_event_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Default)]
@@ -90,6 +94,7 @@ pub(crate) enum ThreadRootProjectionRefreshResult {
     Hydrated {
         item: TimelineItem,
         aggregate: AuthoritativeThreadAggregate,
+        root_edit_event_id: Option<String>,
     },
     Aggregate(AuthoritativeThreadAggregate),
 }
@@ -149,6 +154,9 @@ pub(crate) struct ThreadRootProjectionRecord {
     live_activity_floor: Option<LiveActivityFloor>,
     pending_rollback: Option<AuthoritativeThreadAggregate>,
     invalidated_activity: Option<(String, Option<u64>)>,
+    /// #2239: the newest cached `m.replace` `root_item` was built from, so a
+    /// later refresh can tell a re-readable edit apart from an unchanged root.
+    root_edit_event_id: Option<String>,
     pub retired: bool,
     attempt: ThreadRootProjectionAttempt,
 }
@@ -196,7 +204,12 @@ impl ThreadRootProjectionRecord {
     /// raw event, so its reply quote restarts as `Loading`; the quote the room
     /// actor already resolved for the same original is kept, so a refetch
     /// never regresses the row.
-    fn install_fetched_root_item(&mut self, mut item: TimelineItem) {
+    fn install_fetched_root_item(
+        &mut self,
+        mut item: TimelineItem,
+        root_edit_event_id: Option<String>,
+    ) {
+        self.root_edit_event_id = root_edit_event_id;
         let resolved = self
             .root_item
             .as_ref()
@@ -492,6 +505,7 @@ impl ThreadRootProjectionService {
                 live_activity_floor: None,
                 pending_rollback: None,
                 invalidated_activity: None,
+                root_edit_event_id: None,
                 retired: false,
                 attempt: ThreadRootProjectionAttempt::Canonical,
             },
@@ -573,6 +587,7 @@ impl ThreadRootProjectionService {
                 }),
                 pending_rollback: None,
                 invalidated_activity: None,
+                root_edit_event_id: None,
                 retired: false,
                 attempt: ThreadRootProjectionAttempt::Pending,
             },
@@ -699,6 +714,7 @@ impl ThreadRootProjectionService {
             canonical_root_active,
             hydrate_root: !canonical_root_active
                 && matches!(record.attempt, ThreadRootProjectionAttempt::Pending),
+            root_edit_event_id: record.root_edit_event_id.clone(),
         };
         record.aggregate_refresh = Some(refresh.clone());
         Some(refresh)
@@ -737,9 +753,13 @@ impl ThreadRootProjectionService {
             before = record.aggregate.clone();
             record.aggregate_refresh = None;
             match result {
-                Ok(ThreadRootProjectionRefreshResult::Hydrated { item, aggregate }) => {
+                Ok(ThreadRootProjectionRefreshResult::Hydrated {
+                    item,
+                    aggregate,
+                    root_edit_event_id,
+                }) => {
                     candidate = Some(aggregate.clone());
-                    record.install_fetched_root_item(item.clone());
+                    record.install_fetched_root_item(item.clone(), root_edit_event_id);
                     record.attempt = ThreadRootProjectionAttempt::Ready;
                     merge_reason = merge_aggregate(record, aggregate, false);
                     record.aggregate_failure = None;
@@ -1064,10 +1084,11 @@ impl ThreadRootProjectionService {
         &mut self,
         activity: &ThreadRootProjectionActivity,
         item: TimelineItem,
+        root_edit_event_id: Option<String>,
     ) -> Option<ThreadRootProjectionRecord> {
         let key = (activity.room_id.clone(), activity.root_event_id.clone());
         let record = self.attempts.get_mut(&key)?;
-        record.install_fetched_root_item(item);
+        record.install_fetched_root_item(item, root_edit_event_id);
         record.attempt = ThreadRootProjectionAttempt::Ready;
         Some(record.clone())
     }

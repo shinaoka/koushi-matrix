@@ -1812,11 +1812,10 @@ async fn hydrate_outside_window_root(
         koushi_protocol::ids::AccountKey("@a:test".to_owned()),
         room.room_id().as_str(),
     );
-    let (item, _media) =
-        super::load_thread_root_projection_item_from_room(room, &key, client.user_id(), &activity)
-            .await
-            .expect("the hydrated root outside the window");
-    item
+    super::load_thread_root_projection_item_from_room(room, &key, client.user_id(), &activity)
+        .await
+        .expect("the hydrated root outside the window")
+        .item
 }
 
 /// #1237: a raw thread reply whose `m.thread` relation carries the

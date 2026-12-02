@@ -169,7 +169,7 @@ impl TimelineManagerActor {
         key: TimelineKey,
         actor_generation: u64,
         activity: ThreadRootProjectionActivity,
-        result: Result<TimelineItem, OperationFailureKind>,
+        result: Result<(TimelineItem, Option<String>), OperationFailureKind>,
     ) {
         if !self.thread_root_projection_fetches.take_completion(
             &activity.room_id,
@@ -194,7 +194,7 @@ impl TimelineManagerActor {
             .lock()
             .expect("thread-root projection service lock must not be poisoned");
         let record = match result {
-            Ok(item) => service.mark_ready(&activity, item),
+            Ok((item, root_edit_event_id)) => service.mark_ready(&activity, item, root_edit_event_id),
             Err(failure_kind) => service.mark_failed(&activity, failure_kind),
         };
         let Some(record) = record else {
@@ -557,7 +557,7 @@ fn spawn_thread_root_projection_fetch(
         let result =
             load_thread_root_projection_item(&session, &key, own_user_id.as_deref(), &activity)
                 .await
-                .map(|(item, _)| item);
+                .map(|hydrated| (hydrated.item, hydrated.root_edit_event_id));
         let _ = manager_tx
             .send(TimelineMessage::ThreadRootProjectionFetchFinished {
                 key,
@@ -608,8 +608,7 @@ async fn resolve_aggregate_refresh(
     let item = if refresh.hydrate_root {
         Some(
             load_thread_root_projection_item_from_room(&room, key, own_user_id, &refresh.activity)
-                .await?
-                .0,
+                .await?,
         )
     } else {
         None
@@ -619,7 +618,11 @@ async fn resolve_aggregate_refresh(
         .map_err(|error| classify_thread_list_error(&error))?;
     let aggregate = authoritative_thread_aggregate_from_sdk(&sdk_aggregate);
     Ok(match item {
-        Some(item) => ThreadRootProjectionRefreshResult::Hydrated { item, aggregate },
+        Some(hydrated) => ThreadRootProjectionRefreshResult::Hydrated {
+            item: hydrated.item,
+            aggregate,
+            root_edit_event_id: hydrated.root_edit_event_id,
+        },
         None => ThreadRootProjectionRefreshResult::Aggregate(aggregate),
     })
 }
@@ -1083,20 +1086,27 @@ pub(super) async fn load_exact_timeline_event_projection(
         .map(|(item, _)| item)
 }
 
+/// The media a hydrated root row needs for its reply quote.
+type HydratedRootQuoteMedia = (
+    super::media::PrivateMediaEntry,
+    koushi_state::ReplyQuoteMedia,
+);
+
+/// #2239: one stored root copy built from the raw event plus its newest cached
+/// `m.replace`, and that edit's identity. The service keeps the identity, so a
+/// later aggregate refresh can tell a live edit it has not folded in yet from
+/// a root whose content has not moved.
+struct HydratedThreadRoot {
+    item: TimelineItem,
+    reply_quote_media: Option<HydratedRootQuoteMedia>,
+    root_edit_event_id: Option<String>,
+}
+
 pub(super) async fn load_exact_timeline_event_projection_with_media(
     session: &MatrixClientSession,
     key: &TimelineKey,
     event_id: &str,
-) -> Result<
-    (
-        TimelineItem,
-        Option<(
-            super::media::PrivateMediaEntry,
-            koushi_state::ReplyQuoteMedia,
-        )>,
-    ),
-    OperationFailureKind,
-> {
+) -> Result<(TimelineItem, Option<HydratedRootQuoteMedia>), OperationFailureKind> {
     let activity = ThreadRootProjectionActivity {
         room_id: key.room_id().to_owned(),
         root_event_id: event_id.to_owned(),
@@ -1108,8 +1118,9 @@ pub(super) async fn load_exact_timeline_event_projection_with_media(
     };
     let client = session.client();
     let own_user_id = client.user_id();
-    let (mut item, media) =
-        load_thread_root_projection_item(session, key, own_user_id, &activity).await?;
+    let hydrated = load_thread_root_projection_item(session, key, own_user_id, &activity).await?;
+    let mut item = hydrated.item;
+    let media = hydrated.reply_quote_media;
     if let TimelineKind::Thread { root_event_id, .. } = &key.kind {
         item.thread_root = Some(root_event_id.clone());
     }
@@ -1121,16 +1132,7 @@ async fn load_thread_root_projection_item(
     key: &TimelineKey,
     own_user_id: Option<&matrix_sdk::ruma::UserId>,
     activity: &ThreadRootProjectionActivity,
-) -> Result<
-    (
-        TimelineItem,
-        Option<(
-            super::media::PrivateMediaEntry,
-            koushi_state::ReplyQuoteMedia,
-        )>,
-    ),
-    OperationFailureKind,
-> {
+) -> Result<HydratedThreadRoot, OperationFailureKind> {
     let room_id = matrix_sdk::ruma::RoomId::parse(activity.room_id.as_str())
         .map_err(|_| OperationFailureKind::Invalid)?;
     let room = session
@@ -1145,16 +1147,7 @@ async fn load_thread_root_projection_item_from_room(
     key: &TimelineKey,
     own_user_id: Option<&matrix_sdk::ruma::UserId>,
     activity: &ThreadRootProjectionActivity,
-) -> Result<
-    (
-        TimelineItem,
-        Option<(
-            super::media::PrivateMediaEntry,
-            koushi_state::ReplyQuoteMedia,
-        )>,
-    ),
-    OperationFailureKind,
-> {
+) -> Result<HydratedThreadRoot, OperationFailureKind> {
     let root_event_id = matrix_sdk::ruma::EventId::parse(activity.root_event_id.as_str())
         .map_err(|_| OperationFailureKind::Invalid)?;
     let loaded = room
@@ -1199,6 +1192,12 @@ async fn load_thread_root_projection_item_from_room(
             .unwrap_or_default(),
         Err(_) => Vec::new(),
     };
+    let relation_json = relation_events
+        .iter()
+        .filter_map(cached_relation_json)
+        .collect::<Vec<_>>();
+    let root_edit_event_id =
+        newest_cached_replacement_event_id(&relation_json, root_event_id.as_str());
     // #2205: the fetch above returns the original content, and an edit of the
     // root is cached only as a relation event. Fold in the newest valid one, so
     // an out-of-window root row shows the body and Edited marker the thread
@@ -1224,10 +1223,7 @@ async fn load_thread_root_projection_item_from_room(
         sender_label,
         sender_avatar,
         reactions: reaction_groups_from_cached_relation_events(
-            relation_events
-                .iter()
-                .filter_map(cached_relation_json)
-                .collect(),
+            relation_json,
             root_event_id.as_str(),
             own_user_id,
         ),
@@ -1236,7 +1232,75 @@ async fn load_thread_root_projection_item_from_room(
     let item =
         thread_root_projection_item_from_raw_with_context(key, own_user_id, activity, raw, context)
             .ok_or(OperationFailureKind::Sdk)?;
-    Ok((item, reply_quote_media))
+    Ok(HydratedThreadRoot {
+        item,
+        reply_quote_media,
+        root_edit_event_id,
+    })
+}
+
+/// #2239: the newest cached `m.replace` naming `root_event_id`.
+///
+/// This is an identity marker for the relations a stored root copy was built
+/// from, not the edit the projection applies: the caller only compares it with
+/// the marker its copy recorded, so a cached replacement that `root_raw_with_edit`
+/// cannot render still makes the copy stale once instead of on every refresh.
+fn newest_cached_replacement_event_id(
+    relation_events: &[serde_json::Value],
+    root_event_id: &str,
+) -> Option<String> {
+    let mut newest: Option<(u64, String)> = None;
+    for event in relation_events {
+        let Some(relates_to) = event
+            .get("content")
+            .and_then(|content| content.get("m.relates_to"))
+        else {
+            continue;
+        };
+        if relates_to.get("rel_type").and_then(serde_json::Value::as_str)
+            != Some("m.replace")
+            || relates_to.get("event_id").and_then(serde_json::Value::as_str)
+                != Some(root_event_id)
+        {
+            continue;
+        }
+        let Some(event_id) = event
+            .get("event_id")
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        let candidate = (
+            event
+                .get("origin_server_ts")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+            event_id.to_owned(),
+        );
+        if newest.as_ref().is_none_or(|current| candidate > *current) {
+            newest = Some(candidate);
+        }
+    }
+    newest.map(|(_, event_id)| event_id)
+}
+
+/// #2239: the newest cached replacement for a root, read from the event cache
+/// only. A refresh uses it to decide whether the stored root copy is stale.
+async fn cached_root_edit_event_id(
+    client: &matrix_sdk::Client,
+    room_id: &matrix_sdk::ruma::RoomId,
+    root_event_id: &matrix_sdk::ruma::EventId,
+) -> Option<String> {
+    let event_cache = client.event_cache()?;
+    let (cache, _drop_handles) = event_cache.room(room_id).await.ok()?;
+    let relation_events = cache.find_event_relations(root_event_id, None).await.ok()?;
+    newest_cached_replacement_event_id(
+        &relation_events
+            .iter()
+            .filter_map(cached_relation_json)
+            .collect::<Vec<_>>(),
+        root_event_id.as_str(),
+    )
 }
 
 /// The cached relation event as the JSON the raw-event projection reads.
