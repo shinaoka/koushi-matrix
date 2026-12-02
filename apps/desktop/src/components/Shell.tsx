@@ -1919,7 +1919,10 @@ function RoomButton({
             // #2216: a thread-only conversation has a badge but no eligible main
             // display event, so this action must not depend on the latest event.
             canMarkAllAsRead:
-              displayCount > 0 || sourceRoom?.marked_unread === true
+              (room.main_unread_count ?? room.unread_count) > 0 ||
+              (room.thread_unread_count ?? sourceRoom?.thread_unread_count ?? 0) > 0 ||
+              room.has_unread_content === true ||
+              sourceRoom?.marked_unread === true
           })
         );
       }}
