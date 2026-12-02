@@ -62,8 +62,8 @@
     "section_bounds": {
       "dms": {
         "expanded": false,
-        "expanded_by_active_room": false,
         "hidden_count": 0,
+        "pinned_row_index": null,
         "shows_expand_control": false,
         "total_count": 0,
         "visible_count": 0,
@@ -71,8 +71,8 @@
       },
       "low_priority": {
         "expanded": true,
-        "expanded_by_active_room": false,
         "hidden_count": 0,
+        "pinned_row_index": null,
         "shows_expand_control": false,
         "total_count": 1,
         "visible_count": 1,
@@ -80,8 +80,8 @@
       },
       "rooms": {
         "expanded": false,
-        "expanded_by_active_room": false,
         "hidden_count": 0,
+        "pinned_row_index": null,
         "shows_expand_control": false,
         "total_count": 1,
         "visible_count": 1,
@@ -1451,7 +1451,7 @@
         "platform": "linux"
       }
     },
-    "schema_version": 13,
+    "schema_version": 14,
     "ui": {
       "basic_operation": {
         "kind": "creatingRoom",

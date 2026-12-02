@@ -214,9 +214,10 @@ remembered per Home or Space and per section, and it is separate from collapsing
 a collapsed section hides every row and both controls, and neither control
 changes whether the section is collapsed. While the filter box has text, every
 matching conversation is shown and the controls disappear until you clear the
-filter. An open conversation past the first five keeps its section expanded so
-its row is always visible; while that is what holds the section open it offers
-no fold control. A conversation opened from a notification shows its section
+filter. An open conversation past the first five keeps its own row on screen as
+one extra row below them, so the fold button still works while you read it;
+fold and the section is back to five rows plus that one. A conversation opened
+from a notification shows its section
 even when you had collapsed it, until you collapse that section yourself
 (changing the five-row bound does not re-collapse it).
 

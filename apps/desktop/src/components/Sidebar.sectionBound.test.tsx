@@ -407,7 +407,7 @@ describe("sidebar section bound", () => {
       visible_count: 2,
       hidden_count: 6,
       expanded: true,
-      expanded_by_active_room: false,
+      pinned_row_index: null,
       shows_expand_control: true
     };
     render(<Sidebar snapshot={snapshot} {...sidebarProps()} />);
@@ -420,24 +420,67 @@ describe("sidebar section bound", () => {
     expect(document.getElementById(fold.getAttribute("aria-controls")!)).not.toBeNull();
   });
 
-  it("renders every row without a control when the open conversation holds the section open", () => {
+  it("keeps the open conversation's row below the bounded rows instead of expanding", () => {
+    // #1939: with the persisted bound folded and the open conversation past it,
+    // Rust pins that one row. The section shows its five bounded rows, then that
+    // row, and the end-of-list control names the rows still hidden.
     const snapshot = boundedSnapshot(8);
-    // Rust clears the control while the open conversation sits past the bound,
-    // because bounding the section again could not change what is visible.
     snapshot.sidebar.section_bounds = {
       ...snapshot.sidebar.section_bounds,
       rooms: {
         ...snapshot.sidebar.section_bounds!.rooms!,
-        visible_count: 8,
+        visible_count: 5,
+        hidden_count: 2,
+        expanded: false,
+        pinned_row_index: 6,
+        shows_expand_control: true
+      }
+    };
+    render(
+      <Sidebar
+        snapshot={snapshot}
+        {...sidebarProps()}
+        activeRoomId="!room-6:example.invalid"
+      />
+    );
+
+    const rows = sectionRows("rooms");
+    expect(rows).toHaveLength(6);
+    // The pinned row is the open conversation's own row, drawn last, and the
+    // five bounded rows above it stop short of its position.
+    expect(rows.at(-1)?.className).toContain("is-active");
+    expect(rows.at(-1)?.textContent).toContain("room 6");
+    expect(rows.slice(0, 5).some((row) => row.textContent?.includes("room 6"))).toBe(false);
+    expect(
+      document.querySelector('[data-room-section="rooms"] .room-section-pinned')
+    ).not.toBeNull();
+    const control = document.querySelector<HTMLButtonElement>(
+      '[data-room-section="rooms"] .room-section-bound'
+    );
+    expect(control).not.toBeNull();
+    expect(control?.getAttribute("aria-expanded")).toBe("false");
+    // The fold control has nothing to fold while the bound is already applied.
+    expect(screen.queryByRole("button", { name: /Show fewer in Rooms/u })).toBeNull();
+  });
+
+  it("renders every row without a control when the bound and its pin show them all", () => {
+    const snapshot = boundedSnapshot(6);
+    snapshot.sidebar.section_bounds = {
+      ...snapshot.sidebar.section_bounds,
+      rooms: {
+        ...snapshot.sidebar.section_bounds!.rooms!,
+        visible_count: 5,
         hidden_count: 0,
-        expanded: true,
-        expanded_by_active_room: true,
+        expanded: false,
+        pinned_row_index: 5,
         shows_expand_control: false
       }
     };
     render(<Sidebar snapshot={snapshot} {...sidebarProps()} />);
 
-    expect(sectionRows("rooms")).toHaveLength(8);
+    // Five bounded rows plus the pinned row: nothing is hidden, so neither
+    // control is offered and the section cannot promise rows it never hides.
+    expect(sectionRows("rooms")).toHaveLength(6);
     expect(
       document.querySelector('[data-room-section="rooms"] .room-section-bound')
     ).toBeNull();

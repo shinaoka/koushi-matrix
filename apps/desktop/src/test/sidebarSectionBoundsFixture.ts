@@ -9,9 +9,10 @@ import generated from "./sidebarSectionBounds.generated.json";
  * #1363/#1366: the sidebar row bound as Rust projected it.
  *
  * `sidebarSectionBounds.generated.json` is written by
- * `crates/koushi-state/tests/sidebar_section_bound.rs` (regenerate with
+ * `crates/koushi-state/tests/state/sidebar_section_bound.rs` (regenerate with
  * `UPDATE_SIDEBAR_SECTION_BOUNDS_GOLDEN=1 cargo test -p koushi-state --test
- * sidebar_section_bound`) and asserted there against
+ * state the_frontend_bound_fixture_matches_the_rust_projection`) and asserted
+ * there against
  * `SidebarSectionBound::project`. Frontend fakes look their bounds up here
  * instead of recomputing the projection rule, so the browser harness cannot
  * drift from the packaged Rust state.
@@ -27,7 +28,7 @@ function boundFromCase(entry: GeneratedBoundCase): SidebarSectionBound {
     visible_count: entry.visibleCount,
     hidden_count: entry.hiddenCount,
     expanded: entry.expanded,
-    expanded_by_active_room: entry.expandedByActiveRoom,
+    pinned_row_index: entry.pinnedRowIndex,
     shows_expand_control: entry.showsExpandControl
   };
 }

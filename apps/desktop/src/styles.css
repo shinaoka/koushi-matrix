@@ -2428,6 +2428,14 @@ button:disabled {
   cursor: pointer;
 }
 
+/* #1939: the open conversation's row below the bounded rows. A hairline above it
+   marks it as the row the bound kept for the open conversation, so it does not
+   read as the start of a longer, unfurled list. */
+.room-section-pinned {
+  padding-block-start: 4px;
+  border-block-start: 1px solid var(--line);
+}
+
 .room-section-bound:hover {
   color: var(--text);
   background: var(--surface-hover);

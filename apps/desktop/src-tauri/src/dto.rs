@@ -811,8 +811,10 @@ fn frontend_app_state_for_platform(state: AppState, platform: DisplayPlatform) -
 /// keyword-rule projection (`AccountNotificationsSnapshot.keywords`), which
 /// carries the account's own `content` rules and their server-owned enabled flag.
 /// Version 13 adds `domain.conversation_access`, the Rust-owned read/send
-/// admission the shell renders (#1748).
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 13;
+/// admission the shell renders (#1748). Version 14 replaces
+/// `section_bounds.*.expanded_by_active_room` with `pinned_row_index`, so a fold
+/// lands even while the open conversation sits past the bound (#1939).
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 14;
 
 pub(crate) fn frontend_display_platform() -> DisplayPlatform {
     #[cfg(target_os = "macos")]

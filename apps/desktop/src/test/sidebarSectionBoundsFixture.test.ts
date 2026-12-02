@@ -36,7 +36,7 @@ describe("sidebar section bounds fixture", () => {
         visible_count: entry.visibleCount,
         hidden_count: entry.hiddenCount,
         expanded: entry.expanded,
-        expanded_by_active_room: entry.expandedByActiveRoom,
+        pinned_row_index: entry.pinnedRowIndex,
         shows_expand_control: entry.showsExpandControl
       });
     }
@@ -55,16 +55,29 @@ describe("sidebar section bounds fixture", () => {
     expect(sidebarSectionBoundFromRust(0, false, 3)).toBeNull();
   });
 
-  test("an open conversation past the bound keeps its row without a control", () => {
-    // Persisted `false`, active row index 5 of 6: Rust forces the section open
-    // and clears the control, because bounding it could not hide the open row.
+  test("an open conversation past the bound is pinned instead of expanding the section", () => {
+    // Persisted `false`, active row index 5 of 6: Rust keeps the bound applied
+    // and pins that one row below it, so the fold control is honest (#1939).
     const bound = sidebarSectionBoundFromRust(6, false, 5);
     expect(bound).toMatchObject({
-      expanded: true,
-      expanded_by_active_room: true,
+      expanded: false,
+      pinned_row_index: 5,
       shows_expand_control: false,
-      visible_count: 6
+      visible_count: 5,
+      hidden_count: 0
     });
+  });
+
+  test("the pinned row is never counted among the bounded rows", () => {
+    for (const entry of generated.cases) {
+      const pinned = entry.pinnedRowIndex === null ? 0 : 1;
+      expect(entry.visibleCount + entry.hiddenCount + pinned).toBe(entry.totalCount);
+      if (entry.pinnedRowIndex !== null) {
+        expect(entry.expanded).toBe(false);
+        expect(entry.pinnedRowIndex).toBe(entry.activeRoomIndex);
+        expect(entry.pinnedRowIndex).toBeGreaterThanOrEqual(entry.visibleCount);
+      }
+    }
   });
 
   test("the generated bound never shows more than the limit unless it is expanded", () => {
@@ -76,7 +89,8 @@ describe("sidebar section bounds fixture", () => {
         expect(entry.visibleCount).toBe(
           Math.min(entry.totalCount, SIDEBAR_SECTION_VISIBLE_LIMIT)
         );
-        expect(entry.hiddenCount).toBe(entry.totalCount - entry.visibleCount);
+        const pinned = entry.pinnedRowIndex === null ? 0 : 1;
+        expect(entry.hiddenCount).toBe(entry.totalCount - entry.visibleCount - pinned);
       }
     }
   });

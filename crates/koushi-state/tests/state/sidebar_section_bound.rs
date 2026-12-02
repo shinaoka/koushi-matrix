@@ -168,7 +168,7 @@ fn a_section_with_more_rows_than_the_bound_shows_the_first_rows_and_the_hidden_c
     assert_eq!(bound.visible_count, 5);
     assert_eq!(bound.hidden_count, 4);
     assert!(!bound.expanded);
-    assert!(!bound.expanded_by_active_room);
+    assert_eq!(bound.pinned_row_index, None);
     assert!(bound.shows_expand_control);
 
     // The bound is applied after the Rust sort, so the visible rows are the
@@ -283,24 +283,28 @@ fn the_open_conversation_is_never_hidden_by_the_bound() {
     let sidebar = compose_sidebar_for_state(&state);
     let bound = sidebar.section_bounds.rooms.expect("projected bound");
 
-    assert!(bound.expanded);
-    assert!(bound.expanded_by_active_room);
-    assert_eq!(bound.visible_count, bound.total_count);
-    assert_eq!(bound.hidden_count, 0);
+    // #1939: the bound itself stays applied, and the open conversation's row is
+    // pinned below the five bounded rows instead of expanding the whole section.
+    assert!(!bound.expanded);
+    assert_eq!(bound.visible_count, SIDEBAR_SECTION_DEFAULT_VISIBLE_COUNT);
+    assert_eq!(bound.hidden_count, 3);
+    assert_eq!(bound.pinned_row_index, Some(8));
     assert!(
-        !bound.shows_expand_control,
-        "toggling the bound cannot change what is visible while the open room stays past it"
+        bound.shows_expand_control,
+        "three rows beyond the bound and its pin stay hidden, so expanding still reveals rows"
     );
 
-    // A conversation inside the bound leaves the bound in place.
+    // A conversation inside the bound needs no pin.
     state.navigation.active_room_id = Some("!room-8:example.invalid".to_owned());
     let inside = compose_sidebar_for_state(&state);
     let bound = inside.section_bounds.rooms.expect("projected bound");
     assert!(!bound.expanded);
     assert_eq!(bound.visible_count, 5);
+    assert_eq!(bound.pinned_row_index, None);
+    assert_eq!(bound.hidden_count, 4);
     assert!(bound.shows_expand_control);
 
-    // An open conversation in another section leaves this section bounded.
+    // An open conversation in another section leaves this section alone.
     state.navigation.active_room_id = Some("!dm-1:example.invalid".to_owned());
     let other_section = compose_sidebar_for_state(&state);
     assert!(
@@ -309,6 +313,14 @@ fn the_open_conversation_is_never_hidden_by_the_bound() {
             .rooms
             .expect("projected bound")
             .expanded
+    );
+    assert_eq!(
+        other_section
+            .section_bounds
+            .rooms
+            .expect("projected bound")
+            .pinned_row_index,
+        None
     );
 }
 
@@ -407,11 +419,168 @@ fn the_bound_toggle_does_not_end_a_reveal() {
     );
     let bound = sidebar.section_bounds.rooms.expect("projected bound");
     // The user's own bound choice shows every row and keeps the control (now
-    // "Show fewer"); the open conversation is not what holds it open.
+    // "Show fewer"); no row is pinned, because an expanded bound shows them all.
     assert!(bound.expanded);
-    assert!(!bound.expanded_by_active_room);
+    assert_eq!(bound.pinned_row_index, None);
     assert!(bound.shows_expand_control);
     assert!(bound.visible_count > SIDEBAR_SECTION_DEFAULT_VISIBLE_COUNT);
+}
+
+/// #1939: the fold control offered while the open conversation sits past the
+/// bound must do what it says. With the persisted bound expanded and the open
+/// conversation among the rows past the five-row bound, folding the section has
+/// to drop those rows and keep the open conversation's own row on screen as one
+/// extra row below them: a fold that leaves every row in place is a dead control.
+///
+/// The whole path is driven through the reducer, so this is the projection's own
+/// behavior rather than a renderer convention: a `sidebar_section.expanded=false`
+/// patch is exactly the command the header fold control dispatches.
+#[test]
+fn folding_the_section_lands_while_the_open_room_is_one_of_the_rows_past_the_bound() {
+    let mut state = bounded_state();
+    // The user expanded the section, then opened a room past the bound: Room 1 is
+    // the oldest room, so it is the ninth row of the nine-row Rooms section.
+    expand(&mut state, "__home__", SidebarSectionKind::Rooms, true);
+    state.navigation.active_room_id = Some("!room-1:example.invalid".to_owned());
+    let expanded = compose_sidebar_for_state(&state);
+    let bound = expanded.section_bounds.rooms.expect("projected bound");
+    assert!(bound.expanded);
+    assert_eq!(bound.visible_count, 9);
+    assert!(
+        bound.shows_expand_control,
+        "the fold control is offered while the section is expanded"
+    );
+
+    // Press the header fold control: one typed `expanded=false` patch.
+    fold(&mut state, "__home__", SidebarSectionKind::Rooms);
+
+    let sidebar = compose_sidebar_for_state(&state);
+    let bound = sidebar.section_bounds.rooms.expect("projected bound");
+    assert!(
+        !bound.expanded,
+        "the fold the user asked for must land even though the open room is past the bound"
+    );
+    // The bound shows its five rows and drops the three it hid, and the open
+    // conversation keeps its own row below them instead of holding the whole
+    // section open: the user gets the collapse and never loses the name of the
+    // conversation they are reading.
+    assert_eq!(bound.visible_count, SIDEBAR_SECTION_DEFAULT_VISIBLE_COUNT);
+    assert_eq!(
+        names(&sidebar.sections.rooms[..bound.visible_count]),
+        vec!["Room 9", "Room 8", "Room 7", "Room 6", "Room 5"],
+        "the folded section shows its first bounded rows"
+    );
+    assert_eq!(bound.hidden_count, 3);
+    // The folded section offers the end-of-list expand control again, so the
+    // fold is reversible and the rows it still hides stay reachable.
+    assert!(bound.shows_expand_control);
+    // The open conversation is still Room 1: folding the bound is not a
+    // navigation change, so its timeline stays open.
+    assert_eq!(
+        state.navigation.active_room_id.as_deref(),
+        Some("!room-1:example.invalid")
+    );
+
+    // Folding again from the folded state is a no-op that keeps the pin: the
+    // control the user pressed is not offered here, so a repeated patch must not
+    // resurrect every row.
+    fold(&mut state, "__home__", SidebarSectionKind::Rooms);
+    let repeated = compose_sidebar_for_state(&state);
+    let bound = repeated.section_bounds.rooms.expect("projected bound");
+    assert!(!bound.expanded);
+    assert_eq!(bound.hidden_count, 3);
+
+    // Expanding again shows every row, so the pin has nothing left to add.
+    expand(&mut state, "__home__", SidebarSectionKind::Rooms, true);
+    let unfolded = compose_sidebar_for_state(&state);
+    let bound = unfolded.section_bounds.rooms.expect("projected bound");
+    assert!(bound.expanded);
+    assert_eq!(bound.visible_count, 9);
+    assert_eq!(bound.hidden_count, 0);
+}
+
+/// #1939: the pin follows the open conversation. A conversation inside the bound
+/// needs no extra row, and a fold while the section holds only the five bounded
+/// rows plus the open one leaves nothing hidden, so it offers no control whose
+/// count would be zero.
+#[test]
+fn the_folded_bound_pins_only_an_open_room_it_would_otherwise_hide() {
+    let mut state = bounded_state();
+    // Room 8 is the second row of the nine-row section: inside the bound.
+    state.navigation.active_room_id = Some("!room-8:example.invalid".to_owned());
+    let inside = compose_sidebar_for_state(&state);
+    let bound = inside.section_bounds.rooms.expect("projected bound");
+    assert!(!bound.expanded);
+    assert_eq!(bound.visible_count, SIDEBAR_SECTION_DEFAULT_VISIBLE_COUNT);
+    assert_eq!(bound.hidden_count, 4);
+    assert!(bound.shows_expand_control);
+
+    // Six rooms, the open one sixth: the five bounded rows plus its own row are
+    // the whole section, so the bound hides nothing and offers no control.
+    let mut six = bounded_state();
+    six.rooms
+        .retain(|room| room.is_dm || room.tags.low_priority.is_some() || room_index(room) >= 4);
+    six.navigation.active_room_id = Some("!room-4:example.invalid".to_owned());
+    let sidebar = compose_sidebar_for_state(&six);
+    let bound = sidebar.section_bounds.rooms.expect("projected bound");
+    assert_eq!(bound.total_count, 6);
+    assert!(!bound.expanded);
+    assert_eq!(bound.visible_count, SIDEBAR_SECTION_DEFAULT_VISIBLE_COUNT);
+    assert_eq!(bound.hidden_count, 0);
+    assert!(
+        !bound.shows_expand_control,
+        "a bound showing every row through its pin has nothing to reveal"
+    );
+}
+
+/// #1939: the fold control is offered or withheld by what a *fold* would show,
+/// never by the state on screen. An expanded section whose open conversation
+/// sits past the bound offers no control when folding to the five bounded rows
+/// plus that one pinned row would hide nothing: six rows with the sixth open
+/// leaves 6 - 5 - 1 = 0 rows hidden, so the control would change nothing.
+#[test]
+fn an_expanded_bound_withholds_the_fold_control_when_folding_would_hide_no_row() {
+    let bound = koushi_state::SidebarSectionBound::project(6, true, Some(5));
+    assert!(bound.expanded);
+    assert_eq!(bound.visible_count, 6);
+    assert_eq!(bound.hidden_count, 0);
+    assert!(
+        !bound.shows_expand_control,
+        "folding six rows with the open sixth row pinned (6 - 5 - 1 = 0 hidden) changes nothing"
+    );
+
+    // The folded projection of the same inputs is what the control would produce:
+    // the five bounded rows plus the pinned open row, and not one hidden row that
+    // the pin would keep visible anyway.
+    let folded = koushi_state::SidebarSectionBound::project(6, false, Some(5));
+    assert!(!folded.expanded);
+    assert_eq!(folded.visible_count, SIDEBAR_SECTION_DEFAULT_VISIBLE_COUNT);
+    assert_eq!(folded.pinned_row_index, Some(5));
+    assert_eq!(folded.hidden_count, 0);
+    assert_eq!(
+        folded.visible_count + usize::from(folded.pinned_row_index.is_some()),
+        bound.visible_count,
+        "the fold keeps every row the expanded section showed"
+    );
+}
+
+/// #1939: the same shape with one row more still hides a row when folded (seven
+/// rows, the sixth open: 7 - 5 - 1 = 1), so the expanded section keeps the fold
+/// control that names it.
+#[test]
+fn an_expanded_bound_keeps_the_fold_control_while_folding_still_hides_a_row() {
+    let bound = koushi_state::SidebarSectionBound::project(7, true, Some(5));
+    assert!(bound.expanded);
+    assert_eq!(bound.visible_count, 7);
+    assert!(
+        bound.shows_expand_control,
+        "folding seven rows with the open sixth row pinned leaves 1 hidden row to fold away"
+    );
+
+    let folded = koushi_state::SidebarSectionBound::project(7, false, Some(5));
+    assert_eq!(folded.visible_count, SIDEBAR_SECTION_DEFAULT_VISIBLE_COUNT);
+    assert_eq!(folded.pinned_row_index, Some(5));
+    assert_eq!(folded.hidden_count, 1);
 }
 
 #[test]
@@ -490,6 +659,25 @@ fn the_home_scope_key_is_the_wire_token_the_renderer_sends() {
     );
 }
 
+fn fold(state: &mut AppState, scope: &str, section: SidebarSectionKind) {
+    reduce(
+        state,
+        AppAction::SettingsUpdateRequested {
+            request_id: 1,
+            patch: SettingsPatch {
+                sidebar_section: Some(SidebarSectionPatch {
+                    scope: scope.to_owned(),
+                    section,
+                    collapsed: None,
+                    sort: None,
+                    expanded: Some(false),
+                }),
+                ..Default::default()
+            },
+        },
+    );
+}
+
 fn collapse(state: &mut AppState, scope: &str, section: SidebarSectionKind) {
     state.settings.values.sidebar.apply_section_patch(
         SidebarSectionPatch {
@@ -556,14 +744,14 @@ fn the_frontend_bound_fixture_matches_the_rust_projection() {
                 cases.push(serde_json::json!({
                     // `persistedExpanded` is the stored preference the frontend
                     // fakes hold; `expanded` is the effective bound the packaged
-                    // Rust projects, which the open conversation can force.
+                    // Rust projects, which is the persisted preference itself.
                     "totalCount": total_count,
                     "persistedExpanded": expanded,
                     "activeRoomIndex": active_room_index,
                     "expanded": bound.expanded,
                     "visibleCount": bound.visible_count,
                     "hiddenCount": bound.hidden_count,
-                    "expandedByActiveRoom": bound.expanded_by_active_room,
+                    "pinnedRowIndex": bound.pinned_row_index,
                     "showsExpandControl": bound.shows_expand_control,
                 }));
             }
