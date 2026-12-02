@@ -1687,8 +1687,9 @@ async fn hydrated_thread_root_outside_the_window_carries_its_cached_edit() {
         Raw::new(&value).expect("raw event").cast_unchecked()
     };
     // The edit and the reply reached this device over sync before the root left
-    // the loaded window. The window only keeps the reply, which is what sends
-    // the root's row to the projection.
+    // the loaded window. The window keeps all three here; the test calls
+    // `load_thread_root_projection_item_from_room` itself, which is the one
+    // function the off-window hydration path uses.
     let sync = JoinedRoomBuilder::new(room_id)
         .set_timeline_limited()
         .set_timeline_prev_batch("before-edit")
@@ -1791,6 +1792,114 @@ async fn hydrated_thread_root_ignores_a_cached_replacement_of_another_event() {
     let item = hydrate_outside_window_root(&room, &client).await;
     assert_eq!(item.body.as_deref(), Some("the root"));
     assert!(!item.is_edited);
+}
+
+/// #2224: a redacted root takes no edit. The cache can still hold an
+/// `m.replace` for a message the server redacted, and folding it in would
+/// resurrect content the redaction removed and claim the row was edited.
+#[tokio::test]
+async fn hydrated_redacted_thread_root_takes_no_edit() {
+    use matrix_sdk::ruma::events::AnySyncTimelineEvent;
+    use matrix_sdk::ruma::room_id;
+    use matrix_sdk::ruma::serde::Raw;
+    use matrix_sdk_test::JoinedRoomBuilder;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!redacted-root:test");
+    let room = server.sync_joined_room(&client, room_id).await;
+    let raw = |value: serde_json::Value| -> Raw<AnySyncTimelineEvent> {
+        Raw::new(&value).expect("raw event").cast_unchecked()
+    };
+    // A redaction strips the content and records why in `unsigned`.
+    let sync = JoinedRoomBuilder::new(room_id)
+        .set_timeline_limited()
+        .add_timeline_event(raw(serde_json::json!({
+            "type": "m.room.message",
+            "event_id": "$root:test",
+            "sender": "@bob:test",
+            "origin_server_ts": 1_000_u64,
+            "content": {},
+            "unsigned": {
+                "redacted_because": {
+                    "type": "m.room.redaction",
+                    "event_id": "$redaction:test",
+                    "sender": "@moderator:test",
+                    "origin_server_ts": 2_000_u64,
+                    "content": {}
+                }
+            }
+        })))
+        .add_timeline_event(raw(serde_json::json!({
+            "type": "m.room.message",
+            "event_id": "$edit:test",
+            "sender": "@bob:test",
+            "origin_server_ts": 3_000_u64,
+            "content": {
+                "msgtype": "m.text",
+                "body": "* resurrected",
+                "m.new_content": { "msgtype": "m.text", "body": "resurrected" },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": "$root:test" }
+            }
+        })));
+    server.sync_room(&client, sync).await;
+
+    let item = hydrate_outside_window_root(&room, &client).await;
+    assert!(item.is_redacted);
+    assert_eq!(item.body, None, "the redaction's empty content stands");
+    assert!(
+        !item.is_edited,
+        "a redacted root must not claim the edit it cannot show"
+    );
+}
+
+/// #2224: an `m.replace` without replacement content is not an edit this
+/// projection can apply, so the root keeps its own body. The SDK's validity
+/// rules accept it (only a decrypted replacement must carry `m.new_content`),
+/// so the fold itself has to refuse it rather than trusting the picker.
+#[tokio::test]
+async fn hydrated_thread_root_ignores_an_edit_without_replacement_content() {
+    use matrix_sdk::ruma::events::AnySyncTimelineEvent;
+    use matrix_sdk::ruma::room_id;
+    use matrix_sdk::ruma::serde::Raw;
+    use matrix_sdk_test::JoinedRoomBuilder;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!edit-without-content:test");
+    let room = server.sync_joined_room(&client, room_id).await;
+    let raw = |value: serde_json::Value| -> Raw<AnySyncTimelineEvent> {
+        Raw::new(&value).expect("raw event").cast_unchecked()
+    };
+    let sync = JoinedRoomBuilder::new(room_id)
+        .set_timeline_limited()
+        .add_timeline_event(raw(serde_json::json!({
+            "type": "m.room.message",
+            "event_id": "$root:test",
+            "sender": "@bob:test",
+            "origin_server_ts": 1_000_u64,
+            "content": { "msgtype": "m.text", "body": "the first draft" }
+        })))
+        .add_timeline_event(raw(serde_json::json!({
+            "type": "m.room.message",
+            "event_id": "$edit:test",
+            "sender": "@bob:test",
+            "origin_server_ts": 2_000_u64,
+            "content": {
+                "msgtype": "m.text",
+                "body": "* the first draft is done",
+                "m.relates_to": { "rel_type": "m.replace", "event_id": "$root:test" }
+            }
+        })));
+    server.sync_room(&client, sync).await;
+
+    let item = hydrate_outside_window_root(&room, &client).await;
+    assert_eq!(
+        item.body.as_deref(),
+        Some("the first draft"),
+        "the root keeps the body the replacement never carried"
+    );
+    assert!(!item.is_edited, "nothing was folded in, so nothing was edited");
 }
 
 /// #2239: the stored copy is built once, from a raw event fetch plus the edits
