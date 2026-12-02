@@ -444,9 +444,20 @@ pub(super) fn resolved_send_failures(
 /// use. It is derived from the send table (plus still-pending manager
 /// projections), never from the bounded display window, so evicting the row
 /// cannot remove the only way to retry or cancel it.
+///
+/// #2241: the list is in timeline order, not transaction-id order. `Resend all`
+/// and `Cancel all` dispatch it in the order it is published, and the room's
+/// queue is ordered by the rows: the timeline's own rows first, in the order
+/// `timeline_items` carries them, then the manager-owned requests that have no
+/// row yet, in the order `projections` carries them (their send-queue
+/// `sequence`). A transaction with no row in either place cannot be dispatched
+/// at all, so it sorts last. The `BTreeMap` the table is collected in only
+/// deduplicates and totals the fallback order; it never decides the published
+/// order.
 pub(super) fn unsent_send_transactions(
     statuses: &HashMap<String, TimelineSendState>,
     projections: &[PendingSendProjection],
+    timeline_items: &[TimelineItem],
 ) -> Vec<TimelinePendingSendTransaction> {
     let authority = SendStateAuthority::new(statuses);
     let mut unsent = BTreeMap::new();
@@ -483,7 +494,16 @@ pub(super) fn unsent_send_transactions(
             unsent.insert(transaction_id.to_owned(), state);
         }
     }
-    unsent
+    let order = unsent_timeline_order(&unsent, projections, timeline_items);
+    let mut listed = unsent.into_iter().collect::<Vec<_>>();
+    listed.sort_by(|(left, _), (right, _)| {
+        let position =
+            |transaction_id: &str| order.get(transaction_id).copied().unwrap_or(usize::MAX);
+        position(left)
+            .cmp(&position(right))
+            .then_with(|| left.cmp(right))
+    });
+    listed
         .into_iter()
         .map(
             |(transaction_id, send_state)| TimelinePendingSendTransaction {
@@ -492,6 +512,54 @@ pub(super) fn unsent_send_transactions(
             },
         )
         .collect()
+}
+
+/// #2241: where each unsent transaction sits in the room's timeline.
+///
+/// The row order is the display order: a canonical/local-echo row keeps the
+/// position `timeline_items` gives it, and a request the manager owns but the
+/// timeline has no row for yet joins at the live end, which is where the display
+/// projection appends it. Iterating the projections in their `sequence` (send
+/// queue) order therefore reproduces that order without depending on the
+/// bounded display window.
+fn unsent_timeline_order(
+    unsent: &BTreeMap<String, TimelineSendState>,
+    projections: &[PendingSendProjection],
+    timeline_items: &[TimelineItem],
+) -> HashMap<String, usize> {
+    let mut order = HashMap::with_capacity(unsent.len());
+    let mut next_position = 0usize;
+    for item in timeline_items {
+        let TimelineItemId::Transaction { transaction_id } = &item.id else {
+            continue;
+        };
+        if !unsent.contains_key(transaction_id.as_str())
+            || order.contains_key(transaction_id.as_str())
+        {
+            continue;
+        }
+        order.insert(transaction_id.clone(), next_position);
+        next_position += 1;
+    }
+    for projection in projections {
+        // The bar names a request by its SDK transaction id once the SDK bound
+        // it, and by the client transaction id until then; position both when
+        // the table still holds the other spelling of the same request.
+        for transaction_id in [
+            projection.sdk_transaction_id.as_deref(),
+            Some(projection.client_txn_id.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !unsent.contains_key(transaction_id) || order.contains_key(transaction_id) {
+                continue;
+            }
+            order.insert(transaction_id.to_owned(), next_position);
+            next_position += 1;
+        }
+    }
+    order
 }
 
 fn is_unsent_for_bar(state: &TimelineSendState) -> bool {
