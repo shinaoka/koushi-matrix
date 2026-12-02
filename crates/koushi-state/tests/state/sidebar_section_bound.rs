@@ -533,6 +533,56 @@ fn the_folded_bound_pins_only_an_open_room_it_would_otherwise_hide() {
     );
 }
 
+/// #1939: the fold control is offered or withheld by what a *fold* would show,
+/// never by the state on screen. An expanded section whose open conversation
+/// sits past the bound offers no control when folding to the five bounded rows
+/// plus that one pinned row would hide nothing: six rows with the sixth open
+/// leaves 6 - 5 - 1 = 0 rows hidden, so the control would change nothing.
+#[test]
+fn an_expanded_bound_withholds_the_fold_control_when_folding_would_hide_no_row() {
+    let bound = koushi_state::SidebarSectionBound::project(6, true, Some(5));
+    assert!(bound.expanded);
+    assert_eq!(bound.visible_count, 6);
+    assert_eq!(bound.hidden_count, 0);
+    assert!(
+        !bound.shows_expand_control,
+        "folding six rows with the open sixth row pinned (6 - 5 - 1 = 0 hidden) changes nothing"
+    );
+
+    // The folded projection of the same inputs is what the control would produce:
+    // the five bounded rows plus the pinned open row, and not one hidden row that
+    // the pin would keep visible anyway.
+    let folded = koushi_state::SidebarSectionBound::project(6, false, Some(5));
+    assert!(!folded.expanded);
+    assert_eq!(folded.visible_count, SIDEBAR_SECTION_DEFAULT_VISIBLE_COUNT);
+    assert_eq!(folded.pinned_row_index, Some(5));
+    assert_eq!(folded.hidden_count, 0);
+    assert_eq!(
+        folded.visible_count + usize::from(folded.pinned_row_index.is_some()),
+        bound.visible_count,
+        "the fold keeps every row the expanded section showed"
+    );
+}
+
+/// #1939: the same shape with one row more still hides a row when folded (seven
+/// rows, the sixth open: 7 - 5 - 1 = 1), so the expanded section keeps the fold
+/// control that names it.
+#[test]
+fn an_expanded_bound_keeps_the_fold_control_while_folding_still_hides_a_row() {
+    let bound = koushi_state::SidebarSectionBound::project(7, true, Some(5));
+    assert!(bound.expanded);
+    assert_eq!(bound.visible_count, 7);
+    assert!(
+        bound.shows_expand_control,
+        "folding seven rows with the open sixth row pinned leaves 1 hidden row to fold away"
+    );
+
+    let folded = koushi_state::SidebarSectionBound::project(7, false, Some(5));
+    assert_eq!(folded.visible_count, SIDEBAR_SECTION_DEFAULT_VISIBLE_COUNT);
+    assert_eq!(folded.pinned_row_index, Some(5));
+    assert_eq!(folded.hidden_count, 1);
+}
+
 #[test]
 fn selecting_a_conversation_reveals_a_collapsed_section() {
     let mut state = bounded_state();

@@ -1818,19 +1818,21 @@ stateDiagram-v2
   conversation is nevertheless never hidden by the bound: while `expanded` is
   `false` and `active_room_index >= visible_limit`, the projection sets
   `pinned_row_index` and the renderer draws that single row below the bounded
-  rows. `hidden_count` and `shows_expand_control` both discount the pinned row,
-  so a section the pin already shows in full offers no control. This also
+  rows. `hidden_count` discounts the pinned row; `shows_expand_control`
+  discounts the row a fold *would* pin, so the control is decided by the folded
+  bound even while the section is expanded: a section the pin already shows in
+  full offers no control that could not change what is visible. This also
   covers a reorder that pushes the open conversation past the bound, and moving
   the open conversation inside the bound or closing it drops the pin again.
 - Collapse and bound are independent dimensions with a defined rendering for
   every combination: a collapsed section renders no rows and no control; a
   bounded section renders `visible_count` rows plus the pinned row plus the
   end-of-list expand control; an expanded section renders every row plus a fold
-  control in the section header, between the create and options buttons where
-  the section has them. Each bound action has
-  exactly one control, so the two never coexist, and the end-of-list control
-  only ever expands. The section toggle changes only `collapsed`; the bound
-  control changes only `expanded`.
+  control in the section header (only while folding would hide a row), between
+  the create and options buttons where the section has them. Each bound action
+  has exactly one control, so the two never coexist, and the end-of-list
+  control only ever expands. The section toggle changes only `collapsed`; the
+  bound control changes only `expanded`.
 - `SidebarModel.space_unread_count` / `dm_unread_count` /
   `space_highlight_count` / `dm_highlight_count` and the section header count
   report the whole section. The header count is the pre-truncation list length

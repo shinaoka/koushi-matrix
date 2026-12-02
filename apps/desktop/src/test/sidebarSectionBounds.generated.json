@@ -396,7 +396,7 @@
       "hiddenCount": 0,
       "persistedExpanded": true,
       "pinnedRowIndex": null,
-      "showsExpandControl": true,
+      "showsExpandControl": false,
       "totalCount": 6,
       "visibleCount": 6
     },

@@ -120,12 +120,16 @@ impl SidebarSectionBound {
         };
         let pinned_rows = usize::from(pinned_row_index.is_some());
         let hidden_count = total_count - visible_count - pinned_rows;
-        // Folding the bound can only hide rows when more than the bound (plus the
-        // pinned row) exists, so a section that a fold would leave unchanged
-        // offers no control that names nothing.
+        // Whether a control is worth offering is a property of the *folded*
+        // bound, never of the state on screen (#1939): the pin follows the open
+        // conversation whether or not the section is expanded, so a fold that
+        // would leave every row visible (its five bounded rows plus that one
+        // pinned row) offers no control that changes nothing.
+        let would_pin =
+            active_room_index.filter(|index| *index >= visible_limit && *index < total_count);
         let hidden_when_folded = total_count
             .saturating_sub(visible_limit)
-            .saturating_sub(pinned_rows);
+            .saturating_sub(usize::from(would_pin.is_some()));
         Self {
             visible_limit,
             total_count,

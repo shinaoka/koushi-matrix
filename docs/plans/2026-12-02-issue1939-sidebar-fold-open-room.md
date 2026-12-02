@@ -30,27 +30,51 @@ making the control honest.
 - `pinned_row_index: Option<usize>` replaces `expanded_by_active_room: bool`. It
   is `Some(index)` iff the bound is folded and the open conversation's index is
   at or past `visible_limit` and inside `total_count`.
-- `hidden_count = total_count - visible_count - pinned_rows` and
-  `shows_expand_control = total_count - visible_limit - pinned_rows > 0`, so a
-  section the pin already shows in full offers no control that names nothing.
+- `hidden_count = total_count - visible_count - pinned_rows`, so a section the
+  pin already shows in full has no hidden rows.
+- `shows_expand_control` is decided by the *folded* bound, never by the state on
+  screen: `total_count - visible_limit - would_pin > 0`, where `would_pin` is
+  true iff a fold would pin the open conversation (its index at or past
+  `visible_limit` and inside `total_count`), whether or not the section is
+  currently expanded. A fold that lands on the five bounded rows plus the pinned
+  row and hides nothing therefore offers no control that changes nothing.
 
 Option 1 (withhold the control) would have left a section the user cannot fold
 while reading a room past the bound; option 3 keeps a control that lies.
 
 ## Verification
 
-- **RED** on the unmodified tree (branch `fix/1939-sidebar-fold-open-room` with
-  the implementation stashed, probe test added): `cargo test -p koushi-state
-  --test state k1939_fold_lands_while_the_open_room_is_past_the_bound`
-  → EXIT=101, `the fold the user asked for must land even though the open room is
-  past the bound`.
+- **RED** evidence that is not a compile failure. The committed assertion for
+  the folded-state control is
+  `sidebar_section_bound::an_expanded_bound_withholds_the_fold_control_when_folding_would_hide_no_row`
+  (`project(6, true, Some(5))` must withhold the fold control). With the
+  implementation in `crates/koushi-state/src/sidebar.rs` stashed and the test in
+  place on the same tree:
+  `cargo test -p koushi-state --test state an_expanded_bound_withholds_the_fold_control_when_folding_would_hide_no_row`
+  → EXIT=101, panicking at
+  `crates/koushi-state/tests/state/sidebar_section_bound.rs:547` with `folding six
+  rows with the open sixth row pinned (6 - 5 - 1 = 0 hidden) changes nothing`.
+  `shows_expand_control` already exists on the struct, so the test compiles and
+  fails on the value. The `k1939_fold_lands_while_the_open_room_is_past_the_bound`
+  probe named in the first draft of this record and in the PR body was a
+  throwaway probe: it was never committed, and no test by that name exists.
 - **GREEN** with the fix: `cargo test -p koushi-state --test state
-  sidebar_section_bound` → EXIT=0, 15 passed. The suite now includes
+  sidebar_section_bound` → EXIT=0, 17 passed. The suite includes
   `folding_the_section_lands_while_the_open_room_is_one_of_the_rows_past_the_bound`
   (fold, repeat the fold, expand again, and the reducer path the header control
-  dispatches) and `the_folded_bound_pins_only_an_open_room_it_would_otherwise_hide`
-  (a pin only when the bound would hide the open row, and no control when the
-  five bounded rows plus the pin are the whole section).
+  dispatches),
+  `the_folded_bound_pins_only_an_open_room_it_would_otherwise_hide`
+  (a pin only when the bound would hide the open row),
+  `an_expanded_bound_withholds_the_fold_control_when_folding_would_hide_no_row`
+  (six rows, sixth open, expanded: no control) and
+  `an_expanded_bound_keeps_the_fold_control_while_folding_still_hides_a_row`
+  (seven rows, sixth open, expanded: the control stays).
+- Fixture: `the_frontend_bound_fixture_matches_the_rust_projection` regenerated
+  `apps/desktop/src/test/sidebarSectionBounds.generated.json`
+  (`UPDATE_SIDEBAR_SECTION_BOUNDS_GOLDEN=1`). The only changed row is
+  `totalCount: 6, persistedExpanded: true, activeRoomIndex: 5`, whose
+  `showsExpandControl` flips `true` → `false`. A second regeneration is
+  byte-identical. `coreEvents.generated.json` and the DTO golden did not change.
 - Renderer: `Sidebar.sectionBound.test.tsx` drives a Rust-authored bound with a
   pin and proves five bounded rows plus the pinned open row, that the pinned row
   carries `is-active`, and that no fold control is offered while the bound is
