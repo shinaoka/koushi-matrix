@@ -128,14 +128,15 @@ fn wait_for_events_publishes_its_coverage_and_cursor_contract() {
         schema["properties"]["coverage"]["enum"],
         json!(["sampled_room_changes"])
     );
-    // Typed outputs: read_recent_activity, read_room_messages, wait_for_events,
-    // get_message, the five message actions (#1628), draft_message (#1644), and
-    // get_draft (#1809), and wait_for_mentions (#2110).
-    let others_typed = definitions()
+    // Every tool is typed now (#2010): the read_recent_activity,
+    // read_room_messages, wait_for_events, get_message, the five message
+    // actions (#1628), draft_message (#1644), get_draft (#1809),
+    // wait_for_mentions (#2110), and the seven that gained a schema here.
+    let typed = definitions()
         .iter()
         .filter(|tool| tool.output_schema.is_some())
         .count();
-    assert_eq!(others_typed, 12);
+    assert_eq!(typed, 19);
 }
 
 #[test]
@@ -430,5 +431,208 @@ fn get_draft_is_read_only_and_names_its_three_outcomes() {
         tool.input_schema["properties"]
             .get("thread_root_event_id")
             .is_some()
+    );
+}
+
+/// The output schema of `name`, or a failure naming the missing contract.
+fn output_schema(name: &str) -> Value {
+    find(name)
+        .unwrap_or_else(|| panic!("{name} is not a tool"))
+        .output_schema
+        .unwrap_or_else(|| panic!("{name} declares no output schema (#2010)"))
+}
+
+/// Asserts a result object names exactly `expected` and describes every field.
+fn declared_fields(schema: &Value, expected: &[&str], context: &str) {
+    let properties = schema["properties"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{context}: no properties"));
+    let mut actual: Vec<&str> = properties.keys().map(String::as_str).collect();
+    let mut expected_sorted = expected.to_vec();
+    actual.sort_unstable();
+    expected_sorted.sort_unstable();
+    assert_eq!(
+        actual, expected_sorted,
+        "{context}: the schema must name exactly the fields the host returns"
+    );
+    for (field, property) in properties {
+        assert!(
+            property["description"]
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty()),
+            "{context}.{field} has no description"
+        );
+    }
+}
+
+/// Asserts the fields a result always carries.
+fn declared_required(schema: &Value, expected: &[&str], context: &str) {
+    let mut actual: Vec<&str> = schema["required"]
+        .as_array()
+        .map(|names| names.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let mut expected_sorted = expected.to_vec();
+    actual.sort_unstable();
+    expected_sorted.sort_unstable();
+    assert_eq!(actual, expected_sorted, "{context}: wrong required fields");
+}
+
+/// #2010: every tool declares the shape of the result it already returns, so
+/// an MCP client and `koushi <tool> --help` can name the fields before the
+/// first call. The shapes match what `crates/koushi-mcp-host` puts on the wire.
+#[test]
+fn every_tool_declares_the_result_fields_it_returns() {
+    for tool in definitions() {
+        assert!(
+            tool.output_schema.is_some(),
+            "{}: no output schema, so no client can name its result (#2010)",
+            tool.name
+        );
+    }
+
+    let accounts = output_schema("list_accounts");
+    declared_fields(&accounts, &["accounts"], "list_accounts");
+    declared_required(&accounts, &["accounts"], "list_accounts");
+    let account = &accounts["properties"]["accounts"]["items"];
+    declared_fields(
+        account,
+        &[
+            "account_id",
+            "user_id",
+            "homeserver",
+            "display_name",
+            "status",
+            "consent",
+            "permissions",
+        ],
+        "list_accounts.accounts[]",
+    );
+    declared_required(
+        account,
+        &["account_id", "status", "consent", "permissions"],
+        "list_accounts.accounts[]",
+    );
+    declared_fields(
+        &account["properties"]["permissions"],
+        &["read", "send", "attachments", "message_actions", "draft"],
+        "list_accounts.accounts[].permissions",
+    );
+
+    let rooms = output_schema("list_rooms");
+    declared_fields(&rooms, &["rooms", "next_cursor"], "list_rooms");
+    declared_required(&rooms, &["rooms", "next_cursor"], "list_rooms");
+    let room = &rooms["properties"]["rooms"]["items"];
+    declared_fields(
+        room,
+        &[
+            "room_id",
+            "name",
+            "is_dm",
+            "is_encrypted",
+            "unread_messages",
+            "unread_notifications",
+            "unread_mentions",
+            "thread_unread_messages",
+            "thread_unread_mentions",
+            "marked_unread",
+            "parent_space_ids",
+            "recency_stamp",
+            "last_event",
+        ],
+        "list_rooms.rooms[]",
+    );
+    declared_fields(
+        &room["properties"]["last_event"],
+        &["event_id", "sender_id", "timestamp_ms", "preview"],
+        "list_rooms.rooms[].last_event",
+    );
+
+    let spaces = output_schema("list_spaces");
+    declared_fields(&spaces, &["spaces", "truncated"], "list_spaces");
+    declared_required(&spaces, &["spaces", "truncated"], "list_spaces");
+    declared_fields(
+        &spaces["properties"]["spaces"]["items"],
+        &[
+            "space_id",
+            "name",
+            "raw_name",
+            "alias",
+            "child_count",
+            "is_subspace",
+            "parent_space_ids",
+            "joined",
+        ],
+        "list_spaces.spaces[]",
+    );
+
+    let space_rooms = output_schema("list_space_rooms");
+    declared_fields(
+        &space_rooms,
+        &["space_id", "children", "truncated"],
+        "list_space_rooms",
+    );
+    declared_required(
+        &space_rooms,
+        &["space_id", "children", "truncated"],
+        "list_space_rooms",
+    );
+    declared_fields(
+        &space_rooms["properties"]["children"]["items"],
+        &[
+            "room_id",
+            "name",
+            "is_space",
+            "joined",
+            "suggested",
+            "parent_space_ids",
+            "depth",
+        ],
+        "list_space_rooms.children[]",
+    );
+
+    let search = output_schema("search_messages");
+    declared_fields(&search, &["results", "total"], "search_messages");
+    declared_required(&search, &["results", "total"], "search_messages");
+    declared_fields(
+        &search["properties"]["results"]["items"],
+        &[
+            "room_id",
+            "room_name",
+            "event_id",
+            "snippet",
+            "sender_id",
+            "timestamp_ms",
+        ],
+        "search_messages.results[]",
+    );
+
+    let attachment = output_schema("get_attachment");
+    declared_fields(
+        &attachment,
+        &["room_id", "event_id", "path", "mime_type", "size_bytes"],
+        "get_attachment",
+    );
+    declared_required(
+        &attachment,
+        &["room_id", "event_id", "path", "mime_type", "size_bytes"],
+        "get_attachment",
+    );
+
+    let send = output_schema("send_message");
+    declared_fields(
+        &send,
+        &["room_id", "event_id", "transaction_id", "attachments"],
+        "send_message",
+    );
+    // attachments is present only when files were sent; the three ids always are.
+    declared_required(
+        &send,
+        &["room_id", "event_id", "transaction_id"],
+        "send_message",
+    );
+    declared_fields(
+        &send["properties"]["attachments"]["items"],
+        &["event_id", "transaction_id"],
+        "send_message.attachments[]",
     );
 }
