@@ -203,13 +203,27 @@ For a failed send, see [sending troubleshooting](troubleshooting.md#message-will
 
 Text and source files show their first lines in the timeline card, and audio and
 video files play in the card once they are downloaded. Selecting a text file's
-card opens the whole file in a preview window; the card's download tile still
-saves a copy to your computer. Previews read Koushi's own download cache, never
-your Downloads folder, and nothing is sent to another service.
+card opens the whole file in a preview window. A Markdown file (`.md` or
+`.markdown`) shows its first blocks as a rendered document instead, and selecting
+it opens the whole document in the right panel when the window has one, otherwise
+it keeps the plain-text preview. The card's download tile still saves a copy to
+your computer. Previews read Koushi's own download cache, never your Downloads
+folder, and nothing is sent to another service.
 
-Previewing never fetches a large file on its own. A text file above 256 KB, and
-every file Koushi cannot display, keeps the plain card and downloads only when
-you ask for it. Documents and PDFs are not previewed yet.
+A PDF shows its first page as a thumbnail in the card. Selecting the thumbnail
+opens the PDF in an in-app viewer with previous and next page buttons, the page
+count and zoom controls. A PDF is previewed only up to 32 MiB and 200 pages. A
+PDF above 32 MiB, or with more than 200 pages, keeps the plain card with a note
+that it is too large to preview. A PDF that cannot be read shows a note instead
+of a thumbnail, and one whose content only partly draws shows a note that some
+content cannot be displayed. In each case the download tile still saves the file.
+
+Previewing never fetches a large file on its own. A text file above 256 KB, and a
+PDF above 8 MiB, keep the plain card and download only when you ask for it; for a
+PDF between 8 MiB and 32 MiB, selecting the card downloads it and, once it is
+downloaded, selecting the card again opens the viewer. Every other file Koushi
+cannot display, such as an office document, spreadsheet, slide deck or archive,
+keeps the plain card and downloads only when you ask for it.
 
 ## View an image
 
