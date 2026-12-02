@@ -1549,3 +1549,14 @@ fn a_refetched_root_keeps_the_reply_quote_already_resolved_for_it() {
     assert_eq!(quote.event_id, "$other:example.invalid");
     assert_eq!(quote.state, ReplyQuoteState::Loading);
 }
+
+#[test]
+fn sender_label_falls_back_to_the_matrix_account_name() {
+    // #2215: the Threads-list row is another people-facing label surface. A
+    // member who never set a display name must not become "Unknown user".
+    let profile = TimelineDetails::Ready(Profile::default());
+    assert_eq!(
+        super::sender_label(&profile, "@builder-bot:example.invalid"),
+        Some("builder-bot".to_owned())
+    );
+}

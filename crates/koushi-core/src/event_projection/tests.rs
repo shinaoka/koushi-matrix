@@ -941,6 +941,57 @@ fn timeline_sender_label_falls_back_to_the_matrix_account_name() {
     project_timeline_item_display_labels(&mut item, &state);
     assert_eq!(item.sender_label.as_deref(), Some("alice"));
 
+    // The same resolver reaches the reply quote, the thread summary, and the
+    // reaction sender preview, so every people-facing label agrees.
+    item.reply_quote = Some(ReplyQuote {
+        event_id: "$quoted:example.invalid".to_owned(),
+        sender: Some("@alice:example.invalid".to_owned()),
+        sender_label: None,
+        body_preview: Some("quoted".to_owned()),
+        formatted: None,
+        mentioned_user_ids: Vec::new(),
+        media: None,
+        permalink: None,
+        can_open: true,
+        state: ReplyQuoteState::Ready,
+    });
+    item.thread_summary = Some(ThreadSummaryDto {
+        reply_count: 1,
+        latest_event_id: Some("$reply:example.invalid".to_owned()),
+        latest_sender: Some("@alice:example.invalid".to_owned()),
+        latest_sender_label: None,
+        latest_body_preview: Some("reply".to_owned()),
+        latest_timestamp_ms: Some(2),
+        unread_count: 0,
+    });
+    item.reactions.push(ReactionGroup {
+        key: "👍".to_owned(),
+        count: 1,
+        reacted_by_me: false,
+        my_reaction_event_id: None,
+        sender_preview: vec![ReactionSender {
+            user_id: "@alice:example.invalid".to_owned(),
+            display_label: None,
+        }],
+    });
+    project_timeline_item_display_labels(&mut item, &state);
+    assert_eq!(
+        item.reply_quote
+            .as_ref()
+            .and_then(|quote| quote.sender_label.as_deref()),
+        Some("alice")
+    );
+    assert_eq!(
+        item.thread_summary
+            .as_ref()
+            .and_then(|summary| summary.latest_sender_label.as_deref()),
+        Some("alice")
+    );
+    assert_eq!(
+        item.reactions[0].sender_preview[0].display_label.as_deref(),
+        Some("alice")
+    );
+
     // A malformed id cannot supply a localpart, so the whole label is the id.
     item.sender = Some("not-a-matrix-user-id".to_owned());
     item.sender_label = None;
