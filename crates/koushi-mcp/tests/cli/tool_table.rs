@@ -324,3 +324,28 @@ fn write_command_surface_golden() {
     let path = std::path::Path::new(&manifest_dir).join("tests/cli/surface.golden.txt");
     std::fs::write(path, surface()).expect("write golden");
 }
+
+/// #2010: the tool's own `--help` names every field of the result schema, so
+/// the schema is the single producer of the field list for both `tools/list`
+/// and this command's help.
+#[test]
+fn tool_help_names_every_result_field_of_its_output_schema() {
+    for tool in definitions() {
+        let schema = tool
+            .output_schema
+            .as_ref()
+            .unwrap_or_else(|| panic!("{}: no output schema (#2010)", tool.name));
+        let text = help(&[tool.name, "--help"]);
+        for field in schema["properties"]
+            .as_object()
+            .expect("output properties")
+            .keys()
+        {
+            assert!(
+                text.contains(&format!("result.{field}")),
+                "{}: help does not name result.{field}",
+                tool.name
+            );
+        }
+    }
+}

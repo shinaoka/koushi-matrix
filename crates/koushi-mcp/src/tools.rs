@@ -208,6 +208,239 @@ fn get_message_output_schema() -> Value {
     })
 }
 
+/// The structured result of `list_accounts` (#2010).
+fn list_accounts_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "accounts": {
+                "type": "array",
+                "description": "One entry per signed-in account this connection may use, in the app's account order.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "account_id": { "type": "string", "description": "Stable account handle to pass to every other tool." },
+                        "user_id": { "type": ["string", "null"], "description": "The account's Matrix user id; present once this client holds a permission for the account, otherwise omitted." },
+                        "homeserver": { "type": ["string", "null"], "description": "Homeserver the account is signed in to; present once this client holds a permission for the account, otherwise omitted." },
+                        "display_name": { "type": ["string", "null"], "description": "Name derived from the user id; present once this client holds a permission for the account, otherwise omitted." },
+                        "status": {
+                            "type": "string",
+                            "enum": ["ready", "locked", "verification_pending", "provisional", "signed_out", "unavailable"],
+                            "description": "Session state: only ready means the account can serve a call."
+                        },
+                        "consent": {
+                            "type": "string",
+                            "enum": ["granted", "required"],
+                            "description": "granted when this client already holds at least one permission for the account; required when the first call must ask in Koushi."
+                        },
+                        "permissions": {
+                            "type": "object",
+                            "description": "Which permissions this client holds for the account; a missing one is asked for in Koushi on first use.",
+                            "properties": {
+                                "read": { "type": "boolean", "description": "Reading rooms, history, search, and attachments." },
+                                "send": { "type": "boolean", "description": "Sending messages and thread replies." },
+                                "attachments": { "type": "boolean", "description": "Downloading attachments and sending local files." },
+                                "message_actions": { "type": "boolean", "description": "Reacting, editing, and deleting messages." },
+                                "draft": { "type": "boolean", "description": "Staging and reading drafts in the user's composer." }
+                            },
+                            "required": ["read", "send", "attachments", "message_actions", "draft"]
+                        }
+                    },
+                    "required": ["account_id", "status", "consent", "permissions"]
+                }
+            }
+        },
+        "required": ["accounts"]
+    })
+}
+
+/// The structured result of `list_rooms` (#2010).
+fn list_rooms_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "rooms": {
+                "type": "array",
+                "description": "One entry per matching room, in the snapshot's order; filter further with space_id and unread_only.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "room_id": { "type": "string", "description": "Room id to pass to the read and write tools." },
+                        "name": { "type": "string", "description": "The room's display label; two rooms may share one, so compare room_id and parent_space_ids." },
+                        "is_dm": { "type": "boolean", "description": "True for a direct message." },
+                        "is_encrypted": { "type": "boolean", "description": "True when the room is encrypted." },
+                        "unread_messages": { "type": "integer", "description": "Unread main-timeline messages in the room." },
+                        "unread_notifications": { "type": "integer", "description": "Unread notifications in the room." },
+                        "unread_mentions": { "type": "integer", "description": "Unread mentions in the main timeline." },
+                        "thread_unread_messages": { "type": "integer", "description": "Unread replies summed over the room's threads." },
+                        "thread_unread_mentions": { "type": "integer", "description": "Unread thread mentions summed over the room's threads." },
+                        "marked_unread": { "type": "boolean", "description": "True when the user manually marked the room unread." },
+                        "parent_space_ids": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Spaces that hold this room; empty when none does."
+                        },
+                        "recency_stamp": { "type": ["integer", "null"], "description": "Sorting stamp of the latest activity; null when the snapshot has none." },
+                        "last_event": {
+                            "type": ["object", "null"],
+                            "description": "Summary of the room's latest event; null when the room has none yet.",
+                            "properties": {
+                                "event_id": { "type": "string", "description": "Event id of the latest event." },
+                                "sender_id": { "type": "string", "description": "Who sent the latest event." },
+                                "timestamp_ms": { "type": "integer", "description": "When the latest event was sent, in milliseconds since the epoch." },
+                                "preview": { "type": ["string", "null"], "description": "Short text preview of the latest event; null when there is none." }
+                            },
+                            "required": ["event_id", "sender_id", "timestamp_ms", "preview"]
+                        }
+                    },
+                    "required": [
+                        "room_id", "name", "is_dm", "is_encrypted", "unread_messages",
+                        "unread_notifications", "unread_mentions", "thread_unread_messages",
+                        "thread_unread_mentions", "marked_unread", "parent_space_ids",
+                        "recency_stamp", "last_event"
+                    ]
+                }
+            },
+            "next_cursor": { "type": ["string", "null"], "description": "Opaque token to pass as cursor for the next page; null when no room is left." }
+        },
+        "required": ["rooms", "next_cursor"]
+    })
+}
+
+/// The structured result of `list_spaces` (#2010).
+fn list_spaces_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "spaces": {
+                "type": "array",
+                "description": "Every Space this account is in, at most 500.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "space_id": { "type": "string", "description": "Space id to pass to list_space_rooms or list_rooms." },
+                        "name": { "type": "string", "description": "The Space's display name." },
+                        "raw_name": { "type": "string", "description": "The Space's name as the homeserver reports it." },
+                        "alias": { "type": ["string", "null"], "description": "Always null in this version: Koushi keeps no canonical Space alias." },
+                        "child_count": { "type": "integer", "description": "How many children the Space lists." },
+                        "is_subspace": { "type": "boolean", "description": "True when another Space holds this Space." },
+                        "parent_space_ids": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Spaces that hold this Space; empty when none does."
+                        },
+                        "joined": { "type": "boolean", "description": "Always true: every listed Space is one this account is in." }
+                    },
+                    "required": ["space_id", "name", "raw_name", "alias", "child_count", "is_subspace", "parent_space_ids", "joined"]
+                }
+            },
+            "truncated": { "type": "boolean", "description": "True when more Spaces exist than this bounded listing returned." }
+        },
+        "required": ["spaces", "truncated"]
+    })
+}
+
+/// The structured result of `list_space_rooms` (#2010).
+fn list_space_rooms_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "space_id": { "type": "string", "description": "The Space whose contents are listed, as requested." },
+            "children": {
+                "type": "array",
+                "description": "What the Space contains, in room-id order, expanded max_depth levels.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "room_id": { "type": "string", "description": "Room or child Space id." },
+                        "name": { "type": ["string", "null"], "description": "Display label; null for a child this account has not joined and nothing names." },
+                        "is_space": { "type": "boolean", "description": "True only when the child is known to be a Space; false means not known to be one." },
+                        "joined": { "type": "boolean", "description": "True when this account is in the child." },
+                        "suggested": { "type": ["boolean", "null"], "description": "The Space's suggested flag for the child; null when that child list is not loaded, which is unknown rather than false." },
+                        "parent_space_ids": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Spaces that hold the child; empty when none does."
+                        },
+                        "depth": { "type": "integer", "description": "Which expansion level this entry came from, starting at 1." }
+                    },
+                    "required": ["room_id", "name", "is_space", "joined", "suggested", "parent_space_ids", "depth"]
+                }
+            },
+            "truncated": { "type": "boolean", "description": "True when the Space contains more entries than this bounded listing returned." }
+        },
+        "required": ["space_id", "children", "truncated"]
+    })
+}
+
+/// The structured result of `search_messages` (#2010).
+fn search_messages_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "results": {
+                "type": "array",
+                "description": "Matching messages, best match first, at most limit entries.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "room_id": { "type": "string", "description": "Room the matching message is in." },
+                        "room_name": { "type": "string", "description": "Display label of that room." },
+                        "event_id": { "type": "string", "description": "Event id of the matching message." },
+                        "snippet": { "type": "string", "description": "Text around the match, from Koushi's decrypted index." },
+                        "sender_id": { "type": "string", "description": "Who sent the matching message." },
+                        "timestamp_ms": { "type": "integer", "description": "When the matching message was sent, in milliseconds since the epoch." }
+                    },
+                    "required": ["room_id", "room_name", "event_id", "snippet", "sender_id", "timestamp_ms"]
+                }
+            },
+            "total": { "type": "integer", "description": "How many messages matched before the limit was applied." }
+        },
+        "required": ["results", "total"]
+    })
+}
+
+/// The structured result of `get_attachment` (#2010).
+fn get_attachment_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "room_id": { "type": "string", "description": "Room the attachment's message is in, as requested." },
+            "event_id": { "type": "string", "description": "Event whose attachment was downloaded, as requested." },
+            "path": { "type": "string", "description": "Absolute path of the downloaded file inside Koushi's per-account media cache." },
+            "mime_type": { "type": ["string", "null"], "description": "MIME type the homeserver reported; null when it reported none." },
+            "size_bytes": { "type": "integer", "description": "Size of the downloaded file in bytes." }
+        },
+        "required": ["room_id", "event_id", "path", "mime_type", "size_bytes"]
+    })
+}
+
+/// The structured result of `send_message` (#2010). The first message is the
+/// text message, or the first file when only attachments were sent.
+fn send_message_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "room_id": { "type": "string", "description": "Room the message was sent to, as requested." },
+            "event_id": { "type": "string", "description": "Event id of the first message sent; with files, the first file's message." },
+            "transaction_id": { "type": "string", "description": "Transaction id of the first message sent; echoes client_request_id with an mcp- prefix when one was given." },
+            "attachments": {
+                "type": "array",
+                "description": "One entry per file sent, in the order given; omitted from the result when no files were sent.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "event_id": { "type": "string", "description": "Event id of this file's media message." },
+                        "transaction_id": { "type": "string", "description": "Transaction id of this file's media message." }
+                    },
+                    "required": ["event_id", "transaction_id"]
+                }
+            }
+        },
+        "required": ["room_id", "event_id", "transaction_id"]
+    })
+}
+
 fn message_action_tool(
     name: &'static str,
     description: &'static str,
@@ -236,7 +469,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             }),
             read_only: true,
-            output_schema: None,
+            output_schema: Some(list_accounts_output_schema()),
         },
         ToolDefinition {
             name: "list_rooms",
@@ -254,7 +487,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             }),
             read_only: true,
-            output_schema: None,
+            output_schema: Some(list_rooms_output_schema()),
         },
         ToolDefinition {
             name: "list_spaces",
@@ -268,7 +501,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             }),
             read_only: true,
-            output_schema: None,
+            output_schema: Some(list_spaces_output_schema()),
         },
         ToolDefinition {
             name: "list_space_rooms",
@@ -284,7 +517,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             }),
             read_only: true,
-            output_schema: None,
+            output_schema: Some(list_space_rooms_output_schema()),
         },
         ToolDefinition {
             name: "search_messages",
@@ -305,7 +538,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             }),
             read_only: true,
-            output_schema: None,
+            output_schema: Some(search_messages_output_schema()),
         },
         ToolDefinition {
             name: "read_room_messages",
@@ -339,7 +572,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             }),
             read_only: true,
-            output_schema: None,
+            output_schema: Some(get_attachment_output_schema()),
         },
         ToolDefinition {
             name: "send_message",
@@ -371,7 +604,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             }),
             read_only: false,
-            output_schema: None,
+            output_schema: Some(send_message_output_schema()),
         },
         ToolDefinition {
             name: "read_recent_activity",
