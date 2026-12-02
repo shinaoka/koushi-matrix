@@ -166,8 +166,9 @@ fn relations_of(
 ///
 /// Only a replacement the SDK's own validity rules accept can change the
 /// displayed text; an invalid one is ignored, exactly as the timeline ignores
-/// it.
-fn latest_valid_edit<'a>(
+/// it. The room timeline's hydration of an out-of-window thread root reuses
+/// this selector (#2205), so both reads pick the same edit.
+pub(super) fn latest_valid_edit<'a>(
     target: &TimelineEvent,
     relations: &'a [TimelineEvent],
 ) -> Option<&'a TimelineEvent> {

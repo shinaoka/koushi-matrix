@@ -1167,7 +1167,6 @@ async fn load_thread_root_projection_item_from_room(
         .get("sender")
         .and_then(serde_json::Value::as_str)
         .and_then(|sender| matrix_sdk::ruma::UserId::parse(sender).ok());
-    let reply_quote_media = super::item_projection::raw_event_reply_quote_media(&raw);
     let sender_profile = match sender_id {
         Some(sender_id) => room
             .get_member_no_sync(sender_id.as_ref())
@@ -1197,25 +1196,84 @@ async fn load_thread_root_projection_item_from_room(
         Ok((cache, _drop_handles)) => cache
             .find_event_relations(&root_event_id, None)
             .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|event| serde_json::from_str(event.raw().json().get()).ok())
-            .collect(),
+            .unwrap_or_default(),
         Err(_) => Vec::new(),
     };
+    // #2205: the fetch above returns the original content, and an edit of the
+    // root is cached only as a relation event. Fold in the newest valid one, so
+    // an out-of-window root row shows the body and Edited marker the thread
+    // pane shows. Same selection rule as `get_message`; an edit that never
+    // reached this device is not in the cache and cannot be picked up here.
+    let root_is_redacted = raw
+        .get("unsigned")
+        .and_then(|unsigned| unsigned.get("redacted_because"))
+        .is_some();
+    let edit = if root_is_redacted {
+        None
+    } else {
+        super::direct_message::latest_valid_edit(&loaded, &relation_events)
+            .and_then(cached_relation_json)
+    };
+    let edited = edit
+        .as_ref()
+        .and_then(|edit| root_raw_with_edit(&raw, edit));
+    let is_edited = edited.is_some();
+    let raw = edited.unwrap_or(raw);
+    let reply_quote_media = super::item_projection::raw_event_reply_quote_media(&raw);
     let context = ThreadRootProjectionRenderContext {
         sender_label,
         sender_avatar,
         reactions: reaction_groups_from_cached_relation_events(
-            relation_events,
+            relation_events
+                .iter()
+                .filter_map(cached_relation_json)
+                .collect(),
             root_event_id.as_str(),
             own_user_id,
         ),
+        is_edited,
     };
     let item =
         thread_root_projection_item_from_raw_with_context(key, own_user_id, activity, raw, context)
             .ok_or(OperationFailureKind::Sdk)?;
     Ok((item, reply_quote_media))
+}
+
+/// The cached relation event as the JSON the raw-event projection reads.
+fn cached_relation_json(
+    event: &matrix_sdk::deserialized_responses::TimelineEvent,
+) -> Option<serde_json::Value> {
+    serde_json::from_str(event.raw().json().get()).ok()
+}
+
+/// The root event with `edit`'s `m.new_content` as its content (#2205).
+///
+/// An edit replaces the message content only: the SDK's own aggregation keeps
+/// the root's relations when it applies an edit (`Message::apply_edit` swaps
+/// `msgtype` and mentions), so the root's `m.relates_to` is restored here. A
+/// reply root keeps its quote target, and an edit cannot add or change one.
+/// `None` when the edit carries no replacement content this projection can
+/// render, which leaves the root unedited.
+fn root_raw_with_edit(
+    root_raw: &serde_json::Value,
+    edit: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    let mut content = edit.get("content")?.get("m.new_content")?.clone();
+    let content_object = content.as_object_mut()?;
+    match root_raw
+        .get("content")
+        .and_then(|content| content.get("m.relates_to"))
+    {
+        Some(relates_to) => {
+            content_object.insert("m.relates_to".to_owned(), relates_to.clone());
+        }
+        None => {
+            content_object.remove("m.relates_to");
+        }
+    }
+    let mut edited = root_raw.clone();
+    edited["content"] = content;
+    Some(edited)
 }
 
 fn thread_root_projection_activity_from_item(
@@ -1482,6 +1540,8 @@ struct ThreadRootProjectionRenderContext {
     sender_label: Option<String>,
     sender_avatar: Option<AvatarImage>,
     reactions: Vec<ReactionGroup>,
+    /// The root's newest valid edit was folded into the raw content.
+    is_edited: bool,
 }
 
 /// #1237: the reply target a raw thread projection should show.
@@ -1641,7 +1701,7 @@ fn thread_root_projection_item_from_raw_with_context(
             && own_user_id
                 .zip(sender.as_deref())
                 .is_some_and(|(own, event_sender)| own.as_str() == event_sender),
-        is_edited: false,
+        is_edited: context.is_edited,
         can_edit: !is_redacted
             && actionable_body.is_some()
             && own_user_id
