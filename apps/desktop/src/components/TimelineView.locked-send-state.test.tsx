@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CoreEventPayload, TimelineItem, TimelineItemId } from "../domain/coreEvents";
 import { setActiveLocaleProfile, t } from "../i18n/messages";
 import { TimelineView, clearTimelineViewportSessionMemoryForTests } from "./TimelineView";
-import { KEY, baseTransport, message } from "./timelineViewTestSupport";
+import { KEY, baseTransport, message, navigationSnapshot } from "./timelineViewTestSupport";
 
 afterEach(() => {
   cleanup();
@@ -46,6 +46,25 @@ function renderEcho(kind: "sending" | "notSent", canWrite: boolean) {
     emit({
       kind: "Timeline",
       event: { InitialItems: { request_id: null, key: KEY, generation: 1, items: [echo(kind)] } }
+    })
+  );
+  act(() =>
+    emit({
+      kind: "Timeline",
+      event: {
+        NavigationUpdated: {
+          key: KEY,
+          snapshot: navigationSnapshot({
+            pending_send_transactions: [
+              {
+                transaction_id: "txn-1",
+                send_state:
+                  kind === "sending" ? { kind: "sending" } : { kind: "notSent", reason: "recoverable" }
+              }
+            ]
+          })
+        }
+      }
     })
   );
 }

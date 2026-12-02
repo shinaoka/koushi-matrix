@@ -47,6 +47,35 @@ async function push(page: Page, event: unknown): Promise<void> {
   }, event);
 }
 
+/**
+ * Core's room-wide unsent list. The harness has no send queue, so it publishes
+ * the same navigation snapshot Core derives from the room's send table.
+ */
+async function pushUnsent(page: Page, transactionIds: string[]): Promise<void> {
+  await push(page, {
+    NavigationUpdated: {
+      key: KEY,
+      snapshot: {
+        pending_send_transactions: transactionIds.map((transaction_id) => ({
+          transaction_id,
+          send_state: { kind: "notSent", reason: "recoverable" }
+        })),
+        read_marker_event_id: null,
+        read_marker_display_event_id: null,
+        first_unread_event_id: null,
+        first_unread_display_event_id: null,
+        unread_event_count: 0,
+        unread_position: "none",
+        newer_event_count: 0,
+        can_jump_to_bottom: false,
+        local_viewed_event_id: null,
+        server_confirmed_read_event_id: null,
+        read_state_sync: "synced"
+      }
+    }
+  });
+}
+
 async function seed(page: Page, withFailed: boolean): Promise<void> {
   await page.goto("/appHarness.html");
   await expect(page.locator(`[data-event-id="${SEED_EVENT_ID}"]`)).toBeVisible();
@@ -59,6 +88,7 @@ async function seed(page: Page, withFailed: boolean): Promise<void> {
       return page.locator("[data-testid=timeline-view] [data-item-id]").count();
     })
     .toBeGreaterThan(0);
+  await pushUnsent(page, withFailed ? ["unsent-bar-txn"] : []);
 }
 
 test("the unsent bar is in view in a long room, outside the scroller", async ({ page }) => {
@@ -118,6 +148,7 @@ test("showing and hiding the unsent bar does not move the reader's row", async (
   await push(page, {
     ItemsUpdated: { key: KEY, generation: 2, batch_id: 1, diffs: [{ Set: { index: 5, item: { ...failedItem(), sender: "@other:example.invalid", body: eventItem(5).body } } }] }
   });
+  await pushUnsent(page, ["unsent-bar-txn"]);
   await expect(page.getByTestId("timeline-send-bar")).toBeInViewport();
   await page.waitForTimeout(300);
   expect(await offsetOf(before.id)).toBeCloseTo(before.top, 0);
@@ -126,6 +157,7 @@ test("showing and hiding the unsent bar does not move the reader's row", async (
   await push(page, {
     ItemsUpdated: { key: KEY, generation: 2, batch_id: 2, diffs: [{ Set: { index: 5, item: eventItem(5) } }] }
   });
+  await pushUnsent(page, []);
   await expect(page.getByTestId("timeline-send-bar")).toHaveCount(0);
   await page.waitForTimeout(300);
   expect(await offsetOf(before.id)).toBeCloseTo(before.top, 0);

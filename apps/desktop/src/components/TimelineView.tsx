@@ -2355,10 +2355,12 @@ export const TimelineView = memo(function TimelineView({
     timelineKeyState
   ]);
   const projectedVisibleRows = noticeGroups.rows;
-  const notSentTransactionIds = items.flatMap((item) => {
-    if (!isUnsentForDisplay(item.send_state?.kind ?? null, canWrite) || !("Transaction" in item.id)) return [];
-    return [item.id.Transaction.transaction_id];
-  });
+  // #2181: the bar acts on the room's send table, not on whichever rows the
+  // bounded display window happens to hold. Core publishes that table in the
+  // navigation snapshot, so evicting a failed row cannot strand its send.
+  const notSentTransactionIds = (navigationSnapshot?.pending_send_transactions ?? [])
+    .filter((transaction) => isUnsentForDisplay(transaction.send_state.kind, canWrite))
+    .map((transaction) => transaction.transaction_id);
   const backwardState = getPaginationState(store, timelineKey, "Backward");
   const isPaginating = automaticBackfillEligible && backwardState === "Paginating";
   const endReached = backwardState === "EndReached" && continuity.kind === "healthy" && continuity.authoritative_start;

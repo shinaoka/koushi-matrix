@@ -3,6 +3,7 @@ import { vi } from "vitest";
 import {
   roomTimelineKey,
   type TimelineItem,
+  type TimelinePendingSendTransaction,
   type TimelineReadStateSync
 } from "../domain/coreEvents";
 import type { TimelineTransport } from "./TimelineView";
@@ -77,6 +78,7 @@ export function fileMessage(eventId: string): TimelineItem {
 }
 
 export function navigationSnapshot(overrides: Partial<{
+  pending_send_transactions: TimelinePendingSendTransaction[];
   read_marker_event_id: string | null;
   read_marker_display_event_id: string | null;
   first_unread_event_id: string | null;
@@ -90,6 +92,7 @@ export function navigationSnapshot(overrides: Partial<{
   read_state_sync: TimelineReadStateSync;
 }> = {}) {
   return {
+    pending_send_transactions: [],
     read_marker_event_id: null,
     read_marker_display_event_id: null,
     first_unread_event_id: null,

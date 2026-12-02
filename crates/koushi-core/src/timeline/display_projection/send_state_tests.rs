@@ -3,10 +3,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use koushi_protocol::event::{TimelineItemId, TimelineSendFailureReason};
+use koushi_protocol::event::{
+    TimelineItemId, TimelinePendingSendTransaction, TimelineSendFailureReason,
+};
 
 use super::super::item_projection::{
     SendStateAuthority, carry_resolved_send_failures, retry_admission,
+};
+use super::super::outbound_send::{
+    PendingSendPhase, PendingSendProjection, unsent_send_transactions,
 };
 use super::super::test_support::{room_key, send_row};
 use super::*;
@@ -110,6 +115,94 @@ fn an_evicted_failure_row_still_blocks_the_retained_successor() {
     assert_eq!(
         rendered_send_state(projection.display_items(), "t2"),
         Some(recoverable())
+    );
+}
+
+/// #2181: the unsent bar reads the room-wide list, not the bounded window. The
+/// evicted failure and its blocked successor both stay reachable by Resend all.
+#[test]
+fn the_unsent_bar_list_keeps_a_failure_the_window_evicted() {
+    let statuses = stopped_room();
+    let canonical = canonical_queue();
+    let mut projection = DisplayProjectionState::from_canonical_window(&canonical, 1..2);
+    projection.reproject(&room_context(&statuses));
+
+    assert_eq!(
+        rendered_send_state(projection.display_items(), "t1"),
+        None,
+        "the failed row is not in the bounded window"
+    );
+    assert_eq!(
+        unsent_send_transactions(&statuses, &[]),
+        vec![
+            TimelinePendingSendTransaction {
+                transaction_id: "t1".to_owned(),
+                send_state: recoverable(),
+            },
+            TimelinePendingSendTransaction {
+                transaction_id: "t2".to_owned(),
+                send_state: recoverable(),
+            },
+        ],
+        "the bar still names both transactions the room's table owns"
+    );
+}
+
+/// #2181: the room table drops cancels and confirms, and keeps a request the
+/// SDK has not bound yet so Resend all cannot lose it between enqueue and bind.
+#[test]
+fn the_unsent_list_skips_resolved_sends_and_keeps_an_unbound_request() {
+    let statuses = HashMap::from([
+        ("failed".to_owned(), recoverable()),
+        ("sent".to_owned(), TimelineSendState::Sent),
+        ("cancelled".to_owned(), TimelineSendState::Cancelled),
+    ]);
+    let projection = |client_txn_id: &str,
+                      sdk_transaction_id: Option<&str>,
+                      send_state: TimelineSendState,
+                      phase| PendingSendProjection {
+        lifecycle_trace: None,
+        key: room_key(),
+        sequence: 0,
+        client_txn_id: client_txn_id.to_owned(),
+        item: send_row(
+            sdk_transaction_id.unwrap_or(client_txn_id),
+            Some(send_state),
+        ),
+        sdk_transaction_id: sdk_transaction_id.map(str::to_owned),
+        handle: None,
+        terminal_event_id: None,
+        phase,
+    };
+    let projections = [
+        projection(
+            "client-pending",
+            None,
+            TimelineSendState::Sending,
+            PendingSendPhase::Pending,
+        ),
+        projection(
+            "client-hydrated",
+            Some("sdk-sent"),
+            TimelineSendState::Sent,
+            PendingSendPhase::SentAwaitingRemote,
+        ),
+    ];
+
+    assert_eq!(
+        unsent_send_transactions(&statuses, &projections),
+        vec![
+            TimelinePendingSendTransaction {
+                transaction_id: "client-pending".to_owned(),
+                // The room is stopped by `failed`, so the unbound request waits
+                // behind it instead of claiming to be sending.
+                send_state: recoverable(),
+            },
+            TimelinePendingSendTransaction {
+                transaction_id: "failed".to_owned(),
+                send_state: recoverable(),
+            },
+        ]
     );
 }
 
