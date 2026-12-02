@@ -8,6 +8,7 @@ mod issue_1503_deactivate_account;
 mod late_decrypted_verification_request;
 mod legacy_sso_callback;
 mod login_discovery;
+mod login_rate_limit;
 mod login_store_lifecycle;
 mod password_login;
 mod room_address;

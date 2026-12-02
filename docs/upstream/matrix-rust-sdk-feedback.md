@@ -1797,3 +1797,27 @@ Element X's `matrix-sdk-crypto.sqlite3` is not read at all: every value in it is
 encrypted under a passphrase the app keeps in its own keychain, so it is
 detected and reported as unimportable. See
 [element-key-import.md](../architecture/element-key-import.md).
+
+## 2026-12-02 (#2226): a rate-limited login no longer retries to a timeout
+
+Upstreamable API addition. `LoginBuilder::send()` hard-codes
+`RequestConfig::short_retry()`, and the retry loop honours
+`RetryKind::Transient { retry_after }`. A homeserver that refuses a password
+login with `M_LIMIT_EXCEEDED` and a long `retry_after_ms` therefore kept the
+caller asleep for minutes; Koushi's login attempt only ever surfaced a
+transport timeout instead of the typed refusal.
+
+`LoginBuilder::request_config()` is additive: callers that treat login as one
+interactive attempt pass `RequestConfig::new().disable_retry()` and receive the
+`FromHttpResponseError` immediately. The default remains
+`RequestConfig::short_retry()`, so no existing behavior changes. Koushi also
+carries the server's `retry_after` to the UI as whole seconds
+(`AuthFailureDetail::retry_after_secs`), so a rate-limited login is reported as
+`RateLimited` with the wait, not as a timeout.
+
+Fork PR shinaoka/matrix-rust-sdk-work#40 (commit `e976e423d`, merged as
+`5fc8788c2`). Regression: `login_rate_limit` in `crates/koushi-sdk/tests/sdk`
+forces a 429 `M_LIMIT_EXCEEDED` with `retry_after_ms` and asserts one login
+request and a typed `PasswordLoginError::Auth` detail. Upstreaming intent:
+propose the setter as-is; it is a one-method API addition with no behavior
+change for existing callers.

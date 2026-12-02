@@ -377,6 +377,20 @@ fn map_matrix_error_kind(kind: &matrix_sdk::ruma::api::error::ErrorKind) -> Auth
     }
 }
 
+/// Map a server `retry_after` hint onto whole seconds. Only the duration
+/// crosses the boundary, so no server text is carried.
+fn map_retry_after(retry_after: Option<&matrix_sdk::ruma::api::error::RetryAfter>) -> Option<u64> {
+    use matrix_sdk::ruma::api::error::RetryAfter;
+
+    match retry_after? {
+        RetryAfter::Delay(delay) => Some(delay.as_secs()),
+        RetryAfter::DateTime(at) => at
+            .duration_since(std::time::SystemTime::now())
+            .ok()
+            .map(|wait| wait.as_secs()),
+    }
+}
+
 /// Classify a received HTTP response failure. A response is never reported as
 /// a transport failure.
 fn classify_http_error(
@@ -400,6 +414,12 @@ fn classify_http_error(
             FromHttpResponseError::Server(UiaaResponse::MatrixError(error)) => {
                 let status = error.status_code.as_u16();
                 let retryable = status == 429 || status >= 500;
+                let retry_after = match error.error_kind() {
+                    Some(matrix_sdk::ruma::api::error::ErrorKind::LimitExceeded(limit)) => {
+                        map_retry_after(limit.retry_after.as_ref())
+                    }
+                    _ => None,
+                };
                 AuthFailureDetail::http_response(
                     method,
                     stage,
@@ -407,6 +427,7 @@ fn classify_http_error(
                     error.error_kind().map(map_matrix_error_kind),
                     retryable,
                 )
+                .with_retry_after(retry_after)
             }
             // A user-interactive-auth response rejects the request as not
             // (fully) authenticated.
@@ -858,6 +879,12 @@ async fn login_with_password_on_store(
     if let Some(device_display_name) = request.device_display_name.as_deref() {
         login = login.initial_device_display_name(device_display_name);
     }
+    // #2226: the SDK's login builder retries by default. A rate-limited
+    // refusal (`M_LIMIT_EXCEEDED` with `retry_after_ms`) would then sleep
+    // through the retry budget before the caller ever saw the typed failure,
+    // which is only observable as a timeout. Login is one interactive attempt;
+    // surface the server's refusal immediately and let the user retry.
+    login = login.request_config(matrix_sdk::config::RequestConfig::new().disable_retry());
 
     let response = login.send().await.map_err(|error| {
         PasswordLoginError::Auth(classify_matrix_error(
