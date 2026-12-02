@@ -129,12 +129,13 @@ async fn cancelling_while_the_send_queue_is_closed_removes_only_that_request() {
                 .collect();
         }
     }
-    published_unsent.sort();
-    let mut expected_unsent = vec![first_txn.clone(), second_txn.clone()];
-    expected_unsent.sort();
+    // #2241: the bar's bulk actions dispatch this list in the order it is
+    // published, so it must be the send queue's order (first, then second) and
+    // not a lexicographic sort of the transaction ids the SDK generated.
     assert_eq!(
-        published_unsent, expected_unsent,
-        "navigation carries the room-wide unsent sends, not just the rows"
+        published_unsent,
+        vec![first_txn.clone(), second_txn.clone()],
+        "navigation carries the room-wide unsent sends in timeline order"
     );
 
     actor

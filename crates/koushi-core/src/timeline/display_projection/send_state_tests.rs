@@ -133,7 +133,7 @@ fn the_unsent_bar_list_keeps_a_failure_the_window_evicted() {
         "the failed row is not in the bounded window"
     );
     assert_eq!(
-        unsent_send_transactions(&statuses, &[]),
+        unsent_send_transactions(&statuses, &[], &canonical),
         vec![
             TimelinePendingSendTransaction {
                 transaction_id: "t1".to_owned(),
@@ -190,7 +190,7 @@ fn the_unsent_list_skips_resolved_sends_and_keeps_an_unbound_request() {
     ];
 
     assert_eq!(
-        unsent_send_transactions(&statuses, &projections),
+        unsent_send_transactions(&statuses, &projections, &[]),
         vec![
             TimelinePendingSendTransaction {
                 transaction_id: "client-pending".to_owned(),
@@ -203,6 +203,94 @@ fn the_unsent_list_skips_resolved_sends_and_keeps_an_unbound_request() {
                 send_state: recoverable(),
             },
         ]
+    );
+}
+
+/// #2241: the bar publishes the room's unsent sends in timeline order, and its
+/// bulk actions dispatch that list in the order it is published. The fixture ids
+/// are chosen so the timeline order and the lexicographic transaction-id order
+/// disagree: sorting the send table by its key published
+/// `txn-aaa-tail, txn-mmm-middle, txn-zzz-head`, the reverse of the queue.
+#[test]
+fn the_unsent_bar_lists_transactions_in_timeline_order() {
+    let statuses = HashMap::from([
+        ("txn-zzz-head".to_owned(), recoverable()),
+        ("txn-mmm-middle".to_owned(), TimelineSendState::Sending),
+        ("txn-aaa-tail".to_owned(), TimelineSendState::Sending),
+    ]);
+    let queued =
+        |transaction_id: &str| send_row(transaction_id, statuses.get(transaction_id).cloned());
+    let timeline = vec![
+        queued("txn-zzz-head"),
+        queued("txn-mmm-middle"),
+        queued("txn-aaa-tail"),
+    ];
+    let listed = |timeline: &[TimelineItem]| {
+        unsent_send_transactions(&statuses, &[], timeline)
+            .into_iter()
+            .map(|transaction| transaction.transaction_id)
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        listed(&timeline),
+        vec!["txn-zzz-head", "txn-mmm-middle", "txn-aaa-tail"],
+        "Resend all / Cancel all must dispatch in timeline order"
+    );
+
+    // Reversing the rows reverses the list: the order is the rows, so no id,
+    // insertion order or map iteration can leak into the dispatch order.
+    let mut reversed = timeline.clone();
+    reversed.reverse();
+    assert_eq!(
+        listed(&reversed),
+        vec!["txn-aaa-tail", "txn-mmm-middle", "txn-zzz-head"],
+    );
+}
+
+/// #2241: a request the manager owns before the SDK timeline has a row for it
+/// joins at the live end, which is where the display projection appends it, and
+/// keeps the send-queue order the projections carry. A transaction with no row
+/// anywhere is not dispatchable and sorts last, deterministically.
+#[test]
+fn a_row_less_pending_request_joins_the_unsent_list_after_the_timeline_rows() {
+    let statuses = HashMap::from([
+        ("txn-mmm-row".to_owned(), recoverable()),
+        ("txn-zzz-later".to_owned(), TimelineSendState::Sending),
+        ("txn-aaa-earlier".to_owned(), TimelineSendState::Sending),
+        ("txn-000-row-less".to_owned(), TimelineSendState::Sending),
+    ]);
+    let projection = |client_txn_id: &str, sequence: u64| PendingSendProjection {
+        lifecycle_trace: None,
+        key: room_key(),
+        sequence,
+        client_txn_id: client_txn_id.to_owned(),
+        item: send_row(client_txn_id, Some(TimelineSendState::Sending)),
+        sdk_transaction_id: None,
+        handle: None,
+        terminal_event_id: None,
+        phase: PendingSendPhase::Pending,
+    };
+    // The manager hands the projections over in send-queue order, which is the
+    // order the display projection appends their rows in.
+    let projections = [
+        projection("txn-aaa-earlier", 1),
+        projection("txn-zzz-later", 2),
+    ];
+    let timeline = vec![send_row("txn-mmm-row", Some(recoverable()))];
+
+    assert_eq!(
+        unsent_send_transactions(&statuses, &projections, &timeline)
+            .into_iter()
+            .map(|transaction| transaction.transaction_id)
+            .collect::<Vec<_>>(),
+        vec![
+            "txn-mmm-row",
+            "txn-aaa-earlier",
+            "txn-zzz-later",
+            "txn-000-row-less",
+        ],
+        "rows first, then the manager's rowsless requests in queue order"
     );
 }
 

@@ -1487,6 +1487,7 @@ impl TimelineActor {
         snapshot.pending_send_transactions = super::outbound_send::unsent_send_transactions(
             &self.send_statuses,
             &self.pending_send_projections,
+            &self.navigation_items,
         );
         snapshot
     }
