@@ -3,6 +3,20 @@ import { describe,expect,test } from "vitest";
 
 import { readLinuxProductionSource,runScript } from "./releaseTestSupport";
 
+// #2250: every `runScript` below is a cold `node` spawn of a real runner script,
+// not a mocked call, and on a loaded worker one spawn can take a large multiple
+// of its idle time. The default 5 s vitest budget therefore made this file flaky
+// whenever the machine was busy. The budget is set explicitly and generously,
+// per case, instead of shrinking what the cases assert. There is no single shared
+// spawn to hoist into a hook: each call pins a different argument vector (a
+// distinct `--scenario`, `--list`, the bare usage text), so sharing one spawn
+// would mean batching the arguments and losing per-name attribution.
+const COLD_SPAWN_TIMEOUT_MS = 30_000;
+// The admission sweep spawns the runner once per advertised scenario name (about
+// 45 names on this tree), so it needs a budget proportional to that count and to
+// a loaded run; it is still bounded so a hung spawn fails loudly.
+const ADMISSION_SWEEP_TIMEOUT_MS = 120_000;
+
 describe("desktop release scripts", () => {
   test("macOS Keychain Tier 2 workflow stays disabled while retaining the temporary-keychain recipe", () => {
     const workflowUrl = new URL(
@@ -36,13 +50,13 @@ describe("desktop release scripts", () => {
     expect(workflow).not.toContain("submodules:");
   });
 
-  test("release preflight validates linux GUI smoke entry", () => {
+  test("release preflight validates linux GUI smoke entry", { timeout: COLD_SPAWN_TIMEOUT_MS }, () => {
     const output = runScript("scripts/desktop-release-preflight.mjs", ["--check-config"]);
 
     expect(output).toContain("package.scripts.qa:linux-gui");
   });
 
-  test("release preflight does not require retired real account QA", () => {
+  test("release preflight does not require retired real account QA", { timeout: COLD_SPAWN_TIMEOUT_MS }, () => {
     const output = runScript("scripts/desktop-release-preflight.mjs", ["--check-config"]);
 
     expect(output).not.toContain("package.scripts.qa:real-account");
@@ -95,7 +109,7 @@ describe("desktop release scripts", () => {
     expect(() => assertNoRawSdkErrors("clean QA output", "test")).not.toThrow();
   });
 
-  test("release preflight validates headless local QA entry", () => {
+  test("release preflight validates headless local QA entry", { timeout: COLD_SPAWN_TIMEOUT_MS }, () => {
     const output = runScript("scripts/desktop-release-preflight.mjs", ["--check-config"]);
 
     expect(output).toContain("package.scripts.qa:headless-local");
@@ -116,6 +130,7 @@ describe("desktop release scripts", () => {
 
   test.each(["scroll_back_cached_history", "thread_receipt_fresh_session"])(
     "headless local QA rejects the core-only scenario %s without --core",
+    { timeout: COLD_SPAWN_TIMEOUT_MS },
     (scenario) => {
       // #2079: the runner skipped the SDK lane for this core-only scenario, ran no
       // Core scenario, and still exited 0. Admission has to fail before any server
@@ -172,6 +187,7 @@ describe("desktop release scripts", () => {
 
   test.each(["encryption_debug", "not_a_scenario"])(
     "headless local QA rejects the scenario name %s it cannot run",
+    { timeout: COLD_SPAWN_TIMEOUT_MS },
     (scenario) => {
       for (const extraArgs of [[], ["--core"]]) {
         const text = admissionFailure(["--run", ...extraArgs, `--scenario=${scenario}`]);
@@ -186,7 +202,7 @@ describe("desktop release scripts", () => {
     }
   );
 
-  test("headless local QA admits every scenario name it advertises", async () => {
+  test("headless local QA admits every scenario name it advertises", { timeout: ADMISSION_SWEEP_TIMEOUT_MS }, async () => {
     // The same helper the runner uses, so the test cannot disagree with it about
     // which names the Core registry accepts.
     const { registeredScenarios } = (await import(
@@ -228,12 +244,13 @@ describe("desktop release scripts", () => {
 
   test.each(["session_status", "timeline_stress", "scroll_back_cached_history"])(
     "headless local QA --core accepts the advertised scenario %s",
+    { timeout: COLD_SPAWN_TIMEOUT_MS },
     (scenario) => {
       assertAdmitted(scenario, ["--core"]);
     }
   );
 
-  test("headless local QA admits the cached-history scroll-back run with --core", () => {
+  test("headless local QA admits the cached-history scroll-back run with --core", { timeout: COLD_SPAWN_TIMEOUT_MS }, () => {
     // --fixture-run is rejected after the --core guards, so reaching that rejection
     // proves the scenario itself passed the --core guard without running a lane.
     let message = "";
@@ -310,7 +327,7 @@ describe("desktop release scripts", () => {
     );
   });
 
-  test("linux GUI smoke script lists the expected foundation checks", () => {
+  test("linux GUI smoke script lists the expected foundation checks", { timeout: COLD_SPAWN_TIMEOUT_MS }, () => {
     const output = runScript("scripts/desktop-linux-gui-qa.mjs", ["--list"]);
 
     for (const check of [
@@ -326,7 +343,7 @@ describe("desktop release scripts", () => {
     }
   });
 
-  test("linux GUI smoke lists the local-login and local-send scenarios", () => {
+  test("linux GUI smoke lists the local-login and local-send scenarios", { timeout: COLD_SPAWN_TIMEOUT_MS }, () => {
     const output = runScript("scripts/desktop-linux-gui-qa.mjs", ["--list"]);
 
     for (const token of ["signed-out", "local-login", "local-send"]) {
@@ -334,7 +351,7 @@ describe("desktop release scripts", () => {
     }
   });
 
-  test("linux GUI smoke lists the local basic-operation scenarios", () => {
+  test("linux GUI smoke lists the local basic-operation scenarios", { timeout: COLD_SPAWN_TIMEOUT_MS }, () => {
     const output = runScript("scripts/desktop-linux-gui-qa.mjs", ["--list"]);
 
     for (const token of [
