@@ -6,8 +6,13 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { failureStage, resultLine } from "./headless-qa-lane.mjs";
-import { laneCoverageViolations, registeredScenarios } from "./lib/headless-qa-lanes.mjs";
+import { failureStage, resultLine, skipLine } from "./headless-qa-lane.mjs";
+import {
+  NIGHTLY_SCENARIOS,
+  laneCoverageViolations,
+  registeredScenarios,
+  scenarioPlan
+} from "./lib/headless-qa-lanes.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -33,7 +38,8 @@ const lanes = {
   coveredByAll: ["safety"],
   prCi: ["gate_no_proof"],
   nightly: [],
-  excluded: {}
+  excluded: {},
+  serverExcluded: {}
 };
 
 test("parses only from_env_value scenario arms and skips all", () => {
@@ -103,6 +109,40 @@ test("the repository registry is fully covered", () => {
   assert.deepEqual(laneCoverageViolations(registered), []);
 });
 
+test("a server exclusion is explicit and leaves the other server's lane intact", () => {
+  const scenario = "thread_receipt_fresh_session";
+  assert.ok(NIGHTLY_SCENARIOS.includes(scenario));
+
+  const tuwunel = scenarioPlan(NIGHTLY_SCENARIOS, "tuwunel");
+  assert.deepEqual(tuwunel.skipped.map(({ scenario: name }) => name), [scenario]);
+  assert.match(tuwunel.skipped[0].reason, /Tuwunel 2\.0\.0/);
+  assert.match(tuwunel.skipped[0].reason, /MSC4102/);
+  assert.match(tuwunel.skipped[0].reason, /#1715/);
+  assert.ok(!tuwunel.run.includes(scenario));
+
+  const synapse = scenarioPlan(NIGHTLY_SCENARIOS, "synapse");
+  assert.deepEqual(synapse.skipped, []);
+  assert.ok(synapse.run.includes(scenario));
+});
+
+test("server exclusions must name a known server, a nightly scenario, and a reason", () => {
+  const registered = registeredScenarios(registryFixture);
+  assert.deepEqual(
+    laneCoverageViolations(registered, {
+      ...lanes,
+      nightly: ["fresh_scenario"],
+      serverExcluded: {
+        tuwunel: { fresh_scenario: " " },
+        elsewhere: { fresh_scenario: "reason" }
+      }
+    }),
+    [
+      "tuwunel exclusion has no reason: fresh_scenario",
+      "server exclusion names unknown server: elsewhere"
+    ]
+  );
+});
+
 test("failure stage is the first clause of the last core QA failure line", () => {
   assert.equal(
     failureStage(
@@ -145,6 +185,20 @@ test("lane result line adds the stage only on failure", () => {
   assert.equal(
     resultLine({ scenario: "safety", server: "synapse", status: 1, seconds: 3, stage: "unknown" }),
     "headless-qa-lane: safety on synapse EXIT=1 (3s) stage=unknown"
+  );
+});
+
+// A skip is loud enough to be noticed in the lane log and names both the
+// scenario and the reason, so it cannot pass for a silent drop.
+test("a server exclusion prints the scenario and its reason", () => {
+  assert.equal(
+    skipLine({
+      scenario: "thread_receipt_fresh_session",
+      server: "tuwunel",
+      reason: "Tuwunel receipt packing"
+    }),
+    "headless-qa-lane: thread_receipt_fresh_session on tuwunel SKIPPED " +
+      "(server exclusion): Tuwunel receipt packing"
   );
 });
 

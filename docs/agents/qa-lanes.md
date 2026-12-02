@@ -216,6 +216,19 @@ is the single source for which automation runs each scenario:
   (`scripts/nightly-qa-record-passes.mjs`; REPOSITORY_RULES
   "GitHub Issue Closure"). Only runs of `main` touch issues.
 - `EXCLUDED_SCENARIOS`: scenarios in no lane, each with a written reason.
+- `SERVER_EXCLUDED_SCENARIOS`: nightly scenarios a named server cannot satisfy,
+  each with a written reason and the condition that lifts the skip. The scenario
+  stays in `NIGHTLY_SCENARIOS`, so every other server's lane is unchanged. The
+  lane runner prints an explicit `SKIPPED (server exclusion)` line naming the
+  scenario and the reason, and the pass recorder does not count a skipped
+  scenario as a pass. `thread_receipt_fresh_session` is skipped on `tuwunel`
+  only: Tuwunel 2.0.0's Simplified Sliding Sync receipt packing keeps one slot
+  per user per event, so the unthreaded receipt never reaches the client
+  (`num_unread_messages` stays 2, `room_activity_unread_count` = 2 + 0) and no
+  client change can fix it. #1715 is the open upstream blocker tracker; remove
+  the exclusion once a Tuwunel release packs threaded receipts and honours
+  MSC4102 (the condition tracked in #1715). The synapse lane keeps running the
+  scenario and is green there.
 
 `node scripts/headless-qa-lane.mjs --lane=pr|nightly --server=<server>` runs a
 lane locally the same way CI does. PR CI runs
