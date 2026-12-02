@@ -367,10 +367,12 @@ it.
 
 Use `wait_for_mentions` when the assistant must not miss a mention. It is an
 exact, durable feed, not a sample of room changes, and it needs the Read
-permission. Each event that mentions the account becomes one row, never
+permission. Each event that wakes the account becomes one row, never
 coalesced. A row carries `room_id`, `event_id`, `sender_id`, `timestamp_ms`,
-the `kind` (`mention`, `dm`, or `invite`), and `thread_root_event_id` when the
-mention is in a thread. An invite has no `event_id`.
+the `kind` (`mention`, `dm`, `room_all`, or `invite`), and
+`thread_root_event_id` when the row is in a thread. An invite has no
+`event_id`; `room_all` is a room the owner set to wake the assistant for every
+message.
 
 Koushi records a message when `m.mentions.user_ids` names the account, when the
 account's push rules highlight it, when it arrives in a direct chat, or when the

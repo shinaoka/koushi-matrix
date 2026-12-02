@@ -1189,6 +1189,14 @@ stateDiagram-v2
   SDK confirms the read marker, and a confirmed main-scope read boundary settles
   the room's main counters earlier (see
   [room-list settlement](#room-list-settlement)).
+- The explicit room-wide **Mark all as read** (#2216) resolves the room's newest
+  main event and each thread's newest reply in Rust, without opening the room:
+  it sends one private threaded receipt per thread, then the private unthreaded
+  receipt plus fully-read marker at the main boundary; a room with no remote
+  event only clears the manual unread flag. `RoomMarkedAsReadSucceeded` clears
+  the main counters, while `RoomThreadsMarkedAsRead` removes every observed
+  per-root thread-unread entry, zeroes known Threads-list rows, and recomputes
+  the thread badge totals for that room. A failed write changes no counter.
 - Requested mark-read/unread actions are accepted only for known rooms in a
   Ready session and emit `RoomListChanged`.
 

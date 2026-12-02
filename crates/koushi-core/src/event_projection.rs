@@ -2,9 +2,7 @@ use koushi_protocol::event::{
     RoomEvent, TimelineDiff, TimelineDisplayLabelUpdate, TimelineEvent, TimelineItem,
     TimelineItemId, TimelineMessageActions, TimelineMessageSource,
 };
-use koushi_state::{
-    AppState, ProfileState, SessionState, matrix_account_name, resolve_optional_user_display_name,
-};
+use koushi_state::{AppState, ProfileState, SessionState, resolve_timeline_user_display_label};
 
 pub(crate) fn timeline_projection_own_user_id(state: &AppState) -> Option<&str> {
     match &state.session {
@@ -109,14 +107,11 @@ fn timeline_sender_label(
     state: &AppState,
 ) -> Option<String> {
     let sender = sender?;
-    Some(
-        resolve_optional_user_display_name(
-            &state.profile,
-            sender,
-            upstream_display_label,
-            timeline_projection_own_user_id(state),
-        )
-        .unwrap_or_else(|| matrix_account_name(sender)),
+    resolve_timeline_user_display_label(
+        &state.profile,
+        sender,
+        upstream_display_label,
+        timeline_projection_own_user_id(state),
     )
 }
 
@@ -133,8 +128,8 @@ pub(crate) fn derive_display_label_updates_for_user_ids<'a>(
         }
         updates.push(TimelineDisplayLabelUpdate {
             user_id: user_id.to_owned(),
-            display_label: resolve_optional_user_display_name(profile, user_id, None, own_user_id)
-                .unwrap_or_else(|| matrix_account_name(user_id)),
+            display_label: resolve_timeline_user_display_label(profile, user_id, None, own_user_id)
+                .unwrap_or_default(),
         });
     };
     for uid in user_ids {

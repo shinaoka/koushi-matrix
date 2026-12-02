@@ -300,7 +300,12 @@ fn optional_people_facing_label_preserves_precedence_without_mxid_fallback() {
             "@unknown:example.invalid",
             None,
             Some("@me:example.invalid"),
-        ),
+        )
+        .as_deref(),
+        None
+    );
+    assert_eq!(
+        resolve_optional_user_display_name(&profiles, "   ", None, Some("@me:example.invalid")),
         None
     );
 }
