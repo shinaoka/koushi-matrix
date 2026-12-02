@@ -1,7 +1,12 @@
+use koushi_protocol::failure::TimelineFailureKind;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct SendFailureDiagnostic {
     pub(crate) reason: &'static str,
     pub(crate) recoverable: bool,
+    /// The typed terminal kind the Core wait resolves with, so an MCP caller
+    /// gets a closed-vocabulary answer instead of an internal timeout.
+    pub(crate) kind: TimelineFailureKind,
 }
 
 pub(crate) fn classify_send_failure(
@@ -33,6 +38,35 @@ pub(crate) fn classify_send_failure(
     SendFailureDiagnostic {
         reason,
         recoverable,
+        kind: classify_send_failure_kind(error),
+    }
+}
+
+/// The typed kind for a send failure, derived without exposing transport or
+/// SDK details. A homeserver refusal is `Forbidden` at once; only an actual
+/// HTTP timeout is `Timeout`.
+pub(crate) fn classify_send_failure_kind(error: &matrix_sdk::Error) -> TimelineFailureKind {
+    use matrix_sdk::Error;
+
+    if let Some(api_error) = error.as_client_api_error() {
+        return if api_error.status_code == 403
+            || matches!(
+                api_error.error_kind(),
+                Some(matrix_sdk::ruma::api::error::ErrorKind::Forbidden)
+            ) {
+            TimelineFailureKind::Forbidden
+        } else {
+            TimelineFailureKind::Network
+        };
+    }
+
+    match error {
+        Error::SecureBackupRequired | Error::SecureBackupSendAdmissionClosed => {
+            TimelineFailureKind::SecureBackupRequired
+        }
+        Error::Http(error) if http_error_is_timeout(error) => TimelineFailureKind::Timeout,
+        Error::Http(_) => TimelineFailureKind::Network,
+        _ => TimelineFailureKind::Sdk,
     }
 }
 
@@ -55,12 +89,14 @@ fn http_failure_token(is_timeout: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{classify_send_failure, http_failure_token};
+    use koushi_protocol::failure::TimelineFailureKind;
 
     #[test]
     fn classifies_secure_backup_without_exposing_raw_error() {
         let diagnostic = classify_send_failure(&matrix_sdk::Error::SecureBackupRequired, true);
         assert_eq!(diagnostic.reason, "secure_backup_required");
         assert!(diagnostic.recoverable);
+        assert_eq!(diagnostic.kind, TimelineFailureKind::SecureBackupRequired);
     }
 
     #[test]
@@ -71,6 +107,7 @@ mod tests {
         let fallback = classify_send_failure(&matrix_sdk::Error::InsufficientData, false);
         assert_eq!(fallback.reason, "other");
         assert!(!fallback.recoverable);
+        assert_eq!(fallback.kind, TimelineFailureKind::Sdk);
     }
 
     #[test]

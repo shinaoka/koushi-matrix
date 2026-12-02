@@ -2725,6 +2725,14 @@ Invariants:
   permission in addition to `send`. Receiving
   writes through the `media_save` containment policy into an app-managed
   directory. No caller-chosen destination is accepted.
+- **A send's outcome is its own terminal answer (#2194).** `send_message`
+  waits for the Core request's terminal event, not for success alone. A
+  terminal homeserver refusal (403 / `M_FORBIDDEN`, classified `Forbidden`)
+  resolves that wait at once and reaches the caller as `not_permitted` /
+  `homeserver_refused`; it is never discovered only when the 60-second budget
+  expires. Only an unanswered send expires, as `timeout` / `send_unanswered`,
+  because its outcome is then unknown. The SDK's recoverable retry path still
+  owns transient failures; only a terminal failure answers the call.
 - **Message actions are direct operations, not timeline mutations.**
   `get_message`, `react_to_message`, `unreact_to_message`, `edit_message`,
   `delete_message`, and `send_thread_reply` run as session-owned direct

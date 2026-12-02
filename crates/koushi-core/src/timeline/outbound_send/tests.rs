@@ -2305,6 +2305,7 @@ fn pending_projection_uses_exact_ids_and_converges_with_or_without_local_echo() 
             diagnostic: SendFailureDiagnostic {
                 reason: "http",
                 recoverable: true,
+                kind: TimelineFailureKind::Network,
             },
         },
     );
@@ -2562,6 +2563,7 @@ fn send_failure_trace_records_only_closed_failure_fields() {
         SendFailureDiagnostic {
             reason: "http",
             recoverable: true,
+            kind: TimelineFailureKind::Network,
         },
     );
 
@@ -3777,6 +3779,7 @@ fn send_completion_coordinator_preserves_submission_id_for_terminal_paths() {
             diagnostic: SendFailureDiagnostic {
                 reason: "http",
                 recoverable: true,
+                kind: TimelineFailureKind::Network,
             },
         },
     );
@@ -4371,5 +4374,73 @@ fn only_the_manager_owned_resolved_failures_seed_a_replacement_actor() {
             ("client-unbound".to_owned(), recoverable),
         ]),
         "only the failures the manager still owns become blocking evidence"
+    );
+}
+
+#[test]
+fn a_terminal_refusal_answers_its_request_and_drops_the_not_sent_row() {
+    // #2194: a homeserver refusal is the request's answer, delivered with its
+    // typed kind, and a non-recoverable terminal leaves no phantom row.
+    let coordinator = SharedSendCompletionCoordinator::default();
+    let (ingress, mut terminal_rx) = TimelineSendTerminalIngress::channel();
+    let key = room_key();
+    let projection = PendingSendProjection {
+        lifecycle_trace: None,
+        key: key.clone(),
+        sequence: 0,
+        client_txn_id: "client-refused".to_owned(),
+        item: pending_send_item("client-refused", "private body", None, None, None),
+        sdk_transaction_id: None,
+        handle: None,
+        terminal_event_id: None,
+        phase: PendingSendPhase::Pending,
+    };
+    let mut registration = SendCompletionRegistration::begin_with_projection(
+        Arc::clone(&coordinator),
+        ingress.clone(),
+        key.clone(),
+        "client-refused".to_owned(),
+        None,
+        fake_rid(2194),
+        true,
+        Some(projection),
+    );
+    registration.activate();
+    registration.bind("sdk-refused".to_owned());
+
+    apply_send_completion_observation_and_handoff(
+        &coordinator,
+        &ingress,
+        key.room_id(),
+        SendCompletionObservation::SendError {
+            sdk_transaction_id: "sdk-refused".to_owned(),
+            diagnostic: SendFailureDiagnostic {
+                reason: "http",
+                recoverable: false,
+                kind: TimelineFailureKind::Forbidden,
+            },
+        },
+    );
+
+    let terminal = terminal_rx.try_recv().expect("the refusal is a terminal");
+    assert!(
+        terminal.action.is_some(),
+        "the composer must settle at once, not after a deadline"
+    );
+    let failure = terminal.failure.expect("the refusal answers its request");
+    assert_eq!(failure.request_id, fake_rid(2194));
+    assert_eq!(
+        failure.failure,
+        CoreFailure::TimelineOperationFailed {
+            kind: TimelineFailureKind::Forbidden,
+        }
+    );
+    assert!(
+        coordinator
+            .lock()
+            .expect("coordinator")
+            .projections_for_key(&key)
+            .is_empty(),
+        "a terminal refusal leaves no Not sent row"
     );
 }

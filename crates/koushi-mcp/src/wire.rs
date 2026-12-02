@@ -47,6 +47,9 @@ pub enum ErrorCode {
     /// window). The message leads with the reason token; the caller starts a
     /// fresh baseline instead of assuming nothing happened.
     ResyncRequired,
+    /// The homeserver did not answer within the call's send budget. The
+    /// outcome is unknown; retrying with the same `client_request_id` is safe.
+    Timeout,
     /// An unexpected internal failure; no detail crosses the boundary.
     Internal,
 }
@@ -66,6 +69,7 @@ impl ErrorCode {
             Self::Conflict => "conflict",
             Self::Unsupported => "unsupported",
             Self::ResyncRequired => "resync_required",
+            Self::Timeout => "timeout",
             Self::Internal => "internal",
         }
     }

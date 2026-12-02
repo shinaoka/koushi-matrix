@@ -145,6 +145,8 @@ fn send_message_describes_its_attachment_contract() {
         "absolute local file paths",
         "attachments permission",
         "caption",
+        "homeserver_refused",
+        "send_unanswered",
     ] {
         assert!(tool.description.contains(phrase), "{phrase}");
     }
