@@ -4378,9 +4378,12 @@ fn only_the_manager_owned_resolved_failures_seed_a_replacement_actor() {
 }
 
 #[test]
-fn a_terminal_refusal_answers_its_request_and_drops_the_not_sent_row() {
+fn a_terminal_refusal_answers_its_request_with_its_kind() {
     // #2194: a homeserver refusal is the request's answer, delivered with its
-    // typed kind, and a non-recoverable terminal leaves no phantom row.
+    // typed kind instead of waiting for the deadline. This test covers only the
+    // coordinator's handoff; the refused item itself is not removed — it stays
+    // as a Not sent row, which `a_terminal_refusal_leaves_a_resendable_not_sent_row`
+    // asserts from the rows the actor publishes.
     let coordinator = SharedSendCompletionCoordinator::default();
     let (ingress, mut terminal_rx) = TimelineSendTerminalIngress::channel();
     let key = room_key();
@@ -4434,13 +4437,5 @@ fn a_terminal_refusal_answers_its_request_and_drops_the_not_sent_row() {
         CoreFailure::TimelineOperationFailed {
             kind: TimelineFailureKind::Forbidden,
         }
-    );
-    assert!(
-        coordinator
-            .lock()
-            .expect("coordinator")
-            .projections_for_key(&key)
-            .is_empty(),
-        "a terminal refusal leaves no Not sent row"
     );
 }

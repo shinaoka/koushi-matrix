@@ -466,7 +466,7 @@ Two failures look similar and mean different things:
 | `room_not_found` | The room is unknown to that account or you have left it. | List rooms again and use a room id the account is joined to. |
 | `event_not_found` | The event id is unknown to the room. | Re-run `search_messages` for a current event id. |
 | `not_permitted` with reason `send_not_admitted` | Koushi is showing "Sending is unavailable until Secure Backup is ready." Every tool that writes to a room is refused until it is. | Wait until Secure Backup is ready (or the homeserver is reachable), then retry. |
-| `not_permitted` with reason `homeserver_refused` | The homeserver refused the message (403 Forbidden), so nothing was posted. | Check that the account may post in that room; do not retry the same refused message. |
+| `not_permitted` with reason `homeserver_refused` | The homeserver refused the message (403 Forbidden), so nothing was posted. The refused text stays in the room as a "Not sent" row the user can resend or delete. | Check that the account may post in that room; do not retry the same refused message from here. |
 | `timeout` with reason `send_unanswered` | The homeserver did not answer the send before the call's budget expired, so it may still complete. | Check the room before retrying; if you retry, reuse the same `client_request_id` so the send is not duplicated. |
 | `not_permitted` with reason `not_author` | The target message was sent by another account. | Only your own messages can be edited or deleted. |
 | `unsupported` with reason `not_a_message` | The event id names a state event or another non-message event. | Use a message event id from `read_room_messages` or `search_messages`. |

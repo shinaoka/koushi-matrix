@@ -277,6 +277,7 @@ mod tests {
             ErrorCode::EventNotFound,
             ErrorCode::AttachmentTooLarge,
             ErrorCode::Busy,
+            ErrorCode::Timeout,
             ErrorCode::Conflict,
             ErrorCode::Unsupported,
             ErrorCode::Internal,
