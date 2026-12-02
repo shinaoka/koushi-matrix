@@ -1384,6 +1384,112 @@ pub(crate) fn handle_room_marked_as_read_failed(
     vec![AppEffect::EmitUiEvent(UiEvent::ErrorChanged)]
 }
 
+pub(crate) fn handle_room_and_threads_marked_as_read_requested(
+    state: &mut AppState,
+    request_id: u64,
+    room_id: String,
+) -> Vec<AppEffect> {
+    if !is_session_ready(state) || !room_exists(state, &room_id) {
+        return Vec::new();
+    }
+
+    let _ = request_id;
+    vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
+}
+
+/// #2216: settle a room-wide read only while the room list still shows the
+/// boundary the command wrote. A later remote event keeps its counts; the
+/// server-side manual unread flag is cleared either way because sending the
+/// read receipts clears it in the SDK.
+pub(crate) fn handle_room_and_threads_marked_as_read_succeeded(
+    state: &mut AppState,
+    request_id: u64,
+    room_id: String,
+    boundary_event_id: Option<String>,
+) -> Vec<AppEffect> {
+    if !has_session_projection_context(state) || !room_exists(state, &room_id) {
+        return Vec::new();
+    }
+
+    let _ = request_id;
+    let list_shows_boundary = state
+        .rooms
+        .iter()
+        .find(|room| room.room_id == room_id)
+        .is_some_and(|room| match boundary_event_id.as_deref() {
+            Some(boundary_event_id) => {
+                room.latest_event
+                    .as_ref()
+                    .map(|latest| latest.event_id.as_str())
+                    == Some(boundary_event_id)
+            }
+            None => room.latest_event.is_none(),
+        });
+
+    let mut room_list_changed = false;
+    if let Some(room) = state.rooms.iter_mut().find(|room| room.room_id == room_id) {
+        if room.marked_unread {
+            room.marked_unread = false;
+            room_list_changed = true;
+        }
+        if list_shows_boundary {
+            let counts_changed = room.unread_count > 0
+                || room.notification_count > 0
+                || room.highlight_count > 0
+                || room.thread_unread_count > 0
+                || room.thread_highlight_count > 0;
+            room.unread_count = 0;
+            room.notification_count = 0;
+            room.highlight_count = 0;
+            let activity = RoomReadActivity::of(room);
+            state
+                .locally_read_activity
+                .insert(room_id.clone(), activity);
+            room_list_changed |= counts_changed;
+        }
+    }
+
+    let threads_list_changed =
+        list_shows_boundary && super::thread::clear_room_thread_unread(state, &room_id);
+    room_list_changed |= threads_list_changed;
+    if room_list_changed {
+        recompute_room_list_projection(state);
+    }
+
+    // #1803: the room-wide read moves the same attention counts as the
+    // main-timeline read, so the candidate and native badge settle here too.
+    let (native_attention_changed, native_attention_diagnostic) =
+        super::native_attention::recompute_native_attention_from_rooms(
+            state,
+            crate::state::NativeAttentionObservationKind::InitialSync,
+        );
+    let mut effects = vec![
+        AppEffect::EmitUiEvent(UiEvent::RoomListChanged),
+        native_attention_diagnostic,
+    ];
+    if threads_list_changed {
+        effects.push(AppEffect::EmitUiEvent(UiEvent::ThreadsListChanged));
+    }
+    if native_attention_changed {
+        effects.push(AppEffect::EmitUiEvent(UiEvent::NativeAttentionChanged));
+    }
+    effects
+}
+
+pub(crate) fn handle_room_and_threads_marked_as_read_failed(
+    state: &mut AppState,
+    request_id: u64,
+    room_id: String,
+    kind: OperationFailureKind,
+) -> Vec<AppEffect> {
+    if !has_session_projection_context(state) || !room_exists(state, &room_id) {
+        return Vec::new();
+    }
+
+    let _ = (request_id, kind);
+    vec![AppEffect::EmitUiEvent(UiEvent::ErrorChanged)]
+}
+
 pub(crate) fn handle_room_marked_as_unread_requested(
     state: &mut AppState,
     request_id: u64,

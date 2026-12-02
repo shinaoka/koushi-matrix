@@ -999,6 +999,20 @@ pub enum AppAction {
         room_id: String,
         kind: OperationFailureKind,
     },
+    RoomAndThreadsMarkedAsReadRequested {
+        request_id: u64,
+        room_id: String,
+    },
+    RoomAndThreadsMarkedAsReadSucceeded {
+        request_id: u64,
+        room_id: String,
+        boundary_event_id: Option<String>,
+    },
+    RoomAndThreadsMarkedAsReadFailed {
+        request_id: u64,
+        room_id: String,
+        kind: OperationFailureKind,
+    },
     RoomMarkedAsUnreadRequested {
         request_id: u64,
         room_id: String,

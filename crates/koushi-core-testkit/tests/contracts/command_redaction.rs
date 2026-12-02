@@ -616,6 +616,10 @@ fn mark_room_as_read_and_unread_commands_are_correlated_and_ready_gated() {
         room_id: "!room:example.test".to_owned(),
         unread: true,
     });
+    let all = CoreCommand::Room(RoomCommand::MarkRoomAndThreadsAsRead {
+        request_id,
+        room_id: "!room:example.test".to_owned(),
+    });
 
     assert_eq!(read.request_id(), request_id);
     assert!(
@@ -637,4 +641,13 @@ fn mark_room_as_read_and_unread_commands_are_correlated_and_ready_gated() {
     assert!(!debug.contains("!room:example.test"));
     assert!(debug.contains("RoomId(..)"));
     assert!(debug.contains("unread: true"));
+
+    assert_eq!(all.request_id(), request_id);
+    assert!(
+        all.requires_ready_session(),
+        "mark all read command requires a ready session"
+    );
+    let debug = format!("{all:?}");
+    assert!(!debug.contains("!room:example.test"));
+    assert!(debug.contains("RoomId(..)"));
 }

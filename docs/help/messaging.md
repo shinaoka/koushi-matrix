@@ -15,6 +15,17 @@ are **Enter sends** and the platform modifier plus Enter. The keyboard page
 lists the current platform's shortcuts. Confirming an IME candidate is separate
 from sending the composed message.
 
+## Read who sent a message
+
+Each message names its sender above the text, and the colored initial of that
+row's avatar is taken from the same name. A person who has not set a display
+name is shown by their Matrix account name — the part of their user ID before
+the colon, so `@builder-bot:example.com` appears as `builder-bot` — never as a
+blank line or a raw `@user:server` ID. A name you set as an alias for that
+person takes precedence over the account name. Select the name to open the
+person's profile, which shows the full Matrix ID. The same rule names people in
+a reply quote, a thread summary, the Threads list, and a notification.
+
 ## Format a message
 
 Select text in a composer and use one of the formatting buttons under it —

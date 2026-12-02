@@ -60,6 +60,7 @@ describe("DesktopApi command contract", () => {
         "importLegacySettings",
         "updateNavigationPreference",
         "loadSpaceChildren",
+        "markRoomAndThreadsAsRead",
         "dismissEventNavigationFailure",
         "dismissUnverifiedOwnSessionsAlert",
         "historyExportTimeZone",

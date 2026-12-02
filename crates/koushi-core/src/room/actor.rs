@@ -1330,6 +1330,12 @@ impl RoomActor {
             } => {
                 Box::pin(self.handle_mark_room_as_read(request_id, room_id, event_id)).await;
             }
+            RoomCommand::MarkRoomAndThreadsAsRead {
+                request_id,
+                room_id,
+            } => {
+                Box::pin(self.handle_mark_room_and_threads_as_read(request_id, room_id)).await;
+            }
             RoomCommand::MarkRoomAsUnread {
                 request_id,
                 room_id,

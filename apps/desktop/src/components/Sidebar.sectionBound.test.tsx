@@ -212,6 +212,23 @@ describe("sidebar section bound", () => {
     expect(document.activeElement).toBe(document.body);
   });
 
+  it("offers the conversation-wide read action for a thread-only unread row (#2216)", () => {
+    const snapshot = boundedSnapshot(1);
+    const row = snapshot.sidebar.sections.rooms[0];
+    row.unread_count = 0;
+    row.main_unread_count = 0;
+    row.thread_unread_count = 4;
+    row.display_count = 4;
+    const props = sidebarProps();
+    render(<Sidebar snapshot={snapshot} {...props} />);
+
+    fireEvent.contextMenu(sectionRows("rooms")[0]);
+    expect(props.onOpenContextMenu).toHaveBeenCalledTimes(1);
+    const items = props.onOpenContextMenu.mock.calls[0]?.[2] as Array<{ id: string }>;
+    expect(items.map((item) => item.id)).toContain("markRoomAndThreadsAsRead");
+    expect(items.map((item) => item.id)).not.toContain("markRoomAsRead");
+  });
+
   it("shows no control for a section at or below the bound", () => {
     render(<Sidebar snapshot={boundedSnapshot(5)} {...sidebarProps()} />);
 

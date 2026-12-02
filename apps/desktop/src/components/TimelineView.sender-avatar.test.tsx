@@ -58,6 +58,49 @@ describe("TimelineView sender avatars", () => {
     expect(onOpenSenderProfile).not.toHaveBeenCalled();
   });
 
+  test("renders the Rust-projected account name for a sender with no display name (#2215)", () => {
+    const onOpenSenderProfile = vi.fn();
+    const store = applyTimelineEvent(createTimelineStore(), {
+      InitialItems: {
+        request_id: null,
+        key: KEY,
+        generation: 1,
+        items: [
+          {
+            ...message("$account-name", "No display name"),
+            sender: "@builder-bot:example.invalid",
+            sender_label: "builder-bot"
+          }
+        ]
+      }
+    });
+
+    render(
+      <TimelineStoreContext.Provider value={{ store, setStore: vi.fn() }}>
+        <TimelineView
+          timelineKey={KEY}
+          roomId="!room:example.invalid"
+          transport={baseTransport({})}
+          onReply={vi.fn()}
+          onOpenSenderProfile={onOpenSenderProfile}
+        />
+      </TimelineStoreContext.Provider>
+    );
+
+    // The header and the fallback avatar use the projected account name, not
+    // the localized unknown-user placeholder.
+    expect(screen.getByText("builder-bot", { selector: "button.sender" })).toBeTruthy();
+    expect(document.querySelector(".avatar-fallback")?.textContent).toBe("B");
+    expect(screen.queryByText("Unknown user", { selector: "button.sender" })).toBeNull();
+
+    // Profile still targets the full Matrix id, not the label.
+    fireEvent.click(screen.getByRole("button", { name: "Open profile for builder-bot" }));
+    expect(onOpenSenderProfile).toHaveBeenCalledWith(
+      "!room:example.invalid",
+      "@builder-bot:example.invalid"
+    );
+  });
+
   test("keeps continuation sender profiles interactive outside compact density and matches typography", () => {
     const onOpenSenderProfile = vi.fn();
     const store = applyTimelineEvent(createTimelineStore(), {
@@ -107,7 +150,7 @@ describe("TimelineView sender avatars", () => {
       </TimelineStoreContext.Provider>
     );
     expect(screen.getAllByRole("button", { name: "Open profile for Other Person" })).toHaveLength(1);
-    expect(screen.getAllByText("Other Person", { selector: "span.sender" })).toHaveLength(1);
+    expect(screen.getAllByText("Other Person", { selector: "button.sender" })).toHaveLength(1);
   });
 
   // Issue #959: the thread pane renders the same senders as the room timeline,

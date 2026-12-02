@@ -46,7 +46,8 @@ function editor(surface: "profile" | "timeline", onSave: (id: string, alias: str
     </TimelineStoreContext.Provider>);
     const row = screen.getByText("Synthetic message").closest("article")!;
     fireEvent.click(within(row).getByRole("button", { name: "Message actions" }));
-    fireEvent.click(within(row).getByRole("menuitem", { name: "Set alias for Unknown user" }));
+    // #2212: the menu is drawn in the body-level floating layer, not inside the row.
+    fireEvent.click(screen.getByRole("menuitem", { name: "Set alias for Unknown user" }));
   }
   return screen.getByRole("textbox", { name: "Alias" });
 }

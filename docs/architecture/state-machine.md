@@ -1189,6 +1189,17 @@ stateDiagram-v2
   SDK confirms the read marker, and a confirmed main-scope read boundary settles
   the room's main counters earlier (see
   [room-list settlement](#room-list-settlement)).
+- The explicit room-wide **Mark all as read** (#2216) resolves the room's latest
+  remote event in Rust, without opening the room, and sends the same private
+  fully-read marker plus private receipt pair `mark_room_as_read` sends at that
+  event. The receipt is deliberately unthreaded: per the Matrix spec it covers
+  earlier events in the main timeline and in every thread, which is the only way
+  to read a thread with no local cache. A room whose latest event is not a
+  remote event only clears the manual unread flag.
+  `RoomAndThreadsMarkedAsReadSucceeded` carries the written boundary and settles
+  the room's main counters and every observed per-root thread-unread entry only
+  while the room list still shows that boundary event; a list that moved on
+  keeps its counts. A failed write changes no counter.
 - Requested mark-read/unread actions are accepted only for known rooms in a
   Ready session and emit `RoomListChanged`.
 
@@ -4108,9 +4119,12 @@ stateDiagram-v2
 - Timeline CoreEvents preserve raw sender MXIDs only as identity fields.
   `CoreConnection` projects `TimelineItem.sender_label`,
   `ReplyQuote.sender_label`, and `ThreadSummaryDto.latest_sender_label` from
-  the latest Rust `AppState.profile` before events reach consumers. Timeline
-  GUI surfaces render those label fields; they must not display raw sender ids
-  except as explicit identity/debug/source data.
+  the latest Rust `AppState.profile` before events reach consumers. The label
+  falls back to the Matrix account name (the user-id localpart, else the full
+  id) when no alias or display name resolves, so a known sender is not shown as
+  an unknown user. Timeline GUI surfaces render those label fields; they must
+  not display raw sender ids except as explicit identity/debug/source data, and
+  they must not synthesize the account-name fallback themselves.
 - When `ProfileChanged` follows a profile or local-alias transition, the core
   runtime emits a keyless `TimelineEvent::DisplayLabelsUpdated` containing
   Rust-resolved `user_id -> display_label` patches. Timeline stores may apply

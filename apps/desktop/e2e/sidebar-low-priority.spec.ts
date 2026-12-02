@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { DesktopSnapshot, RoomListItem } from "../src/domain/types";
 import { t } from "../src/i18n/messages";
 import { pushDelta, pushSnapshot } from "./support/stateUpdates";
@@ -37,6 +37,17 @@ function row(room_id: string, display_name: string, unread: number): RoomListIte
 
 function lowPriority(item: RoomListItem): RoomListItem {
   return { ...item, tags: { favourite: null, low_priority: { order: null } } };
+}
+
+async function badgePaint(locator: Locator, token: string) {
+  return locator.evaluate((node, token) => {
+    const probe = document.createElement("span");
+    probe.style.backgroundColor = `var(${token})`;
+    document.body.append(probe);
+    const expected = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return { actual: getComputedStyle(node).backgroundColor, expected };
+  }, token);
 }
 
 const PLAIN = row("!plain:example.invalid", "Plain Room", 5);
@@ -127,9 +138,31 @@ test("a tag change moves a conversation only when the Rust snapshot says so", as
   await expect(low.locator(".room-name")).toHaveText(["Quiet Room"]);
   await expect(rooms.locator(".section-unread-count")).toHaveText("5");
   await expect(low.locator(".section-unread-count")).toHaveCount(0);
-  await expect(low.getByRole("button", { name: "Quiet Room" }).locator(".room-count")).toHaveText(
-    "8"
+  const lowBadge = low.getByRole("button", { name: "Quiet Room" }).locator(".room-count");
+  await expect(lowBadge).toHaveText("8");
+  await expect(lowBadge).toHaveAttribute("data-priority", "low");
+  await expect(lowBadge).toHaveAttribute(
+    "title",
+    t("room.lowPriorityUnreadBreakdown", { main: 8, threads: 0 })
   );
+  const regularBadge = rooms.getByRole("button", { name: "Plain Room" }).locator(".room-count");
+  await expect(regularBadge).not.toHaveAttribute("data-priority", "low");
+  await expect(regularBadge).toHaveAttribute(
+    "title",
+    t("room.unreadBreakdown", { main: 5, threads: 0 })
+  );
+  // The tone follows the Rust tag in both themes: neutral for low priority,
+  // the shared danger token for a regular conversation.
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    const lowPaint = await badgePaint(lowBadge, "--text-muted");
+    expect(lowPaint.actual).toBe(lowPaint.expected);
+    expect(lowPaint.actual).not.toBe("rgba(0, 0, 0, 0)");
+    const regularPaint = await badgePaint(regularBadge, "--danger");
+    expect(regularPaint.actual).toBe(regularPaint.expected);
+    expect(lowPaint.actual).not.toBe(regularPaint.actual);
+  }
+  await page.emulateMedia({ colorScheme: "light" });
 
   // Search still reaches the low-priority row, so no global "no matches".
   const filter = page.getByRole("searchbox", { name: /filter/i });

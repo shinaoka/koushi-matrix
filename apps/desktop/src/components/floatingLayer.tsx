@@ -390,6 +390,45 @@ export function floatingPlacementStyle(
     : { left: `${resolved.left}px`, top: `${resolved.top}px` };
 }
 
+/// The destination list (#2078, #2209): a column wide enough for a room name, as
+/// tall as the space its anchor leaves, and scrollable past that. The cap is what
+/// a large window is allowed to use; a side counts as roomy from
+/// `FORWARD_LIST_COMFORTABLE_BLOCK_SIZE_PX`, so an anchor near the bottom edge
+/// opens the list upwards instead of showing three rows of it.
+export const FORWARD_LIST_INLINE_SIZE_PX = 240;
+export const FORWARD_LIST_PREFERRED_BLOCK_SIZE_PX = 640;
+export const FORWARD_LIST_COMFORTABLE_BLOCK_SIZE_PX = 240;
+
+/**
+ * Position a scrolling list at a resolved placement (#2078, #2209, #2212).
+ *
+ * The list is content-sized (a shorter list must not draw an empty box), so an
+ * `above` box anchors its block-end edge: the resolver's `top` assumes a box
+ * exactly `blockSize` tall and would otherwise float a short list far away from
+ * the item that opened it. The titlebar-safe and viewport clamping stay in the
+ * resolver; this only pins the edge that must not move. The size is written as
+ * `max-block-size`, so the list scrolls its own rows past the room the anchor
+ * leaves.
+ */
+export function anchoredListStyle(
+  resolved: FloatingPlacementResult | null,
+): CSSProperties | undefined {
+  if (!resolved) {
+    // Not hidden: the layer resolves the placement in a layout effect, so the
+    // first commit never reaches the screen, and a hidden panel cannot take the
+    // focus that opening it asks for.
+    return undefined;
+  }
+  return {
+    inlineSize: `${resolved.inlineSize}px`,
+    left: `${resolved.left}px`,
+    maxBlockSize: `${resolved.blockSize}px`,
+    ...(resolved.placement === "above"
+      ? { bottom: `${window.innerHeight - (resolved.top + resolved.blockSize)}px` }
+      : { top: `${resolved.top}px` }),
+  };
+}
+
 /**
  * The box a pinned (dragged) panel draws: the caller's size narrowed to the
  * layer bounds and to the edges the drag holds still.
