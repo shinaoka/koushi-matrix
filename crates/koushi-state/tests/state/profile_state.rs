@@ -294,15 +294,101 @@ fn optional_people_facing_label_preserves_precedence_without_mxid_fallback() {
         .as_deref(),
         Some("Own Name")
     );
+    // #2215: a known sender is never anonymous; the people-facing label is
+    // the Matrix account name, never the full user id.
     assert_eq!(
         resolve_optional_user_display_name(
             &profiles,
             "@unknown:example.invalid",
             None,
             Some("@me:example.invalid"),
-        ),
-        None
+        )
+        .as_deref(),
+        Some("unknown")
     );
+}
+
+/// #2215: with no usable display name the timeline sender label is the Matrix
+/// account name (the user-id localpart), not the full `@user:server` id and not
+/// an empty label. A real display name or a local alias still wins, and a value
+/// that carries no usable identity keeps the localized placeholder.
+#[test]
+fn timeline_sender_label_falls_back_to_matrix_account_name() {
+    let mut profiles = ready_state().profile;
+    profiles.own.display_name = Some("Own Name".to_owned());
+    profiles.users.insert(
+        "@empty-name:example.invalid".to_owned(),
+        UserProfile {
+            user_id: "@empty-name:example.invalid".to_owned(),
+            display_name: Some(String::new()),
+            display_label: String::new(),
+            original_display_label: String::new(),
+            mention_search_terms: Vec::new(),
+            avatar: None,
+        },
+    );
+    profiles.users.insert(
+        "@absent-name:example.invalid".to_owned(),
+        UserProfile {
+            user_id: "@absent-name:example.invalid".to_owned(),
+            display_name: None,
+            display_label: String::new(),
+            original_display_label: String::new(),
+            mention_search_terms: Vec::new(),
+            avatar: None,
+        },
+    );
+    profiles.local_aliases.insert(
+        "@aliased:example.invalid".to_owned(),
+        "Local Alias".to_owned(),
+    );
+
+    let label = |user_id: &str, upstream: Option<&str>| {
+        resolve_optional_user_display_name(
+            &profiles,
+            user_id,
+            upstream,
+            Some("@me:example.invalid"),
+        )
+    };
+
+    // Absent display name: no cached profile and no upstream name.
+    assert_eq!(
+        label("@uncached:example.invalid", None).as_deref(),
+        Some("uncached")
+    );
+    // Cached profile whose display name is absent or an empty string.
+    assert_eq!(
+        label("@absent-name:example.invalid", None).as_deref(),
+        Some("absent-name")
+    );
+    assert_eq!(
+        label("@empty-name:example.invalid", None).as_deref(),
+        Some("empty-name")
+    );
+    // An empty or blank upstream display name is not usable either.
+    assert_eq!(
+        label("@upstream-empty:example.invalid", Some("")).as_deref(),
+        Some("upstream-empty")
+    );
+    assert_eq!(
+        label("@upstream-blank:example.invalid", Some("   ")).as_deref(),
+        Some("upstream-blank")
+    );
+    // A real display name and a local alias keep their precedence unchanged.
+    assert_eq!(
+        label("@named:example.invalid", Some("Member One")).as_deref(),
+        Some("Member One")
+    );
+    assert_eq!(
+        label("@aliased:example.invalid", Some("Room Name")).as_deref(),
+        Some("Local Alias")
+    );
+    // No usable sender identity keeps the localized unknown-user placeholder.
+    assert_eq!(label("", None), None);
+    assert_eq!(label("   ", None), None);
+    assert_eq!(label("not-a-matrix-user-id", None), None);
+    assert_eq!(label("@localpart-only", None), None);
 }
 
 #[test]
@@ -1082,11 +1168,14 @@ fn typing_user_labels_follow_profile_and_local_alias_updates_without_mxid_fallba
         vec![
             koushi_state::LiveTypingUser {
                 user_id: "@bob:localhost".to_owned(),
-                display_label: None,
+                // #2215: a known user with no profile yet is named by the
+                // Matrix account name, never the full user id or an empty
+                // label.
+                display_label: Some("bob".to_owned()),
             },
             koushi_state::LiveTypingUser {
                 user_id: "@unknown:localhost".to_owned(),
-                display_label: None,
+                display_label: Some("unknown".to_owned()),
             },
         ]
     );

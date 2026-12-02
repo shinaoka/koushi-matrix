@@ -159,4 +159,47 @@ describe("TimelineView sender avatars", () => {
       expect(onStartDirectMessage).toHaveBeenCalledWith("@other:example.invalid", "Other Person");
     }
   );
+
+  // #2215: Rust projects the Matrix account name (the user-id localpart) when a
+  // sender has no display name. The row header and its fallback avatar use that
+  // projected name, and Profile still targets the original Matrix ID.
+  test("renders the projected account name on the sender header and fallback avatar", () => {
+    const onOpenSenderProfile = vi.fn();
+    const store = applyTimelineEvent(createTimelineStore(), {
+      InitialItems: {
+        request_id: null,
+        key: KEY,
+        generation: 1,
+        items: [
+          {
+            ...message("$account-name", "From an unnamed sender"),
+            sender: "@builder-bot:example.invalid",
+            sender_label: "builder-bot"
+          }
+        ]
+      }
+    });
+
+    const { container } = render(
+      <TimelineStoreContext.Provider value={{ store, setStore: vi.fn() }}>
+        <TimelineView
+          timelineKey={KEY}
+          roomId="!room:example.invalid"
+          transport={baseTransport({})}
+          onReply={vi.fn()}
+          onOpenSenderProfile={onOpenSenderProfile}
+        />
+      </TimelineStoreContext.Provider>
+    );
+
+    expect(screen.getByText("builder-bot", { selector: ".sender" })).toBeTruthy();
+    expect(container.querySelector(".avatar-fallback")?.textContent).toBe("B");
+    expect(screen.queryByText("Unknown user")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Open profile for builder-bot" }));
+    expect(onOpenSenderProfile).toHaveBeenCalledWith(
+      "!room:example.invalid",
+      "@builder-bot:example.invalid"
+    );
+  });
 });

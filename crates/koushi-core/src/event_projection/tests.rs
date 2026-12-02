@@ -995,12 +995,13 @@ fn derive_display_label_updates_resolves_from_profile_state() {
         .expect("alice in updates");
     assert_eq!(alice.display_label, "Alice Alias");
 
-    // Bob: alias is empty -> falls through to MXID since no upstream
+    // Bob: alias is empty -> falls through to the Matrix account name, never
+    // the full user id (#2215).
     let bob = updates
         .iter()
         .find(|u| u.user_id == "@bob:example.invalid")
         .expect("bob in updates");
-    assert_eq!(bob.display_label, "@bob:example.invalid");
+    assert_eq!(bob.display_label, "bob");
 
     // Carol: upstream display_name in users, no alias -> label = upstream
     let carol = updates
@@ -1044,7 +1045,150 @@ fn derive_display_label_updates_resolves_from_profile_state() {
         .iter()
         .find(|u| u.user_id == "@unknown:example.invalid")
         .expect("additional user id in updates");
-    assert_eq!(unknown.display_label, "@unknown:example.invalid");
+    assert_eq!(unknown.display_label, "unknown");
+}
+
+fn timeline_item_with_sender(
+    event_id: &str,
+    sender: &str,
+    sender_label: Option<&str>,
+) -> TimelineItem {
+    let mut item = timeline_item_fixture(event_id, false);
+    item.sender = Some(sender.to_owned());
+    item.sender_label = sender_label.map(str::to_owned);
+    item
+}
+
+/// #2215: the timeline sender DTO carries the Matrix account name (the user-id
+/// localpart) when the sender's display name is missing or empty, and keeps a
+/// real display name unchanged. A reply quote, thread summary and reaction
+/// preview use the same resolver, so they carry the same label.
+#[test]
+fn timeline_sender_labels_fall_back_to_matrix_account_name() {
+    let mut state = AppState::default();
+    state.profile.users.insert(
+        "@empty-name:example.invalid".to_owned(),
+        koushi_state::UserProfile {
+            user_id: "@empty-name:example.invalid".to_owned(),
+            display_name: Some(String::new()),
+            display_label: String::new(),
+            original_display_label: String::new(),
+            mention_search_terms: Vec::new(),
+            avatar: None,
+        },
+    );
+    let key = TimelineKey::room(
+        AccountKey("@me:example.invalid".to_owned()),
+        "!room:example.invalid",
+    );
+
+    let mut empty = timeline_item_with_sender(
+        "$empty:example.invalid",
+        "@empty-name:example.invalid",
+        Some(""),
+    );
+    empty.reply_quote = Some(koushi_state::ReplyQuote {
+        event_id: "$quoted:example.invalid".to_owned(),
+        sender: Some("@empty-name:example.invalid".to_owned()),
+        sender_label: None,
+        body_preview: Some("quoted body".to_owned()),
+        formatted: None,
+        mentioned_user_ids: Vec::new(),
+        media: None,
+        permalink: None,
+        can_open: true,
+        state: koushi_state::ReplyQuoteState::Ready,
+    });
+    empty.thread_summary = Some(ThreadSummaryDto {
+        reply_count: 1,
+        latest_event_id: Some("$reply:example.invalid".to_owned()),
+        latest_sender: Some("@empty-name:example.invalid".to_owned()),
+        latest_sender_label: Some(String::new()),
+        latest_body_preview: Some("reply body".to_owned()),
+        latest_timestamp_ms: Some(2),
+        unread_count: 0,
+    });
+    empty.reactions.push(koushi_protocol::event::ReactionGroup {
+        key: "👍".to_owned(),
+        count: 1,
+        reacted_by_me: false,
+        my_reaction_event_id: None,
+        sender_preview: vec![koushi_protocol::event::ReactionSender {
+            user_id: "@empty-name:example.invalid".to_owned(),
+            display_label: None,
+        }],
+    });
+    let absent = timeline_item_with_sender(
+        "$absent:example.invalid",
+        "@absent-name:example.invalid",
+        None,
+    );
+    let named = timeline_item_with_sender(
+        "$named:example.invalid",
+        "@named:example.invalid",
+        Some("Member One"),
+    );
+
+    let mut event = TimelineEvent::InitialItems {
+        request_id: None,
+        cause_request_id: None,
+        key: key.clone(),
+        actor_generation: 0,
+        generation: TimelineGeneration(0),
+        items: vec![empty, absent, named],
+    };
+    project_timeline_event_display_labels(&mut event, &state);
+
+    let TimelineEvent::InitialItems { items, .. } = &event else {
+        panic!("expected InitialItems");
+    };
+    assert_eq!(items[0].sender_label.as_deref(), Some("empty-name"));
+    assert_eq!(
+        items[0]
+            .reply_quote
+            .as_ref()
+            .and_then(|quote| quote.sender_label.as_deref()),
+        Some("empty-name")
+    );
+    assert_eq!(
+        items[0]
+            .thread_summary
+            .as_ref()
+            .and_then(|summary| summary.latest_sender_label.as_deref()),
+        Some("empty-name")
+    );
+    assert_eq!(
+        items[0].reactions[0].sender_preview[0]
+            .display_label
+            .as_deref(),
+        Some("empty-name")
+    );
+    assert_eq!(items[1].sender_label.as_deref(), Some("absent-name"));
+    assert_eq!(items[2].sender_label.as_deref(), Some("Member One"));
+
+    // A later diff for an existing row applies the same fallback.
+    let updated = timeline_item_with_sender(
+        "$absent:example.invalid",
+        "@absent-name:example.invalid",
+        None,
+    );
+    let mut diff_event = TimelineEvent::ItemsUpdated {
+        key,
+        generation: TimelineGeneration(1),
+        batch_id: koushi_protocol::ids::TimelineBatchId(1),
+        diffs: vec![TimelineDiff::Set {
+            index: 0,
+            item: updated,
+        }],
+    };
+    project_timeline_event_display_labels(&mut diff_event, &state);
+    let TimelineEvent::ItemsUpdated { diffs, .. } = &diff_event else {
+        panic!("expected ItemsUpdated");
+    };
+    let TimelineDiff::Set { item, .. } = &diffs[0] else {
+        panic!("expected Set diff");
+    };
+    assert_eq!(item.sender_label.as_deref(), Some("absent-name"));
 }
 #[test]
 fn media_download_events_redact_routing_and_source_ref_in_debug() {

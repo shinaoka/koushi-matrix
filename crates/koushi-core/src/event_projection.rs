@@ -2,10 +2,7 @@ use koushi_protocol::event::{
     RoomEvent, TimelineDiff, TimelineDisplayLabelUpdate, TimelineEvent, TimelineItem,
     TimelineItemId, TimelineMessageActions, TimelineMessageSource,
 };
-use koushi_state::{
-    AppState, ProfileState, SessionState, resolve_optional_user_display_name,
-    resolve_user_display_name,
-};
+use koushi_state::{AppState, ProfileState, SessionState, resolve_optional_user_display_name};
 
 pub(crate) fn timeline_projection_own_user_id(state: &AppState) -> Option<&str> {
     match &state.session {
@@ -131,7 +128,11 @@ pub(crate) fn derive_display_label_updates_for_user_ids<'a>(
         }
         updates.push(TimelineDisplayLabelUpdate {
             user_id: user_id.to_owned(),
-            display_label: resolve_user_display_name(profile, user_id, None, own_user_id),
+            // The keyless relabel patch carries the same resolver as the row
+            // projection, so an updated row keeps the account-name fallback
+            // (#2215) while a later display name or alias still wins.
+            display_label: resolve_optional_user_display_name(profile, user_id, None, own_user_id)
+                .unwrap_or_default(),
         });
     };
     for uid in user_ids {

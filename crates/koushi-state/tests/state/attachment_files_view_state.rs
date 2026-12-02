@@ -65,6 +65,15 @@ fn attachment(event_id: &str) -> AttachmentResult {
     }
 }
 
+/// `attachment` as the Rust projection stores it for a sender that has no
+/// display name: the row label falls back to the Matrix account name (#2215).
+fn projected_attachment(event_id: &str) -> AttachmentResult {
+    AttachmentResult {
+        sender_label: Some("user-a".to_owned()),
+        ..attachment(event_id)
+    }
+}
+
 #[test]
 fn default_files_view_is_closed() {
     let state = AppState::default();
@@ -137,7 +146,7 @@ fn files_view_query_succeeded_transitions_to_open_with_results() {
             scope: resolved_room_scope(),
             filter: filter(),
             sort: sort(),
-            items,
+            items: vec![projected_attachment("$event-a:example.invalid")],
             selected_event_id: None,
         }
     );
@@ -457,7 +466,7 @@ fn selection_changes_update_selected_attachment_id() {
             scope: resolved_room_scope(),
             filter: filter(),
             sort: sort(),
-            items: vec![attachment("$event-a:example.invalid")],
+            items: vec![projected_attachment("$event-a:example.invalid")],
             selected_event_id: Some("$event-a:example.invalid".to_owned()),
         }
     );
@@ -478,7 +487,7 @@ fn selection_changes_update_selected_attachment_id() {
             scope: resolved_room_scope(),
             filter: filter(),
             sort: sort(),
-            items: vec![attachment("$event-a:example.invalid")],
+            items: vec![projected_attachment("$event-a:example.invalid")],
             selected_event_id: None,
         }
     );

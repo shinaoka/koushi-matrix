@@ -1009,7 +1009,14 @@ npm --prefix apps/desktop run test -- --run src/components/TimelineView.live-sta
   thread-summary `latest_sender` remain raw identity fields; normal TimelineView
   display must use `sender_label`, `reply_quote.sender_label`, and
   `thread_summary.latest_sender_label` when present. Do not repair missing labels
-  in React by joining sender ids to `local_aliases`.
+  in React by joining sender ids to `local_aliases`. `resolve_optional_user_display_name`
+  (the producer of those labels, plus reaction sender previews, pinned-row sender
+  labels, typing users, and receipt readers) never synthesizes the full MXID as
+  display text: local alias, upstream/cached/own display name, then the Matrix
+  account name (user-id localpart, #2215), and `None` only for a value with no
+  usable localpart so React renders its localized unknown-user label. The same
+  fallback feeds `TimelineEvent::DisplayLabelsUpdated`, so a relabel never blanks
+  a row. The issue's row header and fallback avatar therefore share one label.
 - Existing timeline rows are relabeled through the keyless Rust
   `TimelineEvent::DisplayLabelsUpdated` patch stream after profile/alias changes.
   Frontend stores may match raw identity fields and apply the supplied labels

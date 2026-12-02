@@ -337,10 +337,14 @@ pub fn resolve_user_display_name(
     )
 }
 
-/// Resolve a people-facing label without ever synthesizing the Matrix user ID
-/// as display text. Identity/detail surfaces can keep using
-/// [`resolve_user_display_name`]; ordinary labels should use this helper and
-/// render their localized unknown-user fallback when it returns `None`.
+/// Resolve a people-facing label without ever synthesizing the full Matrix user
+/// ID as display text. A local alias, room/payload name, cached profile or own
+/// profile wins; a known sender with no usable display name then falls back to
+/// the Matrix account name (the user-id localpart, #2215), mirroring the SDK's
+/// `RoomMember::name()`. This returns `None` only when the value carries no
+/// usable sender identity, so callers render their localized unknown-user
+/// fallback then. Identity/detail surfaces can keep using
+/// [`resolve_user_display_name`] to show the whole Matrix ID.
 pub fn resolve_optional_user_display_name(
     profiles: &ProfileState,
     user_id: &str,
@@ -351,6 +355,10 @@ pub fn resolve_optional_user_display_name(
         .local_aliases
         .get(user_id)
         .map(String::as_str)
+        // A cleared alias is stored as an empty value; it must fall through to
+        // the display name and the account-name fallback, not label the row
+        // with an empty string.
+        .filter(|alias| !alias.trim().is_empty())
         .or_else(|| {
             upstream_display_name
                 .map(str::trim)
@@ -372,7 +380,17 @@ pub fn resolve_optional_user_display_name(
                 .map(str::trim)
                 .filter(|display_name| !display_name.is_empty())
         })
+        .or_else(|| matrix_account_name(user_id))
         .map(str::to_owned)
+}
+
+/// The people-facing Matrix account name: the localpart of a Matrix user id
+/// (`@builder-bot:example.invalid` -> `builder-bot`). Returns `None` when the
+/// value is not a Matrix user id with a localpart and server name, so callers
+/// keep their localized unknown-user label.
+fn matrix_account_name(user_id: &str) -> Option<&str> {
+    let (localpart, server_name) = user_id.trim().strip_prefix('@')?.split_once(':')?;
+    (!localpart.is_empty() && !server_name.is_empty()).then_some(localpart)
 }
 
 pub fn original_user_display_name(

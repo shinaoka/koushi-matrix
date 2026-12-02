@@ -1083,6 +1083,9 @@ async fn local_alias_clear_command_emits_target_display_label_update() {
 
     // Account hydration may publish unrelated events before this command's
     // result. Correlate by the required target, not an arbitrary event count.
+    // The cleared alias falls through to the account-name fallback (#2215), and
+    // the emission still carries the target even though the user is absent from
+    // profile.users.
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
         loop {
             let event = connection
@@ -1092,7 +1095,7 @@ async fn local_alias_clear_command_emits_target_display_label_update() {
             if let CoreEvent::Timeline(TimelineEvent::DisplayLabelsUpdated { labels }) = event
                 && labels
                     .iter()
-                    .any(|label| label.user_id == user_id && label.display_label == user_id)
+                    .any(|label| label.user_id == user_id && label.display_label == "unknown")
             {
                 assert_eq!(labels.len(), 1, "alias clear must publish only its target");
                 break;
