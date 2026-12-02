@@ -305,6 +305,24 @@ pub async fn mark_room_as_read(
 }
 
 #[tauri::command]
+pub async fn mark_room_and_threads_as_read(
+    account_tab_id: Option<String>,
+    room_id: String,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
+    let admission = submit_core_command_with_admission(
+        state.inner(),
+        CoreCommand::Room(RoomCommand::MarkRoomAndThreadsAsRead {
+            request_id,
+            room_id,
+        }),
+    )
+    .await?;
+    Ok(admission)
+}
+
+#[tauri::command]
 pub async fn mark_room_as_unread(
     account_tab_id: Option<String>,
     room_id: String,

@@ -32,10 +32,10 @@ function row(index: number): Record<string, unknown> {
         ? [
             {
               key: "🎉",
-              count: 40,
+              count: 80,
               reacted_by_me: false,
               my_reaction_event_id: null,
-              sender_preview: Array.from({ length: 40 }, (_, person) => ({
+              sender_preview: Array.from({ length: 80 }, (_, person) => ({
                 user_id: `@reactor-${person}:example.invalid`,
                 display_label: `Reactor ${person}`
               }))

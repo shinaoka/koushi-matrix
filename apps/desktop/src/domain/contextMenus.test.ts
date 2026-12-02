@@ -165,6 +165,19 @@ describe("context menu registry", () => {
       .map((item) => item.id)).toContain("markRoomAsRead");
   });
 
+  test("offers the conversation-wide read command independently of the main-timeline one (#2216)", () => {
+    const threadOnly = contextMenuItems({
+      kind: "room",
+      roomId: "!thread-only:example.invalid",
+      canMarkAllAsRead: true
+    }).map((item) => item.id);
+    expect(threadOnly).toContain("markRoomAndThreadsAsRead");
+    expect(threadOnly).not.toContain("markRoomAsRead");
+    expect(
+      contextMenuItems({ kind: "room", roomId: "!room:example.invalid" }).map((item) => item.id)
+    ).not.toContain("markRoomAndThreadsAsRead");
+  });
+
   test("one-to-one DM room menu exposes User info without adding it to group rooms", () => {
     const dmItems = contextMenuItems({
       kind: "room",

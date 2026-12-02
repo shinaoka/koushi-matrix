@@ -995,6 +995,50 @@ pub(crate) fn apply_thread_badge_totals(
     }
 }
 
+pub(crate) fn handle_room_threads_marked_as_read(
+    state: &mut AppState,
+    room_id: String,
+) -> Vec<AppEffect> {
+    if !is_session_ready(state)
+        || !state.rooms.iter().any(|room| room.room_id == room_id)
+        || state.room_list.locally_left_room_ids.contains(&room_id)
+    {
+        return Vec::new();
+    }
+
+    let keys: Vec<(String, String)> = state
+        .thread_unread
+        .keys()
+        .filter(|(entry_room_id, _)| entry_room_id == &room_id)
+        .cloned()
+        .collect();
+    if keys.is_empty() && !thread_list_row_has_unread(state, &room_id) {
+        return Vec::new();
+    }
+    for key in keys {
+        state.thread_unread.remove(&key);
+    }
+    if let ThreadsListState::Open { items, .. } | ThreadsListState::Failed { items, .. } =
+        &mut state.threads_list
+    {
+        for item in items.iter_mut().filter(|item| item.room_id == room_id) {
+            item.unread_count = 0;
+        }
+    }
+    refresh_room_thread_badge_totals(state, &room_id);
+    super::recompute_room_list_projection(state);
+    vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
+}
+
+fn thread_list_row_has_unread(state: &AppState, room_id: &str) -> bool {
+    match &state.threads_list {
+        ThreadsListState::Open { items, .. } | ThreadsListState::Failed { items, .. } => items
+            .iter()
+            .any(|item| item.room_id == room_id && item.unread_count > 0),
+        _ => false,
+    }
+}
+
 pub(crate) fn handle_thread_unread_observed(
     state: &mut AppState,
     room_id: String,

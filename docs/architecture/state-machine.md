@@ -4108,9 +4108,12 @@ stateDiagram-v2
 - Timeline CoreEvents preserve raw sender MXIDs only as identity fields.
   `CoreConnection` projects `TimelineItem.sender_label`,
   `ReplyQuote.sender_label`, and `ThreadSummaryDto.latest_sender_label` from
-  the latest Rust `AppState.profile` before events reach consumers. Timeline
-  GUI surfaces render those label fields; they must not display raw sender ids
-  except as explicit identity/debug/source data.
+  the latest Rust `AppState.profile` before events reach consumers. The label
+  falls back to the Matrix account name (the user-id localpart, else the full
+  id) when no alias or display name resolves, so a known sender is not shown as
+  an unknown user. Timeline GUI surfaces render those label fields; they must
+  not display raw sender ids except as explicit identity/debug/source data, and
+  they must not synthesize the account-name fallback themselves.
 - When `ProfileChanged` follows a profile or local-alias transition, the core
   runtime emits a keyless `TimelineEvent::DisplayLabelsUpdated` containing
   Rust-resolved `user_id -> display_label` patches. Timeline stores may apply

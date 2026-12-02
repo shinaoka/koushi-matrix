@@ -1075,6 +1075,11 @@ button:disabled {
   background: var(--danger);
 }
 
+.channel-actions .icon-button[data-count][data-priority="low"]::after {
+  color: var(--brand-contrast);
+  background: var(--text-muted);
+}
+
 .top-search {
   position: relative;
   color: var(--text-muted);
@@ -2172,6 +2177,14 @@ button:disabled {
   font-weight: 800;
   line-height: var(--room-count-block-size);
   background: var(--danger);
+}
+
+/* #2218: a low-priority count stays visible but is neutral, because the
+   conversation is excluded from the aggregate totals. --brand-contrast is the
+   on-color foreground for --text-muted in both themes. */
+.room-count[data-priority="low"] {
+  color: var(--brand-contrast);
+  background: var(--text-muted);
 }
 
 .room-count:empty {

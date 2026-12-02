@@ -177,6 +177,25 @@ fn low_priority_rows_keep_their_own_raw_unread_counts() {
 }
 
 #[test]
+fn low_priority_rows_carry_the_tag_and_local_count_for_the_badge_treatment() {
+    // #2218: the renderer chooses the neutral badge from the Rust-projected
+    // low-priority tag and renders the still-local count. The tag must therefore
+    // travel with the row, while the count stays out of the aggregate above.
+    let sidebar = compose_sidebar_for_state(&mixed_state());
+    let low_room = sidebar
+        .sections
+        .low_priority
+        .iter()
+        .find(|item| item.display_name == "Zed Low")
+        .expect("low-priority room is listed");
+
+    assert!(low_room.tags.low_priority.is_some());
+    assert_eq!(low_room.display_count, 8);
+    assert_eq!(low_room.main_unread_count, 8);
+    assert_eq!(low_room.thread_unread_count, 0);
+}
+
+#[test]
 fn low_priority_is_excluded_from_every_sidebar_attention_aggregate() {
     let sidebar = compose_sidebar_for_state(&with_joined_space(mixed_state()));
 

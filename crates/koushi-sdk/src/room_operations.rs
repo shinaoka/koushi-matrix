@@ -1882,6 +1882,162 @@ pub async fn mark_room_as_read(
         .map_err(MatrixRoomOperationError::from_sdk_error)
 }
 
+/// The room-wide read boundary for the #2216 "Mark all as read" action.
+///
+/// The main boundary is the newest main-timeline event, and each thread carries
+/// its own newest reply. A thread reply is not part of the main timeline, so an
+/// unthreaded receipt at the main boundary alone cannot clear a thread whose
+/// latest reply is newer; the thread receipts make the explicit room-wide action
+/// independent of which timeline is newer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MatrixRoomReadBoundaries {
+    pub main_event_id: Option<String>,
+    pub threads: Vec<MatrixRoomThreadReadBoundary>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MatrixRoomThreadReadBoundary {
+    pub root_event_id: String,
+    pub latest_event_id: String,
+}
+
+/// Resolve the read boundary of a whole conversation without mounting the room.
+///
+/// `Room::list_threads` is the server-side thread index, so it includes threads
+/// this device never opened. Each root normally carries its bundled latest reply
+/// in `unsigned.m.relations`; when it does not, one backwards relation page
+/// supplies the newest `m.thread` event. A room with no remote event (manual
+/// unread on an empty room) yields no boundaries and is still handled by the
+/// explicit unread-flag clear in [`mark_room_read_boundaries_as_read`].
+pub async fn resolve_room_read_boundaries(
+    session: &MatrixClientSession,
+    room_id: &str,
+) -> Result<MatrixRoomReadBoundaries, MatrixRoomOperationError> {
+    use matrix_sdk::room::ListThreadsOptions;
+    use matrix_sdk::ruma::UInt;
+    use matrix_sdk::ruma::api::Direction;
+    use matrix_sdk::ruma::api::client::threads::get_threads::v1::IncludeThreads;
+    use matrix_sdk::ruma::events::relation::RelationType;
+
+    let room = matrix_room(session, room_id)?;
+
+    // The room latest-event value is restored from the state store. Registering
+    // the listener also makes an unset value re-computable from the event cache
+    // without a timeline subscription.
+    if let Some(latest_events) = room.client().latest_events().await {
+        let _ = latest_events.listen_to_room(room.room_id()).await;
+    }
+    let main_event_id = room
+        .latest_event()
+        .event_id()
+        .map(|event_id| event_id.to_string());
+
+    let mut threads = Vec::new();
+    let mut from = None;
+    loop {
+        let page = room
+            .list_threads(ListThreadsOptions {
+                include_threads: IncludeThreads::All,
+                from,
+                limit: Some(UInt::from(100u32)),
+            })
+            .await
+            .map_err(MatrixRoomOperationError::from_sdk_error)?;
+
+        for root in page.chunk {
+            let Some(root_event_id) = root.event_id().map(ToOwned::to_owned) else {
+                continue;
+            };
+            let bundled_latest = root
+                .thread_summary()
+                .and_then(|summary| summary.latest_reply);
+            let latest_event_id = match bundled_latest {
+                Some(latest) => Some(latest),
+                None => room
+                    .relations(
+                        root_event_id.clone(),
+                        matrix_sdk::room::RelationsOptions {
+                            dir: Direction::Backward,
+                            limit: Some(UInt::from(1u32)),
+                            include_relations: matrix_sdk::room::IncludeRelations::RelationsOfType(
+                                RelationType::Thread,
+                            ),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map_err(MatrixRoomOperationError::from_sdk_error)?
+                    .chunk
+                    .first()
+                    .and_then(|event| event.event_id().map(ToOwned::to_owned)),
+            };
+            if let Some(latest_event_id) = latest_event_id {
+                threads.push(MatrixRoomThreadReadBoundary {
+                    root_event_id: root_event_id.to_string(),
+                    latest_event_id: latest_event_id.to_string(),
+                });
+            }
+        }
+
+        let Some(next) = page.prev_batch_token else {
+            break;
+        };
+        from = Some(next);
+    }
+
+    Ok(MatrixRoomReadBoundaries {
+        main_event_id,
+        threads,
+    })
+}
+
+/// Send the explicit room-wide read receipts resolved by
+/// [`resolve_room_read_boundaries`]: one private threaded receipt per thread at
+/// its latest reply, then the private unthreaded receipt plus fully-read marker
+/// at the main boundary. The receipt type stays private, matching the existing
+/// room read action. An empty room only clears the manual unread flag.
+pub async fn mark_room_read_boundaries_as_read(
+    session: &MatrixClientSession,
+    room_id: &str,
+    boundaries: &MatrixRoomReadBoundaries,
+) -> Result<(), MatrixRoomOperationError> {
+    use matrix_sdk::ruma::EventId;
+    use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
+    use matrix_sdk::ruma::events::receipt::ReceiptThread;
+
+    let room = matrix_room(session, room_id)?;
+    for thread in &boundaries.threads {
+        let root_event_id = EventId::parse(&thread.root_event_id)
+            .map_err(|_| MatrixRoomOperationError::InvalidEventId)?;
+        let latest_event_id = EventId::parse(&thread.latest_event_id)
+            .map_err(|_| MatrixRoomOperationError::InvalidEventId)?;
+        room.send_single_receipt(
+            ReceiptType::ReadPrivate,
+            ReceiptThread::Thread(root_event_id),
+            latest_event_id,
+        )
+        .await
+        .map_err(MatrixRoomOperationError::from_sdk_error)?;
+    }
+
+    match boundaries.main_event_id.as_deref() {
+        Some(main_event_id) => {
+            let main_event_id = EventId::parse(main_event_id)
+                .map_err(|_| MatrixRoomOperationError::InvalidEventId)?;
+            let receipts = matrix_sdk::room::Receipts::new()
+                .fully_read_marker(main_event_id.clone())
+                .private_read_receipt(main_event_id);
+            room.send_multiple_receipts(receipts)
+                .await
+                .map_err(MatrixRoomOperationError::from_sdk_error)
+        }
+        None => room
+            .set_unread_flag(false)
+            .await
+            .map_err(MatrixRoomOperationError::from_sdk_error),
+    }
+}
+
 pub async fn mark_room_as_unread(
     session: &MatrixClientSession,
     room_id: &str,
@@ -2242,3 +2398,109 @@ mod space_member_role_convergence_tests {
 mod topic_commit_tests;
 
 mod topic_commit;
+
+#[cfg(test)]
+mod room_read_boundaries_tests {
+    use matrix_sdk::ruma::{
+        api::client::receipt::create_receipt::v3::ReceiptType,
+        event_id,
+        events::{AnySyncMessageLikeEvent, receipt::ReceiptThread},
+        room_id,
+    };
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+    use super::{
+        MatrixClientSession, mark_room_read_boundaries_as_read, resolve_room_read_boundaries,
+    };
+
+    async fn session_for(
+        server: &MatrixMockServer,
+        client: matrix_sdk::Client,
+    ) -> MatrixClientSession {
+        let info = koushi_state::SessionInfo {
+            homeserver: server.server().uri(),
+            user_id: client.user_id().expect("mock user").to_string(),
+            device_id: client.device_id().expect("mock device").to_string(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        };
+        MatrixClientSession {
+            client,
+            info,
+            diagnostic_counters: koushi_diagnostics::DiagnosticCounterContext::registered(),
+        }
+    }
+
+    #[tokio::test]
+    async fn room_wide_read_resolves_an_unopened_thread_and_sends_private_receipts() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!room-wide-read:example.test");
+        let root_event_id = event_id!("$root:example.test");
+        let reply_event_id = event_id!("$reply:example.test");
+        let main_event_id = event_id!("$main:example.test");
+        let factory = EventFactory::new()
+            .room(room_id)
+            .sender(client.user_id().unwrap());
+
+        let reply_raw = factory
+            .text_msg("thread reply")
+            .event_id(reply_event_id)
+            .in_thread(root_event_id, root_event_id)
+            .into_raw::<AnySyncMessageLikeEvent>();
+        let root_raw = factory
+            .text_msg("thread root")
+            .event_id(root_event_id)
+            .with_bundled_thread_summary(reply_raw.clone(), 1, false)
+            .into_raw_timeline();
+
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room_id)
+                    .add_timeline_event(
+                        factory
+                            .text_msg("thread root")
+                            .event_id(root_event_id)
+                            .with_bundled_thread_summary(reply_raw, 1, false),
+                    )
+                    .add_timeline_event(factory.text_msg("main").event_id(main_event_id)),
+            )
+            .await;
+
+        server
+            .mock_room_threads()
+            .ok(vec![root_raw], None)
+            .expect(1)
+            .mount()
+            .await;
+        server
+            .mock_send_receipt(ReceiptType::ReadPrivate)
+            .match_thread(ReceiptThread::Thread(root_event_id.to_owned()))
+            .ok()
+            .expect(1)
+            .mount()
+            .await;
+        server.mock_send_read_markers().ok().expect(1).mount().await;
+
+        let session = session_for(&server, client.clone()).await;
+        let boundaries = resolve_room_read_boundaries(&session, room_id.as_str())
+            .await
+            .expect("thread boundaries");
+        assert_eq!(
+            boundaries.main_event_id.as_deref(),
+            Some(main_event_id.as_str())
+        );
+        assert_eq!(
+            boundaries.threads,
+            vec![super::MatrixRoomThreadReadBoundary {
+                root_event_id: root_event_id.to_string(),
+                latest_event_id: reply_event_id.to_string(),
+            }]
+        );
+
+        mark_room_read_boundaries_as_read(&session, room_id.as_str(), &boundaries)
+            .await
+            .expect("room-wide read receipts");
+    }
+}

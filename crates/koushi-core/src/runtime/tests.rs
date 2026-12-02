@@ -1093,7 +1093,7 @@ async fn local_alias_clear_command_emits_target_display_label_update() {
             if let CoreEvent::Timeline(TimelineEvent::DisplayLabelsUpdated { labels }) = event
                 && labels
                     .iter()
-                    .any(|label| label.user_id == user_id && label.display_label == user_id)
+                    .any(|label| label.user_id == user_id && label.display_label == "unknown")
             {
                 assert_eq!(labels.len(), 1, "alias clear must publish only its target");
                 break;

@@ -383,6 +383,10 @@ export class TauriDesktopApi implements DesktopApi {
     return this.invokeCommand<CommandAdmission>("mark_room_as_read", { roomId, eventId });
   }
 
+  async markRoomAndThreadsAsRead(roomId: string): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("mark_room_and_threads_as_read", { roomId });
+  }
+
   async markRoomAsUnread(roomId: string, unread: boolean): Promise<CommandAdmission> {
     return this.invokeCommand<CommandAdmission>("mark_room_as_unread", { roomId, unread });
   }

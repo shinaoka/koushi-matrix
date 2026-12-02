@@ -116,6 +116,9 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
         } => {
             thread::handle_thread_unread_observed(state, room_id, root_event_id, unread, highlight)
         }
+        AppAction::RoomThreadsMarkedAsRead { room_id } => {
+            thread::handle_room_threads_marked_as_read(state, room_id)
+        }
         AppAction::ThreadDeliveryDiagnosticRecorded { diagnostic } => {
             state.thread_delivery = diagnostic;
             Vec::new()

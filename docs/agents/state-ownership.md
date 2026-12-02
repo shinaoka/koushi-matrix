@@ -1008,8 +1008,12 @@ npm --prefix apps/desktop run test -- --run src/components/TimelineView.live-sta
 - Timeline sender display is Rust-projected. `sender`, reply quote `sender`, and
   thread-summary `latest_sender` remain raw identity fields; normal TimelineView
   display must use `sender_label`, `reply_quote.sender_label`, and
-  `thread_summary.latest_sender_label` when present. Do not repair missing labels
-  in React by joining sender ids to `local_aliases`.
+  `thread_summary.latest_sender_label` when present. The label resolves through
+  local alias, upstream/profile display name, own profile, then the Matrix
+  account name (the user-id localpart, else the full id), so a known sender is
+  never shown as an unknown user. Do not repair missing labels in React by
+  joining sender ids to `local_aliases`, and do not re-derive the account-name
+  fallback there.
 - Existing timeline rows are relabeled through the keyless Rust
   `TimelineEvent::DisplayLabelsUpdated` patch stream after profile/alias changes.
   Frontend stores may match raw identity fields and apply the supplied labels

@@ -199,7 +199,7 @@ pub use state::{
     attention_room_candidates, attention_room_candidates_for_state,
     bounded_notification_delivery_message_source, canonical_access_policy,
     compute_room_list_projection, confirmed_access_policy, confirmed_room_access_outcome,
-    enrich_live_receipt, history_key_request_targets_all, is_ignored_user,
+    enrich_live_receipt, history_key_request_targets_all, is_ignored_user, matrix_account_name,
     native_attention_capabilities_for_platform, native_attention_projection_from_rooms,
     native_attention_state_from_rooms, normalize_notification_email,
     normalize_notification_keyword, normalize_notification_keyword_removal,

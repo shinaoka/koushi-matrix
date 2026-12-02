@@ -3,8 +3,7 @@ use koushi_protocol::event::{
     TimelineItemId, TimelineMessageActions, TimelineMessageSource,
 };
 use koushi_state::{
-    AppState, ProfileState, SessionState, resolve_optional_user_display_name,
-    resolve_user_display_name,
+    AppState, ProfileState, SessionState, matrix_account_name, resolve_optional_user_display_name,
 };
 
 pub(crate) fn timeline_projection_own_user_id(state: &AppState) -> Option<&str> {
@@ -110,11 +109,14 @@ fn timeline_sender_label(
     state: &AppState,
 ) -> Option<String> {
     let sender = sender?;
-    resolve_optional_user_display_name(
-        &state.profile,
-        sender,
-        upstream_display_label,
-        timeline_projection_own_user_id(state),
+    Some(
+        resolve_optional_user_display_name(
+            &state.profile,
+            sender,
+            upstream_display_label,
+            timeline_projection_own_user_id(state),
+        )
+        .unwrap_or_else(|| matrix_account_name(sender)),
     )
 }
 
@@ -131,7 +133,8 @@ pub(crate) fn derive_display_label_updates_for_user_ids<'a>(
         }
         updates.push(TimelineDisplayLabelUpdate {
             user_id: user_id.to_owned(),
-            display_label: resolve_user_display_name(profile, user_id, None, own_user_id),
+            display_label: resolve_optional_user_display_name(profile, user_id, None, own_user_id)
+                .unwrap_or_else(|| matrix_account_name(user_id)),
         });
     };
     for uid in user_ids {

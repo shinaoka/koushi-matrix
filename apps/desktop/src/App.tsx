@@ -7296,6 +7296,9 @@ function AccountContent({
           }
           return;
         }
+        case "markRoomAndThreadsAsRead":
+          settleCommandInBackground(api.markRoomAndThreadsAsRead(target.roomId));
+          return;
         case "markRoomAsUnread":
           settleCommandInBackground(api.markRoomAsUnread(target.roomId, true));
           return;

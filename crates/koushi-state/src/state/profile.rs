@@ -351,6 +351,8 @@ pub fn resolve_optional_user_display_name(
         .local_aliases
         .get(user_id)
         .map(String::as_str)
+        .map(str::trim)
+        .filter(|alias| !alias.is_empty())
         .or_else(|| {
             upstream_display_name
                 .map(str::trim)
@@ -373,6 +375,23 @@ pub fn resolve_optional_user_display_name(
                 .filter(|display_name| !display_name.is_empty())
         })
         .map(str::to_owned)
+}
+
+/// The Matrix account name for a user id: its localpart, else the full id.
+///
+/// Timeline labels use this after the alias/upstream/own-profile resolution
+/// fails, so a sender without a display name is still shown as the person's
+/// account name rather than a generic unknown-user label (#2215). A malformed
+/// id has no localpart and is returned unchanged.
+pub fn matrix_account_name(user_id: &str) -> String {
+    let trimmed = user_id.trim();
+    if let Some(rest) = trimmed.strip_prefix('@')
+        && let Some((localpart, _server_name)) = rest.split_once(':')
+        && !localpart.is_empty()
+    {
+        return localpart.to_owned();
+    }
+    trimmed.to_owned()
 }
 
 pub fn original_user_display_name(
@@ -634,4 +653,22 @@ impl ProfileUpdateState {
 pub enum ProfileUpdateRequest {
     SetDisplayName { display_name: Option<String> },
     SetAvatar { mime_type: String, byte_count: u64 },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matrix_account_name;
+
+    #[test]
+    fn matrix_account_name_uses_localpart_then_the_full_id() {
+        assert_eq!(matrix_account_name("@alice:example.invalid"), "alice");
+        assert_eq!(matrix_account_name(" @bob:example.invalid "), "bob");
+        // Full ids that cannot supply a localpart are returned unchanged.
+        assert_eq!(matrix_account_name("not-a-user-id"), "not-a-user-id");
+        assert_eq!(matrix_account_name("@nohomeserver"), "@nohomeserver");
+        assert_eq!(
+            matrix_account_name("@:example.invalid"),
+            "@:example.invalid"
+        );
+    }
 }

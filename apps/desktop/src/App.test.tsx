@@ -1856,6 +1856,17 @@ describe("desktop integration source guards", () => {
     expect(actionSource).toContain("api.markRoomAsRead(target.roomId, eventId)");
   });
 
+  test("room-wide mark-as-read delegates the boundary to Rust (#2216)", () => {
+    const source = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+    const actionStart = source.indexOf('case "markRoomAndThreadsAsRead"');
+    const actionEnd = source.indexOf('case "markRoomAsUnread"', actionStart);
+    const actionSource = source.slice(actionStart, actionEnd);
+
+    expect(actionStart).toBeGreaterThanOrEqual(0);
+    expect(actionSource).toContain("api.markRoomAndThreadsAsRead(target.roomId)");
+    expect(actionSource).not.toContain("latest_event");
+  });
+
   test("renders verification states before and mutually exclusive with the desktop shell", () => {
     const source = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
 

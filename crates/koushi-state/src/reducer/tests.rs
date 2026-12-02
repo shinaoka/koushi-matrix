@@ -1774,6 +1774,71 @@ fn thread_unread_observation_stamps_the_threads_list_row() {
     assert_eq!(unread(&state), 0);
 }
 
+/// #2216: a confirmed room-wide read clears the thread projection of every
+/// root, including one whose row was never opened, in one action.
+#[test]
+fn room_threads_marked_as_read_clears_thread_attention_and_the_list_row() {
+    let mut state = ready_state();
+    state.rooms = vec![test_room("!r:example.invalid", None)];
+    reduce(
+        &mut state,
+        AppAction::OpenThreadsList {
+            request_id: 1,
+            room_id: "home".to_owned(),
+        },
+    );
+    reduce(
+        &mut state,
+        AppAction::ThreadsListOpened {
+            request_id: 1,
+            room_id: "home".to_owned(),
+            items: vec![crate::state::ThreadsListItem {
+                room_id: "!r:example.invalid".to_owned(),
+                root_event_id: "$root:example.invalid".to_owned(),
+                root_sender: "@alice:example.invalid".to_owned(),
+                root_sender_label: Some("Alice".to_owned()),
+                root_body_preview: Some("Root".to_owned()),
+                root_timestamp_ms: Some(1_700_000_000_000),
+                latest_event_id: Some("$reply:example.invalid".to_owned()),
+                latest_sender: Some("@bob:example.invalid".to_owned()),
+                latest_sender_label: Some("Bob".to_owned()),
+                latest_body_preview: Some("Reply".to_owned()),
+                latest_timestamp_ms: Some(1_700_000_100_000),
+                reply_count: 1,
+                unread_count: 0,
+            }],
+            end_reached: true,
+        },
+    );
+    reduce(
+        &mut state,
+        AppAction::ThreadUnreadObserved {
+            room_id: "!r:example.invalid".to_owned(),
+            root_event_id: "$root:example.invalid".to_owned(),
+            unread: 2,
+            highlight: 1,
+        },
+    );
+    assert_eq!(state.rooms[0].thread_unread_count, 2);
+
+    reduce(
+        &mut state,
+        AppAction::RoomThreadsMarkedAsRead {
+            room_id: "!r:example.invalid".to_owned(),
+        },
+    );
+
+    assert!(state.thread_unread.is_empty());
+    assert_eq!(state.rooms[0].thread_unread_count, 0);
+    assert_eq!(state.rooms[0].thread_highlight_count, 0);
+    match &state.threads_list {
+        crate::state::ThreadsListState::Open { items, .. } => {
+            assert_eq!(items[0].unread_count, 0);
+        }
+        _ => panic!("threads list should be open"),
+    }
+}
+
 #[path = "tests/native_attention_agent_role.rs"]
 mod native_attention_agent_role;
 

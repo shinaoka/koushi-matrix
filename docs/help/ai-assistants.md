@@ -374,11 +374,14 @@ mention is in a thread. An invite has no `event_id`.
 
 Koushi records a message when `m.mentions.user_ids` names the account, when the
 account's push rules highlight it, when it arrives in a direct chat, or when the
-account is invited. The account's own messages and edits are skipped. Mute,
-do-not-disturb, and notification settings do not hide a row. Rows are committed
-to Koushi's encrypted store before they are visible, so a mention received while
-no client was connected, or across a restart, is still delivered when Koushi
-runs again. The feed keeps at most 1000 rows and drops rows older than 30 days.
+account is invited. The account's own messages and edits are skipped. A room
+mute is an app-owned override rule with no push actions, so it suppresses a row
+whose only signal would have been a push-rule highlight; an `m.mentions` row, a
+direct message and an invite still arrive. Do-not-disturb and the other
+notification settings do not hide a row. Rows are committed to Koushi's
+encrypted store before they are visible, so a mention received while no client
+was connected, or across a restart, is still delivered when Koushi runs again.
+The feed keeps at most 1000 rows and drops rows older than 30 days.
 
 `wait_for_mentions` takes `account_id`, an optional `cursor`, an optional
 `timeout_ms` (default 25000, maximum 50000), and an optional `limit` (default
@@ -403,10 +406,12 @@ A client loops like this:
 An empty result means no new row arrived during the wait, not that the account
 was not mentioned before the feed existed. Koushi starts recording at the feed's
 creation, so older history is not replayed; a few minutes of clock slack are
-allowed. For explicit mentions, only `m.mentions.user_ids` is read from a
-message body: an `@room` mention and a legacy body mention are not entries, and
-an edit that adds a mention is skipped. A message that could not be decrypted
-when it arrived is not retried when its key arrives.
+allowed. Explicit mentions are not limited to `m.mentions.user_ids`: any event
+the push rules highlight is an entry, including an `@room` mention and a legacy
+body mention. Narrowing the feed to `m.mentions.user_ids` only is the target of
+#2131, not shipped behaviour. An edit that adds a mention is skipped. A message
+that could not be decrypted when it arrived is not retried when its key
+arrives.
 
 A sender outside **Who an agent answers** never becomes a row. The list does not
 stop the assistant from reading that sender's messages through the other read

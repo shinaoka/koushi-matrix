@@ -638,6 +638,57 @@ describe("Rust-projected workspace shell", () => {
     expect(row.querySelector(".room-count")?.textContent).toBe("99+");
   });
 
+  it("marks a low-priority count neutral and keeps the aggregate exclusion in its description (#2218)", () => {
+    const snapshot = readyDesktopSnapshotFixture();
+    const regular = {
+      ...room("!regular:example.invalid", "Regular Room"),
+      unread_count: 5,
+      display_count: 5,
+      main_unread_count: 5
+    };
+    const muted = {
+      ...room("!muted:example.invalid", "Muted Room"),
+      unread_count: 3,
+      display_count: 3,
+      main_unread_count: 3,
+      is_muted: true
+    };
+    const low = {
+      ...room("!low:example.invalid", "Low Room"),
+      tags: { favourite: null, low_priority: { order: null } },
+      unread_count: 0,
+      display_count: 4,
+      main_unread_count: 0,
+      thread_unread_count: 4
+    };
+    snapshot.sidebar.sections.rooms = [regular, muted];
+    snapshot.sidebar.sections.low_priority = [low];
+
+    render(<Sidebar snapshot={snapshot} {...sidebarProps()} activeRoomId="!low:example.invalid" />);
+
+    const regularBadge = screen.getByRole("button", { name: "Regular Room" }).querySelector(".room-count");
+    const mutedBadge = screen.getByRole("button", { name: "Muted Room" }).querySelector(".room-count");
+    const lowRow = screen.getByRole("button", { name: "Low Room" });
+    const lowBadge = lowRow.querySelector(".room-count");
+
+    expect(regularBadge?.getAttribute("data-priority")).toBeNull();
+    expect(regularBadge?.getAttribute("title")).toBe(
+      t("room.unreadBreakdown", { main: 5, threads: 0 })
+    );
+    expect(mutedBadge?.getAttribute("data-priority")).toBeNull();
+    expect(mutedBadge?.getAttribute("title")).toBe(
+      t("room.mutedUnreadBreakdown", { main: 3, threads: 0 })
+    );
+    // The selected low-priority row keeps its local thread-only count, but the
+    // badge is neutral and its description names the exclusion instead of mute.
+    expect(lowRow.classList.contains("is-active")).toBe(true);
+    expect(lowBadge?.getAttribute("data-priority")).toBe("low");
+    expect(lowBadge?.textContent).toBe("4");
+    expect(lowBadge?.getAttribute("title")).toBe(
+      t("room.lowPriorityUnreadBreakdown", { main: 0, threads: 4 })
+    );
+  });
+
   it("hides a zero unread badge and clamps large totals to 99+", () => {
     const snapshot = readyDesktopSnapshotFixture();
     snapshot.sidebar.space_unread_count = 100;
