@@ -1010,8 +1010,9 @@ npm --prefix apps/desktop run test -- --run src/components/TimelineView.live-sta
   display must use `sender_label`, `reply_quote.sender_label`, and
   `thread_summary.latest_sender_label` when present. The label resolves through
   local alias, upstream/profile display name, own profile, then the Matrix
-  account name (the user-id localpart, else the full id), so a known sender is
-  never shown as an unknown user. Do not repair missing labels in React by
+  account name (the user-id localpart), so a known sender is never shown as an
+  unknown user. A value without a usable Matrix localpart keeps the localized
+  placeholder. Do not repair missing labels in React by
   joining sender ids to `local_aliases`, and do not re-derive the account-name
   fallback there.
 - Existing timeline rows are relabeled through the keyless Rust

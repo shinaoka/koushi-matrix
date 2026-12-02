@@ -931,8 +931,8 @@ fn timeline_items_project_redacted_visibility_from_settings() {
 #[test]
 fn timeline_sender_label_falls_back_to_the_matrix_account_name() {
     // #2215: a sender with no display name is still a person, so the label
-    // falls back to the Matrix account name (localpart, else the full MXID)
-    // instead of leaving React to render a generic unknown-user label.
+    // falls back to the Matrix account name (the user-id localpart) instead of
+    // leaving React to render a generic unknown-user label.
     let mut state = AppState::default();
     let mut item = timeline_item_fixture("$account-name:example.invalid", false);
 
@@ -992,11 +992,12 @@ fn timeline_sender_label_falls_back_to_the_matrix_account_name() {
         Some("alice")
     );
 
-    // A malformed id cannot supply a localpart, so the whole label is the id.
+    // A malformed id has no usable localpart, so the renderer keeps its
+    // localized unknown-user placeholder instead of promoting the whole id.
     item.sender = Some("not-a-matrix-user-id".to_owned());
     item.sender_label = None;
     project_timeline_item_display_labels(&mut item, &state);
-    assert_eq!(item.sender_label.as_deref(), Some("not-a-matrix-user-id"));
+    assert_eq!(item.sender_label, None);
 
     // A real display name still wins over the account-name fallback.
     state.profile.users.insert(

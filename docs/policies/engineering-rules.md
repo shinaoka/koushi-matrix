@@ -240,9 +240,9 @@ Rules:
    evidence, including read-receipt reader names and avatars. Rust-owned
    people-facing label fields are optional; when one is absent React renders
    the localized unknown-user label instead of promoting the raw Matrix user id.
-   A known sender with a missing or empty display name is labeled by the Matrix
-   account name (the user-id localpart) in Rust, never by an empty string, the
-   full MXID, or that unknown-user label (#2215).
+   A known timeline sender with a missing or empty display name is labeled by
+   the Matrix account name (the user-id localpart) in Rust, never by an empty
+   string, the full MXID, or that unknown-user label (#2215).
    Alias dialogs discard the unsaved draft on dismissal or target change, and
    browser-headless coverage for alias UI asserts both the typed command
    arguments and the Rust-projected `display_label` / `original_display_label`

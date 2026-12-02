@@ -381,9 +381,10 @@ pub fn resolve_optional_user_display_name(
 ///
 /// This is [`resolve_optional_user_display_name`] with the Matrix account-name
 /// fallback: a known sender whose alias and display names are all empty is
-/// labelled with the user-id localpart (else the full id), never the generic
-/// unknown-user placeholder. A missing or empty user id still returns `None`,
-/// so the renderer keeps its localized placeholder.
+/// labelled with the user-id localpart, never the generic unknown-user
+/// placeholder. A missing or empty user id, or a value without a usable Matrix
+/// localpart, still returns `None`, so the renderer keeps its localized
+/// placeholder.
 pub fn resolve_timeline_user_display_label(
     profiles: &ProfileState,
     user_id: &str,
@@ -395,24 +396,19 @@ pub fn resolve_timeline_user_display_label(
         return None;
     }
     resolve_optional_user_display_name(profiles, user_id, upstream_display_name, own_user_id)
-        .or_else(|| Some(matrix_account_name(user_id)))
+        .or_else(|| matrix_account_name(user_id).map(str::to_owned))
 }
 
-/// The Matrix account name for a user id: its localpart, else the full id.
+/// The Matrix account name for a user id: its localpart.
 ///
 /// Timeline labels use this after the alias/upstream/own-profile resolution
 /// fails, so a sender without a display name is still shown as the person's
-/// account name rather than a generic unknown-user label (#2215). A malformed
-/// id has no localpart and is returned unchanged.
-pub fn matrix_account_name(user_id: &str) -> String {
-    let trimmed = user_id.trim();
-    if let Some(rest) = trimmed.strip_prefix('@')
-        && let Some((localpart, _server_name)) = rest.split_once(':')
-        && !localpart.is_empty()
-    {
-        return localpart.to_owned();
-    }
-    trimmed.to_owned()
+/// account name rather than a generic unknown-user label (#2215). A value
+/// without both a localpart and a server name has no usable identity and
+/// returns `None`, so callers keep their localized placeholder.
+pub fn matrix_account_name(user_id: &str) -> Option<&str> {
+    let (localpart, server_name) = user_id.trim().strip_prefix('@')?.split_once(':')?;
+    (!localpart.is_empty() && !server_name.is_empty()).then_some(localpart)
 }
 
 pub fn original_user_display_name(
@@ -681,16 +677,15 @@ mod tests {
     use super::{ProfileState, matrix_account_name, resolve_timeline_user_display_label};
 
     #[test]
-    fn matrix_account_name_uses_localpart_then_the_full_id() {
-        assert_eq!(matrix_account_name("@alice:example.invalid"), "alice");
-        assert_eq!(matrix_account_name(" @bob:example.invalid "), "bob");
-        // Full ids that cannot supply a localpart are returned unchanged.
-        assert_eq!(matrix_account_name("not-a-user-id"), "not-a-user-id");
-        assert_eq!(matrix_account_name("@nohomeserver"), "@nohomeserver");
-        assert_eq!(
-            matrix_account_name("@:example.invalid"),
-            "@:example.invalid"
-        );
+    fn matrix_account_name_uses_the_localpart_only_for_a_usable_id() {
+        assert_eq!(matrix_account_name("@alice:example.invalid"), Some("alice"));
+        assert_eq!(matrix_account_name(" @bob:example.invalid "), Some("bob"));
+        // Values that cannot supply a localpart and a server name have no
+        // usable identity, so the renderer keeps its localized placeholder.
+        assert_eq!(matrix_account_name("not-a-user-id"), None);
+        assert_eq!(matrix_account_name("@nohomeserver"), None);
+        assert_eq!(matrix_account_name("@:example.invalid"), None);
+        assert_eq!(matrix_account_name("@alice:"), None);
     }
 
     #[test]
