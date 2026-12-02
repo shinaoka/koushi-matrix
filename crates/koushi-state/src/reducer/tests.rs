@@ -143,148 +143,8 @@ fn test_space(space_id: &str) -> crate::state::SpaceSummary {
         topic: None,
         child_room_ids: Vec::new(),
         parent_side_child_room_ids: Vec::new(),
+        order: None,
     }
-}
-
-#[test]
-fn space_order_preference_normalization_keeps_missing_ids_and_deduplicates() {
-    let mut space_order = vec![
-        "!space-a:example.invalid".to_owned(),
-        "!space-b:example.invalid".to_owned(),
-        "!space-a:example.invalid".to_owned(),
-    ];
-
-    normalize_space_order_preference(&mut space_order);
-
-    assert_eq!(
-        space_order,
-        vec!["!space-a:example.invalid", "!space-b:example.invalid",]
-    );
-}
-
-#[test]
-fn reordering_visible_spaces_preserves_hidden_ledger_slots() {
-    let current_spaces = vec![
-        test_space("!space-a:example.invalid"),
-        test_space("!space-c:example.invalid"),
-    ];
-    let mut space_order = vec![
-        "!space-a:example.invalid".to_owned(),
-        "!space-hidden:example.invalid".to_owned(),
-        "!space-c:example.invalid".to_owned(),
-    ];
-
-    assert!(reorder_visible_space_order(
-        &mut space_order,
-        &current_spaces,
-        &[
-            "!space-c:example.invalid".to_owned(),
-            "!space-a:example.invalid".to_owned(),
-        ],
-    ));
-
-    assert_eq!(
-        space_order,
-        vec![
-            "!space-c:example.invalid",
-            "!space-hidden:example.invalid",
-            "!space-a:example.invalid",
-        ]
-    );
-}
-
-#[test]
-fn room_list_updates_do_not_drop_persisted_spaces_before_the_first_snapshot() {
-    let mut state = ready_state();
-
-    reduce(
-        &mut state,
-        AppAction::NavigationLoaded {
-            navigation: NavigationState {
-                space_order: vec![
-                    "!space-a:example.invalid".to_owned(),
-                    "!space-b:example.invalid".to_owned(),
-                ],
-                ..NavigationState::default()
-            },
-        },
-    );
-    assert!(state.spaces.is_empty());
-
-    reduce(
-        &mut state,
-        AppAction::RoomListUpdated {
-            spaces: vec![
-                test_space("!space-b:example.invalid"),
-                test_space("!space-c:example.invalid"),
-            ],
-            rooms: Vec::new(),
-        },
-    );
-
-    assert_eq!(
-        state.navigation.space_order,
-        vec![
-            "!space-a:example.invalid",
-            "!space-b:example.invalid",
-            "!space-c:example.invalid",
-        ]
-    );
-
-    reduce(
-        &mut state,
-        AppAction::RoomListUpdated {
-            spaces: vec![
-                test_space("!space-a:example.invalid"),
-                test_space("!space-b:example.invalid"),
-                test_space("!space-c:example.invalid"),
-            ],
-            rooms: Vec::new(),
-        },
-    );
-
-    assert_eq!(
-        state
-            .spaces
-            .iter()
-            .map(|space| space.space_id.as_str())
-            .collect::<Vec<_>>(),
-        vec![
-            "!space-a:example.invalid",
-            "!space-b:example.invalid",
-            "!space-c:example.invalid",
-        ]
-    );
-}
-
-#[test]
-fn explicit_space_order_preference_removal_removes_only_the_requested_entry() {
-    let mut state = ready_state();
-    state.spaces = vec![
-        test_space("!space-a:example.invalid"),
-        test_space("!space-b:example.invalid"),
-    ];
-    state.navigation.space_order = vec![
-        "!space-a:example.invalid".to_owned(),
-        "!space-b:example.invalid".to_owned(),
-    ];
-
-    let effects = reduce(
-        &mut state,
-        AppAction::SpaceOrderPreferenceRemoved {
-            space_id: "!space-b:example.invalid".to_owned(),
-        },
-    );
-
-    assert_eq!(
-        effects,
-        vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
-    );
-    assert_eq!(
-        state.navigation.space_order,
-        vec!["!space-a:example.invalid"]
-    );
-    assert_eq!(state.spaces.len(), 2);
 }
 
 fn test_avatar(mxc_uri: &str) -> AvatarImage {
@@ -817,111 +677,6 @@ fn room_list_updates_preserve_downloaded_avatar_thumbnails() {
             .as_ref()
             .map(|avatar| &avatar.thumbnail),
         Some(&thumbnail)
-    );
-}
-
-#[test]
-fn reorder_spaces_persists_and_reapplies_to_room_list_updates() {
-    let mut state = ready_state();
-    state.spaces = vec![
-        test_space("!space-a:example.invalid"),
-        test_space("!space-b:example.invalid"),
-    ];
-
-    let effects = reduce(
-        &mut state,
-        AppAction::ReorderSpaces {
-            space_ids: vec![
-                "!space-b:example.invalid".to_owned(),
-                "!space-a:example.invalid".to_owned(),
-            ],
-        },
-    );
-
-    assert_eq!(
-        effects,
-        vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
-    );
-    assert_eq!(
-        state.navigation.space_order,
-        vec!["!space-b:example.invalid", "!space-a:example.invalid"]
-    );
-    assert_eq!(
-        state
-            .spaces
-            .iter()
-            .map(|space| space.space_id.as_str())
-            .collect::<Vec<_>>(),
-        vec!["!space-b:example.invalid", "!space-a:example.invalid"]
-    );
-
-    let effects = reduce(
-        &mut state,
-        AppAction::RoomListUpdated {
-            spaces: vec![
-                test_space("!space-a:example.invalid"),
-                test_space("!space-b:example.invalid"),
-                test_space("!space-c:example.invalid"),
-            ],
-            rooms: Vec::new(),
-        },
-    );
-
-    assert!(effects.contains(&AppEffect::EmitUiEvent(UiEvent::RoomListChanged)));
-    assert_eq!(
-        state.navigation.space_order,
-        vec![
-            "!space-b:example.invalid",
-            "!space-a:example.invalid",
-            "!space-c:example.invalid"
-        ]
-    );
-    assert_eq!(
-        state
-            .spaces
-            .iter()
-            .map(|space| space.space_id.as_str())
-            .collect::<Vec<_>>(),
-        vec![
-            "!space-b:example.invalid",
-            "!space-a:example.invalid",
-            "!space-c:example.invalid"
-        ]
-    );
-}
-
-#[test]
-fn loading_persisted_space_order_reorders_existing_spaces() {
-    let mut state = ready_state();
-    state.spaces = vec![
-        test_space("!space-a:example.invalid"),
-        test_space("!space-b:example.invalid"),
-    ];
-
-    let effects = reduce(
-        &mut state,
-        AppAction::NavigationLoaded {
-            navigation: NavigationState {
-                space_order: vec![
-                    "!space-b:example.invalid".to_owned(),
-                    "!space-a:example.invalid".to_owned(),
-                ],
-                ..NavigationState::default()
-            },
-        },
-    );
-
-    assert_eq!(
-        effects,
-        vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
-    );
-    assert_eq!(
-        state
-            .spaces
-            .iter()
-            .map(|space| space.space_id.as_str())
-            .collect::<Vec<_>>(),
-        vec!["!space-b:example.invalid", "!space-a:example.invalid"]
     );
 }
 
@@ -2033,3 +1788,351 @@ mod native_attention_mark_read;
 
 #[path = "tests/room_read_boundary_settlement.rs"]
 mod room_read_boundary_settlement;
+
+/// Element (Web and X) orders Spaces without `m.space_order` by room ID; the
+/// room-list arrival order (activity) must not decide the rail order.
+#[test]
+fn spaces_without_an_order_follow_room_id_not_arrival_order() {
+    let mut state = ready_state();
+
+    reduce(
+        &mut state,
+        AppAction::RoomListUpdated {
+            spaces: vec![
+                test_space("!space-b:example.invalid"),
+                test_space("!space-a:example.invalid"),
+            ],
+            rooms: Vec::new(),
+        },
+    );
+
+    assert_eq!(
+        state
+            .spaces
+            .iter()
+            .map(|space| space.space_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["!space-a:example.invalid", "!space-b:example.invalid"]
+    );
+}
+
+fn test_space_with_order(space_id: &str, order: Option<&str>) -> crate::state::SpaceSummary {
+    crate::state::SpaceSummary {
+        order: order.map(str::to_owned),
+        ..test_space(space_id)
+    }
+}
+
+fn space_ids(state: &AppState) -> Vec<&str> {
+    state
+        .spaces
+        .iter()
+        .map(|space| space.space_id.as_str())
+        .collect()
+}
+
+#[test]
+fn room_list_updates_sort_spaces_by_order_then_room_id() {
+    let mut state = ready_state();
+
+    reduce(
+        &mut state,
+        AppAction::RoomListUpdated {
+            spaces: vec![
+                test_space_with_order("!space-c:example.invalid", None),
+                test_space_with_order("!space-a:example.invalid", None),
+                test_space_with_order("!space-b:example.invalid", Some("m")),
+            ],
+            rooms: Vec::new(),
+        },
+    );
+
+    assert_eq!(
+        space_ids(&state),
+        [
+            "!space-b:example.invalid",
+            "!space-a:example.invalid",
+            "!space-c:example.invalid",
+        ]
+    );
+}
+
+fn reorder(state: &mut AppState, space_ids: &[&str]) -> Vec<crate::SpaceOrderWrite> {
+    let effects = reduce(
+        state,
+        AppAction::ReorderSpaces {
+            space_ids: space_ids.iter().map(|id| (*id).to_owned()).collect(),
+        },
+    );
+    effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            AppEffect::WriteSpaceOrders { writes } => Some(writes),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn synced(spaces: &[(&str, Option<&str>)]) -> AppAction {
+    AppAction::RoomListUpdated {
+        spaces: spaces
+            .iter()
+            .map(|(id, order)| test_space_with_order(id, *order))
+            .collect(),
+        rooms: Vec::new(),
+    }
+}
+
+const SPACE_A: &str = "!space-a:example.invalid";
+const SPACE_B: &str = "!space-b:example.invalid";
+const SPACE_C: &str = "!space-c:example.invalid";
+
+#[test]
+fn a_reorder_shows_echoes_until_a_different_order_syncs() {
+    let mut state = ready_state();
+    state.spaces = vec![test_space(SPACE_A), test_space(SPACE_B)];
+
+    let writes = reorder(&mut state, &[SPACE_B, SPACE_A]);
+    assert_eq!(
+        writes.len(),
+        1,
+        "only the Space moved ahead of the room-ID tail"
+    );
+    assert_eq!(space_ids(&state), [SPACE_B, SPACE_A]);
+
+    // Sync has not carried the write yet: the echo keeps the new order.
+    reduce(&mut state, synced(&[(SPACE_A, None), (SPACE_B, None)]));
+    assert_eq!(space_ids(&state), [SPACE_B, SPACE_A]);
+
+    // Another client's order arrives instead: it wins and the echo ends.
+    reduce(
+        &mut state,
+        synced(&[(SPACE_A, Some("A")), (SPACE_B, Some("Z"))]),
+    );
+    assert_eq!(space_ids(&state), [SPACE_A, SPACE_B]);
+    assert!(state.space_order_echoes.is_empty());
+}
+
+#[test]
+fn two_reorders_before_sync_do_not_flicker_when_the_first_write_lands() {
+    let mut state = ready_state();
+    state.spaces = vec![
+        test_space(SPACE_A),
+        test_space(SPACE_B),
+        test_space(SPACE_C),
+    ];
+
+    let first = reorder(&mut state, &[SPACE_C, SPACE_A, SPACE_B]);
+    let second = reorder(&mut state, &[SPACE_A, SPACE_C, SPACE_B]);
+    let shown = space_ids(&state)
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert_eq!(shown, [SPACE_A, SPACE_C, SPACE_B]);
+
+    // The first drag's write syncs back before the second's: the rail keeps
+    // the second drag's order instead of jumping back to the first.
+    let mut landed = state.spaces.clone();
+    for space in &mut landed {
+        space.order = first
+            .iter()
+            .find(|write| write.space_id == space.space_id)
+            .map(|write| write.order.clone());
+    }
+    reduce(
+        &mut state,
+        AppAction::RoomListUpdated {
+            spaces: landed,
+            rooms: Vec::new(),
+        },
+    );
+    assert_eq!(space_ids(&state), shown);
+
+    // Then the second write lands too, and every echo ends.
+    let mut landed = state.spaces.clone();
+    for space in &mut landed {
+        if let Some(write) = second.iter().find(|write| write.space_id == space.space_id) {
+            space.order = Some(write.order.clone());
+        }
+    }
+    reduce(
+        &mut state,
+        AppAction::RoomListUpdated {
+            spaces: landed,
+            rooms: Vec::new(),
+        },
+    );
+    assert_eq!(space_ids(&state), shown);
+    assert!(state.space_order_echoes.is_empty());
+}
+
+#[test]
+fn a_failed_space_order_write_restores_the_synced_order() {
+    let mut state = ready_state();
+    state.spaces = vec![test_space(SPACE_A), test_space(SPACE_B)];
+    let writes = reorder(&mut state, &[SPACE_B, SPACE_A]);
+    assert_eq!(space_ids(&state), [SPACE_B, SPACE_A]);
+
+    let effects = reduce(
+        &mut state,
+        AppAction::SpaceOrderWriteFailed {
+            space_id: writes[0].space_id.clone(),
+            order: writes[0].order.clone(),
+        },
+    );
+    assert_eq!(
+        effects,
+        vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
+    );
+    assert_eq!(space_ids(&state), [SPACE_A, SPACE_B]);
+    assert!(state.space_order_echoes.is_empty());
+}
+
+#[test]
+fn an_authoritative_list_without_the_space_drops_its_echo() {
+    let mut state = ready_state();
+    state.spaces = vec![test_space(SPACE_A), test_space(SPACE_B)];
+    reorder(&mut state, &[SPACE_B, SPACE_A]);
+    assert!(!state.space_order_echoes.is_empty());
+
+    live_room_list(&mut state, vec![test_space(SPACE_A)]);
+    assert!(state.space_order_echoes.is_empty());
+}
+
+fn live_room_list(state: &mut AppState, spaces: Vec<crate::state::SpaceSummary>) -> Vec<AppEffect> {
+    state.room_list.readiness = crate::state::RoomListReadiness::Loading {
+        source: crate::state::RoomListSource::Live,
+        generation: 1,
+    };
+    reduce(
+        state,
+        AppAction::RoomListSnapshotAuthoritative {
+            generation: 1,
+            source: crate::state::RoomListSource::Live,
+            spaces,
+            rooms: Vec::new(),
+            invites: Vec::new(),
+        },
+    )
+}
+
+#[test]
+fn the_old_local_order_seeds_m_space_order_once_on_the_first_live_list() {
+    let mut state = ready_state();
+    reduce(
+        &mut state,
+        AppAction::NavigationLoaded {
+            navigation: NavigationState {
+                legacy_space_order: vec![SPACE_C.to_owned(), SPACE_A.to_owned()],
+                ..NavigationState::default()
+            },
+        },
+    );
+
+    // SPACE_B was never in the old order, so it follows in room-ID order.
+    let effects = live_room_list(
+        &mut state,
+        vec![
+            test_space(SPACE_A),
+            test_space(SPACE_B),
+            test_space(SPACE_C),
+        ],
+    );
+    assert_eq!(space_ids(&state), [SPACE_C, SPACE_A, SPACE_B]);
+    assert!(effects.iter().any(
+        |effect| matches!(effect, AppEffect::WriteSpaceOrders { writes } if !writes.is_empty())
+    ));
+    assert!(state.navigation.legacy_space_order.is_empty());
+
+    // Never twice.
+    let effects = live_room_list(
+        &mut state,
+        vec![
+            test_space(SPACE_A),
+            test_space(SPACE_B),
+            test_space(SPACE_C),
+        ],
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, AppEffect::WriteSpaceOrders { .. }))
+    );
+}
+
+#[test]
+fn an_existing_m_space_order_wins_over_the_old_local_order() {
+    let mut state = ready_state();
+    let effects = live_room_list(
+        &mut state,
+        vec![
+            test_space_with_order(SPACE_A, Some("m")),
+            test_space(SPACE_B),
+        ],
+    );
+    assert!(
+        effects
+            .iter()
+            .all(|effect| !matches!(effect, AppEffect::WriteSpaceOrders { .. }))
+    );
+
+    // The navigation store loads after the live list: the old order is dropped
+    // unseeded because the account already has an order.
+    let effects = reduce(
+        &mut state,
+        AppAction::NavigationLoaded {
+            navigation: NavigationState {
+                legacy_space_order: vec![SPACE_B.to_owned(), SPACE_A.to_owned()],
+                ..NavigationState::default()
+            },
+        },
+    );
+    assert!(
+        effects
+            .iter()
+            .all(|effect| !matches!(effect, AppEffect::WriteSpaceOrders { .. }))
+    );
+    assert!(state.navigation.legacy_space_order.is_empty());
+    assert_eq!(space_ids(&state), [SPACE_A, SPACE_B]);
+}
+
+#[test]
+fn a_cached_room_list_never_seeds_the_old_local_order() {
+    // Cached Spaces from older builds carry no order even when the account has
+    // one, so seeding waits for a live list.
+    let mut state = ready_state();
+    reduce(
+        &mut state,
+        AppAction::NavigationLoaded {
+            navigation: NavigationState {
+                legacy_space_order: vec![SPACE_B.to_owned(), SPACE_A.to_owned()],
+                ..NavigationState::default()
+            },
+        },
+    );
+    let effects = reduce(&mut state, synced(&[(SPACE_A, None), (SPACE_B, None)]));
+    assert!(
+        effects
+            .iter()
+            .all(|effect| !matches!(effect, AppEffect::WriteSpaceOrders { .. }))
+    );
+    assert_eq!(state.navigation.legacy_space_order, [SPACE_B, SPACE_A]);
+}
+
+#[test]
+fn subspaces_on_the_flat_rail_sort_by_their_own_order() {
+    // The rail lists every joined Space; a subspace follows the same rule as
+    // its parent (canon: "Space rail order").
+    let mut state = ready_state();
+    let mut parent = test_space_with_order(SPACE_B, Some("b"));
+    parent.child_room_ids = vec![SPACE_A.to_owned()];
+    parent.parent_side_child_room_ids = vec![SPACE_A.to_owned()];
+    reduce(
+        &mut state,
+        AppAction::RoomListUpdated {
+            spaces: vec![parent, test_space_with_order(SPACE_A, Some("a"))],
+            rooms: Vec::new(),
+        },
+    );
+    assert_eq!(space_ids(&state), [SPACE_A, SPACE_B]);
+}

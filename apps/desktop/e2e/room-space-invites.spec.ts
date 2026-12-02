@@ -246,16 +246,6 @@ test("space rail separates system buttons, reorders Spaces, and leaves a Space h
       ...snapshot,
       state: {
         ...snapshot.state,
-        ui: {
-          ...snapshot.state.ui,
-          navigation: {
-            ...snapshot.state.ui.navigation,
-            space_order: [
-              ...snapshot.state.domain.spaces.map((space) => space.space_id),
-              secondSpace.space_id
-            ]
-          }
-        },
         domain: {
           ...snapshot.state.domain,
           spaces: [...snapshot.state.domain.spaces, secondSpace]

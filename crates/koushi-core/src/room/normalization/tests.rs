@@ -115,6 +115,7 @@ fn normalize_spaces_keeps_the_canonical_name_separate_from_the_display_name() {
         spaces: vec![
             MatrixRoomListSpace {
                 space_id: "!named:example.test".to_owned(),
+                order: None,
                 raw_name: Some("Research Group".to_owned()),
                 display_name: "Research Group".to_owned(),
                 avatar_mxc_uri: None,
@@ -125,6 +126,7 @@ fn normalize_spaces_keeps_the_canonical_name_separate_from_the_display_name() {
             },
             MatrixRoomListSpace {
                 space_id: "!unnamed:example.test".to_owned(),
+                order: None,
                 raw_name: None,
                 display_name: "Alice and Bob".to_owned(),
                 avatar_mxc_uri: None,
@@ -149,6 +151,7 @@ fn normalize_spaces_with_child_rooms() {
     let snapshot = MatrixRoomListSnapshot {
         spaces: vec![MatrixRoomListSpace {
             space_id: "!space1:example.test".to_owned(),
+            order: None,
             raw_name: None,
             display_name: "My Space".to_owned(),
             avatar_mxc_uri: None,
@@ -220,6 +223,7 @@ fn parent_only_rooms_stay_addable_while_the_display_union_lists_them() {
     let snapshot = MatrixRoomListSnapshot {
         spaces: vec![MatrixRoomListSpace {
             space_id: space_id.to_owned(),
+            order: None,
             raw_name: None,
             display_name: "My Space".to_owned(),
             avatar_mxc_uri: None,
@@ -310,6 +314,7 @@ fn normalize_spaces_uses_direct_space_child_state() {
     let snapshot = MatrixRoomListSnapshot {
         spaces: vec![MatrixRoomListSpace {
             space_id: "!space1:example.test".to_owned(),
+            order: None,
             raw_name: None,
             display_name: "My Space".to_owned(),
             avatar_mxc_uri: None,
@@ -355,6 +360,7 @@ fn normalize_spaces_no_children() {
     let snapshot = MatrixRoomListSnapshot {
         spaces: vec![MatrixRoomListSpace {
             space_id: "!space:example.test".to_owned(),
+            order: None,
             raw_name: None,
             display_name: "Empty Space".to_owned(),
             avatar_mxc_uri: None,
@@ -376,6 +382,7 @@ fn normalize_spaces_preserves_avatar_mxc_as_unrequested_thumbnail() {
     let snapshot = MatrixRoomListSnapshot {
         spaces: vec![MatrixRoomListSpace {
             space_id: "!space:example.test".to_owned(),
+            order: None,
             raw_name: None,
             display_name: "Space".to_owned(),
             avatar_mxc_uri: Some("mxc://example.test/space-avatar".to_owned()),
@@ -465,6 +472,7 @@ fn normalize_rooms_uses_direct_space_child_state_as_parent() {
     let snapshot = MatrixRoomListSnapshot {
         spaces: vec![MatrixRoomListSpace {
             space_id: "!space:example.test".to_owned(),
+            order: None,
             raw_name: None,
             display_name: "Space".to_owned(),
             avatar_mxc_uri: None,
@@ -506,6 +514,7 @@ fn partial_space_membership_preserves_known_dm_association_until_complete() {
     let snapshot = |members_complete: bool, member_user_ids: Vec<String>| MatrixRoomListSnapshot {
         spaces: vec![MatrixRoomListSpace {
             space_id: "space-a".to_owned(),
+            order: None,
             raw_name: None,
             display_name: "Space A".to_owned(),
             avatar_mxc_uri: None,
@@ -553,6 +562,7 @@ fn normalize_rooms_assigns_dm_space_ids_by_counterpart_membership() {
     let snapshot = MatrixRoomListSnapshot {
         spaces: vec![MatrixRoomListSpace {
             space_id: "space-a".to_owned(),
+            order: None,
             raw_name: None,
             display_name: "Space A".to_owned(),
             avatar_mxc_uri: None,

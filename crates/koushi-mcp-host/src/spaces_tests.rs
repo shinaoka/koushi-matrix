@@ -16,6 +16,7 @@ fn space(space_id: &str, display_name: &str, children: &[&str]) -> SpaceSummary 
         topic: None,
         child_room_ids: children.iter().map(|id| (*id).to_owned()).collect(),
         parent_side_child_room_ids: Vec::new(),
+        order: None,
     }
 }
 

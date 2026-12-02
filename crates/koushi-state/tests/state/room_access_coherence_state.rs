@@ -73,6 +73,7 @@ fn joined_space(state: &mut AppState, space_id: &str) {
         topic: None,
         child_room_ids: Vec::new(),
         parent_side_child_room_ids: Vec::new(),
+        order: None,
     }];
 }
 

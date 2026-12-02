@@ -166,6 +166,7 @@ fn shown_room_in_space_state() -> AppState {
         topic: None,
         child_room_ids: vec![ROOM.to_owned()],
         parent_side_child_room_ids: vec![ROOM.to_owned()],
+        order: None,
     }];
     state.navigation.active_space_id = Some(SPACE.to_owned());
     state

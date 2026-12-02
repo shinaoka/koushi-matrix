@@ -370,6 +370,7 @@ fn space_threads_list_uses_the_same_child_membership_as_the_space_badge() {
         topic: None,
         child_room_ids: vec!["room-a".to_owned()],
         parent_side_child_room_ids: vec!["room-a".to_owned()],
+        order: None,
     }];
     state.rooms[1].parent_space_ids = vec!["space-a".to_owned()];
 

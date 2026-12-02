@@ -135,6 +135,11 @@ Crate responsibilities:
   per-account encrypted navigation store rather than the non-secret settings
   JSON. Rust projects the final Space label/icon and complete sidebar section
   membership/order; React never joins, classifies or sorts those product facts.
+  Space rail order is not a local preference: it is each Space's
+  `m.space_order` room account data (MSC3230), shared with Element and the
+  user's other devices, and a drag-reorder writes that account data. Rust
+  plans the writes and owns the sort and the in-flight echo; see
+  [Space rail order](state-machine.md#space-rail-order).
   Composer key handling uses the pure Rust-owned resolver in
   `koushi-state`; GUI code supplies typed key facts and
   renders/dispatches the resolved action. Because the resolver may cross an

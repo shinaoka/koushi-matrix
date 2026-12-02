@@ -586,9 +586,9 @@ impl RoomSubscriptionResidencyHarness {
                             success_action_count += actions.iter().filter(|action| {
                                 matches!(
                                     action,
-                                    koushi_state::AppAction::SpaceOrderPreferenceRemoved {
-                                        space_id,
-                                    } if space_id == &room_id
+                                    koushi_state::AppAction::RoomLeftLocally {
+                                        room_id: left_room_id,
+                                    } if left_room_id == &room_id
                                 )
                             }).count();
                         }
@@ -627,8 +627,8 @@ impl RoomSubscriptionResidencyHarness {
                 .filter(|action| {
                     matches!(
                         action,
-                        koushi_state::AppAction::SpaceOrderPreferenceRemoved { space_id }
-                            if space_id == &room_id
+                        koushi_state::AppAction::RoomLeftLocally { room_id: left_room_id }
+                            if left_room_id == &room_id
                     )
                 })
                 .count();
@@ -1658,9 +1658,9 @@ impl RoomSubscriptionResidencyHarness {
                             settlement_observed |= actions.iter().any(|action| {
                                 matches!(
                                     action,
-                                    koushi_state::AppAction::SpaceOrderPreferenceRemoved {
-                                        space_id,
-                                    } if space_id == &room_id
+                                    koushi_state::AppAction::RoomLeftLocally {
+                                        room_id: left_room_id,
+                                    } if left_room_id == &room_id
                                 )
                             });
                         }

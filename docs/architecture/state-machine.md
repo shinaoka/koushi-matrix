@@ -1613,6 +1613,57 @@ and cleans a leftover V1. Persistence, retry, correlation, actor projection,
 and completion are fenced by session, actor, target, and operation identity.
 Diagnostics expose only closed stage/failure/count/delay-bucket fields.
 
+### Space rail order
+
+The Space rail follows Element's top-level Space order. Each Space carries
+the `order` of its `m.space_order` room account data (MSC3230) as last synced,
+`SpaceSummary.order`; the SDK stores the stable `m.space_order` type and
+Element's unstable `org.matrix.msc3230.space_order` under one key, so either is
+read. The projection sorts Spaces with an order first, ascending by that string
+then by room ID, then Spaces without one by room ID. Koushi keeps no
+device-local Space order: a Space missing from one room-list snapshot simply is
+not shown, and returns at the position its own account data gives it.
+
+The rail is flat and lists every joined Space, subspaces included, so the rule
+applies to all of them and a drag may write `m.space_order` on a subspace.
+Element applies `m.space_order` only to top-level Spaces and orders a
+subspace through its parent's `m.space.child`, so such an order only matters to
+Element if the subspace becomes top-level.
+
+- `ReorderSpaces` carries the complete visible order. The reducer rejects an
+  order that is not a permutation of the current Spaces, then plans the fewest
+  `order` writes that make the sort produce it: Spaces whose existing orders
+  already ascend keep them, a trailing run of order-less Spaces already in
+  room-ID order stays order-less, and the rest get new strings strictly
+  between their neighbours (printable ASCII, at most 50 characters; when no
+  such string fits, the planner rewrites every ordered position).
+- The planned orders show at once as local echoes, the projection re-sorts, and
+  the reducer emits `RoomListChanged` and `WriteSpaceOrders`. AppActor hands the
+  writes to RoomActor, which writes them in order as room account data and
+  stops at the first failure: that write and every later one report
+  `SpaceOrderWriteFailed`. Writes that already landed stay (room account data
+  cannot be taken back), so a failed multi-write reorder can leave a mix of old
+  and new orders, which sync then shows as it is.
+- An echo remembers the newest order written for its Space, the earlier writes
+  still in flight, and the order sync last carried. A room-list update carrying
+  the newest order ends the echo; one carrying an earlier write of ours keeps
+  the newest order showing, so a second drag before sync does not flicker; any
+  other order (another client's) ends the echo. A failure of the newest write
+  ends the echo and shows the synced order; a failure of an earlier write only
+  forgets it. An authoritative room list drops echoes for Spaces it no longer
+  lists.
+- A sync update whose only change for a joined room is room account data still
+  wakes room-list projection when it carries `m.space_order`, so an order
+  changed on another device reaches the rail.
+- Migration: builds before this rule kept a local order under the navigation
+  store's `space_order` key. It loads as `NavigationState.legacy_space_order`.
+  The first live authoritative room list (or the navigation load, if that list
+  came first) seeds it once: only when no listed Space has an order yet, it is
+  planned like a reorder (Spaces it never saw follow in room-ID order) and
+  written; either way the legacy order is then cleared, so an order set in
+  Element, or seeded from another device first, always wins. A cached room list
+  never seeds, because Spaces cached by older builds carry no order.
+
 ## Room Tags
 
 Room tags are Rust-owned room-list state. `RoomSummary.tags` carries the

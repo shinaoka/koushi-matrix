@@ -1541,6 +1541,7 @@ export interface NavigationState {
   home_selection: HomeSelection;
   space_local_presentations: Record<string, SpaceLocalPresentation>;
   legacy_frontend_preferences_imported: boolean;
+  /** Pre-`m.space_order` local Space order awaiting its one-time seed into the account; React never reads it. */
   space_order?: string[];
   /** Legacy non-DM-only memory, superseded by `last_selection_by_space_id`. */
   last_room_by_space_id?: Record<string, string>;
@@ -1641,6 +1642,8 @@ export interface SpaceSummary {
   child_room_ids: string[];
   /** The Space's own parent-side `m.space.child` rooms; add-existing eligibility uses this list, while `child_room_ids` is the display union (#1098). */
   parent_side_child_room_ids: string[];
+  /** The Space's `m.space_order` as last synced (or a reorder's echo). Rust already sorted `spaces` by it; React never sorts by it. */
+  order?: string | null;
 }
 
 /**

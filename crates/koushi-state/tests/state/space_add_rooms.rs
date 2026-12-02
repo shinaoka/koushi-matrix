@@ -59,6 +59,7 @@ fn state() -> AppState {
             topic: None,
             child_room_ids: vec!["!linked:example.invalid".to_owned(), DOMAINLESS.to_owned()],
             parent_side_child_room_ids: vec!["!linked:example.invalid".to_owned()],
+            order: None,
         }],
         rooms: vec![
             room("!linked:example.invalid", "Linked", false, &[SPACE]),
@@ -279,6 +280,7 @@ fn switching_spaces_scopes_status_to_the_selected_space() {
         topic: None,
         child_room_ids: Vec::new(),
         parent_side_child_room_ids: Vec::new(),
+        order: None,
     });
     state.navigation.active_space_id = Some("!second:example.invalid".to_owned());
     let model = space_add_rooms_for_state(&state).expect("second Space");

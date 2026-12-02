@@ -128,7 +128,6 @@ export function readyDesktopSnapshotFixture(): DesktopSnapshot {
   ];
   snapshot.state.ui.navigation.active_space_id = "!space-alpha:example.invalid";
   snapshot.state.ui.navigation.active_room_id = "!room-alpha:example.invalid";
-  snapshot.state.ui.navigation.space_order = ["!space-alpha:example.invalid"];
   snapshot.state.ui.navigation.last_room_by_space_id = {
     "!space-alpha:example.invalid": "!room-alpha:example.invalid"
   };

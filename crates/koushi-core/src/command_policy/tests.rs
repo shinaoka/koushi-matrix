@@ -294,6 +294,7 @@ fn leave_space_admission_keeps_only_joined_children_of_that_space() {
             topic: None,
             child_room_ids: vec!["!child:example.invalid".to_owned()],
             parent_side_child_room_ids: vec!["!child:example.invalid".to_owned()],
+            order: None,
         }],
         rooms: vec![
             synthetic_room("!child:example.invalid"),

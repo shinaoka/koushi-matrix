@@ -357,6 +357,7 @@ fn search_results_carry_rust_owned_space_context_label() {
             topic: None,
             child_room_ids: vec!["room-a".to_owned()],
             parent_side_child_room_ids: vec!["room-a".to_owned()],
+            order: None,
         },
         SpaceSummary {
             space_id: "space-active".to_owned(),
@@ -367,6 +368,7 @@ fn search_results_carry_rust_owned_space_context_label() {
             topic: None,
             child_room_ids: vec!["room-a".to_owned()],
             parent_side_child_room_ids: vec!["room-a".to_owned()],
+            order: None,
         },
     ];
     state.navigation.active_space_id = Some("space-active".to_owned());
@@ -427,6 +429,7 @@ fn dm_search_results_never_carry_a_space_context_label() {
             topic: None,
             child_room_ids: vec!["dm-child".to_owned()],
             parent_side_child_room_ids: vec!["dm-child".to_owned()],
+            order: None,
         },
         SpaceSummary {
             space_id: "space-active".to_owned(),
@@ -437,6 +440,7 @@ fn dm_search_results_never_carry_a_space_context_label() {
             topic: None,
             child_room_ids: vec!["dm-child".to_owned()],
             parent_side_child_room_ids: vec!["dm-child".to_owned()],
+            order: None,
         },
     ];
     state.navigation.active_space_id = Some("space-active".to_owned());

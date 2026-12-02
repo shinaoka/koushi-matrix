@@ -41,6 +41,7 @@ fn space(child_room_ids: Vec<String>) -> SpaceSummary {
         join_rule: None,
         topic: None,
         parent_side_child_room_ids: child_room_ids.clone(),
+        order: None,
         child_room_ids,
     }
 }

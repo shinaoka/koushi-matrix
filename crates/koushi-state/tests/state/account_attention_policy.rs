@@ -73,6 +73,7 @@ fn space(space_id: &str, child_room_ids: Vec<String>) -> SpaceSummary {
         child_room_ids,
         topic: None,
         parent_side_child_room_ids: Vec::new(),
+        order: None,
     }
 }
 

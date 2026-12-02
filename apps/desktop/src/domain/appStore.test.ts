@@ -1240,8 +1240,7 @@ describe("appStore projection cache", () => {
                 space_local_presentations: {},
                 legacy_frontend_preferences_imported: false,
                 event_navigation: { kind: "idle" },
-                last_room_by_space_id: {},
-                space_order: []
+                last_room_by_space_id: {}
               }
             }
           }
@@ -1318,8 +1317,7 @@ describe("appStore projection cache", () => {
                 space_local_presentations: {},
                 legacy_frontend_preferences_imported: false,
                 event_navigation: { kind: "idle" },
-                last_room_by_space_id: {},
-                space_order: []
+                last_room_by_space_id: {}
               }
             }
           }

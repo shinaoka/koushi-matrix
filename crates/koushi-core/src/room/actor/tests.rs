@@ -71,16 +71,22 @@ async fn routed_selection_is_never_projected_by_room_actor() {
         }))
         .await;
     handle
-        .send(RoomMessage::Command(RoomCommand::ReorderSpaces {
+        .send(RoomMessage::WriteSpaceOrders {
             request_id: make_request_id(3),
-            space_ids: vec!["!space:example.test".to_owned()],
-        }))
+            writes: vec![koushi_state::SpaceOrderWrite {
+                space_id: "!space:example.test".to_owned(),
+                order: "m".to_owned(),
+            }],
+        })
         .await;
 
     let actions = action_rx.recv().await.expect("actions");
     assert!(
-        matches!(actions.as_slice(), [AppAction::ReorderSpaces { .. }]),
-        "expected only the later ReorderSpaces projection, got {actions:?}"
+        matches!(
+            actions.as_slice(),
+            [AppAction::SpaceOrderWriteFailed { .. }]
+        ),
+        "expected only the later Space order write's settlement, got {actions:?}"
     );
 }
 
@@ -276,19 +282,22 @@ async fn pinned_event_network_delay_does_not_block_later_room_work() {
 
     assert!(
         handle
-            .send(RoomMessage::Command(RoomCommand::ReorderSpaces {
+            .send(RoomMessage::WriteSpaceOrders {
                 request_id: make_request_id(82),
-                space_ids: vec!["!space:example.test".to_owned()],
-            }))
+                writes: vec![koushi_state::SpaceOrderWrite {
+                    space_id: "!space:example.test".to_owned(),
+                    order: "m".to_owned(),
+                }],
+            })
             .await
     );
     let actions = tokio::time::timeout(LIVENESS, action_rx.recv())
         .await
         .expect("later room work must not wait for pin fetch")
-        .expect("reorder action");
+        .expect("Space order write settlement");
     assert!(matches!(
         actions.as_slice(),
-        [AppAction::ReorderSpaces { .. }]
+        [AppAction::SpaceOrderWriteFailed { .. }]
     ));
     assert!(handle.send(RoomMessage::Shutdown).await);
     tokio::time::timeout(LIVENESS, handle.join())
@@ -298,7 +307,8 @@ async fn pinned_event_network_delay_does_not_block_later_room_work() {
 }
 
 #[tokio::test]
-async fn reorder_spaces_projects_action() {
+async fn reorder_spaces_command_is_never_projected_by_room_actor() {
+    // AppActor plans Space reorders; a stray command must not reach the reducer.
     let (action_tx, mut action_rx) = mpsc::channel(16);
     let (event_tx, _event_rx) = broadcast::channel(16);
     let handle = RoomActor::spawn(
@@ -310,25 +320,61 @@ async fn reorder_spaces_projects_action() {
     handle
         .send(RoomMessage::Command(RoomCommand::ReorderSpaces {
             request_id: make_request_id(1),
-            space_ids: vec![
-                "!space-b:example.test".to_owned(),
-                "!space-a:example.test".to_owned(),
-            ],
+            space_ids: vec!["!space-b:example.test".to_owned()],
         }))
         .await;
+    assert!(handle.send(RoomMessage::Shutdown).await);
+    tokio::time::timeout(Duration::from_secs(5), handle.join())
+        .await
+        .expect("shutdown");
+    assert!(action_rx.try_recv().is_err());
+}
 
-    let actions = action_rx.recv().await.expect("actions");
+#[tokio::test]
+async fn a_failed_space_order_write_stops_and_ends_every_remaining_echo() {
+    let (action_tx, mut action_rx) = mpsc::channel(16);
+    let (event_tx, mut event_rx) = broadcast::channel(16);
+    let handle = RoomActor::spawn(
+        action_tx,
+        event_tx,
+        crate::SlidingSyncDiagnostics::default(),
+    );
+    let write = |space_id: &str, order: &str| koushi_state::SpaceOrderWrite {
+        space_id: space_id.to_owned(),
+        order: order.to_owned(),
+    };
+
+    // No session: the first write fails, so it and the unattempted second end
+    // their echoes together.
+    handle
+        .send(RoomMessage::WriteSpaceOrders {
+            request_id: make_request_id(1),
+            writes: vec![
+                write("!space-a:example.test", "a"),
+                write("!space-b:example.test", "b"),
+            ],
+        })
+        .await;
+
+    let actions = action_rx.recv().await.expect("write failures");
     assert!(
         matches!(
             actions.as_slice(),
-            [AppAction::ReorderSpaces { space_ids }]
-                if space_ids == &vec![
-                        "!space-b:example.test".to_owned(),
-                        "!space-a:example.test".to_owned()
-                ]
+            [
+                AppAction::SpaceOrderWriteFailed { space_id: first, order: first_order },
+                AppAction::SpaceOrderWriteFailed { space_id: second, order: second_order },
+            ] if first == "!space-a:example.test"
+                && first_order == "a"
+                && second == "!space-b:example.test"
+                && second_order == "b"
         ),
-        "expected ReorderSpaces action, got {actions:?}"
+        "got {actions:?}"
     );
+    assert!(matches!(
+        event_rx.recv().await,
+        Ok(koushi_protocol::event::CoreEvent::OperationFailed { request_id, .. })
+            if request_id == make_request_id(1)
+    ));
 }
 
 #[test]

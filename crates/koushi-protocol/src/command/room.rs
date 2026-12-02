@@ -393,6 +393,8 @@ pub enum RoomCommand {
         request_id: RequestId,
         space_id: Option<String>,
     },
+    /// The complete visible Space rail order. Core writes it as the Spaces'
+    /// `m.space_order` account data, shared with Element.
     ReorderSpaces {
         request_id: RequestId,
         space_ids: Vec<String>,

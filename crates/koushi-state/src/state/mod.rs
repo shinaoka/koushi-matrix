@@ -457,6 +457,10 @@ pub struct AppState {
     pub sync_generation: u64,
     pub navigation: NavigationState,
     pub spaces: Vec<SpaceSummary>,
+    /// In-flight `m.space_order` writes shown before sync confirms them, by
+    /// Space ID (see `space_order::reconcile_space_order_echoes`).
+    #[serde(skip)]
+    pub space_order_echoes: BTreeMap<String, crate::space_order::SpaceOrderEcho>,
     pub rooms: Vec<RoomSummary>,
     pub invites: Vec<InvitePreview>,
     #[serde(default)]
@@ -582,6 +586,7 @@ impl Default for AppState {
             sync_generation: 0,
             navigation: NavigationState::default(),
             spaces: Vec::new(),
+            space_order_echoes: BTreeMap::new(),
             rooms: Vec::new(),
             invites: Vec::new(),
             invite_workflow: InviteWorkflowState::default(),
@@ -683,6 +688,7 @@ impl std::fmt::Debug for AppState {
             .field("thread_unread", &self.thread_unread.len())
             .field("locally_read_activity", &self.locally_read_activity.len())
             .field("spaces", &self.spaces.len())
+            .field("space_order_echoes", &self.space_order_echoes.len())
             .field("rooms", &self.rooms.len())
             .field("invites", &self.invites.len())
             .field(

@@ -36,6 +36,7 @@ pub(super) fn spaces() -> Vec<SpaceSummary> {
         topic: None,
         child_room_ids: vec!["room-a".to_owned(), "dm-a".to_owned()],
         parent_side_child_room_ids: vec!["room-a".to_owned(), "dm-a".to_owned()],
+        order: None,
     }]
 }
 

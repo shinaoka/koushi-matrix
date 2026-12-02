@@ -1306,6 +1306,7 @@ fn joined_space(space_id: &str) -> koushi_state::SpaceSummary {
         topic: None,
         child_room_ids: Vec::new(),
         parent_side_child_room_ids: Vec::new(),
+        order: None,
     }
 }
 
