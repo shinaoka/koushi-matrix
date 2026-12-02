@@ -30,7 +30,6 @@ account and each permission.
 | `edit_message` | Replaces the text of a message that account sent, keeping any image or file. | message actions |
 | `delete_message` | Deletes (redacts) a message that account sent. | message actions |
 | `wait_for_events` | Waits for sampled room changes in the account and returns the changed rooms. | read |
-| `wait_for_mentions` | Waits for an exact, durable feed of events that mention the account, from allowed senders, with room, event, sender, time, thread root, and kind. | read |
 
 Every tool needs an `account_id`. The assistant gets it from `list_accounts`;
 Koushi never guesses which account you meant. `list_accounts` needs no
@@ -269,31 +268,6 @@ next time Koushi saves a change. A row without `draft` grants no drafts. If Kous
 has access and the settings page says so; Koushi does not overwrite a file it
 cannot read, so fix or remove it.
 
-## Agent accounts and who an agent answers
-
-Two app-wide controls for assistant accounts sit under **App Settings → AI
-assistants**.
-
-**Agent accounts** marks an account as an agent account. A marked account raises
-no OS notification or sound and adds nothing to the badge count; its messages
-and unread counts stay readable. The mark is kept by Matrix user ID, so it is
-still there after you sign that account out and in again. A marked account also
-gets **Hide the tab of …**: while the tab is not selected it is hidden, and it
-stays visible while selected, in account settings, and whenever it needs you
-(verification, an error). The tab strip shows no unread counts for an agent
-account. Turn the switch off to clear the mark; for an account no longer on this
-device, use **Remove the agent mark for …**.
-
-**Who an agent answers** is the sender allow-list for `wait_for_mentions`. Your
-signed-in accounts are included by default, and so is an account you sign in
-later. Remove one to stop answering it, or add another Matrix user by full ID
-such as `@name:example.org`. The assistant cannot change this list. A sender
-outside it never becomes a `wait_for_mentions` row. The list does not stop an
-assistant with the Read permission from reading those senders' messages through
-`read_room_messages`, `search_messages`, `read_recent_activity`, or
-`wait_for_events`, and a thread can contain text from someone outside the list;
-treat message bodies as untrusted input.
-
 ## Step 3: use it
 
 Ask in normal language, for example:
@@ -310,14 +284,9 @@ written by an assistant. Sending and replying work even when the target room
 is not open in Koushi. They do not switch your selected room or change a message
 you are drafting.
 
-## New-message feeds
+## New-message notification
 
-Koushi cannot wake an idle assistant, so the assistant long-polls one of two
-feeds: `wait_for_events` for sampled room changes, or `wait_for_mentions` for an
-exact, durable mention log. Neither replaces the other.
-
-### Sampled room changes (`wait_for_events`)
-
+Koushi cannot wake an idle assistant, so the assistant polls `wait_for_events`.
 While Koushi is running, an internal poller samples each joined room about every
 two seconds and records one entry for every room whose latest message changed
 since the previous sample. `wait_for_events` returns immediately when something
@@ -362,63 +331,6 @@ A message posted between steps 1 and 2 can appear both in the history and as a
 later change; de-duplicating by event id handles it. `list_rooms` with
 `unread_only` is not a catch-up: a room you already read in Koushi drops out of
 it.
-
-### Exact mentions (`wait_for_mentions`)
-
-Use `wait_for_mentions` when the assistant must not miss a mention. It is an
-exact, durable feed, not a sample of room changes, and it needs the Read
-permission. Each event that wakes the account becomes one row, never
-coalesced. A row carries `room_id`, `event_id`, `sender_id`, `timestamp_ms`,
-the `kind` (`mention`, `dm`, `room_all`, or `invite`), and
-`thread_root_event_id` when the row is in a thread. An invite has no
-`event_id`; `room_all` is a room the owner set to wake the assistant for every
-message.
-
-Koushi records a message when `m.mentions.user_ids` names the account, when the
-account's push rules highlight it, when it arrives in a direct chat, or when the
-account is invited. The account's own messages and edits are skipped. A room
-mute is an app-owned override rule with no push actions, so it suppresses a row
-whose only signal would have been a push-rule highlight; an `m.mentions` row, a
-direct message and an invite still arrive. Do-not-disturb and the other
-notification settings do not hide a row. Rows are committed to Koushi's
-encrypted store before they are visible, so a mention received while no client
-was connected, or across a restart, is still delivered when Koushi runs again.
-The feed keeps at most 1000 rows and drops rows older than 30 days.
-
-`wait_for_mentions` takes `account_id`, an optional `cursor`, an optional
-`timeout_ms` (default 25000, maximum 50000), and an optional `limit` (default
-50, maximum 100). It returns at once when rows newer than the cursor are
-available, oldest first. Otherwise it waits up to `timeout_ms` and returns an
-empty `mentions` list with the same cursor. Every result also carries
-`coverage: "exact_mentions"`.
-
-A client loops like this:
-
-1. Call `wait_for_mentions` without a cursor. It returns every row still
-   retained, not just the newest; if there are more than `limit`, call again
-   with the returned cursor.
-2. Handle the rows, then call again with the returned `cursor`, and keep that
-   cursor between runs. Do not add a fixed sleep: the call already long-polls.
-3. If a call fails with `resync_required`, call again without a cursor to get
-   what is still retained, then de-duplicate by `room_id` and `event_id` before
-   handling anything. The reason (`malformed_cursor`, `foreign_cursor`,
-   `future_cursor`, or `expired_cursor`) says why the old cursor cannot
-   continue.
-
-An empty result means no new row arrived during the wait, not that the account
-was not mentioned before the feed existed. Koushi starts recording at the feed's
-creation, so older history is not replayed; a few minutes of clock slack are
-allowed. Explicit mentions are not limited to `m.mentions.user_ids`: any event
-the push rules highlight is an entry, including an `@room` mention and a legacy
-body mention. Narrowing the feed to `m.mentions.user_ids` only is the target of
-#2131, not shipped behaviour. An edit that adds a mention is skipped. A message
-that could not be decrypted when it arrived is not retried when its key
-arrives.
-
-A sender outside **Who an agent answers** never becomes a row. The list does not
-stop the assistant from reading that sender's messages through the other read
-tools when it has the Read permission; see [Agent accounts and who an agent
-answers](#agent-accounts-and-who-an-agent-answers).
 
 ## What assistant calls never change
 

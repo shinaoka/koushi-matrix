@@ -108,38 +108,6 @@ fn validation_rejects_missing_and_unknown_arguments() {
 }
 
 #[test]
-fn wait_for_mentions_description_matches_the_shipped_highlight_feed() {
-    // #2220: the feed records every push-rule highlight, including @room and
-    // legacy body mentions. The old "only m.mentions.user_ids" clause was false
-    // and told an agent to ignore rows the feed actually delivers.
-    let tool = find("wait_for_mentions").expect("tool");
-    assert!(
-        !tool
-            .description
-            .contains("only m.mentions.user_ids is honoured"),
-        "the m.mentions-only clause is not shipped behaviour"
-    );
-    assert!(
-        !tool.description.contains("ignores the owner's mute"),
-        "a mute does suppress a highlight-only row"
-    );
-    assert!(
-        tool.description
-            .contains("a room mute only hides an entry that no m.mentions user id"),
-        "the mute exception is stated with its reason"
-    );
-    for phrase in [
-        "any event the push rules highlight is an entry",
-        "@room",
-        "legacy body mention",
-        "could not be decrypted",
-        "edit that adds a mention is skipped",
-    ] {
-        assert!(tool.description.contains(phrase), "{phrase}");
-    }
-}
-
-#[test]
 fn wait_for_events_publishes_its_coverage_and_cursor_contract() {
     let tool = find("wait_for_events").expect("tool");
     for phrase in [
