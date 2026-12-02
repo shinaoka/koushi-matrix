@@ -1189,6 +1189,15 @@ stateDiagram-v2
   SDK confirms the read marker, and a confirmed main-scope read boundary settles
   the room's main counters earlier (see
   [room-list settlement](#room-list-settlement)).
+- `RoomAndThreadsMarkedAsReadSucceeded` settles the explicit room-wide read
+  (#2216). The SDK writes one unthreaded private receipt at the room's newest
+  remote event, which covers the main timeline and every thread, including
+  threads this device never observed. While the room list still shows that
+  boundary, the reducer clears the main and thread counters, removes every
+  observed per-root thread-unread entry, and zeroes known Threads-list rows;
+  `marked_unread` always clears because the receipt write clears the server
+  flag. A room list that moved past the boundary keeps its counts, and a
+  boundary-less outcome only clears the manual unread flag.
 - Requested mark-read/unread actions are accepted only for known rooms in a
   Ready session and emit `RoomListChanged`.
 
