@@ -154,8 +154,9 @@ pub(crate) struct ThreadRootProjectionRecord {
     live_activity_floor: Option<LiveActivityFloor>,
     pending_rollback: Option<AuthoritativeThreadAggregate>,
     invalidated_activity: Option<(String, Option<u64>)>,
-    /// #2239: the newest cached `m.replace` `root_item` was built from, so a
-    /// later refresh can tell a re-readable edit apart from an unchanged root.
+    /// #2239: the newest cached `m.replace` for this root at the time
+    /// `root_item` was built (`None` when the cache held none). A later refresh
+    /// compares it with the cache to tell a stale copy from an unchanged root.
     root_edit_event_id: Option<String>,
     pub retired: bool,
     attempt: ThreadRootProjectionAttempt,
