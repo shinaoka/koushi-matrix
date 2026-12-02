@@ -224,7 +224,14 @@ export function PersonListPopover({
           // position. Writing the measured size back would make the next
           // measurement read its own pin.
           ...floatingPlacementStyle(floatingPlacement, false),
-          maxBlockSize: "min(60vh, 420px)",
+          // #2248: cap the box by the room the resolver found on the chosen
+          // side. The old fixed 420px let a popup opened below its anchor draw
+          // past the pane's bottom edge, where its last rows and "N more" line
+          // could not be reached. The content still sizes the box below this
+          // cap, and the popup scrolls its rows past it.
+          maxBlockSize: floatingPlacement
+            ? `${floatingPlacement.blockSize}px`
+            : "min(60vh, 420px)",
           overflowY: "auto"
         }}
         onBlur={(event) => {

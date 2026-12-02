@@ -163,7 +163,9 @@ pub use profile::{
     is_ignored_user, matrix_account_name, normalize_local_user_alias,
     refresh_profile_user_display_projection, refresh_room_settings_member_display_projection,
     refresh_room_summary_display_projection, resolve_optional_user_display_name,
-    resolve_people_label, resolve_timeline_user_display_label, resolve_user_display_name,
+    resolve_optional_user_display_name_in_room, resolve_people_label,
+    resolve_timeline_user_display_label, resolve_timeline_user_display_label_in_room,
+    resolve_user_display_name,
 };
 
 // ── Re-exports: space children ────────────────────────────────────────────

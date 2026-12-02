@@ -2,7 +2,10 @@ use koushi_protocol::event::{
     RoomEvent, TimelineDiff, TimelineDisplayLabelUpdate, TimelineEvent, TimelineItem,
     TimelineItemId, TimelineMessageActions, TimelineMessageSource,
 };
-use koushi_state::{AppState, ProfileState, SessionState, resolve_timeline_user_display_label};
+use koushi_state::{
+    AppState, ProfileState, SessionState, resolve_timeline_user_display_label,
+    resolve_timeline_user_display_label_in_room,
+};
 
 pub(crate) fn timeline_projection_own_user_id(state: &AppState) -> Option<&str> {
     match &state.session {
@@ -27,23 +30,38 @@ pub(crate) fn project_room_event_display_labels(event: &mut RoomEvent, state: &A
 
 pub(crate) fn project_timeline_event_display_labels(event: &mut TimelineEvent, state: &AppState) {
     match event {
-        TimelineEvent::InitialItems { items, .. } => {
+        TimelineEvent::InitialItems { key, items, .. } => {
+            let room_id = key.room_id().to_owned();
             for item in items {
-                project_timeline_item_display_labels(item, state);
+                project_timeline_item_display_labels_in_room(item, state, Some(&room_id));
             }
         }
-        TimelineEvent::ItemsUpdated { diffs, .. } => {
+        TimelineEvent::ItemsUpdated { key, diffs, .. } => {
+            let room_id = key.room_id().to_owned();
             for diff in diffs {
-                project_timeline_diff_display_labels(diff, state);
+                project_timeline_diff_display_labels(diff, state, Some(&room_id));
             }
         }
         _ => {}
     }
 }
 
+#[cfg(test)]
 pub(crate) fn project_timeline_item_display_labels(item: &mut TimelineItem, state: &AppState) {
-    item.sender_label =
-        timeline_sender_label(item.sender.as_deref(), item.sender_label.as_deref(), state);
+    project_timeline_item_display_labels_in_room(item, state, None);
+}
+
+fn project_timeline_item_display_labels_in_room(
+    item: &mut TimelineItem,
+    state: &AppState,
+    room_id: Option<&str>,
+) {
+    item.sender_label = timeline_sender_label(
+        item.sender.as_deref(),
+        item.sender_label.as_deref(),
+        state,
+        None,
+    );
     // #1110: the consumer export re-derives the full authoritative policy. It
     // must never assign `is_hidden` from only one reason: that dropped the
     // deliberate content suppression of bodyless technical state events and
@@ -66,6 +84,7 @@ pub(crate) fn project_timeline_item_display_labels(item: &mut TimelineItem, stat
             reply_quote.sender.as_deref(),
             reply_quote.sender_label.as_deref(),
             state,
+            None,
         );
     }
     if let Some(thread_summary) = item.thread_summary.as_mut() {
@@ -73,6 +92,7 @@ pub(crate) fn project_timeline_item_display_labels(item: &mut TimelineItem, stat
             thread_summary.latest_sender.as_deref(),
             thread_summary.latest_sender_label.as_deref(),
             state,
+            None,
         );
     }
     for reaction in &mut item.reactions {
@@ -81,20 +101,27 @@ pub(crate) fn project_timeline_item_display_labels(item: &mut TimelineItem, stat
                 Some(sender.user_id.as_str()),
                 sender.display_label.as_deref(),
                 state,
+                room_id,
             );
         }
     }
 }
 
-fn project_timeline_diff_display_labels(diff: &mut TimelineDiff, state: &AppState) {
+fn project_timeline_diff_display_labels(
+    diff: &mut TimelineDiff,
+    state: &AppState,
+    room_id: Option<&str>,
+) {
     match diff {
         TimelineDiff::PushFront { item }
         | TimelineDiff::PushBack { item }
         | TimelineDiff::Insert { item, .. }
-        | TimelineDiff::Set { item, .. } => project_timeline_item_display_labels(item, state),
+        | TimelineDiff::Set { item, .. } => {
+            project_timeline_item_display_labels_in_room(item, state, room_id)
+        }
         TimelineDiff::Reset { items } => {
             for item in items {
-                project_timeline_item_display_labels(item, state);
+                project_timeline_item_display_labels_in_room(item, state, room_id);
             }
         }
         TimelineDiff::Remove { .. } | TimelineDiff::Truncate { .. } | TimelineDiff::Clear => {}
@@ -105,14 +132,24 @@ fn timeline_sender_label(
     sender: Option<&str>,
     upstream_display_label: Option<&str>,
     state: &AppState,
+    room_id: Option<&str>,
 ) -> Option<String> {
     let sender = sender?;
-    resolve_timeline_user_display_label(
-        &state.profile,
-        sender,
-        upstream_display_label,
-        timeline_projection_own_user_id(state),
-    )
+    match room_id {
+        Some(room_id) => resolve_timeline_user_display_label_in_room(
+            &state.profile,
+            room_id,
+            sender,
+            upstream_display_label,
+            timeline_projection_own_user_id(state),
+        ),
+        None => resolve_timeline_user_display_label(
+            &state.profile,
+            sender,
+            upstream_display_label,
+            timeline_projection_own_user_id(state),
+        ),
+    }
 }
 
 pub(crate) fn derive_display_label_updates_for_user_ids<'a>(

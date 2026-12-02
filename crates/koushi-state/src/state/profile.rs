@@ -347,6 +347,49 @@ pub fn resolve_optional_user_display_name(
     upstream_display_name: Option<&str>,
     own_user_id: Option<&str>,
 ) -> Option<String> {
+    resolve_optional_user_display_name_with_room(
+        profiles,
+        None,
+        user_id,
+        upstream_display_name,
+        own_user_id,
+    )
+}
+
+/// Room-aware variant of [`resolve_optional_user_display_name`] (#2246).
+///
+/// A room observation is a person's name in this room, so it sits ahead of the
+/// account-wide cache just as it does for receipt/Seen labels. Callers that
+/// know the room must use this instead of relying on the receipt path to have
+/// copied the person into `profiles.users`.
+pub fn resolve_optional_user_display_name_in_room(
+    profiles: &ProfileState,
+    room_id: &str,
+    user_id: &str,
+    upstream_display_name: Option<&str>,
+    own_user_id: Option<&str>,
+) -> Option<String> {
+    let room_display_name = profiles
+        .room_users
+        .get(room_id)
+        .and_then(|users| users.get(user_id))
+        .and_then(|profile| profile.display_name.as_deref());
+    resolve_optional_user_display_name_with_room(
+        profiles,
+        room_display_name,
+        user_id,
+        upstream_display_name,
+        own_user_id,
+    )
+}
+
+fn resolve_optional_user_display_name_with_room(
+    profiles: &ProfileState,
+    room_display_name: Option<&str>,
+    user_id: &str,
+    upstream_display_name: Option<&str>,
+    own_user_id: Option<&str>,
+) -> Option<String> {
     profiles
         .local_aliases
         .get(user_id)
@@ -355,6 +398,11 @@ pub fn resolve_optional_user_display_name(
         .filter(|alias| !alias.is_empty())
         .or_else(|| {
             upstream_display_name
+                .map(str::trim)
+                .filter(|display_name| !display_name.is_empty())
+        })
+        .or_else(|| {
+            room_display_name
                 .map(str::trim)
                 .filter(|display_name| !display_name.is_empty())
         })
@@ -397,6 +445,33 @@ pub fn resolve_timeline_user_display_label(
     }
     resolve_optional_user_display_name(profiles, user_id, upstream_display_name, own_user_id)
         .or_else(|| matrix_account_name(user_id).map(str::to_owned))
+}
+
+/// Room-aware variant of [`resolve_timeline_user_display_label`] (#2246).
+///
+/// This is the same single producer with the room's observed member name as the
+/// fallback between the payload hint and the account-wide cache. The timeline
+/// projection uses it for reaction senders, whose names the compact receipt
+/// path did not necessarily copy into `profiles.users`.
+pub fn resolve_timeline_user_display_label_in_room(
+    profiles: &ProfileState,
+    room_id: &str,
+    user_id: &str,
+    upstream_display_name: Option<&str>,
+    own_user_id: Option<&str>,
+) -> Option<String> {
+    let user_id = user_id.trim();
+    if user_id.is_empty() {
+        return None;
+    }
+    resolve_optional_user_display_name_in_room(
+        profiles,
+        room_id,
+        user_id,
+        upstream_display_name,
+        own_user_id,
+    )
+    .or_else(|| matrix_account_name(user_id).map(str::to_owned))
 }
 
 /// The Matrix account name for a user id: its localpart.

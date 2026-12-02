@@ -46,6 +46,7 @@ function renderSenders({
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   document.body.innerHTML = "";
 });
 
@@ -104,6 +105,53 @@ describe("ReactionSenders", () => {
 
     fireEvent.keyDown(rows[1], { key: "Escape" });
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("caps the list to the room the resolver found so its last rows stay inside the window", async () => {
+    // #2248: a reaction halfway down the pane leaves 294px above and 358px
+    // below, neither enough for the popup's 420px. The resolver picks the
+    // roomier side and shortens the box; the popover must draw that height.
+    vi.stubGlobal("innerWidth", 1280);
+    vi.stubGlobal("innerHeight", 800);
+    const pane = document.createElement("div");
+    pane.className = "main-pane";
+    const anchor = document.createElement("span");
+    pane.appendChild(anchor);
+    document.body.appendChild(pane);
+    const popupRect = new DOMRect(700, 0, 260, 420);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        if (this === anchor) return new DOMRect(600, 400, 20, 20);
+        if (this === pane) return new DOMRect(0, 100, 1280, 684);
+        if (this.classList.contains("receipt-tooltip")) return popupRect;
+        return new DOMRect(0, 0, 0, 0);
+      }
+    );
+
+    render(
+      <ReactionSenders
+        anchorRef={{ current: anchor }}
+        currentUserId={null}
+        open
+        profiles={{}}
+        reactionLabel="👍"
+        senders={senders("Alice", "Bob", "Carol")}
+        totalCount={62}
+        onClose={vi.fn()}
+      />
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "Reacted with 👍" });
+    await waitFor(() => expect(dialog.style.maxBlockSize).toBe("358px"));
+    expect(dialog.style.top).toBe("426px");
+    expect(dialog.style.overflowY).toBe("auto");
+    expect(dialog.textContent).toContain("59 more");
+    // The box ends exactly on the pane's bottom edge, so its last rows and the
+    // "N more" line can be scrolled to instead of being clipped below it.
+    expect(
+      Number.parseFloat(dialog.style.top) +
+        Number.parseFloat(dialog.style.maxBlockSize)
+    ).toBe(784);
   });
 
   it("keeps the dialog reachable when the preview arrives without names", () => {
