@@ -309,7 +309,7 @@ fn aggregate_refresh_is_pending_for_dto_but_not_hydration_dedupe() {
         )
         .expect("aggregate refresh");
     service
-        .mark_ready(&activity, test_timeline_item(&activity.root_event_id))
+        .mark_ready(&activity, test_timeline_item(&activity.root_event_id), None)
         .expect("hydration terminal");
 
     let record = service
@@ -1032,6 +1032,7 @@ fn hydrated_zero_count_for_inactive_root_retains_the_root_snapshot() {
             Ok(ThreadRootProjectionRefreshResult::Hydrated {
                 item: test_timeline_item(&activity.root_event_id),
                 aggregate: super::AuthoritativeThreadAggregate::default(),
+                root_edit_event_id: None,
             }),
         ),
         super::ThreadRootProjectionCompletion::Updated(record)
@@ -1198,7 +1199,7 @@ fn reconciliation_moves_ready_and_failed_records_to_the_remaining_older_reply_wi
                 service.mark_failed(&newer, failure_kind);
             }
             None => {
-                service.mark_ready(&newer, test_timeline_item(&newer.root_event_id));
+                service.mark_ready(&newer, test_timeline_item(&newer.root_event_id), None);
             }
         }
 
@@ -1376,7 +1377,7 @@ fn ready_snapshot_remains_reemittable_after_temporary_canonical_root_overlap() {
         display_metadata: None,
     };
     service
-        .mark_ready(&activity, item)
+        .mark_ready(&activity, item, None)
         .expect("the reply remains active even while its root is canonical");
 
     assert!(matches!(
@@ -1507,7 +1508,7 @@ fn a_refetched_root_keeps_the_reply_quote_already_resolved_for_it() {
     };
 
     service
-        .mark_ready(&activity, fetched.clone())
+        .mark_ready(&activity, fetched.clone(), None)
         .expect("first fetch");
     assert_eq!(retained_quote(&service).state, ReplyQuoteState::Loading);
     // The room actor resolves the retained copy.
@@ -1519,7 +1520,7 @@ fn a_refetched_root_keeps_the_reply_quote_already_resolved_for_it() {
     }
 
     service
-        .mark_ready(&activity, fetched.clone())
+        .mark_ready(&activity, fetched.clone(), None)
         .expect("refetch");
     assert_eq!(retained_quote(&service).state, ReplyQuoteState::Ready);
 
@@ -1535,6 +1536,7 @@ fn a_refetched_root_keeps_the_reply_quote_already_resolved_for_it() {
                 latest_event_id: Some(activity.activity_event_id.clone()),
                 ..AuthoritativeThreadAggregate::default()
             },
+            root_edit_event_id: None,
         }),
     );
     assert_eq!(retained_quote(&service).state, ReplyQuoteState::Ready);
@@ -1544,7 +1546,9 @@ fn a_refetched_root_keeps_the_reply_quote_already_resolved_for_it() {
         "$other:example.invalid",
         ReplyQuoteState::Loading,
     ));
-    service.mark_ready(&activity, fetched).expect("retargeted");
+    service
+        .mark_ready(&activity, fetched, None)
+        .expect("retargeted");
     let quote = retained_quote(&service);
     assert_eq!(quote.event_id, "$other:example.invalid");
     assert_eq!(quote.state, ReplyQuoteState::Loading);

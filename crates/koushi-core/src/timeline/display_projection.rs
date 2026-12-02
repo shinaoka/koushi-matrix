@@ -1823,9 +1823,9 @@ fn decorate_event_item(item: &TimelineItem) -> Option<TimelineItem> {
 /// late decryption. The projection's stored copy (`root.item`) stands in only
 /// for a root outside the window. It is seeded from the live item, and root
 /// hydration replaces it with an item built from a raw-event fetch that folds
-/// in no edits, so it has no source of content the live item lacks while it
-/// can trail the live item; reply quotes on both resolve from the actor's one
-/// quote ledger.
+/// in the newest cached edit only (so it can trail the live item, which also
+/// carries late-decryption and aggregation the raw fetch never sees); reply
+/// quotes on both resolve from the actor's one quote ledger.
 fn root_display_item(
     root: &ThreadRootDisplayData,
     content: &TimelineItem,

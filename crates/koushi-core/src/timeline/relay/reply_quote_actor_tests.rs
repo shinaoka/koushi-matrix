@@ -429,7 +429,7 @@ async fn a_fetched_thread_root_resolves_the_quote_of_its_reply_target() {
             .activity_for_root(room_id.as_str(), ROOT)
             .expect("the actor observed the root's activity");
         let record = service
-            .mark_ready(&activity, fetched)
+            .mark_ready(&activity, fetched, None)
             .expect("the fetched root is accepted");
         ThreadSummaryProjectionWake::Updated {
             root_event_id: ROOT.to_owned(),

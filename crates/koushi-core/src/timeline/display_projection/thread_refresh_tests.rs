@@ -43,7 +43,7 @@ fn thread_refresh_keeps_loaded_root_visible_while_pending_and_after_failure() {
             service.seed_canonical_root(&activity.room_id, &item);
         } else {
             service.observe(activity.clone());
-            service.mark_ready(&activity, item.clone()).unwrap();
+            service.mark_ready(&activity, item.clone(), None).unwrap();
         }
         let refresh = service
             .schedule_aggregate_refresh(
