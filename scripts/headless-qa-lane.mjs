@@ -5,6 +5,10 @@
 //
 //   node scripts/headless-qa-lane.mjs --lane=nightly --server=tuwunel \
 //     --cargo-profile=ci --failures-out=failures.json
+//   node scripts/headless-qa-lane.mjs --lane=nightly --server=tuwunel --list
+//
+// `--list` prints the selected scenarios and any explicit server exclusion
+// without starting a homeserver.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -14,7 +18,8 @@ import { fileURLToPath } from "node:url";
 import {
   NIGHTLY_SCENARIOS,
   PR_CI_SCENARIOS,
-  SCENARIO_TIMEOUT_MS
+  SCENARIO_TIMEOUT_MS,
+  scenarioPlan
 } from "./lib/headless-qa-lanes.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -66,6 +71,12 @@ export function resultLine({ scenario, server, status, seconds, stage }) {
   return stage === undefined ? line : `${line} stage=${stage}`;
 }
 
+// A server exclusion is explicit: the lane names the scenario and the reason
+// instead of silently dropping it, so a skip cannot be mistaken for a pass.
+export function skipLine({ scenario, server, reason }) {
+  return `headless-qa-lane: ${scenario} on ${server} SKIPPED (server exclusion): ${reason}`;
+}
+
 function latestRunDirectory(server, scenario) {
   if (!existsSync(qaOutputRoot)) return undefined;
   const suffix = `-${server}-${scenario}-`;
@@ -93,8 +104,17 @@ function main() {
     process.exit(2);
   }
 
+  const { run: selected, skipped } = scenarioPlan(scenarios, server);
+  for (const skip of skipped) console.log(skipLine({ ...skip, server }));
+  if (process.argv.slice(2).includes("--list")) {
+    for (const scenario of selected) {
+      console.log(`headless-qa-lane: ${scenario} on ${server} SELECTED`);
+    }
+    return;
+  }
+
   const failures = [];
-  for (const scenario of scenarios) {
+  for (const scenario of selected) {
     const started = Date.now();
     const result = spawnSync(
       process.execPath,
@@ -120,7 +140,7 @@ function main() {
   if (failuresOut !== undefined) writeFileSync(failuresOut, `${JSON.stringify(failures)}\n`);
   if (failures.length > 0) {
     console.error(
-      `headless-qa-lane: ${failures.length} of ${scenarios.length} scenario(s) failed: ` +
+      `headless-qa-lane: ${failures.length} of ${selected.length} scenario(s) failed: ` +
         failures.map(({ scenario }) => scenario).join(", ")
     );
     process.exit(1);
