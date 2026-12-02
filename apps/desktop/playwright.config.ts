@@ -9,11 +9,36 @@
  * dev server is started by Playwright on port 5183 (NOT the canonical 5173,
  * so a developer's running dev server is never clobbered) and is torn down
  * by Playwright when the run ends.
+ *
+ * The font is pinned (#2231): several specs read glyph metrics (baseline
+ * offsets, row heights, which row straddles a clipped edge), so they must not
+ * depend on whatever the host's fontconfig resolves `sans-serif` — or any
+ * requested family — to. `e2e/fontconfig/fonts.conf` replaces the host config
+ * and assigns every family to DejaVu Sans, which the CI runner and the
+ * documented Linux setup both ship. Without it the same spec is 1-2px off on a
+ * host whose default is Noto Sans and the red run says nothing about the
+ * change under test. The path is built from this file's own directory, so a
+ * local `npm run test:ui-headless`, a bare `npx playwright test` and the CI
+ * run all see the same metrics; no extra shell export is needed at the call
+ * site.
  */
+
+import path from "node:path";
 
 import { defineConfig } from "@playwright/test";
 
 const HARNESS_PORT = 5183;
+
+const FONTCONFIG_FILE = path.join(import.meta.dirname, "e2e", "fontconfig", "fonts.conf");
+
+// The Playwright process itself exports the pin so every child it spawns (the
+// Vite harness and the browser processes) starts from the same font config.
+process.env.FONTCONFIG_FILE = FONTCONFIG_FILE;
+
+const browserEnv: Record<string, string> = {
+  ...(process.env as Record<string, string>),
+  FONTCONFIG_FILE
+};
 
 export default defineConfig({
   testDir: "./e2e",
@@ -30,15 +55,20 @@ export default defineConfig({
   use: {
     baseURL: `http://127.0.0.1:${HARNESS_PORT}`,
     headless: true,
-    // Some headless environments (e.g. machines without a GPU/driver) stall
-    // Chromium's compositor unless software GL is forced. Opt-in only via
-    // KOUSHI_PLAYWRIGHT_EXTRA_ARGS (Koushi-prefixed per engineering-rules) so
-    // the default run stays byte-identical:
-    //   KOUSHI_PLAYWRIGHT_EXTRA_ARGS="--disable-gpu --enable-unsafe-swiftshader" \
-    //     npx playwright test
-    launchOptions: process.env.KOUSHI_PLAYWRIGHT_EXTRA_ARGS
-      ? { args: process.env.KOUSHI_PLAYWRIGHT_EXTRA_ARGS.split(" ") }
-      : undefined
+    launchOptions: {
+      // The browser inherits the pinned fontconfig (#2231); `launchOptions.env`
+      // replaces the browser's environment, so start from the inherited one.
+      env: browserEnv,
+      // Some headless environments (e.g. machines without a GPU/driver) stall
+      // Chromium's compositor unless software GL is forced. Opt-in only via
+      // KOUSHI_PLAYWRIGHT_EXTRA_ARGS (Koushi-prefixed per engineering-rules) so
+      // the default run stays byte-identical:
+      //   KOUSHI_PLAYWRIGHT_EXTRA_ARGS="--disable-gpu --enable-unsafe-swiftshader" \
+      //     npx playwright test
+      args: process.env.KOUSHI_PLAYWRIGHT_EXTRA_ARGS
+        ? process.env.KOUSHI_PLAYWRIGHT_EXTRA_ARGS.split(" ")
+        : undefined
+    }
   },
   projects: [
     { name: "chromium", use: { browserName: "chromium" } },
@@ -128,6 +158,9 @@ export default defineConfig({
     command: `npx vite --port ${HARNESS_PORT}`,
     url: `http://127.0.0.1:${HARNESS_PORT}/harness.html`,
     reuseExistingServer: false,
-    timeout: 30_000
+    timeout: 30_000,
+    // The harness page renders with the same pinned font config as the browser
+    // that measures it (#2231).
+    env: browserEnv
   }
 });
