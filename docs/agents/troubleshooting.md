@@ -173,6 +173,18 @@ the lane that shows the symptom. Lane commands are in
   `scripts/lib/local-homeserver-qa.mjs`) declares the full population. Do not
   manufacture readers in Core or add a sync fallback.
 
+- **`thread_receipt_fresh_session` keeps the badge at 2 on Tuwunel only.** The
+  fixture writes an unthreaded and a root-scoped `m.read` on the same newest
+  reply. 2.0.0 fixed the cross-user packing, but one user still has one slot per
+  event, so the initial Simplified Sliding Sync receipts extension delivers only
+  the scope written last (the root-scoped row); plain `/sync` keeps both. With no
+  room-scope boundary the main counter is the main message plus the root, the
+  threaded receipt correctly zeroes the chip and the thread, and the badge is
+  their sum. Synapse merges the clash into the unthreaded receipt (MSC4102) and
+  is green. Do not synthesize the missing receipt, keep a second unread owner,
+  or relax the zero-count assertions; the packing fix belongs upstream (#1708).
+  Measurements: [worklog](../worklogs/2026-12-02-issue1715-tuwunel-clash-receipt-scope.md).
+
 - **Synapse returns 429 while populating one room despite high local/remote join limits.**
   `rc_joins_per_room` is separate from `rc_joins.local` and `.remote`; the pinned
   Synapse defaults it to one join/second with a burst of ten. The disposable QA
