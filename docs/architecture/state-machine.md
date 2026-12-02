@@ -5460,7 +5460,8 @@ stateDiagram-v2
 - Login failure classification (#1268): the SDK boundary classifies a password /
   OAuth / SSO failure into a bounded `AuthFailureDetail` (authentication method,
   stage, transport vs received response, optional HTTP status, optional
-  allowlisted Matrix error kind, retryable) instead of matching error text.
+  allowlisted Matrix error kind, optional server retry hint in whole seconds,
+  retryable) instead of matching error text.
   Core derives the coarse `LoginFailureKind`, the UI `AuthFailureKind`, the
   cleanup evidence, and the diagnostic fields from that value; no substring of
   an SDK error, response body, token, callback URL, account identifier, or server
@@ -5468,7 +5469,7 @@ stateDiagram-v2
   bounded `reason` on the `login_failed` `AppError`, which React maps to
   localized copy. The diagnostic event reuses the #1265 bounded vocabulary
   (`method`, `stage`, `transport`, `httpStatus`, `matrixErrorKind`,
-  `retryable`).
+  `retryAfterSecs`, `retryable`).
 - Discovery completion actions are accepted only while the reducer is still
   `Discovering` the same homeserver. Late completions from older discovery
   requests are ignored.

@@ -231,7 +231,8 @@ Crate responsibilities:
   SSO). OAuth falls back to legacy SSO only for the classified
   unsupported-method condition; every other start failure crosses the boundary
   as a bounded `AuthFailureDetail` (method, stage, transport, HTTP status,
-  allowlisted Matrix error kind, retryable), so Core and the UI never classify
+  allowlisted Matrix error kind, optional server retry hint in whole seconds,
+  retryable), so Core and the UI never classify
   by error text (#1267, #1268).
   E2EE key-backup restore wrappers consume recovery secrets internally and
   return private-data-free restore summaries whose scope is explicitly
