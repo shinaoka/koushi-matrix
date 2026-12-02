@@ -254,6 +254,22 @@ replies; a reply already on screen is marked read without requiring an extra
 scroll. A manually marked unread room uses a red dot on its row, not an
 invented numeric message count.
 
+The context-menu action **Mark all as read** reads the whole conversation in one
+step, thread replies included. Unlike the main-timeline action it does not need
+the newest message to be loaded in the timeline, because Koushi resolves the
+room's latest event itself without opening the room. The menu offers it
+whenever the conversation has unread messages or unread thread replies, or is
+manually marked unread, so it is the action available for a room whose only
+unread state is replies in a thread you have not opened. Its receipt is
+unthreaded, so it covers every earlier message in the main timeline and in each
+thread; anything that arrives afterwards stays unread. It reads the single
+conversation you chose it on, not the other conversations in the room list or
+in its section. If the room has no remote event to mark yet, only the manual
+unread flag is cleared, and a failed write leaves every count unchanged. Koushi
+clears the main count and each observed thread's unread count only while the row
+still shows the event the receipt was written at; a row that moved on keeps its
+counts.
+
 On Tuwunel, a known fresh-sign-in issue can leave the main unread count stale
 when another client set room-wide and thread receipts on the same message
 ([#1708](https://github.com/shinaoka/koushi-matrix/issues/1708)).
