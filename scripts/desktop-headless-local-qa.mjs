@@ -27,7 +27,11 @@ import {
   tuwunelConfig,
   waitForHomeserver
 } from "./lib/local-homeserver-qa.mjs";
-import { registeredScenarios } from "./lib/headless-qa-lanes.mjs";
+import {
+  coreRequiredScenarios,
+  registeredScenarios,
+  sdkSkippedScenarios
+} from "./lib/headless-qa-lanes.mjs";
 import {
   assertNoLocalPaths,
   assertNoMatrixIdentifiers,
@@ -47,54 +51,36 @@ import { seedHistoryKeyRecoveryFixture } from "./lib/history-key-recovery-fixtur
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const localSecretsRoot = join(repoRoot, ".local-secrets", "headless-local-qa");
-// The scenarios `headless-core-qa` accepts: the single source (`--list` and the
-// usage text are hand-maintained subsets of it).
+// The scenarios `headless-core-qa` accepts and the stage coverage of each one.
+// Both are read from the Core registry, so `--list`, the usage text, the fixed
+// SDK-stage skip and the `--core` admission guards cannot drift away from it.
 const coreRegistryPath = join(
   repoRoot,
   "crates/koushi-qa/src/bin/headless_core_qa/registry.rs"
 );
+const coreRegistrySource = readFileSync(coreRegistryPath, "utf8");
+// `QaScenario::coverage` says which stages cover a scenario (#2245): a core-only
+// name must not run the fixed SDK suite and must not be admitted without
+// `--core`, so neither list is maintained by hand here.
+const sdkSkipped = new Set(sdkSkippedScenarios(coreRegistrySource));
+const coreRequired = new Set(coreRequiredScenarios(coreRegistrySource));
+const registered = registeredScenarios(coreRegistrySource);
+// The one stage line emitted below that is also a written contract: the redact/edit
+// convergence lane (#570) is the closed-token scenario operators run by hand and
+// quote, so `apps/desktop/src/scripts/headlessAndRealQa.test.ts` pins its emitted
+// line by name. The line itself still comes from `registered`; this guard only
+// fails closed if the Core registry stops registering the name, so the pin cannot
+// rot into text while `--list` silently advertises one scenario fewer.
+const pinnedCoreStageLine = "scenario redact_edit_convergence";
+const coreStageChecks = registered.map((scenario) => `scenario ${scenario}`);
+if (!coreStageChecks.includes(pinnedCoreStageLine)) {
+  throw new Error(
+    `${pinnedCoreStageLine} is no longer a registered Core scenario; ` +
+      "apps/desktop/src/scripts/headlessAndRealQa.test.ts pins that stage line"
+  );
+}
 const checks = [
-  "scenario history_key_recovery_window",
-  "scenario safety",
-  "scenario avatar_demand",
-  "scenario login_sync",
-  "scenario session_status",
-  "scenario e2ee_trust",
-  "scenario device_cleanup",
-  "scenario gate_restore",
-  "scenario gate_negative",
-  "scenario gate_no_proof",
-  "scenario invites_dm",
-  "scenario room_space",
-  "scenario directory",
-  "scenario room_management",
-  "scenario room_people_projection",
-  "scenario timeline",
-  "scenario timeline_stress",
-  "scenario activity",
-  "scenario composer",
-  "scenario credential_health",
-  "scenario native_attention",
-  "scenario reply",
-  "scenario link_preview",
-  "scenario media",
-  "scenario live_signals",
-  "scenario thread",
-  "scenario edit_redact_search",
-  "scenario redact_edit_convergence",
-  "scenario search_crawler",
-  "scenario search_crawler_catchup",
-  "scenario room_history_export",
-  "scenario scheduled_send",
-  "scenario send_queue",
-  "scenario restore_cleanup",
-  "scenario read_state_convergence",
-  "scenario cached_read_before_first_sync",
-  "scenario hidden_state_acl",
-  "scenario thread_late_joiner",
-  "scenario mcp_message_actions",
-  "scenario account_notifications",
-  "scenario user_verification",
+  ...coreStageChecks,
   "verify installed Tuwunel binary",
   "verify local Synapse Docker runtime when --server=synapse",
   "start disposable local homeserver",
@@ -165,10 +151,6 @@ printUsage();
 
 async function run() {
   const scenarios = selectedScenarios(scenarioOption);
-  if (scenarios.includes("history_key_recovery_window") && !runCoreQa) {
-    throw new Error("--scenario=history_key_recovery_window requires --core");
-  }
-
   const retiredScenario = scenarios.find((scenario) => scenario.startsWith("timeline_legacy_"));
   if (retiredScenario) {
     throw new Error(`legacy fallback scenarios are obsolete: ${retiredScenario}`);
@@ -178,10 +160,7 @@ async function run() {
   // suite, start no Core stage, and exit 0. Such a name has to fail here, from
   // its arguments alone, and before any homeserver is started. `encryption_debug`
   // was retired with the temporary Megolm debug controls and is one of these.
-  const acceptedScenarios = new Set([
-    "all",
-    ...registeredScenarios(readFileSync(coreRegistryPath, "utf8"))
-  ]);
+  const acceptedScenarios = new Set(["all", ...registered]);
   const unknownScenario = scenarios.find((scenario) => !acceptedScenarios.has(scenario));
   if (unknownScenario !== undefined) {
     throw new Error(
@@ -196,47 +175,15 @@ async function run() {
   ) {
     throw new Error("E2EE multi-device options require --core");
   }
-  if (scenarios.includes("timeline_stress") && !runCoreQa) {
-    throw new Error("--scenario=timeline_stress requires --core because it validates Core state");
-  }
-  if (scenarios.includes("redact_edit_convergence") && !runCoreQa) {
-    throw new Error("--scenario=redact_edit_convergence requires --core because it validates Core state");
-  }
-  if (scenarios.includes("avatar_demand") && !runCoreQa) {
-    throw new Error("--scenario=avatar_demand requires --core because it validates Core state");
-  }
-  if (scenarios.includes("read_state_convergence") && !runCoreQa) {
-    throw new Error("--scenario=read_state_convergence requires --core because it validates Core state");
-  }
-  if (scenarios.includes("cached_read_before_first_sync") && !runCoreQa) {
-    throw new Error("--scenario=cached_read_before_first_sync requires --core because it validates Core state");
-  }
-  if (scenarios.includes("hidden_state_acl") && !runCoreQa) {
-    throw new Error("--scenario=hidden_state_acl requires --core because it validates Core state");
-  }
-  if (scenarios.includes("search_crawler_catchup") && !runCoreQa) {
-    throw new Error("--scenario=search_crawler_catchup requires --core because it validates Core state");
-  }
-  if (scenarios.includes("thread_late_joiner") && !runCoreQa) {
-    throw new Error("--scenario=thread_late_joiner requires --core because it validates Core state");
-  }
-  if (scenarios.includes("mcp_message_actions") && !runCoreQa) {
-    throw new Error("--scenario=mcp_message_actions requires --core because it validates Core state");
-  }
-  if (scenarios.includes("account_notifications") && !runCoreQa) {
-    throw new Error("--scenario=account_notifications requires --core because it validates Core state");
-  }
-  if (scenarios.includes("user_verification") && !runCoreQa) {
-    throw new Error("--scenario=user_verification requires --core because it validates Core state");
-  }
-  if (scenarios.includes("notification_delivery") && !runCoreQa) {
-    throw new Error("--scenario=notification_delivery requires --core because it validates Core state");
-  }
-  if (scenarios.includes("scroll_back_cached_history") && !runCoreQa) {
-    throw new Error("--scenario=scroll_back_cached_history requires --core because it validates Core state");
-  }
-  if (scenarios.includes("thread_receipt_fresh_session") && !runCoreQa) {
-    throw new Error("--scenario=thread_receipt_fresh_session requires --core because it validates Core state");
+  // #2245: which scenarios only the Core stage proves (and therefore require
+  // `--core`) is `QaScenario::coverage` in the Core registry, not a list here.
+  // Without `--core` such a name would run a suite that proves nothing about it
+  // and exit green (#2079).
+  const scenarioMissingCore = scenarios.find((scenario) => coreRequired.has(scenario));
+  if (scenarioMissingCore !== undefined && !runCoreQa) {
+    throw new Error(
+      `--scenario=${scenarioMissingCore} requires --core because it validates Core state`
+    );
   }
   if (fixtureRunOption !== undefined) {
     if (scenarios.length !== 1 || scenarios[0] !== "timeline_stress") {
@@ -300,15 +247,7 @@ async function runForServer(serverKind, scenario) {
   try {
     await waitForHomeserver(homeserver, serverProcess, timeoutMs, logPath);
 
-    if (
-      scenario !== "timeline_stress" &&
-      scenario !== "avatar_demand" &&
-      scenario !== "account_notifications" &&
-      scenario !== "notification_delivery" &&
-      scenario !== "user_verification" &&
-      scenario !== "history_key_recovery_window" &&
-      scenario !== "scroll_back_cached_history"
-    ) {
+    if (!sdkSkipped.has(scenario)) {
       const sdkUsers = await registerQaUsers(homeserver, "sdk");
 
       const qaResult = runHeadlessQa({
@@ -739,8 +678,10 @@ function safeTimestamp() {
 }
 
 function printUsage() {
+  // Every accepted name is named here, from the same registry `--list` prints.
+  const scenarios = ["all", ...registered].join("|");
   console.log(
-    "Usage: desktop-headless-local-qa.mjs --run [--server=tuwunel|synapse|both] [--scenario=all|session_status|device_cleanup|timeline_reconnect|timeline_stress|directory|room_management|room_people_projection|activity|composer|credential_health|native_attention|send_queue|live_signals|link_preview|search_crawler|search_crawler_catchup|read_state_convergence|cached_read_before_first_sync|hidden_state_acl|thread_late_joiner|mcp_message_actions|account_notifications|user_verification[,scenario...]] [--core] [--cargo-profile=dev|ci|release] [--fixture-run=<local-run-dir>] [--e2ee-recipient-second-device] [--e2ee-pause-sync-before-multi-device-send]"
+    `Usage: desktop-headless-local-qa.mjs --run [--server=tuwunel|synapse|both] [--scenario=${scenarios}[,scenario...]] [--core] [--cargo-profile=dev|ci|release] [--fixture-run=<local-run-dir>] [--e2ee-recipient-second-device] [--e2ee-pause-sync-before-multi-device-send]`
   );
   console.log(
     "  --scenario  A scenario name any headless QA lane does not accept is rejected before a homeserver starts;"

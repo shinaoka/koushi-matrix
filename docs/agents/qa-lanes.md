@@ -21,6 +21,28 @@ selection, probing, or forcing, so no lane takes a backend argument.
   headless runner reads the accepted names from the Core registry, so an
   advertised name that lost its `QaStage`/`QaScenario` arm (#2106,
   `encryption_debug`) cannot silently run nothing and exit 0.
+- `QaScenario::coverage` in the same registry says which stages cover a
+  scenario (#2245): `SdkSuite` runs the fixed `headless-local-qa` Matrix SDK
+  suite and is admitted without `--core`, `SdkSuiteRequiringCore` runs it too
+  but is admitted only with `--core`, and `CoreOnly` skips the fixed suite — it
+  proves nothing about the name — and is admitted only with `--core`. A
+  `CoreOnly` scenario never loses the fixed suite without the Core stage, since
+  that would leave the name with no coverage at all. The runner derives its
+  `--list`, its usage text, the fixed-suite skip and every `--core` guard from
+  that table instead of keeping a second list, so a registered scenario cannot
+  leave them stale, and a registered scenario the table omits fails
+  `node scripts/check-headless-qa-lanes.mjs`. `registry_tests.rs` and
+  `scripts/check-headless-qa-lanes.test.mjs` pin today's two sets, so moving a
+  scenario between the classes is a deliberate, tested change.
+- Two of those classifications are recorded decisions, not inherited list
+  entries (#2245). `safety` is `SdkSuite`: the fixed suite logins, creates and
+  sends on a fresh server, so it is a real SDK-side proof of the same preflight
+  ground. `e2ee_login_store` is `SdkSuite` too, although its store-first
+  index-0 continuity is only proven by the Core stage: it keeps running the
+  fixed suite and admitting without `--core` exactly as it did before the table
+  existed, so this change does not alter what `--run
+  --scenario=e2ee_login_store` does. Moving either one is a one-line table edit
+  plus the two pins, and needs its own worklog.
 - `--server=synapse` needs a working Docker runtime; the runner verifies it
   before starting. Retained local fixture directories and generated files must
   remain editable and recursively removable by the invoking host user after
@@ -110,6 +132,12 @@ for the contract decision.
 The `send_queue` scenario injects offline failure through a stdlib TCP proxy
 inside the Rust QA binary and must be built with `koushi-qa`'s `--features
 qa-bin`; plain `cargo test` does not compile that binary.
+
+The `Requires --core` and `separate from all` notes in this table are prose.
+Which stages actually prove a scenario — and therefore which names skip the
+fixed `headless-local-qa` SDK suite and which require `--core` — is
+`QaScenario::coverage` in `registry.rs` (see the command contract above); the
+runner enforces that table, not this one.
 
 | Scenario | Proves | Evidence tokens |
 | --- | --- | --- |

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -9,12 +10,20 @@ import { fileURLToPath } from "node:url";
 import { failureStage, resultLine, skipLine } from "./headless-qa-lane.mjs";
 import {
   NIGHTLY_SCENARIOS,
+  coreRequiredScenarios,
   laneCoverageViolations,
   registeredScenarios,
-  scenarioPlan
+  scenarioCoverage,
+  scenarioPlan,
+  sdkSkippedScenarios
 } from "./lib/headless-qa-lanes.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const registryPath = join(
+  repoRoot,
+  "crates/koushi-qa/src/bin/headless_core_qa/registry.rs"
+);
+const runnerPath = join(repoRoot, "scripts/desktop-headless-local-qa.mjs");
 
 const registryFixture = `
 impl QaScenario {
@@ -25,6 +34,15 @@ impl QaScenario {
             "gate_no_proof" => Ok(Self::GateNoProof),
             "fresh_scenario" => Ok(Self::FreshScenario),
             other => Err(format!("got {other}")),
+        }
+    }
+
+    pub(super) fn coverage(self) -> QaCoverage {
+        match self {
+            Self::All => QaCoverage::SdkSuite,
+            Self::Safety => QaCoverage::SdkSuite,
+            Self::GateNoProof => QaCoverage::SdkSuiteRequiringCore,
+            Self::FreshScenario => QaCoverage::CoreOnly,
         }
     }
 
@@ -78,8 +96,7 @@ test("empty exclusion reasons, stale names, and duplicates are rejected", () => 
       ...lanes,
       nightly: ["retired_scenario", "safety", "safety"],
       excluded: { fresh_scenario: " " }
-    }),
-    [
+    }),    [
       "nightly lists unregistered scenario: retired_scenario",
       "nightly lists a scenario twice",
       "excluded scenario has no reason: fresh_scenario"
@@ -100,13 +117,127 @@ test("an automated scenario cannot also be excluded", () => {
 });
 
 test("the repository registry is fully covered", () => {
-  const source = readFileSync(
-    join(repoRoot, "crates/koushi-qa/src/bin/headless_core_qa/registry.rs"),
-    "utf8"
-  );
+  const source = readFileSync(registryPath, "utf8");
   const registered = registeredScenarios(source);
   assert.ok(registered.includes("gate_no_proof"));
   assert.deepEqual(laneCoverageViolations(registered), []);
+});
+
+// #2245: `QaScenario::coverage` now drives the local QA runner's fixed-SDK skip
+// and its `--core` admission guards. These two lists are the behaviour the
+// runner hand-maintained at d811e7e0e (the skip chain in `runForServer` and one
+// `if` per guarded name in `run`), so deriving them may not change which stage
+// runs for any accepted name. Moving a scenario between the classes changes QA
+// behaviour and has to change this test, `registry_tests.rs`, and
+// `docs/agents/qa-lanes.md` together.
+const SDK_SKIPPED_AT_D811E7E0E = [
+  "timeline_stress",
+  "history_key_recovery_window",
+  "scroll_back_cached_history",
+  "notification_delivery",
+  "avatar_demand",
+  "account_notifications",
+  "user_verification"
+];
+const CORE_REQUIRED_AT_D811E7E0E = [
+  "timeline_stress",
+  "redact_edit_convergence",
+  "search_crawler_catchup",
+  "read_state_convergence",
+  "hidden_state_acl",
+  "thread_late_joiner",
+  "thread_receipt_fresh_session",
+  "history_key_recovery_window",
+  "scroll_back_cached_history",
+  "notification_delivery",
+  "mcp_message_actions",
+  "cached_read_before_first_sync",
+  "avatar_demand",
+  "account_notifications",
+  "user_verification"
+];
+
+const sorted = (names) => [...names].sort();
+
+test("the runner's SDK skip and --core guards are the registry coverage table", () => {
+  const source = readFileSync(registryPath, "utf8");
+  assert.deepEqual(sorted(sdkSkippedScenarios(source)), sorted(SDK_SKIPPED_AT_D811E7E0E));
+  assert.deepEqual(sorted(coreRequiredScenarios(source)), sorted(CORE_REQUIRED_AT_D811E7E0E));
+
+  // A skipped fixed SDK stage is never admitted without the Core stage either:
+  // that combination would leave the name with no coverage at all.
+  const coreRequired = new Set(coreRequiredScenarios(source));
+  for (const scenario of sdkSkippedScenarios(source)) {
+    assert.ok(coreRequired.has(scenario), `${scenario} requires --core`);
+  }
+  // Every registered scenario is classified, and `all` stays admitted as-is.
+  const coverage = scenarioCoverage(source);
+  assert.deepEqual(sorted(coverage.keys()), sorted(registeredScenarios(source)));
+  assert.equal(coverage.has("all"), false);
+});
+
+test("the runner derives its --list, usage text, and admission from the registry", () => {
+  const registered = registeredScenarios(readFileSync(registryPath, "utf8"));
+  const run = (args) =>
+    spawnSync(process.execPath, [runnerPath, ...args], { encoding: "utf8" });
+
+  const listed = run(["--list"])
+    .stdout.split("\n")
+    .map((line) => /^scenario ([a-z0-9_]+)$/.exec(line.trim())?.[1])
+    .filter((name) => name !== undefined);
+  assert.deepEqual(sorted(listed), sorted(registered));
+
+  const usage = run([]).stdout;
+  const usageList = /--scenario=([^ \]]+)/.exec(usage)?.[1] ?? "";
+  const advertised = usageList.split("[")[0].split("|").filter((name) => name !== "all");
+  assert.deepEqual(sorted(advertised), sorted(registered));
+
+  // The `--cargo-profile=bogus` sentinel is rejected after all scenario
+  // admission, so reaching it proves the name was admitted, and the whole check
+  // runs without a homeserver, toolchain, or network.
+  const admitted = run(["--run", "--scenario=safety", "--cargo-profile=bogus"]);
+  assert.equal(admitted.status, 1);
+  assert.match(admitted.stderr, /--cargo-profile must be dev, ci, or release/);
+  assert.doesNotMatch(admitted.stderr, /requires --core/);
+
+  // A core-only name must fail at admission, before a homeserver is started and
+  // before the fixed SDK suite can pass in its place (#2079, #2245).
+  for (const scenario of sdkSkippedScenarios(readFileSync(registryPath, "utf8"))) {
+    const rejected = run(["--run", `--scenario=${scenario}`]);
+    assert.equal(rejected.status, 1, `${scenario} was accepted without --core`);
+    assert.match(
+      rejected.stderr,
+      new RegExp(`--scenario=${scenario} requires --core because it validates Core state`)
+    );
+    assert.doesNotMatch(rejected.stderr, /headless SDK QA skipped/);
+  }
+});
+
+test("a registered scenario the coverage table omits fails instead of defaulting", () => {
+  const unclassified = registryFixture.replace(
+    "            Self::FreshScenario => QaCoverage::CoreOnly,\n",
+    ""
+  );
+  assert.throws(
+    () => scenarioCoverage(unclassified),
+    /QaScenario::coverage classifies no role for fresh_scenario/
+  );
+});
+
+test("an unknown coverage role is rejected", () => {
+  const unknown = registryFixture.replace(
+    "Self::FreshScenario => QaCoverage::CoreOnly",
+    "Self::FreshScenario => QaCoverage::Coreish"
+  );
+  assert.throws(() => scenarioCoverage(unknown), /unknown QaCoverage role Coreish/);
+});
+
+test("the coverage table drives the derived lists", () => {
+  assert.deepEqual(sdkSkippedScenarios(registryFixture), ["fresh_scenario"]);
+  assert.deepEqual(coreRequiredScenarios(registryFixture), [
+    "gate_no_proof",
+    "fresh_scenario"
+  ]);
 });
 
 test("a server exclusion is explicit and leaves the other server's lane intact", () => {

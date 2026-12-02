@@ -8,7 +8,11 @@ export const SERVER_EXCLUDED_SCENARIOS: Readonly<
   Record<string, Readonly<Record<string, string>>>
 >;
 export const SCENARIO_TIMEOUT_MS: number;
+export type ScenarioCoverageRole = "SdkSuite" | "SdkSuiteRequiringCore" | "CoreOnly";
 export function registeredScenarios(registrySource: string): string[];
+export function scenarioCoverage(registrySource: string): Map<string, ScenarioCoverageRole>;
+export function sdkSkippedScenarios(registrySource: string): string[];
+export function coreRequiredScenarios(registrySource: string): string[];
 export function laneCoverageViolations(
   registered: readonly string[],
   lanes?: {

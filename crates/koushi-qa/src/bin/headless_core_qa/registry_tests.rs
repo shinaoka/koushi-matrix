@@ -1,5 +1,5 @@
 use super::{
-    DEVICE_A, QaScenario, QaStage, final_tokens_for_scenario, implemented_final_tokens,
+    DEVICE_A, QaCoverage, QaScenario, QaStage, final_tokens_for_scenario, implemented_final_tokens,
     parse_env_flag, scenario_preflight_error, scenario_report, stages_for_scenario,
 };
 
@@ -1245,4 +1245,67 @@ fn room_history_export_is_registered_with_private_safe_tokens() {
     }
     assert!(QaScenario::All.should_run_stage(QaStage::RoomHistoryExport));
     assert!(!QaScenario::RoomHistoryExport.should_run_stage(QaStage::EditRedactSearch));
+}
+
+// #2245: `QaScenario::coverage` drives the headless local QA runner's fixed-SDK
+// skip and its `--core` admission guards. These two sets are the behaviour the
+// runner hand-maintained (the skip chain in `runForServer` and one `if` per
+// guarded name in `run`) before the classification lived in the registry, so
+// deriving them may not change which stage runs for any accepted name. Moving a
+// scenario between the classes changes QA behaviour: update this test, the JS pin
+// in `scripts/check-headless-qa-lanes.test.mjs` (which compares the same two sets
+// against every registered name), and `docs/agents/qa-lanes.md` together.
+//
+// `registry_tests.rs` may not `include_str!` Rust sources (the test structure
+// guard rejects that), so the names are spelled out here and the *registered*
+// set is checked by the JS pin.
+#[test]
+fn coverage_pins_the_runner_sdk_skip_and_core_guards() {
+    let core_only = [
+        "timeline_stress",
+        "history_key_recovery_window",
+        "scroll_back_cached_history",
+        "notification_delivery",
+        "avatar_demand",
+        "account_notifications",
+        "user_verification",
+    ];
+    // Scenario names that require `--core` but still run the fixed SDK suite.
+    let requiring_core = [
+        "redact_edit_convergence",
+        "search_crawler_catchup",
+        "read_state_convergence",
+        "hidden_state_acl",
+        "thread_late_joiner",
+        "thread_receipt_fresh_session",
+        "mcp_message_actions",
+        "cached_read_before_first_sync",
+    ];
+    for name in core_only {
+        let scenario = QaScenario::from_env_value(name).unwrap();
+        assert_eq!(scenario.coverage(), QaCoverage::CoreOnly, "{name}");
+        // Skipping the fixed SDK suite without the Core stage would leave the
+        // name with no coverage at all, so `CoreOnly` implies `--core`.
+        assert!(
+            scenario.coverage().requires_core(),
+            "{name} requires --core"
+        );
+    }
+    for name in requiring_core {
+        let scenario = QaScenario::from_env_value(name).unwrap();
+        assert_eq!(
+            scenario.coverage(),
+            QaCoverage::SdkSuiteRequiringCore,
+            "{name}"
+        );
+        assert!(!scenario.coverage().skips_fixed_sdk_suite(), "{name}");
+    }
+    // The two classifications recorded as decisions in docs/agents/qa-lanes.md:
+    // both keep running the fixed SDK suite and stay admitted without `--core`.
+    for name in ["safety", "e2ee_login_store", "timeline", "all"] {
+        let scenario = QaScenario::from_env_value(name).unwrap();
+        assert_eq!(scenario.coverage(), QaCoverage::SdkSuite, "{name}");
+        assert!(!scenario.coverage().skips_fixed_sdk_suite(), "{name}");
+        assert!(!scenario.coverage().requires_core(), "{name}");
+    }
 }
