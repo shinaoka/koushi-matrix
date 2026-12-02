@@ -126,14 +126,41 @@ Gates (each its own exit status):
   (`d81c2cbcaa`) because the submodule was empty in this checkout; no vendored
   file is modified.
 
+## The pinned stage line
+
+`apps/desktop/src/scripts/headlessAndRealQa.test.ts` pins one emitted stage
+line by name, next to the registry name and the `docs/agents/qa-lanes.md`
+token: `expect(runner).toContain("scenario redact_edit_convergence")`. That is a
+source-text check on this runner, for the closed-token redact/edit convergence
+lane (#570). The derivation deleted the hand-written `scenario
+redact_edit_convergence` entry from `checks`, so that pin — and only that pin —
+went red in the frontend suite (`vitest run`, 31 tests, 1 failed;
+`expected '#!/usr/bin/env node\nimport { spawnSy…' to contain 'scenario
+redact_edit_convergence'` at line 271), while every behavioural assertion in the
+same file stayed green.
+
+A source-text pin cannot be satisfied by a derivation: the name exists in
+`registry.rs` only. Restoring the emission branch would restore the hand list,
+and leaving the name in a comment would make the pin text rather than a
+behaviour. The runner now keeps one `pinnedCoreStageLine` constant, still emits
+that line from `registered`, and fails closed at load when `registered` stops
+containing it (`scenario redact_edit_convergence is no longer a registered Core
+scenario`), so the pin is enforced by the runner and not only by vitest. No
+second list comes back: `--list`, the usage alternation, the fixed-suite skip
+and the `--core` guards stay derived, and a name the registry does not list is
+still rejected at admission.
+
 ## Not covered
 
-- `apps/desktop/src/scripts/headlessAndRealQa.test.ts` (the vitest suite #2079
-  and #2106 extended for the same guards) is not run here: this checkout has no
-  `apps/desktop/node_modules`, so vitest is not installed. Its assertions are
-  replicated by the new `node --test` case, which spawns the runner with the
-  same fixed argv (no homeserver, toolchain, or network): `--list` equals the
-  registry, the usage alternation equals the registry, `safety` is admitted
+- `apps/desktop/src/scripts/headlessAndRealQa.test.ts` needs vitest, which is
+  why the first pass over this branch did not run it — and that is the hole the
+  pinned stage line above fell through. Run after `npm ci --prefix
+  apps/desktop`: with `--testTimeout=30000`, 31 of 31 pass. At vitest's default
+  `testTimeout` of 5000 ms, `headless local QA admits every scenario name it
+  advertises` times out on a slow host, because it spawns the runner once per
+  advertised name (47 now); `d811e7e0e` fails it the same way on the same host.
+  The `node --test` case exercises the same argv without vitest: `--list` equals
+  the registry, the usage alternation equals the registry, `safety` is admitted
   without `--core`, and every core-only name is rejected at admission.
 - No end-to-end headless run (Tuwunel or Synapse) was made: no homeserver
   binary is installed here, and this change touches admission and the stage

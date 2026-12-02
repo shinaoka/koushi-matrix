@@ -65,7 +65,20 @@ const coreRegistrySource = readFileSync(coreRegistryPath, "utf8");
 const sdkSkipped = new Set(sdkSkippedScenarios(coreRegistrySource));
 const coreRequired = new Set(coreRequiredScenarios(coreRegistrySource));
 const registered = registeredScenarios(coreRegistrySource);
+// The one stage line emitted below that is also a written contract: the redact/edit
+// convergence lane (#570) is the closed-token scenario operators run by hand and
+// quote, so `apps/desktop/src/scripts/headlessAndRealQa.test.ts` pins its emitted
+// line by name. The line itself still comes from `registered`; this guard only
+// fails closed if the Core registry stops registering the name, so the pin cannot
+// rot into text while `--list` silently advertises one scenario fewer.
+const pinnedCoreStageLine = "scenario redact_edit_convergence";
 const coreStageChecks = registered.map((scenario) => `scenario ${scenario}`);
+if (!coreStageChecks.includes(pinnedCoreStageLine)) {
+  throw new Error(
+    `${pinnedCoreStageLine} is no longer a registered Core scenario; ` +
+      "apps/desktop/src/scripts/headlessAndRealQa.test.ts pins that stage line"
+  );
+}
 const checks = [
   ...coreStageChecks,
   "verify installed Tuwunel binary",
