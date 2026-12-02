@@ -9,6 +9,7 @@ import {
   filePreviewKind,
   textPreviewLines
 } from "./filePreview";
+import { fileTypeCategory } from "./fileTypeCategory";
 
 describe("file preview kind (#2096)", () => {
   it("previews exactly the categories a card can render", () => {
@@ -55,6 +56,34 @@ describe("markdown attachments (#2097)", () => {
     expect(isMarkdownAttachment("notes.txt", "text/plain")).toBe(false);
     expect(isMarkdownAttachment("spec.rst", "text/x-rst")).toBe(false);
     expect(isMarkdownAttachment("readme.md.bak", null)).toBe(false);
+  });
+
+  // #2119: a client or homeserver that sends no useful MIME type must not hide
+  // the document path the extension promises.
+  it("reaches the document preview for a .markdown name with a generic type", () => {
+    for (const mimetype of ["application/octet-stream", "text/plain", null]) {
+      expect(isMarkdownAttachment("notes.markdown", mimetype)).toBe(true);
+      expect(filePreviewKind(fileTypeCategory("notes.markdown", mimetype, "File"))).toBe("text");
+    }
+  });
+
+  it("does not turn an unknown extension into a document", () => {
+    expect(isMarkdownAttachment("notes.zzz", "application/octet-stream")).toBe(false);
+    expect(filePreviewKind(fileTypeCategory("notes.zzz", "application/octet-stream", "File"))).toBe(
+      "none"
+    );
+    expect(filePreviewKind(fileTypeCategory("notes.rst", null, "File"))).toBe("none");
+  });
+
+  it("lets a non-text type win over a .md name", () => {
+    expect(isMarkdownAttachment("plan.md", "application/pdf")).toBe(false);
+    expect(isMarkdownAttachment("plan.md", "image/png")).toBe(false);
+  });
+
+  it("keeps a .md name a document under a text or JSON mislabel", () => {
+    for (const mimetype of ["text/html", "text/x-c", "application/json"]) {
+      expect(isMarkdownAttachment("plan.md", mimetype)).toBe(true);
+    }
   });
 });
 

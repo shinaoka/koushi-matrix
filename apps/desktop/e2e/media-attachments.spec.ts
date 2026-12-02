@@ -1300,6 +1300,29 @@ test("markup in a document is shown literally and never runs (#2097)", async ({ 
   expect(await page.evaluate(() => (window as unknown as { __markdownXss?: boolean }).__markdownXss)).toBeUndefined();
 });
 
+// #2119: a client or homeserver that sends no useful MIME type for a
+// `.markdown` file must not hide the document path the extension promises; the
+// extension decides when the type names no format.
+test("a .markdown attachment with a generic MIME type still shows its document (#2119)", async ({
+  page
+}) => {
+  const card = await openMarkdownCard(
+    page,
+    "$md-generic-mime:example.invalid",
+    MARKDOWN_DOCUMENT_DTO,
+    { filename: "notes.markdown", mimetype: "application/octet-stream", size: 4096 }
+  );
+  const preview = card.locator(".message-media-doc-preview");
+  await expect(preview.getByRole("heading", { name: "Release plan" })).toBeVisible();
+  await expect(card.locator(".message-media-text-preview")).toHaveCount(0);
+  expect(
+    await page.evaluate(() => window.__harness.invocationsOf("read_downloaded_media_markdown").length)
+  ).toBe(1);
+  expect(
+    await page.evaluate(() => window.__harness.invocationsOf("read_downloaded_media_text").length)
+  ).toBe(0);
+});
+
 test("a .md above the preview limit keeps the plain card and is not fetched (#2097)", async ({
   page
 }) => {
