@@ -2322,9 +2322,16 @@ UI responsibilities:
   engine), the timeline resamples touchpad wheel input as Chromium does:
   WebKitGTK delivers touchpad deltas at the touchpad's own rate with no frame
   alignment, scaling or fling, so frames move unevenly and a swipe travels less
-  than in Chromium. A gesture is a stream of fractional pixel-mode deltas at
-  touchpad cadence; whole-pixel wheels, Ctrl+wheel, horizontal input and a
-  gesture that starts over a nested scroller that can still move stay native.
+  than in Chromium. Each event is classified by WebKitGTK's own device flag,
+  derived from the event rather than guessed from delta size or timing (the
+  flag is not exposed to the page): on GTK3, precise (touchpad) deltas are
+  40 px per tick, so their legacy `wheelDeltaY` (120 per tick) is
+  -3 × `deltaY`, while a mouse wheel's tick is a window-height step; page zoom
+  scales neither. Precise deltas are resampled; a mouse-wheel tick stays native
+  and stops a glide, and Ctrl+wheel, horizontal input and a gesture that starts
+  over a nested scroller that can still move stay native. WebKitGTK on GTK4
+  scales precise ticks by 2.5 instead, so moving the Linux webview to GTK4
+  needs a different classification.
   Each resampled step and each fling step is genuine wheel intent, marked
   through the same input path as a wheel event before the page moves. A
   non-transaction viewport write (jump, live edge, room restore, edit reveal),

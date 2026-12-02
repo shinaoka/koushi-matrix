@@ -28,10 +28,6 @@ export const TOUCHPAD_SCROLL = {
   resampleDelayMs: 20,
   /** No input for this long ends the gesture (fingers lifted). */
   gestureIdleMs: 40,
-  /** Two fractional deltas closer than this start a touchpad gesture. */
-  touchpadCadenceMs: 12,
-  /** A fractional delta this soon after a touchpad gesture is the touchpad again. */
-  touchpadMemoryMs: 1000,
   /** Scaled release velocity needed to fling. */
   flingMinVelocityPxPerMs: 5,
   /** Fling start velocity as a fraction of the release velocity. */
@@ -82,8 +78,35 @@ export type TouchpadScrollFrame = {
   active: boolean;
 };
 
-function isFractional(value: number): boolean {
-  return Math.abs(value - Math.round(value)) > 1e-6;
+/**
+ * Whether WebKitGTK treated this delta as precise (touchpad) input. The flag
+ * itself is not exposed to the page; this derives it, per event, from two
+ * fields WebKit computes from it, instead of guessing from delta size or
+ * timing.
+ *
+ * WebKitGTK on GTK3 (`webkitWebViewBaseScrollEvent`, what Tauri links on
+ * Linux) sets `hasPreciseScrollingDeltas` for smooth scroll events from any
+ * GDK source but a mouse, and scales the ticks by a step: a fixed 40 px when
+ * precise, pow(view height, 2/3) px for a mouse wheel. The DOM `wheelDeltaY`
+ * is the ticks × 120, truncated. So a precise delta always has
+ * wheelDeltaY = -3 × deltaY (within truncation), and a mouse wheel never
+ * does: its step is 40 px only in a view about 253 px tall, and the window's
+ * 620 px minimum height keeps it at 72 px or more. One notch in a 729 px view
+ * is 1.5 ticks of 81 px, deltaY 121.5 with wheelDeltaY -180; mouse deltas are
+ * fractional whenever the step is odd, so whole pixels say nothing about the
+ * device. Page zoom scales neither field: measured on WebKitGTK 2.54.3 at
+ * zoom 0.69, 1 and 1.44, touchpad deltas stay within 0.98 of the ratio and a
+ * notch stays 121.5 px / -180. An event without `wheelDeltaY` is not
+ * WebKitGTK's and is not precise.
+ *
+ * GTK4 only: WebKitGTK built on GTK 4.7+ scales precise ticks by 2.5
+ * (GtkScrolledWindow's multiplier), so its ratio is -48 and this test would
+ * take every touchpad event for a mouse. A move of the Linux webview to GTK4
+ * needs a different test.
+ */
+export function isPreciseWheelDelta(deltaY: number, wheelDeltaY: number | undefined): boolean {
+  if (wheelDeltaY === undefined) return false;
+  return Math.abs(wheelDeltaY + 3 * deltaY) <= 1.5;
 }
 
 /**
@@ -96,9 +119,7 @@ export class TouchpadScrollResampler {
   private inputPos = 0;
   private applied = 0;
   private lastInputT = Number.NEGATIVE_INFINITY;
-  private lastTouchpadT = Number.NEGATIVE_INFINITY;
   private lastFrameT: number | null = null;
-  private pendingNative: { t: number; deltaY: number } | null = null;
   private fling: { v0: number; t: number; v: number } | null = null;
   private carryVelocity = 0;
 
@@ -107,22 +128,22 @@ export class TouchpadScrollResampler {
   }
 
   /**
-   * Offer one vertical pixel-mode wheel delta. "resample" means the caller
-   * must prevent the default scroll; this resampler now owns the movement.
+   * Offer one vertical pixel-mode wheel delta with the event's legacy
+   * `wheelDeltaY`. "resample" means the caller must prevent the default
+   * scroll; this resampler now owns the movement. A mouse-wheel tick stops a
+   * glide. A zero vertical delta has no ticks to tell a device by (WebKitGTK
+   * sends one when the fingers lift); it stays with a running gesture.
    */
-  wheel(deltaY: number, now: number): TouchpadWheelDecision {
+  wheel(deltaY: number, now: number, wheelDeltaY: number | undefined): TouchpadWheelDecision {
     if (deltaY === 0) return this.samples.length > 0 ? "resample" : "native";
-    if (this.samples.length === 0) {
-      if (!this.startsTouchpadGesture(deltaY, now)) {
-        this.pendingNative = { t: now, deltaY };
-        return "native";
-      }
-      this.beginGesture(deltaY, now);
+    if (!isPreciseWheelDelta(deltaY, wheelDeltaY)) {
+      // A mouse wheel scrolls natively; turning it stops a glide, as in Chromium.
+      this.cancel();
+      return "native";
     }
-    this.pendingNative = null;
+    if (this.samples.length === 0) this.beginGesture(deltaY, now);
     this.inputPos += deltaY * TOUCHPAD_SCROLL.speed;
     this.lastInputT = now;
-    this.lastTouchpadT = now;
     this.samples.push({ t: now, p: this.inputPos });
     return "resample";
   }
@@ -151,19 +172,7 @@ export class TouchpadScrollResampler {
     this.samples = [];
     this.fling = null;
     this.carryVelocity = 0;
-    this.pendingNative = null;
     this.lastFrameT = null;
-  }
-
-  private startsTouchpadGesture(deltaY: number, now: number): boolean {
-    if (!isFractional(deltaY)) return false;
-    if (this.fling || now - this.lastTouchpadT < TOUCHPAD_SCROLL.touchpadMemoryMs) return true;
-    const previous = this.pendingNative;
-    return (
-      previous !== null &&
-      now - previous.t <= TOUCHPAD_SCROLL.touchpadCadenceMs &&
-      Math.sign(previous.deltaY) === Math.sign(deltaY)
-    );
   }
 
   private beginGesture(deltaY: number, now: number): void {
