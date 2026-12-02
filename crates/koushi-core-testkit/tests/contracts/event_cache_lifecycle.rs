@@ -49,9 +49,15 @@ enum PersistedCacheEvent {
     Missing,
 }
 
-// This reads after the timeout, so the store may have changed since the failure.
-// The SDK's store opener checkpoints and migrates; use SQLite read-only instead.
-fn persisted_event_after_timeout(
+/// The event-cache store schema this reader queries. It follows the vendor's
+/// `event_cache_store` migrations, latest of which adds columns this contract
+/// does not read.
+const EVENT_CACHE_SCHEMA_VERSION: u8 = 20;
+
+// Read the persisted store directly instead of opening the SDK's store: the
+// opener checkpoints and migrates, and the contract must observe what shutdown
+// left on disk.
+fn persisted_event(
     data: &std::path::Path,
     credentials: &std::path::Path,
 ) -> Result<PersistedCacheEvent, &'static str> {
@@ -88,9 +94,10 @@ fn read_cached_event(
             row.get(0)
         })
         .map_err(|_| "schema version unavailable")?;
-    // Diagnostic only: an SDK schema bump degrades this payload to
-    // `Err("unsupported cache schema")` rather than failing the contract.
-    if version != [18] {
+    // Pin the store layout this reader is written against. A vendor bump must
+    // update this constant with the reader instead of silently reading a layout
+    // whose columns it does not know.
+    if version != [EVENT_CACHE_SCHEMA_VERSION] {
         return Err("unsupported cache schema");
     }
     let encrypted_cipher: Vec<u8> = db
@@ -136,8 +143,11 @@ fn cache_failure_diagnostic_reads_hashed_event_without_writing() {
     let cipher = matrix_sdk_store_encryption::StoreCipher::new().expect("cipher");
     let db = rusqlite::Connection::open(&path).expect("database");
     db.execute_batch("CREATE TABLE kv (key TEXT PRIMARY KEY, value BLOB); CREATE TABLE events (room_id BLOB, event_id BLOB); CREATE TABLE event_chunks (event_id BLOB);").expect("schema");
-    db.execute("INSERT INTO kv VALUES ('version', ?1)", [&[18_u8][..]])
-        .expect("version");
+    db.execute(
+        "INSERT INTO kv VALUES ('version', ?1)",
+        [&[EVENT_CACHE_SCHEMA_VERSION][..]],
+    )
+    .expect("version");
     db.execute(
         "INSERT INTO kv VALUES ('cipher', ?1)",
         [cipher.export_with_key(&key).expect("export")],
@@ -171,7 +181,7 @@ fn cache_failure_diagnostic_reads_hashed_event_without_writing() {
     );
     db.execute(
         "UPDATE kv SET value = ?1 WHERE key = 'version'",
-        [&[19_u8][..]],
+        [&[EVENT_CACHE_SCHEMA_VERSION + 1][..]],
     )
     .expect("version");
     assert_eq!(
@@ -622,6 +632,16 @@ async fn automatic_cache_delivers_first_sync_persisted_restore_and_new_updates()
         .await
         .expect("first runtime settles");
     phases.push(("ordered_shutdown_done", tokio::time::Instant::now()));
+    // The shutdown fix in #2011 was product-side (the vendored SDK committed a
+    // deduplicated event's removal apart from its replacement). Probe the link
+    // here, where that write finishes, instead of letting a lost link surface as
+    // this contract's 30 s cached-delivery timeout: the store is the owner's
+    // observable, and a regression fails immediately and says why (#1721).
+    assert_eq!(
+        persisted_event(data.path(), credentials.path()),
+        Ok(PersistedCacheEvent::Linked),
+        "the ordered shutdown must leave the first event linked in the persisted cache",
+    );
 
     phase.store(1, Ordering::Release);
     let restored = verified_runtime(data.path(), credentials.path()).await;
@@ -724,11 +744,11 @@ async fn automatic_cache_delivers_first_sync_persisted_restore_and_new_updates()
         let observation_started = tokio::time::Instant::now();
         // Read the store first: the lane probe mutates state and can hold the store
         // busy, which would weaken the evidence that the event was on disk.
-        let cache = persisted_event_after_timeout(data.path(), credentials.path());
+        let cache = persisted_event(data.path(), credentials.path());
         let lane = lane_probe(&mut connection).await;
         let observation = observation_started.elapsed();
         panic!(
-            "restored timeline reads persisted cache without server replay: {failure}; phases=(phase, elapsed) {timing:?}; logout=not reached; initial_items=(count, contains_event) {initial_counts:?}; delivered_in_updates={delivered_in_updates}; lane_probe={lane}; persisted_event_after_timeout={cache:?}; observation_duration={observation:?}; room_timeline_events={room_timeline_events}; room_update_batches={room_update_batches}; store may have changed since the failure",
+            "restored timeline reads persisted cache without server replay: {failure}; phases=(phase, elapsed) {timing:?}; logout=not reached; initial_items=(count, contains_event) {initial_counts:?}; delivered_in_updates={delivered_in_updates}; lane_probe={lane}; persisted_event_at_failure={cache:?}; observation_duration={observation:?}; room_timeline_events={room_timeline_events}; room_update_batches={room_update_batches}; store may have changed since the failure",
         );
     }
     phase.store(2, Ordering::Release);
