@@ -114,8 +114,9 @@ describe("ReactionSenders", () => {
 
   it("caps the list to the room the resolver found so its last rows stay inside the window", async () => {
     // #2248: a reaction halfway down the pane leaves 294px above and 358px
-    // below, neither enough for the popup's 420px. The resolver picks the
-    // roomier side and shortens the box; the popover must draw that height.
+    // below, neither enough for the popup's 420px. The pane (684px) holds it, so
+    // the cap is the pane and the resolver clamps the box into it, across the
+    // anchor, instead of letting it hang past the bottom edge.
     vi.stubGlobal("innerWidth", 1280);
     vi.stubGlobal("innerHeight", 800);
     const pane = document.createElement("div");
@@ -147,16 +148,13 @@ describe("ReactionSenders", () => {
     );
 
     const dialog = screen.getByRole("dialog", { name: "Reacted with 👍" });
-    await waitFor(() => expect(dialog.style.maxBlockSize).toBe("358px"));
-    expect(dialog.style.top).toBe("426px");
+    await waitFor(() => expect(dialog.style.maxBlockSize).toBe("684px"));
+    expect(dialog.style.top).toBe("364px");
     expect(dialog.style.overflowY).toBe("auto");
     expect(dialog.textContent).toContain("59 more");
-    // The box ends exactly on the pane's bottom edge, so its last rows and the
-    // "N more" line can be scrolled to instead of being clipped below it.
-    expect(
-      Number.parseFloat(dialog.style.top) +
-        Number.parseFloat(dialog.style.maxBlockSize)
-    ).toBe(784);
+    // The 420px box ends exactly on the pane's bottom edge and never past it.
+    expect(Number.parseFloat(dialog.style.top) + popupRect.height).toBe(784);
+    expect(Number.parseFloat(dialog.style.top)).toBeGreaterThanOrEqual(100);
   });
 
   it("grows the cap back when the busy popover receives its rows", async () => {
@@ -213,16 +211,16 @@ describe("ReactionSenders", () => {
     );
     const view = render(popover([], true));
     const dialog = screen.getByRole("dialog", { name: "Reacted with 👍" });
-    // The anchor leaves 14px above and 630px below the pane: the loading row
-    // measures 30px, but the cap is already the room below (154 + 630 = 784).
-    await waitFor(() => expect(dialog.style.maxBlockSize).toBe("630px"));
+    // The loading row measures 30px, but the cap is already the pane (684px).
+    await waitFor(() => expect(dialog.style.maxBlockSize).toBe("684px"));
     expect(dialog.style.top).toBe("154px");
 
     view.rerender(popover(rows("Alice", "Bob", "Carol"), false));
 
     await waitFor(() => expect(dialog.textContent).toContain("59 more"));
-    expect(dialog.style.maxBlockSize).toBe("630px");
-    expect(dialog.style.top).toBe("154px");
+    expect(dialog.style.maxBlockSize).toBe("684px");
+    // The content now fills the pane, so the box spans it from top to bottom.
+    await waitFor(() => expect(dialog.style.top).toBe("100px"));
     expect(dialog.style.overflowY).toBe("auto");
     // The last rows and the "59 more" line stay reachable because the drawn box
     // ends exactly on the pane's bottom edge.

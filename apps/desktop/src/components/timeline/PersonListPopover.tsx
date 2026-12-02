@@ -195,7 +195,11 @@ export function PersonListPopover({
     // in CSS) instead of a width chosen by the caller.
     contentRef: popupRef,
     placement: "above",
-    resolveBoundaryElement
+    resolveBoundaryElement,
+    // The box scrolls its own rows, so the room beside the anchor must not
+    // narrow it: the resolver flips to the side that holds it and otherwise
+    // clamps it into the bounds, across the anchor if need be.
+    shrinkToAnchor: false
   });
 
   if (!open) return null;
@@ -224,17 +228,17 @@ export function PersonListPopover({
           // position. Writing the measured size back would make the next
           // measurement read its own pin.
           ...floatingPlacementStyle(floatingPlacement, false),
-          // #2248: cap the box by the room the resolver found on the chosen
-          // side. The old fixed 420px let a popup opened below its anchor draw
-          // past the pane's bottom edge, where its last rows and "N more" line
-          // could not be reached. The content still sizes the box below this
-          // cap, and the popup scrolls its rows past it.
-          // Use the room, not `blockSize`: that one is min(measured, room), and
-          // feeding it back would make the next measurement read its own cap, so
-          // a list opened with only its loading row could never grow (#2248
-          // review). `availableBlockSize` depends on the anchor and bounds alone.
+          // #2248: cap the box by the pane the resolver can place it in (its
+          // bounds), not by the room on the chosen side: a list taller than one
+          // side but shorter than the pane must still grow to its content, and
+          // the resolver clamps the placed box into the bounds (across the
+          // anchor if it must), so it is never drawn past the pane edge. The
+          // rows past the cap scroll. This depends on the anchor and bounds
+          // alone, never on the measured size (feeding that back would make the
+          // next measurement read its own cap, so a busy first measure could
+          // never grow).
           maxBlockSize: floatingPlacement
-            ? `${floatingPlacement.availableBlockSize}px`
+            ? `${Math.max(0, floatingPlacement.bounds.bottom - floatingPlacement.bounds.top)}px`
             : "min(60vh, 420px)",
           overflowY: "auto"
         }}
