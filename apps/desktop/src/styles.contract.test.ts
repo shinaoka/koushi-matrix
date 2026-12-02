@@ -113,6 +113,20 @@ describe("styles.css token system", () => {
     expect(css).toContain("--line: #e5e8ec;");
   });
 
+  test("no per-surface rule colours a person's initials avatar (#2199)", () => {
+    // EntityAvatar's fallback decides the circle (avatar-cN) and the letter
+    // (--avatar-contrast); these sites only own size and shape.
+    for (const selector of [
+      ".profile-settings-avatar",
+      ".settings-account-owner-avatar",
+      ".pinned-event-avatar"
+    ]) {
+      const block = selectorBlock(selector);
+      expect(block, selector).not.toMatch(/(^|[\s;])background:/);
+      expect(block, selector).not.toMatch(/(^|[\s;])color:/);
+    }
+  });
+
   test("defines the eight-color avatar palette and fallback classes", () => {
     for (const token of [
       "--avatar-1",
@@ -453,6 +467,55 @@ describe("styles.css token system", () => {
       "--room-count-block-size",
       "--room-count-padding-inline"
     ]);
+  });
+
+  // #2195 / #2197: a glyph drawn on a coloured surface takes that surface's own
+  // content colour. Two mechanisms broke it: a later shared rule overriding the
+  // bell pill's colour (#2195), and an avatar that sets none and inherits the
+  // tab's name colour (#2197).
+  test("glyphs on a coloured surface use that surface's content colour", () => {
+    const colorsOn = (selector: string) => {
+      const rules = [...css.matchAll(/(?<sel>[^{}]+)\{(?<body>[^}]*)\}/g)].filter((m) =>
+        (m.groups?.sel ?? "")
+          .split(",")
+          .some((part) => part.trim() === selector)
+      );
+      return rules.flatMap((m) => [...(m.groups?.body ?? "").matchAll(/(?:^|[;\s])color:\s*([^;]+);/g)].map((c) => c[1]));
+    };
+    // Every rule that reaches the bell pill and sets a colour must set the pill's own.
+    expect(colorsOn(".workspace-header-badge").length).toBeGreaterThan(0);
+    expect(new Set(colorsOn(".workspace-header-badge"))).toEqual(new Set(["var(--brand-contrast)"]));
+    expect(selectorBlock(".workspace-header-badge")).toContain("background: var(--unread);");
+    expect(new Set(colorsOn(".account-tab-avatar"))).toEqual(new Set(["var(--avatar-contrast)"]));
+  });
+
+  test("the bell pill and account tab initials clear 4.5:1 in both themes", () => {
+    const lum = (hex: string) => {
+      const [r, g, b] = [1, 3, 5].map((i) => {
+        const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const ratio = (a: string, b: string) => {
+      const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+      return (hi + 0.05) / (lo + 0.05);
+    };
+    const themes = [
+      css.slice(css.indexOf(":root {"), css.indexOf(":root {") + 4000),
+      css.slice(css.indexOf(':root[data-theme="dark"] {'), css.indexOf(':root[data-theme="dark"] {') + 4000)
+    ];
+    for (const theme of themes) {
+      const token = (name: string) => {
+        const m = theme.match(new RegExp(`${escapeRegExp(name)}:\\s*(#[0-9a-fA-F]{6});`));
+        expect(m, name).not.toBeNull();
+        return m![1];
+      };
+      expect(ratio(token("--brand-contrast"), token("--unread"))).toBeGreaterThanOrEqual(4.5);
+      for (let i = 1; i <= 8; i += 1) {
+        expect(ratio(token("--avatar-contrast"), token(`--avatar-${i}`))).toBeGreaterThanOrEqual(4.5);
+      }
+    }
   });
 
   test("sidebar sort controls read as a compact secondary control row", () => {

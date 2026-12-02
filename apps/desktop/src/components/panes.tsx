@@ -72,7 +72,7 @@ import {
   type TimelineTransport,
   type ReturnToLiveHandler
 } from "./TimelineView";
-import { EntityAvatar } from "./Shell";
+import { EntityAvatar, dmPeerUserId } from "./Shell";
 import {
   MessageArticle,
   RoomMediaGallery,
@@ -1166,7 +1166,7 @@ export function TimelinePane({
           <EntityAvatar
             avatar={activeRoom?.avatar ?? null}
             className="channel-avatar is-room"
-            colorSeed={activeRoom?.room_id ?? activeRoomName}
+            colorSeed={dmPeerUserId(activeRoom) ?? activeRoom?.room_id ?? activeRoomName}
             fallback={avatarInitial(activeRoomName)}
           />
           <span className="channel-name" dir="auto">{activeRoomName}</span>

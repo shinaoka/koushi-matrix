@@ -32,6 +32,7 @@ import {
   NotificationCategoriesSection,
   noopAccountNotificationActions
 } from "./user-settings/AccountNotificationsSections";
+import { EntityAvatar } from "./Shell";
 import { SecuritySection } from "./user-settings/SecuritySection";
 import { MigrationSection } from "./user-settings/MigrationSection";
 import {
@@ -371,9 +372,13 @@ export function UserSettingsPanel({
           <strong>{t(settingsScope === "app" ? "settings.appSettings" : "settings.accountSettings")}</strong>
           {settingsScope !== "app" && currentSession ? (
             <div className="settings-account-owner">
-              <span className="settings-account-owner-avatar" aria-hidden="true">
-                {profileAvatarUrl ? <img src={profileAvatarUrl} /> : profileInitial}
-              </span>
+              <EntityAvatar
+                avatar={profile.own.avatar}
+                className="settings-account-owner-avatar"
+                colorSeed={currentSession.user_id}
+                fallback={profileInitial}
+                sourceUrl={profileAvatarUrl}
+              />
               <span>{currentSession.user_id}</span>
             </div>
           ) : null}
@@ -416,13 +421,13 @@ export function UserSettingsPanel({
           <section id="settings-general" className="settings-section" aria-label={t("settings.profile")}>
             <h3>{t("settings.profile")}</h3>
             <div className="profile-settings">
-              <div className="profile-settings-avatar" aria-hidden="true">
-                {profileAvatarUrl ? (
-                  <img src={profileAvatarUrl} />
-                ) : (
-                  <span>{profileInitial}</span>
-                )}
-              </div>
+              <EntityAvatar
+                avatar={profile.own.avatar}
+                className="profile-settings-avatar"
+                colorSeed={currentSession?.user_id}
+                fallback={profileInitial}
+                sourceUrl={profileAvatarUrl}
+              />
               <ImeSafeForm className="profile-settings-form" onSubmit={submitDisplayName}>
                 <label className="profile-settings-field">
                   <span>{t("settings.profileDisplayName")}</span>

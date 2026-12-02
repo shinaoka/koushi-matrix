@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AccountTabStrip,
   EntityAvatar,
+  dmPeerUserId,
   Sidebar,
   WorkspaceRail,
   avatarColorClass,
@@ -1129,3 +1130,19 @@ describe("composerSendingAccount", () => {
       expect(screen.queryByRole("tooltip")).toBeNull();
     });
   });
+
+describe("a person's avatar colour (#2199)", () => {
+  it("seeds a one-to-one DM from the other person, so the colour follows them", () => {
+    expect(dmPeerUserId({ is_dm: true, dm_user_ids: ["@bob:example.invalid"] })).toBe(
+      "@bob:example.invalid"
+    );
+    expect(avatarColorClass("@bob:example.invalid")).toBe(avatarColorClass("@bob:example.invalid"));
+  });
+
+  it("has no person to stand for when the DM partner cannot be resolved", () => {
+    expect(dmPeerUserId({ is_dm: true, dm_user_ids: [] })).toBeNull();
+    expect(dmPeerUserId({ is_dm: true, dm_user_ids: ["@a:x", "@b:x"] })).toBeNull();
+    expect(dmPeerUserId({ is_dm: false, dm_user_ids: ["@a:x"] })).toBeNull();
+    expect(dmPeerUserId(null)).toBeNull();
+  });
+});
