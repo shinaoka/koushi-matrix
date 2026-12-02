@@ -117,6 +117,12 @@ function filterSidebarRooms(rooms: RoomListItem[], query: string): RoomListItem[
  * - a bound whose `total_count` does not describe the list in hand belongs to a
  *   different list (a stale fake snapshot), so the renderer shows every row
  *   rather than hiding a conversation.
+ *
+ * #1939: a bounded section keeps the open conversation's row on screen even
+ * when the bound hides its position, because folding the section must not hide
+ * the name of the conversation the user is reading. Rust names that row with
+ * `pinned_row_index`; the renderer draws it after the bounded rows and never
+ * decides for itself whether a row deserves to stay.
  */
 function boundedSection(
   rooms: RoomListItem[],
@@ -125,15 +131,25 @@ function boundedSection(
   filterActive: boolean
 ): {
   rooms: RoomListItem[];
+  pinnedRoom: RoomListItem | null;
   expandControl: SidebarSectionBound | null;
   foldControl: SidebarSectionBound | null;
 } {
   if (collapsed || filterActive || !bound || bound.total_count !== rooms.length) {
-    return { rooms, expandControl: null, foldControl: null };
+    return { rooms, pinnedRoom: null, expandControl: null, foldControl: null };
   }
   const shown = bound.shows_expand_control ? bound : null;
+  const visible = rooms.slice(0, bound.visible_count);
+  // The pinned row is drawn only while the bounded rows do not already end past
+  // it, so a bound that disagrees with the slice can never duplicate a row.
+  const pinnedIndex = bound.pinned_row_index;
+  const pinnedRoom =
+    pinnedIndex !== null && pinnedIndex >= bound.visible_count && pinnedIndex < rooms.length
+      ? rooms[pinnedIndex]
+      : null;
   return {
-    rooms: rooms.slice(0, bound.visible_count),
+    rooms: visible,
+    pinnedRoom,
     expandControl: shown && !bound.expanded ? shown : null,
     foldControl: shown && bound.expanded ? shown : null
   };
@@ -1290,7 +1306,7 @@ function RoomSection({
   selectedSort?: RoomListSort;
   onRequestAvatarThumbnail?: (mxcUri: string) => void | Promise<void | (() => void)>;
 }) {
-  const { rooms: renderedRooms, expandControl, foldControl } = boundedSection(
+  const { rooms: renderedRooms, pinnedRoom, expandControl, foldControl } = boundedSection(
     rooms,
     bound,
     collapsed,
@@ -1389,6 +1405,27 @@ function RoomSection({
                   onRequestAvatarThumbnail={onRequestAvatarThumbnail}
                 />
               ))}
+              {pinnedRoom ? (
+                // #1939: the open conversation's row below the bounded rows. It
+                // is a real row with the same actions, marked so the stylesheet
+                // can show it as the one row the bound kept for the open
+                // conversation rather than as the start of a longer list.
+                <div className="room-section-pinned" key={pinnedRoom.room_id}>
+                  <RoomButton
+                    activeRoomId={activeRoomId}
+                    kind={kind}
+                    presence={presence}
+                    roomById={roomById}
+                    room={pinnedRoom}
+                    onJoinRoom={onJoinRoom}
+                    onOpenInvites={onOpenInvites}
+                    onOpenContextMenu={onOpenContextMenu}
+                    onSelectInvite={onSelectInvite}
+                    onSelectRoom={onSelectRoom}
+                    onRequestAvatarThumbnail={onRequestAvatarThumbnail}
+                  />
+                </div>
+              ) : null}
               {expandControl && onToggleExpanded ? (
                 <SectionBoundControl
                   bound={expandControl}

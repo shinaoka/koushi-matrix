@@ -57,8 +57,10 @@ pub const SIDEBAR_SECTION_DEFAULT_VISIBLE_COUNT: usize = 5;
 ///
 /// `total_count` always reports the whole section, so the section header and its
 /// unread badge keep reporting the full section however many rows the bound
-/// shows. `expanded` is the effective state: the persisted preference, or the
-/// open conversation forcing the section open.
+/// shows. `expanded` is the user's persisted preference and nothing else: a fold
+/// lands even when the open conversation is one of the rows the bound hides
+/// (#1939). The open conversation's row stays on screen through
+/// `pinned_row_index` instead of holding the whole section open.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SidebarSectionBound {
     /// The rows the bound shows while it applies
@@ -66,19 +68,23 @@ pub struct SidebarSectionBound {
     pub visible_limit: usize,
     /// Every row the section holds, in its Rust-owned order.
     pub total_count: usize,
-    /// The rows the renderer shows: at most `visible_limit`, or all of them
-    /// while `expanded`.
+    /// The bounded rows the renderer shows before the pinned row: at most
+    /// `visible_limit`, or all of them while `expanded`.
     pub visible_count: usize,
-    /// `total_count - visible_count`: the count an expand control names.
+    /// `total_count - visible_count - pinned rows`: the count a bound control
+    /// names.
     pub hidden_count: usize,
-    /// The effective expansion state the renderer shows.
+    /// The persisted expansion state the renderer shows.
     pub expanded: bool,
-    /// `expanded` holds only because the open conversation sits beyond the
-    /// bound. The renderer then offers no bound control: toggling the bound
-    /// cannot change what is visible while that conversation stays open.
-    pub expanded_by_active_room: bool,
-    /// Whether the renderer offers the bound control at all. A section of five
-    /// rows or fewer has nothing to reveal.
+    /// The open conversation's row when the bound would otherwise hide it: the
+    /// renderer shows that one row below the bounded rows, so folding lands and
+    /// the conversation the user is reading keeps its name on screen. `None`
+    /// while `expanded`, while the open conversation is inside the bound, and
+    /// while no conversation is open in this section.
+    pub pinned_row_index: Option<usize>,
+    /// Whether the renderer offers the bound control at all. A section whose
+    /// rows are all visible with or without the pin has nothing to reveal and
+    /// nothing to fold away.
     pub shows_expand_control: bool,
 }
 
@@ -88,31 +94,46 @@ impl SidebarSectionBound {
     /// `active_room_index` is the open conversation's position in this section,
     /// or `None` when the open conversation is not in it. The open conversation
     /// is never hidden by the bound: a room outside the first
-    /// [`SIDEBAR_SECTION_DEFAULT_VISIBLE_COUNT`] rows keeps its whole section
-    /// visible, whatever reordering did to its position.
+    /// [`SIDEBAR_SECTION_DEFAULT_VISIBLE_COUNT`] rows is pinned as one extra row,
+    /// whatever reordering did to its position. Pinning rather than expanding is
+    /// what makes the fold control honest: a press that asks for five rows gets
+    /// five rows (#1939).
     pub fn project(
         total_count: usize,
         persisted_expanded: bool,
         active_room_index: Option<usize>,
     ) -> Self {
         let visible_limit = SIDEBAR_SECTION_DEFAULT_VISIBLE_COUNT;
-        let active_room_beyond_bound =
-            active_room_index.is_some_and(|index| index >= visible_limit);
-        let expanded_by_active_room = !persisted_expanded && active_room_beyond_bound;
-        let expanded = persisted_expanded || active_room_beyond_bound;
+        let expanded = persisted_expanded;
         let visible_count = if expanded {
             total_count
         } else {
             total_count.min(visible_limit)
         };
+        let pinned_row_index = match active_room_index {
+            // Only a folded bound needs the pin: `expanded` already shows every
+            // row, and an index inside the bounded rows is visible as it is.
+            Some(index) if !expanded && index >= visible_limit && index < total_count => {
+                Some(index)
+            }
+            _ => None,
+        };
+        let pinned_rows = usize::from(pinned_row_index.is_some());
+        let hidden_count = total_count - visible_count - pinned_rows;
+        // Folding the bound can only hide rows when more than the bound (plus the
+        // pinned row) exists, so a section that a fold would leave unchanged
+        // offers no control that names nothing.
+        let hidden_when_folded = total_count
+            .saturating_sub(visible_limit)
+            .saturating_sub(pinned_rows);
         Self {
             visible_limit,
             total_count,
             visible_count,
-            hidden_count: total_count - visible_count,
+            hidden_count,
             expanded,
-            expanded_by_active_room,
-            shows_expand_control: !expanded_by_active_room && total_count > visible_limit,
+            pinned_row_index,
+            shows_expand_control: hidden_when_folded > 0,
         }
     }
 }

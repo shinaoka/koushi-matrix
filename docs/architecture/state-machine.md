@@ -1779,15 +1779,12 @@ and not a bounded section, and not-joined keeps its unbounded rendering.
 
 ```mermaid
 stateDiagram-v2
-    state "Bounded (visible_limit rows)" as Bounded
+    state "Bounded (visible_limit rows + pinned open row)" as Bounded
     state "Expanded (persisted expanded)" as Expanded
-    state "Forced open (open conversation past the bound)" as Forced
     [*] --> Bounded: settings without expanded
     [*] --> Expanded: settings with expanded
     Bounded --> Expanded: SettingsUpdateRequested(sidebar_section.expanded=true)
     Expanded --> Bounded: SettingsUpdateRequested(sidebar_section.expanded=false)
-    Bounded --> Forced: SelectRoom/SelectSpace settles the open conversation past the bound
-    Forced --> Bounded: the open conversation moves inside the bound or closes
 ```
 
 ```mermaid
@@ -1810,23 +1807,27 @@ stateDiagram-v2
   `SidebarSectionBound` per section, projected by
   `SidebarSectionBound::project(total_count, persisted_expanded,
   active_room_index)`: `visible_limit`, `total_count`, `visible_count`,
-  `hidden_count`, `expanded`, `expanded_by_active_room`, and
-  `shows_expand_control`. React slices the matching `sections` list with
-  `visible_count` and renders the control only when Rust set
-  `shows_expand_control`; it must not derive a limit, a hidden count, or a
-  visibility decision, and no second truncation path may exist.
-- The open conversation is never hidden by the bound: `expanded` is
-  `persisted_expanded || active_room_index >= visible_limit`, with
-  `expanded_by_active_room` marking the forced case. `shows_expand_control` is
-  false while the bound is forced, because changing the bound could not change
-  what is visible. This also covers a reorder that pushes the open conversation
-  past the bound.
+  `hidden_count`, `expanded`, `pinned_row_index`, and `shows_expand_control`.
+  React slices the matching `sections` list with `visible_count`, renders the
+  row `pinned_row_index` names when Rust set it, and renders the control only
+  when Rust set `shows_expand_control`; it must not derive a limit, a hidden
+  count, or a visibility decision, and no second truncation path may exist.
+- `expanded` is the persisted preference and nothing else. The fold control is
+  honest: a press that asks for five rows gets five rows even when the open
+  conversation is one of the rows the bound hides (#1939). The open
+  conversation is nevertheless never hidden by the bound: while `expanded` is
+  `false` and `active_room_index >= visible_limit`, the projection sets
+  `pinned_row_index` and the renderer draws that single row below the bounded
+  rows. `hidden_count` and `shows_expand_control` both discount the pinned row,
+  so a section the pin already shows in full offers no control. This also
+  covers a reorder that pushes the open conversation past the bound, and moving
+  the open conversation inside the bound or closing it drops the pin again.
 - Collapse and bound are independent dimensions with a defined rendering for
   every combination: a collapsed section renders no rows and no control; a
-  bounded section renders `visible_count` rows plus the end-of-list expand
-  control; an expanded section renders every row plus a fold control in the
-  section header, between the create and options buttons where the section has
-  them. Each bound action has
+  bounded section renders `visible_count` rows plus the pinned row plus the
+  end-of-list expand control; an expanded section renders every row plus a fold
+  control in the section header, between the create and options buttons where
+  the section has them. Each bound action has
   exactly one control, so the two never coexist, and the end-of-list control
   only ever expands. The section toggle changes only `collapsed`; the bound
   control changes only `expanded`.

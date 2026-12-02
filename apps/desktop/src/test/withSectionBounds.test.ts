@@ -100,17 +100,39 @@ describe("withSectionBounds", () => {
 
     const bounded = withSectionBounds(snapshot);
 
-    // The persisted bound wins, so every row shows and the open row is not the
-    // reason: the control stays (the header fold control, since #1387) because
-    // the bound is the user's own choice.
+    // The persisted bound wins, so every row shows and no row is pinned: the
+    // control stays (the header fold control, since #1387) because the bound is
+    // the user's own choice.
     expect(bounded.sidebar.section_bounds?.rooms).toMatchObject({
       expanded: true,
       visible_count: 8,
       hidden_count: 0,
-      expanded_by_active_room: false,
+      pinned_row_index: null,
       shows_expand_control: true
     });
     // A scope with no stored preference stays bounded.
     expect(bounded.sidebar.section_bounds?.dms?.expanded).toBe(false);
+  });
+
+  it("pins the open conversation's row when the bound would hide it", () => {
+    const snapshot = readyDesktopSnapshotFixture();
+    snapshot.state.ui.navigation.active_space_id = null;
+    snapshot.state.ui.navigation.active_room_id = "!room-6:example.invalid";
+    snapshot.sidebar.sections.rooms = rooms(8, "room");
+    snapshot.sidebar.sections.people = [];
+    snapshot.sidebar.sections.low_priority = [];
+
+    const bounded = withSectionBounds(snapshot);
+
+    // #1939: the fake takes the pin from the generated Rust projection, so a
+    // spec that opens a room past the bound renders the same one extra row the
+    // packaged app does.
+    expect(bounded.sidebar.section_bounds?.rooms).toMatchObject({
+      expanded: false,
+      visible_count: 5,
+      hidden_count: 2,
+      pinned_row_index: 6,
+      shows_expand_control: true
+    });
   });
 });

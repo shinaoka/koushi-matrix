@@ -509,8 +509,11 @@ fn an_open_room_past_the_bound_republishes_the_sidebar_bound() {
         .expect("the sidebar carries the bound for the open conversation");
     assert_eq!(sidebar, compose_sidebar_for_state(&next));
     let bound = sidebar.section_bounds.rooms.expect("projected bound");
-    assert!(bound.expanded_by_active_room);
-    assert!(!bound.shows_expand_control);
+    // #1939: the bound stays applied and the open conversation's row is pinned
+    // below it, so the delta carries the pin rather than a forced expansion.
+    assert!(!bound.expanded);
+    assert!(bound.pinned_row_index.is_some());
+    assert!(bound.shows_expand_control);
 }
 
 /// #1363/#1366: the user's own collapse toggle ends the session reveal. The

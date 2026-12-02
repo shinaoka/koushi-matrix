@@ -110,8 +110,11 @@ export type ComposerDraftAccountOwner = SavedSessionInfo;
  * in server order with their server-owned enabled flag (#1427).
  * Version 13 adds `domain.conversation_access`, the Rust-owned read/send
  * admission the shell renders (#1748).
+ * Version 14 replaces `section_bounds.*.expanded_by_active_room` with
+ * `pinned_row_index`, so a fold lands even while the open conversation sits past
+ * the bound (#1939).
  */
-export const SNAPSHOT_SCHEMA_VERSION = 13;
+export const SNAPSHOT_SCHEMA_VERSION = 14;
 
 /**
  * Snapshot state. #87 Phase 4 sectioned this into domain (Matrix/product, Rust-owned,
@@ -3549,10 +3552,12 @@ export interface SidebarSections {
 /**
  * #1363/#1366: Rust-projected bound for one visible sidebar section.
  *
- * `expanded` is the effective bound state: `expanded_by_active_room` marks the
- * case where the open conversation sits past the bound, so the bound cannot
- * hide it. `shows_expand_control` is false while that override applies, because
- * collapsing the section could not change what is visible.
+ * `expanded` is the user's persisted bound state and nothing else, so a fold
+ * always lands (#1939). `pinned_row_index` is the open conversation's row while
+ * the bound would otherwise hide it: the renderer draws that one row below the
+ * bounded rows, so folding collapses the section without hiding the name of the
+ * conversation the user is reading. `shows_expand_control` is false when the
+ * bound and its pin already show every row.
  */
 export interface SidebarSectionBound {
   visible_limit: number;
@@ -3560,7 +3565,7 @@ export interface SidebarSectionBound {
   visible_count: number;
   hidden_count: number;
   expanded: boolean;
-  expanded_by_active_room: boolean;
+  pinned_row_index: number | null;
   shows_expand_control: boolean;
 }
 

@@ -1428,7 +1428,26 @@ fn the_sidebar_section_bound_serializes_a_hidden_count() {
             "visible_count": 5,
             "hidden_count": 4,
             "expanded": false,
-            "expanded_by_active_room": false,
+            "pinned_row_index": null,
+            "shows_expand_control": true,
+        })
+    );
+}
+
+/// #1939: the pin the renderer draws as one extra row below the bounded rows
+/// crosses the IPC boundary as a real index, not a boolean.
+#[test]
+fn the_sidebar_section_bound_serializes_the_pinned_row() {
+    let bound = koushi_state::SidebarSectionBound::project(9, false, Some(8));
+    assert_eq!(
+        serde_json::to_value(bound).expect("the bound should serialize"),
+        json!({
+            "visible_limit": 5,
+            "total_count": 9,
+            "visible_count": 5,
+            "hidden_count": 3,
+            "expanded": false,
+            "pinned_row_index": 8,
             "shows_expand_control": true,
         })
     );

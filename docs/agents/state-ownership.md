@@ -705,7 +705,9 @@ npm --prefix apps/desktop run test -- --run src/components/TimelineView.live-sta
   ([canon](../architecture/state-machine.md#sidebar-section-row-bound-1363-1366)):
   the persisted `expanded` preference lives in `SidebarScopeSettings`, the
   projection emits `SidebarModel.section_bounds`, and React only slices with
-  `visible_count` and renders the control Rust asked for. Frontend fakes must
+  `visible_count`, draws the one row `pinned_row_index` names when the bound
+  would hide the open conversation's own row (#1939), and renders the control
+  Rust asked for. Frontend fakes must
   look the numbers up in the Rust-generated
   `apps/desktop/src/test/sidebarSectionBounds.generated.json` instead of
   computing a bound, and a shape that fixture does not cover renders every row.

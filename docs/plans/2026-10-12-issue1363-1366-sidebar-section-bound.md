@@ -27,14 +27,17 @@ once; the other only adds its section-specific acceptance.
    carries `rooms`, `dms`, and `low_priority` bounds.
    `SidebarSectionBound::project(total_count, persisted_expanded,
    active_room_index)` produces `visible_limit = 5`, `visible_count`,
-   `hidden_count`, `expanded`, `expanded_by_active_room`, and
+   `hidden_count`, `expanded`, `pinned_row_index`, and
    `shows_expand_control`. The `SIDEBAR_SECTION_DEFAULT_VISIBLE_COUNT`
    constant is the single bound value.
-3. **The open conversation is never hidden.** `expanded` is
-   `persisted_expanded || active_room_index >= visible_limit`, and
-   `expanded_by_active_room` marks the forced case. `shows_expand_control` is
-   false while it is forced, because bounding the section again could not change
-   what is visible, so the control would be inert.
+3. **The open conversation is never hidden.** A room outside the bound is not
+   hidden, but it does not hold the section open either: since #1939 `expanded`
+   is exactly `persisted_expanded`, so the fold control always lands, and the
+   open conversation's own row is pinned as `pinned_row_index`, one extra row
+   below the bounded rows. `hidden_count` and `shows_expand_control` discount
+   that pinned row. (The original #1363/#1366 shape forced `expanded` true
+   instead and offered no control; a press of the fold control then cleared the
+   preference while nothing moved.)
 4. **Collapsed-vs-bounded.** Collapse stays a separate axis: a collapsed section
    renders no rows and no control, and the bound control changes only `expanded`
    while the section toggle changes only `collapsed`. Every combination has a
@@ -55,7 +58,8 @@ once; the other only adds its section-specific acceptance.
    restart therefore honors the persisted preference rather than replaying a
    reveal.
 6. **Renderer.** React slices the matching `sections` list with the Rust
-   `visible_count` and renders `SectionBoundControl` only when Rust set
+   `visible_count`, draws the row `pinned_row_index` names below it, and renders
+   `SectionBoundControl` only when Rust set
    `shows_expand_control`. The control is a normal button with `aria-expanded`,
    `aria-controls` on the section's row list, and an accessible name that names
    the action, the hidden count, and the section. The header count stays the
@@ -101,16 +105,16 @@ rows, not hiding conversations).
 ## Verification
 
 - `cargo test -p koushi-state --test sidebar_section_bound` covers the bound,
-  the hidden count, per-scope x per-section independence, the active-room
-  override, the whole-section totals, the reveal transition and its clearing,
-  and a synthetic newest-first order that the bound cannot mask.
+  the hidden count, per-scope x per-section independence, the pinned open row,
+  the whole-section totals, the reveal transition and its clearing, and a
+  synthetic newest-first order that the bound cannot mask.
 - `apps/desktop/src/components/Sidebar.sectionBound.test.tsx` covers the
   renderer: five rows plus a control naming the hidden count, the whole-section
   header count and unread badge, both control directions dispatching `expanded`,
   a bound whose `visible_count` disagrees with the derivation rule (so a
   re-derived limit would fail), `aria-controls` resolving to the row list, no
   control at or below the bound, independent DMs and Low priority bounds, the
-  filter exception, the collapsed combinations, and the forced-open case.
+  filter exception, the collapsed combinations, and the pinned open row.
 - `apps/desktop/e2e/sidebar-section-bound.spec.ts` covers the path in the
   browser tier: the fake attaches the Rust-authored bound, five of seven rows
   render, the control names the hidden count, pressing it dispatches one typed
