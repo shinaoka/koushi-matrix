@@ -411,9 +411,9 @@ pub enum RoomCommand {
         room_id: String,
         event_id: String,
     },
-    /// #2216: mark the whole conversation read, including threads this device
-    /// never opened. Rust resolves the main and per-thread boundaries and sends
-    /// private receipts, so the renderer supplies no event id.
+    /// Room-wide read: the main timeline and every known thread, including
+    /// threads the user never opened (#2216). Core resolves the room's latest
+    /// remote event, which may itself be a thread reply.
     MarkRoomAndThreadsAsRead {
         request_id: RequestId,
         room_id: String,

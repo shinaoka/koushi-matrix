@@ -119,7 +119,8 @@ describe("DesktopApi command contract", () => {
         "setThreadComposerReplyTarget",
         "requestReplyQuoteThumbnail",
         "cancelThreadComposerReply",
-        "dismissAssistantDraftMarker"
+        "dismissAssistantDraftMarker",
+        "markRoomAndThreadsAsRead"
       )
       .sort();
     expect(new Set(current).size).toBe(current.length);

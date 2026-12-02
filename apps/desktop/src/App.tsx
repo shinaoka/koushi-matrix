@@ -7297,6 +7297,9 @@ function AccountContent({
           return;
         }
         case "markRoomAndThreadsAsRead":
+          // #2216: Rust resolves the room's newest remote event as the receipt
+          // boundary and sends one unthreaded private receipt there, which also
+          // covers every thread the reader never opened.
           settleCommandInBackground(api.markRoomAndThreadsAsRead(target.roomId));
           return;
         case "markRoomAsUnread":

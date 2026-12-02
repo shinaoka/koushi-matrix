@@ -84,11 +84,6 @@ pub enum AppAction {
         unread: u32,
         highlight: u32,
     },
-    /// #2216: a confirmed room-wide read action covered every thread in the
-    /// room, so the local thread projection no longer owes attention.
-    RoomThreadsMarkedAsRead {
-        room_id: String,
-    },
     SlidingSyncCapabilityRevalidationStarted {
         account_epoch: u64,
         request_id: u64,
@@ -1000,6 +995,20 @@ pub enum AppAction {
         room_id: String,
     },
     RoomMarkedAsReadFailed {
+        request_id: u64,
+        room_id: String,
+        kind: OperationFailureKind,
+    },
+    RoomAndThreadsMarkedAsReadRequested {
+        request_id: u64,
+        room_id: String,
+    },
+    RoomAndThreadsMarkedAsReadSucceeded {
+        request_id: u64,
+        room_id: String,
+        boundary_event_id: Option<String>,
+    },
+    RoomAndThreadsMarkedAsReadFailed {
         request_id: u64,
         room_id: String,
         kind: OperationFailureKind,

@@ -1366,123 +1366,6 @@ impl RoomActor {
         }
     }
 
-    pub(super) async fn handle_mark_room_and_threads_as_read(
-        &self,
-        request_id: RequestId,
-        room_id: String,
-    ) {
-        let Some(session) = &self.session else {
-            self.emit_failure(request_id, CoreFailure::SessionRequired);
-            return;
-        };
-
-        unread_trace::trace_mark_read(
-            "mark_all_read_requested",
-            request_id.sequence,
-            &room_id,
-            None,
-        );
-        self.reduce_reliable(vec![AppAction::RoomMarkedAsReadRequested {
-            request_id: request_id.sequence,
-            room_id: room_id.clone(),
-            // The room-wide action resolves its boundary in Rust; the empty id
-            // is not a receipt target and the reducer only records the intent.
-            event_id: String::new(),
-        }])
-        .await;
-        if !self.ensure_known_room_for_message_interaction(request_id, &room_id) {
-            return;
-        }
-
-        let boundaries = match koushi_sdk::resolve_room_read_boundaries(session, &room_id).await {
-            Ok(boundaries) => boundaries,
-            Err(error) => {
-                let kind = classify_room_error(&error);
-                unread_trace::trace_mark_read(
-                    "mark_all_read_resolve_failed",
-                    request_id.sequence,
-                    &room_id,
-                    None,
-                );
-                self.reduce_reliable(vec![AppAction::RoomMarkedAsReadFailed {
-                    request_id: request_id.sequence,
-                    room_id,
-                    kind: operation_failure_kind(kind),
-                }])
-                .await;
-                self.emit_failure(
-                    request_id,
-                    CoreFailure::RoomOperationFailed {
-                        kind: RoomFailureKind::Sdk,
-                    },
-                );
-                return;
-            }
-        };
-
-        unread_trace::trace_mark_read(
-            "mark_all_read_resolved",
-            request_id.sequence,
-            &room_id,
-            boundaries.main_event_id.as_deref(),
-        );
-        match koushi_sdk::mark_room_read_boundaries_as_read(session, &room_id, &boundaries).await {
-            Ok(()) => {
-                unread_trace::trace_mark_read(
-                    "mark_all_read_success",
-                    request_id.sequence,
-                    &room_id,
-                    boundaries.main_event_id.as_deref(),
-                );
-                let mut actions = Vec::new();
-                if let Some(main_event_id) = boundaries.main_event_id.as_ref() {
-                    actions.push(AppAction::FullyReadMarkerUpdated {
-                        room_id: room_id.clone(),
-                        event_id: Some(main_event_id.clone()),
-                    });
-                }
-                actions.push(AppAction::RoomMarkedAsReadSucceeded {
-                    request_id: request_id.sequence,
-                    room_id: room_id.clone(),
-                });
-                // The confirmed per-thread receipts cover every threaded root we
-                // resolved, including roots this device never opened. Clear the
-                // local projection now; the next thread-cache observation is the
-                // echo and must agree.
-                actions.push(AppAction::RoomThreadsMarkedAsRead {
-                    room_id: room_id.clone(),
-                });
-                self.reduce_reliable(actions).await;
-                self.emit(CoreEvent::Room(RoomEvent::MarkedAsRead {
-                    request_id,
-                    room_id: room_id.clone(),
-                }));
-                self.refresh_room_list();
-            }
-            Err(error) => {
-                let kind = classify_room_error(&error);
-                unread_trace::trace_mark_read(
-                    "mark_all_read_failed",
-                    request_id.sequence,
-                    &room_id,
-                    boundaries.main_event_id.as_deref(),
-                );
-                self.reduce_reliable(vec![AppAction::RoomMarkedAsReadFailed {
-                    request_id: request_id.sequence,
-                    room_id,
-                    kind: operation_failure_kind(kind),
-                }])
-                .await;
-                self.emit_failure(
-                    request_id,
-                    CoreFailure::RoomOperationFailed {
-                        kind: RoomFailureKind::Sdk,
-                    },
-                );
-            }
-        }
-    }
-
     pub(super) async fn handle_mark_room_as_read(
         &self,
         request_id: RequestId,
@@ -1543,6 +1426,77 @@ impl RoomActor {
                     Some(event_id.as_str()),
                 );
                 self.reduce_reliable(vec![AppAction::RoomMarkedAsReadFailed {
+                    request_id: request_id.sequence,
+                    room_id,
+                    kind: operation_failure_kind(kind),
+                }])
+                .await;
+                self.emit_failure(request_id, CoreFailure::RoomOperationFailed { kind });
+            }
+        }
+    }
+
+    pub(super) async fn handle_mark_room_and_threads_as_read(
+        &self,
+        request_id: RequestId,
+        room_id: String,
+    ) {
+        let Some(session) = &self.session else {
+            self.emit_failure(request_id, CoreFailure::SessionRequired);
+            return;
+        };
+
+        unread_trace::trace_mark_read(
+            "mark_all_read_requested",
+            request_id.sequence,
+            &room_id,
+            None,
+        );
+        self.reduce_reliable(vec![AppAction::RoomAndThreadsMarkedAsReadRequested {
+            request_id: request_id.sequence,
+            room_id: room_id.clone(),
+        }])
+        .await;
+        if !self.ensure_known_room_for_message_interaction(request_id, &room_id) {
+            return;
+        }
+        match koushi_sdk::mark_room_and_threads_as_read(session, &room_id).await {
+            Ok(outcome) => {
+                let boundary_event_id = outcome.event_id().map(str::to_owned);
+                unread_trace::trace_mark_read(
+                    "mark_all_read_success",
+                    request_id.sequence,
+                    &room_id,
+                    boundary_event_id.as_deref(),
+                );
+                let mut actions = Vec::with_capacity(2);
+                if let Some(event_id) = &boundary_event_id {
+                    actions.push(AppAction::FullyReadMarkerUpdated {
+                        room_id: room_id.clone(),
+                        event_id: Some(event_id.clone()),
+                    });
+                }
+                actions.push(AppAction::RoomAndThreadsMarkedAsReadSucceeded {
+                    request_id: request_id.sequence,
+                    room_id: room_id.clone(),
+                    boundary_event_id,
+                });
+                self.reduce_reliable(actions).await;
+                self.emit(CoreEvent::Room(RoomEvent::MarkedAsRead {
+                    request_id,
+                    room_id: room_id.clone(),
+                }));
+                self.refresh_room_list();
+            }
+            Err(error) => {
+                let kind = classify_room_error(&error);
+                unread_trace::trace_mark_read(
+                    "mark_all_read_failed",
+                    request_id.sequence,
+                    &room_id,
+                    None,
+                );
+                self.reduce_reliable(vec![AppAction::RoomAndThreadsMarkedAsReadFailed {
                     request_id: request_id.sequence,
                     room_id,
                     kind: operation_failure_kind(kind),

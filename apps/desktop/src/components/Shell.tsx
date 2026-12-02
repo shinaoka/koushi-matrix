@@ -1811,23 +1811,6 @@ function RoomButton({
   const dmUserId = kind === "dm" ? dmPeerUserId(sourceRoom) : null;
   const isOnlineDm = dmUserId ? presence[dmUserId] === "online" : false;
   const displayCount = room.display_count ?? room.unread_count;
-  const isLowPriority = room.tags?.low_priority != null;
-  // #2218: a low-priority conversation keeps its local count but is excluded
-  // from the aggregate totals, so its badge is neutral instead of attention
-  // red. The distinction is announced, including when the row is also muted.
-  const unreadBreakdownTitle = t(
-    isLowPriority
-      ? room.is_muted
-        ? "room.lowPriorityMutedUnreadBreakdown"
-        : "room.lowPriorityUnreadBreakdown"
-      : room.is_muted
-        ? "room.mutedUnreadBreakdown"
-        : "room.unreadBreakdown",
-    {
-      main: room.main_unread_count ?? room.unread_count ?? 0,
-      threads: room.thread_unread_count ?? 0,
-    }
-  );
   // #1827: the guide promises `99+` for every red count over 99.
   const displayCountLabel = displayCount > 99 ? "99+" : displayCount;
   // #1327: a joined ordinary room row shows its own access condition; while it
@@ -1916,9 +1899,10 @@ function RoomButton({
               !sourceRoom?.latest_event?.is_redacted &&
               !sourceRoom?.latest_event?.relation_type &&
               !sourceRoom?.latest_event?.thread_root_event_id,
-            // #2216: a thread-only conversation has a badge but no eligible main
-            // display event, so this action must not depend on the latest event.
-            canMarkAllAsRead:
+            // #2216: unlike the main-timeline action, the room-wide action is
+            // offered for thread-only unread and resolves its own receipt
+            // boundary in Rust, so a latest thread reply is no obstacle.
+            canMarkRoomAndThreadsAsRead:
               (room.main_unread_count ?? room.unread_count) > 0 ||
               (room.thread_unread_count ?? sourceRoom?.thread_unread_count ?? 0) > 0 ||
               room.has_unread_content === true ||
@@ -1995,8 +1979,10 @@ function RoomButton({
         {displayCount > 0 ? (
           <span
             className="room-count"
-            data-priority={isLowPriority ? "low" : undefined}
-            title={unreadBreakdownTitle}
+            title={t(room.is_muted ? "room.mutedUnreadBreakdown" : "room.unreadBreakdown", {
+              main: room.main_unread_count ?? 0,
+              threads: room.thread_unread_count ?? 0,
+            })}
           >
             {displayCountLabel}
           </span>
