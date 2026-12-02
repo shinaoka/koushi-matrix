@@ -81,6 +81,7 @@ Tokens live in `apps/desktop/src/styles.css` as CSS custom properties on
 | `--line` | borders / dividers | `#E5E8EC` | `#2E3238` |
 | `--unread` | unread count badge | `#2D6FEF` | `#5C8DF6` |
 | `--mention` / `--danger` | mention dot / destructive | `#E5484D` | `#F2575C` |
+| `--badge-neutral` / `--badge-neutral-contrast` | Low priority unread badge (count excluded from totals) | `#D5DAE1` / `#2B3340` | `#3B4149` / `#EEF2F8` |
 | `--success` | presence online / success | `#1A9E6C` | `#34B988` |
 | `--warning` | warning | `#C98A1B` | `#E0A53A` |
 | `--avatar-1` | avatar blue | `#2D6FEF` | `#5C8DF6` |
@@ -175,7 +176,11 @@ Search results / Settings as modes (Rust-owned `thread` + right-panel mode).
 - **Menus / context menus**: `--surface`, `--line`, elevation; item hover
   `--surface-hover`; destructive item `--danger`.
 - **Badges**: unread = pill, `--unread`, `--brand-contrast` text; mention = 6px
-  `--mention` dot; rail count badge bordered by `--rail`.
+  `--mention` dot; rail count badge bordered by `--rail`. A **Low priority**
+  conversation keeps its real count but wears the neutral
+  `--badge-neutral` / `--badge-neutral-contrast` pill, because the count is
+  excluded from the aggregate totals (#2218); the open room's header **Threads**
+  count uses the same tone.
 - **Tabs / segmented** (right panel Info/Members): active = `--brand-weak` bg +
   `--brand` text.
 

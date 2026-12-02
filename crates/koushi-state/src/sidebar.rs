@@ -270,6 +270,12 @@ pub struct RoomListItem {
     pub has_unread_mention: bool,
     #[serde(default)]
     pub is_muted: bool,
+    /// #2218: the conversation carries the low-priority tag, so its own numeric
+    /// badge renders in the neutral tone and its description says the count is
+    /// excluded from the aggregate totals. Mirrors
+    /// `RoomSummary.tags.low_priority`; the renderer never classifies tags.
+    #[serde(default)]
+    pub is_low_priority: bool,
 }
 
 /// Compose the sidebar from room/space facts alone.
@@ -765,6 +771,9 @@ fn not_joined_room_list_item(
         is_attention_highlighted: false,
         has_unread_mention: false,
         is_muted: false,
+        // The not-joined lane has no tag of its own (#961), so it never claims
+        // the neutral low-priority tone (#2218).
+        is_low_priority: false,
     }
 }
 
@@ -831,6 +840,7 @@ fn room_list_item(
         is_attention_highlighted: projection.is_attention_highlighted,
         has_unread_mention: projection.has_unread_mention,
         is_muted: projection.is_muted,
+        is_low_priority: room.tags.low_priority.is_some(),
     }
 }
 

@@ -516,6 +516,64 @@ describe("Rust-projected workspace shell", () => {
     expect(lowPriority.querySelector(".section-unread-count")).toBeNull();
   });
 
+  // #2218: a Low priority conversation keeps its own count, but its badge uses
+  // the neutral tone and says the count stays out of the aggregate totals. The
+  // tone comes from the Rust-projected row fact; React never classifies tags.
+  it("renders a neutral excluded-from-totals badge for a low-priority row (#2218)", () => {
+    const snapshot = readyDesktopSnapshotFixture();
+    snapshot.sidebar.sections.rooms = [
+      {
+        ...room("!normal:example.invalid", "Normal Room"),
+        unread_count: 4,
+        display_count: 4,
+        main_unread_count: 3,
+        thread_unread_count: 1
+      }
+    ];
+    snapshot.sidebar.sections.low_priority = [
+      {
+        ...room("!low:example.invalid", "Quiet Room"),
+        is_low_priority: true,
+        unread_count: 6,
+        display_count: 6,
+        main_unread_count: 2,
+        thread_unread_count: 4
+      }
+    ];
+    snapshot.sidebar.low_priority_collapsed = false;
+
+    render(<Sidebar snapshot={snapshot} {...sidebarProps()} />);
+
+    const normalBadge = screen
+      .getByRole("button", { name: "Normal Room" })
+      .querySelector(".room-count");
+    expect(normalBadge?.textContent).toBe("4");
+    expect(normalBadge?.getAttribute("data-badge-tone")).toBe("attention");
+    expect(normalBadge?.getAttribute("title")).toBe(
+      "Room messages 3 · thread replies 1"
+    );
+
+    const lowRow = screen.getByRole("button", { name: "Quiet Room" });
+    const lowBadge = lowRow.querySelector(".room-count");
+    expect(lowBadge?.textContent).toBe("6");
+    expect(lowBadge?.getAttribute("data-badge-tone")).toBe("lowPriority");
+    expect(lowBadge?.getAttribute("title")).toBe(
+      "Low priority, excluded from totals · room messages 2 · thread replies 4"
+    );
+    // The row's accessible description carries the same sentence, so the
+    // exclusion is reachable without a pointer.
+    const describedBy = lowRow.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    expect(
+      describedBy
+        ?.split(" ")
+        .map((id) => document.getElementById(id)?.textContent ?? "")
+        .join(" ")
+    ).toContain(
+      "Low priority, excluded from totals · room messages 2 · thread replies 4"
+    );
+  });
+
   it("renders the Rust-marked empty-room placeholder in the active locale", () => {
     // #1050: the SDK's calculated "Empty Room" is English-only caller data.
     setActiveLocaleProfile("ja", "none");

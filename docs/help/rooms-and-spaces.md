@@ -263,7 +263,11 @@ desktop notification or sound, and it is excluded from the Dock or taskbar
 badge, the Home and Space rail counts, and the **Rooms** and **DMs** heading
 badges, mentions included. The conversation's own row still shows its real
 unread count, nothing is marked as read, and removing the tag restores its
-contribution without replaying old notifications.
+contribution without replaying old notifications. Because that count stays out
+of the totals, the row's unread badge uses a neutral tone instead of the accent
+used for an ordinary unread count, in Home and in Spaces; the room header's
+**Threads** count uses the same neutral tone while a low-priority conversation
+is open. Its tooltip and description say the count is excluded from totals.
 
 ## See who can join a room or Space
 

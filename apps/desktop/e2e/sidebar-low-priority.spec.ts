@@ -31,12 +31,19 @@ function row(room_id: string, display_name: string, unread: number): RoomListIte
     has_unread_content: unread > 0,
     is_attention_highlighted: false,
     has_unread_mention: false,
-    is_muted: false
+    is_muted: false,
+    is_low_priority: false
   };
 }
 
+// #2218: the neutral badge tone follows the Rust-projected `is_low_priority`
+// fact, so the fake mirrors the projection it stands in for.
 function lowPriority(item: RoomListItem): RoomListItem {
-  return { ...item, tags: { favourite: null, low_priority: { order: null } } };
+  return {
+    ...item,
+    tags: { favourite: null, low_priority: { order: null } },
+    is_low_priority: true
+  };
 }
 
 const PLAIN = row("!plain:example.invalid", "Plain Room", 5);
@@ -130,6 +137,19 @@ test("a tag change moves a conversation only when the Rust snapshot says so", as
   await expect(low.getByRole("button", { name: "Quiet Room" }).locator(".room-count")).toHaveText(
     "8"
   );
+
+  // #2218: that count keeps its number but wears the neutral tone, and says it
+  // is excluded from the totals; an ordinary row keeps the accent tone.
+  const lowBadge = low.getByRole("button", { name: "Quiet Room" }).locator(".room-count");
+  const plainBadge = rooms.getByRole("button", { name: "Plain Room" }).locator(".room-count");
+  await expect(lowBadge).toHaveAttribute("data-badge-tone", "lowPriority");
+  await expect(plainBadge).toHaveAttribute("data-badge-tone", "attention");
+  await expect(lowBadge).toHaveAttribute("title", /excluded from totals/);
+  const [lowBadgeColor, plainBadgeColor] = await Promise.all([
+    lowBadge.evaluate((element) => getComputedStyle(element).backgroundColor),
+    plainBadge.evaluate((element) => getComputedStyle(element).backgroundColor)
+  ]);
+  expect(lowBadgeColor).not.toBe(plainBadgeColor);
 
   // Search still reaches the low-priority row, so no global "no matches".
   const filter = page.getByRole("searchbox", { name: /filter/i });

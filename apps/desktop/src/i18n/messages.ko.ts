@@ -777,6 +777,9 @@ export const ko: Catalog = {
   "room.unreadCount": "읽지 않음 {count}개",
   "room.unreadBreakdown": "방 메시지 {main} · 스레드 답장 {threads}",
   "room.mutedUnreadBreakdown": "음소거됨, 합계에서 제외 · 방 메시지 {main} · 스레드 답장 {threads}",
+  "room.lowPriorityUnreadBreakdown":
+    "낮은 우선순위, 합계에서 제외 · 방 메시지 {main} · 스레드 답장 {threads}",
+  "room.lowPriorityThreadBreakdown": "낮은 우선순위, 합계에서 제외 · 스레드 답장 {threads}",
   "roomList.category": "방 목록 카테고리",
   "roomList.categoryDms": "다이렉트 메시지",
   "roomList.categoryRooms": "방",

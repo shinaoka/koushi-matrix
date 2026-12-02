@@ -445,6 +445,26 @@ describe("TimelinePane render isolation", () => {
     expect(threadsButton.getAttribute("data-count")).toBe("3");
     expect(threadsButton.hasAttribute("data-live-count")).toBe(false);
     expect(threadsButton.hasAttribute("data-mention-count")).toBe(false);
+    expect(threadsButton.getAttribute("data-badge-tone")).toBe("attention");
+
+    // #2218: the open conversation's Rust-projected low-priority fact switches
+    // this same count to the neutral tone and adds the aggregate-exclusion
+    // description. The count itself is unchanged, and React never reads the tag
+    // to decide it.
+    const lowPriority = structuredClone(snapshot);
+    lowPriority.sidebar.space_rooms[0].is_low_priority = true;
+    rerender(renderPane(lowPriority));
+    const neutralButton = screen.getByRole("button", { name: "Threads · Thread unread · 3" });
+    expect(neutralButton.getAttribute("data-count")).toBe("3");
+    expect(neutralButton.getAttribute("data-badge-tone")).toBe("lowPriority");
+    const describedBy = neutralButton.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    expect(
+      describedBy
+        ?.split(" ")
+        .map((id) => document.getElementById(id)?.textContent ?? "")
+        .join(" ")
+    ).toContain("Low priority, excluded from totals · thread replies 3");
 
     const read = structuredClone(snapshot);
     read.state.domain.rooms[0].thread_unread_count = 0;

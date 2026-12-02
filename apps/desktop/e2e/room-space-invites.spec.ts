@@ -1994,6 +1994,8 @@ test("room sections follow Element-aligned order and render Rust-owned counts", 
         joined_members: 2
       }
     ];
+    // #2218: the badge tone comes from the Rust-projected `is_low_priority`
+    // fact, so the fixture mirrors the rule the projection owns.
     const toRoomListItem = (room: (typeof rooms)[number]) => ({
       room_id: room.room_id,
       display_name: room.display_name,
@@ -2001,7 +2003,8 @@ test("room sections follow Element-aligned order and render Rust-owned counts", 
       tags: room.tags,
       unread_count: room.unread_count,
       notification_count: room.notification_count,
-      highlight_count: room.highlight_count
+      highlight_count: room.highlight_count,
+      is_low_priority: room.tags.low_priority !== null
     });
 
     window.__harness.setSnapshot({
@@ -2266,6 +2269,8 @@ test("notification attention snapshot drives room, space, thread, and click rout
         joined_members: 3
       }
     ];
+    // #2218: the badge tone comes from the Rust-projected `is_low_priority`
+    // fact, so the fixture mirrors the rule the projection owns.
     const toRoomListItem = (room: (typeof rooms)[number]) => ({
       room_id: room.room_id,
       display_name: room.display_name,
@@ -2273,7 +2278,8 @@ test("notification attention snapshot drives room, space, thread, and click rout
       tags: room.tags,
       unread_count: room.unread_count,
       notification_count: room.notification_count,
-      highlight_count: room.highlight_count
+      highlight_count: room.highlight_count,
+      is_low_priority: room.tags.low_priority !== null
     });
     const next = {
       ...snapshot,

@@ -3681,6 +3681,13 @@ export interface RoomListItem {
   is_attention_highlighted?: boolean;
   has_unread_mention?: boolean;
   is_muted?: boolean;
+  /**
+   * Issue #2218: the conversation carries the low-priority tag, so its own
+   * numeric badge renders in the neutral tone and its description says the
+   * count is outside the aggregate totals. Mirrors `RoomSummary.tags`; React
+   * never classifies tags itself.
+   */
+  is_low_priority?: boolean;
 }
 
 export interface TimelineMessage {

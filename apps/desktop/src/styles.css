@@ -54,6 +54,10 @@
   --unread: #2d6fef;
   --mention: #e5484d;
   --danger: #e5484d;
+  /* #2218: the neutral badge tone a Low priority count wears, because its
+     count is excluded from every aggregate total (#955). */
+  --badge-neutral: #d5dae1;
+  --badge-neutral-contrast: #2b3340;
   --success: #1a9e6c;
   --warning: #c98a1b;
   --shadow-lg: 0 18px 40px rgb(23 27 33 / 18%);
@@ -285,6 +289,8 @@
     --unread: #5c8df6;
     --mention: #f2575c;
     --danger: #f2575c;
+    --badge-neutral: #3b4149;
+    --badge-neutral-contrast: #eef2f8;
     --success: #34b988;
     --warning: #e0a53a;
     --shadow-lg: 0 18px 40px rgb(0 0 0 / 42%);
@@ -340,6 +346,8 @@
   --unread: #5c8df6;
   --mention: #f2575c;
   --danger: #f2575c;
+  --badge-neutral: #3b4149;
+  --badge-neutral-contrast: #eef2f8;
   --success: #34b988;
   --warning: #e0a53a;
   --shadow-lg: 0 18px 40px rgb(0 0 0 / 42%);
@@ -1069,6 +1077,13 @@ button:disabled {
   line-height: calc(var(--nav-badge-size) - 4px);
   text-align: center;
   background: var(--danger);
+}
+
+/* #2218: the open conversation's Threads count follows the same neutral tone
+   when that conversation is Low priority. */
+.channel-actions .icon-button[data-badge-tone="lowPriority"][data-count]::after {
+  color: var(--badge-neutral-contrast);
+  background: var(--badge-neutral);
 }
 
 .top-search {
@@ -2172,6 +2187,17 @@ button:disabled {
 
 .room-count:empty {
   display: none;
+}
+
+/*
+  Issue #2218: a Low priority conversation keeps its own count (nothing is
+  marked read), but the count is excluded from every aggregate total, so it
+  wears a neutral tone instead of the attention `--danger` pill. The tone comes
+  from the Rust-projected row fact, never from a tag read in React.
+*/
+.room-count[data-badge-tone="lowPriority"] {
+  color: var(--badge-neutral-contrast);
+  background: var(--badge-neutral);
 }
 
 /*

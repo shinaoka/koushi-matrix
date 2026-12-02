@@ -777,6 +777,9 @@ export const zhHant: Catalog = {
   "room.unreadCount": "{count} 則未讀",
   "room.unreadBreakdown": "聊天室訊息 {main} · 討論串回覆 {threads}",
   "room.mutedUnreadBreakdown": "已靜音，不計入總數 · 聊天室訊息 {main} · 討論串回覆 {threads}",
+  "room.lowPriorityUnreadBreakdown":
+    "低優先，不計入總數 · 聊天室訊息 {main} · 討論串回覆 {threads}",
+  "room.lowPriorityThreadBreakdown": "低優先，不計入總數 · 討論串回覆 {threads}",
   "roomList.category": "聊天室清單類別",
   "roomList.categoryDms": "私訊",
   "roomList.categoryRooms": "聊天室",

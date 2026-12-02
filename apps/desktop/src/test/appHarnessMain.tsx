@@ -254,7 +254,8 @@ function readySnapshot(
     has_unread_content: false,
     is_attention_highlighted: false,
     has_unread_mention: false,
-    is_muted: false
+    is_muted: false,
+    is_low_priority: false
   };
   const sidebar: DesktopSnapshot["sidebar"] = {
     active_space_id: activeSpaceId,

@@ -779,6 +779,8 @@ export type MessageId =
   | "room.unreadCount"
   | "room.unreadBreakdown"
   | "room.mutedUnreadBreakdown"
+  | "room.lowPriorityUnreadBreakdown"
+  | "room.lowPriorityThreadBreakdown"
   | "roomList.category"
   | "roomList.categoryDms"
   | "roomList.categoryRooms"
@@ -3208,6 +3210,9 @@ const en: Catalog = {
   "room.unreadCount": "{count} unread",
   "room.unreadBreakdown": "Room messages {main} · thread replies {threads}",
   "room.mutedUnreadBreakdown": "Muted, excluded from totals · room messages {main} · thread replies {threads}",
+  "room.lowPriorityUnreadBreakdown":
+    "Low priority, excluded from totals · room messages {main} · thread replies {threads}",
+  "room.lowPriorityThreadBreakdown": "Low priority, excluded from totals · thread replies {threads}",
   "roomList.category": "Room list category",
   "roomList.categoryDms": "DMs",
   "roomList.categoryRooms": "Rooms",
@@ -5681,6 +5686,9 @@ const ja: Catalog = {
   "room.unreadCount": "未読 {count} 件",
   "room.unreadBreakdown": "ルーム本文 {main} 件・スレッド返信 {threads} 件",
   "room.mutedUnreadBreakdown": "ミュート中（合計の対象外）・ルーム本文 {main} 件・スレッド返信 {threads} 件",
+  "room.lowPriorityUnreadBreakdown":
+    "低優先（合計の対象外）・ルーム本文 {main} 件・スレッド返信 {threads} 件",
+  "room.lowPriorityThreadBreakdown": "低優先（合計の対象外）・スレッド返信 {threads} 件",
   "roomList.category": "ルームリストのカテゴリ",
   "roomList.categoryDms": "DM",
   "roomList.categoryRooms": "ルーム",

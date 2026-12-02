@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -46,6 +47,7 @@ import {
   roomAccessIndicator,
   sidebarRoomAccess
 } from "../domain/accessCondition";
+import { roomUnreadBadgeTone, sidebarRoomLowPriority } from "../domain/roomBadge";
 import {
   ICON_SIZE,
   avatarInitial,
@@ -884,6 +886,20 @@ export function TimelinePane({
     ? snapshot.state.domain.rooms.find((room) => room.room_id === timelineRoomId) ?? null
     : null;
   const threadUnreadCount = activeRoom?.thread_unread_count ?? 0;
+  // #2218: when the open conversation is Low priority, its header Threads count
+  // wears the same neutral tone as its sidebar row, and its description says the
+  // count stays out of the aggregate totals. The fact is the Rust-projected
+  // sidebar row of this room, so the two surfaces cannot disagree.
+  const threadBadgeTone = roomUnreadBadgeTone(
+    timelineRoomId ? sidebarRoomLowPriority(snapshot.sidebar, timelineRoomId) : false
+  );
+  const threadBadgeDescriptionId = useId();
+  const threadBadgeDescription =
+    threadBadgeTone === "lowPriority" && threadUnreadCount > 0
+      ? t("room.lowPriorityThreadBreakdown", {
+          threads: uiNumberFormat().format(threadUnreadCount)
+        })
+      : null;
   // #1166: the header shows the active room's own access condition, from the
   // same Rust projection the room list uses. #1327: a DM keeps its real rule, so
   // only the explanation is shortened, never the condition itself.
@@ -1293,20 +1309,35 @@ export function TimelinePane({
           {/* #330: the only entry point to this room's threads, so it is always
               offered. The counts render as badges when non-zero. */}
           <Tooltip label={t("workspace.threads")} placement="below" align="end">
-            {(tooltipProps) => (
-              <button
-                className="icon-button"
-                type="button"
-                data-count={threadUnreadCount > 0 ? (threadUnreadCount > 99 ? "99+" : uiNumberFormat().format(threadUnreadCount)) : undefined}
-                aria-label={threadUnreadCount > 0
-                  ? `${t("workspace.threads")} · ${t("timeline.threadNotificationCount", { count: uiNumberFormat().format(threadUnreadCount) })}`
-                  : t("workspace.threads")}
-                onClick={onOpenThreadsStable}
-                {...tooltipProps}
-              >
-                <MessageCircle size={ICON_SIZE.panel} />
-              </button>
-            )}
+            {(tooltipProps) => {
+              // #2218: the open bubble's description and the low-priority
+              // exclusion sentence coexist, so neither one silences the other.
+              const { "aria-describedby": tooltipDescribedBy, ...buttonProps } = tooltipProps;
+              const describedBy = [threadBadgeDescription ? threadBadgeDescriptionId : null, tooltipDescribedBy]
+                .filter(Boolean)
+                .join(" ");
+              return (
+                <button
+                  className="icon-button"
+                  type="button"
+                  data-count={threadUnreadCount > 0 ? (threadUnreadCount > 99 ? "99+" : uiNumberFormat().format(threadUnreadCount)) : undefined}
+                  data-badge-tone={threadBadgeTone}
+                  aria-describedby={describedBy || undefined}
+                  aria-label={threadUnreadCount > 0
+                    ? `${t("workspace.threads")} · ${t("timeline.threadNotificationCount", { count: uiNumberFormat().format(threadUnreadCount) })}`
+                    : t("workspace.threads")}
+                  onClick={onOpenThreadsStable}
+                  {...buttonProps}
+                >
+                  <MessageCircle size={ICON_SIZE.panel} />
+                  {threadBadgeDescription ? (
+                    <span className="sr-only" id={threadBadgeDescriptionId}>
+                      {threadBadgeDescription}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            }}
           </Tooltip>
           <Tooltip label={t("room.roomInfo")} placement="below" align="end">
             {(tooltipProps) => (

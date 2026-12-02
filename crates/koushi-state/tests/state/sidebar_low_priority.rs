@@ -175,6 +175,71 @@ fn low_priority_rows_keep_their_own_raw_unread_counts() {
     assert!(!low_room.is_muted);
 }
 
+/// #2218: the row's own badge tone follows a Rust-projected fact, never a tag
+/// React classifies. Every low-priority row carries it, a regular row does not,
+/// and it follows the tag in both directions.
+#[test]
+fn low_priority_rows_carry_the_neutral_badge_fact_and_regular_rows_do_not() {
+    let sidebar = compose_sidebar_for_state(&mixed_state());
+
+    for item in &sidebar.sections.low_priority {
+        assert!(
+            item.is_low_priority,
+            "{} must render the neutral badge",
+            item.display_name
+        );
+    }
+    for item in sidebar
+        .sections
+        .rooms
+        .iter()
+        .chain(sidebar.sections.people.iter())
+    {
+        assert!(
+            !item.is_low_priority,
+            "{} must keep the regular badge",
+            item.display_name
+        );
+    }
+
+    let mut untagged = mixed_state();
+    untagged.rooms[2].tags.low_priority = None;
+    let sidebar = compose_sidebar_for_state(&untagged);
+    let moved = sidebar
+        .sections
+        .rooms
+        .iter()
+        .find(|item| item.display_name == "Zed Low")
+        .expect("the untagged room returns to the Rooms section");
+    assert!(!moved.is_low_priority);
+}
+
+/// #2218: a thread-only unread low-priority conversation keeps its local count
+/// and still says which tone its badge uses, so the renderer never has to guess
+/// from a zero main count.
+#[test]
+fn a_thread_only_unread_low_priority_row_keeps_its_count_and_badge_fact() {
+    let mut room = room("!low-threads:example.invalid", "Threads Low", false, 0, 0);
+    room.thread_unread_count = 3;
+    let mut state = AppState {
+        spaces: Vec::new(),
+        rooms: vec![tag_low_priority(room)],
+        ..Default::default()
+    };
+    state.settings.values.sidebar.collapsed.low_priority = false;
+
+    let sidebar = compose_sidebar_for_state(&state).sections;
+    let row = sidebar
+        .low_priority
+        .first()
+        .expect("the low-priority room is listed");
+    assert!(row.is_low_priority);
+    assert_eq!(row.main_unread_count, 0);
+    assert_eq!(row.thread_unread_count, 3);
+    assert_eq!(row.display_count, 3);
+    assert_eq!(row.unread_count, 3);
+}
+
 #[test]
 fn low_priority_is_excluded_from_every_sidebar_attention_aggregate() {
     let sidebar = compose_sidebar_for_state(&with_joined_space(mixed_state()));

@@ -1,4 +1,6 @@
 import type { MessageId } from "../i18n/messages";
+import type { SidebarRowLists } from "./sidebarRow";
+import { sidebarRow } from "./sidebarRow";
 import type { RestrictedConditions, RoomJoinRule } from "./types";
 
 /**
@@ -169,19 +171,6 @@ interface SidebarAccessRow {
   access_space_members_route?: string | null;
 }
 
-interface SidebarAccessLists {
-  space_rooms: readonly SidebarAccessRow[];
-  global_dms: readonly SidebarAccessRow[];
-  not_joined_space_rooms: readonly SidebarAccessRow[];
-  sections?: {
-    favourites: readonly SidebarAccessRow[];
-    rooms: readonly SidebarAccessRow[];
-    people: readonly SidebarAccessRow[];
-    low_priority: readonly SidebarAccessRow[];
-    not_joined: readonly SidebarAccessRow[];
-  };
-}
-
 export type RoomAccessProjection = {
   joinRule: RoomJoinRule | null;
   restricted: RestrictedConditions | null;
@@ -190,22 +179,13 @@ export type RoomAccessProjection = {
 };
 
 export function sidebarRoomAccess(
-  sidebar: SidebarAccessLists,
+  sidebar: SidebarRowLists<SidebarAccessRow>,
   roomId: string
 ): RoomAccessProjection {
   // #1220: a room can render from any lane (Home, a Space, People/DM, favourites,
   // low priority), so all of them are searched; otherwise the three surfaces
-  // could disagree about one room.
-  const row = [
-    ...sidebar.space_rooms,
-    ...sidebar.global_dms,
-    ...sidebar.not_joined_space_rooms,
-    ...(sidebar.sections?.favourites ?? []),
-    ...(sidebar.sections?.rooms ?? []),
-    ...(sidebar.sections?.people ?? []),
-    ...(sidebar.sections?.low_priority ?? []),
-    ...(sidebar.sections?.not_joined ?? [])
-  ].find((item) => item.room_id === roomId);
+  // could disagree about one room. The lane list lives in `sidebarRow`.
+  const row = sidebarRow(sidebar, roomId);
   return {
     joinRule: row?.access_join_rule ?? null,
     restricted: row?.access_restricted_conditions ?? null,

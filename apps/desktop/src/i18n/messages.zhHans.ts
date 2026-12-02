@@ -777,6 +777,9 @@ export const zhHans: Catalog = {
   "room.unreadCount": "{count} 条未读",
   "room.unreadBreakdown": "房间消息 {main} · 讨论串回复 {threads}",
   "room.mutedUnreadBreakdown": "已静音，不计入总数 · 房间消息 {main} · 讨论串回复 {threads}",
+  "room.lowPriorityUnreadBreakdown":
+    "低优先级，不计入总数 · 房间消息 {main} · 讨论串回复 {threads}",
+  "room.lowPriorityThreadBreakdown": "低优先级，不计入总数 · 讨论串回复 {threads}",
   "roomList.category": "房间列表类别",
   "roomList.categoryDms": "私信",
   "roomList.categoryRooms": "房间",

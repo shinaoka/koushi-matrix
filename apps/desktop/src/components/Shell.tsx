@@ -52,6 +52,7 @@ import {
   ROOM_ACCESS_CHECKING,
   roomAccessIndicator
 } from "../domain/accessCondition";
+import { roomUnreadBadgeDescriptionId, roomUnreadBadgeTone } from "../domain/roomBadge";
 import { RoomAccessGlyphIcon } from "./RoomAccessGlyph";
 import { ContextMenuSurface, onMenuKeyDown } from "./ContextMenuSurface";
 import { accountTabLabel, isSignedInAccountTab } from "./accountSignOut";
@@ -1847,9 +1848,23 @@ function RoomButton({
   // description so the row's accessible name stays the room label.
   const suggestedDescriptionId = useId();
   const suggested = kind === "notJoined" && room.suggested === true;
+  // #2218: Low priority keeps its own count but wears the neutral tone, and the
+  // row says the count stays out of the aggregate totals. Both read the
+  // Rust-projected low-priority fact; React never classifies the tags.
+  const badgeTone = roomUnreadBadgeTone(room.is_low_priority);
+  const badgeDescriptionId = useId();
+  const badgeDescription = t(
+    roomUnreadBadgeDescriptionId(badgeTone, room.is_muted),
+    {
+      main: room.main_unread_count ?? 0,
+      threads: room.thread_unread_count ?? 0
+    }
+  );
+  const describesLowPriorityBadge = badgeTone === "lowPriority" && displayCount > 0;
   const rowDescriptionIds = [
     access ? accessDescriptionId : null,
-    suggested ? suggestedDescriptionId : null
+    suggested ? suggestedDescriptionId : null,
+    describesLowPriorityBadge ? badgeDescriptionId : null
   ].filter((id): id is string => id !== null);
   const tooltipLabel = accessDescription ?? (suggested ? t("roomList.suggestedDescription") : null);
 
@@ -1975,12 +1990,17 @@ function RoomButton({
         {displayCount > 0 ? (
           <span
             className="room-count"
-            title={t(room.is_muted ? "room.mutedUnreadBreakdown" : "room.unreadBreakdown", {
-              main: room.main_unread_count ?? 0,
-              threads: room.thread_unread_count ?? 0,
-            })}
+            data-badge-tone={badgeTone}
+            title={badgeDescription}
           >
             {displayCountLabel}
+          </span>
+        ) : null}
+        {/* #2218: the neutral tone is a colour, so the exclusion is also spoken
+            as part of the row's description. */}
+        {describesLowPriorityBadge ? (
+          <span className="sr-only" id={badgeDescriptionId}>
+            {badgeDescription}
           </span>
         ) : null}
         {displayCount === 0 && sourceRoom?.marked_unread ? (

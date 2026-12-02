@@ -455,6 +455,24 @@ describe("styles.css token system", () => {
     ]);
   });
 
+  // #2218: a Low priority conversation keeps its own count but never wears the
+  // attention `--danger` pill, in light or dark.
+  test("low-priority conversation badges use the neutral tone tokens", () => {
+    expectTokens(["--badge-neutral", "--badge-neutral-contrast"]);
+    const rowBadge = lastSelectorBlock('.room-count[data-badge-tone="lowPriority"]');
+    expectBlockUses(rowBadge, ["--badge-neutral", "--badge-neutral-contrast"]);
+    expect(rowBadge).not.toContain("--danger");
+    const headerBadge = lastSelectorBlock(
+      '.channel-actions .icon-button[data-badge-tone="lowPriority"][data-count]::after'
+    );
+    expectBlockUses(headerBadge, ["--badge-neutral", "--badge-neutral-contrast"]);
+    expect(headerBadge).not.toContain("--danger");
+    // The light theme and both dark token sets must define the pair, or a theme
+    // would fall back to another token's colour.
+    expect(css.match(/--badge-neutral:/g)).toHaveLength(3);
+    expect(css.match(/--badge-neutral-contrast:/g)).toHaveLength(3);
+  });
+
   test("sidebar sort controls read as a compact secondary control row", () => {
     const categoryBlock = selectorBlock(".room-list-category");
     const sortBlock = selectorBlock(".room-list-sort");
