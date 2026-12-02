@@ -2433,7 +2433,7 @@ button:disabled {
    read as the start of a longer, unfurled list. */
 .room-section-pinned {
   padding-block-start: 4px;
-  border-block-start: 1px solid var(--border, currentColor);
+  border-block-start: 1px solid var(--line);
 }
 
 .room-section-bound:hover {
