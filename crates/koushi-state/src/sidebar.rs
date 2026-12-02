@@ -334,21 +334,8 @@ pub fn compose_sidebar_for_state(state: &AppState) -> SidebarModel {
             revealed: state.navigation.revealed_sidebar_section.as_ref(),
         },
     );
-    let preferred_positions: HashMap<&str, usize> = state
-        .navigation
-        .space_order
-        .iter()
-        .enumerate()
-        .map(|(position, space_id)| (space_id.as_str(), position))
-        .collect();
     sidebar.space_add_rooms = crate::space_add_rooms::space_add_rooms_for_state(state);
     sidebar.create_room_defaults = crate::room_address::create_room_defaults_for_state(state);
-    sidebar.space_rail.sort_by_key(|space| {
-        preferred_positions
-            .get(space.space_id.as_str())
-            .copied()
-            .unwrap_or(usize::MAX)
-    });
     sidebar
 }
 

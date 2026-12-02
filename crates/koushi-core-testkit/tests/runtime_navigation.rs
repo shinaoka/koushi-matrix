@@ -200,6 +200,7 @@ async fn legacy_navigation_import_persists_once_in_the_encrypted_store() {
 fn space_summary(space_id: &str, child_room_ids: &[&str]) -> SpaceSummary {
     SpaceSummary {
         space_id: space_id.to_owned(),
+        order: None,
         raw_name: None,
         display_name: "QA Space".to_owned(),
         avatar: None,
@@ -326,7 +327,7 @@ fn navigation_persist_count() -> usize {
         .records
         .iter()
         .filter(|record| {
-            record.event.source == "core.space_order" && record.event.stage == "persisted"
+            record.event.source == "core.navigation_store" && record.event.stage == "persisted"
         })
         .count()
 }

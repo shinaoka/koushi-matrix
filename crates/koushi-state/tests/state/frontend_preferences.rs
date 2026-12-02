@@ -153,6 +153,7 @@ fn rust_sidebar_projects_complete_sections_order_and_local_space_presentation() 
     )]));
     state.spaces = vec![SpaceSummary {
         space_id: "!space:example.invalid".to_owned(),
+        order: None,
         raw_name: None,
         display_name: "Server Space".to_owned(),
         avatar: None,
@@ -274,20 +275,21 @@ fn rust_sidebar_projects_complete_sections_order_and_local_space_presentation() 
         ["Person", "Zed"]
     );
 
-    state.spaces.push(SpaceSummary {
-        space_id: "!other:example.invalid".to_owned(),
-        raw_name: None,
-        display_name: "Other".to_owned(),
-        avatar: None,
-        join_rule: None,
-        topic: None,
-        child_room_ids: Vec::new(),
-        parent_side_child_room_ids: Vec::new(),
-    });
-    state.navigation.space_order = vec![
-        "!other:example.invalid".to_owned(),
-        "!space:example.invalid".to_owned(),
-    ];
+    // The rail follows the reducer-sorted Space list; it never re-sorts.
+    state.spaces.insert(
+        0,
+        SpaceSummary {
+            space_id: "!other:example.invalid".to_owned(),
+            raw_name: None,
+            display_name: "Other".to_owned(),
+            avatar: None,
+            join_rule: None,
+            topic: None,
+            child_room_ids: Vec::new(),
+            parent_side_child_room_ids: Vec::new(),
+            order: None,
+        },
+    );
     let reordered = compose_sidebar_for_state(&state);
     assert_eq!(
         reordered

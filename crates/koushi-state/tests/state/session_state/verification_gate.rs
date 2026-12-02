@@ -1248,6 +1248,7 @@ fn ready_session_ignores_recovery_availability_as_an_admission_signal() {
             topic: None,
             child_room_ids: vec!["room-a".to_owned()],
             parent_side_child_room_ids: vec!["room-a".to_owned()],
+            order: None,
         }],
         rooms: vec![RoomSummary {
             display_name_placeholder: None,

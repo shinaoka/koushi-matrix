@@ -192,6 +192,11 @@ pub enum AppEffect {
     /// `generation`. The reducer has already admitted the load (the slice is
     /// `Loading` under this generation), so the runtime only routes the
     /// command to the room actor.
+    /// Write these Spaces' `m.space_order` room account data. The rail already
+    /// shows them as echoes; each failure reports `SpaceOrderWriteFailed`.
+    WriteSpaceOrders {
+        writes: Vec<crate::SpaceOrderWrite>,
+    },
     LoadSpaceChildren {
         space_id: String,
         generation: u64,

@@ -1359,13 +1359,15 @@ pub enum AppAction {
     SelectSpaceWithoutRoom {
         space_id: String,
     },
+    /// The complete visible Space order a drag produced; the reducer plans the
+    /// `m.space_order` writes (state-machine canon, "Space rail order").
     ReorderSpaces {
         space_ids: Vec<String>,
     },
-    /// Remove a Space from the local ordering ledger after an explicit,
-    /// successful leave. A transient room-list omission must not dispatch this.
-    SpaceOrderPreferenceRemoved {
+    /// One planned write failed; its echo ends if it still shows `order`.
+    SpaceOrderWriteFailed {
         space_id: String,
+        order: String,
     },
     SelectRoom {
         room_id: String,

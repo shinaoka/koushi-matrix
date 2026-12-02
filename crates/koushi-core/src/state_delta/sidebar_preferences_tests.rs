@@ -27,6 +27,7 @@ fn fixture(active: Option<&str>) -> AppState {
     state.spaces = [SPACE, OTHER]
         .into_iter()
         .map(|space_id| SpaceSummary {
+            order: None,
             space_id: space_id.into(),
             raw_name: None,
             display_name: "Synthetic Space".into(),

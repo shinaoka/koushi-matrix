@@ -1191,6 +1191,7 @@ fn room_space_and_invite_summaries_surface_avatar_mxc() {
                 topic: None,
                 child_room_ids: vec!["!room:localhost".to_owned()],
                 parent_side_child_room_ids: vec!["!room:localhost".to_owned()],
+                order: None,
             }],
             rooms: vec![RoomSummary {
                 display_name_placeholder: None,

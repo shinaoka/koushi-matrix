@@ -19,6 +19,7 @@ fn state_in_space(join_rule: Option<RoomJoinRule>) -> AppState {
             topic: None,
             child_room_ids: Vec::new(),
             parent_side_child_room_ids: Vec::new(),
+            order: None,
         }],
         ..AppState::default()
     };

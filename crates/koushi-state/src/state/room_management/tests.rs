@@ -241,6 +241,7 @@ fn access_panel_uses_confirmed_targets_without_a_draft_rule() {
         topic: None,
         child_room_ids: Vec::new(),
         parent_side_child_room_ids: Vec::new(),
+        order: None,
     }];
     // A history-only draft must not blank the access panel's confirmed
     // targets or its verified single-Space route.

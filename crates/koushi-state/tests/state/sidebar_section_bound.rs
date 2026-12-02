@@ -126,6 +126,7 @@ fn bounded_state() -> AppState {
                 .map(|index| format!("!space-room-{index}:example.invalid"))
                 .collect(),
             parent_side_child_room_ids: Vec::new(),
+            order: None,
         }],
         rooms,
         ..Default::default()

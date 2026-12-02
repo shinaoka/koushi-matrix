@@ -122,6 +122,7 @@ fn ready_room_with_parent_space() -> AppState {
         topic: None,
         child_room_ids: vec![ROOM_A.to_owned()],
         parent_side_child_room_ids: vec![ROOM_A.to_owned()],
+        order: None,
     });
     state
         .rooms
@@ -1218,6 +1219,7 @@ fn invite_space_open_first_query_select_and_batch_flow_is_admitted() {
         topic: None,
         child_room_ids: Vec::new(),
         parent_side_child_room_ids: Vec::new(),
+        order: None,
     });
     reduce(
         &mut opened,
@@ -1245,6 +1247,7 @@ fn invite_space_open_first_query_select_and_batch_flow_is_admitted() {
         topic: None,
         child_room_ids: Vec::new(),
         parent_side_child_room_ids: Vec::new(),
+        order: None,
     });
     first_query.profile.users.insert(
         ALICE.to_owned(),

@@ -22,6 +22,7 @@ mod room_activity;
 mod scheduled_send;
 #[cfg(test)]
 mod secure_backup_admission_tests;
+mod space_order;
 
 pub(crate) use crate::executor::AbortOnDrop;
 
@@ -5690,6 +5691,16 @@ impl AppActor {
                         observation.finish(&self.state);
                         return state_changed;
                     }
+                    // Space rail order is `m.space_order` account data planned
+                    // from AppActor's Space list (state-machine canon, "Space
+                    // rail order"); RoomActor only performs the writes.
+                    koushi_protocol::command::RoomCommand::ReorderSpaces {
+                        request_id,
+                        space_ids,
+                    } => {
+                        let reordered = Box::pin(self.reorder_spaces(request_id, space_ids)).await;
+                        return state_changed || reordered;
+                    }
                     _ => {}
                 }
                 let room_command = admit_leave_space_command(&self.state, room_command);
@@ -6300,7 +6311,9 @@ impl AppActor {
                 | AppEffect::PersistSession(_)
                 | AppEffect::PaginateTimelineBackwards { .. }
                 | AppEffect::SendText { .. }
-                | AppEffect::RecordNativeAttentionRecomputed { .. } => {}
+                | AppEffect::RecordNativeAttentionRecomputed { .. }
+                // Forwarded by `handle_ui_event_effects`.
+                | AppEffect::WriteSpaceOrders { .. } => {}
             }
         }
     }
@@ -6583,6 +6596,8 @@ impl AppActor {
                 | AppEffect::InvalidateSearchCrawlerCache
                 | AppEffect::RebuildSearchIndex
                 | AppEffect::RecordNativeAttentionRecomputed { .. }
+                // Forwarded by `handle_ui_event_effects`.
+                | AppEffect::WriteSpaceOrders { .. }
                 | AppEffect::EmitUiEvent(_) => {}
             }
         }
@@ -6613,6 +6628,11 @@ impl AppActor {
                 self.dispatch_crawler(deferred_dispatch::CrawlerDispatch::Invalidate);
             } else if let AppEffect::RebuildSearchIndex = effect {
                 self.dispatch_crawler(deferred_dispatch::CrawlerDispatch::Rebuild);
+            } else if let AppEffect::WriteSpaceOrders { writes } = effect {
+                // Reducer-initiated writes (the one-time legacy seed); a user
+                // reorder forwards its own writes under its request id.
+                let request_id = self.next_internal_request_id();
+                Box::pin(self.forward_space_order_writes(request_id, writes.clone())).await;
             }
         }
     }

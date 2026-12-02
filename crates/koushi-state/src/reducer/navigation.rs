@@ -3,17 +3,16 @@ use crate::{
     sidebar::compose_sidebar_for_state,
     state::{
         AppState, EventNavigationFailureKind, EventNavigationSource, EventNavigationState,
-        NavigationState, RoomListFilter, ScheduledSendsListState, SearchScope, SearchState,
-        SidebarSectionKind, SidebarSectionReveal, SpaceConversationSurface, sidebar_scope_key,
+        NavigationState, RoomListFilter, RoomListReadiness, RoomListSource,
+        ScheduledSendsListState, SearchScope, SearchState, SidebarSectionKind,
+        SidebarSectionReveal, SpaceConversationSurface, sidebar_scope_key,
     },
 };
 
 use super::{
-    apply_space_order_preference,
     avatar::{collect_known_avatar_thumbnails, preserve_avatar_thumbnail},
-    clear_active_room_for_navigation, is_complete_space_order, is_session_ready,
-    preferred_selection_in_space, recompute_room_list_projection,
-    remember_active_room_for_current_space, reorder_visible_space_order,
+    clear_active_room_for_navigation, is_session_ready, preferred_selection_in_space,
+    recompute_room_list_projection, remember_active_room_for_current_space,
     select_active_room_for_navigation,
 };
 
@@ -96,8 +95,6 @@ pub(crate) fn handle_navigation_loaded(
 
     let previous_active_space_id = state.navigation.active_space_id.clone();
     state.navigation = normalize_navigation_state(navigation);
-    super::normalize_space_order_preference(&mut state.navigation.space_order);
-    apply_space_order_preference(&mut state.spaces, &state.navigation.space_order);
     let space_changed = previous_active_space_id != state.navigation.active_space_id;
     let space_members_changed = space_changed
         && super::space_members::handle_selected(state, state.navigation.active_space_id.clone());
@@ -111,6 +108,8 @@ pub(crate) fn handle_navigation_loaded(
     if space_children_changed {
         effects.push(AppEffect::EmitUiEvent(UiEvent::SpaceChildrenChanged));
     }
+    // The live room list may have arrived first.
+    effects.extend(seed_legacy_space_order(state));
     effects
 }
 
@@ -503,37 +502,67 @@ pub(crate) fn handle_reorder_spaces(
     if !is_session_ready(state) {
         return Vec::new();
     }
-
-    if !is_complete_space_order(&state.spaces, &space_ids) {
+    let Some(writes) = crate::plan_space_order_writes(&state.spaces, &space_ids) else {
         return Vec::new();
-    }
-
-    if !reorder_visible_space_order(&mut state.navigation.space_order, &state.spaces, &space_ids) {
-        return Vec::new();
-    }
-    apply_space_order_preference(&mut state.spaces, &state.navigation.space_order);
-    vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
+    };
+    show_and_write_space_orders(state, writes)
 }
 
-pub(crate) fn handle_space_order_preference_removed(
+pub(crate) fn handle_space_order_write_failed(
     state: &mut AppState,
     space_id: String,
+    order: String,
 ) -> Vec<AppEffect> {
-    if !is_session_ready(state) {
+    if crate::space_order::fail_space_order_write(
+        &mut state.space_order_echoes,
+        &mut state.spaces,
+        &space_id,
+        &order,
+    ) {
+        vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Carries a pre-`m.space_order` local order into the account once, after a
+/// live authoritative room list and the navigation store are both present.
+/// The legacy order is dropped either way, so it is never seeded twice.
+pub(crate) fn seed_legacy_space_order(state: &mut AppState) -> Vec<AppEffect> {
+    let live = matches!(
+        state.room_list.readiness,
+        RoomListReadiness::Ready {
+            source: RoomListSource::Live,
+            ..
+        }
+    );
+    if !is_session_ready(state)
+        || !live
+        || state.spaces.is_empty()
+        || state.navigation.legacy_space_order.is_empty()
+    {
         return Vec::new();
     }
+    let legacy_order = std::mem::take(&mut state.navigation.legacy_space_order);
+    let writes = crate::space_order::legacy_space_order_writes(&state.spaces, &legacy_order);
+    show_and_write_space_orders(state, writes)
+}
 
-    let previous_len = state.navigation.space_order.len();
-    state
-        .navigation
-        .space_order
-        .retain(|candidate| candidate != &space_id);
-    if state.navigation.space_order.len() == previous_len {
+fn show_and_write_space_orders(
+    state: &mut AppState,
+    writes: Vec<crate::SpaceOrderWrite>,
+) -> Vec<AppEffect> {
+    if !crate::space_order::apply_space_order_writes(
+        &mut state.space_order_echoes,
+        &mut state.spaces,
+        &writes,
+    ) {
         return Vec::new();
     }
-
-    apply_space_order_preference(&mut state.spaces, &state.navigation.space_order);
-    vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
+    vec![
+        AppEffect::EmitUiEvent(UiEvent::RoomListChanged),
+        AppEffect::WriteSpaceOrders { writes },
+    ]
 }
 
 pub(crate) fn handle_select_room(state: &mut AppState, room_id: String) -> Vec<AppEffect> {

@@ -35,6 +35,11 @@ pub struct SpaceSummary {
     /// list, so a parent-only room stays eligible.
     #[serde(default)]
     pub parent_side_child_room_ids: Vec<String>,
+    /// The `order` of the Space's `m.space_order` room account data (MSC3230)
+    /// as last synced, or an in-flight reorder's echo. Rust sorts the rail by
+    /// it (see `space_order`); React never sorts by it.
+    #[serde(default)]
+    pub order: Option<String>,
 }
 
 impl fmt::Debug for SpaceSummary {
@@ -52,6 +57,7 @@ impl fmt::Debug for SpaceSummary {
                 "parent_side_child_room_ids",
                 &self.parent_side_child_room_ids.len(),
             )
+            .field("order", &self.order.as_ref().map(|_| "SpaceOrder(..)"))
             .finish()
     }
 }

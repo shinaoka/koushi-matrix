@@ -1236,10 +1236,6 @@ impl RoomActor {
         {
             return Err(LeaveFailure::Ack);
         }
-        self.reduce_reliable(vec![AppAction::SpaceOrderPreferenceRemoved {
-            space_id: left_room_id.clone(),
-        }])
-        .await;
         self.reduce_reliable(vec![AppAction::RoomLeftLocally {
             room_id: left_room_id.clone(),
         }])
@@ -1557,6 +1553,46 @@ impl RoomActor {
                 self.emit_failure(request_id, CoreFailure::RoomOperationFailed { kind });
             }
         }
+    }
+
+    /// Writes each planned `m.space_order` in order and stops at the first
+    /// failure: that write and every later one fail, so their echoes end.
+    /// Writes that already landed stay (Matrix cannot take room account data
+    /// back), so a failed multi-write reorder can leave a mix of old and new
+    /// orders; sync then shows exactly what landed.
+    pub(super) async fn handle_write_space_orders(
+        &self,
+        request_id: RequestId,
+        writes: Vec<koushi_state::SpaceOrderWrite>,
+    ) {
+        let mut writes = writes.into_iter();
+        let mut failure = None;
+        for write in writes.by_ref() {
+            let result = match &self.session {
+                Some(session) => {
+                    koushi_sdk::set_space_order(session, &write.space_id, &write.order)
+                        .await
+                        .map_err(|error| classify_room_error(&error))
+                }
+                None => Err(RoomFailureKind::Sdk),
+            };
+            if let Err(kind) = result {
+                failure = Some((kind, write));
+                break;
+            }
+        }
+        let Some((kind, failed)) = failure else {
+            return;
+        };
+        let failed_actions = std::iter::once(failed)
+            .chain(writes)
+            .map(|write| AppAction::SpaceOrderWriteFailed {
+                space_id: write.space_id,
+                order: write.order,
+            })
+            .collect();
+        self.reduce_reliable(failed_actions).await;
+        self.emit_failure(request_id, CoreFailure::RoomOperationFailed { kind });
     }
 
     pub(super) async fn handle_force_rotate_outbound_session(

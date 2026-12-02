@@ -1529,8 +1529,8 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
         AppAction::ReorderSpaces { space_ids } => {
             navigation::handle_reorder_spaces(state, space_ids)
         }
-        AppAction::SpaceOrderPreferenceRemoved { space_id } => {
-            navigation::handle_space_order_preference_removed(state, space_id)
+        AppAction::SpaceOrderWriteFailed { space_id, order } => {
+            navigation::handle_space_order_write_failed(state, space_id, order)
         }
         AppAction::SelectRoom { room_id } => navigation::handle_select_room(state, room_id),
         AppAction::TimelineSubscribed { room_id } => {
@@ -2400,6 +2400,7 @@ pub(crate) fn clear_session_views(state: &mut AppState) -> Vec<AppEffect> {
     // not leak into the next account's projection.
     state.room_activity = Default::default();
     state.spaces.clear();
+    state.space_order_echoes.clear();
     state.rooms.clear();
     state.room_access.clear();
     state.room_access_observed.clear();
@@ -2941,95 +2942,6 @@ pub(crate) fn refresh_timeline_media_gallery(state: &mut AppState) {
         .as_deref()
         .map(|room_id| state.media_gallery.pagination_for_room(room_id))
         .unwrap_or_default();
-}
-
-pub(crate) fn normalize_space_order_preference(space_order: &mut Vec<String>) {
-    let mut seen_space_ids = BTreeSet::new();
-    space_order.retain(|space_id| seen_space_ids.insert(space_id.clone()));
-}
-
-pub(crate) fn merge_new_spaces_into_preference(
-    space_order: &mut Vec<String>,
-    spaces: &[crate::state::SpaceSummary],
-) -> bool {
-    normalize_space_order_preference(space_order);
-    let mut changed = false;
-    let mut known_space_ids = space_order.iter().cloned().collect::<BTreeSet<_>>();
-    for space in spaces {
-        if known_space_ids.insert(space.space_id.clone()) {
-            space_order.push(space.space_id.clone());
-            changed = true;
-        }
-    }
-    changed
-}
-
-pub(crate) fn apply_space_order_preference(
-    spaces: &mut [crate::state::SpaceSummary],
-    space_order: &[String],
-) {
-    let position_by_space_id = space_order
-        .iter()
-        .enumerate()
-        .map(|(position, space_id)| (space_id.as_str(), position))
-        .collect::<BTreeMap<_, _>>();
-    spaces.sort_by_key(|space| {
-        position_by_space_id
-            .get(space.space_id.as_str())
-            .copied()
-            .unwrap_or(usize::MAX)
-    });
-}
-
-pub(crate) fn reorder_visible_space_order(
-    space_order: &mut Vec<String>,
-    current_spaces: &[crate::state::SpaceSummary],
-    requested_space_ids: &[String],
-) -> bool {
-    if !is_complete_space_order(current_spaces, requested_space_ids) {
-        return false;
-    }
-
-    let mut next_space_order = space_order.clone();
-    merge_new_spaces_into_preference(&mut next_space_order, current_spaces);
-    let visible_space_ids = current_spaces
-        .iter()
-        .map(|space| space.space_id.as_str())
-        .collect::<BTreeSet<_>>();
-    let mut requested_space_ids = requested_space_ids.iter();
-    for space_id in &mut next_space_order {
-        if visible_space_ids.contains(space_id.as_str()) {
-            *space_id = requested_space_ids
-                .next()
-                .expect("validated visible Space reorder length")
-                .clone();
-        }
-    }
-
-    *space_order = next_space_order;
-    true
-}
-
-pub(crate) fn is_complete_space_order(
-    spaces: &[crate::state::SpaceSummary],
-    space_ids: &[String],
-) -> bool {
-    if spaces.len() != space_ids.len() {
-        return false;
-    }
-
-    let current_space_ids = spaces
-        .iter()
-        .map(|space| space.space_id.as_str())
-        .collect::<BTreeSet<_>>();
-    let mut requested_space_ids = BTreeSet::new();
-    for space_id in space_ids {
-        if !requested_space_ids.insert(space_id.as_str()) {
-            return false;
-        }
-    }
-
-    current_space_ids == requested_space_ids
 }
 
 pub(crate) fn preferred_room_id_in_active_space(state: &AppState) -> Option<String> {

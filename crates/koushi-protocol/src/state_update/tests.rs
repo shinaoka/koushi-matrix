@@ -62,7 +62,14 @@ fn populated_state() -> AppState {
         ..AppState::default()
     };
     state.navigation.active_room_id = Some(PRIVATE_ROOM.to_owned());
-    state.navigation.space_order = vec![PRIVATE_ROOM.to_owned()];
+    state.space_order_echoes.insert(
+        PRIVATE_ROOM.to_owned(),
+        koushi_state::SpaceOrderEcho {
+            order: "m".to_owned(),
+            earlier: Vec::new(),
+            synced: None,
+        },
+    );
     state.thread_unread.insert(
         (PRIVATE_ROOM.to_owned(), PRIVATE_ROOT.to_owned()),
         ThreadRootAttention {

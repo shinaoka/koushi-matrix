@@ -34,6 +34,7 @@ async fn space_invite_explicit_id_search_settles_after_publishing_candidate() {
                     topic: None,
                     child_room_ids: vec![],
                     parent_side_child_room_ids: vec![],
+                    order: None,
                 }],
             },
         ])
@@ -5338,6 +5339,7 @@ async fn leaving_a_selected_space_child_routes_a_space_children_reload() {
         topic: None,
         child_room_ids: vec![child_id.to_owned()],
         parent_side_child_room_ids: vec![child_id.to_owned()],
+        order: None,
     }];
     state.navigation.active_space_id = Some(space_id.to_owned());
     state.space_children = koushi_state::SpaceChildrenState {
@@ -5698,6 +5700,7 @@ mod reply_quote_in_place;
 mod search_navigation_owner;
 mod search_thread_target;
 mod settings_loading;
+mod space_order;
 
 /// #1524: a direct search may not reach the GUI's search state. It is
 /// forwarded to the account runtime with the caller's own room filter and

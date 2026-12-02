@@ -75,7 +75,6 @@ fn appstate_debug_renders_shape_instead_of_identities_and_text() {
         ..AppState::default()
     };
     state.navigation.active_room_id = Some(PRIVATE_ROOM.to_owned());
-    state.navigation.space_order = vec![PRIVATE_ROOM.to_owned()];
     state.thread_unread.insert(
         (PRIVATE_ROOM.to_owned(), PRIVATE_ROOT.to_owned()),
         ThreadRootAttention {

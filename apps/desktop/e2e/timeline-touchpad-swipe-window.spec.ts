@@ -203,13 +203,14 @@ function swipeUp(page: Page, stallMs: number): Promise<SwipeResult> {
 
     let ownedEvents = 0;
     let index = 0;
-    const makeDelta = () =>
-      new WheelEvent("wheel", {
-        bubbles: true,
-        cancelable: true,
-        deltaY: -(5.3 + 0.6 * Math.sin((index += 1) * 1.7)),
-        deltaMode: 0
-      });
+    const makeDelta = () => {
+      const deltaY = -(5.3 + 0.6 * Math.sin((index += 1) * 1.7));
+      // WebKitGTK reports a touchpad delta's ticks (40 px each) as the legacy
+      // wheelDeltaY, 120 per tick, truncated; the timeline tells the touchpad
+      // by it.
+      const init = { bubbles: true, cancelable: true, deltaY, deltaMode: 0, wheelDeltaY: Math.trunc(-3 * deltaY) };
+      return new WheelEvent("wheel", init as WheelEventInit);
+    };
     const deliver = (event: WheelEvent) => {
       container.dispatchEvent(event);
       if (event.defaultPrevented) ownedEvents += 1;

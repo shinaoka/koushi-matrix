@@ -79,6 +79,7 @@ fn tag_favourite(mut room: RoomSummary) -> RoomSummary {
 fn space() -> SpaceSummary {
     SpaceSummary {
         space_id: SPACE_ID.to_owned(),
+        order: None,
         raw_name: None,
         display_name: "Space".to_owned(),
         avatar: None,

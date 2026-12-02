@@ -1488,6 +1488,27 @@ fn room_updates_require_room_list_projection(updates: &matrix_sdk_base::sync::Ro
     !updates.left.is_empty()
         || !updates.invited.is_empty()
         || room_updates_include_joined_state(updates)
+        || room_updates_include_space_order(updates)
+}
+
+/// `m.space_order` is room account data, so a reorder made on another device
+/// changes no state and no room-list entry; it must still re-project the rail
+/// (state-machine canon, "Space rail order"). Element writes the unstable type.
+fn room_updates_include_space_order(updates: &matrix_sdk_base::sync::RoomUpdates) -> bool {
+    updates.joined.values().any(|update| {
+        update.account_data.iter().any(|event| {
+            event
+                .get_field::<String>("type")
+                .ok()
+                .flatten()
+                .is_some_and(|event_type| {
+                    matches!(
+                        event_type.as_str(),
+                        "m.space_order" | "org.matrix.msc3230.space_order"
+                    )
+                })
+        })
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

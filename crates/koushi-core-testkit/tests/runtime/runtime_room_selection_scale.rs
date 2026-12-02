@@ -80,6 +80,7 @@ fn scale_spaces() -> Vec<SpaceSummary> {
                 avatar: None,
                 join_rule: None,
                 parent_side_child_room_ids: children.clone(),
+                order: None,
                 topic: None,
                 child_room_ids: children,
             }

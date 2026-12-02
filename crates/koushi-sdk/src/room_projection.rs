@@ -60,6 +60,10 @@ pub struct MatrixRoomListSpace {
     pub topic: Option<String>,
     pub child_room_ids: Vec<String>,
     pub member_user_ids: Vec<String>,
+    /// The `order` of the Space's `m.space_order` room account data
+    /// (MSC3230), the order Element sorts top-level Spaces by. `None` when
+    /// absent or invalid.
+    pub order: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2581,6 +2585,22 @@ async fn matrix_room_list_snapshot_from_items(
     .await
 }
 
+/// The Space's `m.space_order` (MSC3230), as matrix-sdk-ui's `SpaceService`
+/// reads it. Both event types are covered: ruma deserializes the stable
+/// `m.space_order` alias into the same event as Element's unstable
+/// `org.matrix.msc3230.space_order`, and the SDK stores room account data under
+/// the deserialized event's type, so either lands under this one key.
+async fn matrix_space_order(room: &matrix_sdk::Room) -> Option<String> {
+    use matrix_sdk::ruma::events::space_order::SpaceOrderEventContent;
+    let raw = room
+        .account_data_static::<SpaceOrderEventContent>()
+        .await
+        .ok()
+        .flatten()?;
+    let event = raw.deserialize().ok()?;
+    Some(event.content.order.to_string())
+}
+
 async fn matrix_room_list_snapshot_from_rooms(
     direct_targets_by_room: Option<&MatrixDirectTargetsByRoom>,
     rooms: impl IntoIterator<Item = matrix_sdk::Room>,
@@ -2666,6 +2686,7 @@ async fn matrix_room_list_snapshot_from_rooms(
                 topic: normalized_room_topic(&room),
                 child_room_ids,
                 member_user_ids: member_user_ids.unwrap_or_default(),
+                order: matrix_space_order(&room).await,
             });
             continue;
         }
@@ -3750,5 +3771,74 @@ pub async fn matrix_room_is_dm(
                 room.is_direct().await.unwrap_or_else(|_| room.is_dm())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod space_order_snapshot_tests {
+    use matrix_sdk::{ruma::room_id, test_utils::mocks::MatrixMockServer};
+    use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+    use serde_json::json;
+
+    /// The snapshot carries each Space's `m.space_order`, whether written under
+    /// Element's unstable type or the stable one.
+    #[tokio::test]
+    async fn room_list_snapshot_reads_the_space_order_account_data() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let ordered = room_id!("!ordered:example.org");
+        let unordered = room_id!("!unordered:example.org");
+        let stable = room_id!("!stable:example.org");
+        let space_create = |room| {
+            EventFactory::new()
+                .room(room)
+                .create(
+                    matrix_sdk::ruma::user_id!("@creator:example.org"),
+                    matrix_sdk::ruma::RoomVersionId::V11,
+                )
+                .with_space_type()
+                .into_raw_sync_state()
+        };
+
+        server
+            .mock_sync()
+            .ok_and_run(&client, |builder| {
+                builder
+                    .add_joined_room(
+                        JoinedRoomBuilder::new(ordered)
+                            .add_state_event(space_create(ordered))
+                            .add_account_data_bulk([serde_json::from_value(json!({
+                                "type": "org.matrix.msc3230.space_order",
+                                "content": { "order": "abc" },
+                            }))
+                            .expect("raw account data")]),
+                    )
+                    .add_joined_room(
+                        JoinedRoomBuilder::new(unordered).add_state_event(space_create(unordered)),
+                    )
+                    .add_joined_room(
+                        JoinedRoomBuilder::new(stable)
+                            .add_state_event(space_create(stable))
+                            .add_account_data_bulk([serde_json::from_value(json!({
+                                "type": "m.space_order",
+                                "content": { "order": "stable" },
+                            }))
+                            .expect("raw account data")]),
+                    );
+            })
+            .await;
+
+        let snapshot = super::room_list_snapshot_from_sdk_rooms(client.joined_rooms()).await;
+        let order_of = |room_id: &str| {
+            snapshot
+                .spaces
+                .iter()
+                .find(|space| space.space_id == room_id)
+                .map(|space| space.order.clone())
+                .expect("Space in the snapshot")
+        };
+        assert_eq!(order_of(ordered.as_str()), Some("abc".to_owned()));
+        assert_eq!(order_of(unordered.as_str()), None);
+        assert_eq!(order_of(stable.as_str()), Some("stable".to_owned()));
     }
 }

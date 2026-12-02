@@ -626,6 +626,7 @@ fn activity_projection_context_label_uses_space_and_room_names() {
             topic: None,
             child_room_ids: vec!["!room:example.invalid".to_owned()],
             parent_side_child_room_ids: vec!["!room:example.invalid".to_owned()],
+            order: None,
         }],
         rooms: vec![RoomSummary {
             display_name_placeholder: None,

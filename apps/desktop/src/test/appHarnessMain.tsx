@@ -359,7 +359,6 @@ function readySnapshot(
             space_local_presentations: {},
             legacy_frontend_preferences_imported: false,
             event_navigation: { kind: "idle" },
-            space_order: spaces.map((space) => space.space_id),
             last_room_by_space_id: {}
           },
           room_list: {
@@ -1959,13 +1958,6 @@ mock.setCommandResponse("reorder_spaces", ({ spaceIds }: { spaceIds: string[] })
     ...currentSnapshot,
     state: {
       ...currentSnapshot.state,
-      ui: {
-        ...currentSnapshot.state.ui,
-        navigation: {
-          ...currentSnapshot.state.ui.navigation,
-          space_order: [...spaceIds]
-        }
-      },
       domain: {
         ...currentSnapshot.state.domain,
         spaces: [...currentSnapshot.state.domain.spaces].sort(
@@ -2254,9 +2246,6 @@ function applyHarnessLeave(roomId: string): DesktopSnapshot {
             removedSpace || currentSnapshot.state.ui.navigation.active_room_id !== roomId
               ? currentSnapshot.state.ui.navigation.active_room_id
               : null,
-          space_order:
-            currentSnapshot.state.ui.navigation.space_order?.filter((spaceId) => spaceId !== roomId) ??
-            [],
           last_room_by_space_id: nextLastRoomBySpaceId
         },
         room_list: {

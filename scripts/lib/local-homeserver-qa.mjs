@@ -95,6 +95,21 @@ yes_i_am_very_very_sure_i_want_an_open_registration_server_prone_to_abuse = true
 allow_federation = false
 allow_room_creation = true
 trusted_servers = []
+
+# Scenarios sign in the same identity repeatedly. Tuwunel mirrors Synapse's
+# default of five successful sign-ins per account, so a sixth login is refused
+# and the SDK retries until the QA deadline. Match the Synapse fixture instead.
+[global.rate_limiting.login.account]
+per_second = 1000
+burst_count = 1000
+
+[global.rate_limiting.login.address]
+per_second = 1000
+burst_count = 1000
+
+[global.rate_limiting.login.failed]
+per_second = 1000
+burst_count = 1000
 `;
 }
 

@@ -15,6 +15,7 @@ mod room_address;
 mod sidebar;
 mod space_add_rooms;
 mod space_leave;
+mod space_order;
 mod state;
 mod submission;
 mod typography_profile;
@@ -60,6 +61,10 @@ pub use sidebar::{
     SidebarModel, SidebarSectionBound, SidebarSectionBounds, SidebarSectionVisibility,
     SidebarSections, SpaceRailItem, account_attention_summary_for_state, compose_sidebar,
     compose_sidebar_for_state, compose_sidebar_with_account_facts,
+};
+pub use space_order::{
+    SPACE_ORDER_MAX_LEN, SpaceOrderEcho, SpaceOrderWrite, compare_space_order,
+    plan_space_order_writes, sort_spaces_by_order,
 };
 pub use state::{
     AccountDisplaySettings, AccountManagementCapabilities, AccountManagementOperation,

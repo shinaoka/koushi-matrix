@@ -95,6 +95,7 @@ fn space_summary(display_name: &str) -> SpaceSummary {
         join_rule: None,
         topic: None,
         parent_side_child_room_ids: Vec::new(),
+        order: None,
         child_room_ids: Vec::new(),
     }
 }

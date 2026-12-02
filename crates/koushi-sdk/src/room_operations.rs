@@ -1951,6 +1951,23 @@ pub async fn mark_room_as_unread(
         .map_err(MatrixRoomOperationError::from_sdk_error)
 }
 
+/// Writes a Space's `m.space_order` room account data (MSC3230), the order
+/// Element and Koushi sort top-level Spaces by.
+pub async fn set_space_order(
+    session: &MatrixClientSession,
+    space_id: &str,
+    order: &str,
+) -> Result<(), MatrixRoomOperationError> {
+    use matrix_sdk::ruma::{SpaceChildOrder, events::space_order::SpaceOrderEventContent};
+    let order =
+        SpaceChildOrder::parse(order).map_err(|_| MatrixRoomOperationError::InvalidRoomSetting)?;
+    let room = matrix_room(session, space_id)?;
+    room.set_account_data(SpaceOrderEventContent::new(order))
+        .await
+        .map(|_| ())
+        .map_err(MatrixRoomOperationError::from_sdk_error)
+}
+
 /// Discards the current outbound Megolm key so the next ordinary send rotates
 /// through the SDK's standard create-and-share path.
 pub async fn discard_outbound_room_key(
