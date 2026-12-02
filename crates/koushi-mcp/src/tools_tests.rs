@@ -119,6 +119,15 @@ fn wait_for_mentions_description_matches_the_shipped_highlight_feed() {
             .contains("only m.mentions.user_ids is honoured"),
         "the m.mentions-only clause is not shipped behaviour"
     );
+    assert!(
+        !tool.description.contains("ignores the owner's mute"),
+        "a mute does suppress a highlight-only row"
+    );
+    assert!(
+        tool.description
+            .contains("a room mute only hides an entry that no m.mentions user id"),
+        "the mute exception is stated with its reason"
+    );
     for phrase in [
         "any event the push rules highlight is an entry",
         "@room",
