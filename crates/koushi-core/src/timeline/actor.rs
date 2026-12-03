@@ -3515,6 +3515,10 @@ mod issue_1892_tests;
 mod issue_2135_tests;
 
 #[cfg(test)]
+#[path = "actor/issue_2278_tests.rs"]
+mod issue_2278_tests;
+
+#[cfg(test)]
 #[path = "actor/issue_2194_tests.rs"]
 mod issue_2194_tests;
 
