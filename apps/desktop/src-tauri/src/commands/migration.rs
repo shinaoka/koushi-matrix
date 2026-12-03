@@ -52,10 +52,9 @@ pub(super) async fn import_staged_keys(
 ) -> Result<MigrationImportAdmission, String> {
     let command_handle = command_handle_for_request(state, request_id)
         .await
-        .map_err(|error| {
+        .inspect_err(|_| {
             // Core never saw the command, so it will not delete the file either.
             discard_staging(staged);
-            error
         })?;
     let submitted = tokio::time::timeout(
         CORE_COMMAND_SUBMIT_TIMEOUT,
