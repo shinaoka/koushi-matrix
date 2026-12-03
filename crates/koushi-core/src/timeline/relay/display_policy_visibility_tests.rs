@@ -559,6 +559,7 @@ async fn readers_on_a_hidden_row_are_published_on_the_earlier_drawn_row() {
         manager.terminal_ingress.clone(),
         manager.msg_tx.clone(),
         None,
+        Default::default(),
     )
     .await;
 
@@ -748,6 +749,7 @@ async fn spawn_live_receipt_actor(
         manager.terminal_ingress.clone(),
         manager.msg_tx.clone(),
         None,
+        Default::default(),
     )
     .await;
     LiveReceiptActor {
