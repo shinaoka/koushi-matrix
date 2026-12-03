@@ -256,6 +256,7 @@ impl MacElement {
     /// refused under the hardened runtime with empty entitlements (#1879).
     /// Nothing running is not a failure: the bounded `is_running` wait that
     /// follows decides.
+    #[cfg(target_os = "macos")]
     pub(super) async fn request_quit_for(&self, bundle_id: &str) -> bool {
         use objc2_app_kit::NSRunningApplication;
         use objc2_foundation::NSString;
@@ -266,6 +267,13 @@ impl MacElement {
         // `terminate` reports whether the request was delivered, not whether the
         // app has quit yet; the first refusal stops the walk and is reported.
         instances.iter().all(|app| app.terminate())
+    }
+
+    /// Import is macOS-only (`installed` is false elsewhere), so no quit is ever
+    /// requested; the AppKit crates are macOS-only dependencies.
+    #[cfg(not(target_os = "macos"))]
+    pub(super) async fn request_quit_for(&self, _bundle_id: &str) -> bool {
+        false
     }
 }
 
