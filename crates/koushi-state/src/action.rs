@@ -1188,6 +1188,10 @@ pub enum AppAction {
         redacted_event_ids: Vec<String>,
         hidden_event_ids: Vec<String>,
     },
+    /// Forget the window owned by a retired Room timeline.
+    CanonicalActivityWindowReleased {
+        room_id: String,
+    },
     ActivityResolutionRowsObserved {
         generation: u64,
         rows: Vec<ActivityRow>,
@@ -2296,6 +2300,9 @@ impl fmt::Debug for AppAction {
                     &format_args!("{} event id(s)", hidden_event_ids.len()),
                 )
                 .finish(),
+            Self::CanonicalActivityWindowReleased { .. } => {
+                formatter.write_str("CanonicalActivityWindowReleased")
+            }
             Self::ActivityResolutionRowsObserved { generation, rows } => formatter
                 .debug_struct("ActivityResolutionRowsObserved")
                 .field("generation", generation)

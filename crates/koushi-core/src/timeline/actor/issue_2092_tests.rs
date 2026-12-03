@@ -196,6 +196,7 @@ impl LiveEdge {
             manager.terminal_ingress.clone(),
             manager.msg_tx.clone(),
             None,
+            Default::default(),
         )
         .await;
 

@@ -111,6 +111,7 @@ async fn cancelling_while_the_send_queue_is_closed_removes_only_that_request() {
         manager.terminal_ingress.clone(),
         manager.msg_tx.clone(),
         None,
+        Default::default(),
     )
     .await;
 

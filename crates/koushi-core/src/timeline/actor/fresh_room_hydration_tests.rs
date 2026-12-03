@@ -128,6 +128,7 @@ async fn fresh_room_subscription_reaches_a_message_behind_hidden_state_events() 
         manager.terminal_ingress.clone(),
         manager.msg_tx.clone(),
         None,
+        Default::default(),
     )
     .await;
 

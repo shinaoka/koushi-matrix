@@ -1548,6 +1548,7 @@ async fn room_actor_hydrates_a_historical_sender_without_a_live_event() {
         manager.terminal_ingress.clone(),
         manager.msg_tx.clone(),
         None,
+        Default::default(),
     )
     .await;
 
@@ -1674,6 +1675,7 @@ async fn timeline_actor_spawn_returns_before_authoritative_publish_waits_for_man
             terminal_ingress,
             manager_tx,
             None,
+            Default::default(),
         ),
     )
     .await
@@ -3005,6 +3007,7 @@ async fn replay_initial_items_republishes_unchanged_read_navigation() {
         manager.terminal_ingress.clone(),
         manager.msg_tx.clone(),
         None,
+        Default::default(),
     )
     .await;
     assert!(
@@ -3148,6 +3151,7 @@ async fn an_acknowledged_read_advances_a_boundary_the_window_cannot_place() {
         manager.terminal_ingress.clone(),
         manager.msg_tx.clone(),
         None,
+        Default::default(),
     )
     .await;
 
@@ -3272,6 +3276,7 @@ async fn a_queued_read_projection_cannot_roll_back_a_confirmed_boundary() {
         manager.terminal_ingress.clone(),
         manager.msg_tx.clone(),
         None,
+        Default::default(),
     )
     .await;
 

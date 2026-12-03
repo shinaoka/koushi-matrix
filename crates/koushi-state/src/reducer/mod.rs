@@ -1364,7 +1364,8 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
             excluded_room_ids,
         ),
         AppAction::ActivityRowsObserved { .. } => activity::handle_activity_rows_observed(state),
-        AppAction::CanonicalActivityWindowReconciled { .. } => {
+        AppAction::CanonicalActivityWindowReconciled { .. }
+        | AppAction::CanonicalActivityWindowReleased { .. } => {
             activity::handle_canonical_activity_window_reconciled(state)
         }
         AppAction::ActivityResolutionRowsObserved { .. } => {

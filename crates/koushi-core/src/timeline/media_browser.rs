@@ -80,17 +80,15 @@ impl std::fmt::Debug for MediaBrowserUpdate {
 pub(super) struct MediaBrowser {
     pub(super) serial: u64,
     paginate_tx: mpsc::Sender<()>,
-    task: executor::JoinHandle<()>,
+    task: executor::AbortOnDrop<()>,
     pub(super) rows: Vec<MediaBrowserRow>,
 }
 
-impl Drop for MediaBrowser {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
 impl MediaBrowser {
+    pub(super) fn into_task(mut self) -> executor::JoinHandle<()> {
+        self.task.take()
+    }
+
     pub(super) fn source(&self, event_id: &str) -> Option<&PrivateMediaEntry> {
         self.rows
             .iter()
@@ -306,7 +304,7 @@ impl TimelineActor {
             self.media_browser = Some(MediaBrowser {
                 serial,
                 paginate_tx,
-                task,
+                task: executor::AbortOnDrop::new(task),
                 rows: Vec::new(),
             });
         }

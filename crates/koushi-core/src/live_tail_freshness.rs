@@ -94,6 +94,29 @@ where
         self.active.as_ref()
     }
 
+    pub(crate) fn forget_inactive(&mut self, key: &K) -> Vec<LiveTailSchedulerAction<K>> {
+        if self.active.as_ref() == Some(key) {
+            return Vec::new();
+        }
+        self.states.remove(key);
+        self.remove_delayed(key);
+        self.clear_cancelled_active(key);
+        let mut actions = Vec::new();
+        if self
+            .running
+            .as_ref()
+            .is_some_and(|running| &running.key == key)
+            && let Some(running) = self.running.take()
+        {
+            actions.push(LiveTailSchedulerAction::CancelNetwork {
+                key: running.key,
+                operation_generation: running.operation_generation,
+            });
+        }
+        actions.extend(self.schedule_next(None));
+        actions
+    }
+
     pub(crate) fn activate(&mut self, key: K, epoch: u64) -> Vec<LiveTailSchedulerAction<K>> {
         if self.known_epoch_is_newer(&key, epoch) {
             return Vec::new();

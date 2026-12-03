@@ -156,10 +156,10 @@ none reached an implementable state before the maintainer closed the work as not
 planned: the retirement-policy designs failed because read work exists
 independently of `local_read_correlations`, and the ownership-move revision left
 eight specification items open, including an engineering-rules cancel-and-await
-conflict. The residual retention is instead tracked as a "Known deviation" note in
-engineering rules "Async and Runtime" 2. The first record also corrects a factual
-error: Room retirement already has a quiescence fence inside
-`clear_thread_root_projections_for_room`.
+conflict. The
+[cold Room history release](../plans/2026-12-03-cold-room-history-release.md)
+record tracks the measured re-opening of the work and the ordered
+actor-retirement design. The archive remains the record of prior alternatives.
 
 [#1344 bounded search/history residency](../plans/2026-10-12-issue1344-bounded-search-retention.md)
 is the design record for the maintainer's 2026-10-12 direction: durable crawl

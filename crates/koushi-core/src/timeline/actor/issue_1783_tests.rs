@@ -190,6 +190,7 @@ async fn spawn_room_actor(
         manager.terminal_ingress.clone(),
         manager.msg_tx.clone(),
         None,
+        Default::default(),
     )
     .await;
     ActorFixture {

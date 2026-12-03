@@ -256,6 +256,22 @@ fn classify_thread_backfill_error(
 
 /// Messages routed to the `TimelineManagerActor`.
 pub(crate) enum TimelineMessage {
+    RoomReadAcknowledged {
+        room_id: String,
+        event_id: String,
+        acknowledged: oneshot::Sender<()>,
+    },
+    ColdRoomReady {
+        key: TimelineKey,
+        actor_generation: u64,
+        fence: super::cold_room::ColdRoomFence,
+        read_boundary: super::cold_room::ColdRoomReadBoundary,
+    },
+    #[cfg(test)]
+    ColdRoomReadyProbe {
+        key: TimelineKey,
+        response: oneshot::Sender<bool>,
+    },
     BindHistoryRecovery(mpsc::Sender<crate::room::RoomMessage>),
     ReadReceiptWindow {
         source: koushi_protocol::view::ReceiptSourceRef,
@@ -667,6 +683,7 @@ pub struct TimelineManagerActor {
     /// The room projection last applied from the retained demand, so a
     /// focused-only update does not replay an unchanged room (#1060).
     pub(super) applied_room_projection: Option<u64>,
+    pub(super) cold_rooms: super::cold_room::ColdRooms,
     /// Non-evicting active terminal-delivery state. Admission is synchronous
     /// under the shared send tracker lock, so its FIFO is bounded logically by
     /// already-admitted/outstanding sends (at most one failure and one final
@@ -771,6 +788,7 @@ impl TimelineManagerActor {
             navigation_projection_rx,
             last_navigation_projection_generation: 0,
             applied_room_projection: None,
+            cold_rooms: Default::default(),
             terminal_ingress: terminal_ingress.clone(),
             terminal_rx,
             search_index_tx: None,
@@ -879,6 +897,7 @@ impl TimelineManagerActor {
             navigation_projection_rx,
             last_navigation_projection_generation: 0,
             applied_room_projection: None,
+            cold_rooms: Default::default(),
             terminal_ingress: terminal_ingress.clone(),
             terminal_rx,
             search_index_tx: Some(search_index_tx),
@@ -911,6 +930,7 @@ impl TimelineManagerActor {
     }
     pub(super) async fn run(mut self) {
         let mut shutdown_acknowledgement = None;
+        let mutation_settled = self.mutation_lane.settlement_notify();
         #[cfg(test)]
         let mut live_tail_completion_dispatches = 0;
         #[cfg(test)]
@@ -918,6 +938,8 @@ impl TimelineManagerActor {
         // #1554: each awaited step is boxed so this loop's frame holds pointers
         // instead of every select branch's temporary futures.
         loop {
+            let cold_probe = self.next_cold_room_probe();
+            let releasable_cold_room = self.next_releasable_cold_room();
             let msg = tokio::select! {
                 biased;
                 control = async {
@@ -1028,10 +1050,40 @@ impl TimelineManagerActor {
                     self.global_send_completion_observer_future = None;
                     continue;
                 }
+                _ = mutation_settled.notified() => continue,
+                _ = self.cold_rooms.poll_cleanup() => continue,
+                (key, fence, permit) = super::cold_room::reserve_cold_room_probe(cold_probe) => {
+                    self.send_cold_room_probe(key, fence, permit);
+                    continue;
+                }
+                Some(key) = std::future::ready(releasable_cold_room), if releasable_cold_room.is_some() => {
+                    Box::pin(self.release_cold_room(key)).await;
+                    continue;
+                }
                 msg = self.msg_rx.recv() => msg,
             };
             let Some(msg) = msg else { break };
             match msg {
+                TimelineMessage::RoomReadAcknowledged {
+                    room_id,
+                    event_id,
+                    acknowledged,
+                } => {
+                    self.record_room_read_acknowledgement(room_id, event_id);
+                    let _ = acknowledged.send(());
+                }
+                TimelineMessage::ColdRoomReady {
+                    key,
+                    actor_generation,
+                    fence,
+                    read_boundary,
+                } => {
+                    self.record_cold_room_ready(key, actor_generation, fence, read_boundary);
+                }
+                #[cfg(test)]
+                TimelineMessage::ColdRoomReadyProbe { key, response } => {
+                    let _ = response.send(self.cold_rooms.has_ready_candidate(&key));
+                }
                 TimelineMessage::BindHistoryRecovery(tx) => {
                     self.history_recovery = Some(tx);
                 }
@@ -1352,6 +1404,7 @@ impl TimelineManagerActor {
             );
         }
         Box::pin(self.join_send_enqueue_workers()).await;
+        Box::pin(self.cold_rooms.finish_cleanup()).await;
         // Once enqueue workers are quiescent, stop the observer before actor
         // presentation producers. Every remaining bound request then receives
         // one explicit observation-loss settlement before ingress closes.
@@ -1979,6 +2032,10 @@ impl TimelineManagerActor {
     /// cleanup, and actor-resource lease release. Session residency is
     /// intentionally independent and is never removed here.
     pub(super) async fn unsubscribe_timeline(&mut self, key: &TimelineKey) {
+        if matches!(key.kind, TimelineKind::Room { .. }) {
+            Box::pin(self.cold_rooms.finish_room_cleanup(key.room_id())).await;
+        }
+        self.cold_rooms.forget(key);
         // #1146: cancel and settle SDK construction before rolling back its
         // lease/activation, without publishing a cancellation failure terminal.
         if let Some(pending) = self.focused_builds.cancel(key).await {
@@ -2057,6 +2114,9 @@ impl TimelineManagerActor {
         emit_failure_terminal: bool,
         initial_backfill: InitialBackfillPolicy,
     ) {
+        if matches!(key.kind, TimelineKind::Room { .. }) {
+            Box::pin(self.cold_rooms.finish_room_cleanup(key.room_id())).await;
+        }
         let trace = |stage: &str| {
             record_subscribe_stage(stage, None);
         };
@@ -2835,6 +2895,7 @@ impl TimelineManagerActor {
             self.terminal_ingress.clone(),
             self.msg_tx.clone(),
             self.own_avatar_mxc_uri.clone(),
+            self.cold_rooms.read_boundary(key),
         );
         let handle = Box::pin(self.await_driving_manager_workers(spawn)).await;
         if let Some(tx) = &self.history_recovery {
@@ -3031,6 +3092,9 @@ mod return_to_live_tests;
 
 #[cfg(test)]
 mod own_avatar_tests;
+
+#[cfg(test)]
+mod cold_room_tests;
 
 #[cfg(test)]
 mod thread_root_reaction_tests;

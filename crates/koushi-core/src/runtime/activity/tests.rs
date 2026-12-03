@@ -293,6 +293,61 @@ fn canonical_activity_authority_hidden_reversal_and_redaction_tombstone_converge
 }
 
 #[test]
+fn releasing_room_history_drops_the_activity_window_but_keeps_redaction_evidence() {
+    let room_id = "!cold-room:example.invalid";
+    let latest = "$latest:example.invalid";
+    let removed = "$redacted:example.invalid";
+    let mut room = unread_diagnostic_room(room_id);
+    room.latest_event = Some(RoomLatestEventSummary {
+        event_id: latest.to_owned(),
+        relation_type: None,
+        relation_event_id: None,
+        thread_root_event_id: None,
+        sender_id: Some("@member:example.invalid".to_owned()),
+        sender_label: None,
+        sender_avatar: None,
+        preview: Some("Room-list preview".to_owned()),
+        message_text: None,
+        timestamp_ms: 50,
+        is_redacted: false,
+    });
+    let state = AppState {
+        rooms: vec![room],
+        ..Default::default()
+    };
+    let row = ActivityRow::event(
+        room_id.to_owned(),
+        latest.to_owned(),
+        None,
+        String::new(),
+        None,
+        Some("Timeline preview".to_owned()),
+        50,
+        false,
+        false,
+    );
+    let mut projection = ActivityProjection::default();
+    projection.reconcile_canonical_window(
+        room_id.to_owned(),
+        vec![row],
+        vec![removed.to_owned()],
+        vec!["$hidden:example.invalid".to_owned()],
+    );
+    assert_eq!(
+        projection.snapshot(&state).0.rows[0].preview.as_deref(),
+        Some("Timeline preview")
+    );
+
+    projection.release_canonical_window(room_id);
+    assert_eq!(
+        projection.snapshot(&state).0.rows[0].preview.as_deref(),
+        Some("Room-list preview")
+    );
+    assert!(!projection.hidden_event_ids_by_room.contains_key(room_id));
+    assert!(projection.redacted_event_ids.contains(removed));
+}
+
+#[test]
 fn canonical_activity_provenance_enforces_every_reviewed_bound() {
     let row = |room_index: usize, event_index: usize| {
         ActivityRow::event(

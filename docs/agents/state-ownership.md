@@ -347,6 +347,12 @@ npm --prefix apps/desktop run test -- --run src/components/TimelineView.live-sta
   Thread/Focused navigation, cache eviction, and projection replay release actor
   resources but never remove room residency. Successful leave removes that room;
   logout, account switch/reset, or account deletion drops the session owner.
+- A committed switch lets the timeline manager retire the outgoing Room's
+  presentation actor and release its history once its accepted work settles.
+  Ready travels after earlier actor read reports, carries lightweight read
+  identities for re-entry, and is fenced by the latest committed foreground and
+  exact actor generation. The manager awaits teardown in one owned cleanup slot.
+  See the [cold Room history release](../architecture/state-machine.md#cold-room-history-release) contract.
 - Room-list and leave intents are serialized through the manager mailbox.
   Visible-range intents are fenced by the current sync generation; successful
   leave uses a manager-instance typed handle installed before room operations

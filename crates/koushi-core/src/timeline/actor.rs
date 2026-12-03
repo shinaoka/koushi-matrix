@@ -197,6 +197,7 @@ impl ThreadSummaryProjectionIngress {
 }
 
 pub(super) enum TimelineActorMessage {
+    PrepareColdRoomRelease(super::cold_room::ColdRoomFence),
     BindHistoryRecovery(mpsc::Sender<crate::room::RoomMessage>),
     /// #1676: the event-focused cache behind a `Focused` actor's SDK timeline,
     /// retained from its build so the forward end can read its last event.
@@ -228,10 +229,6 @@ pub(super) enum TimelineActorMessage {
     /// #2080: repaint this thread timeline's root row from the room timeline's
     /// reaction groups.
     RefreshThreadRootReactions,
-    /// #1259: the same, retried while a threaded read's sync echo is still in flight.
-    RefreshThreadUnreadRetry {
-        attempt: u32,
-    },
     GlobalResponseCommitted(GlobalResponseCommit),
     StartLiveTailRefresh {
         epoch: u64,
@@ -494,6 +491,7 @@ pub(super) enum TimelineActorControl {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct TimelineActorCleanupState {
+    shutdown_requested: bool,
     end_gap_demand_serial: u64,
     cancel_network_serial: u64,
     cancel_network_operation_generation: u64,
@@ -504,12 +502,32 @@ pub(super) struct TimelineActorCleanupState {
 #[derive(Clone)]
 pub(super) struct TimelineActorCleanupIngress {
     tx: watch::Sender<TimelineActorCleanupState>,
+    pub(super) actor_activity: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl TimelineActorCleanupIngress {
+    pub(super) fn note_actor_activity(&self) {
+        use std::sync::atomic::Ordering;
+        let _ = self
+            .actor_activity
+            .fetch_update(Ordering::Release, Ordering::Relaxed, |serial| {
+                serial.checked_add(1)
+            });
+    }
+
     pub(super) fn channel() -> (Self, watch::Receiver<TimelineActorCleanupState>) {
         let (tx, rx) = watch::channel(TimelineActorCleanupState::default());
-        (Self { tx }, rx)
+        (
+            Self {
+                tx,
+                actor_activity: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            },
+            rx,
+        )
+    }
+
+    fn request_shutdown(&self) {
+        self.tx.send_modify(|state| state.shutdown_requested = true);
     }
 
     fn end_gap_repair_demand(&self) {
@@ -783,21 +801,60 @@ impl TimelineActorHandle {
     }
 
     pub(super) async fn send(&self, msg: TimelineActorMessage) -> bool {
-        self.tx.send(msg).await.is_ok()
+        let Ok(permit) = self.tx.reserve().await else {
+            return false;
+        };
+        self.note_cold_room_activity();
+        permit.send(msg);
+        true
     }
 
     pub(super) async fn send_control(&self, control: TimelineActorControl) -> bool {
         match &self.control_tx {
-            Some(tx) => tx.send(control).await.is_ok(),
+            Some(tx) => {
+                let Ok(permit) = tx.reserve().await else {
+                    return false;
+                };
+                self.note_cold_room_activity();
+                permit.send(control);
+                true
+            }
             None => self.send(control.into()).await,
         }
     }
 
     fn try_send_control(&self, control: TimelineActorControl) -> bool {
         match &self.control_tx {
-            Some(tx) => tx.try_send(control).is_ok(),
-            None => self.tx.try_send(control.into()).is_ok(),
+            Some(tx) => {
+                let Ok(permit) = tx.try_reserve() else {
+                    return false;
+                };
+                self.note_cold_room_activity();
+                permit.send(control);
+            }
+            None => {
+                let Ok(permit) = self.tx.try_reserve() else {
+                    return false;
+                };
+                self.note_cold_room_activity();
+                permit.send(control.into());
+            }
         }
+        true
+    }
+
+    fn note_cold_room_activity(&self) {
+        if let Some(cleanup) = self.cleanup_ingress() {
+            cleanup.note_actor_activity();
+        }
+    }
+
+    pub(super) fn cold_room_activity(&self) -> Option<u64> {
+        let serial = self
+            .cleanup_ingress()?
+            .actor_activity
+            .load(std::sync::atomic::Ordering::Acquire);
+        (serial != u64::MAX).then_some(serial)
     }
 
     pub(super) fn end_gap_repair_demand(&self) {
@@ -833,7 +890,7 @@ impl TimelineActorHandle {
         }
     }
 
-    fn cleanup_ingress(&self) -> Option<&TimelineActorCleanupIngress> {
+    pub(super) fn cleanup_ingress(&self) -> Option<&TimelineActorCleanupIngress> {
         match self.enqueue_context.as_ref() {
             Some(TimelineSendEnqueueContext::Matrix(context)) => context.cleanup.as_ref(),
             #[cfg(test)]
@@ -860,13 +917,21 @@ impl TimelineActorHandle {
     }
 
     pub(super) async fn stop(mut self) {
-        if let Some(task) = self.task.take() {
+        for task in &self.auxiliary_tasks {
             task.abort();
-            let _ = task.await;
         }
-        for task in self.auxiliary_tasks.drain(..) {
+        if let Some(cleanup) = self.cleanup_ingress() {
+            cleanup.request_shutdown();
+        } else if let Some(task) = self.task.as_ref() {
             task.abort();
+        }
+        if let Some(task) = self.task.as_mut() {
             let _ = task.await;
+            self.task.take();
+        }
+        while let Some(task) = self.auxiliary_tasks.last_mut() {
+            let _ = task.await;
+            self.auxiliary_tasks.pop();
         }
     }
 }
@@ -884,10 +949,11 @@ impl Drop for TimelineActorHandle {
 
 pub(super) struct LocalViewedBoundary {
     pub(super) event_id: String,
-    pub(super) position: crate::read_state::ReadPositionEvidence,
+    pub(super) position: Option<crate::read_state::ReadPositionEvidence>,
 }
 
 pub(super) struct TimelineActor {
+    cold_room_fence: Option<super::cold_room::ColdRoomFence>,
     pub(super) history_recovery: Option<mpsc::Sender<crate::room::RoomMessage>>,
     pub(super) key: TimelineKey,
     pub(super) timeline: Arc<Timeline>,
@@ -970,6 +1036,7 @@ pub(super) struct TimelineActor {
     /// #1969: the lazily started media-only timeline; dropped with the actor.
     pub(super) media_browser: Option<super::media_browser::MediaBrowser>,
     pub(super) next_media_browser_serial: u64,
+    thread_unread_recheck: Option<(u32, executor::Instant)>,
     pub(super) fully_read_event_id: Option<String>,
     pub(super) server_confirmed_read_event_id: Option<String>,
     pub(super) local_viewed_boundary: Option<LocalViewedBoundary>,
@@ -1055,6 +1122,9 @@ pub(super) struct TimelineActor {
         MatrixLiveTailRefreshCancellation,
         executor::JoinHandle<()>,
     )>,
+    /// A replacement waits for the running refresh's non-cancellable cache
+    /// commit. Retain only the latest start while it settles.
+    pub(super) deferred_live_tail_start: Option<(u64, u64, u16)>,
     pub(super) gap_work_task: Option<executor::JoinHandle<()>>,
     pub(super) gap_relay_settlement_task: Option<executor::JoinHandle<()>>,
     #[cfg(test)]
@@ -1087,39 +1157,61 @@ pub(super) struct TimelineActor {
 
 impl Drop for TimelineActor {
     fn drop(&mut self) {
-        if let Some(task) = self.relay_task.take() {
+        for task in self.take_abortable_children() {
             task.abort();
         }
-        if let Some(task) = self.relay_restart_task.take() {
-            task.abort();
-        }
-        for task in self.link_preview_fetches.values() {
-            task.abort();
-        }
-        for (_token, task) in self.reply_quote_tasks.values() {
-            task.abort();
-        }
-        for task in self.media_download_tasks.values() {
-            task.abort();
-        }
-        for task in self.reply_quote_thumbnail_tasks.values() {
-            task.abort();
-        }
-        if let Some(active) = self.pagination_task.take() {
-            active.task.abort();
-        }
-        if let Some(task) = self.gap_work_task.take() {
-            task.abort();
-        }
-        if let Some(task) = self.gap_relay_settlement_task.take() {
-            task.abort();
-        }
-        if let Some((_, cancellation, task)) = self.live_tail_refresh.take() {
+        if let Some((_, cancellation, _)) = self.live_tail_refresh.as_ref() {
+            // The SDK may already be committing cache changes. Its
+            // cancellation handle only interrupts the preceding network phase.
             cancellation.cancel();
-            drop(task);
         }
-        if let Some(task) = self.decrypt_retry_timeout_task.take() {
+    }
+}
+
+impl TimelineActor {
+    fn take_abortable_children(&mut self) -> Vec<executor::JoinHandle<()>> {
+        let mut tasks: Vec<_> = [
+            self.relay_task.take(),
+            self.relay_restart_task.take(),
+            self.pagination_task.take().map(|active| active.task),
+            self.gap_work_task.take(),
+            self.gap_relay_settlement_task.take(),
+            self.decrypt_retry_timeout_task.take(),
+            self.media_browser
+                .take()
+                .map(super::media_browser::MediaBrowser::into_task),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        tasks.extend(self.link_preview_fetches.drain().map(|(_, task)| task));
+        tasks.extend(self.reply_quote_tasks.drain().map(|(_, (_, task))| task));
+        tasks.extend(self.media_download_tasks.drain().map(|(_, task)| task));
+        tasks.extend(
+            self.reply_quote_thumbnail_tasks
+                .drain()
+                .map(|(_, task)| task),
+        );
+        tasks.extend(std::mem::take(&mut self.recovery_tick_tasks).into_values());
+        tasks
+    }
+
+    async fn settle_children(&mut self) {
+        // A live-tail worker reports its result here after leaving the SDK.
+        // Closing the receiver lets it finish even if the mailbox is full.
+        self.msg_rx.close();
+        self.control_rx.close();
+        let tasks = self.take_abortable_children();
+        for task in &tasks {
             task.abort();
+        }
+        if let Some((_, cancellation, task)) = self.live_tail_refresh.as_mut() {
+            cancellation.cancel();
+            let _ = task.await;
+            self.live_tail_refresh.take();
+        }
+        for task in tasks {
+            let _ = task.await;
         }
     }
 }
@@ -1324,20 +1416,12 @@ impl TimelineActor {
     /// #1259: the SDK learns a threaded read only from the sync echo of its receipt,
     /// which lands after the send success that asked for this refresh. Re-read a bounded
     /// number of times so the dot clears on its own instead of waiting for unrelated room
-    /// activity. The task ends when the actor is gone (its send fails) or the value cleared.
+    /// activity. A new read restarts the actor's single recheck deadline.
     fn schedule_thread_unread_recheck(&mut self, attempt: u32) {
         const MAX_ATTEMPTS: u32 = 10;
         const INTERVAL: std::time::Duration = std::time::Duration::from_millis(1_000);
-        if attempt > MAX_ATTEMPTS || !self.has_unread_thread_root() {
-            return;
-        }
-        let tx = self.msg_tx.clone();
-        executor::spawn(async move {
-            executor::sleep(INTERVAL).await;
-            let _ = tx
-                .send(TimelineActorMessage::RefreshThreadUnreadRetry { attempt })
-                .await;
-        });
+        self.thread_unread_recheck = (attempt <= MAX_ATTEMPTS && self.has_unread_thread_root())
+            .then(|| (attempt, executor::Instant::now() + INTERVAL));
     }
 
     /// #1259: whether any tracked thread root still reports unread replies.
@@ -1606,6 +1690,7 @@ impl TimelineActor {
         terminal_ingress: TimelineSendTerminalIngress,
         manager_tx: mpsc::Sender<TimelineMessage>,
         own_avatar_mxc_uri: Option<String>,
+        cold_room_read_boundary: super::cold_room::ColdRoomReadBoundary,
     ) -> TimelineActorHandle {
         let mut auxiliary_tasks: Vec<executor::JoinHandle<()>> = Vec::new();
 
@@ -2130,7 +2215,12 @@ impl TimelineActor {
                 .send(vec![AppAction::FullyReadMarkerUpdated {
                     room_id,
                     event_id: {
-                        initial_fully_read_event_id = super::room_fully_read_event_id(&room).await;
+                        let observed = super::room_fully_read_event_id(&room).await;
+                        initial_fully_read_event_id = super::cold_room::resume_read_marker(
+                            &navigation_items,
+                            cold_room_read_boundary.confirmed,
+                            observed,
+                        );
                         initial_fully_read_event_id.clone()
                     },
                 }])
@@ -2173,6 +2263,10 @@ impl TimelineActor {
         let (position_tx, position_rx) = watch::channel(Arc::new(
             TimelinePositionIndex::from_items(actor_generation, generation, &navigation_items),
         ));
+        let local_viewed_boundary = cold_room_read_boundary.viewed.map(|event_id| {
+            let position = position_tx.borrow().evidence(&event_id);
+            LocalViewedBoundary { event_id, position }
+        });
         let mut reply_quote_hydration =
             super::reply_quote_hydration::ReplyQuoteHydration::default();
         reply_quote_hydration.set_room_id(key.room_id());
@@ -2194,6 +2288,7 @@ impl TimelineActor {
             reply_quote_hydration.retain(root_event_id);
         }
         let mut actor = TimelineActor {
+            cold_room_fence: None,
             history_recovery: None,
             key: key.clone(),
             timeline,
@@ -2244,9 +2339,10 @@ impl TimelineActor {
             media_gallery_pagination: koushi_state::MediaGalleryPagination::Idle,
             media_browser: None,
             next_media_browser_serial: 0,
+            thread_unread_recheck: None,
             fully_read_event_id: initial_fully_read_event_id,
             server_confirmed_read_event_id: initial_server_confirmed_read_event_id,
-            local_viewed_boundary: None,
+            local_viewed_boundary,
             read_state_sync: TimelineReadStateSync::Synced,
             send_read_receipts,
             viewport_observation: TimelineViewportObservation::default(),
@@ -2286,6 +2382,7 @@ impl TimelineActor {
             live_tail_projection_correlation: TimelineGapProjectionCorrelation::default(),
             pending_live_tail_projection: None,
             live_tail_refresh: None,
+            deferred_live_tail_start: None,
             gap_work_task: None,
             gap_relay_settlement_task: None,
             #[cfg(test)]
@@ -2349,6 +2446,16 @@ impl TimelineActor {
         }
     }
     async fn run(mut self) {
+        let mut stop = self.cleanup_rx.clone();
+        tokio::select! {
+            biased;
+            _ = stop.wait_for(|state| state.shutdown_requested) => {}
+            _ = Box::pin(self.run_mailboxes()) => {}
+        }
+        Box::pin(self.settle_children()).await;
+    }
+
+    async fn run_mailboxes(&mut self) {
         // This must run only after `spawn` has returned the handle to the
         // manager. Publishing through the manager mailbox while construction
         // is still awaited can self-deadlock when that bounded mailbox is full.
@@ -2378,6 +2485,7 @@ impl TimelineActor {
                 self.dispatch_auto_key_requests(pending);
             }
             self.drain_thread_summary_projection_wakes();
+            let recheck = self.thread_unread_recheck;
             tokio::select! {
                 biased;
                 summary_projection = self.thread_summary_projection_rx.changed() => {
@@ -2400,6 +2508,18 @@ impl TimelineActor {
                 control = self.relay_control_rx.recv() => {
                     let Some(control) = control else { break };
                     self.handle_relay_control(control).await;
+                }
+                _ = async {
+                    if let Some((_, deadline)) = recheck {
+                        executor::sleep_until(deadline).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    if let Some((attempt, _)) = self.thread_unread_recheck.take() {
+                        Box::pin(self.refresh_thread_unread_counts(true)).await;
+                        self.schedule_thread_unread_recheck(attempt + 1);
+                    }
                 }
                 input = async {
                     // Fair selection within ordinary work. Cleanup/control stay
@@ -2428,6 +2548,7 @@ impl TimelineActor {
             }
             self.finish_ready_causal_projection_handoffs().await;
             self.maybe_refill_reset_room_cache().await;
+            self.report_cold_room_ready().await;
         }
     }
     async fn finish_ready_causal_projection_handoffs(&mut self) {
@@ -2439,6 +2560,42 @@ impl TimelineActor {
                 .await;
         }
     }
+
+    async fn report_cold_room_ready(&mut self) {
+        if self.pagination_task.is_some()
+            || self.gap_work_task.is_some()
+            || self.pending_gap_projection.is_some()
+            || self.gap_projection_correlation.is_pending()
+            || self.live_tail_refresh.is_some()
+            || self.decrypt_retry.pending.is_some()
+            || self.media_gallery_pagination == koushi_state::MediaGalleryPagination::Loading
+            || !self.media_download_tasks.is_empty()
+            || !self.reply_quote_thumbnail_tasks.is_empty()
+            || !self.link_preview_fetches.is_empty()
+        {
+            return;
+        }
+        if let Some(fence) = self.cold_room_fence.take() {
+            // The manager receives this after read reports sent by this actor,
+            // even when a newer navigation arrives on its priority lane.
+            let _ = self
+                .manager_tx
+                .send(TimelineMessage::ColdRoomReady {
+                    key: self.key.clone(),
+                    actor_generation: self.actor_generation,
+                    fence,
+                    read_boundary: super::cold_room::ColdRoomReadBoundary {
+                        confirmed: self.server_confirmed_read_event_id.clone(),
+                        viewed: self
+                            .local_viewed_boundary
+                            .as_ref()
+                            .map(|boundary| boundary.event_id.clone()),
+                    },
+                })
+                .await;
+        }
+    }
+
     fn handle_cleanup(&mut self, cleanup: TimelineActorCleanupState) {
         if cleanup.end_gap_demand_serial != self.last_end_gap_demand_cleanup_serial {
             self.last_end_gap_demand_cleanup_serial = cleanup.end_gap_demand_serial;
@@ -2447,11 +2604,7 @@ impl TimelineActor {
         }
         if cleanup.cancel_network_serial != self.last_cancel_network_cleanup_serial {
             self.last_cancel_network_cleanup_serial = cleanup.cancel_network_serial;
-            if let Some((current_generation, cancellation, _)) = self.live_tail_refresh.as_ref()
-                && *current_generation == cleanup.cancel_network_operation_generation
-            {
-                cancellation.cancel();
-            }
+            self.cancel_live_tail_start(cleanup.cancel_network_operation_generation);
         }
         let cleanup_request_id = RequestId {
             connection_id: RuntimeConnectionId(0),
@@ -2468,6 +2621,9 @@ impl TimelineActor {
     }
     async fn handle_msg(&mut self, msg: TimelineActorMessage) {
         match msg {
+            TimelineActorMessage::PrepareColdRoomRelease(fence) => {
+                self.cold_room_fence = Some(fence);
+            }
             TimelineActorMessage::StartLiveTailRefresh {
                 epoch,
                 operation_generation,
@@ -2479,11 +2635,7 @@ impl TimelineActor {
                 operation_generation,
                 acknowledged,
             } => {
-                if let Some((current_generation, cancellation, _)) = self.live_tail_refresh.as_ref()
-                    && *current_generation == operation_generation
-                {
-                    cancellation.cancel();
-                }
+                self.cancel_live_tail_start(operation_generation);
                 let _ = acknowledged.send(());
             }
             TimelineActorMessage::LiveTailRefreshFinished {
@@ -3229,10 +3381,6 @@ impl TimelineActor {
             TimelineActorMessage::RefreshThreadRootReactions => {
                 self.repaint_thread_root_reactions();
             }
-            TimelineActorMessage::RefreshThreadUnreadRetry { attempt } => {
-                Box::pin(self.refresh_thread_unread_counts(true)).await;
-                self.schedule_thread_unread_recheck(attempt + 1);
-            }
             TimelineActorMessage::ReplayInitialItems { cause_request_id } => {
                 self.handle_replay_initial_items(cause_request_id);
                 Box::pin(self.publish_current_canonical_activity()).await;
@@ -3375,3 +3523,6 @@ mod issue_1783_tests;
 #[cfg(test)]
 #[path = "actor/own_avatar_tests.rs"]
 mod own_avatar_tests;
+
+#[cfg(test)]
+mod shutdown_tests;

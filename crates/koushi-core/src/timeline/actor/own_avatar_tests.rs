@@ -135,6 +135,7 @@ async fn spawn_room_with_own_message(
         manager.terminal_ingress.clone(),
         manager.msg_tx.clone(),
         own_avatar_mxc_uri.map(str::to_owned),
+        Default::default(),
     )
     .await;
 

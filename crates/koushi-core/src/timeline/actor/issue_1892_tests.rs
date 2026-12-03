@@ -196,6 +196,7 @@ async fn a_repeated_viewport_observation_publishes_nothing() {
         manager.terminal_ingress.clone(),
         manager.msg_tx.clone(),
         None,
+        Default::default(),
     )
     .await;
 

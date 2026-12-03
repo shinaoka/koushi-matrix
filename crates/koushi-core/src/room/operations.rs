@@ -1394,6 +1394,8 @@ impl RoomActor {
         }
         match koushi_sdk::mark_room_as_read(session, &room_id, &event_id).await {
             Ok(()) => {
+                self.report_room_read_acknowledged(session, &room_id, &event_id)
+                    .await;
                 unread_trace::trace_mark_read(
                     "mark_read_success",
                     request_id.sequence,
@@ -1436,6 +1438,21 @@ impl RoomActor {
         }
     }
 
+    async fn report_room_read_acknowledged(
+        &self,
+        session: &Arc<MatrixClientSession>,
+        room_id: &str,
+        event_id: &str,
+    ) {
+        let binding = self.timeline_residency.borrow().clone();
+        if let Some(binding) = binding.filter(|binding| Arc::ptr_eq(session, &binding.session)) {
+            binding
+                .handle
+                .room_read_acknowledged(room_id.to_owned(), event_id.to_owned())
+                .await;
+        }
+    }
+
     pub(super) async fn handle_mark_room_and_threads_as_read(
         &self,
         request_id: RequestId,
@@ -1471,6 +1488,8 @@ impl RoomActor {
                 );
                 let mut actions = Vec::with_capacity(2);
                 if let Some(event_id) = &boundary_event_id {
+                    self.report_room_read_acknowledged(session, &room_id, event_id)
+                        .await;
                     actions.push(AppAction::FullyReadMarkerUpdated {
                         room_id: room_id.clone(),
                         event_id: Some(event_id.clone()),

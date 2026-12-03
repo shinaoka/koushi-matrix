@@ -154,6 +154,7 @@ async fn a_terminal_refusal_leaves_a_resendable_not_sent_row() {
         manager.terminal_ingress.clone(),
         manager.msg_tx.clone(),
         None,
+        Default::default(),
     )
     .await;
 
