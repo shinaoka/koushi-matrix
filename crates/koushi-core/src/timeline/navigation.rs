@@ -1036,6 +1036,20 @@ pub(super) struct PaginationCompletion {
     pub(super) focused_end_tail: Option<String>,
 }
 
+impl PaginationCompletion {
+    /// #2278: whether this page may claim the end, once the actor knows the
+    /// projection state. See [`settled_pagination_state`].
+    pub(super) fn settled(
+        mut self,
+        direction: PaginationDirection,
+        focused: bool,
+        end_confirmed: bool,
+    ) -> Self {
+        self.state = settled_pagination_state(self.state, direction, focused, end_confirmed);
+        self
+    }
+}
+
 fn backward_pagination_changed_oldest_edge(
     oldest_before: Option<&str>,
     oldest_after: Option<&str>,
@@ -1351,6 +1365,66 @@ impl TimelineActor {
                 tail,
             )],
         );
+    }
+    /// #2278: the completion to report. A forward end of an anchored key that
+    /// the projection has not confirmed is `Idle` (retryable) at most
+    /// [`ANCHORED_END_UNCONFIRMED_RETRY_CAP`] times in a row; after that it is
+    /// the explicit, terminal `Failed { Sdk }` and the unconfirmed end is
+    /// recorded as a privacy-safe diagnostic, mirrored to stderr, so the UI
+    /// stops asking and a report distinguishes a final row that never reached
+    /// the projection from one the SDK never returned.
+    pub(super) fn settle_pagination_completion(
+        &mut self,
+        direction: PaginationDirection,
+        completion: PaginationCompletion,
+    ) -> PaginationCompletion {
+        let focused = matches!(self.key.kind, TimelineKind::Focused { .. });
+        let confirmed = self.focused_live_tail.latched().is_some();
+        if confirmed {
+            self.unconfirmed_forward_ends = 0;
+        }
+        let unconfirmed_end = completion.state == PaginationState::EndReached
+            && direction == PaginationDirection::Forward
+            && focused
+            && !confirmed;
+        let mut settled = completion.settled(direction, focused, confirmed);
+        if unconfirmed_end {
+            self.unconfirmed_forward_ends = self.unconfirmed_forward_ends.saturating_add(1);
+            if self.unconfirmed_forward_ends > ANCHORED_END_UNCONFIRMED_RETRY_CAP {
+                // The final row the SDK reported may be present here while the
+                // projection never took it, or the SDK final-tail lookup may
+                // have returned no row at all.
+                let final_row = if self.focused_live_tail.pending().is_some() {
+                    "present_unprojected"
+                } else {
+                    "absent"
+                };
+                koushi_diagnostics::record_and_stderr(
+                    DiagnosticEvent::new(
+                        DiagnosticLevel::Warn,
+                        "core.timeline_pagination",
+                        "anchored_forward_end_unconfirmed",
+                    )
+                    .field(DiagnosticField::token(
+                        "outcome",
+                        "unconfirmed_end_terminal",
+                    ))
+                    .field(DiagnosticField::count(
+                        "attempts",
+                        u64::from(self.unconfirmed_forward_ends - 1),
+                    ))
+                    .field(DiagnosticField::token("final_row", final_row))
+                    .field(DiagnosticField::token(
+                        "timeline_kind",
+                        timeline_key_trace_kind(&self.key),
+                    )),
+                );
+                settled.state = PaginationState::Failed {
+                    kind: TimelineFailureKind::Sdk,
+                };
+            }
+        }
+        settled
     }
     pub(super) fn emit_pagination_completion(
         &self,
@@ -2233,6 +2307,33 @@ where
         Ok(Ok(false)) => PaginationAttempt::Idle,
         Ok(Err(err)) => PaginationAttempt::Failed(classify_pagination_error(&err)),
         Err(_) => PaginationAttempt::Failed(TimelineFailureKind::Timeout),
+    }
+}
+
+/// #2278: how many consecutive unconfirmed anchored forward ends are reported
+/// `Idle` (so the caller paginates again) before the explicit failure.
+pub(super) const ANCHORED_END_UNCONFIRMED_RETRY_CAP: u32 = 3;
+
+/// #2278: the state a finished page reports. A forward page of an anchored
+/// (`Focused`) key exhausts the SDK's event-focused cache before the view is
+/// necessarily live, so `EndReached` alone cannot claim the end: it needs the
+/// final page's newest row in the projection (`end_confirmed`). Below that the
+/// page is `Idle`, so the caller paginates again instead of ending the view one
+/// row short of live with no diff that could ever carry that row.
+pub(super) fn settled_pagination_state(
+    state: PaginationState,
+    direction: PaginationDirection,
+    focused: bool,
+    end_confirmed: bool,
+) -> PaginationState {
+    if state == PaginationState::EndReached
+        && direction == PaginationDirection::Forward
+        && focused
+        && !end_confirmed
+    {
+        PaginationState::Idle
+    } else {
+        state
     }
 }
 

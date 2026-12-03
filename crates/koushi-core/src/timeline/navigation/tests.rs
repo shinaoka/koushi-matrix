@@ -75,7 +75,7 @@ use super::{
     align_read_marker_display_to_display_rows, backward_pagination_changed_oldest_edge,
     bounded_paginate_with, derive_timeline_navigation_snapshot,
     derive_timeline_navigation_snapshot_with_read_state, emit_initial_items_for_generation,
-    receive_navigation_projection, replay_initial_items_window,
+    receive_navigation_projection, replay_initial_items_window, settled_pagination_state,
     should_hydrate_empty_initial_room_timeline, timeline_unread_consistency_diagnostic_event,
 };
 
@@ -3547,4 +3547,66 @@ async fn bounded_pagination_times_out_to_a_retryable_failure() {
         .await,
         PaginationAttempt::Idle
     ));
+}
+
+/// #2278: exhausting the SDK's event-focused cache is not the end of the
+/// anchored view; the end is only claimed once the final page's newest row is
+/// in the projection. Unconfirmed, the page stays retryable so the batch that
+/// projects that row can still arrive.
+#[test]
+fn focused_forward_end_requires_the_projected_final_row() {
+    // The regression: an unconfirmed forward end used to report `EndReached`,
+    // which ended the view one row short of live with no diff to carry it.
+    assert_eq!(
+        settled_pagination_state(
+            PaginationState::EndReached,
+            PaginationDirection::Forward,
+            true,
+            false,
+        ),
+        PaginationState::Idle,
+    );
+    // Confirmed by the projection: the end is the end.
+    assert_eq!(
+        settled_pagination_state(
+            PaginationState::EndReached,
+            PaginationDirection::Forward,
+            true,
+            true,
+        ),
+        PaginationState::EndReached,
+    );
+    // The live key has no event-focused cache, so its forward end needs no row.
+    assert_eq!(
+        settled_pagination_state(
+            PaginationState::EndReached,
+            PaginationDirection::Forward,
+            false,
+            false,
+        ),
+        PaginationState::EndReached,
+    );
+    // Backward pages prove themselves by the row they add, not by the end.
+    assert_eq!(
+        settled_pagination_state(
+            PaginationState::EndReached,
+            PaginationDirection::Backward,
+            true,
+            false,
+        ),
+        PaginationState::EndReached,
+    );
+    // Everything else keeps its own state.
+    for state in [
+        PaginationState::Idle,
+        PaginationState::Paginating,
+        PaginationState::Failed {
+            kind: TimelineFailureKind::Timeout,
+        },
+    ] {
+        assert_eq!(
+            settled_pagination_state(state, PaginationDirection::Forward, true, false),
+            state,
+        );
+    }
 }

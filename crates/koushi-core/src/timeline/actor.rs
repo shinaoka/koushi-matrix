@@ -1097,6 +1097,9 @@ pub(super) struct TimelineActor {
     /// coalesced emission; it runs at the end of the loop once the restore has
     /// flushed.
     pub(super) pagination_task: Option<ActivePaginationTask>,
+    /// #2278: consecutive anchored forward ends reported `Idle` because the
+    /// projection did not hold the final row; reset once the tail latches.
+    pub(super) unconfirmed_forward_ends: u32,
     /// #1676: retained event-focused cache of a `Focused` actor.
     pub(super) focused_cache: Option<matrix_sdk::event_cache::EventFocusedCache>,
     /// #1676: the anchored view's live-tail latch for this actor generation.
@@ -2369,6 +2372,7 @@ impl TimelineActor {
             reply_quote_hydration,
             reply_quote_refresh: HashSet::new(),
             pagination_task: None,
+            unconfirmed_forward_ends: 0,
             focused_cache: None,
             focused_live_tail: super::focused_live_tail::FocusedLiveTail::default(),
             cache_reset_refill_pending: false,
@@ -2810,11 +2814,17 @@ impl TimelineActor {
                 {
                     self.pagination_task = None;
                     let focused_end_tail = completion.focused_end_tail.clone();
-                    self.emit_pagination_completion(request_id, direction, completion);
                     if let Some(tail) = focused_end_tail {
                         self.focused_live_tail.expect(tail);
-                        self.emit_focused_live_tail_if_committed();
                     }
+                    self.emit_focused_live_tail_if_committed();
+                    // #2278: the forward end of an anchored key is only the end
+                    // once the projection holds the final page's newest row;
+                    // `commit` above latches exactly then. Below that the page
+                    // stays retryable (`Idle`) a bounded number of times, then
+                    // fails explicitly (`settle_pagination_completion`).
+                    let completion = self.settle_pagination_completion(direction, completion);
+                    self.emit_pagination_completion(request_id, direction, completion);
                     Box::pin(self.start_pending_timeline_gap_inspection()).await;
                 }
             }
@@ -3503,6 +3513,10 @@ mod issue_1892_tests;
 #[cfg(test)]
 #[path = "actor/issue_2135_tests.rs"]
 mod issue_2135_tests;
+
+#[cfg(test)]
+#[path = "actor/issue_2278_tests.rs"]
+mod issue_2278_tests;
 
 #[cfg(test)]
 #[path = "actor/issue_2194_tests.rs"]
