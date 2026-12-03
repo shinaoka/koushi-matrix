@@ -74,6 +74,38 @@ test("an aggregate run names the scenario whose progress token was observed", ()
   );
 });
 
+// #2280: the anchored / `reply` stage the nightly aggregate keeps failing on.
+const anchoredProgressBeforeFailure =
+  "b_reply_sent=ok\nreply=ok\nreply_quote=ok\nreply_quote_jump=ok\n";
+const anchoredFailure =
+  "Headless core QA failed: reply quote jump: timed out waiting for the reply quote jump\n";
+
+test("an aggregate anchored failure names the reply scenario and its next token", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-qa-artifacts-test-"));
+  const label = "core-all";
+  const paths = artifactPaths(directory, label);
+  try {
+    const coordinate = writeFailedQaCoordinate({
+      directory,
+      label,
+      scenario: "all",
+      stdout: anchoredProgressBeforeFailure,
+      stderr: anchoredFailure,
+      validate: validatePrivateData
+    });
+    assert.equal(
+      coordinate,
+      "Headless core QA failed: reply quote jump: " +
+        "scenario=reply " +
+        "expected=anchored_forward_live_end=ok " +
+        "observed=reply_quote_jump=ok"
+    );
+    assert.equal(readFileSync(paths.stderr, "utf8"), `${coordinate}\n`);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("an unparseable or leaky failure line contributes no raw text", () => {
   const line = failureCoordinate({
     scenario: "all",
