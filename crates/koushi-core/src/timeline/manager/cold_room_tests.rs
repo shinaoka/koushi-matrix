@@ -69,7 +69,6 @@ async fn residency(control: &mpsc::Sender<TimelineManagerControl>) -> TimelineRe
     control
         .send(TimelineManagerControl::ResidencyDiagnostics { response })
         .await
-        .ok()
         .expect("manager accepts the residency query");
     result
         .await
@@ -129,7 +128,6 @@ async fn acknowledge_room_command(
             acknowledged,
         })
         .await
-        .ok()
         .expect("submit the RoomActor acknowledgement");
     tokio::time::timeout(Duration::from_secs(3), acceptance)
         .await
@@ -157,7 +155,7 @@ async fn committed_room_switch_releases_cold_history_and_reentry_builds_a_fresh_
                 events
                     .text_msg(format!("Synthetic history {index}"))
                     .room(room)
-                    .event_id(&event_id(room_index, index))
+                    .event_id(event_id(room_index, index))
                     .into_raw_sync(),
             );
         }
@@ -230,7 +228,6 @@ async fn committed_room_switch_releases_cold_history_and_reentry_builds_a_fresh_
             event_id: read_boundary.to_string(),
         }))
         .await
-        .ok()
         .expect("admit an explicit read without a viewport correlation");
     let read = tokio::time::timeout(Duration::from_secs(3), reads.recv())
         .await
@@ -247,7 +244,6 @@ async fn committed_room_switch_releases_cold_history_and_reentry_builds_a_fresh_
                     response,
                 })
                 .await
-                .ok()
                 .expect("manager accepts probe");
             if answer.await.expect("manager checks Ready fence") {
                 break;
@@ -317,7 +313,6 @@ async fn committed_room_switch_releases_cold_history_and_reentry_builds_a_fresh_
     control
         .send(TimelineManagerControl::Shutdown { acknowledged })
         .await
-        .ok()
         .expect("manager accepts shutdown");
     finished.await.expect("manager shuts down");
     actor.await.expect("manager joins");
