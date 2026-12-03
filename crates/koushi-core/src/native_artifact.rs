@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{HashMap, HashSet, hash_map::Entry},
     fmt,
     path::PathBuf,
     sync::Mutex,
@@ -11,8 +11,23 @@ use koushi_protocol::ids::RequestId;
 pub enum NativeArtifactKind {
     RoomKeyExportDestination,
     RoomKeyImportSource,
+    /// Room keys the desktop adapter extracted from another local Matrix app
+    /// and staged itself in a private temporary file (#1871). Kept apart from
+    /// [`Self::RoomKeyImportSource`], which is a file the user picked: nobody
+    /// asked for this one, so a rejected command deletes it instead of handing
+    /// it back (#1879).
+    MigratedRoomKeysStaging,
     RecoveryKeyDestination,
     HistoryExportDirectory,
+}
+
+impl NativeArtifactKind {
+    /// Whether an artifact of this kind that no handler consumed holds plaintext
+    /// key material the owner staged itself. Such a file must be deleted when the
+    /// command is rejected; a user-picked path must never be.
+    fn deletes_itself_when_rejected(self) -> bool {
+        matches!(self, Self::MigratedRoomKeysStaging)
+    }
 }
 
 impl fmt::Display for NativeArtifactKind {
@@ -20,6 +35,7 @@ impl fmt::Display for NativeArtifactKind {
         f.write_str(match self {
             Self::RoomKeyExportDestination => "room_key_export_destination",
             Self::RoomKeyImportSource => "room_key_import_source",
+            Self::MigratedRoomKeysStaging => "migrated_room_keys_staging",
             Self::RecoveryKeyDestination => "recovery_key_destination",
             Self::HistoryExportDirectory => "history_export_directory",
         })
@@ -49,6 +65,14 @@ pub trait NativeArtifactPort: Send + Sync {
         kind: NativeArtifactKind,
     ) -> Result<PathBuf, NativeArtifactError>;
     fn unregister(&self, request_id: RequestId, kind: NativeArtifactKind);
+
+    /// Takes the record that Core handed this exact artifact back un-consumed,
+    /// which means the command was rejected before any handler could take it.
+    /// Adapters whose artifact is plaintext staging they wrote themselves use
+    /// this to report the rejection instead of an admission (#1879).
+    fn take_rejection(&self, _request_id: RequestId, _kind: NativeArtifactKind) -> bool {
+        false
+    }
 }
 
 #[derive(Default)]
@@ -79,6 +103,10 @@ impl NativeArtifactPort for RejectingNativeArtifactPort {
 /// Paths are only retained until the exact request/kind is consumed or removed.
 pub struct NativeArtifactRegistry {
     entries: Mutex<HashMap<(RequestId, NativeArtifactKind), PathBuf>>,
+    /// Request/kind pairs whose staging file a rejection deleted. Kept apart
+    /// from `entries` (never locked together) so a reader cannot observe a
+    /// half-handled rejection.
+    rejected: Mutex<HashSet<(RequestId, NativeArtifactKind)>>,
 }
 
 impl fmt::Debug for NativeArtifactRegistry {
@@ -101,6 +129,7 @@ impl Default for NativeArtifactRegistry {
     fn default() -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),
+            rejected: Mutex::new(HashSet::new()),
         }
     }
 }
@@ -148,10 +177,32 @@ impl NativeArtifactPort for NativeArtifactRegistry {
     }
 
     fn unregister(&self, request_id: RequestId, kind: NativeArtifactKind) {
-        self.entries
+        let released = self
+            .entries
             .lock()
             .expect("native artifact registry lock")
             .remove(&(request_id, kind));
+        let Some(path) = released else {
+            return;
+        };
+        if !kind.deletes_itself_when_rejected() {
+            return;
+        }
+        // #1879: the command will never consume this staging file, and it is the
+        // only plaintext copy of those room keys. Deleting it here is what makes
+        // a rejected import safe; the age-based sweep stays as a crash backstop.
+        let _ = std::fs::remove_file(path);
+        self.rejected
+            .lock()
+            .expect("native artifact registry lock")
+            .insert((request_id, kind));
+    }
+
+    fn take_rejection(&self, request_id: RequestId, kind: NativeArtifactKind) -> bool {
+        self.rejected
+            .lock()
+            .expect("native artifact registry lock")
+            .remove(&(request_id, kind))
     }
 }
 
@@ -195,6 +246,55 @@ mod tests {
             registry.take(id, NativeArtifactKind::RoomKeyExportDestination),
             Err(NativeArtifactError::Missing)
         );
+    }
+
+    /// A staging file the adapter wrote itself is plaintext key material nobody
+    /// will consume after a rejection, so the rejection deletes it (#1879).
+    #[test]
+    fn a_rejected_staging_artifact_is_deleted_and_recorded() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let staging = directory.path().join("staged-keys.json");
+        std::fs::write(&staging, b"{\"version\":1,\"keys\":[]}").expect("staging file");
+        let registry = NativeArtifactRegistry::new();
+        let id = request(1);
+        registry
+            .register(
+                id,
+                NativeArtifactKind::MigratedRoomKeysStaging,
+                staging.clone(),
+            )
+            .unwrap();
+
+        registry.unregister(id, NativeArtifactKind::MigratedRoomKeysStaging);
+
+        assert!(!staging.exists(), "a rejected staging file must be deleted");
+        assert!(registry.is_empty());
+        assert!(registry.take_rejection(id, NativeArtifactKind::MigratedRoomKeysStaging));
+        // Taking it reports the rejection once.
+        assert!(!registry.take_rejection(id, NativeArtifactKind::MigratedRoomKeysStaging));
+    }
+
+    /// A path the user picked for a manual import belongs to the user: a
+    /// rejection releases the registration and must not delete the file.
+    #[test]
+    fn a_rejected_user_picked_path_is_never_deleted() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let picked = directory.path().join("user-export.txt");
+        std::fs::write(&picked, b"user file").expect("picked file");
+        let registry = NativeArtifactRegistry::new();
+        let id = request(1);
+        registry
+            .register(id, NativeArtifactKind::RoomKeyImportSource, picked.clone())
+            .unwrap();
+
+        registry.unregister(id, NativeArtifactKind::RoomKeyImportSource);
+
+        assert!(
+            picked.exists(),
+            "a user-picked file must survive a rejection"
+        );
+        assert!(registry.is_empty());
+        assert!(!registry.take_rejection(id, NativeArtifactKind::RoomKeyImportSource));
     }
 
     #[test]

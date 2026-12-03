@@ -75,6 +75,56 @@ async fn rejected_recovery_key_save_releases_its_destination() {
     runtime.shutdown().await;
 }
 
+#[tokio::test]
+async fn rejected_migrated_key_import_deletes_its_staging_file() {
+    // #1879: the desktop adapter stages plaintext room keys in the temporary
+    // directory itself. A session that is not ready rejects the command before
+    // any handler can take the file, so the rejection has to delete it and the
+    // adapter has to be able to see that the import never started.
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let staging_dir = tempfile::tempdir().expect("staging dir");
+    let staging = staging_dir
+        .path()
+        .join("koushi-migrated-keys-rejected.json");
+    std::fs::write(&staging, b"{\"version\":1,\"keys\":[]}").expect("staging file");
+    let registry = Arc::new(NativeArtifactRegistry::new());
+    let runtime = CoreRuntime::start_with_data_dir_and_native_artifact_port(
+        data_dir.path().to_path_buf(),
+        registry.clone(),
+    );
+    let connection = runtime.attach();
+    let request_id = connection.next_request_id();
+    connection
+        .register_native_artifact(
+            request_id,
+            NativeArtifactKind::MigratedRoomKeysStaging,
+            staging.clone(),
+        )
+        .expect("register path");
+
+    connection
+        .command_with_admission(CoreCommand::Account(
+            AccountCommand::ImportMigratedRoomKeys { request_id },
+        ))
+        .await
+        .expect("local command admission");
+
+    assert!(
+        !staging.exists(),
+        "a rejected import must not strand plaintext keys in the temporary directory"
+    );
+    assert!(registry.is_empty());
+    assert!(
+        connection.take_native_artifact_rejection(
+            request_id,
+            NativeArtifactKind::MigratedRoomKeysStaging
+        ),
+        "the adapter must be able to tell a rejected import from an admitted one"
+    );
+    drop(connection);
+    runtime.shutdown().await;
+}
+
 const ROOM: &str = "!history:example.invalid";
 
 fn export_command(request_id: koushi_protocol::ids::RequestId) -> CoreCommand {

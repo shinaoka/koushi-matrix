@@ -31,7 +31,9 @@ pub async fn migration_import_element_desktop(
     let staged = migration::stage_element_desktop()
         .await
         .map_err(|error| error.to_string())?;
-    submit_staged_room_keys(request_id, staged, &app, state.inner()).await
+    let admission = import_staged_keys(state.inner(), request_id, &staged).await?;
+    update_qa_window_title_from_state(&app, state.inner()).await;
+    Ok(admission)
 }
 
 /// Keys staged for Core, plus the admission the import command returned.
@@ -43,37 +45,57 @@ pub struct MigrationImportAdmission {
     pub(crate) staged_rooms: u64,
 }
 
-async fn submit_staged_room_keys(
-    request_id: koushi_protocol::RequestId,
-    staged: migration::StagedRoomKeys,
-    app: &AppHandle,
+pub(super) async fn import_staged_keys(
     state: &CoreRuntimeState,
+    request_id: koushi_protocol::RequestId,
+    staged: &migration::StagedRoomKeys,
 ) -> Result<MigrationImportAdmission, String> {
-    let admission = match submit_core_command_with_native_artifact_path(
-        state,
-        request_id,
-        NativeArtifactKind::RoomKeyImportSource,
-        staged.path.clone(),
-        build_import_migrated_room_keys_command(request_id),
+    let command_handle = command_handle_for_request(state, request_id)
+        .await
+        .map_err(|error| {
+            // Core never saw the command, so it will not delete the file either.
+            discard_staging(staged);
+            error
+        })?;
+    let submitted = tokio::time::timeout(
+        CORE_COMMAND_SUBMIT_TIMEOUT,
+        command_handle.command_with_native_artifact_and_admission(
+            build_import_migrated_room_keys_command(request_id),
+            NativeArtifactKind::MigratedRoomKeysStaging,
+            staged.path.clone(),
+        ),
     )
-    .await
-    {
-        Ok(admission) => admission,
-        Err(error) => {
-            discard_staging(&staged);
-            return Err(error);
+    .await;
+    // #1879: Core hands the artifact back when it rejects the command before a
+    // handler can take it — a session that is not ready rejects at admission.
+    // The import never started and the staging file is already deleted, so the
+    // rejected command must fail instead of returning an admission.
+    let rejected = command_handle
+        .take_native_artifact_rejection(request_id, NativeArtifactKind::MigratedRoomKeysStaging);
+    let admission = match submitted {
+        Ok(Ok(admission)) => admission,
+        Ok(Err(error)) => {
+            discard_staging(staged);
+            return Err(format!("command submit failed: {error}"));
+        }
+        Err(_) => {
+            discard_staging(staged);
+            return Err("command submit timed out".to_owned());
         }
     };
-    update_qa_window_title_from_state(app, state).await;
+    if rejected {
+        return Err(migration::MigrationError::Rejected.to_string());
+    }
     Ok(MigrationImportAdmission {
-        admission,
+        admission: FrontendCommandAdmission::from_core(admission),
         staged_keys: staged.keys,
         staged_rooms: staged.rooms,
     })
 }
 
-/// Core deletes the staging file after the import; this runs only when the
-/// command never reached Core.
+/// Core deletes the staging file after the import, and when it rejects the
+/// command before a handler takes it; this runs only when the command never
+/// reached Core at all.
 fn discard_staging(staged: &migration::StagedRoomKeys) {
     let _ = std::fs::remove_file(&staged.path);
 }

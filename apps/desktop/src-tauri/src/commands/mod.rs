@@ -71,6 +71,9 @@ pub(crate) fn next_transaction_id(prefix: &str) -> String {
 }
 
 #[cfg(test)]
+mod migration_tests;
+
+#[cfg(test)]
 mod transaction_id_tests {
     use super::next_transaction_id;
 

@@ -626,11 +626,13 @@ fn room_key_file_transfer_summaries_are_private_data_free() {
     let import_summary = RoomKeyImportSummary {
         imported_count: 1,
         total_count: 1,
+        imported_rooms: 1,
     };
 
     assert_eq!(export_summary.exported_sessions, None);
     assert_eq!(import_summary.imported_count, 1);
     assert_eq!(import_summary.total_count, 1);
+    assert_eq!(import_summary.imported_rooms, 1);
     assert!(!format!("{export_summary:?}").contains("MEGOLM"));
     assert!(!format!("{import_summary:?}").contains("MEGOLM"));
 }

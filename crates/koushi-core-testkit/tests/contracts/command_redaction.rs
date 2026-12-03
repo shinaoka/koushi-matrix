@@ -417,6 +417,10 @@ fn room_key_file_transfer_commands_are_correlated_ready_gated_and_path_free() {
                 passphrase: AuthSecret::new(transfer_phrase),
             },
         }),
+        // #1879: the local-app migration import carries no path and no
+        // passphrase at all — the adapter stages the keys and Core reads the
+        // file — so it must be gated like the other two and stay path-free.
+        CoreCommand::Account(AccountCommand::ImportMigratedRoomKeys { request_id }),
     ];
 
     for command in commands {
@@ -426,7 +430,15 @@ fn room_key_file_transfer_commands_are_correlated_ready_gated_and_path_free() {
         assert!(!debug.contains(transfer_phrase), "{debug}");
         assert!(!debug.contains("destination_path"), "{debug}");
         assert!(!debug.contains("source_path"), "{debug}");
-        assert!(debug.contains("AuthSecret(..)"), "{debug}");
+        // The migrated import has no passphrase of its own to redact.
+        if matches!(
+            command,
+            CoreCommand::Account(
+                AccountCommand::ExportRoomKeys { .. } | AccountCommand::ImportRoomKeys { .. }
+            )
+        ) {
+            assert!(debug.contains("AuthSecret(..)"), "{debug}");
+        }
     }
 }
 

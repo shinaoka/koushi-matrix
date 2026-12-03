@@ -895,6 +895,52 @@ async fn e2ee_trust_commands_without_session_emit_session_required() {
     }
 }
 
+/// #1879: a migrated key import whose staged file is not registered cannot
+/// import anything, and the request has to settle as a failure rather than stay
+/// in `Importing`. The desktop adapter only gets an admission when this does not
+/// happen; this covers the handler's own contract.
+#[tokio::test]
+async fn a_migrated_key_import_without_its_staging_file_fails_the_request() {
+    let cred_dir = tempdir().expect("tempdir");
+    let data_dir = tempdir().expect("tempdir");
+    let (handle, mut action_rx, mut event_rx) =
+        spawn_actor_with_dirs(cred_dir.path(), data_dir.path());
+
+    let request_id = test_request_id();
+    assert!(
+        handle
+            .send(AccountMessage::Command(
+                AccountCommand::ImportMigratedRoomKeys { request_id }
+            ))
+            .await
+    );
+
+    let actions = action_rx.recv().await.expect("import failure action batch");
+    assert_eq!(
+        actions,
+        vec![AppAction::RoomKeyImportFailed {
+            request_id: request_id.sequence,
+            kind: koushi_state::TrustOperationFailureKind::Sdk,
+        }]
+    );
+
+    match event_rx.recv().await.expect("event") {
+        CoreEvent::OperationFailed {
+            request_id: ev_id,
+            failure,
+        } => {
+            assert_eq!(ev_id, request_id);
+            assert_eq!(
+                failure,
+                CoreFailure::AccountOperationFailed {
+                    kind: AuthFailureKind::Sdk,
+                }
+            );
+        }
+        other => panic!("expected OperationFailed(AccountOperationFailed), got {other:?}"),
+    }
+}
+
 #[test]
 fn e2ee_trust_error_classification_is_kind_only() {
     assert_eq!(

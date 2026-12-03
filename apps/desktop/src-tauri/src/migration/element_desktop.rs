@@ -10,6 +10,7 @@ use super::MigrationElementDesktop;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use std::{
+    future::Future,
     net::Ipv4Addr,
     path::Path,
     time::{Duration, Instant},
@@ -47,6 +48,36 @@ const EXPORT_DEADLINE: Duration = Duration::from_secs(90);
 const QUIT_DEADLINE: Duration = Duration::from_secs(10);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// One quit/export/launch sequence at a time. Two windows importing at once
+/// would interleave them — one relaunching Element while the other has just
+/// asked it to quit — and can leave the user's app closed (#1879).
+static EXPORT_IN_FLIGHT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Bounded polling for the process to appear or disappear. Element is never
+/// force-killed, so every wait is a deadline plus an interval; both are
+/// parameters so a test does not sleep for ten seconds.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Wait {
+    deadline: Duration,
+    interval: Duration,
+}
+
+const QUIT_WAIT: Wait = Wait {
+    deadline: QUIT_DEADLINE,
+    interval: POLL_INTERVAL,
+};
+
+#[cfg(test)]
+impl Wait {
+    /// The same polling shape without the ten-second deadline.
+    pub(super) const fn short() -> Self {
+        Self {
+            deadline: Duration::from_millis(50),
+            interval: Duration::from_millis(1),
+        }
+    }
+}
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -187,57 +218,165 @@ fn is_running() -> bool {
 }
 
 pub(super) async fn export_room_keys() -> Result<Vec<Value>, ElementDesktopError> {
-    if !cfg!(target_os = "macos") || !Path::new(BUNDLE).is_file() {
+    with_relaunched_element(&MacElement, QUIT_WAIT, |port| {
+        export_from_devtools(port, EXPORT_DEADLINE)
+    })
+    .await
+}
+
+/// What the quit/launch sequence needs from Element itself. Split from the CDP
+/// conversation so the bookkeeping around the export — quit, restore, relaunch
+/// — is testable without an Element installation (#1879).
+pub(super) trait ElementHost {
+    fn installed(&self) -> bool;
+    fn is_running(&self) -> bool;
+    /// Asks the running app to quit; `false` when the request could not be issued
+    /// at all.
+    async fn request_quit(&self) -> bool;
+    /// Starts the app the way the user had it; `false` when the launcher
+    /// reported failure.
+    async fn open(&self) -> bool;
+    /// Starts the app with a DevTools port; `false` when the spawn failed.
+    async fn launch_with_devtools(&self, port: u16) -> bool;
+    async fn free_port(&self) -> Option<u16>;
+}
+
+struct MacElement;
+
+impl ElementHost for MacElement {
+    fn installed(&self) -> bool {
+        cfg!(target_os = "macos") && Path::new(BUNDLE).is_file()
+    }
+
+    fn is_running(&self) -> bool {
+        is_running()
+    }
+
+    async fn request_quit(&self) -> bool {
+        tokio::process::Command::new("osascript")
+            .args(["-e", "tell application \"Element\" to quit"])
+            .output()
+            .await
+            .is_ok_and(|output| output.status.success())
+    }
+
+    async fn open(&self) -> bool {
+        tokio::process::Command::new("open")
+            .args(["-a", "Element"])
+            .status()
+            .await
+            .is_ok_and(|status| status.success())
+    }
+
+    async fn launch_with_devtools(&self, port: u16) -> bool {
+        tokio::process::Command::new(BUNDLE)
+            .arg(format!("--remote-debugging-port={port}"))
+            .spawn()
+            .is_ok()
+    }
+
+    async fn free_port(&self) -> Option<u16> {
+        free_port().await
+    }
+}
+
+/// Runs `export` against an Element that holds a debugging port, and puts the
+/// app back exactly as it was found — on every path that already returns an
+/// error too (#1879).
+pub(super) async fn with_relaunched_element<H, F, Fut>(
+    host: &H,
+    wait: Wait,
+    export: F,
+) -> Result<Vec<Value>, ElementDesktopError>
+where
+    H: ElementHost + ?Sized,
+    F: FnOnce(u16) -> Fut,
+    Fut: Future<Output = Result<Vec<Value>, ElementDesktopError>>,
+{
+    let _single_flight = EXPORT_IN_FLIGHT.lock().await;
+    if !host.installed() {
         return Err(ElementDesktopError::NotInstalled);
     }
     // The debugging port only exists on a started instance, so a running
     // Element has to go first; it comes back open once the export is done.
-    let was_running = is_running();
+    let was_running = host.is_running();
     if was_running {
-        quit().await?;
+        quit(host, wait).await?;
     }
-    let port = free_port().await.ok_or(ElementDesktopError::LaunchFailed)?;
-    let _element = tokio::process::Command::new(BUNDLE)
-        .arg(format!("--remote-debugging-port={port}"))
-        .spawn()
-        .map_err(|_| ElementDesktopError::LaunchFailed)?;
-    let keys = export_from_devtools(port, EXPORT_DEADLINE).await;
+    let Some(port) = host.free_port().await else {
+        // Element was quit to free the port and no port could be taken.
+        restore(host, wait, was_running).await;
+        return Err(ElementDesktopError::LaunchFailed);
+    };
+    if !host.launch_with_devtools(port).await {
+        restore(host, wait, was_running).await;
+        return Err(ElementDesktopError::LaunchFailed);
+    }
+    let keys = export(port).await;
     // Close the port again even when the export failed.
-    let _ = quit().await;
+    let quit_result = quit(host, wait).await;
+    // #1879: this result used to be dropped, so an Element that ignored the quit
+    // request read as a successful import. A quit that did not complete leaves
+    // Element running on the debugging port, and relaunching would only start a
+    // second instance: report it and stop.
+    quit_result?;
     if was_running {
-        relaunch().await;
+        // Reopening the user's Element is part of the job: an export cannot be
+        // handed over from a window that closed their app. This failure wins over
+        // an export error because it is the one the user has to act on.
+        relaunch(host, wait).await?;
     }
     keys
 }
 
-async fn quit() -> Result<(), ElementDesktopError> {
-    let _ = tokio::process::Command::new("osascript")
-        .args(["-e", "tell application \"Element\" to quit"])
-        .output()
-        .await;
-    let deadline = Instant::now() + QUIT_DEADLINE;
-    while is_running() {
-        if Instant::now() >= deadline {
-            // Never force-kill: an unanswered quit is reported, not escalated.
-            return Err(ElementDesktopError::QuitFailed);
-        }
-        tokio::time::sleep(POLL_INTERVAL).await;
+async fn quit<H: ElementHost + ?Sized>(host: &H, wait: Wait) -> Result<(), ElementDesktopError> {
+    // TODO(#1879): closing a page is not closing the app, and an app that keeps
+    // running is only reported, never escalated. The termination path — and the
+    // entitlements it needs on macOS — has to be decided on a machine that has
+    // Element installed.
+    if !host.request_quit().await {
+        return Err(ElementDesktopError::QuitFailed);
+    }
+    if !wait_until(wait, || !host.is_running()).await {
+        // Never force-kill: an unanswered quit is reported, not escalated.
+        return Err(ElementDesktopError::QuitFailed);
     }
     Ok(())
 }
 
-async fn relaunch() {
-    let _ = tokio::process::Command::new("open")
-        .args(["-a", "Element"])
-        .status()
-        .await;
-    let deadline = Instant::now() + QUIT_DEADLINE;
-    while !is_running() {
-        if Instant::now() >= deadline {
-            return;
-        }
-        tokio::time::sleep(POLL_INTERVAL).await;
+async fn relaunch<H: ElementHost + ?Sized>(
+    host: &H,
+    wait: Wait,
+) -> Result<(), ElementDesktopError> {
+    // Both launcher failures are reported: a non-zero `open` status, and a
+    // process that never appears afterwards (#1879).
+    if !host.open().await {
+        return Err(ElementDesktopError::LaunchFailed);
     }
+    if !wait_until(wait, || host.is_running()).await {
+        return Err(ElementDesktopError::LaunchFailed);
+    }
+    Ok(())
+}
+
+/// Best-effort restore on a path that already returns an error of its own: that
+/// error says why, and Element was only quit to free the port.
+async fn restore<H: ElementHost + ?Sized>(host: &H, wait: Wait, was_running: bool) {
+    if was_running {
+        let _ = relaunch(host, wait).await;
+    }
+}
+
+/// Polls `condition` until it holds; `false` means the deadline passed first.
+async fn wait_until(wait: Wait, mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + wait.deadline;
+    while !condition() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(wait.interval).await;
+    }
+    true
 }
 
 /// Binds port 0 for the debugging port: the OS hands out an ephemeral port from
