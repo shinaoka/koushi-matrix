@@ -244,9 +244,14 @@ is the single source for which automation runs each scenario:
   umbrella `nightly-qa` label; the title is only a readable summary. A
   recurrence that scrapes a different failure stage therefore comments on the
   same issue instead of filing another one, and a recurrence after closure
-  reopens it. Each passing run is recorded on the open issue, which closes
-  after three consecutive passes once a commit on `main` references it
-  (`scripts/nightly-qa-record-passes.mjs`; REPOSITORY_RULES
+  reopens it. The aggregate job renders the diagnostic detail from the
+  validated `Headless core QA failed: <stage>: scenario=… expected=…
+  observed=…` line with `scripts/nightly-qa-failure-coordinate.mjs` (pinned by
+  its `node --test` case), so the body and the comment quote the whole stage
+  phrase and any coordinate fields, and `stage unknown` with no fields when the
+  line is missing or unparsable. Each passing run is recorded on the open
+  issue, which closes after three consecutive passes once a commit on `main`
+  references it (`scripts/nightly-qa-record-passes.mjs`; REPOSITORY_RULES
   "GitHub Issue Closure"). Only runs of `main` touch issues.
 - `EXCLUDED_SCENARIOS`: scenarios in no lane, each with a written reason.
 - `SERVER_EXCLUDED_SCENARIOS`: nightly scenarios a named server cannot satisfy,

@@ -17,7 +17,10 @@ name: Nightly aggregate QA
 # aggregate job. The scraped failure stage is diagnostic detail carried by the
 # body and the comments, because it varies run to run ("unknown" when the log
 # line is missing) and a title that carried it filed a fresh issue for every
-# recurrence of the same failure.
+# recurrence of the same failure. The aggregate job's detail is rendered by
+# scripts/nightly-qa-failure-coordinate.mjs from the validated
+# `Headless core QA failed: <stage>: scenario=… expected=… observed=…` line, so
+# the body and the comment carry the whole stage and that coordinate (#2277).
 #
 # A passing run is recorded on the open issue of each signature it covers, and
 # the issue closes after PASSES_TO_CLOSE consecutive passing runs once a commit
@@ -138,10 +141,18 @@ jobs:
           SERVER: ${{ matrix.server }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          stage=$(grep -he 'Headless core QA failed: ' \
-            .local-secrets/headless-local-qa/*/core-core-stderr.log 2>/dev/null \
-            | tail -1 | sed -E 's/^Headless core QA failed: ([^: ]+).*/\1/')
-          [ -n "$stage" ] || stage="unknown"
+          # #2277: the coordinate is parsed by a tested script, not by a sed that
+          # stopped at the stage's first word. The script reads the same
+          # validated logs, quotes only the stage and the scenario=/expected=/
+          # observed= fields, falls back to `stage unknown` with no fields, and
+          # always exits 0, so the aggregate lane never fails on its reporting.
+          logs=(.local-secrets/headless-local-qa/*/core-core-stderr.log)
+          # The script always exits 0 on its own; these fallbacks cover it being
+          # unable to run at all, so this step cannot fail on its own reporting.
+          detail=$(node scripts/nightly-qa-failure-coordinate.mjs --format=inline "${logs[@]}" \
+            || printf '%s' ' (stage `unknown`)')
+          bullets=$(node scripts/nightly-qa-failure-coordinate.mjs --format=bullets "${logs[@]}" \
+            || printf '%s' '- Failing stage: `unknown`')
           title="nightly-qa: aggregate headless lane failed (${SERVER})"
           # Identity is the signature label, never the title: the stage above is
           # scraped from a log and varies run to run ("unknown" when the line is
@@ -156,7 +167,7 @@ jobs:
             --limit 100 --json number --jq '.[0].number // ""')
           if [ -n "$number" ]; then
             gh issue comment "$number" --body \
-              "The nightly aggregate lane failed again on \`${SERVER}\` (stage \`${stage}\`): ${RUN_URL}"
+              "The nightly aggregate lane failed again on \`${SERVER}\`${detail}: ${RUN_URL}"
             exit 0
           fi
           # A recurrence after closure reopens the closed issue, so the failure's
@@ -165,13 +176,13 @@ jobs:
             --limit 1 --json number --jq '.[0].number // ""')
           if [ -n "$number" ]; then
             gh issue reopen "$number" --comment \
-              "The nightly aggregate lane failed again on \`${SERVER}\` after this issue was closed (stage \`${stage}\`): ${RUN_URL}"
+              "The nightly aggregate lane failed again on \`${SERVER}\` after this issue was closed${detail}: ${RUN_URL}"
             exit 0
           fi
           body=$(cat <<EOF
           The nightly aggregate headless lane failed on \`${SERVER}\`.
 
-          - Failing stage: \`${stage}\`
+          ${bullets}
           - Run: ${RUN_URL}
           - Command: \`node scripts/desktop-headless-local-qa.mjs --run --server=${SERVER} --core --scenario=all --cargo-profile=ci --timeout-ms=600000\`
           - Validated QA logs are attached to the run as \`nightly-aggregate-qa-${SERVER}-logs\`.
