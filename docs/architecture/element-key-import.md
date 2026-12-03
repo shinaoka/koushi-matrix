@@ -103,8 +103,9 @@ Element Desktop 1.12 is Electron; its keys live in Chromium IndexedDB
 (`~/Library/Application Support/Element/IndexedDB/vector_vector_0.indexeddb.leveldb`),
 which is not parsed directly. Instead the adapter asks Element's own web app:
 
-1. Quit Element if it is running (`osascript -e 'tell application "Element" to quit'`,
-   bounded wait; no force-kill).
+1. Quit Element if it is running (`NSRunningApplication.terminate()` on bundle id
+   `im.riot.app`, bounded wait; no force-kill; no Apple Events, so no TCC
+   Automation prompt or entitlement is involved).
 2. Relaunch `/Applications/Element.app/Contents/MacOS/Element` with
    `--remote-debugging-port=<random 49152..=65535>` and the user's normal profile.
 3. Poll `http://127.0.0.1:<port>/json/list` and accept only a `page` target whose
@@ -126,8 +127,11 @@ which is not parsed directly. Instead the adapter asks Element's own web app:
 What is *not* solved: closing the debugging page is not closing the app. The
 adapter asks Element to quit and gives up after the deadline, leaving the port
 open on a running process rather than force-killing the user's editor window.
-The termination path — and the macOS entitlements it would need — is still
-`TODO(#1879)` in `element_desktop.rs` and stays open on the issue.
+The macOS quit *request* no longer goes through `osascript` (an Apple Event the
+hardened runtime refuses without TCC consent and an entitlement); it uses
+`NSRunningApplication.terminate()`. Whether Element then actually exits, and
+whether Electron honours it while a debugging page is open, has not been
+observed on a real signed build and stays open on `#1879`.
 
 While that instance runs, `<port>` is a local attack surface: any same-user
 process can reach it. The export itself is bounded — the adapter waits at most
@@ -206,6 +210,7 @@ Reported numbers, which the surface must not conflate:
   performed as part of Phase A. The CDP conversation is covered by a fake
   loopback server, and the quit/launch/reopen sequencing by a fake host, so
   nothing here has been observed against Element itself.
-- Closing the debugging port means quitting Element. The termination path that
-  would close it without closing the user's app, and the entitlements it needs,
-  remain `#1879`.
+- Closing the debugging port means quitting Element. A path that closes the port
+  without closing the user's app does not exist yet; the quit request itself
+  (`NSRunningApplication.terminate()`) has been exercised only against an app
+  that is not running, never against Element (`#1879`).

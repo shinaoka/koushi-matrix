@@ -364,7 +364,6 @@ async fn two_imports_do_not_interleave_their_quit_and_launch() {
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn the_macos_quit_request_does_not_send_an_apple_event() {
-    use super::element_desktop::MacElement;
     use std::os::unix::fs::PermissionsExt;
 
     let bin = tempfile::tempdir().expect("fake bin directory");
@@ -376,16 +375,22 @@ async fn the_macos_quit_request_does_not_send_an_apple_event() {
     )
     .expect("fake osascript");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    // The probe runs in a child test process so the changed `PATH` is not seen
+    // by the other tests of this process.
     let path = std::env::var_os("PATH").unwrap_or_default();
     let mut dirs = vec![bin.path().to_path_buf()];
     dirs.extend(std::env::split_paths(&path));
-    // SAFETY: only prepends a directory; no other test in this crate reads or
-    // writes the environment.
-    unsafe { std::env::set_var("PATH", std::env::join_paths(dirs).expect("PATH")) };
-
-    let _ = MacElement
-        .request_quit_for("invalid.example.koushi-test-not-running")
-        .await;
+    let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "migration::element_launch_tests::quit_request_probe",
+            "--nocapture",
+        ])
+        .env("PATH", std::env::join_paths(dirs).expect("PATH"))
+        .env("KOUSHI_QUIT_PROBE", "1")
+        .status()
+        .expect("probe process");
+    assert!(status.success(), "the probe itself must run");
 
     assert!(
         !marker.exists(),
@@ -406,4 +411,18 @@ async fn quitting_an_app_that_is_not_running_asks_nobody_and_succeeds() {
             .request_quit_for("invalid.example.koushi-test-not-running")
             .await
     );
+}
+
+/// Body of the probe above; a no-op unless the parent test started it.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn quit_request_probe() {
+    use super::element_desktop::MacElement;
+
+    if std::env::var_os("KOUSHI_QUIT_PROBE").is_none() {
+        return;
+    }
+    let _ = MacElement
+        .request_quit_for("invalid.example.koushi-test-not-running")
+        .await;
 }

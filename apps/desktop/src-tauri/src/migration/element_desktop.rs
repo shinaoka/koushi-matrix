@@ -248,15 +248,24 @@ pub(super) struct MacElement;
 impl MacElement {
     /// Quit request for the app with this bundle id (a parameter so a test never
     /// quits the Element the user has open).
+    ///
+    /// `NSRunningApplication::terminate` asks the app to quit without Koushi
+    /// sending it an Apple Event, so it needs no TCC Automation consent, no
+    /// `com.apple.security.automation.apple-events` entitlement and no
+    /// `NSAppleEventsUsageDescription`: the `osascript` request this replaces is
+    /// refused under the hardened runtime with empty entitlements (#1879).
+    /// Nothing running is not a failure: the bounded `is_running` wait that
+    /// follows decides.
     pub(super) async fn request_quit_for(&self, bundle_id: &str) -> bool {
-        tokio::process::Command::new("osascript")
-            .args([
-                "-e",
-                &format!("tell application id \"{bundle_id}\" to quit"),
-            ])
-            .output()
-            .await
-            .is_ok_and(|output| output.status.success())
+        use objc2_app_kit::NSRunningApplication;
+        use objc2_foundation::NSString;
+
+        let instances = NSRunningApplication::runningApplicationsWithBundleIdentifier(
+            &NSString::from_str(bundle_id),
+        );
+        // `terminate` reports whether the request was delivered, not whether the
+        // app has quit yet; the first refusal stops the walk and is reported.
+        instances.iter().all(|app| app.terminate())
     }
 }
 
@@ -344,9 +353,8 @@ where
 
 async fn quit<H: ElementHost + ?Sized>(host: &H, wait: Wait) -> Result<(), ElementDesktopError> {
     // TODO(#1879): closing a page is not closing the app, and an app that keeps
-    // running is only reported, never escalated. The termination path — and the
-    // entitlements it needs on macOS — has to be decided on a machine that has
-    // Element installed.
+    // running is only reported, never escalated. Whether `terminate()` is honoured
+    // by a real Element with a DevTools page open is unverified.
     if !host.request_quit().await {
         return Err(ElementDesktopError::QuitFailed);
     }
