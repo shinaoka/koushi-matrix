@@ -1369,8 +1369,10 @@ impl TimelineActor {
     /// #2278: the completion to report. A forward end of an anchored key that
     /// the projection has not confirmed is `Idle` (retryable) at most
     /// [`ANCHORED_END_UNCONFIRMED_RETRY_CAP`] times in a row; after that it is
-    /// the explicit, terminal `Failed { Sdk }` and the unconfirmed final row is
-    /// written to stderr, so the UI stops asking and a report names the row.
+    /// the explicit, terminal `Failed { Sdk }` and the unconfirmed end is
+    /// recorded as a privacy-safe diagnostic, mirrored to stderr, so the UI
+    /// stops asking and a report distinguishes a final row that never reached
+    /// the projection from one the SDK never returned.
     pub(super) fn settle_pagination_completion(
         &mut self,
         direction: PaginationDirection,
@@ -1389,14 +1391,33 @@ impl TimelineActor {
         if unconfirmed_end {
             self.unconfirmed_forward_ends = self.unconfirmed_forward_ends.saturating_add(1);
             if self.unconfirmed_forward_ends > ANCHORED_END_UNCONFIRMED_RETRY_CAP {
-                eprintln!(
-                    "koushi: anchored forward end unconfirmed after {} attempts: final row {} \
-                     is not in the projection (timeline {:?})",
-                    self.unconfirmed_forward_ends - 1,
-                    self.focused_live_tail
-                        .pending()
-                        .unwrap_or("<none: the SDK final-tail lookup returned no row>"),
-                    self.key,
+                // The final row the SDK reported may be present here while the
+                // projection never took it, or the SDK final-tail lookup may
+                // have returned no row at all.
+                let final_row = if self.focused_live_tail.pending().is_some() {
+                    "present_unprojected"
+                } else {
+                    "absent"
+                };
+                koushi_diagnostics::record_and_stderr(
+                    DiagnosticEvent::new(
+                        DiagnosticLevel::Warn,
+                        "core.timeline_pagination",
+                        "anchored_forward_end_unconfirmed",
+                    )
+                    .field(DiagnosticField::token(
+                        "outcome",
+                        "unconfirmed_end_terminal",
+                    ))
+                    .field(DiagnosticField::count(
+                        "attempts",
+                        u64::from(self.unconfirmed_forward_ends - 1),
+                    ))
+                    .field(DiagnosticField::token("final_row", final_row))
+                    .field(DiagnosticField::token(
+                        "timeline_kind",
+                        timeline_key_trace_kind(&self.key),
+                    )),
                 );
                 settled.state = PaginationState::Failed {
                     kind: TimelineFailureKind::Sdk,
