@@ -1711,12 +1711,10 @@ function AccountContent({
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [secureBackupInspectionRetrying, setSecureBackupInspectionRetrying] = useState(false);
   const secureBackupInspectionRetryInFlightRef = useRef(false);
-  const [runtimeDiagnosticSnapshot, setRuntimeDiagnosticSnapshot] =
-    useState<DiagnosticLogSnapshot>({ entries: [], droppedEntries: 0 });
-  // Sampled once per accepted diagnostics-open request so the export reports the
-  // renderer context at the moment it was requested, not a per-render resample.
-  const [rendererContextDiagnostics, setRendererContextDiagnostics] =
-    useState<RendererContextDiagnostics | null>(null);
+  const [diagnosticSample, setDiagnosticSample] = useState<{
+    runtime: DiagnosticLogSnapshot;
+    renderer: RendererContextDiagnostics;
+  } | null>(null);
   // #2086: regaining the window is the moment a user expects the notice to be
   // gone. While Rust still reports a retryable blocking failure, ask it to
   // re-check — at most once per 15 seconds, and never more often than Rust's own
@@ -3734,14 +3732,12 @@ function AccountContent({
 
   async function openDiagnostics() {
     const requestGeneration = ++diagnosticsOpenIntentEpochRef.current;
+    setDiagnosticSample(null);
+    setDiagnosticsOpen(true);
     const rendererContext = qaRendererContextDiagnostics(timelineStore);
+    let runtime: DiagnosticLogSnapshot;
     try {
-      const nextSnapshot = await api.getDiagnosticSnapshot();
-      if (requestGeneration !== diagnosticsOpenIntentEpochRef.current) {
-        return;
-      }
-      setRuntimeDiagnosticSnapshot(nextSnapshot);
-      setRendererContextDiagnostics(rendererContext);
+      runtime = await api.getDiagnosticSnapshot();
     } catch {
       if (requestGeneration !== diagnosticsOpenIntentEpochRef.current) {
         return;
@@ -3751,19 +3747,27 @@ function AccountContent({
         source: "diagnostics.fetch",
         message: "kind=unavailable"
       });
-      setRendererContextDiagnostics(rendererContext);
+      runtime = { entries: [], droppedEntries: 0 };
     }
-    setDiagnosticsOpen(true);
+    if (requestGeneration === diagnosticsOpenIntentEpochRef.current) {
+      setDiagnosticSample({ runtime, renderer: rendererContext });
+    }
+  }
+
+  function closeDiagnostics() {
+    ++diagnosticsOpenIntentEpochRef.current;
+    setDiagnosticsOpen(false);
+    setDiagnosticSample(null);
   }
 
   // The adapter owns the native save dialog. The report is built here and is
   // private-data-free by construction; the adapter writes it verbatim.
   async function saveDiagnosticsReport(): Promise<boolean> {
-    if (!isTauriRuntime() || !snapshot) {
+    if (!isTauriRuntime() || !snapshot || !diagnosticSample) {
       return false;
     }
     const saved = await api.saveDiagnosticsReport(
-      diagnosticReportFor(snapshot, runtimeDiagnosticSnapshot),
+      diagnosticReportFor(snapshot, diagnosticSample),
       t("diagnostics.title")
     );
     return saved !== null;
@@ -7484,8 +7488,8 @@ function AccountContent({
         />
         {diagnosticsOpen ? (
           <DiagnosticDialog
-            report={diagnosticReportFor(snapshot, runtimeDiagnosticSnapshot)}
-            onClose={() => setDiagnosticsOpen(false)}
+            report={diagnosticSample ? diagnosticReportFor(snapshot, diagnosticSample) : null}
+            onClose={closeDiagnostics}
             onSaveReport={isTauriRuntime() ? saveDiagnosticsReport : undefined}
           />
         ) : null}
@@ -7669,7 +7673,7 @@ function AccountContent({
 
   function diagnosticReportFor(
     appSnapshot: DesktopSnapshot,
-    runtimeSnapshot: DiagnosticLogSnapshot
+    { runtime: runtimeSnapshot, renderer }: NonNullable<typeof diagnosticSample>
   ): string {
     const localDiagnosticSnapshot = diagnosticLogBuffer.snapshot();
     return diagnosticReport({
@@ -7687,7 +7691,7 @@ function AccountContent({
       slidingSyncDiagnostics: runtimeSnapshot.slidingSync,
       navigationDiagnostics: runtimeSnapshot.navigation,
       securityDiagnostics: qaSecurityDiagnostics(),
-      rendererContextDiagnostics: rendererContextDiagnostics ?? undefined
+      rendererContextDiagnostics: renderer
     });
   }
 
@@ -8803,13 +8807,13 @@ function AccountContent({
           />
         );
       })() : null}
-      {diagnosticsOpen ? (() => {
-        return <DiagnosticDialog
-          report={diagnosticReportFor(snapshot, runtimeDiagnosticSnapshot)}
-          onClose={() => setDiagnosticsOpen(false)}
+      {diagnosticsOpen ? (
+        <DiagnosticDialog
+          report={diagnosticSample ? diagnosticReportFor(snapshot, diagnosticSample) : null}
+          onClose={closeDiagnostics}
           onSaveReport={isTauriRuntime() ? saveDiagnosticsReport : undefined}
-        />;
-      })() : null}
+        />
+      ) : null}
       </div>
     </MarkdownDocumentOpenerContext.Provider>
     </TimelineStoreContext.Provider>

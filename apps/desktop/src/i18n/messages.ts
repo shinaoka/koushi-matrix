@@ -375,6 +375,7 @@ export type MessageId =
   | "dialog.reportReasonTitle"
   | "dialog.submitCreateRoom"
   | "dialog.submitCreateSpace"
+  | "diagnostics.collecting"
   | "diagnostics.copied"
   | "diagnostics.copy"
   | "diagnostics.copyFailed"
@@ -2797,6 +2798,7 @@ const en: Catalog = {
   "dialog.reportReasonTitle": "Report",
   "dialog.submitCreateRoom": "Submit create room",
   "dialog.submitCreateSpace": "Submit create space",
+  "diagnostics.collecting": "Collecting diagnostics…",
   "diagnostics.copied": "Diagnostics copied.",
   "diagnostics.copy": "Copy diagnostics",
   "diagnostics.copyFailed": "Could not copy diagnostics. Try again.",
@@ -5273,6 +5275,7 @@ const ja: Catalog = {
   "dialog.reportReasonTitle": "報告",
   "dialog.submitCreateRoom": "ルーム作成を実行",
   "dialog.submitCreateSpace": "スペース作成を実行",
+  "diagnostics.collecting": "診断情報を収集中…",
   "diagnostics.copied": "診断情報をコピーしました。",
   "diagnostics.copy": "診断情報をコピー",
   "diagnostics.copyFailed": "診断情報をコピーできませんでした。もう一度お試しください。",

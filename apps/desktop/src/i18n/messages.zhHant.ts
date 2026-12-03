@@ -373,6 +373,7 @@ export const zhHant: Catalog = {
   "dialog.reportReasonTitle": "檢舉",
   "dialog.submitCreateRoom": "送出建立聊天室",
   "dialog.submitCreateSpace": "送出建立空間",
+  "diagnostics.collecting": "正在收集診斷資訊…",
   "diagnostics.copied": "已複製診斷資訊。",
   "diagnostics.copy": "複製診斷資訊",
   "diagnostics.copyFailed": "無法複製診斷資訊。請再試一次。",

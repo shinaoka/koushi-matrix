@@ -373,6 +373,7 @@ export const zhHans: Catalog = {
   "dialog.reportReasonTitle": "举报",
   "dialog.submitCreateRoom": "提交创建房间",
   "dialog.submitCreateSpace": "提交创建空间",
+  "diagnostics.collecting": "正在收集诊断信息…",
   "diagnostics.copied": "已复制诊断信息。",
   "diagnostics.copy": "复制诊断信息",
   "diagnostics.copyFailed": "无法复制诊断信息。请重试。",

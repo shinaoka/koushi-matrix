@@ -563,9 +563,9 @@ test("a burst of events for an unopened key stays batched and logged once", asyn
     .evaluate((element: HTMLElement) => element.click());
   const dialog = page.getByRole("dialog", { name: t("diagnostics.title") });
   await expect(dialog).toBeVisible();
-  await dialog
-    .getByRole("button", { name: t("diagnostics.save") })
-    .evaluate((element: HTMLElement) => element.click());
+  const save = dialog.getByRole("button", { name: t("diagnostics.save") });
+  await expect(save).toBeEnabled();
+  await save.evaluate((element: HTMLElement) => element.click());
   await expect(dialog.getByRole("status")).toHaveText(t("diagnostics.saved"));
 
   const savedReport = await page.evaluate(() => {

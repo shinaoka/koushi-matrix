@@ -1604,8 +1604,8 @@ impl TimelineGapRepairTracker {
         self.attempt_demand_revision = Some(demand_revision);
         self.batches_processed = 0;
         self.consecutive_no_progress_batches = 0;
-        self.live_edge_batches_processed = 0;
-        self.last_live_edge_selection = None;
+        // A repair page can change the SDK topology without moving the live
+        // edge. Keep the live-edge budget and fingerprint across those pages.
         Some(TimelineGapAttemptAdmission {
             attempt_number: self.attempt_number,
             reason,
