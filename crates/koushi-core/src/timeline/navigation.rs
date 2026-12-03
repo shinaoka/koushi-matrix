@@ -1036,6 +1036,20 @@ pub(super) struct PaginationCompletion {
     pub(super) focused_end_tail: Option<String>,
 }
 
+impl PaginationCompletion {
+    /// #2278: whether this page may claim the end, once the actor knows the
+    /// projection state. See [`settled_pagination_state`].
+    pub(super) fn settled(
+        mut self,
+        direction: PaginationDirection,
+        focused: bool,
+        end_confirmed: bool,
+    ) -> Self {
+        self.state = settled_pagination_state(self.state, direction, focused, end_confirmed);
+        self
+    }
+}
+
 fn backward_pagination_changed_oldest_edge(
     oldest_before: Option<&str>,
     oldest_after: Option<&str>,
@@ -2233,6 +2247,29 @@ where
         Ok(Ok(false)) => PaginationAttempt::Idle,
         Ok(Err(err)) => PaginationAttempt::Failed(classify_pagination_error(&err)),
         Err(_) => PaginationAttempt::Failed(TimelineFailureKind::Timeout),
+    }
+}
+
+/// #2278: the state a finished page reports. A forward page of an anchored
+/// (`Focused`) key exhausts the SDK's event-focused cache before the view is
+/// necessarily live, so `EndReached` alone cannot claim the end: it needs the
+/// final page's newest row in the projection (`end_confirmed`). Below that the
+/// page is `Idle`, so the caller paginates again instead of ending the view one
+/// row short of live with no diff that could ever carry that row.
+pub(super) fn settled_pagination_state(
+    state: PaginationState,
+    direction: PaginationDirection,
+    focused: bool,
+    end_confirmed: bool,
+) -> PaginationState {
+    if state == PaginationState::EndReached
+        && direction == PaginationDirection::Forward
+        && focused
+        && !end_confirmed
+    {
+        PaginationState::Idle
+    } else {
+        state
     }
 }
 

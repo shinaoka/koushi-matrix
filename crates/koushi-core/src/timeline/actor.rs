@@ -2810,11 +2810,22 @@ impl TimelineActor {
                 {
                     self.pagination_task = None;
                     let focused_end_tail = completion.focused_end_tail.clone();
-                    self.emit_pagination_completion(request_id, direction, completion);
                     if let Some(tail) = focused_end_tail {
                         self.focused_live_tail.expect(tail);
-                        self.emit_focused_live_tail_if_committed();
                     }
+                    self.emit_focused_live_tail_if_committed();
+                    // #2278: the forward end of an anchored key is only the end
+                    // once the projection holds the final page's newest row;
+                    // `commit` above latches exactly then, and a latched tail is
+                    // already confirmed. Below that the page stays retryable
+                    // (`Idle`) instead of ending the view one row short of live
+                    // with no diff that could carry that row.
+                    let completion = completion.settled(
+                        direction,
+                        matches!(self.key.kind, TimelineKind::Focused { .. }),
+                        self.focused_live_tail.latched().is_some(),
+                    );
+                    self.emit_pagination_completion(request_id, direction, completion);
                     Box::pin(self.start_pending_timeline_gap_inspection()).await;
                 }
             }
