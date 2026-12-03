@@ -47,6 +47,9 @@ approach it; availability depends on the server, room history policy, and keys
 for encrypted messages. New messages do not pull you to the bottom while you are
 reading earlier history.
 
+When you return to a room, Koushi may need to load earlier messages again.
+Scroll upward or use search to find a message from an earlier position.
+
 To return to the newest messages, use the down-arrow **Latest** button in the
 room header. While you are scrolled up and new messages from other people are
 waiting below, a **Jump to bottom, N new messages** bar also appears at the top of

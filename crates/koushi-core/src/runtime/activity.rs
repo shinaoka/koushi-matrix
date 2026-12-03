@@ -460,6 +460,12 @@ impl ActivityProjection {
         self.room_ordinals.remove(room_id);
     }
 
+    pub(super) fn release_canonical_window(&mut self, room_id: &str) {
+        self.rows_revision = self.rows_revision.wrapping_add(1);
+        self.remove_canonical_room(room_id);
+        self.hidden_event_ids_by_room.remove(room_id);
+    }
+
     fn remove_resolution_rows_for_room(&mut self, room_id: &str) {
         self.resolution_marker_by_room.remove(room_id);
         let event_ids = self

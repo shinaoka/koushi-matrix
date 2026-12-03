@@ -4404,6 +4404,24 @@ stateDiagram-v2
   acknowledged; this is a QA delivery nudge, not React-owned or product
   polling logic.
 
+## Cold Room History Release
+
+Committed Room selection makes the previous Room eligible for cleanup. An
+ordinary actor mailbox fence precedes the Ready message on the same manager
+mailbox as earlier read observations. Delivery order does not turn an invalid
+position proof into a valid one. Manager read and mutation work, actor-bound
+commands still settling, a new admission serial, and a newer foreground
+selection can each prevent retirement. A previously blocked candidate is
+reconsidered after settlement.
+
+Ready captures the actor's confirmed and viewed event identities without
+retaining its position index. The manager preserves this evidence for re-entry
+and merges the SDK's initial marker using the new actor's position evidence.
+Retirement invalidates the old generation, discards its authoritative Activity
+window, releases its actor resource lease, and cancels and awaits its tasks.
+The SDK room subscription and persisted events remain available. The foreground
+Room, Thread actors, and Focused actors retain their respective lifetimes.
+
 ## Focused Context
 
 A focused context is the Rust-owned result-context timeline used when the
@@ -4446,7 +4464,8 @@ stateDiagram-v2
   navigation, else the open focused context). TimelineManager retires every
   other focused actor with the full unsubscribe bookkeeping (generation
   invalidation/quiescence, local-read correlation, retained send-completion
-  cleanup, actor lease); room/thread actors and session residency are untouched.
+  cleanup, actor lease); thread actors and session residency retain their own
+  lifetimes. The outgoing Room follows cold-history cleanup.
   AppActor admits a new desired focused key, together with the pending event
   navigation's projection request id for that key, before that key's
   `Subscribe` enters the mailbox, so coalesced Focused A → None → A or Focused A → Room B

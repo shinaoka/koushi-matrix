@@ -373,6 +373,7 @@ export const ko: Catalog = {
   "dialog.reportReasonTitle": "신고",
   "dialog.submitCreateRoom": "방 만들기 제출",
   "dialog.submitCreateSpace": "스페이스 만들기 제출",
+  "diagnostics.collecting": "진단 정보를 수집하는 중…",
   "diagnostics.copied": "진단 정보를 복사했습니다.",
   "diagnostics.copy": "진단 정보 복사",
   "diagnostics.copyFailed": "진단 정보를 복사하지 못했습니다. 다시 시도하세요.",

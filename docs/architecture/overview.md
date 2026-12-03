@@ -1462,9 +1462,12 @@ relay that model, not fight it.
    unsubscribe command. Unsubscribing (or account shutdown) drops the SDK
    timeline handle, which cancels its presentation/background tasks, but it
    does not cancel an already accepted send or discard its manager-owned
-   terminal correlation. Room switching policy
-   (drop immediately vs. keep-warm) is decided by the UI through these
-   commands; the runtime never leaks timeline state in an unbounded map.
+   terminal correlation. After committed selection of another Room, the Rust
+   manager retires the previous Room's history when accepted timeline and
+   read work has settled. The room's Sliding Sync subscription and persisted
+   SDK history retain their account-session lifetime. Reselecting a retired
+   Room builds a fresh generation from the SDK cache. See the
+   [retirement rules](state-machine.md#cold-room-history-release).
 8. **Sends use the account-owned SDK room send queue.** Local echo, offline
    persistence, strict FIFO retry, retry-after-reconnect, and remote-echo
    matching come from the SDK send queue. Core resolves the explicit account

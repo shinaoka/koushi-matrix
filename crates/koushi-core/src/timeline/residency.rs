@@ -156,9 +156,8 @@ impl Drop for TimelineSubscriptionResidencyPermit {
     }
 }
 
-/// Cloneable, narrow residency ingress shared by the RoomActor and the
-/// session-owned timeline manager. It is intentionally not a generic timeline
-/// command authority.
+/// Cloneable ingress for RoomActor membership and acknowledged-read facts
+/// routed to the matching account's timeline manager.
 #[derive(Clone)]
 pub(crate) struct TimelineSubscriptionResidencyHandle {
     pub(super) tx: mpsc::Sender<TimelineMessage>,
@@ -166,6 +165,22 @@ pub(crate) struct TimelineSubscriptionResidencyHandle {
 }
 
 impl TimelineSubscriptionResidencyHandle {
+    pub(crate) async fn room_read_acknowledged(&self, room_id: String, event_id: String) {
+        let (acknowledged, acceptance) = oneshot::channel();
+        if self
+            .tx
+            .send(TimelineMessage::RoomReadAcknowledged {
+                room_id,
+                event_id,
+                acknowledged,
+            })
+            .await
+            .is_ok()
+        {
+            let _ = acceptance.await;
+        }
+    }
+
     pub(crate) fn begin_operation(&self) -> Option<TimelineSubscriptionResidencyPermit> {
         if self.tx.is_closed() {
             return None;
@@ -390,6 +405,7 @@ impl TimelineManagerActor {
             navigation_projection_rx: None,
             last_navigation_projection_generation: 0,
             applied_room_projection: None,
+            cold_rooms: Default::default(),
             terminal_ingress,
             terminal_rx,
             search_index_tx: None,
@@ -807,6 +823,7 @@ impl TimelineManagerActor {
     }
 
     async fn quiesce_left_room_timelines(&mut self, room_id: &OwnedRoomId) {
+        self.cold_rooms.forget_read_boundary(room_id.as_str());
         let mut keys = self
             .timelines
             .keys()

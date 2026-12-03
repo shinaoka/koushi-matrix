@@ -123,9 +123,9 @@ enum ReadNetworkContext {
 }
 
 #[cfg(test)]
-struct SyntheticReadNetworkRequest {
+pub(super) struct SyntheticReadNetworkRequest {
     operation: ReadOperation,
-    response: oneshot::Sender<Result<(), ()>>,
+    pub(super) response: oneshot::Sender<Result<(), ()>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -274,6 +274,36 @@ pub(super) struct ReadWorkerSupervisor {
 }
 
 impl ReadWorkerSupervisor {
+    pub(super) fn has_cold_room_read_work(&self, key: &TimelineKey) -> bool {
+        let TimelineKind::Room { room_id } = &key.kind else {
+            return false;
+        };
+        if self
+            .local_read_correlations
+            .get(key)
+            .is_some_and(|correlation| correlation.admission_failure.is_some())
+        {
+            return true;
+        }
+        [
+            ReadStateKey::PublicUnthreaded {
+                room_id: room_id.clone(),
+            },
+            ReadStateKey::FullyReadAndPrivateUnthreaded {
+                room_id: room_id.clone(),
+            },
+        ]
+        .iter()
+        .any(|key| {
+            self.state.candidate_count(key) != 0
+                || self.state.active_operation(key).is_some()
+                || self.state.waiter_count(key) != 0
+                || self.queued.contains(key)
+                || self.reconciliation_pending.contains(key)
+                || self.scheduled_retries.contains_key(key)
+        })
+    }
+
     fn new(
         session_generation: u64,
         network: Option<ReadNetworkContext>,
@@ -360,7 +390,7 @@ impl ReadWorkerSupervisor {
     }
 
     #[cfg(test)]
-    fn synthetic(
+    pub(super) fn synthetic(
         requests: mpsc::UnboundedSender<SyntheticReadNetworkRequest>,
         timeout: Duration,
     ) -> Self {
@@ -1362,20 +1392,21 @@ impl TimelineManagerActor {
         let Some(control_tx) = handle.control_tx.clone() else {
             return false;
         };
+        let cleanup = handle.cleanup_ingress().cloned();
         let event_id = operation.target().event_id().to_owned();
         self.read_workers.spawn_actor_apply(operation, async move {
             let (acknowledged, acknowledgement) = oneshot::channel();
-            if control_tx
-                .send(TimelineActorControl::ApplyReadSuccess {
-                    kind: apply_kind,
-                    event_id,
-                    acknowledged,
-                })
-                .await
-                .is_err()
-            {
+            let Ok(permit) = control_tx.reserve().await else {
                 return false;
+            };
+            if let Some(cleanup) = &cleanup {
+                cleanup.note_actor_activity();
             }
+            permit.send(TimelineActorControl::ApplyReadSuccess {
+                kind: apply_kind,
+                event_id,
+                acknowledged,
+            });
             acknowledgement.await.unwrap_or(false)
         });
         true
@@ -1427,6 +1458,14 @@ impl TimelineManagerActor {
             .state
             .complete(&read_key, operation.fence(), outcome);
         let disposition = completion.disposition();
+        if disposition == ReadCompletionDisposition::Succeeded
+            && let ReadStateKey::FullyReadAndPrivateUnthreaded { room_id } = &read_key
+        {
+            self.record_room_read_acknowledgement(
+                room_id.clone(),
+                operation.target().event_id().to_owned(),
+            );
+        }
         let mut room_list_boundary = None;
         if disposition == ReadCompletionDisposition::Succeeded
             && let Some(timeline_key) = self.read_timeline_key_for_operation(&operation)
@@ -2144,14 +2183,15 @@ impl TimelineActor {
         let event_id = event_id.clone();
         if self.local_viewed_boundary.as_ref().is_some_and(|boundary| {
             boundary.event_id == event_id
-                || (boundary.position.generation == position.generation
-                    && boundary.position.rank >= position.rank)
+                || boundary.position.is_some_and(|previous| {
+                    previous.generation == position.generation && previous.rank >= position.rank
+                })
         }) {
             return None;
         }
         self.local_viewed_boundary = Some(crate::timeline::actor::LocalViewedBoundary {
             event_id: event_id.clone(),
-            position,
+            position: Some(position),
         });
         self.read_state_sync =
             if matches!(self.key.kind, TimelineKind::Thread { .. }) && !self.send_read_receipts {
@@ -2173,12 +2213,15 @@ impl TimelineActor {
             && let Some(position) = self.position_tx.borrow().evidence(&event_id)
             && self.local_viewed_boundary.as_ref().is_none_or(|boundary| {
                 boundary.event_id != event_id
-                    && (boundary.position.generation != position.generation
-                        || boundary.position.rank < position.rank)
+                    && boundary.position.is_none_or(|previous| {
+                        previous.generation != position.generation || previous.rank < position.rank
+                    })
             })
         {
-            self.local_viewed_boundary =
-                Some(crate::timeline::actor::LocalViewedBoundary { event_id, position });
+            self.local_viewed_boundary = Some(crate::timeline::actor::LocalViewedBoundary {
+                event_id,
+                position: Some(position),
+            });
         }
         if let Some(event_id) = server_confirmed_read_event_id {
             self.confirm_read_boundary(BoundaryWriter::Observed, &event_id);

@@ -2063,6 +2063,9 @@ impl AppActor {
                         hidden_event_ids.clone(),
                     );
                 }
+                AppAction::CanonicalActivityWindowReleased { room_id } => {
+                    self.activity_projection.release_canonical_window(room_id);
+                }
                 AppAction::ActivityResolutionRowsObserved { rows, .. } => {
                     self.activity_projection
                         .ingest_resolution_rows(rows.clone(), &self.state);

@@ -1885,22 +1885,34 @@ fn gap_repair_budget_is_scoped_without_resetting_repeated_demand() {
 }
 
 #[test]
-fn gap_repair_budget_is_scoped_to_topology_revision() {
+fn gap_repair_attempt_resets_for_topology_but_live_edge_budget_spans_pages() {
     let mut tracker = TimelineGapRepairTracker::default();
-    let first = projected_gap_id(7, 1);
-    let revised = projected_gap_id(8, 1);
-
-    assert!(tracker.admit_gap_attempt(first, 11).is_some());
+    assert!(tracker.observe_live_edge_target(Some("$live:example.invalid".to_owned())));
+    let demand_revision = 11;
+    for revision in 0..MAX_LIVE_EDGE_GAP_REPAIR_BATCHES {
+        let gap = projected_gap_id(u64::from(revision), 1);
+        assert!(tracker.admit_gap_attempt(gap, demand_revision).is_some());
+        assert_eq!(
+            tracker.record_batch(TimelineGapRepairTrigger::LiveEdge),
+            Some(1)
+        );
+    }
+    let next_gap = projected_gap_id(u64::from(MAX_LIVE_EDGE_GAP_REPAIR_BATCHES), 1);
     assert!(
         tracker
-            .record_batch(TimelineGapRepairTrigger::LiveEdge)
+            .admit_gap_attempt(next_gap, demand_revision)
             .is_some()
     );
-
-    assert!(tracker.admit_gap_attempt(revised, 11).is_some());
-    assert_eq!(tracker.attempt_gap_id, Some(revised));
+    assert_eq!(tracker.attempt_gap_id, Some(next_gap));
     assert_eq!(tracker.batches_processed, 0);
-    assert_eq!(tracker.live_edge_batches_processed, 0);
+    assert_eq!(
+        tracker.record_batch(TimelineGapRepairTrigger::LiveEdge),
+        None
+    );
+    assert_eq!(
+        tracker.record_batch(TimelineGapRepairTrigger::Manual),
+        Some(1)
+    );
 }
 
 #[test]

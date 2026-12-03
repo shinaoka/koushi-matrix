@@ -168,6 +168,7 @@ async fn redaction_preference_toggle_is_published_as_row_diffs() {
         manager.terminal_ingress.clone(),
         manager.msg_tx.clone(),
         None,
+        Default::default(),
     )
     .await;
 
@@ -358,6 +359,7 @@ async fn room_and_member_change_preference_hides_only_profile_and_membership_row
         manager.terminal_ingress.clone(),
         manager.msg_tx.clone(),
         None,
+        Default::default(),
     )
     .await;
 
@@ -557,6 +559,7 @@ async fn readers_on_a_hidden_row_are_published_on_the_earlier_drawn_row() {
         manager.terminal_ingress.clone(),
         manager.msg_tx.clone(),
         None,
+        Default::default(),
     )
     .await;
 
@@ -746,6 +749,7 @@ async fn spawn_live_receipt_actor(
         manager.terminal_ingress.clone(),
         manager.msg_tx.clone(),
         None,
+        Default::default(),
     )
     .await;
     LiveReceiptActor {

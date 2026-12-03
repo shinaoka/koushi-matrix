@@ -48,6 +48,7 @@
 //! Message bodies appear in `TimelineItem.body` (visible UI state per canon)
 
 mod actor;
+mod cold_room;
 pub(crate) mod composer;
 mod diagnostics;
 mod direct_attachment;

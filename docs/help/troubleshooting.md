@@ -217,7 +217,7 @@ repository and your version. If the issue persists, open a
 
 When the problem involves sign-in, startup, sync, encryption, or a crash,
 attach the diagnostics report as a file. Select **Open diagnostics** at the top
-right of the window, select **Save to file…**, and attach the saved
+right of the window. When collection finishes, select **Save to file…** and attach the saved
 `koushi-diagnostics.txt`. The report is too long to paste, and the dialog notes
 that it omits private data: no message text, room or member names, Matrix IDs,
 email addresses, or file paths.

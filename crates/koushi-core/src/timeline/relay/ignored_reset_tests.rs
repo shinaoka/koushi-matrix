@@ -183,6 +183,7 @@ async fn exercise_ignored_reset(case: ResetCase) {
         manager.terminal_ingress.clone(),
         manager.msg_tx.clone(),
         None,
+        Default::default(),
     )
     .await;
     let mut items = Vec::new();

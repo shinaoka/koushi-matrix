@@ -97,7 +97,8 @@ pub(crate) struct NavigationProjectionCleanup {
 /// actor is retired by the manager. AppActor admits both synchronously, in
 /// program order, and always before it sends the mailbox `Subscribe` for a new
 /// focused key, so a retained value can never retire a newer focused owner.
-/// Cached room actors and session residency are never retired from here.
+/// The outgoing Room actor becomes eligible for cleanup. Session subscription
+/// residency does not depend on a presentation actor.
 #[derive(Clone, Default)]
 pub(crate) struct NavigationProjectionDemand {
     pub(crate) room: Option<NavigationProjectionIntent>,
@@ -418,6 +419,29 @@ impl TimelineActorGenerationGate {
     /// replay lease has finished. As with replacement, the mutex is dropped
     /// before awaiting a watch change.
     pub(super) async fn invalidate_and_quiesce(&self, key: &TimelineKey) {
+        self.invalidate_generation_and_quiesce(key, None).await;
+    }
+
+    pub(super) fn fence_cold_room(&self, key: &TimelineKey, generation: u64) -> bool {
+        let mut state = self
+            .state
+            .lock()
+            .expect("timeline actor generation lock must not be poisoned");
+        let Some(entry) = state.entries.get_mut(key) else {
+            return false;
+        };
+        if entry.generation != generation || entry.replacing {
+            return false;
+        }
+        entry.replacing = true;
+        true
+    }
+
+    pub(super) async fn invalidate_generation_and_quiesce(
+        &self,
+        key: &TimelineKey,
+        generation: Option<u64>,
+    ) {
         let mut changes = self.changes.subscribe();
         loop {
             let complete = {
@@ -428,6 +452,9 @@ impl TimelineActorGenerationGate {
                 let Some(entry) = state.entries.get_mut(key) else {
                     return;
                 };
+                if generation.is_some_and(|generation| entry.generation != generation) {
+                    return;
+                }
                 entry.replacing = true;
                 if entry.active_leases != 0 {
                     false
@@ -844,6 +871,8 @@ impl TimelineManagerActor {
         if intent.generation > self.last_navigation_projection_generation {
             self.last_navigation_projection_generation = intent.generation;
         }
+        self.cold_rooms
+            .select(intent.key.clone(), intent.generation);
         let actual_foreground = self
             .live_tail_refreshes
             .active_key()

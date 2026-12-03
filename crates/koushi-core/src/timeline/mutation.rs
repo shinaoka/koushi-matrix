@@ -19,7 +19,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, mpsc, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, watch};
 mod context;
 pub(super) use context::{MutationContext, SentEventTransactions};
 
@@ -94,7 +94,9 @@ struct Request {
     deadline: tokio::time::Instant,
     events: broadcast::Sender<CoreEvent>,
     settled: bool,
-    _permit: OwnedSemaphorePermit,
+    permit: Option<OwnedSemaphorePermit>,
+    timeline_lease: Option<Arc<()>>,
+    settlement_notify: Arc<Notify>,
 }
 impl Request {
     fn trace(&self, stage: &'static str, outcome: &'static str) {
@@ -145,6 +147,9 @@ impl Request {
 impl Drop for Request {
     fn drop(&mut self) {
         self.settle(Err(TimelineFailureKind::Sdk));
+        drop(self.permit.take());
+        drop(self.timeline_lease.take());
+        self.settlement_notify.notify_one();
     }
 }
 struct TargetState {
@@ -161,6 +166,8 @@ pub(super) struct MutationLane {
     owner: Option<Owner>,
     slots: Arc<Semaphore>,
     deadline: Duration,
+    settlement_notify: Arc<Notify>,
+    timeline_leases: super::cold_room::TimelineWorkLeases,
 }
 impl Default for MutationLane {
     fn default() -> Self {
@@ -168,6 +175,8 @@ impl Default for MutationLane {
             owner: None,
             slots: Arc::new(Semaphore::new(MUTATION_CAPACITY)),
             deadline: MUTATION_DEADLINE,
+            settlement_notify: Arc::new(Notify::new()),
+            timeline_leases: Default::default(),
         }
     }
 }
@@ -179,6 +188,14 @@ impl Drop for MutationLane {
     }
 }
 impl MutationLane {
+    pub(super) fn has_timeline_work(&self, key: &TimelineKey) -> bool {
+        self.timeline_leases.is_held(key)
+    }
+
+    pub(super) fn settlement_notify(&self) -> Arc<Notify> {
+        self.settlement_notify.clone()
+    }
+
     #[cfg(test)]
     pub(super) fn with_deadline(deadline: Duration) -> Self {
         let mut lane = Self::default();
@@ -205,6 +222,7 @@ impl MutationLane {
                 return;
             }
         };
+        let timeline_lease = self.timeline_leases.acquire(&context.key);
         let mut request = Request {
             request_id,
             correlation: NEXT_MUTATION_CORRELATION.fetch_add(1, Ordering::Relaxed),
@@ -215,7 +233,9 @@ impl MutationLane {
             deadline: tokio::time::Instant::now() + self.deadline,
             events,
             settled: false,
-            _permit: permit,
+            permit: Some(permit),
+            timeline_lease: Some(timeline_lease),
+            settlement_notify: self.settlement_notify.clone(),
         };
         if !request.context.is_current() {
             request.settle(Err(TimelineFailureKind::NotSubscribed));

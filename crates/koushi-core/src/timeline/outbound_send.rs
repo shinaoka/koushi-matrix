@@ -720,14 +720,20 @@ pub(super) struct SendEnqueueWorkerSupervisor {
     pub(super) tasks: FuturesUnordered<SendEnqueueWorkerFuture>,
     deferred_projection_refreshes: HashSet<(TimelineKey, u64)>,
     terminal_ingress: TimelineSendTerminalIngress,
+    timeline_leases: super::cold_room::TimelineWorkLeases,
 }
 
 impl SendEnqueueWorkerSupervisor {
+    pub(super) fn has_timeline_work(&self, key: &TimelineKey) -> bool {
+        self.timeline_leases.is_held(key)
+    }
+
     pub(super) fn new(terminal_ingress: TimelineSendTerminalIngress) -> Self {
         Self {
             tasks: FuturesUnordered::new(),
             deferred_projection_refreshes: HashSet::new(),
             terminal_ingress,
+            timeline_leases: Default::default(),
         }
     }
 
@@ -1219,7 +1225,17 @@ impl TimelineManagerActor {
         let account_work = self.account_work.clone();
         let event_tx = self.event_tx.clone();
         let action_tx = self.action_tx.clone();
+        let timeline_lease = match &context {
+            TimelineSendEnqueueContext::Matrix(context) => Some(
+                self.send_enqueue_workers
+                    .timeline_leases
+                    .acquire(&context.key),
+            ),
+            #[cfg(test)]
+            _ => None,
+        };
         self.send_enqueue_workers.tasks.push(Box::pin(async move {
+            let _timeline_lease = timeline_lease;
             let worker = async move {
                 let mut changed_key = None;
                 let outcome = Box::pin(async {

@@ -1604,8 +1604,8 @@ impl TimelineGapRepairTracker {
         self.attempt_demand_revision = Some(demand_revision);
         self.batches_processed = 0;
         self.consecutive_no_progress_batches = 0;
-        self.live_edge_batches_processed = 0;
-        self.last_live_edge_selection = None;
+        // A repair page can change the SDK topology without moving the live
+        // edge. Keep the live-edge budget and fingerprint across those pages.
         Some(TimelineGapAttemptAdmission {
             attempt_number: self.attempt_number,
             reason,
@@ -1661,9 +1661,10 @@ impl TimelineActor {
         {
             return;
         }
-        if let Some((_, cancellation, task)) = self.live_tail_refresh.take() {
+        if let Some((_, cancellation, _)) = self.live_tail_refresh.as_ref() {
             cancellation.cancel();
-            drop(task);
+            self.deferred_live_tail_start = Some((epoch, operation_generation, limit));
+            return;
         }
 
         let cancellation = MatrixLiveTailRefreshCancellation::new();
@@ -1700,6 +1701,21 @@ impl TimelineActor {
         });
         self.live_tail_refresh = Some((operation_generation, cancellation, task));
     }
+
+    pub(super) fn cancel_live_tail_start(&mut self, operation_generation: u64) {
+        if self
+            .deferred_live_tail_start
+            .is_some_and(|(_, deferred, _)| deferred == operation_generation)
+        {
+            self.deferred_live_tail_start = None;
+        }
+        if let Some((current, cancellation, _)) = self.live_tail_refresh.as_ref()
+            && *current == operation_generation
+        {
+            cancellation.cancel();
+        }
+    }
+
     pub(super) async fn handle_live_tail_refresh_finished(
         &mut self,
         actor_generation: u64,
@@ -1717,7 +1733,14 @@ impl TimelineActor {
         {
             return;
         }
-        let _ = self.live_tail_refresh.take();
+        if let Some((_, _, task)) = self.live_tail_refresh.as_mut() {
+            let _ = task.await;
+        }
+        self.live_tail_refresh.take();
+        if let Some((epoch, operation_generation, limit)) = self.deferred_live_tail_start.take() {
+            self.start_live_tail_refresh(epoch, operation_generation, limit);
+            return;
+        }
         record_live_tail_commit("completed", operation_generation);
         record_live_tail_reconciliation(result.diagnostics, operation_generation);
         let outcome = result.outcome;
