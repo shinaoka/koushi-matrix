@@ -116,6 +116,46 @@ fn pending_display_inputs_for_incoming_transactions(
     (pending_items, suppressed)
 }
 
+/// #2267: the row keys a batch's visibility change moves read receipts off or
+/// onto, or an empty list when no row's `is_hidden` changed.
+///
+/// The event ids whose row changed are returned together with the row each one
+/// published under before the batch (`before` is the display projection as
+/// committed before it), so a row that was hidden until now has the row that
+/// stood for it republished too, and not only its own.
+fn receipt_row_rekeys_for_visibility_change(
+    previous_items: &[TimelineItem],
+    batch_items: &[TimelineItem],
+    before: &DisplayProjectionState,
+) -> Vec<String> {
+    let previously_hidden = previous_items
+        .iter()
+        .filter_map(|item| {
+            let event_id = timeline_item_event_id(item)?;
+            Some((event_id, item.is_hidden))
+        })
+        .collect::<HashMap<_, _>>();
+    let mut rekeys = BTreeSet::new();
+    for item in batch_items {
+        let Some(event_id) = timeline_item_event_id(item) else {
+            continue;
+        };
+        let changed = match previously_hidden.get(event_id) {
+            Some(was_hidden) => *was_hidden != item.is_hidden,
+            // A row that arrives already hidden draws nothing, but a receipt
+            // the same window observed for it was published under its own event
+            // id until now.
+            None => item.is_hidden,
+        };
+        if !changed {
+            continue;
+        }
+        rekeys.insert(event_id.to_owned());
+        rekeys.insert(before.receipt_row(event_id).0.to_owned());
+    }
+    rekeys.into_iter().collect()
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum TimelineRelayControl {
     Overflow {
@@ -584,6 +624,18 @@ impl TimelineActor {
         };
         let mut raw_navigation_items = previous_navigation_items.clone();
         apply_timeline_diffs_to_items(&mut raw_navigation_items, &core_diffs);
+        // #2267: a batch can hide a row (a redaction while "Hide deleted
+        // messages" is on, a message from an ignored sender) without changing
+        // any receipt endpoint, so the endpoint batch below republishes
+        // nothing. Record the rows whose visibility changed; once the batch is
+        // committed their readers are re-keyed exactly as a policy pass does it.
+        // `self.display_projection` is still the pre-batch projection here, so
+        // it names the row a reader is being moved off.
+        let receipt_row_rekeys = receipt_row_rekeys_for_visibility_change(
+            &previous_navigation_items,
+            &raw_navigation_items,
+            &self.display_projection,
+        );
         let mut thread_summary_affected_roots = thread_summary_affected_root_event_ids(
             &self.key,
             &previous_navigation_items,
@@ -822,6 +874,12 @@ impl TimelineActor {
                     &self.navigation_items,
                 )
                 .await
+        {
+            return;
+        }
+
+        if !receipt_row_rekeys.is_empty()
+            && !self.republish_row_receipts_for(&receipt_row_rekeys).await
         {
             return;
         }

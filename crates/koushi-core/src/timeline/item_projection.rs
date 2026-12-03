@@ -296,6 +296,61 @@ impl TimelineActor {
         )
         .await
     }
+
+    /// #2267: republish the rows a live diff batch just hid or drew again.
+    ///
+    /// `row_sources` names the event ids that visibility change moved readers
+    /// off or onto (see `relay::receipt_row_rekeys_for_visibility_change`).
+    /// The endpoint batch alone can publish nothing here: a redaction, or a row
+    /// that arrives already hidden, changes a row's visibility without changing
+    /// any receipt endpoint, so without this the readers stay keyed to the row
+    /// that stopped being drawn until an unrelated receipt moves them.
+    /// Bounded to those rows, unlike [`Self::republish_row_receipts`]: the
+    /// reducer drops the named ids from the scope and takes the re-keyed set
+    /// the committed projection derives for them.
+    pub(super) async fn republish_row_receipts_for(&self, row_sources: &[String]) -> bool {
+        let Some(room_id) = timeline_room_id(&self.key) else {
+            return true;
+        };
+        let mut row_event_ids = std::collections::BTreeSet::new();
+        let mut scoped_event_ids = std::collections::BTreeSet::new();
+        for event_id in row_sources {
+            // The event's own key is retired too: while its row was drawn, its
+            // readers were published under it.
+            scoped_event_ids.insert(event_id.clone());
+            row_event_ids.insert(self.display_projection.receipt_row(event_id).0.to_owned());
+        }
+        for row_event_id in &row_event_ids {
+            scoped_event_ids.insert(row_event_id.clone());
+            scoped_event_ids.extend(self.display_projection.receipt_row_sources(row_event_id));
+        }
+        let resident = scoped_event_ids
+            .iter()
+            .filter_map(|event_id| {
+                let readers = self.receipt_endpoints.readers(event_id)?;
+                (readers.total(None) > 0).then(|| {
+                    live_event_receipts_from_readers(
+                        event_id.clone(),
+                        readers.window(0, usize::MAX, None),
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        emit_receipt_observation_actions(
+            &self.session,
+            &self.action_tx,
+            &self.timeline_actor_generations,
+            &self.key,
+            self.actor_generation,
+            &room_id,
+            receipts_by_row(&self.display_projection, &self.receipt_endpoints, resident),
+            ReceiptObservationTarget::Live {
+                scope: receipt_scope_for_timeline_kind(&self.key.kind),
+                scoped_event_ids: scoped_event_ids.into_iter().collect(),
+            },
+        )
+        .await
+    }
     fn emit_timeline_item_set(&mut self, index: usize) -> bool {
         let core_diffs = vec![TimelineDiff::Set {
             index,
