@@ -38,7 +38,14 @@ exclude = ["vendor/matrix-rust-sdk"]
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-matrix-sdk = { path = "vendor/matrix-rust-sdk/crates/matrix-sdk", default-features = false, features = ["automatic-room-key-forwarding", "e2e-encryption", "experimental-search", "experimental-send-custom-to-device", "sqlite"] }
+# `bundled-sqlite` compiles SQLite from source into the build on every
+# platform instead of linking the host libsqlite3. Two reasons: Windows has no
+# system sqlite3.lib (LNK1181, issue #441), and rusqlite 0.41 references
+# `sqlite3_error_offset` unconditionally, which exists only from SQLite 3.38,
+# while the ubuntu-22.04 release runner that sets the AppImage glibc baseline
+# ships 3.37.2 and failed to link (#2264). Features unify across the graph, so
+# this one site covers the workspace, the QA binaries, and the desktop app.
+matrix-sdk = { path = "vendor/matrix-rust-sdk/crates/matrix-sdk", default-features = false, features = ["automatic-room-key-forwarding", "bundled-sqlite", "e2e-encryption", "experimental-search", "experimental-send-custom-to-device", "sqlite"] }
 matrix-sdk-base = { path = "vendor/matrix-rust-sdk/crates/matrix-sdk-base" }
 matrix-sdk-search = { path = "vendor/matrix-rust-sdk/crates/matrix-sdk-search" }
 matrix-sdk-test = { path = "vendor/matrix-rust-sdk/testing/matrix-sdk-test" }
