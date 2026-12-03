@@ -55,6 +55,13 @@ impl FocusedLiveTail {
         Some(tail)
     }
 
+    pub(super) fn pending(&self) -> Option<&str> {
+        match self {
+            Self::Pending(tail) => Some(tail),
+            Self::Unknown | Self::Latched(_) => None,
+        }
+    }
+
     pub(super) fn latched(&self) -> Option<&str> {
         match self {
             Self::Latched(tail) => Some(tail),
