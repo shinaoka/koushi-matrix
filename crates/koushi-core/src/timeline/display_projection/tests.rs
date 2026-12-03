@@ -1687,3 +1687,240 @@ fn thread_timeline_keeps_reply_receipts_under_the_reply() {
     assert_eq!(receipts.len(), 1);
     assert_eq!(receipts[0].event_id, "$reply:test");
 }
+
+/// #2267: a receipt whose row is hidden by the display policy ("Hide deleted
+/// messages", or an ignored sender) must be published under the nearest earlier
+/// row that is actually drawn. The renderer reads a row's readers under its
+/// `content_event_id` and never looks a hidden row up, so a receipt left keyed
+/// by a hidden event is drawn on no row at all.
+fn hidden_row_fixture(
+    hide_redacted: bool,
+    ignored_user_ids: &std::collections::BTreeSet<String>,
+) -> DisplayProjectionState {
+    let key = room_key();
+    let before = timeline_item("$before:test", Some("before"), "@a:test", false);
+    let mut redacted = timeline_item("$redacted:test", None, "@a:test", false);
+    redacted.is_redacted = true;
+    redacted.timestamp_ms = Some(2);
+    let mut ignored = timeline_item("$ignored:test", Some("ignored"), "@muted:test", false);
+    ignored.timestamp_ms = Some(3);
+    let mut after = timeline_item("$after:test", Some("after"), "@a:test", false);
+    after.timestamp_ms = Some(4);
+    let mut canonical = vec![before, redacted, ignored, after];
+    for item in &mut canonical {
+        super::super::item_projection::apply_timeline_item_visibility(
+            item,
+            hide_redacted,
+            ignored_user_ids,
+            true,
+        );
+    }
+    let mut state = DisplayProjectionState::from_canonical_window(&canonical, 0..canonical.len());
+    state.reproject(&DisplayProjectionContext::for_timeline(
+        &key.kind,
+        &TimelineViewportObservation::default(),
+    ));
+    state
+}
+
+fn published_rows(
+    state: &DisplayProjectionState,
+    receipts: Vec<koushi_state::LiveEventReceipts>,
+) -> Vec<(String, Vec<String>)> {
+    state
+        .receipts_by_representing_row(receipts)
+        .into_iter()
+        .map(|entry| {
+            (
+                entry.event_id,
+                entry
+                    .receipts
+                    .into_iter()
+                    .map(|receipt| receipt.user_id)
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn redacted_row_hidden_by_the_setting_publishes_its_readers_on_the_earlier_row() {
+    let state = hidden_row_fixture(true, &std::collections::BTreeSet::new());
+    assert!(
+        state
+            .display_items()
+            .iter()
+            .any(|item| matches!(&item.id, TimelineItemId::Event { event_id } if event_id == "$redacted:test")
+                && item.is_hidden),
+        "the fixture hides the redacted row"
+    );
+
+    let rows = published_rows(
+        &state,
+        vec![koushi_state::LiveEventReceipts {
+            event_id: "$redacted:test".to_owned(),
+            receipts: vec![live_receipt("@carol:test"), live_receipt("@dave:test")],
+        }],
+    );
+
+    assert_eq!(
+        rows,
+        vec![(
+            "$before:test".to_owned(),
+            vec!["@carol:test".to_owned(), "@dave:test".to_owned()]
+        )]
+    );
+}
+
+#[test]
+fn ignored_sender_row_publishes_its_readers_on_the_earlier_row() {
+    let ignored = std::collections::BTreeSet::from(["@muted:test".to_owned()]);
+    let state = hidden_row_fixture(false, &ignored);
+
+    let rows = published_rows(
+        &state,
+        vec![koushi_state::LiveEventReceipts {
+            event_id: "$ignored:test".to_owned(),
+            receipts: vec![live_receipt("@carol:test")],
+        }],
+    );
+
+    assert_eq!(
+        rows,
+        vec![("$redacted:test".to_owned(), vec!["@carol:test".to_owned()])],
+        "the nearest earlier drawn row of the ignored row is the redacted placeholder"
+    );
+}
+
+#[test]
+fn turning_the_setting_off_draws_the_placeholder_row_and_it_carries_its_readers() {
+    let key = room_key();
+    let mut canonical = vec![
+        timeline_item("$before:test", Some("before"), "@a:test", false),
+        timeline_item("$redacted:test", None, "@a:test", false),
+    ];
+    canonical[1].is_redacted = true;
+    super::super::item_projection::apply_timeline_item_visibility(
+        &mut canonical[1],
+        false,
+        &std::collections::BTreeSet::new(),
+        true,
+    );
+    let mut state = DisplayProjectionState::from_canonical_window(&canonical, 0..canonical.len());
+    state.reproject(&DisplayProjectionContext::for_timeline(
+        &key.kind,
+        &TimelineViewportObservation::default(),
+    ));
+    assert!(
+        state
+            .display_items()
+            .iter()
+            .any(|item| matches!(&item.id, TimelineItemId::Event { event_id } if event_id == "$redacted:test")
+                && !item.is_hidden),
+        "the placeholder row is drawn when the setting is off"
+    );
+
+    let rows = published_rows(
+        &state,
+        vec![koushi_state::LiveEventReceipts {
+            event_id: "$redacted:test".to_owned(),
+            receipts: vec![live_receipt("@carol:test")],
+        }],
+    );
+
+    assert_eq!(
+        rows,
+        vec![("$redacted:test".to_owned(), vec!["@carol:test".to_owned()])],
+        "the placeholder row keeps its own readers"
+    );
+}
+
+#[test]
+fn re_keying_hidden_rows_neither_duplicates_nor_drops_a_reader() {
+    let state = hidden_row_fixture(
+        true,
+        &std::collections::BTreeSet::from(["@muted:test".to_owned()]),
+    );
+    let rows = published_rows(
+        &state,
+        vec![
+            koushi_state::LiveEventReceipts {
+                event_id: "$before:test".to_owned(),
+                receipts: vec![live_receipt("@bob:test")],
+            },
+            koushi_state::LiveEventReceipts {
+                event_id: "$redacted:test".to_owned(),
+                receipts: vec![live_receipt("@carol:test")],
+            },
+            koushi_state::LiveEventReceipts {
+                event_id: "$ignored:test".to_owned(),
+                receipts: vec![live_receipt("@dave:test")],
+            },
+            koushi_state::LiveEventReceipts {
+                event_id: "$after:test".to_owned(),
+                receipts: vec![live_receipt("@erin:test")],
+            },
+        ],
+    );
+
+    let mut readers = rows
+        .iter()
+        .flat_map(|(_, readers)| readers.iter().cloned())
+        .collect::<Vec<_>>();
+    readers.sort();
+    assert_eq!(
+        readers,
+        vec![
+            "@bob:test".to_owned(),
+            "@carol:test".to_owned(),
+            "@dave:test".to_owned(),
+            "@erin:test".to_owned()
+        ],
+        "every reader is published exactly once"
+    );
+    assert_eq!(
+        rows,
+        vec![
+            ("$after:test".to_owned(), vec!["@erin:test".to_owned()]),
+            (
+                "$before:test".to_owned(),
+                vec![
+                    "@bob:test".to_owned(),
+                    "@carol:test".to_owned(),
+                    "@dave:test".to_owned()
+                ]
+            ),
+        ]
+    );
+}
+
+/// #2267: the endpoint set a drawn row publishes covers the hidden rows re-keyed
+/// onto it, so a receipt change on any of them republishes the row's whole
+/// reader set instead of dropping the others.
+#[test]
+fn a_drawn_row_covers_the_hidden_rows_re_keyed_onto_it() {
+    let state = hidden_row_fixture(
+        true,
+        &std::collections::BTreeSet::from(["@muted:test".to_owned()]),
+    );
+
+    assert_eq!(
+        state.receipt_row_sources("$before:test"),
+        vec![
+            "$before:test".to_owned(),
+            "$redacted:test".to_owned(),
+            "$ignored:test".to_owned()
+        ],
+        "the drawn row stands for the run of hidden rows below it"
+    );
+    assert_eq!(
+        state.receipt_row_sources("$after:test"),
+        vec!["$after:test".to_owned()],
+        "a drawn row with no hidden row below it stands for itself only"
+    );
+    assert_eq!(
+        state.receipt_row_sources("$redacted:test"),
+        Vec::<String>::new(),
+        "a hidden row publishes nothing under its own id"
+    );
+}

@@ -6,6 +6,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::receipt_index::{ReceiptEpoch, ReceiptReaderIndex, sort_timestamp};
 use koushi_protocol::view::{ReaderWindowLimit, ReceiptSourceRef, TimelineViewSource};
+use koushi_state::LiveEventReceipts;
 
 #[derive(Clone)]
 pub(crate) struct RawReceiptWindow {
@@ -324,15 +325,18 @@ pub(super) struct ReceiptEndpointChange {
     pub(super) after: Option<ReadReceiptSnapshot>,
 }
 
-type RowEpochs = BTreeMap<(String, String), Arc<std::sync::Mutex<ReceiptEpoch>>>;
+/// Epochs of row-scoped windows (a drawn row plus the hidden rows it stands
+/// for), keyed by the row's endpoints and carrying them, so any endpoint change
+/// retires every window it takes part in.
+type RowEpochs = BTreeMap<String, (Vec<String>, Arc<std::sync::Mutex<ReceiptEpoch>>)>;
 
 /// SDK-position mirror of receipt endpoints only; never retains message bodies.
 pub(super) struct ReceiptEndpointMirror {
     entries: Vector<Option<ReceiptEndpoint>>,
     readers: BTreeMap<String, ReceiptReaderIndex>,
-    /// Epochs of row-scoped (root + hidden reply) windows, keyed by the row's
-    /// content event id. Any endpoint change retires all of them, so a window
-    /// built from two endpoints is never kept past a change to either.
+    /// Epochs of row-scoped windows, keyed by the row's endpoint list. Any
+    /// endpoint change retires every window that involves it, so a window built
+    /// from several endpoints is never kept past a change to any of them.
     row_epochs: std::sync::Mutex<RowEpochs>,
 }
 
@@ -373,17 +377,18 @@ impl ReceiptEndpointMirror {
         limit: ReaderWindowLimit,
         own: Option<&matrix_sdk::ruma::UserId>,
     ) -> Option<RawReceiptWindow> {
-        self.read_row_window(source, None, current, start, limit, own)
+        self.read_row_window(source, &[], current, start, limit, own)
     }
 
-    /// The readers of one display row. `row_partner` is the other event the row
-    /// stands for (a moved thread root's hidden latest reply); the window then
-    /// lists the union of both endpoints, one line per user with the newest
-    /// receipt, which is the set the row's icons publish (#2123).
+    /// The readers of one display row. `row_partners` are the other events the
+    /// row stands for: a moved thread root's hidden latest reply (#1783) and the
+    /// policy-hidden rows re-keyed onto it (#2267). The window lists the union
+    /// of every endpoint involved, one line per user with the newest receipt,
+    /// which is the set the row's icons publish (#2123).
     pub(super) fn read_row_window(
         &self,
         source: &ReceiptSourceRef,
-        row_partner: Option<&str>,
+        row_partners: &[String],
         current: &TimelineViewSource,
         start: u64,
         limit: ReaderWindowLimit,
@@ -392,100 +397,88 @@ impl ReceiptEndpointMirror {
         if source.timeline != *current {
             return None;
         }
-        if let Some(partner) = row_partner.filter(|partner| *partner != source.event_id) {
-            return self.read_union_window(source, partner, start, limit, own);
+        let partners = row_partners
+            .iter()
+            .map(String::as_str)
+            .filter(|partner| *partner != source.event_id)
+            .collect::<Vec<_>>();
+        if partners.is_empty() {
+            let index = self.readers(&source.event_id)?;
+            let total_count = index.total(own) as u64;
+            let start = start.min(total_count);
+            let receipts = index
+                .window(start as usize, usize::from(limit.get()), own)
+                .map(|(user, receipt)| koushi_state::LiveReadReceipt {
+                    user_id: user.to_string(),
+                    display_name: None,
+                    original_display_label: String::new(),
+                    avatar: None,
+                    timestamp_ms: receipt.ts.map(|timestamp| timestamp.0.into()),
+                })
+                .collect();
+            return Some(RawReceiptWindow {
+                total_count,
+                start,
+                receipts,
+                profiles: Vec::new(),
+                owner: None,
+                epoch: index.window_epoch(),
+            });
         }
-        let index = self.readers(&source.event_id)?;
-        let total_count = index.total(own) as u64;
-        let start = start.min(total_count);
-        let receipts = index
-            .window(start as usize, usize::from(limit.get()), own)
-            .map(|(user, receipt)| koushi_state::LiveReadReceipt {
-                user_id: user.to_string(),
-                display_name: None,
-                original_display_label: String::new(),
-                avatar: None,
-                timestamp_ms: receipt.ts.map(|timestamp| timestamp.0.into()),
-            })
-            .collect();
-        Some(RawReceiptWindow {
-            total_count,
-            start,
-            receipts,
-            profiles: Vec::new(),
-            owner: None,
-            epoch: index.window_epoch(),
-        })
+        self.read_union_window(source, &partners, start, limit, own)
     }
 
     fn read_union_window(
         &self,
         source: &ReceiptSourceRef,
-        partner: &str,
+        partners: &[&str],
         start: u64,
         limit: ReaderWindowLimit,
         own: Option<&matrix_sdk::ruma::UserId>,
     ) -> Option<RawReceiptWindow> {
-        let source_index = self.readers(&source.event_id);
-        let partner_index = self.readers(partner);
-        if source_index.is_none() && partner_index.is_none() {
+        // Every endpoint the row stands for, the row's own event first. A later
+        // endpoint wins a tie on the timestamp, so the most recent hidden row's
+        // receipt is the one drawn.
+        let endpoints = std::iter::once(source.event_id.as_str())
+            .chain(partners.iter().copied())
+            .collect::<Vec<_>>();
+        let indexes = endpoints
+            .iter()
+            .filter_map(|event_id| self.readers(event_id))
+            .collect::<Vec<_>>();
+        if indexes.is_empty() {
             return None;
         }
-        // One line per user with the newest receipt; a tie favours the partner.
-        let newest_in_source = |user: &matrix_sdk::ruma::OwnedUserId, ts: u64| {
-            source_index
-                .and_then(|index| index.receipt(user))
-                .is_some_and(|other| sort_timestamp(other) > ts)
-        };
-        let newest_in_partner = |user: &matrix_sdk::ruma::OwnedUserId, ts: u64| {
-            partner_index
-                .and_then(|index| index.receipt(user))
-                .is_some_and(|other| sort_timestamp(other) >= ts)
-        };
-        let from_source = source_index
-            .into_iter()
-            .flat_map(|index| index.window(0, usize::MAX, own))
-            .filter(|(user, receipt)| !newest_in_partner(user, sort_timestamp(receipt)));
-        let from_partner = partner_index
-            .into_iter()
-            .flat_map(|index| index.window(0, usize::MAX, own))
-            .filter(|(user, receipt)| !newest_in_source(user, sort_timestamp(receipt)));
-        let mut from_source = from_source.peekable();
-        let mut from_partner = from_partner.peekable();
-        // Both streams are already in (newest first, user) order; merge them
-        // lazily so a page walks only `start + limit` entries.
-        let merged = std::iter::from_fn(|| {
-            let take_source = match (from_source.peek(), from_partner.peek()) {
-                (Some((lu, lr)), Some((ru, rr))) => {
-                    (std::cmp::Reverse(sort_timestamp(lr)), *lu)
-                        <= (std::cmp::Reverse(sort_timestamp(rr)), *ru)
+        // One line per user, with the newest receipt across the endpoints.
+        let mut newest = std::collections::HashMap::<
+            &matrix_sdk::ruma::OwnedUserId,
+            (u64, &matrix_sdk::ruma::events::receipt::Receipt),
+        >::new();
+        for (user, receipt) in indexes
+            .iter()
+            .flat_map(|index| (*index).window(0, usize::MAX, own))
+        {
+            let timestamp = sort_timestamp(receipt);
+            match newest.get(user) {
+                Some((known, _)) if *known > timestamp => {}
+                _ => {
+                    newest.insert(user, (timestamp, receipt));
                 }
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                (None, None) => return None,
-            };
-            if take_source {
-                from_source.next()
-            } else {
-                from_partner.next()
             }
-        });
-        let own_total =
-            |index: Option<&ReceiptReaderIndex>| index.map_or(0, |index| index.total(own) as u64);
-        let overlap = partner_index.map_or(0, |partner_index| {
-            source_index.map_or(0, |index| {
-                index
-                    .window(0, usize::MAX, own)
-                    .filter(|(user, _)| partner_index.receipt(user).is_some())
-                    .count() as u64
-            })
-        });
-        let total_count = own_total(source_index) + own_total(partner_index) - overlap;
+        }
+        let total_count = newest.len() as u64;
         let start = start.min(total_count);
+        let mut merged = newest.into_iter().collect::<Vec<_>>();
+        merged.sort_by(|(left_user, (left_at, _)), (right_user, (right_at, _))| {
+            right_at
+                .cmp(left_at)
+                .then_with(|| left_user.as_str().cmp(right_user.as_str()))
+        });
         let receipts = merged
+            .into_iter()
             .skip(start as usize)
             .take(usize::from(limit.get()))
-            .map(|(user, receipt)| koushi_state::LiveReadReceipt {
+            .map(|(user, (_, receipt))| koushi_state::LiveReadReceipt {
                 user_id: user.to_string(),
                 display_name: None,
                 original_display_label: String::new(),
@@ -497,8 +490,17 @@ impl ReceiptEndpointMirror {
             .row_epochs
             .lock()
             .expect("row epochs poisoned")
-            .entry((source.event_id.clone(), partner.to_owned()))
-            .or_insert_with(|| Arc::new(std::sync::Mutex::new(ReceiptEpoch::new())))
+            .entry(endpoints.join("\u{1f}"))
+            .or_insert_with(|| {
+                (
+                    endpoints
+                        .iter()
+                        .map(|event_id| (*event_id).to_owned())
+                        .collect(),
+                    Arc::new(std::sync::Mutex::new(ReceiptEpoch::new())),
+                )
+            })
+            .1
             .clone();
         Some(RawReceiptWindow {
             total_count,
@@ -512,6 +514,22 @@ impl ReceiptEndpointMirror {
 
     pub(super) fn readers(&self, event_id: &str) -> Option<&ReceiptReaderIndex> {
         self.readers.get(event_id)
+    }
+
+    /// #2267: every resident receipt entry, for a publication that re-derives
+    /// the rows a visibility change re-keyed (the display projection decides
+    /// them, so the caller passes the committed one).
+    pub(super) fn all_receipts(&self) -> Vec<LiveEventReceipts> {
+        self.readers
+            .iter()
+            .filter(|(_, index)| index.total(None) > 0)
+            .map(|(event_id, index)| {
+                super::item_projection::live_event_receipts_from_readers(
+                    event_id.clone(),
+                    index.window(0, usize::MAX, None),
+                )
+            })
+            .collect()
     }
 
     pub(super) fn apply_batch(
@@ -587,8 +605,10 @@ impl ReceiptEndpointMirror {
         });
         if !changes.is_empty() {
             let mut epochs = self.row_epochs.lock().expect("row epochs poisoned");
-            epochs.retain(|(source, partner), epoch| {
-                let touched = changes.contains_key(source) || changes.contains_key(partner);
+            epochs.retain(|_, (endpoints, epoch)| {
+                let touched = endpoints
+                    .iter()
+                    .any(|event_id| changes.contains_key(event_id));
                 if touched {
                     epoch.lock().expect("receipt epoch poisoned").valid = false;
                 }
