@@ -195,7 +195,9 @@ The workflow:
     used by clients that include pre-release versions; stable releases keep
     that channel usable until the first pre-release is published;
 11. waits for all platform jobs, verifies the downloaded checksums, creates a
-    hidden draft Release, uploads every artifact, and finally publishes it.
+    hidden draft Release with the platform installers and `latest.json`
+    (`latest-beta.json` stays on the `latest-beta` channel Release only), and
+    finally publishes it.
 
 No public partial release is created when a platform build or verification gate
 fails.

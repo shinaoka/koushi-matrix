@@ -587,9 +587,12 @@ jobs:
             --signature-file release-assets/Koushi-windows-x64-unsigned.exe.sig \
             --output release-assets/latest-beta.json
 
-      - name: Create hidden draft with all assets
+      - name: Create hidden draft with the stable assets
         run: |
           node scripts/user-help.mjs --release-notes "$GITHUB_REPOSITORY" "$RELEASE_TAG" > release-notes.md
+          stable_list=$(node scripts/desktop-release-assets.mjs \
+            --directory release-assets --list stable) || exit 1
+          mapfile -t stable_assets <<< "$stable_list"
           prerelease_args=()
           if [[ "$RELEASE_PRERELEASE" == "true" ]]; then
             prerelease_args+=(--prerelease)
@@ -602,7 +605,7 @@ jobs:
             --generate-notes \
             --notes-file release-notes.md \
             "${prerelease_args[@]}" \
-            release-assets/*
+            "${stable_assets[@]}"
 
       - name: Publish completed release
         run: >-
@@ -612,15 +615,14 @@ jobs:
 
       - name: Publish moving beta channel
         run: |
+          beta_list=$(node scripts/desktop-release-assets.mjs \
+            --directory release-assets --list beta) || exit 1
+          mapfile -t beta_assets <<< "$beta_list"
           if gh release view latest-beta --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload latest-beta \
               --repo "$GITHUB_REPOSITORY" \
               --clobber \
-              release-assets/Koushi-macos-arm64.app.tar.gz \
-              release-assets/Koushi-macos-arm64.app.tar.gz.sig \
-              release-assets/Koushi-windows-x64-unsigned.exe \
-              release-assets/Koushi-windows-x64-unsigned.exe.sig \
-              release-assets/latest-beta.json
+              "${beta_assets[@]}"
             gh release edit latest-beta \
               --repo "$GITHUB_REPOSITORY" \
               --title "Koushi beta channel" \
@@ -631,11 +633,7 @@ jobs:
               --target "$RELEASE_TARGET" \
               --title "Koushi beta channel" \
               --prerelease \
-              release-assets/Koushi-macos-arm64.app.tar.gz \
-              release-assets/Koushi-macos-arm64.app.tar.gz.sig \
-              release-assets/Koushi-windows-x64-unsigned.exe \
-              release-assets/Koushi-windows-x64-unsigned.exe.sig \
-              release-assets/latest-beta.json
+              "${beta_assets[@]}"
           fi
 
   # Refresh the website after a stable release. It runs after the release is
