@@ -347,3 +347,17 @@ test("outer timeout failure line keeps a scenario stage", () => {
     "timeout timeline_stress"
   );
 });
+
+// #2274: a non-zero exit writes a validated coordinate after the same stage
+// clause, so the lane gets the child's stage instead of `unknown`.
+test("failed-scenario coordinate keeps the child's stage", () => {
+  assert.equal(
+    failureStage(
+      "Headless core QA failed: history recovery crash replay: " +
+        "scenario=history_key_recovery_window " +
+        "expected=history_recovery_policy_race_guard=ok " +
+        "observed=history_recovery_crash_replay=ok\n"
+    ),
+    "history recovery crash replay"
+  );
+});

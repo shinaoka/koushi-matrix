@@ -4,8 +4,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { writeValidatedQaOutputFiles } from "./qa-output-artifacts.mjs";
-import { assertNoLocalPaths } from "./qa-token-contract.mjs";
+import {
+  QaRunFailure,
+  failureCoordinate,
+  writeFailedQaCoordinate,
+  writeValidatedQaOutputFiles
+} from "./qa-output-artifacts.mjs";
+import {
+  assertNoLocalPaths,
+  assertNoMatrixIdentifiers,
+  assertNoRawSdkErrors
+} from "./qa-token-contract.mjs";
 
 function artifactPaths(directory, label) {
   return {
@@ -19,6 +28,138 @@ function rejectUnsafeOutput({ stdout, stderr }) {
     throw new Error("unsafe output rejected");
   }
 }
+
+function validatePrivateData({ stdout, stderr }) {
+  const output = `${stdout}\n${stderr}`;
+  assertNoMatrixIdentifiers(output, "test QA");
+  assertNoLocalPaths(output, "test QA");
+  assertNoRawSdkErrors(output, "test QA");
+  if (output.includes("s3cret-password")) {
+    throw new Error("test QA: password leaked into QA output");
+  }
+}
+
+const parseableFailure =
+  "Headless core QA failed: history recovery crash replay: timed out waiting for replay\n";
+const progressBeforeFailure =
+  "history_window_deferred=ok\nhistory_recovery_crash_replay=ok\n";
+
+test("a non-zero child with a parseable assertion yields the failure coordinate", () => {
+  assert.equal(
+    failureCoordinate({
+      scenario: "history_key_recovery_window",
+      stdout: progressBeforeFailure,
+      stderr: parseableFailure,
+      validate: validatePrivateData
+    }),
+    "Headless core QA failed: history recovery crash replay: " +
+      "scenario=history_key_recovery_window " +
+      "expected=history_recovery_policy_race_guard=ok " +
+      "observed=history_recovery_crash_replay=ok"
+  );
+});
+
+test("an aggregate run names the scenario whose progress token was observed", () => {
+  assert.equal(
+    failureCoordinate({
+      scenario: "all",
+      stdout: progressBeforeFailure,
+      stderr: parseableFailure,
+      validate: validatePrivateData
+    }),
+    "Headless core QA failed: history recovery crash replay: " +
+      "scenario=history_key_recovery_window " +
+      "expected=history_recovery_policy_race_guard=ok " +
+      "observed=history_recovery_crash_replay=ok"
+  );
+});
+
+test("an unparseable or leaky failure line contributes no raw text", () => {
+  const line = failureCoordinate({
+    scenario: "all",
+    stdout: "",
+    stderr:
+      "Headless core QA failed: @alice:example.org " +
+      "/home/runner/work/koushi-matrix/core.log s3cret-password\n",
+    validate: validatePrivateData
+  });
+  assert.equal(line, "Headless core QA failed: failed: progress=none");
+  assert.doesNotMatch(line, /alice|home|runner|s3cret-password/);
+});
+
+test("a leaky stage is dropped without dropping the scenario and token fields", () => {
+  for (const stderr of [
+    "Headless core QA failed: @alice:example.org crashed\n",
+    "Headless core QA failed: invited @alice but no join arrived\n"
+  ]) {
+    const line = failureCoordinate({
+      scenario: "history_key_recovery_window",
+      stdout: progressBeforeFailure,
+      stderr,
+      validate: validatePrivateData
+    });
+    assert.equal(
+      line,
+      "Headless core QA failed: history_key_recovery_window: " +
+        "scenario=history_key_recovery_window " +
+        "expected=history_recovery_policy_race_guard=ok " +
+        "observed=history_recovery_crash_replay=ok"
+    );
+    assert.doesNotMatch(line, /alice|example\.org/);
+  }
+});
+
+test("a non-zero child writes exactly the validated coordinate, not its raw output", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-qa-artifacts-test-"));
+  const label = "core-core";
+  const paths = artifactPaths(directory, label);
+  const stdout = `build noise at /home/runner/work/koushi-matrix\n${progressBeforeFailure}`;
+  const stderr = `private id @alice:example.org\n${parseableFailure}`;
+  try {
+    assert.throws(
+      () =>
+        writeValidatedQaOutputFiles({
+          directory,
+          label,
+          stdout,
+          stderr,
+          status: 1,
+          validate: validatePrivateData
+        }),
+      (error) => {
+        assert.equal(error instanceof QaRunFailure, true);
+        assert.equal(error.reason, "failed");
+        assert.equal(error.status, 1);
+        return true;
+      }
+    );
+    assert.equal(existsSync(paths.stdout), false);
+    assert.equal(existsSync(paths.stderr), false);
+
+    const coordinate = writeFailedQaCoordinate({
+      directory,
+      label,
+      scenario: "history_key_recovery_window",
+      stdout,
+      stderr,
+      validate: validatePrivateData
+    });
+    assert.equal(
+      readFileSync(paths.stderr, "utf8"),
+      `${coordinate}\n`
+    );
+    assert.equal(
+      coordinate,
+      "Headless core QA failed: history recovery crash replay: " +
+        "scenario=history_key_recovery_window " +
+        "expected=history_recovery_policy_race_guard=ok " +
+        "observed=history_recovery_crash_replay=ok"
+    );
+    assert.doesNotMatch(coordinate, /alice|home|runner/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 for (const [label, output] of [
   ["sdk", { stdout: "unsafe stdout", stderr: "safe stderr" }],

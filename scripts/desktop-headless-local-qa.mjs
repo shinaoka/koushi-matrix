@@ -39,7 +39,11 @@ import {
   assertRequiredTokens,
   requiredTokensForHeadlessScenario
 } from "./lib/qa-token-contract.mjs";
-import { QaRunFailure, writeValidatedQaOutputFiles } from "./lib/qa-output-artifacts.mjs";
+import {
+  QaRunFailure,
+  writeFailedQaCoordinate,
+  writeValidatedQaOutputFiles
+} from "./lib/qa-output-artifacts.mjs";
 import { assertSdkSubmoduleSynced } from "./lib/sdk-submodule-status.mjs";
 import {
   classifyAvatarReceiptReadback,
@@ -509,6 +513,23 @@ function runCoreHeadlessQa({
         join(dirname(logPath), `core-${qaLabel}-stderr.log`),
         `Headless core QA failed: timeout ${scenario}: ${lastQaProgressToken(result.stdout)}\n`
       );
+    } else if (error instanceof QaRunFailure && error.reason === "failed") {
+      // #2274: a non-zero exit used to leave no artifact, so the lane scraped
+      // no stage. Record only the validated coordinate — never the raw child
+      // output — with the stage and progress checkpoint the run reached.
+      writeFailedQaCoordinate({
+        directory: dirname(logPath),
+        label: `core-${qaLabel}`,
+        scenario,
+        stdout: result.stdout,
+        stderr: result.stderr,
+        validate: (output) =>
+          assertQaOutputIsPrivate("headless core QA", output, [
+            ["passwordA", passwordA],
+            ["passwordB", passwordB],
+            ["passwordC", passwordC]
+          ])
+      });
     }
     throw qaRunFailure(`headless core QA (${qaLabel})`, serverKind, error);
   }
