@@ -365,7 +365,7 @@ fn row_window_epoch_survives_unrelated_changes_and_dies_with_its_endpoints() {
     );
     let window = |mirror: &ReceiptEndpointMirror| {
         mirror
-            .read_row_window(&source, Some("$reply"), &current, 0, limit, None)
+            .read_row_window(&source, &["$reply".to_owned()], &current, 0, limit, None)
             .unwrap()
     };
     let open = window(&mirror);
@@ -412,7 +412,7 @@ fn row_window_merges_both_endpoints_in_order_and_pages_them() {
         let window = mirror
             .read_row_window(
                 &source,
-                Some("$reply"),
+                &["$reply".to_owned()],
                 &current,
                 start,
                 ReaderWindowLimit::try_from(limit).unwrap(),
@@ -458,7 +458,7 @@ fn row_window_follows_a_partner_that_changes_after_a_new_reply() {
     );
     let users = |mirror: &ReceiptEndpointMirror, partner: &str| {
         let window = mirror
-            .read_row_window(&source, Some(partner), &current, 0, limit, None)
+            .read_row_window(&source, &[partner.to_owned()], &current, 0, limit, None)
             .unwrap();
         (
             window.total_count,
@@ -494,4 +494,44 @@ fn row_window_follows_a_partner_that_changes_after_a_new_reply() {
     }]);
     assert!(!new_window.source_is_current());
     assert!(old_window.source_is_current());
+}
+
+/// #2267: a drawn row stands for the run of hidden rows re-keyed onto it, so the
+/// reader list it opens is the union of every one of those endpoints, one line
+/// per user with that user's newest receipt.
+#[test]
+fn row_window_unions_a_drawn_row_with_the_hidden_rows_it_stands_for() {
+    use koushi_protocol::view::ReaderWindowLimit;
+    let (current, source) = row_fixture();
+    let mirror = ReceiptEndpointMirror::from_entries(
+        [
+            reader_endpoint("$root", &[("@a:example.org", 10)]),
+            reader_endpoint("$hidden_one", &[("@b:example.org", 20)]),
+            reader_endpoint(
+                "$hidden_two",
+                &[("@b:example.org", 30), ("@c:example.org", 25)],
+            ),
+        ]
+        .into(),
+    );
+    let window = mirror
+        .read_row_window(
+            &source,
+            &["$hidden_one".to_owned(), "$hidden_two".to_owned()],
+            &current,
+            0,
+            ReaderWindowLimit::try_from(16).unwrap(),
+            None,
+        )
+        .expect("the drawn row's endpoints exist");
+    assert_eq!(window.total_count, 3);
+    assert_eq!(
+        window
+            .receipts
+            .into_iter()
+            .map(|receipt| receipt.user_id)
+            .collect::<Vec<_>>(),
+        vec!["@b:example.org", "@c:example.org", "@a:example.org"],
+        "@b appears once, with the newer receipt from the second hidden row"
+    );
 }

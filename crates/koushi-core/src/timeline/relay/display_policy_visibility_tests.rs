@@ -14,13 +14,17 @@ use koushi_protocol::{
     ids::{AccountKey, TimelineKey},
 };
 use koushi_sdk::MatrixClientSession;
-use koushi_state::SessionInfo;
+use koushi_state::{AppAction, AppState, SessionInfo, SessionState, reduce};
 use matrix_sdk::{
+    Client, Room,
     ruma::{
-        event_id,
-        events::room::{
-            member::{MembershipState, RoomMemberEventContent},
-            message::RedactedRoomMessageEventContent,
+        RoomId, UserId, event_id,
+        events::{
+            receipt::{ReceiptThread, ReceiptType},
+            room::{
+                member::{MembershipState, RoomMemberEventContent},
+                message::RedactedRoomMessageEventContent,
+            },
         },
         room_id, user_id,
     },
@@ -31,8 +35,9 @@ use matrix_sdk_ui::timeline::TimelineFocus;
 use tokio::sync::{broadcast, mpsc};
 
 use super::super::{
-    actor::{TimelineActor, TimelineActorMessage},
+    actor::{TimelineActor, TimelineActorHandle, TimelineActorMessage},
     display_projection::apply_timeline_diffs_to_items,
+    manager::TimelineManagerActor,
     test_support::{fake_rid, live_tail_test_manager},
 };
 use super::koushi_timeline_builder;
@@ -429,4 +434,639 @@ async fn room_and_member_change_preference_hides_only_profile_and_membership_row
 
     drain.abort();
     outcome.expect("#2041: the preference must be published as row diffs, reversibly");
+}
+
+/// #2267: hiding the row a reader's read position sits on moves that reader to
+/// the nearest earlier row that is still drawn, and turning the preference off
+/// again moves it back onto the "Message deleted" placeholder.
+///
+/// The readers stay attached to the deleted event's endpoint, which is what the
+/// leave-both-on case shows; what changes is the row the publication names.
+#[tokio::test]
+async fn readers_on_a_hidden_row_are_published_on_the_earlier_drawn_row() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!receipt-visibility:example.invalid");
+    let alice = user_id!("@alice:example.invalid");
+    let carol = user_id!("@carol:example.invalid");
+    let dave = user_id!("@dave:example.invalid");
+    let factory = EventFactory::new().room(room_id);
+    let before = event_id!("$visibility-before:example.invalid");
+    let deleted = event_id!("$visibility-deleted:example.invalid");
+    let room = server.sync_joined_room(&client, room_id).await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .set_timeline_prev_batch("synthetic-before")
+                .add_timeline_event(
+                    factory
+                        .text_msg("Synthetic earlier message")
+                        .sender(alice)
+                        .event_id(before)
+                        .server_ts(1_000_u64),
+                )
+                .add_timeline_event(
+                    factory
+                        .redacted(alice, RedactedRoomMessageEventContent::new())
+                        .sender(alice)
+                        .event_id(deleted)
+                        .server_ts(2_000_u64),
+                ),
+        )
+        .await;
+    // Two readers whose read position is the message that is about to go away.
+    for reader in [carol, dave] {
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room_id).add_receipt(
+                    factory
+                        .read_receipts()
+                        .add(
+                            deleted,
+                            reader,
+                            ReceiptType::Read,
+                            ReceiptThread::Unthreaded,
+                        )
+                        .into_event(),
+                ),
+            )
+            .await;
+    }
+
+    let timeline = Arc::new(
+        koushi_timeline_builder(
+            &room,
+            TimelineFocus::Live {
+                hide_threaded_events: true,
+            },
+        )
+        .build()
+        .await
+        .unwrap(),
+    );
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        SessionInfo {
+            homeserver: "https://example.invalid".into(),
+            user_id: alice.to_string(),
+            device_id: "SYNTHETIC".into(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let key = TimelineKey::room(AccountKey(alice.to_string()), room_id.to_string());
+    let mut manager = live_tail_test_manager(Default::default());
+    let (action_tx, mut action_rx) = mpsc::channel(256);
+    manager.action_tx = action_tx;
+    // Forward every action so the actor never blocks on a full channel.
+    let (actions_tx, mut actions) = mpsc::unbounded_channel::<AppAction>();
+    let action_forward = executor::spawn(async move {
+        while let Some(batch) = action_rx.recv().await {
+            for action in batch {
+                let _ = actions_tx.send(action);
+            }
+        }
+    });
+    manager.event_tx = broadcast::channel(128).0;
+    let mut events = manager.event_tx.subscribe();
+    let generation = manager
+        .timeline_actor_generations
+        .activate_after_quiescence(&key)
+        .await
+        .generation;
+    let actor = TimelineActor::spawn(
+        key,
+        timeline,
+        session,
+        fake_rid(1),
+        true,
+        manager.action_tx.clone(),
+        manager.event_tx.clone(),
+        None,
+        Default::default(),
+        None,
+        LinkPreviewContext::default(),
+        manager.account_work.clone(),
+        manager.thread_root_projection_service.clone(),
+        manager.thread_root_order,
+        false,
+        true,
+        manager.timeline_actor_generations.clone(),
+        generation,
+        None,
+        Default::default(),
+        manager.terminal_ingress.clone(),
+        manager.msg_tx.clone(),
+        None,
+    )
+    .await;
+
+    let mut state = AppState {
+        session: SessionState::Ready(SessionInfo {
+            homeserver: "https://example.invalid".into(),
+            user_id: alice.to_string(),
+            device_id: "SYNTHETIC".into(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        }),
+        ..AppState::default()
+    };
+    let mut items = Vec::new();
+    let mut stage = "initial";
+    let outcome = async {
+        wait_for_actor_events(&mut events, &mut items, |event, _| {
+            matches!(
+                event,
+                CoreEvent::Timeline(TimelineEvent::InitialItems { .. })
+            )
+        })
+        .await
+        .map_err(|error| (stage, error))?;
+        // The placeholders and the readers arrive before the preference does.
+        reduce_until_rows_settle(&mut actions, &mut state, room_id.as_str(), |state| {
+            row_readers(state, room_id.as_str(), deleted.as_str()).len() == 2
+        })
+        .await;
+        assert_eq!(
+            row_readers(&state, room_id.as_str(), before.as_str()),
+            Vec::<String>::new(),
+            "the setting is off here, so the readers sit on the placeholder row"
+        );
+
+        // The deleted row becomes hidden even though its own receipts never
+        // change, so only the visibility pass can move the readers.
+        actor
+            .send(TimelineActorMessage::DisplayPolicyChanged {
+                thread_root_order: manager.thread_root_order,
+                hide_redacted: true,
+                show_room_and_member_changes: true,
+            })
+            .await;
+        stage = "hidden";
+        wait_for_actor_events(&mut events, &mut items, |_, items| {
+            hidden_state(items, deleted.as_str()) == Some(true)
+        })
+        .await
+        .map_err(|error| (stage, error))?;
+        reduce_until_rows_settle(&mut actions, &mut state, room_id.as_str(), |state| {
+            row_readers(state, room_id.as_str(), before.as_str()).len() == 2
+        })
+        .await;
+        assert!(
+            row_readers(&state, room_id.as_str(), deleted.as_str()).is_empty(),
+            "#2267: the hidden row must publish no readers of its own"
+        );
+        assert_eq!(
+            row_readers(&state, room_id.as_str(), before.as_str()),
+            vec![carol.to_string(), dave.to_string()],
+            "#2267: the readers move to the nearest earlier drawn row"
+        );
+
+        actor
+            .send(TimelineActorMessage::DisplayPolicyChanged {
+                thread_root_order: manager.thread_root_order,
+                hide_redacted: false,
+                show_room_and_member_changes: true,
+            })
+            .await;
+        stage = "drawn again";
+        wait_for_actor_events(&mut events, &mut items, |_, items| {
+            hidden_state(items, deleted.as_str()) == Some(false)
+        })
+        .await
+        .map_err(|error| (stage, error))?;
+        reduce_until_rows_settle(&mut actions, &mut state, room_id.as_str(), |state| {
+            row_readers(state, room_id.as_str(), deleted.as_str()).len() == 2
+        })
+        .await;
+        assert!(
+            row_readers(&state, room_id.as_str(), before.as_str()).is_empty(),
+            "#2267: the placeholder row carries them again, not the row above it"
+        );
+        Ok::<&str, (&str, tokio::time::error::Elapsed)>(stage)
+    }
+    .await;
+    drop(actor);
+    action_forward.abort();
+    if let Err((stage, error)) = outcome {
+        panic!("#2267: the {stage} pass never completed: {error}");
+    }
+}
+
+/// A room actor whose row-visibility policy is fixed at spawn, plus the rows it
+/// published and every action it emitted, so a test can assert which row a
+/// receipt is published under after a live diff batch.
+struct LiveReceiptActor {
+    _actor: TimelineActorHandle,
+    events: broadcast::Receiver<CoreEvent>,
+    items: Vec<TimelineItem>,
+    actions: mpsc::UnboundedReceiver<AppAction>,
+    _action_forward: executor::JoinHandle<()>,
+    // Kept alive for the actor's lifetime: the manager owns the receivers the
+    // actor's cloned senders target.
+    _manager: TimelineManagerActor,
+}
+
+impl LiveReceiptActor {
+    async fn wait_for(
+        &mut self,
+        predicate: impl Fn(&CoreEvent, &[TimelineItem]) -> bool,
+    ) -> Result<(), tokio::time::error::Elapsed> {
+        wait_for_actor_events(&mut self.events, &mut self.items, predicate).await
+    }
+}
+
+async fn spawn_live_receipt_actor(
+    room: &Room,
+    client: &Client,
+    room_id: &RoomId,
+    alice: &UserId,
+    hide_redacted: bool,
+    ignored_user_ids: std::collections::BTreeSet<String>,
+) -> LiveReceiptActor {
+    let timeline = Arc::new(
+        koushi_timeline_builder(
+            room,
+            TimelineFocus::Live {
+                hide_threaded_events: true,
+            },
+        )
+        .build()
+        .await
+        .unwrap(),
+    );
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        SessionInfo {
+            homeserver: "https://example.invalid".into(),
+            user_id: alice.to_string(),
+            device_id: "SYNTHETIC".into(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let key = TimelineKey::room(AccountKey(alice.to_string()), room_id.to_string());
+    let mut manager = live_tail_test_manager(Default::default());
+    let (action_tx, mut action_rx) = mpsc::channel(256);
+    manager.action_tx = action_tx;
+    // Forward every action so the actor never blocks on a full channel.
+    let (actions_tx, actions) = mpsc::unbounded_channel::<AppAction>();
+    let action_forward = executor::spawn(async move {
+        while let Some(batch) = action_rx.recv().await {
+            for action in batch {
+                let _ = actions_tx.send(action);
+            }
+        }
+    });
+    manager.event_tx = broadcast::channel(128).0;
+    let events = manager.event_tx.subscribe();
+    let generation = manager
+        .timeline_actor_generations
+        .activate_after_quiescence(&key)
+        .await
+        .generation;
+    let actor = TimelineActor::spawn(
+        key,
+        timeline,
+        session,
+        fake_rid(1),
+        true,
+        manager.action_tx.clone(),
+        manager.event_tx.clone(),
+        None,
+        ignored_user_ids,
+        None,
+        LinkPreviewContext::default(),
+        manager.account_work.clone(),
+        manager.thread_root_projection_service.clone(),
+        manager.thread_root_order,
+        hide_redacted,
+        true,
+        manager.timeline_actor_generations.clone(),
+        generation,
+        None,
+        Default::default(),
+        manager.terminal_ingress.clone(),
+        manager.msg_tx.clone(),
+        None,
+    )
+    .await;
+    LiveReceiptActor {
+        _actor: actor,
+        events,
+        items: Vec::new(),
+        actions,
+        _action_forward: action_forward,
+        _manager: manager,
+    }
+}
+
+fn ready_state(alice: &UserId) -> AppState {
+    AppState {
+        session: SessionState::Ready(SessionInfo {
+            homeserver: "https://example.invalid".into(),
+            user_id: alice.to_string(),
+            device_id: "SYNTHETIC".into(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        }),
+        ..AppState::default()
+    }
+}
+
+/// #2267: a live redaction changes a row's visibility without changing any
+/// receipt endpoint, so the endpoint batch alone republishes nothing. The
+/// readers of a message that had readers must move to the nearest earlier drawn
+/// row, exactly as a display-policy pass moves them, and not stay keyed to the
+/// event id the renderer no longer draws.
+#[tokio::test]
+async fn a_live_redaction_moves_its_readers_to_the_earlier_drawn_row() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!live-redaction:example.invalid");
+    let alice = user_id!("@alice:example.invalid");
+    let carol = user_id!("@carol:example.invalid");
+    let dave = user_id!("@dave:example.invalid");
+    let factory = EventFactory::new().room(room_id);
+    let before = event_id!("$live-before:example.invalid");
+    let deleted = event_id!("$live-deleted:example.invalid");
+    let room = server.sync_joined_room(&client, room_id).await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .set_timeline_prev_batch("synthetic-before")
+                .add_timeline_event(
+                    factory
+                        .text_msg("Synthetic earlier message")
+                        .sender(alice)
+                        .event_id(before)
+                        .server_ts(1_000_u64),
+                )
+                .add_timeline_event(
+                    factory
+                        .text_msg("Synthetic message that is about to be redacted")
+                        .sender(alice)
+                        .event_id(deleted)
+                        .server_ts(2_000_u64),
+                ),
+        )
+        .await;
+    // Two readers whose read position is the message that is about to go away.
+    for reader in [carol, dave] {
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room_id).add_receipt(
+                    factory
+                        .read_receipts()
+                        .add(
+                            deleted,
+                            reader,
+                            ReceiptType::Read,
+                            ReceiptThread::Unthreaded,
+                        )
+                        .into_event(),
+                ),
+            )
+            .await;
+    }
+    let mut fixture =
+        spawn_live_receipt_actor(&room, &client, room_id, alice, true, Default::default()).await;
+    let mut state = ready_state(alice);
+    fixture
+        .wait_for(|event, _| {
+            matches!(
+                event,
+                CoreEvent::Timeline(TimelineEvent::InitialItems { .. })
+            )
+        })
+        .await
+        .expect("initial items");
+    assert_eq!(
+        hidden_state(&fixture.items, deleted.as_str()),
+        Some(false),
+        "the message is still drawn before it is redacted"
+    );
+    reduce_until_rows_settle(
+        &mut fixture.actions,
+        &mut state,
+        room_id.as_str(),
+        |state| row_readers(state, room_id.as_str(), deleted.as_str()).len() == 2,
+    )
+    .await;
+    assert_eq!(
+        row_readers(&state, room_id.as_str(), before.as_str()),
+        Vec::<String>::new(),
+        "the drawn message carries its own readers"
+    );
+
+    // The redaction is an ordinary live diff: no endpoint's readers change, so
+    // only the row the batch hid can move them.
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(factory.redaction(deleted).sender(alice)),
+        )
+        .await;
+    fixture
+        .wait_for(|_, items| hidden_state(items, deleted.as_str()) == Some(true))
+        .await
+        .expect("the redacted row is hidden by the live diff");
+    reduce_until_rows_settle(
+        &mut fixture.actions,
+        &mut state,
+        room_id.as_str(),
+        |state| row_readers(state, room_id.as_str(), before.as_str()).len() == 2,
+    )
+    .await;
+    assert!(
+        row_readers(&state, room_id.as_str(), deleted.as_str()).is_empty(),
+        "#2267: the hidden row must publish no readers of its own"
+    );
+    assert_eq!(
+        row_readers(&state, room_id.as_str(), before.as_str()),
+        vec![carol.to_string(), dave.to_string()],
+        "#2267: a live redaction moves the readers to the nearest earlier drawn row"
+    );
+}
+
+/// #2267: the same transition for a live message from an ignored sender. Its
+/// row is hidden from the batch that inserts it, so neither its own insertion
+/// nor a later receipt batch may leave its readers keyed to an event id the
+/// renderer never draws.
+#[tokio::test]
+async fn a_live_ignored_sender_message_publishes_its_readers_on_the_earlier_row() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!live-ignored:example.invalid");
+    let alice = user_id!("@alice:example.invalid");
+    let bob = user_id!("@bob:example.invalid");
+    let carol = user_id!("@carol:example.invalid");
+    let factory = EventFactory::new().room(room_id);
+    let before = event_id!("$ignored-before:example.invalid");
+    let ignored = event_id!("$ignored-message:example.invalid");
+    let room = server.sync_joined_room(&client, room_id).await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .set_timeline_prev_batch("synthetic-before")
+                .add_timeline_event(
+                    factory
+                        .text_msg("Synthetic earlier message")
+                        .sender(alice)
+                        .event_id(before)
+                        .server_ts(1_000_u64),
+                ),
+        )
+        .await;
+    let mut fixture = spawn_live_receipt_actor(
+        &room,
+        &client,
+        room_id,
+        alice,
+        false,
+        std::collections::BTreeSet::from([bob.to_string()]),
+    )
+    .await;
+    let mut state = ready_state(alice);
+    fixture
+        .wait_for(|event, _| {
+            matches!(
+                event,
+                CoreEvent::Timeline(TimelineEvent::InitialItems { .. })
+            )
+        })
+        .await
+        .expect("initial items");
+    assert_eq!(hidden_state(&fixture.items, before.as_str()), Some(false));
+
+    // The message arrives live and its row is hidden by the ignore policy in
+    // the same batch: nothing is drawn, and nothing is published for it yet.
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(
+                factory
+                    .text_msg("Synthetic message from an ignored sender")
+                    .sender(bob)
+                    .event_id(ignored)
+                    .server_ts(2_000_u64),
+            ),
+        )
+        .await;
+    fixture
+        .wait_for(|_, items| hidden_state(items, ignored.as_str()) == Some(true))
+        .await
+        .expect("the ignored sender's row is hidden by the live diff");
+
+    // The sender's own read receipt rides along with the sync that carries the
+    // message, so the hidden row already has a reader to place.
+    reduce_until_rows_settle(
+        &mut fixture.actions,
+        &mut state,
+        room_id.as_str(),
+        |state| row_readers(state, room_id.as_str(), before.as_str()).len() == 1,
+    )
+    .await;
+    assert!(
+        row_readers(&state, room_id.as_str(), ignored.as_str()).is_empty(),
+        "#2267: an ignored sender's hidden row publishes no readers of its own"
+    );
+    assert_eq!(
+        row_readers(&state, room_id.as_str(), before.as_str()),
+        vec![bob.to_string()],
+        "#2267: the ignored sender's reader is published on the row above, not on the hidden row"
+    );
+
+    // A reader in another client reads that hidden message. The receipt batch
+    // changes no row's visibility, so only a re-keyed publication can move it.
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_receipt(
+                factory
+                    .read_receipts()
+                    .add(ignored, carol, ReceiptType::Read, ReceiptThread::Unthreaded)
+                    .into_event(),
+            ),
+        )
+        .await;
+    reduce_until_rows_settle(
+        &mut fixture.actions,
+        &mut state,
+        room_id.as_str(),
+        |state| row_readers(state, room_id.as_str(), before.as_str()).len() == 2,
+    )
+    .await;
+    assert!(
+        row_readers(&state, room_id.as_str(), ignored.as_str()).is_empty(),
+        "#2267: an ignored sender's hidden row publishes no readers of its own"
+    );
+    assert_eq!(
+        row_readers(&state, room_id.as_str(), before.as_str()),
+        vec![bob.to_string(), carol.to_string()],
+        "#2267: the readers of a hidden ignored-sender row belong to the row above it"
+    );
+}
+
+/// Readers the renderer draws for `event_id`'s row, sorted for comparison.
+fn row_readers(state: &AppState, room_id: &str, event_id: &str) -> Vec<String> {
+    let mut readers = state
+        .live_signals
+        .rooms
+        .get(room_id)
+        .and_then(|room| room.receipts_by_event.get(event_id))
+        .map(|summary| {
+            summary
+                .readers
+                .iter()
+                .map(|row| row.user_id.clone())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    readers.sort();
+    readers
+}
+
+/// Reduces actor actions until `settled` holds for the resulting state, so the
+/// assertion tests where a publication lands rather than whether it arrived.
+async fn reduce_until_rows_settle(
+    actions: &mut mpsc::UnboundedReceiver<AppAction>,
+    state: &mut AppState,
+    room_id: &str,
+    settled: impl Fn(&AppState) -> bool,
+) {
+    let reached = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let action = actions.recv().await.expect("actor action stream");
+            reduce(state, action);
+            if settled(state) {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(
+        reached.is_ok(),
+        "#2267 precondition: the receipts must reach the scope; rows {:?}",
+        state.live_signals.rooms.get(room_id).map(|room| room
+            .receipts_by_event
+            .iter()
+            .map(|(event_id, summary)| (
+                event_id.clone(),
+                summary
+                    .readers
+                    .iter()
+                    .map(|row| row.user_id.clone())
+                    .collect::<Vec<_>>()
+            ))
+            .collect::<Vec<_>>())
+    );
+    // Let any follow-up publication for the same window settle.
+    while let Ok(Some(action)) =
+        tokio::time::timeout(Duration::from_millis(300), actions.recv()).await
+    {
+        reduce(state, action);
+    }
 }

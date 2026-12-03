@@ -1179,7 +1179,7 @@ impl AccountActor {
     pub(super) async fn handle_import_migrated_room_keys(&mut self, request_id: RequestId) {
         let staged_path = self
             .native_artifacts
-            .take(request_id, NativeArtifactKind::RoomKeyImportSource);
+            .take(request_id, NativeArtifactKind::MigratedRoomKeysStaging);
         let staged_path = match staged_path {
             Ok(path) => path,
             Err(_) => {

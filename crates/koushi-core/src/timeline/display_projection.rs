@@ -9,7 +9,9 @@ use koushi_protocol::event::{
     TimelineMessageKind, TimelineNoticeI18nKey, TimelineSendState, TimelineViewportObservation,
 };
 use koushi_protocol::ids::{TimelineKey, TimelineKind};
-use koushi_state::{AvatarImage, AvatarThumbnailState, LiveEventReceipts, TimelineThreadRootOrder};
+use koushi_state::{
+    AvatarImage, AvatarThumbnailState, LiveEventReceipts, LiveReadReceipt, TimelineThreadRootOrder,
+};
 
 // BEGIN GENERATED SIBLING IMPORTS
 use super::item_projection::SendStateAuthority;
@@ -152,9 +154,12 @@ impl DisplayProjectionState {
     /// Under `LatestReply` the projection draws a thread root at its latest
     /// reply's position and hides that reply, so a receipt sitting on the reply
     /// belongs to the root row: the renderer reads a row's readers under its
-    /// `content_event_id` and never looks a hidden row up. Every other event
-    /// keeps its own id. Thread and focused projections draw no moved root, so
-    /// their scoped receipts stay keyed by their own event (#1255).
+    /// `content_event_id` and never looks a hidden row up. #2267 extends the
+    /// same rule to every row the visibility policy hides (a redacted message
+    /// with "Hide deleted messages" on, an ignored sender): its readers are
+    /// published under the nearest earlier row that is actually drawn. Thread
+    /// and focused projections draw no moved root, so their scoped receipts stay
+    /// keyed by their own event (#1255).
     pub(super) fn receipts_by_representing_row(
         &self,
         receipts_by_event: Vec<LiveEventReceipts>,
@@ -162,10 +167,10 @@ impl DisplayProjectionState {
         let mut by_row = std::collections::BTreeMap::<String, Vec<_>>::new();
         for entry in receipts_by_event {
             let (row_event_id, _) = self.receipt_row(&entry.event_id);
-            by_row
-                .entry(row_event_id.to_owned())
-                .or_default()
-                .extend(entry.receipts);
+            extend_reader_set(
+                by_row.entry(row_event_id.to_owned()).or_default(),
+                entry.receipts,
+            );
         }
         by_row
             .into_iter()
@@ -176,19 +181,116 @@ impl DisplayProjectionState {
     /// #1783: The row that publishes `event_id`'s receipts: its content event
     /// id, and the hidden reply a moved thread root row stands for.
     ///
-    /// The event's own id is returned for every event that is its own row.
+    /// The event's own id is returned for every event that is its own drawn row.
+    /// #2267: an event whose row the visibility policy hides is represented by
+    /// the nearest earlier row that is drawn, because a hidden row draws nothing
+    /// and the renderer never looks it up. The event's own id is kept when that
+    /// row is not in the display window at all.
     pub(super) fn receipt_row<'a>(&'a self, event_id: &'a str) -> (&'a str, Option<&'a str>) {
+        if let Some((row_event_id, activity_event_id)) = self.moved_thread_root_row(event_id) {
+            if self.hidden_row_index(row_event_id).is_some() {
+                // #2267: the root the row stands for is hidden, so that row
+                // draws nothing either.
+                return self
+                    .earlier_drawn_row(row_event_id)
+                    .unwrap_or((row_event_id, None));
+            }
+            return (row_event_id, Some(activity_event_id));
+        }
+        if self.hidden_row_index(event_id).is_some() {
+            return self.earlier_drawn_row(event_id).unwrap_or((event_id, None));
+        }
+        (event_id, None)
+    }
+
+    /// #1783: the event id a moved thread root row stands for, with its hidden
+    /// latest reply, when `event_id` is either half of that pair.
+    fn moved_thread_root_row<'a>(&'a self, event_id: &'a str) -> Option<(&'a str, &'a str)> {
+        self.display_items.iter().find_map(|item| {
+            let metadata = item.display_metadata.as_ref()?;
+            let content_event_id = metadata.content_event_id.as_deref()?;
+            let activity_event_id = metadata.activity_event_id.as_deref()?;
+            (content_event_id != activity_event_id
+                && (content_event_id == event_id || activity_event_id == event_id))
+                .then_some((content_event_id, activity_event_id))
+        })
+    }
+
+    /// #2267: every event whose receipts publish under `row_event_id`'s row,
+    /// that row itself included: the row's content event, a moved thread root's
+    /// hidden latest reply, and the policy-hidden rows that re-key onto it (the
+    /// run of hidden rows following it, up to the next drawn row). A drawn row
+    /// carries those readers, so a batch that touches only one of those
+    /// endpoints must still republish the row's whole reader set.
+    pub(super) fn receipt_row_sources(&self, row_event_id: &str) -> Vec<String> {
+        let Some(index) = self.row_index(row_event_id) else {
+            return Vec::new();
+        };
+        // A hidden row publishes nothing under its own id: its readers were
+        // re-keyed onto the drawn row above it.
+        if self.display_items[index].is_hidden {
+            return Vec::new();
+        }
+        let mut sources = Vec::new();
+        for (offset, item) in self.display_items[index..].iter().enumerate() {
+            // The row itself, then the hidden rows it stands for, up to the next
+            // drawn row. A suppressed thread reply keeps its own receipts (#1255).
+            if offset > 0 && (!item.is_hidden || item.thread_root.is_some()) {
+                break;
+            }
+            let Some(metadata) = item.display_metadata.as_ref() else {
+                continue;
+            };
+            for candidate in [&metadata.content_event_id, &metadata.activity_event_id] {
+                let Some(event_id) = candidate.as_ref() else {
+                    continue;
+                };
+                if !sources.contains(event_id) {
+                    sources.push(event_id.clone());
+                }
+            }
+        }
+        sources
+    }
+
+    /// Position of the row that renders `event_id`: its content event id, or a
+    /// moved thread root's hidden latest reply.
+    fn row_index(&self, event_id: &str) -> Option<usize> {
+        self.display_items.iter().position(|item| {
+            let Some(metadata) = item.display_metadata.as_ref() else {
+                return false;
+            };
+            metadata.content_event_id.as_deref() == Some(event_id)
+                || metadata.activity_event_id.as_deref() == Some(event_id)
+        })
+    }
+
+    /// Position of the row that renders `event_id` when the display policy hides
+    /// it. A suppressed thread reply is not hidden by the policy and keeps its
+    /// own receipts (#1255).
+    fn hidden_row_index(&self, event_id: &str) -> Option<usize> {
+        self.row_index(event_id)
+            .filter(|index| self.display_items[*index].is_hidden)
+    }
+
+    /// #2267: the nearest row before `event_id`'s own row that is drawn, as
+    /// `(content event id, None)`. Rows that belong to no event (a pending send)
+    /// are skipped: a receipt cannot be published under them.
+    fn earlier_drawn_row<'a>(&'a self, event_id: &'a str) -> Option<(&'a str, Option<&'a str>)> {
+        let index = self.row_index(event_id)?;
         self.display_items
+            .get(..index)?
             .iter()
+            .rev()
+            .filter(|item| item_occupies_display_row(item))
             .find_map(|item| {
-                let metadata = item.display_metadata.as_ref()?;
-                let content_event_id = metadata.content_event_id.as_deref()?;
-                let activity_event_id = metadata.activity_event_id.as_deref()?;
-                (content_event_id != activity_event_id
-                    && (content_event_id == event_id || activity_event_id == event_id))
-                    .then_some((content_event_id, Some(activity_event_id)))
+                let content_event_id = item
+                    .display_metadata
+                    .as_ref()?
+                    .content_event_id
+                    .as_deref()?;
+                Some((content_event_id, None))
             })
-            .unwrap_or((event_id, None))
     }
 
     pub(super) fn reproject(&mut self, context: &DisplayProjectionContext) -> Vec<TimelineDiff> {
@@ -1370,6 +1472,28 @@ fn normalize_display_projection_slots(slots: &[DisplayProjectionSlot]) -> Vec<Ti
         .filter(|slot| seen.insert(timeline_item_render_id(&slot.item)))
         .map(|slot| slot.item.clone())
         .collect()
+}
+
+/// #2267: merge `receipts` into a row's reader set, keeping one entry per user
+/// with that user's newest receipt. Two rows re-keyed onto the same row (a moved
+/// thread root and a hidden reply, or a hidden row and the row above it) must
+/// not draw a reader twice.
+fn extend_reader_set(target: &mut Vec<LiveReadReceipt>, receipts: Vec<LiveReadReceipt>) {
+    for receipt in receipts {
+        match target
+            .iter_mut()
+            .find(|existing| existing.user_id == receipt.user_id)
+        {
+            Some(existing) => {
+                if receipt.timestamp_ms.unwrap_or_default()
+                    >= existing.timestamp_ms.unwrap_or_default()
+                {
+                    *existing = receipt;
+                }
+            }
+            None => target.push(receipt),
+        }
+    }
 }
 
 /// True when a canonical item occupies a displayed timeline row.

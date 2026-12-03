@@ -247,8 +247,109 @@ impl TimelineActor {
             }
             self.publish_sender_device_window();
             self.emit_navigation_if_changed();
+            // #2267: the pass re-keyed every hidden row's readers, so the row
+            // they now belong to must publish them. Nothing else republishes on
+            // a projection change: without this the readers stay under the row
+            // that just stopped being drawn, and the row that started being
+            // drawn shows them only until the next unrelated receipt change.
+            if !self.republish_row_receipts().await {
+                drop(activity_commit_lease);
+                return;
+            }
         }
         drop(activity_commit_lease);
+    }
+
+    /// #2267: republish every resident receipt under the row the committed
+    /// display projection now draws. Returns false when the publication was
+    /// refused by the generation gate.
+    async fn republish_row_receipts(&self) -> bool {
+        let Some(room_id) = timeline_room_id(&self.key) else {
+            return true;
+        };
+        let resident = self.receipt_endpoints.all_receipts();
+        if resident.is_empty() {
+            return true;
+        }
+        // The pass moves readers off the rows it hid, so the publication names
+        // every row in the window and every resident endpoint: the reducer drops
+        // those ids from the scope and takes the re-keyed set instead.
+        let mut scoped_event_ids = self
+            .display_projection
+            .display_items()
+            .iter()
+            .filter_map(|item| item.display_metadata.as_ref()?.content_event_id.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        scoped_event_ids.extend(resident.iter().map(|entry| entry.event_id.clone()));
+        emit_receipt_observation_actions(
+            &self.session,
+            &self.action_tx,
+            &self.timeline_actor_generations,
+            &self.key,
+            self.actor_generation,
+            &room_id,
+            receipts_by_row(&self.display_projection, &self.receipt_endpoints, resident),
+            ReceiptObservationTarget::Live {
+                scope: receipt_scope_for_timeline_kind(&self.key.kind),
+                scoped_event_ids: scoped_event_ids.into_iter().collect(),
+            },
+        )
+        .await
+    }
+
+    /// #2267: republish the rows a live diff batch just hid or drew again.
+    ///
+    /// `row_sources` names the event ids that visibility change moved readers
+    /// off or onto (see `relay::receipt_row_rekeys_for_visibility_change`).
+    /// The endpoint batch alone can publish nothing here: a redaction, or a row
+    /// that arrives already hidden, changes a row's visibility without changing
+    /// any receipt endpoint, so without this the readers stay keyed to the row
+    /// that stopped being drawn until an unrelated receipt moves them.
+    /// Bounded to those rows, unlike [`Self::republish_row_receipts`]: the
+    /// reducer drops the named ids from the scope and takes the re-keyed set
+    /// the committed projection derives for them.
+    pub(super) async fn republish_row_receipts_for(&self, row_sources: &[String]) -> bool {
+        let Some(room_id) = timeline_room_id(&self.key) else {
+            return true;
+        };
+        let mut row_event_ids = std::collections::BTreeSet::new();
+        let mut scoped_event_ids = std::collections::BTreeSet::new();
+        for event_id in row_sources {
+            // The event's own key is retired too: while its row was drawn, its
+            // readers were published under it.
+            scoped_event_ids.insert(event_id.clone());
+            row_event_ids.insert(self.display_projection.receipt_row(event_id).0.to_owned());
+        }
+        for row_event_id in &row_event_ids {
+            scoped_event_ids.insert(row_event_id.clone());
+            scoped_event_ids.extend(self.display_projection.receipt_row_sources(row_event_id));
+        }
+        let resident = scoped_event_ids
+            .iter()
+            .filter_map(|event_id| {
+                let readers = self.receipt_endpoints.readers(event_id)?;
+                (readers.total(None) > 0).then(|| {
+                    live_event_receipts_from_readers(
+                        event_id.clone(),
+                        readers.window(0, usize::MAX, None),
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        emit_receipt_observation_actions(
+            &self.session,
+            &self.action_tx,
+            &self.timeline_actor_generations,
+            &self.key,
+            self.actor_generation,
+            &room_id,
+            receipts_by_row(&self.display_projection, &self.receipt_endpoints, resident),
+            ReceiptObservationTarget::Live {
+                scope: receipt_scope_for_timeline_kind(&self.key.kind),
+                scoped_event_ids: scoped_event_ids.into_iter().collect(),
+            },
+        )
+        .await
     }
     fn emit_timeline_item_set(&mut self, index: usize) -> bool {
         let core_diffs = vec![TimelineDiff::Set {
@@ -1965,11 +2066,13 @@ pub(super) fn live_event_receipts_from_endpoint_changes(
 /// hidden reply it stands for under that root's id, and the reducer replaces a
 /// row's summary wholesale. Every entry is therefore widened to its row's whole
 /// reader set from the endpoint mirror before re-keying, so an update of one
-/// endpoint never drops readers the row already shows. Call this after the
-/// display projection that decides the rows is committed: a receipt observed
-/// before the row stands for its reply stays under the reply's own id until
-/// that endpoint changes again, because nothing republishes on a projection
-/// change.
+/// endpoint never drops readers the row already shows. #2267: the same holds for
+/// the policy-hidden rows re-keyed onto a drawn row (a redacted message with
+/// "Hide deleted messages" off, an ignored sender): their endpoints are part of
+/// the row's reader set too. Call this after the display projection that decides
+/// the rows is committed: a receipt observed before the row stands for its reply
+/// stays under the reply's own id until that endpoint changes again, because
+/// nothing republishes on a projection change.
 pub(super) fn receipts_by_row(
     display_projection: &super::display_projection::DisplayProjectionState,
     endpoints: &super::receipt_endpoints::ReceiptEndpointMirror,
@@ -1977,20 +2080,18 @@ pub(super) fn receipts_by_row(
 ) -> Vec<LiveEventReceipts> {
     let mut carried = receipts_by_event
         .iter()
-        .map(|entry| entry.event_id.as_str())
+        .map(|entry| entry.event_id.clone())
         .collect::<HashSet<_>>();
-    let partners = receipts_by_event
+    let mut row_event_ids = receipts_by_event
         .iter()
-        .filter_map(|entry| {
-            let (row_event_id, activity_event_id) = display_projection.receipt_row(&entry.event_id);
-            if entry.event_id == row_event_id {
-                activity_event_id
-            } else {
-                Some(row_event_id)
-            }
-        })
-        .filter(|event_id| carried.insert(event_id))
-        .map(str::to_owned)
+        .map(|entry| display_projection.receipt_row(&entry.event_id).0.to_owned())
+        .collect::<Vec<_>>();
+    row_event_ids.sort();
+    row_event_ids.dedup();
+    let partners = row_event_ids
+        .iter()
+        .flat_map(|row_event_id| display_projection.receipt_row_sources(row_event_id))
+        .filter(|event_id| carried.insert(event_id.clone()))
         .collect::<Vec<_>>();
     let mut receipts_by_event = receipts_by_event;
     for partner in partners {

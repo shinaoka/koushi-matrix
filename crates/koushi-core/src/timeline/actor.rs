@@ -2838,21 +2838,21 @@ impl TimelineActor {
                     projection_request_id: self.projection_request_id,
                     generation: self.generation,
                 };
-                // #2123: the row is the identity, not the event. A moved thread
-                // root stands for its hidden latest reply, so its readers are
-                // the union of both endpoints, as its icons publish.
-                let (row_event_id, row_partner) =
-                    self.display_projection.receipt_row(&source.event_id);
-                let row_partner = row_partner.map(|partner| {
-                    if partner == source.event_id {
-                        row_event_id.to_owned()
-                    } else {
-                        partner.to_owned()
-                    }
-                });
+                // #2123/#2267: the row is the identity, not the event. A drawn
+                // row stands for a moved thread root's hidden latest reply and
+                // for the policy-hidden rows re-keyed onto it, so its readers
+                // are the union of every one of those endpoints, exactly as its
+                // icons publish.
+                let (row_event_id, _) = self.display_projection.receipt_row(&source.event_id);
+                let row_partners: Vec<String> = self
+                    .display_projection
+                    .receipt_row_sources(row_event_id)
+                    .into_iter()
+                    .filter(|partner| partner != &source.event_id)
+                    .collect();
                 let mut window = self.receipt_endpoints.read_row_window(
                     &source,
-                    row_partner.as_deref(),
+                    &row_partners,
                     &current,
                     start,
                     limit,

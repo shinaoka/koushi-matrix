@@ -27,7 +27,7 @@ The work splits along the same boundary as the rest of the desktop app:
 | --- | --- |
 | `apps/desktop/src-tauri/src/migration/` | Platform capability: locating another app's data, driving Element's own export over the Chrome DevTools Protocol, and staging what it found into a private file |
 | `koushi-sdk` | SDK knowledge: producing the Element-compatible export envelope and importing it into the crypto store |
-| `koushi-core` | Import semantics: `AccountCommand::ImportMigratedRoomKeys` reads the staged file, imports, deletes it, and settles the existing room-key import state machine (`RoomKeyImportRequested` → `RoomKeyImported` / `RoomKeyImportFailed`) |
+| `koushi-core` | Import semantics: `AccountCommand::ImportMigratedRoomKeys` reads the staged file, imports, deletes it, and settles the existing room-key import state machine (`RoomKeyImportRequested` → `RoomKeyImported` / `RoomKeyImportFailed`). The staged file is its own native-artifact kind, so a command Core rejects before the handler runs deletes the file instead of handing it back |
 | `apps/desktop/src-tauri/src/commands/migration.rs` | IPC: detection, staging, and the admission for the import command |
 
 The adapter never calls SDK APIs and never decides what "imported" means; it
@@ -71,8 +71,10 @@ Element X is an iOS app, so on macOS its data sits in a group container:
 ```
 
 Detection counts session directories holding a store and reports
-`{sessions, unavailable_reason: "migration_element_x_encrypted_store"}`. Zero
-means this account has no Element X data on the machine.
+`{sessions, unsupported_reason}`. The `Sessions` container is shared by every
+Element X account on the machine, so the count is machine-wide, not a count of
+this account's sessions; zero means no Element X data is visible on this machine,
+whatever account put it there.
 
 The store cannot be imported, and that is a property of the format rather than a
 missing feature:
@@ -114,18 +116,26 @@ which is not parsed directly. Instead the adapter asks Element's own web app:
    `mxMatrixClientPeg.get().getCrypto().exportRoomKeys()`, then
    `mxMatrixClientPeg.get().exportRoomKeys()` if the first fails. An empty result
    or an exception is a failure, never a partial success.
-5. Quit Element, and relaunch it without the debugging port only if it was
-   running before step 1.
+5. Quit Element, and relaunch it without the debugging port if it was running
+   before step 1. Both that final quit and the relaunch are reported: an Element
+   that ignored the quit, a launcher that refused, and a process that never
+   reappeared all fail the import instead of passing for a success. A launch or
+   port failure before the export reopens Element, and the whole sequence is
+   single-flight, so two windows cannot interleave quit and launch.
+
+What is *not* solved: closing the debugging page is not closing the app. The
+adapter asks Element to quit and gives up after the deadline, leaving the port
+open on a running process rather than force-killing the user's editor window.
+The termination path — and the macOS entitlements it would need — is still
+`TODO(#1879)` in `element_desktop.rs` and stays open on the issue.
 
 While that instance runs, `<port>` is a local attack surface: any same-user
 process can reach it. The export itself is bounded — the adapter waits at most
 90 s for the webapp target and the DevTools round trip, and 10 s per quit
-request — but the port closes only when that Element process exits. The adapter
-never force-kills it: if Element ignores the quit request, the process keeps
-running with the debugging port until the user quits or restarts Element, and the
-second quit's failure is not escalated. This is the mechanism the issue
-prescribes for a local tool, and it is why the port binds loopback only and the
-target allowlist rejects anything that is not the Element webapp.
+request — but the port closes only when that Element process exits. This is the
+mechanism the issue prescribes for a local tool, and it is why the port binds
+loopback only and the target allowlist rejects anything that is not the Element
+webapp.
 
 New dependencies for this path: `tokio-tungstenite` (WebSocket frames) and
 `futures-util` (already in the workspace lock).
@@ -142,20 +152,29 @@ The adapter cannot use SDK types, so it hands Core a private file:
 - Core reads it once through `koushi_sdk::import_migrated_room_keys`, which
   decrypts nothing by hand: the staged keys are re-encrypted into a one-shot
   Element-format envelope with a random passphrase and imported through the same
-  `import_room_keys` path a hand-picked Element export uses.
-- Core deletes the staging file after the import, on success and on failure. The
-  adapter deletes it when the command could not be submitted at all, and the app
-  sweeps every leftover at startup plus files older than an hour on the next
-  detection or staging call. Both matter: a command rejected before it reaches the
-  handler (a session that ended between admission and dispatch) hands the file back
-  to nobody, so startup is the only point that reliably runs afterwards.
+  `import_room_keys` path a hand-picked Element export uses. A staging file with
+  no keys is an error, not an empty success.
+- Every path that can abandon the file deletes it. Core deletes it after the
+  import, on success and on failure, and the artifact kind
+  (`NativeArtifactKind::MigratedRoomKeysStaging`) deletes it when Core rejects the
+  command before the handler runs (a session that is not ready), which is what a
+  rejected import needs: nothing else would ever read that file. The adapter
+  deletes it when the command could not be submitted at all, and the app sweeps
+  every leftover at startup. The one-hour sweep on the next detection or staging
+  call is a crash backstop, not the cleanup: it leaves a rejected file in place
+  for up to an hour, which is why it is not the mechanism the rejection relies on.
 
-Reported numbers, which Phase B must not conflate:
+Reported numbers, which the surface must not conflate:
 
 - `migration_import_element_desktop` returns `staged_keys`, `staged_rooms` —
-  what Element exported.
+  what Element exported, before Core saw it.
 - `RoomKeyImported { imported_count, total_count }` — what the crypto store
-  actually took.
+  actually took. A key this device already had is attempted and not imported.
+- `MigratedRoomKeysSummary::imported_rooms` — rooms that actually received a key,
+  from the crypto store's own import result, not the rooms the staging file named.
+- A command rejected before the handler ran returns
+  `migration_element_desktop_import_rejected` instead of an admission, because no
+  import state machine ever started.
 
 ## Privacy
 
@@ -184,5 +203,9 @@ Reported numbers, which Phase B must not conflate:
   verifying from the old device, and the Element Web/Desktop export or the
   recovery key remains the fallback.
 - Manual confirmation against a real, signed-in Element installation has not been
-  performed as part of Phase A; the CDP conversation is covered by a fake
-  loopback server only.
+  performed as part of Phase A. The CDP conversation is covered by a fake
+  loopback server, and the quit/launch/reopen sequencing by a fake host, so
+  nothing here has been observed against Element itself.
+- Closing the debugging port means quitting Element. The termination path that
+  would close it without closing the user's app, and the entitlements it needs,
+  remain `#1879`.
