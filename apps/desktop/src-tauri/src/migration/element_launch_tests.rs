@@ -353,3 +353,76 @@ async fn two_imports_do_not_interleave_their_quit_and_launch() {
     expected.extend(sequence);
     assert_eq!(host.events(), expected);
 }
+
+/// #1879 (macOS): asking Element to quit through `osascript` sends an Apple
+/// Event, which a hardened-runtime build with empty entitlements and no
+/// `NSAppleEventsUsageDescription` is refused (TCC, error -1743) — so the quit
+/// "fails" before Element is even asked. The request has to go through
+/// `NSRunningApplication`, which needs neither. A fake `osascript` first on
+/// `PATH` records any attempt to use it; the bundle id is one nothing runs, so
+/// the Element the user has open is never asked to quit.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn the_macos_quit_request_does_not_send_an_apple_event() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = tempfile::tempdir().expect("fake bin directory");
+    let marker = bin.path().join("osascript-was-run");
+    let script = bin.path().join("osascript");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\ntouch '{}'\nexit 0\n", marker.display()),
+    )
+    .expect("fake osascript");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    // The probe runs in a child test process so the changed `PATH` is not seen
+    // by the other tests of this process.
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs = vec![bin.path().to_path_buf()];
+    dirs.extend(std::env::split_paths(&path));
+    let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "migration::element_launch_tests::quit_request_probe",
+            "--nocapture",
+        ])
+        .env("PATH", std::env::join_paths(dirs).expect("PATH"))
+        .env("KOUSHI_QUIT_PROBE", "1")
+        .status()
+        .expect("probe process");
+    assert!(status.success(), "the probe itself must run");
+
+    assert!(
+        !marker.exists(),
+        "the quit request must not go through osascript (Apple Events need TCC consent)"
+    );
+}
+
+/// An app that is not running has nothing to quit: the request succeeds and the
+/// bounded `is_running` wait decides, instead of a refused request reading as a
+/// quit failure.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn quitting_an_app_that_is_not_running_asks_nobody_and_succeeds() {
+    use super::element_desktop::MacElement;
+
+    assert!(
+        MacElement
+            .request_quit_for("invalid.example.koushi-test-not-running")
+            .await
+    );
+}
+
+/// Body of the probe above; a no-op unless the parent test started it.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn quit_request_probe() {
+    use super::element_desktop::MacElement;
+
+    if std::env::var_os("KOUSHI_QUIT_PROBE").is_none() {
+        return;
+    }
+    let _ = MacElement
+        .request_quit_for("invalid.example.koushi-test-not-running")
+        .await;
+}

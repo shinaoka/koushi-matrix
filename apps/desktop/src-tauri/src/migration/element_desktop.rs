@@ -22,6 +22,8 @@ use tokio::{
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
 const BUNDLE: &str = "/Applications/Element.app/Contents/MacOS/Element";
+/// `CFBundleIdentifier` of Element Desktop (`/Applications/Element.app`).
+const ELEMENT_BUNDLE_ID: &str = "im.riot.app";
 /// Part of the bundle executable's argv, as `pgrep -f` sees it.
 const PROCESS_MATCH: &str = "Element.app/Contents/MacOS/Element";
 /// The Linux package's executable name, as `pgrep -f` sees it.
@@ -241,7 +243,39 @@ pub(super) trait ElementHost {
     async fn free_port(&self) -> Option<u16>;
 }
 
-struct MacElement;
+pub(super) struct MacElement;
+
+impl MacElement {
+    /// Quit request for the app with this bundle id (a parameter so a test never
+    /// quits the Element the user has open).
+    ///
+    /// `NSRunningApplication::terminate` asks the app to quit without Koushi
+    /// sending it an Apple Event, so it needs no TCC Automation consent, no
+    /// `com.apple.security.automation.apple-events` entitlement and no
+    /// `NSAppleEventsUsageDescription`: the `osascript` request this replaces is
+    /// refused under the hardened runtime with empty entitlements (#1879).
+    /// Nothing running is not a failure: the bounded `is_running` wait that
+    /// follows decides.
+    #[cfg(target_os = "macos")]
+    pub(super) async fn request_quit_for(&self, bundle_id: &str) -> bool {
+        use objc2_app_kit::NSRunningApplication;
+        use objc2_foundation::NSString;
+
+        let instances = NSRunningApplication::runningApplicationsWithBundleIdentifier(
+            &NSString::from_str(bundle_id),
+        );
+        // `terminate` reports whether the request was delivered, not whether the
+        // app has quit yet; the first refusal stops the walk and is reported.
+        instances.iter().all(|app| app.terminate())
+    }
+
+    /// Import is macOS-only (`installed` is false elsewhere), so no quit is ever
+    /// requested; the AppKit crates are macOS-only dependencies.
+    #[cfg(not(target_os = "macos"))]
+    pub(super) async fn request_quit_for(&self, _bundle_id: &str) -> bool {
+        false
+    }
+}
 
 impl ElementHost for MacElement {
     fn installed(&self) -> bool {
@@ -253,11 +287,7 @@ impl ElementHost for MacElement {
     }
 
     async fn request_quit(&self) -> bool {
-        tokio::process::Command::new("osascript")
-            .args(["-e", "tell application \"Element\" to quit"])
-            .output()
-            .await
-            .is_ok_and(|output| output.status.success())
+        self.request_quit_for(ELEMENT_BUNDLE_ID).await
     }
 
     async fn open(&self) -> bool {
@@ -331,9 +361,8 @@ where
 
 async fn quit<H: ElementHost + ?Sized>(host: &H, wait: Wait) -> Result<(), ElementDesktopError> {
     // TODO(#1879): closing a page is not closing the app, and an app that keeps
-    // running is only reported, never escalated. The termination path — and the
-    // entitlements it needs on macOS — has to be decided on a machine that has
-    // Element installed.
+    // running is only reported, never escalated. Whether `terminate()` is honoured
+    // by a real Element with a DevTools page open is unverified.
     if !host.request_quit().await {
         return Err(ElementDesktopError::QuitFailed);
     }
