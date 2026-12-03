@@ -682,10 +682,35 @@ describe("desktop release scripts", () => {
     );
 
     expect(source).toContain('from "./lib/qa-output-artifacts.mjs"');
-    expect(source.match(/writeValidatedQaOutputFiles\(\{/g)).toHaveLength(2);
-    expect(source).toContain('label: "sdk"');
-    expect(source).toContain("label: `core-${qaLabel}`");
-    expect(source.match(/validate: \(output\) =>/g)).toHaveLength(2);
+
+    // #2274: three validated write sites — the SDK output boundary, the core
+    // output boundary and the failed-core coordinate. Count the calls (not the
+    // `validate:` occurrences in the whole file) and require the validator
+    // inside each call, so a site that loses its validator still fails here.
+    const writeCalls = [
+      ...source.matchAll(/writeValidatedQaOutputFiles\(\{|writeFailedQaCoordinate\(\{/g)
+    ];
+    expect(writeCalls.map((call) => call[0])).toEqual([
+      "writeValidatedQaOutputFiles({",
+      "writeValidatedQaOutputFiles({",
+      "writeFailedQaCoordinate({"
+    ]);
+    // Each block is one whole call, cut at the `});` closing it at its indent,
+    // so a validator in a neighbouring call cannot satisfy this guard.
+    const [sdkWrite, coreWrite, failedCoreWrite] = writeCalls.map((call) => {
+      const start = call.index ?? 0;
+      const indent = /[ \t]*$/.exec(source.slice(0, start))?.[0] ?? "";
+      const closing = source.indexOf(`\n${indent}});`, start);
+      expect(closing).toBeGreaterThan(start);
+      return source.slice(start, closing === -1 ? source.length : closing);
+    });
+    expect(sdkWrite).toContain('label: "sdk"');
+    expect(sdkWrite).toContain("validate: (output) =>");
+    expect(coreWrite).toContain("label: `core-${qaLabel}`");
+    expect(coreWrite).toContain("validate: (output) =>");
+    expect(failedCoreWrite).toContain("writeFailedQaCoordinate({");
+    expect(failedCoreWrite).toContain("scenario,");
+    expect(failedCoreWrite).toContain("validate: (output) =>");
     expect(source.match(/assertQaOutputIsPrivate\(/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
     expect(source).toContain("requiredTokensForHeadlessScenario(scenario)");
     expect(source).toContain("assertRequiredTokens(result.stdout");
