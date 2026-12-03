@@ -186,8 +186,10 @@ pub(crate) fn native_artifact_for_account_command(
         AccountCommand::ImportRoomKeys { request_id, .. } => {
             Some((*request_id, NativeArtifactKind::RoomKeyImportSource))
         }
+        // #1879: the desktop migration adapter stages these keys itself, so the
+        // artifact is deletable rather than a path the user chose.
         AccountCommand::ImportMigratedRoomKeys { request_id } => {
-            Some((*request_id, NativeArtifactKind::RoomKeyImportSource))
+            Some((*request_id, NativeArtifactKind::MigratedRoomKeysStaging))
         }
         AccountCommand::ExportHistory { request_id, .. } => {
             Some((*request_id, NativeArtifactKind::HistoryExportDirectory))

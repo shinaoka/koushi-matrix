@@ -53,18 +53,48 @@ async fn staged_element_keys_import_through_the_manual_export_path() {
 }
 
 #[tokio::test]
-async fn an_empty_staging_file_imports_nothing() {
+async fn an_empty_staging_file_is_a_failure() {
+    // #1879: `{"version":1}` with no keys is what a failed Element export looks
+    // like once it reaches the importer. Reporting success would claim a
+    // migration that did not happen.
+    let staging = serde_json::json!({ "version": MIGRATED_ROOM_KEYS_STAGING_VERSION });
+    let dir = write_staging(&staging.to_string());
+
+    let error = import_migrated_room_keys(&synthetic_session().await, staging_path(&dir))
+        .await
+        .expect_err("an empty staging file must not report a successful import");
+
+    assert!(matches!(error, crate::e2ee::E2eeTrustError::Sdk(_)));
+}
+
+#[tokio::test]
+async fn imported_rooms_counts_what_the_store_took_not_what_the_file_staged() {
+    let session = synthetic_session().await;
+    let keys = matrix_sdk_base::crypto::decrypt_room_key_export(
+        ELEMENT_COMPATIBLE_KEY_EXPORT.as_bytes(),
+        "1234",
+    )
+    .expect("fixture envelope should decrypt");
     let staging = serde_json::json!({
         "version": MIGRATED_ROOM_KEYS_STAGING_VERSION,
-        "keys": [],
+        "keys": keys,
     });
     let dir = write_staging(&staging.to_string());
 
-    let summary = import_migrated_room_keys(&synthetic_session().await, staging_path(&dir))
+    let first = import_migrated_room_keys(&session, staging_path(&dir))
         .await
-        .expect("an empty staging file is a no-op, not a failure");
+        .expect("first import");
+    assert_eq!(first.imported_keys, 1);
+    assert_eq!(first.imported_rooms, 1);
 
-    assert_eq!(summary, Default::default());
+    // The store already has this key, so the same file now imports nothing —
+    // even though it still names one room.
+    let second = import_migrated_room_keys(&session, staging_path(&dir))
+        .await
+        .expect("second import");
+    assert_eq!(second.imported_keys, 0);
+    assert_eq!(second.attempted_keys, 1);
+    assert_eq!(second.imported_rooms, 0);
 }
 
 #[tokio::test]

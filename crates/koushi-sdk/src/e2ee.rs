@@ -1274,6 +1274,9 @@ pub struct RoomKeyExportSummary {
 pub struct RoomKeyImportSummary {
     pub imported_count: u64,
     pub total_count: u64,
+    /// Rooms that actually received a key. An export can carry keys this device
+    /// already had, so this may be smaller than the number of rooms in the file.
+    pub imported_rooms: u64,
 }
 
 /// Result of secure-backup setup, key reset, or passphrase change: the
@@ -1995,6 +1998,7 @@ pub async fn import_room_keys_from_file(
     Ok(RoomKeyImportSummary {
         imported_count: result.imported_count as u64,
         total_count: result.total_count as u64,
+        imported_rooms: result.keys.len() as u64,
     })
 }
 

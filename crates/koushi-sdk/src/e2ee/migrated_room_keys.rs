@@ -16,7 +16,7 @@ use super::{E2eeTrustError, MatrixClientSession};
 use koushi_state::AuthSecret;
 use matrix_sdk_base::crypto::olm::ExportedRoomKey;
 use serde::Deserialize;
-use std::{collections::BTreeSet, path::PathBuf};
+use std::path::PathBuf;
 
 /// Staging layout this importer accepts. The desktop adapter writes the same
 /// number in `migration::STAGING_VERSION`; the two move together.
@@ -34,6 +34,9 @@ pub struct MigratedRoomKeysSummary {
     pub imported_keys: u64,
     /// Keys the crypto store considered, imported or not.
     pub attempted_keys: u64,
+    /// Rooms the crypto store actually took a key for. Not the number of rooms
+    /// in the staging file: an export can contain keys this device already has,
+    /// and those are not imported (#1879).
     pub imported_rooms: u64,
 }
 
@@ -71,13 +74,14 @@ async fn import_staged(
 ) -> Result<MigratedRoomKeysSummary, E2eeTrustError> {
     let keys = staging.keys;
     if keys.is_empty() {
-        return Ok(MigratedRoomKeysSummary::default());
+        // #1879: an empty staging file is what a failed Element export looks
+        // like once it reaches us. Reporting `Ok` would tell the user their keys
+        // migrated when nothing was imported.
+        return Err(E2eeTrustError::Sdk(
+            "migrated key staging: no keys to import".to_owned(),
+        ));
     }
 
-    let rooms = keys
-        .iter()
-        .map(|key| key.room_id.clone())
-        .collect::<BTreeSet<_>>();
     let passphrase = AuthSecret::new(random_passphrase());
     let export = matrix_sdk_base::crypto::encrypt_room_key_export(
         &keys,
@@ -99,7 +103,7 @@ async fn import_staged(
     Ok(MigratedRoomKeysSummary {
         imported_keys: imported.imported_count,
         attempted_keys: imported.total_count,
-        imported_rooms: rooms.len() as u64,
+        imported_rooms: imported.imported_rooms,
     })
 }
 

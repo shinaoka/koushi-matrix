@@ -18,6 +18,8 @@ mod detection_tests;
 #[cfg(test)]
 mod element_desktop_tests;
 #[cfg(test)]
+mod element_launch_tests;
+#[cfg(test)]
 mod element_x_tests;
 #[cfg(test)]
 mod staging_tests;
@@ -44,9 +46,12 @@ pub(crate) struct MigrationSources {
 /// why it stays where it is.
 #[derive(Clone, Debug, Default, Serialize)]
 pub(crate) struct MigrationElementX {
-    /// Session directories holding a crypto store. Zero means the account has no
-    /// Element X data on this machine, unless `unsupported_reason` says the
-    /// container could not be listed.
+    /// Session directories in Element X's machine-wide `Sessions` container that
+    /// hold a crypto store — not the number of sessions this account has. The
+    /// container is shared by every Element X account on the machine, so the
+    /// count can include other people's accounts. Zero means there is no Element X
+    /// data on this machine, unless `unsupported_reason` says the container could
+    /// not be listed.
     pub(crate) sessions: u64,
 }
 
@@ -82,6 +87,9 @@ pub(crate) enum MigrationError {
     Staging,
     /// The Element Desktop import flag is off.
     ImportDisabled,
+    /// Core rejected the import before any handler took the staged keys, so
+    /// nothing was imported (#1879).
+    Rejected,
 }
 
 impl fmt::Display for MigrationError {
@@ -91,6 +99,7 @@ impl fmt::Display for MigrationError {
             Self::Source(error) => error.code(),
             Self::Staging => "migration_staging_failed",
             Self::ImportDisabled => "migration_element_desktop_import_disabled",
+            Self::Rejected => "migration_element_desktop_import_rejected",
         })
     }
 }
@@ -168,19 +177,19 @@ pub(crate) fn stage(keys: Vec<serde_json::Value>) -> Result<StagedRoomKeys, Migr
     })
 }
 
-/// Deletes every staging file at app start. Core consumes the file it is handed,
-/// but a command rejected before it reaches the handler (for example a session
-/// that ended between admission and dispatch) leaves it behind with no further
-/// chance to be deleted.
+/// Deletes every staging file at app start. Core deletes the file it is handed
+/// when it consumes it *and* when it rejects the command (#1879), so this is the
+/// backstop for the one case it cannot cover: a crash or a quit between writing
+/// the file and enqueueing the command.
 pub(crate) fn sweep_stale_staging_at_startup() {
     sweep_staging_files(&std::env::temp_dir(), |_| true);
 }
 
 /// Deletes staging files an interrupted import left behind. Core removes each
-/// file it consumes, so this only has work to do after a crash or a quit
-/// between admission and the actor call; without it plaintext keys would stay in
-/// the temp directory indefinitely. Files younger than an hour are left alone so
-/// two windows importing at once cannot delete each other's staging.
+/// file it consumes or rejects, so this only has work to do after a crash or a
+/// quit between staging and the actor call; without it plaintext keys would stay
+/// in the temp directory indefinitely. Files younger than an hour are left alone
+/// so two windows importing at once cannot delete each other's staging.
 fn sweep_stale_staging() {
     const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
     sweep_staging_files(&std::env::temp_dir(), |age| {

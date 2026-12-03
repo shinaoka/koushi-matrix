@@ -290,7 +290,9 @@ pub struct CoreConnection {
 }
 
 /// Lightweight command submitter that can be cloned without cloning event or
-/// snapshot receivers.
+/// snapshot receivers. Also holds the native-artifact registry this request's
+/// artifacts were registered with, so an adapter can ask whether Core handed one
+/// back un-consumed (#1879).
 #[derive(Clone)]
 pub struct CoreCommandHandle {
     connection_id: RuntimeConnectionId,
@@ -440,6 +442,18 @@ impl CoreCommandHandle {
         admission_rx
             .await
             .map_err(|_| CommandSubmitError::RuntimeClosed)
+    }
+
+    /// Whether Core handed this request's native artifact back un-consumed, i.e.
+    /// the command was rejected before any handler could take it. An adapter
+    /// whose artifact is plaintext it staged itself reports that rejection
+    /// instead of an admission (#1879). Taking it clears the record.
+    pub fn take_native_artifact_rejection(
+        &self,
+        request_id: RequestId,
+        kind: NativeArtifactKind,
+    ) -> bool {
+        self.native_artifacts.take_rejection(request_id, kind)
     }
 
     pub fn begin_composer_draft_renderer_generation(
@@ -1029,6 +1043,18 @@ impl CoreConnection {
 
     pub fn unregister_native_artifact(&self, request_id: RequestId, kind: NativeArtifactKind) {
         self.native_artifacts.unregister(request_id, kind);
+    }
+
+    /// Whether Core handed this request's native artifact back un-consumed, i.e.
+    /// the command was rejected before any handler could take it. Adapters that
+    /// staged plaintext themselves must report that rejection rather than an
+    /// admission (#1879). Taking it clears the record.
+    pub fn take_native_artifact_rejection(
+        &self,
+        request_id: RequestId,
+        kind: NativeArtifactKind,
+    ) -> bool {
+        self.native_artifacts.take_rejection(request_id, kind)
     }
 
     #[cfg(any(test, feature = "test-hooks"))]
