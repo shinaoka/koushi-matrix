@@ -313,6 +313,10 @@ jobs:
         run: node --test scripts/check-tauri-versions.test.mjs
       - name: Updater manifest tests
         run: node --test scripts/desktop-updater-manifest.test.mjs
+      # The release job's asset selection (#2268): the stable tagged release must
+      # never pick up the beta channel's latest-beta.json.
+      - name: Release asset selection tests
+        run: node --test scripts/desktop-release-assets.test.mjs
       - name: macOS stapler retry shim tests
         run: node --test scripts/macos-xcrun-shim.test.mjs
       # Every PR, not only a release PR: a stale Cargo.lock or npm lockfile
