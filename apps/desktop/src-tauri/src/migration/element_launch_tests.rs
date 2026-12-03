@@ -102,7 +102,13 @@ impl ElementHost for FakeElement {
     async fn request_quit(&self) -> bool {
         self.record(Event::Quit);
         let mut state = self.state.lock().expect("state");
-        state.quit_polls = state.quit_response.pop_front().flatten();
+        // A queued entry scripts this particular quit; a test that queues none
+        // is describing an app that closes when asked. Only an explicit `None`
+        // models an Element that ignores the request.
+        state.quit_polls = match state.quit_response.pop_front() {
+            Some(polls) => polls,
+            None => Some(0),
+        };
         true
     }
 
@@ -118,7 +124,14 @@ impl ElementHost for FakeElement {
 
     async fn launch_with_devtools(&self, _port: u16) -> bool {
         self.record(Event::Launch);
-        self.state.lock().expect("state").launch_ok
+        let mut state = self.state.lock().expect("state");
+        let launched = state.launch_ok;
+        // A successful spawn is a running app: `pgrep` sees the process the
+        // launcher started, so the later quit has something to close.
+        if launched {
+            state.running = true;
+        }
+        launched
     }
 
     async fn free_port(&self) -> Option<u16> {

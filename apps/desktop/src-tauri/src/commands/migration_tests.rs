@@ -89,5 +89,13 @@ async fn a_rejected_import_deletes_the_staged_keys_and_does_not_return_an_admiss
         "a rejected import must not strand plaintext keys in the temporary directory"
     );
     assert!(registry.is_empty(), "no artifact registration may survive");
-    runtime.shutdown_all().await;
+    // Allocating the request id cached this tab's connection, and a live
+    // connection holds Core's shutdown until it drops — which is the same
+    // reason the app itself releases the cached connections before shutting
+    // Core down (`stop_core_state_for_exit`). Bound the wait so a teardown that
+    // regresses fails here instead of wedging CI for hours.
+    state.connection.clear_cached_connections().await;
+    tokio::time::timeout(crate::CORE_EXIT_TIMEOUT, runtime.shutdown_all())
+        .await
+        .expect("Core shutdown must finish once the test releases its connection");
 }
