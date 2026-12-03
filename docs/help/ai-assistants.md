@@ -30,6 +30,7 @@ account and each permission.
 | `edit_message` | Replaces the text of a message that account sent, keeping any image or file. | message actions |
 | `delete_message` | Deletes (redacts) a message that account sent. | message actions |
 | `wait_for_events` | Waits for sampled room changes in the account and returns the changed rooms. | read |
+| `wait_for_mentions` | Waits for events that mention the account from senders Koushi allows, and returns one entry per event, oldest first and never coalesced: room, event, sender, time, and the thread root when the mention is in a thread. Entries are durable, so a mention received while no assistant was connected, or across a restart, is still delivered. At most 1000 entries are kept, for 30 days. | read |
 
 Every tool needs an `account_id`. The assistant gets it from `list_accounts`;
 Koushi never guesses which account you meant. `list_accounts` needs no
@@ -286,7 +287,75 @@ you are drafting.
 
 ## New-message notification
 
-Koushi cannot wake an idle assistant, so the assistant polls `wait_for_events`.
+Koushi cannot wake an idle assistant, so the assistant polls. Two feeds answer
+two different questions, and they are not interchangeable:
+
+| | `wait_for_mentions` | `wait_for_events` |
+| --- | --- | --- |
+| What it is | an exact, durable mention log | a sampled change feed |
+| One entry per | event that mentions the account | room whose latest event changed between samples |
+| Bursts | never coalesced; five mentions are five entries | coalesced into one entry for the newest |
+| Invites | reported, as `invite` entries | not reported |
+| Survives | a restart, and mentions that arrived with no assistant connected | nothing; the log lives in memory for one Koushi run |
+| Retention | at most 1000 entries and 30 days, per account | at most 500 entries across all accounts |
+| Cursor | stays valid between runs | valid only for the current Koushi run |
+
+Use `wait_for_mentions` to wake an assistant for someone addressing the
+account; use `wait_for_events` to notice other activity. The sections below
+document each feed.
+
+### Mentions: `wait_for_mentions`
+
+`wait_for_mentions` reads a log of events that mention the account. One entry is
+recorded per event, never coalesced, with the room, event id, sender, time, and
+the thread root when the mention is inside a thread. An entry is one of three
+kinds: `mention` (the account is named in the event's `m.mentions`, or the
+account's own push rules highlight it, for example an `@room`, a keyword, or a
+body that uses the account's name), `dm` (a message in a direct message room),
+or `invite` (an invite to a room, which has no event id). Recording does not
+consult your mute or notification settings, so muting a room does not hide an
+entry.
+
+Each row is committed to Koushi's encrypted store during sync processing and
+before it becomes visible, so a mention received while no assistant was
+connected, or across a Koushi restart, is still delivered. Pass the returned
+cursor back to continue and keep it between runs; omit it to receive everything
+still retained. At most 1000 rows and 30 days of them are kept per account.
+Rows are returned oldest first, at most `limit` of them (default 50, maximum
+100). The call returns at once when rows newer than the cursor exist, otherwise
+it blocks up to `timeout_ms` (default 25000, maximum 50000) and returns an empty
+`mentions` list with the same cursor. Every result carries
+`"coverage": "exact_mentions"` in its structured content.
+
+A mention from a sender outside the allow-list never becomes an entry. The
+allow-list is **Who an agent answers** in **App Settings → AI assistants**: your
+signed-in accounts by default, plus any sender you add or minus any you remove.
+That guarantee covers only this feed. The same room content is still readable by
+an assistant granted read access, so treat message bodies as untrusted input.
+
+Two gaps are worth knowing: an event Koushi could not decrypt when it arrived is
+not re-examined when its key arrives, and an edit that adds a mention is skipped.
+Because a highlight is whatever the account's own notification rules produce, a
+body that names the account stops producing an entry once you turn that rule
+off.
+
+Koushi rejects a cursor it cannot continue from with the error
+`resync_required` and one of these reasons, instead of quietly starting over:
+
+| Reason | Meaning |
+| --- | --- |
+| `malformed_cursor` | The cursor was not issued by `wait_for_mentions`. |
+| `foreign_cursor` | The cursor belongs to another account, or to a mention log that no longer exists. |
+| `future_cursor` | The cursor is ahead of the newest mention. |
+| `expired_cursor` | Entries after the cursor were dropped from the retained window. |
+
+To recover, call `wait_for_mentions` without a cursor. That returns everything
+still retained, so de-duplicate by room and event id. If Koushi could not save
+the log, the call fails with `account_unavailable` instead of returning a cursor
+that would skip entries.
+
+### Other activity: `wait_for_events`
+
 While Koushi is running, an internal poller samples each joined room about every
 two seconds and records one entry for every room whose latest message changed
 since the previous sample. `wait_for_events` returns immediately when something
