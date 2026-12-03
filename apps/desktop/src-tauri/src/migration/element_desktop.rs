@@ -22,6 +22,8 @@ use tokio::{
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
 const BUNDLE: &str = "/Applications/Element.app/Contents/MacOS/Element";
+/// `CFBundleIdentifier` of Element Desktop (`/Applications/Element.app`).
+const ELEMENT_BUNDLE_ID: &str = "im.riot.app";
 /// Part of the bundle executable's argv, as `pgrep -f` sees it.
 const PROCESS_MATCH: &str = "Element.app/Contents/MacOS/Element";
 /// The Linux package's executable name, as `pgrep -f` sees it.
@@ -241,7 +243,22 @@ pub(super) trait ElementHost {
     async fn free_port(&self) -> Option<u16>;
 }
 
-struct MacElement;
+pub(super) struct MacElement;
+
+impl MacElement {
+    /// Quit request for the app with this bundle id (a parameter so a test never
+    /// quits the Element the user has open).
+    pub(super) async fn request_quit_for(&self, bundle_id: &str) -> bool {
+        tokio::process::Command::new("osascript")
+            .args([
+                "-e",
+                &format!("tell application id \"{bundle_id}\" to quit"),
+            ])
+            .output()
+            .await
+            .is_ok_and(|output| output.status.success())
+    }
+}
 
 impl ElementHost for MacElement {
     fn installed(&self) -> bool {
@@ -253,11 +270,7 @@ impl ElementHost for MacElement {
     }
 
     async fn request_quit(&self) -> bool {
-        tokio::process::Command::new("osascript")
-            .args(["-e", "tell application \"Element\" to quit"])
-            .output()
-            .await
-            .is_ok_and(|output| output.status.success())
+        self.request_quit_for(ELEMENT_BUNDLE_ID).await
     }
 
     async fn open(&self) -> bool {

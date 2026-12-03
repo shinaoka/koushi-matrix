@@ -353,3 +353,57 @@ async fn two_imports_do_not_interleave_their_quit_and_launch() {
     expected.extend(sequence);
     assert_eq!(host.events(), expected);
 }
+
+/// #1879 (macOS): asking Element to quit through `osascript` sends an Apple
+/// Event, which a hardened-runtime build with empty entitlements and no
+/// `NSAppleEventsUsageDescription` is refused (TCC, error -1743) — so the quit
+/// "fails" before Element is even asked. The request has to go through
+/// `NSRunningApplication`, which needs neither. A fake `osascript` first on
+/// `PATH` records any attempt to use it; the bundle id is one nothing runs, so
+/// the Element the user has open is never asked to quit.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn the_macos_quit_request_does_not_send_an_apple_event() {
+    use super::element_desktop::MacElement;
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = tempfile::tempdir().expect("fake bin directory");
+    let marker = bin.path().join("osascript-was-run");
+    let script = bin.path().join("osascript");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\ntouch '{}'\nexit 0\n", marker.display()),
+    )
+    .expect("fake osascript");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs = vec![bin.path().to_path_buf()];
+    dirs.extend(std::env::split_paths(&path));
+    // SAFETY: only prepends a directory; no other test in this crate reads or
+    // writes the environment.
+    unsafe { std::env::set_var("PATH", std::env::join_paths(dirs).expect("PATH")) };
+
+    let _ = MacElement
+        .request_quit_for("invalid.example.koushi-test-not-running")
+        .await;
+
+    assert!(
+        !marker.exists(),
+        "the quit request must not go through osascript (Apple Events need TCC consent)"
+    );
+}
+
+/// An app that is not running has nothing to quit: the request succeeds and the
+/// bounded `is_running` wait decides, instead of a refused request reading as a
+/// quit failure.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn quitting_an_app_that_is_not_running_asks_nobody_and_succeeds() {
+    use super::element_desktop::MacElement;
+
+    assert!(
+        MacElement
+            .request_quit_for("invalid.example.koushi-test-not-running")
+            .await
+    );
+}
