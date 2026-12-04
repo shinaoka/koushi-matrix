@@ -85,3 +85,25 @@ which agent-facing files each run actually opened.
 
 The `koushi-release` skill is not exercised by either task; it is out of
 scope for the prune decision.
+
+## Amendment 1 (before any replicate ran)
+
+- **T2 replaced.** The cold `koushi-core` test-build probe was still compiling
+  `koushi-core` itself after about 20 minutes, with 8 GB of free memory for
+  nine Rust replicates, so the Rust task does not fit the budget. T2 is now
+  **issue #2106** (base `8ed2255cc^`): `desktop-headless-local-qa.mjs`
+  advertises `encryption_debug` but exits 0 without running it. It is a QA
+  tooling task, where the process docs (`docs/agents/qa-lanes.md`,
+  REPOSITORY_RULES "QA Gates") are the most plausibly useful text.
+- **Grading tree.** Each replicate's diff (untracked files included) is
+  applied to the task's condition-A tree and graded there, so a test that
+  reads a doc removed in B or C does not count against the agent. (In B/C,
+  T2's `headlessAndRealQa.test.ts` reads `docs/agents/qa-lanes.md` and
+  `docs/qa/...`, so it fails before the agent starts; this is part of what
+  those conditions cost and is reported.)
+- **ACC** = 4 x acceptance pass fraction. T1: 32 probes (issue cases plus
+  the upstream in-scope card tests). T2: 7 probes (reject `encryption_debug`
+  with and without `--core` at admission, usage drops it, three valid names
+  still admitted, `--list` works).
+- **Grader validation** before runs: base tree T1 21/32, T2 4/7, RED 0;
+  upstream fix T1 32/32 (stress 4/4), T2 7/7 (stress 3/3), RED 1.
