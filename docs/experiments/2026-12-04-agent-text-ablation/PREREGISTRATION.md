@@ -107,3 +107,12 @@ scope for the prune decision.
   still admitted, `--list` works).
 - **Grader validation** before runs: base tree T1 21/32, T2 4/7, RED 0;
   upstream fix T1 32/32 (stress 4/4), T2 7/7 (stress 3/3), RED 1.
+
+## Amendment 2 (after the primary runs finished, before any grade or judge result was seen)
+
+The 18 primary runs used the CLI's default effort and took 3-7 turns each.
+A sensitivity arm repeats the identical protocol with `--effort high`
+(3 replicates x 3 conditions x 2 tasks, new opaque directories). Both arms are
+scored the same way. The prune rule is applied to each arm; text is **kept**
+if either arm meets the keep criterion (the conservative reading), and
+deleted only if both arms fail it.
