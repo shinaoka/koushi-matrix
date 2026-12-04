@@ -3360,7 +3360,7 @@ dependencies = [
 
 [[package]]
 name = "koushi-desktop"
-version = "0.41.2"
+version = "0.41.3"
 dependencies = [
  "block2",
  "dirs 6.0.0",
