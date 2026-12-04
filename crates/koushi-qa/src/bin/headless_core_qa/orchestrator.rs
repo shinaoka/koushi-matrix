@@ -972,6 +972,29 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             .map(|message| message.body.clone())
             .unwrap_or_default();
 
+        // #1981: while the original is a row of the live timeline on screen the
+        // quote settles in place and never opens an anchored window. Move the
+        // main pane to another room first so the jump measures the anchored
+        // path the stage is about.
+        let away_create_id = conn_a.next_request_id();
+        conn_a
+            .command(CoreCommand::Room(RoomCommand::CreateRoom {
+                request_id: away_create_id,
+                options: private_room_options("QA Away Room", false),
+            }))
+            .await
+            .map_err(|e| format!("submit create away room: {e}"))?;
+        let away_room_id =
+            wait_for_room_created(&mut conn_a, away_create_id, "create away room").await?;
+        wait_for_redact_edit_snapshot(&mut conn_a, "away room listed", |state| {
+            state.rooms.iter().any(|room| room.room_id == away_room_id)
+        })
+        .await?;
+        conn_a
+            .select_room_and_wait(away_room_id.clone(), EVENT_TIMEOUT)
+            .await
+            .map_err(|e| format!("select away room: {e:?}"))?;
+
         // #1592: activating the quote opens the original through Rust-owned
         // focused-context navigation, not a React scroll.
         let jump_id = conn_a.next_request_id();
@@ -1025,6 +1048,12 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         // #1675: a jump into the seeded history paginates backward until the
         // first seeded message, which its `/context` page does not hold.
         let backward_anchor = &seeded[BACKWARD_ANCHOR_INDEX];
+        // The first jump returned the main pane to the live room, where the
+        // anchor is a live row again (#1981); leave it before jumping.
+        conn_a
+            .select_room_and_wait(away_room_id.clone(), EVENT_TIMEOUT)
+            .await
+            .map_err(|e| format!("reselect away room: {e:?}"))?;
         let backward_jump_id = conn_a.next_request_id();
         conn_a
             .command(CoreCommand::App(AppCommand::NavigateToEvent {

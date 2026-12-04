@@ -113,7 +113,6 @@ impl ProjectionMirror {
 
 /// What a paginating wait has observed of the anchored projection.
 struct Observed<'a> {
-    direction: PaginationDirection,
     body: &'a str,
     mirror: ProjectionMirror,
     projected: bool,
@@ -131,28 +130,11 @@ impl Observed<'_> {
                 for diff in diffs {
                     self.mirror.apply(diff);
                 }
-                if self.direction == PaginationDirection::Backward {
-                    self.projected |= diffs.iter().any(|diff| diff_adds_body(diff, self.body));
-                }
             }
             _ => return false,
         }
-        if self.direction == PaginationDirection::Forward {
-            self.projected |= self.mirror.contains(self.body);
-        }
+        self.projected |= self.mirror.contains(self.body);
         true
-    }
-}
-
-/// Whether a diff adds a row carrying `body`. A backward page proves itself
-/// only by adding the row, never by a reset that could replay the initial
-/// `/context` page.
-fn diff_adds_body(diff: &TimelineDiff, body: &str) -> bool {
-    match diff {
-        TimelineDiff::PushFront { item } | TimelineDiff::Insert { item, .. } => {
-            item.body.as_deref() == Some(body)
-        }
-        _ => false,
     }
 }
 
@@ -193,9 +175,9 @@ pub(super) async fn paginate_anchored_forward_to_live_end(
     Ok((pages, live_tail))
 }
 
-/// Forward pages run to `EndReached` and need `body` projected on the way;
-/// backward pages stop once a page adds `body`, or fail at the room start
-/// without it.
+/// Both directions need `body` in the mirrored projection: forward pages run
+/// to `EndReached`; backward pages stop once it is projected, or fail at the
+/// room start without it.
 async fn paginate_anchored(
     conn: &mut CoreConnection,
     anchored_key: &TimelineKey,
@@ -211,15 +193,18 @@ async fn paginate_anchored(
         return Err(format!("anchored {label} pagination needs a focused key"));
     }
     let mut observed = Observed {
-        direction,
         body,
         mirror: ProjectionMirror::default(),
         projected: false,
     };
-    if direction == PaginationDirection::Forward {
+    {
         // Rows delivered before this loop (the jump wait discards its events)
         // never reappear as diffs; replay the current projection to seed.
         seed_projection(conn, anchored_key, &mut observed, live_tail).await?;
+        println!(
+            "anchored_{label}_seed_contains={}",
+            observed.mirror.contains(body)
+        );
     }
     let mut skipped_pages = 0;
     let mut released_waits = 0;
