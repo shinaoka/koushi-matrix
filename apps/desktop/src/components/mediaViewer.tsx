@@ -30,7 +30,7 @@ import {
   anchoredListStyle,
   useFloatingPlacement
 } from "./floatingLayer";
-import { Tooltip } from "./Tooltip";
+import { ViewerIconButton, arrowPagingStep } from "./viewerControls";
 import { onMenuKeyDown } from "./ContextMenuSurface";
 import { t } from "../i18n/messages";
 import { mediaSourceUrl } from "../backend/linkMediaRuntime";
@@ -586,20 +586,15 @@ export function MediaViewer({
                 })}
               </span>
             ) : null}
-            <Tooltip label={t("mediaGallery.close")} placement="below" align="end">
-              {(tooltipProps) => (
-                <button
-                  ref={closeButtonRef}
-                  className="icon-button"
-                  type="button"
-                  aria-label={t("mediaGallery.close")}
-                  onClick={onClose}
-                  {...tooltipProps}
-                >
-                  <X size={ICON_SIZE.small} />
-                </button>
-              )}
-            </Tooltip>
+            <ViewerIconButton
+              label={t("mediaGallery.close")}
+              placement="below"
+              align="end"
+              buttonRef={closeButtonRef}
+              onClick={onClose}
+            >
+              <X size={ICON_SIZE.small} />
+            </ViewerIconButton>
           </div>
         </header>
         <div
@@ -685,12 +680,14 @@ export function MediaViewer({
             // A fitted image has nothing to reveal, so the key keeps its default.
             if (next.x === pan.x && next.y === pan.y) {
               // #1810: an arrow that cannot pan navigates instead.
-              if (event.key === "ArrowLeft" && showNavigation) {
+              const pagingStep = arrowPagingStep(event);
+              if (pagingStep !== null && showNavigation) {
                 event.preventDefault();
-                goPrevious();
-              } else if (event.key === "ArrowRight" && showNavigation) {
-                event.preventDefault();
-                goNext();
+                if (pagingStep < 0) {
+                  goPrevious();
+                } else {
+                  goNext();
+                }
               }
               return;
             }
@@ -736,110 +733,75 @@ export function MediaViewer({
         </div>
         <footer className="media-viewer-actions">
           {showNavigation ? (
-            <Tooltip label={t("mediaGallery.previous")} placement="above">
-              {(tooltipProps) => (
-                <button
-                  className="icon-button"
-                  type="button"
-                  aria-label={t("mediaGallery.previous")}
-                  disabled={safeIndex <= 0}
-                  onClick={goPrevious}
-                  {...tooltipProps}
-                >
-                  <ChevronLeft size={ICON_SIZE.control} />
-                </button>
-              )}
-            </Tooltip>
+            <ViewerIconButton
+              label={t("mediaGallery.previous")}
+              placement="above"
+              disabled={safeIndex <= 0}
+              onClick={goPrevious}
+            >
+              <ChevronLeft size={ICON_SIZE.control} />
+            </ViewerIconButton>
           ) : null}
-          <Tooltip label={t("mediaGallery.zoomOut")} placement="above">
-            {(tooltipProps) => (
-              <button
-                className="icon-button"
-                type="button"
-                aria-label={t("mediaGallery.zoomOut")}
-                onClick={() => changeZoom(-0.25)}
-                {...tooltipProps}
-              >
-                <ZoomOut size={ICON_SIZE.control} />
-              </button>
-            )}
-          </Tooltip>
-          <Tooltip label={t("mediaGallery.zoomIn")} placement="above">
-            {(tooltipProps) => (
-              <button
-                className="icon-button"
-                type="button"
-                aria-label={t("mediaGallery.zoomIn")}
-                onClick={() => changeZoom(0.25)}
-                {...tooltipProps}
-              >
-                <ZoomIn size={ICON_SIZE.control} />
-              </button>
-            )}
-          </Tooltip>
+          <ViewerIconButton
+            label={t("mediaGallery.zoomOut")}
+            placement="above"
+            onClick={() => changeZoom(-0.25)}
+          >
+            <ZoomOut size={ICON_SIZE.control} />
+          </ViewerIconButton>
+          <ViewerIconButton
+            label={t("mediaGallery.zoomIn")}
+            placement="above"
+            onClick={() => changeZoom(0.25)}
+          >
+            <ZoomIn size={ICON_SIZE.control} />
+          </ViewerIconButton>
           {showNavigation ? (
-            <Tooltip label={t("mediaGallery.next")} placement="above">
-              {(tooltipProps) => (
-                <button
-                  className="icon-button"
-                  type="button"
-                  aria-label={t("mediaGallery.next")}
-                  disabled={safeIndex >= items.length - 1}
-                  onClick={goNext}
-                  {...tooltipProps}
-                >
-                  <ChevronRight size={ICON_SIZE.control} />
-                </button>
-              )}
-            </Tooltip>
+            <ViewerIconButton
+              label={t("mediaGallery.next")}
+              placement="above"
+              disabled={safeIndex >= items.length - 1}
+              onClick={goNext}
+            >
+              <ChevronRight size={ICON_SIZE.control} />
+            </ViewerIconButton>
           ) : null}
           {timelineFooter ? (
-            <Tooltip label={t("timeline.downloadMedia", { filename: label })} placement="above">
-              {(tooltipProps) => (
-                <button
-                  className="icon-button"
-                  type="button"
-                  aria-label={t("timeline.downloadMedia", { filename: label })}
-                  disabled={download?.kind !== "ready"}
-                  onClick={() => {
-                    if (download?.kind !== "ready") {
-                      return;
-                    }
-                    void saveMediaSource(
-                      download.source_ref,
-                      mediaSourceUrl(download.source_ref, download.mime_type ?? item.mimetype),
-                      item.filename,
-                      item.saveName,
-                      onSaveMediaFile
-                    );
-                  }}
-                  {...tooltipProps}
-                >
-                  <Download size={ICON_SIZE.control} />
-                </button>
-              )}
-            </Tooltip>
+            <ViewerIconButton
+              label={t("timeline.downloadMedia", { filename: label })}
+              placement="above"
+              disabled={download?.kind !== "ready"}
+              onClick={() => {
+                if (download?.kind !== "ready") {
+                  return;
+                }
+                void saveMediaSource(
+                  download.source_ref,
+                  mediaSourceUrl(download.source_ref, download.mime_type ?? item.mimetype),
+                  item.filename,
+                  item.saveName,
+                  onSaveMediaFile
+                );
+              }}
+            >
+              <Download size={ICON_SIZE.control} />
+            </ViewerIconButton>
           ) : null}
           {hasActionMenu ? (
             <div className="media-viewer-menu-control" ref={actionMenuControlRef}>
-              <Tooltip label={t("timeline.messageActions")} placement="above" align="end">
-                {(tooltipProps) => (
-                  <button
-                    className="icon-button"
-                    type="button"
-                    aria-label={t("timeline.messageActions")}
-                    aria-expanded={isActionMenuOpen}
-                    aria-haspopup="menu"
-                    onClick={() => {
-                      setForwardMenuOpen(false);
-                      setActionMenuOpen((current) => !current);
-                    }}
-                    {...tooltipProps}
-                  >
-                    <MoreHorizontal size={ICON_SIZE.control} />
-                  </button>
-                )}
-              </Tooltip>
+              <ViewerIconButton
+                label={t("timeline.messageActions")}
+                placement="above"
+                align="end"
+                expanded={isActionMenuOpen}
+                hasPopup="menu"
+                onClick={() => {
+                  setForwardMenuOpen(false);
+                  setActionMenuOpen((current) => !current);
+                }}
+              >
+                <MoreHorizontal size={ICON_SIZE.control} />
+              </ViewerIconButton>
               {isActionMenuOpen && actions ? (
                 <div
                   className="media-viewer-menu"

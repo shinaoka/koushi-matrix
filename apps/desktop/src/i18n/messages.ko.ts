@@ -2077,6 +2077,7 @@ export const ko: Catalog = {
   "timeline.pdfViewerZoomIn": "확대",
   "timeline.pdfViewerZoomOut": "축소",
   "timeline.pdfViewerZoomLevel": "배율 {percent}%",
+  "timeline.pdfViewerFitWidth": "너비에 맞추기",
   "timeline.pdfViewerLoading": "PDF를 불러오는 중…",
   "timeline.pdfViewerThumbnail": "{filename}의 첫 쪽",
   "timeline.pdfContentPartial": "일부 내용을 표시할 수 없습니다.",
