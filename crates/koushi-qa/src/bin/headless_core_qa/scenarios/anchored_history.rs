@@ -67,6 +67,83 @@ fn diff_contains_body(diff: &TimelineDiff, body: &str) -> bool {
     }
 }
 
+/// The rows an anchored timeline currently projects, rebuilt from its
+/// `InitialItems` and `ItemsUpdated` stream. Forward pagination is proven by
+/// the newest row being *in the projection*, not by a diff naming it during
+/// one particular wait: a row delivered by `InitialItems`, by an earlier page,
+/// or before the paginating loop started never shows up as a later diff.
+#[derive(Default)]
+pub(super) struct ProjectionMirror {
+    bodies: Vec<Option<String>>,
+}
+
+impl ProjectionMirror {
+    pub(super) fn reset_to(&mut self, items: &[koushi_protocol::event::TimelineItem]) {
+        self.bodies = items.iter().map(|item| item.body.clone()).collect();
+    }
+
+    pub(super) fn apply(&mut self, diff: &TimelineDiff) {
+        match diff {
+            TimelineDiff::PushFront { item } => self.bodies.insert(0, item.body.clone()),
+            TimelineDiff::PushBack { item } => self.bodies.push(item.body.clone()),
+            TimelineDiff::Insert { index, item } => {
+                let at = (*index).min(self.bodies.len());
+                self.bodies.insert(at, item.body.clone());
+            }
+            TimelineDiff::Set { index, item } => {
+                if let Some(slot) = self.bodies.get_mut(*index) {
+                    *slot = item.body.clone();
+                }
+            }
+            TimelineDiff::Remove { index } => {
+                if *index < self.bodies.len() {
+                    self.bodies.remove(*index);
+                }
+            }
+            TimelineDiff::Truncate { length } => self.bodies.truncate(*length),
+            TimelineDiff::Clear => self.bodies.clear(),
+            TimelineDiff::Reset { items } => self.reset_to(items),
+        }
+    }
+
+    pub(super) fn contains(&self, body: &str) -> bool {
+        self.bodies.iter().any(|row| row.as_deref() == Some(body))
+    }
+}
+
+/// What a paginating wait has observed of the anchored projection.
+struct Observed<'a> {
+    direction: PaginationDirection,
+    body: &'a str,
+    mirror: ProjectionMirror,
+    projected: bool,
+}
+
+impl Observed<'_> {
+    /// Feeds one event of the anchored key; returns whether it was a
+    /// projection event.
+    fn observe(&mut self, event: &TimelineEvent, anchored_key: &TimelineKey) -> bool {
+        match event {
+            TimelineEvent::InitialItems { key, items, .. } if key == anchored_key => {
+                self.mirror.reset_to(items);
+            }
+            TimelineEvent::ItemsUpdated { key, diffs, .. } if key == anchored_key => {
+                for diff in diffs {
+                    self.mirror.apply(diff);
+                }
+                if self.direction == PaginationDirection::Backward {
+                    self.projected |= diffs.iter().any(|diff| diff_adds_body(diff, self.body));
+                }
+            }
+            _ => return false,
+        }
+        if self.direction == PaginationDirection::Forward {
+            self.projected |= self.mirror.contains(self.body);
+        }
+        true
+    }
+}
+
 /// Whether a diff adds a row carrying `body`. A backward page proves itself
 /// only by adding the row, never by a reset that could replay the initial
 /// `/context` page.
@@ -133,11 +210,17 @@ async fn paginate_anchored(
     if !matches!(anchored_key.kind, TimelineKind::Focused { .. }) {
         return Err(format!("anchored {label} pagination needs a focused key"));
     }
-    let projected = |diff: &TimelineDiff| match direction {
-        PaginationDirection::Forward => diff_contains_body(diff, body),
-        PaginationDirection::Backward => diff_adds_body(diff, body),
+    let mut observed = Observed {
+        direction,
+        body,
+        mirror: ProjectionMirror::default(),
+        projected: false,
     };
-    let mut body_projected = false;
+    if direction == PaginationDirection::Forward {
+        // Rows delivered before this loop (the jump wait discards its events)
+        // never reappear as diffs; replay the current projection to seed.
+        seed_projection(conn, anchored_key, &mut observed, live_tail).await?;
+    }
     let mut skipped_pages = 0;
     let mut released_waits = 0;
     for page in 1..=MAX_PAGES {
@@ -154,11 +237,7 @@ async fn paginate_anchored(
         let state = tokio::time::timeout(EVENT_TIMEOUT, async {
             loop {
                 match conn.recv_event().await {
-                    Ok(CoreEvent::Timeline(TimelineEvent::ItemsUpdated { key, diffs, .. }))
-                        if &key == anchored_key =>
-                    {
-                        body_projected |= diffs.iter().any(projected);
-                    }
+                    Ok(CoreEvent::Timeline(event)) if observed.observe(&event, anchored_key) => {}
                     Ok(CoreEvent::Timeline(TimelineEvent::FocusedLiveTailReached {
                         key,
                         tail_event_id,
@@ -198,14 +277,17 @@ async fn paginate_anchored(
         match state {
             PaginationState::EndReached => {
                 // The final page's diffs may follow the terminal event.
-                if !body_projected {
-                    wait_for_projection(conn, anchored_key, &projected, label, live_tail).await?;
+                if !observed.projected {
+                    wait_for_projection(conn, anchored_key, &mut observed, label, live_tail)
+                        .await?;
                 }
                 println!("anchored_{label}_declined_pages={skipped_pages}");
                 return Ok(page);
             }
             PaginationState::Idle
-                if paginating && direction == PaginationDirection::Backward && body_projected =>
+                if paginating
+                    && direction == PaginationDirection::Backward
+                    && observed.projected =>
             {
                 println!("anchored_{label}_declined_pages={skipped_pages}");
                 return Ok(page);
@@ -214,15 +296,7 @@ async fn paginate_anchored(
             // while gap repair owns the timeline; retry after its release.
             PaginationState::Idle if !paginating => {
                 skipped_pages += 1;
-                if wait_for_gap_repair_release(
-                    conn,
-                    anchored_key,
-                    &projected,
-                    &mut body_projected,
-                    live_tail,
-                )
-                .await
-                {
+                if wait_for_gap_repair_release(conn, anchored_key, &mut observed, live_tail).await {
                     released_waits += 1;
                 }
             }
@@ -232,24 +306,69 @@ async fn paginate_anchored(
     }
     Err(format!(
         "anchored {label} pagination did not finish in {MAX_PAGES} pages \
-         (skipped={skipped_pages} released={released_waits} projected={body_projected})"
+         (skipped={skipped_pages} released={released_waits} projected={})",
+        observed.projected
     ))
+}
+
+/// Replays the anchored key's current projection into `observed`, so rows
+/// delivered before pagination started count.
+async fn seed_projection(
+    conn: &mut CoreConnection,
+    anchored_key: &TimelineKey,
+    observed: &mut Observed<'_>,
+    live_tail: &mut Option<String>,
+) -> Result<(), String> {
+    let request_id = conn.next_request_id();
+    conn.command(CoreCommand::Timeline(TimelineCommand::EnsureSubscribed {
+        request_id,
+        key: anchored_key.clone(),
+        replay_existing: true,
+    }))
+    .await
+    .map_err(|e| format!("submit anchored projection replay: {e}"))?;
+    tokio::time::timeout(EVENT_TIMEOUT, async {
+        loop {
+            match conn.recv_event().await {
+                Ok(CoreEvent::Timeline(event)) if observed.observe(&event, anchored_key) => {
+                    if matches!(event, TimelineEvent::InitialItems { .. }) {
+                        return Ok(());
+                    }
+                }
+                Ok(CoreEvent::Timeline(TimelineEvent::FocusedLiveTailReached {
+                    key,
+                    tail_event_id,
+                    ..
+                })) if &key == anchored_key => *live_tail = Some(tail_event_id),
+                Ok(CoreEvent::OperationFailed {
+                    request_id: id,
+                    failure,
+                }) if id == request_id => {
+                    return Err(format!("anchored projection replay failed: {failure:?}"));
+                }
+                Ok(_) => {}
+                Err(error) => return Err(format!("anchored projection replay: stream: {error:?}")),
+            }
+        }
+    })
+    .await
+    .map_err(|_| "anchored projection replay: no InitialItems".to_owned())?
 }
 
 async fn wait_for_projection(
     conn: &mut CoreConnection,
     anchored_key: &TimelineKey,
-    projected: &impl Fn(&TimelineDiff) -> bool,
+    observed: &mut Observed<'_>,
     label: &str,
     live_tail: &mut Option<String>,
 ) -> Result<(), String> {
     tokio::time::timeout(EVENT_TIMEOUT, async {
         loop {
             match conn.recv_event().await {
-                Ok(CoreEvent::Timeline(TimelineEvent::ItemsUpdated { key, diffs, .. }))
-                    if &key == anchored_key && diffs.iter().any(projected) =>
-                {
-                    return Ok(());
+                Ok(CoreEvent::Timeline(event)) if observed.observe(&event, anchored_key) => {
+                    if observed.projected {
+                        return Ok(());
+                    }
                 }
                 Ok(CoreEvent::Timeline(TimelineEvent::FocusedLiveTailReached {
                     key,
@@ -270,8 +389,7 @@ async fn wait_for_projection(
 async fn wait_for_gap_repair_release(
     conn: &mut CoreConnection,
     anchored_key: &TimelineKey,
-    projected: &impl Fn(&TimelineDiff) -> bool,
-    body_projected: &mut bool,
+    observed: &mut Observed<'_>,
     live_tail: &mut Option<String>,
 ) -> bool {
     tokio::time::timeout(EVENT_TIMEOUT, async {
@@ -282,11 +400,7 @@ async fn wait_for_gap_repair_release(
                 {
                     return true;
                 }
-                Ok(CoreEvent::Timeline(TimelineEvent::ItemsUpdated { key, diffs, .. }))
-                    if &key == anchored_key =>
-                {
-                    *body_projected |= diffs.iter().any(projected);
-                }
+                Ok(CoreEvent::Timeline(event)) if observed.observe(&event, anchored_key) => {}
                 Ok(CoreEvent::Timeline(TimelineEvent::FocusedLiveTailReached {
                     key,
                     tail_event_id,
@@ -447,3 +561,7 @@ async fn confirm_live_tail_replay(
     .await
     .map_err(|_| "anchored live tail replay: no re-delivered report".to_owned())?
 }
+
+#[cfg(test)]
+#[path = "anchored_history_tests.rs"]
+mod tests;
