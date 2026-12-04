@@ -31,6 +31,18 @@ const DESKTOP_STYLES_PATH = path.resolve(
   "../src/styles.css"
 );
 
+/**
+ * Resolve once the next frame has painted. The timeline compensates a chrome
+ * change (the pagination spinner) or a prepend in that frame's rAF and
+ * ResizeObserver callbacks, before paint, so a read straight after the React
+ * commit can see rows shifted in a state the reader never sees.
+ */
+async function afterNextPaint(page: Page) {
+  await page.evaluate(
+    () => new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)))
+  );
+}
+
 function timelineKey() {
   return { account_key: ACCOUNT_KEY, kind: { Room: { room_id: ROOM_ID } } };
 }
@@ -866,6 +878,9 @@ test("scrollback prepend keeps the anchor item visually stable and gates auto-ba
     { key: timelineKey() }
   );
   await expect(page.locator("[data-testid=timeline-spinner]")).toBeVisible();
+  // The 32px spinner pushes the rows down until the frame's compensation runs;
+  // read the painted frame, or the anchor is the row above, 32px off.
+  await afterNextPaint(page);
 
   // Capture the anchor: first visible item id + pixel offset from the
   // container top (same definition the component uses).
@@ -919,6 +934,7 @@ test("scrollback prepend keeps the anchor item visually stable and gates auto-ba
     }
   );
   await expect(container).toHaveAttribute("data-total-items", "40");
+  await afterNextPaint(page);
 
   // ---- (d) anchor item's viewport position restored (bounded delta) ----
   const anchorAfter = await container.evaluate(
