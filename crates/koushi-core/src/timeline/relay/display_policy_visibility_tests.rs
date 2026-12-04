@@ -658,7 +658,7 @@ async fn readers_on_a_hidden_row_are_published_on_the_earlier_drawn_row() {
 /// published and every action it emitted, so a test can assert which row a
 /// receipt is published under after a live diff batch.
 struct LiveReceiptActor {
-    _actor: TimelineActorHandle,
+    actor: TimelineActorHandle,
     events: broadcast::Receiver<CoreEvent>,
     items: Vec<TimelineItem>,
     actions: mpsc::UnboundedReceiver<AppAction>,
@@ -753,7 +753,7 @@ async fn spawn_live_receipt_actor(
     )
     .await;
     LiveReceiptActor {
-        _actor: actor,
+        actor,
         events,
         items: Vec::new(),
         actions,
@@ -963,22 +963,15 @@ async fn a_live_ignored_sender_message_publishes_its_readers_on_the_earlier_row(
         .expect("the ignored sender's row is hidden by the live diff");
 
     // The sender's own read receipt rides along with the sync that carries the
-    // message, so the hidden row already has a reader to place.
-    reduce_until_rows_settle(
-        &mut fixture.actions,
-        &mut state,
-        room_id.as_str(),
-        |state| row_readers(state, room_id.as_str(), before.as_str()).len() == 1,
-    )
-    .await;
+    // message. #2284: the sender is ignored, so that receipt is never drawn.
+    reduce_until_rows_settle(&mut fixture.actions, &mut state, room_id.as_str(), |_| true).await;
     assert!(
         row_readers(&state, room_id.as_str(), ignored.as_str()).is_empty(),
         "#2267: an ignored sender's hidden row publishes no readers of its own"
     );
-    assert_eq!(
-        row_readers(&state, room_id.as_str(), before.as_str()),
-        vec![bob.to_string()],
-        "#2267: the ignored sender's reader is published on the row above, not on the hidden row"
+    assert!(
+        row_readers(&state, room_id.as_str(), before.as_str()).is_empty(),
+        "#2284: an ignored member's receipt is not published on any row"
     );
 
     // A reader in another client reads that hidden message. The receipt batch
@@ -998,7 +991,7 @@ async fn a_live_ignored_sender_message_publishes_its_readers_on_the_earlier_row(
         &mut fixture.actions,
         &mut state,
         room_id.as_str(),
-        |state| row_readers(state, room_id.as_str(), before.as_str()).len() == 2,
+        |state| row_readers(state, room_id.as_str(), before.as_str()).len() == 1,
     )
     .await;
     assert!(
@@ -1007,8 +1000,124 @@ async fn a_live_ignored_sender_message_publishes_its_readers_on_the_earlier_row(
     );
     assert_eq!(
         row_readers(&state, room_id.as_str(), before.as_str()),
-        vec![bob.to_string(), carol.to_string()],
+        vec![carol.to_string()],
         "#2267: the readers of a hidden ignored-sender row belong to the row above it"
+    );
+}
+
+/// #2284: a change to the viewer's ignore list changes whose receipts are
+/// drawn even when it moves no row's visibility. The actor must republish the
+/// resident reader summaries from the new ignore set, and un-ignoring must
+/// restore the hidden reader without a restart or a new receipt.
+#[tokio::test]
+async fn an_actor_ignore_list_change_republishes_receipt_summaries() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!live-ignore-list-change:example.invalid");
+    let alice = user_id!("@alice:example.invalid");
+    let carol = user_id!("@carol:example.invalid");
+    let dave = user_id!("@dave:example.invalid");
+    let factory = EventFactory::new().room(room_id);
+    let read = event_id!("$ignore-list-change-read:example.invalid");
+    let room = server.sync_joined_room(&client, room_id).await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .set_timeline_prev_batch("synthetic-before")
+                .add_timeline_event(
+                    factory
+                        .text_msg("Synthetic message read by two members")
+                        .sender(alice)
+                        .event_id(read)
+                        .server_ts(1_000_u64),
+                ),
+        )
+        .await;
+    for reader in [carol, dave] {
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room_id).add_receipt(
+                    factory
+                        .read_receipts()
+                        .add(read, reader, ReceiptType::Read, ReceiptThread::Unthreaded)
+                        .into_event(),
+                ),
+            )
+            .await;
+    }
+    let mut fixture =
+        spawn_live_receipt_actor(&room, &client, room_id, alice, false, Default::default()).await;
+    let mut state = ready_state(alice);
+    fixture
+        .wait_for(|event, _| {
+            matches!(
+                event,
+                CoreEvent::Timeline(TimelineEvent::InitialItems { .. })
+            )
+        })
+        .await
+        .expect("initial items");
+    reduce_until_rows_settle(
+        &mut fixture.actions,
+        &mut state,
+        room_id.as_str(),
+        |state| row_readers(state, room_id.as_str(), read.as_str()).len() == 2,
+    )
+    .await;
+    assert_eq!(
+        row_readers(&state, room_id.as_str(), read.as_str()),
+        vec![carol.to_string(), dave.to_string()],
+        "both members' receipts are drawn before either is ignored"
+    );
+
+    // Ignoring Carol moves no row's visibility: neither reader authored the
+    // message. Only the ignore list itself changes, so the republish is the
+    // sole thing that can remove her from the summary.
+    fixture
+        .actor
+        .send(TimelineActorMessage::IgnoredUsersUpdated(
+            std::collections::BTreeSet::from([carol.to_string()]),
+        ))
+        .await;
+    reduce_until_rows_settle(
+        &mut fixture.actions,
+        &mut state,
+        room_id.as_str(),
+        |state| row_readers(state, room_id.as_str(), read.as_str()) == vec![dave.to_string()],
+    )
+    .await;
+    assert_eq!(
+        row_readers(&state, room_id.as_str(), read.as_str()),
+        vec![dave.to_string()],
+        "the ignored reader must leave the published summary"
+    );
+    assert_eq!(
+        hidden_state(&fixture.items, read.as_str()),
+        Some(false),
+        "the message's row visibility did not change"
+    );
+
+    // Un-ignoring restores her from the resident endpoint mirror, with no new
+    // receipt and no actor restart.
+    fixture
+        .actor
+        .send(TimelineActorMessage::IgnoredUsersUpdated(
+            std::collections::BTreeSet::new(),
+        ))
+        .await;
+    reduce_until_rows_settle(
+        &mut fixture.actions,
+        &mut state,
+        room_id.as_str(),
+        |state| row_readers(state, room_id.as_str(), read.as_str()).len() == 2,
+    )
+    .await;
+    assert_eq!(
+        row_readers(&state, room_id.as_str(), read.as_str()),
+        vec![carol.to_string(), dave.to_string()],
+        "un-ignoring restores the reader from the resident receipts"
     );
 }
 

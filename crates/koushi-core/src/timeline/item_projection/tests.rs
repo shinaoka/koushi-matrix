@@ -38,6 +38,7 @@ fn live_receipt_summary_compacts_large_reader_input_with_exact_total() {
             receipts,
         }],
         None,
+        &std::collections::BTreeSet::new(),
     );
 
     assert_eq!(summaries.len(), 1);
@@ -2266,4 +2267,30 @@ fn redacted_row_is_visible_by_default_and_hidden_only_when_opted_in() {
         super::timeline_item_is_hidden(&redacted, true, false, true),
         "hide_redacted = true hides it"
     );
+}
+
+#[test]
+fn live_receipt_summary_omits_ignored_readers_from_list_and_count() {
+    let receipt = |user: &str, ts| LiveReadReceipt {
+        user_id: user.to_owned(),
+        display_name: None,
+        original_display_label: String::new(),
+        avatar: None,
+        timestamp_ms: Some(ts),
+    };
+    let ignored = std::collections::BTreeSet::from(["@bad:example.invalid".to_owned()]);
+    let summaries = super::compact_live_receipt_summaries(
+        vec![LiveEventReceipts {
+            event_id: "$event:example.invalid".into(),
+            receipts: vec![
+                receipt("@bad:example.invalid", 30),
+                receipt("@good:example.invalid", 20),
+            ],
+        }],
+        None,
+        &ignored,
+    );
+    assert_eq!(summaries[0].total_count, 1);
+    assert_eq!(summaries[0].readers.len(), 1);
+    assert_eq!(summaries[0].readers[0].user_id, "@good:example.invalid");
 }

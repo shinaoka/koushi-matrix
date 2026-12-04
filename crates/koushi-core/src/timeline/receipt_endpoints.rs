@@ -377,7 +377,15 @@ impl ReceiptEndpointMirror {
         limit: ReaderWindowLimit,
         own: Option<&matrix_sdk::ruma::UserId>,
     ) -> Option<RawReceiptWindow> {
-        self.read_row_window(source, &[], current, start, limit, own)
+        self.read_row_window(
+            source,
+            &[],
+            current,
+            start,
+            limit,
+            own,
+            &std::collections::BTreeSet::new(),
+        )
     }
 
     /// The readers of one display row. `row_partners` are the other events the
@@ -385,6 +393,9 @@ impl ReceiptEndpointMirror {
     /// policy-hidden rows re-keyed onto it (#2267). The window lists the union
     /// of every endpoint involved, one line per user with the newest receipt,
     /// which is the set the row's icons publish (#2123).
+    ///
+    /// #2284: a reader in `ignored` is never listed or counted.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn read_row_window(
         &self,
         source: &ReceiptSourceRef,
@@ -393,6 +404,7 @@ impl ReceiptEndpointMirror {
         start: u64,
         limit: ReaderWindowLimit,
         own: Option<&matrix_sdk::ruma::UserId>,
+        ignored: &std::collections::BTreeSet<String>,
     ) -> Option<RawReceiptWindow> {
         if source.timeline != *current {
             return None;
@@ -404,6 +416,34 @@ impl ReceiptEndpointMirror {
             .collect::<Vec<_>>();
         if partners.is_empty() {
             let index = self.readers(&source.event_id)?;
+            if !ignored.is_empty() {
+                let kept = index
+                    .window(0, usize::MAX, own)
+                    .filter(|(user, _)| !ignored.contains(user.as_str()))
+                    .collect::<Vec<_>>();
+                let total_count = kept.len() as u64;
+                let start = start.min(total_count);
+                let receipts = kept
+                    .into_iter()
+                    .skip(start as usize)
+                    .take(usize::from(limit.get()))
+                    .map(|(user, receipt)| koushi_state::LiveReadReceipt {
+                        user_id: user.to_string(),
+                        display_name: None,
+                        original_display_label: String::new(),
+                        avatar: None,
+                        timestamp_ms: receipt.ts.map(|timestamp| timestamp.0.into()),
+                    })
+                    .collect();
+                return Some(RawReceiptWindow {
+                    total_count,
+                    start,
+                    receipts,
+                    profiles: Vec::new(),
+                    owner: None,
+                    epoch: index.window_epoch(),
+                });
+            }
             let total_count = index.total(own) as u64;
             let start = start.min(total_count);
             let receipts = index
@@ -425,7 +465,7 @@ impl ReceiptEndpointMirror {
                 epoch: index.window_epoch(),
             });
         }
-        self.read_union_window(source, &partners, start, limit, own)
+        self.read_union_window(source, &partners, start, limit, own, ignored)
     }
 
     fn read_union_window(
@@ -435,6 +475,7 @@ impl ReceiptEndpointMirror {
         start: u64,
         limit: ReaderWindowLimit,
         own: Option<&matrix_sdk::ruma::UserId>,
+        ignored: &std::collections::BTreeSet<String>,
     ) -> Option<RawReceiptWindow> {
         // Every endpoint the row stands for, the row's own event first. A later
         // endpoint wins a tie on the timestamp, so the most recent hidden row's
@@ -457,6 +498,7 @@ impl ReceiptEndpointMirror {
         for (user, receipt) in indexes
             .iter()
             .flat_map(|index| (*index).window(0, usize::MAX, own))
+            .filter(|(user, _)| !ignored.contains(user.as_str()))
         {
             let timestamp = sort_timestamp(receipt);
             match newest.get(user) {
