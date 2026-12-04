@@ -4089,12 +4089,18 @@ async fn unchanged_authoritative_observations_keep_the_pending_backoff() {
         .await;
     let mut requests = Vec::new();
     for _ in 0..2 {
-        requests.push(next_synthetic_request(&mut manager.read_workers, &mut read_network_rx).await);
+        requests
+            .push(next_synthetic_request(&mut manager.read_workers, &mut read_network_rx).await);
     }
     for request in requests {
         let operation = request.operation.clone();
         request.response.send(Err(())).expect("fail local read");
-        let _completion = manager.read_workers.tasks.next().await.expect("failed read");
+        let _completion = manager
+            .read_workers
+            .tasks
+            .next()
+            .await
+            .expect("failed read");
         manager
             .handle_read_worker_completion(ReadWorkerCompletion::Network {
                 operation,
@@ -4131,7 +4137,10 @@ async fn unchanged_authoritative_observations_keep_the_pending_backoff() {
 
     for read_key in &pending {
         assert!(
-            manager.read_workers.scheduled_retries.contains_key(read_key),
+            manager
+                .read_workers
+                .scheduled_retries
+                .contains_key(read_key),
             "unchanged observations must not cancel the pending backoff for {read_key:?}"
         );
     }
