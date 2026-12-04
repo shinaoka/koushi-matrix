@@ -6951,6 +6951,18 @@ mark {
   gap: 6px;
 }
 
+/* The image and PDF viewers' `ViewerIconButton`: a control that cannot act
+   (first or last item, no download yet) reads as unavailable. */
+.media-viewer-actions .icon-button:disabled,
+.media-pdf-viewer-toolbar .icon-button:disabled {
+  opacity: 0.4;
+}
+
+.media-viewer-actions .icon-button:disabled:hover,
+.media-pdf-viewer-toolbar .icon-button:disabled:hover {
+  background: transparent;
+}
+
 .upload-staging-header h2,
 .media-viewer-header h2 {
   margin: 0;
@@ -12336,16 +12348,6 @@ button.channel-access-pill:focus-visible {
 
 .media-pdf-viewer-spacer {
   flex: 1 1 auto;
-}
-
-/* The buttons are the media gallery's plain `.icon-button`s. */
-.media-pdf-viewer-toolbar .icon-button:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
-.media-pdf-viewer-toolbar .icon-button:disabled:hover {
-  background: transparent;
 }
 
 .media-pdf-viewer-page,

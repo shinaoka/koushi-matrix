@@ -1,11 +1,11 @@
 import { ChevronLeft, ChevronRight, MoveHorizontal, ZoomIn, ZoomOut } from "lucide-react";
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ICON_SIZE } from "../../app/uiShared";
 import { t } from "../../i18n/messages";
 import { ModalDialog } from "../ModalDialog";
-import { Tooltip } from "../Tooltip";
+import { ViewerIconButton, arrowPagingStep } from "../viewerControls";
 import type { PdfDocument } from "./pdfRenderer";
 import { PDF_PREVIEW_MAX_PAGES } from "./filePreview";
 
@@ -156,27 +156,23 @@ export function MediaPdfViewerDialog({
   const goPrevious = () => setPage((current) => Math.max(1, current - 1));
   const goNext = () => setPage((current) => Math.min(pageCount, current + 1));
 
-  // Like the gallery (#1810): an arrow pages unless it can still scroll the
+  // The gallery's rule (#1810): an arrow pages unless it can still scroll the
   // focused page body that way.
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!document || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
-      return;
-    }
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
+    const step = document ? arrowPagingStep(event) : null;
+    if (step === null) {
       return;
     }
     const body = bodyRef.current;
     if (body && event.target === body) {
       const canScroll =
-        event.key === "ArrowLeft"
-          ? body.scrollLeft > 0
-          : body.scrollLeft < body.scrollWidth - body.clientWidth - 1;
+        step < 0 ? body.scrollLeft > 0 : body.scrollLeft < body.scrollWidth - body.clientWidth - 1;
       if (canScroll) {
         return;
       }
     }
     event.preventDefault();
-    if (event.key === "ArrowLeft") {
+    if (step < 0) {
       goPrevious();
     } else {
       goNext();
@@ -187,52 +183,57 @@ export function MediaPdfViewerDialog({
     <ModalDialog className="media-pdf-viewer-dialog" title={filename} onClose={onClose}>
       <div className="media-pdf-viewer" onKeyDown={onKeyDown}>
         <div className="media-pdf-viewer-toolbar" role="toolbar" aria-label={filename}>
-          <ViewerButton
+          <ViewerIconButton
+            placement="below"
             label={t("timeline.pdfViewerPrevious")}
             disabled={!document || page <= 1}
             onClick={goPrevious}
           >
             <ChevronLeft size={ICON_SIZE.control} aria-hidden="true" />
-          </ViewerButton>
+          </ViewerIconButton>
           <span className="media-pdf-viewer-page" aria-live="polite">
             {document ? t("timeline.pdfViewerPage", { page, count: pageCount }) : ""}
           </span>
-          <ViewerButton
+          <ViewerIconButton
+            placement="below"
             label={t("timeline.pdfViewerNext")}
             disabled={!document || page >= pageCount}
             onClick={goNext}
           >
             <ChevronRight size={ICON_SIZE.control} aria-hidden="true" />
-          </ViewerButton>
+          </ViewerIconButton>
           <span className="media-pdf-viewer-spacer" />
-          <ViewerButton
+          <ViewerIconButton
+            placement="below"
             label={t("timeline.pdfViewerZoomOut")}
             disabled={!document || zoomOutIndex < 0}
             onClick={() => setZoom({ kind: "step", index: zoomOutIndex })}
           >
             <ZoomOut size={ICON_SIZE.control} aria-hidden="true" />
-          </ViewerButton>
+          </ViewerIconButton>
           <span
             className="media-pdf-viewer-zoom"
             aria-label={percent === null ? undefined : t("timeline.pdfViewerZoomLevel", { percent })}
           >
             {percent === null ? "" : `${percent}%`}
           </span>
-          <ViewerButton
+          <ViewerIconButton
+            placement="below"
             label={t("timeline.pdfViewerZoomIn")}
             disabled={!document || zoomInIndex < 0}
             onClick={() => setZoom({ kind: "step", index: zoomInIndex })}
           >
             <ZoomIn size={ICON_SIZE.control} aria-hidden="true" />
-          </ViewerButton>
-          <ViewerButton
+          </ViewerIconButton>
+          <ViewerIconButton
+            placement="below"
             label={t("timeline.pdfViewerFitWidth")}
             disabled={!document}
             pressed={zoom.kind === "fit"}
             onClick={() => setZoom({ kind: "fit" })}
           >
             <MoveHorizontal size={ICON_SIZE.control} aria-hidden="true" />
-          </ViewerButton>
+          </ViewerIconButton>
         </div>
         <div ref={bodyRef} className="media-pdf-viewer-body" tabIndex={0}>
           {state.kind === "loading" ? (
@@ -251,38 +252,5 @@ export function MediaPdfViewerDialog({
         </div>
       </div>
     </ModalDialog>
-  );
-}
-
-/** The media gallery's footer button: a plain icon button with a tooltip. */
-function ViewerButton({
-  label,
-  disabled,
-  pressed,
-  onClick,
-  children
-}: {
-  label: string;
-  disabled: boolean;
-  pressed?: boolean;
-  onClick: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <Tooltip label={label} placement="below">
-      {(tooltipProps) => (
-        <button
-          type="button"
-          className={pressed ? "icon-button is-active" : "icon-button"}
-          aria-label={label}
-          aria-pressed={pressed}
-          disabled={disabled}
-          onClick={onClick}
-          {...tooltipProps}
-        >
-          {children}
-        </button>
-      )}
-    </Tooltip>
   );
 }
