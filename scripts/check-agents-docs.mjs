@@ -1,14 +1,12 @@
 #!/usr/bin/env node
-// Guards the AGENTS.md -> docs/agents/ hierarchy.
+// Guards AGENTS.md and the remaining docs/agents/ files.
 //
 // AGENTS.md is loaded into every agent session, so its size is a per-session
-// cost and the tree only stays useful if the routing survives future edits.
-// This gate enforces the rules recorded in the "Keeping these notes
-// maintainable" section of AGENTS.md:
+// cost. The agent-text ablation (docs/experiments/2026-12-04-*) unrouted the
+// docs/agents/ topics; the files that remain are read by tests and scripts.
 //
 //   1. AGENTS.md stays within its line budget.
-//   2. Every docs/agents/*.md file is linked from AGENTS.md, and every
-//      docs/agents link in AGENTS.md resolves.
+//   2. Every docs/agents link in AGENTS.md resolves.
 //   3. Retired QA flags never appear in a runnable position (a fenced code
 //      block). docs/agents/history.md is the deliberate quarantine and is
 //      exempt.
@@ -28,7 +26,7 @@ const routerPath = join(repoRoot, "AGENTS.md");
 const treeDir = join(repoRoot, "docs/agents");
 const quarantine = "docs/agents/history.md";
 
-const ROUTER_LINE_BUDGET = 240;
+const ROUTER_LINE_BUDGET = 60;
 
 const RETIRED = [
   ["--server=conduit", "no lane supports conduit; use --server=tuwunel"],
@@ -102,18 +100,11 @@ if (routerLines > ROUTER_LINE_BUDGET) {
   fail(
     "AGENTS.md",
     `${routerLines} lines exceeds the ${ROUTER_LINE_BUDGET}-line budget. ` +
-      "Move the new note into the matching docs/agents/ file instead of growing " +
-      "the file every session pays for."
+      "Keep only contracts no check can enforce: every session pays for this file."
   );
 }
 
-// 2. link integrity, both directions
-for (const file of treeFiles) {
-  const link = `docs/agents/${rel(file).split("/").pop()}`;
-  if (!router.includes(link)) {
-    fail("AGENTS.md", `${link} exists but is not linked. An unlinked file is invisible.`);
-  }
-}
+// 2. link integrity
 for (const match of router.matchAll(/\(docs\/agents\/([A-Za-z0-9._-]+)\)/g)) {
   const target = join(treeDir, match[1].split("#")[0]);
   if (match[1] !== "" && !treeFiles.includes(target)) {
@@ -161,13 +152,10 @@ for (const line of readFileSync(catalog, "utf8").split("\n")) {
 if (problems.length > 0) {
   console.error("check-agents-docs: the AGENTS.md hierarchy is out of contract\n");
   for (const problem of problems) console.error(`  ${problem}`);
-  console.error(
-    "\nSee the \"Keeping these notes maintainable\" section of AGENTS.md."
-  );
   process.exit(1);
 }
 
 console.log(
   `agents docs ok: AGENTS.md ${routerLines}/${ROUTER_LINE_BUDGET} lines, ` +
-    `${treeFiles.length} topic files linked`
+    `${treeFiles.length} topic files checked`
 );
