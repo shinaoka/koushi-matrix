@@ -62,7 +62,6 @@ import {
 import type {
   MediaTransferProgress,
   ReceiptSourceRef,
-  ReactionSender,
   ReplyQuote,
   TimelineItem
 } from "../../domain/coreEvents";
@@ -111,8 +110,7 @@ import {
 } from "./TimelineMessageBody";
 import {
   formatCappedUnread,
-  uiDateTimeFormat,
-  uiListFormat
+  uiDateTimeFormat
 } from "../../domain/intlFormatCache";
 
 export type TimelineThreadAttention = {
@@ -590,7 +588,12 @@ function TimelineItemRowView({
   const reactionTriggerRef = useRef<HTMLButtonElement>(null);
   // #2111: the fixed list of everyone who reacted with one key. A tooltip
   // vanishes as soon as the pointer moves, so a chip opens this one instead.
-  const [senderListKey, setSenderListKey] = useState<string | null>(null);
+  // #2249: it opens on hover (`pinned: false`, no focus taken, closes when the
+  // pointer leaves) and a right-click, Control-click or hold pins it (focus
+  // moves in, it stays until dismissed).
+  const [senderList, setSenderList] = useState<{ key: string; pinned: boolean } | null>(null);
+  const senderListKey = senderList?.key ?? null;
+  const senderListPinned = senderList?.pinned ?? false;
   // The group the open sender list belongs to; a diff that removes the reaction
   // closes the list with it.
   const senderListGroup =
@@ -606,12 +609,7 @@ function TimelineItemRowView({
   // clips its rows (`.message-list { overflow: hidden }`, #2078), so a box above
   // a chip near the pane's top edge is cut off. Flip it below when the space
   // above the chip cannot hold it.
-  // #2212: the who-reacted list is drawn in the body-level layer, so a later row
-  // can never paint over it. One list is open at a time: the chip it belongs to.
-  const [openReactionTooltip, setOpenReactionTooltip] = useState<string | null>(null);
-  const reactionTooltipAnchorRef = useRef<HTMLElement | null>(null);
-  const reactionTooltipRef = useRef<HTMLSpanElement>(null);
-  const reactionTooltipCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reactionHoverCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const actionMenuControlRef = useRef<HTMLDivElement>(null);
   const actionMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const actionMenuListRef = useRef<HTMLDivElement>(null);
@@ -624,7 +622,7 @@ function TimelineItemRowView({
     // The last reactor removed the group, so the list lost its rows: drop the
     // key with them instead of re-opening the list when the group comes back.
     if (senderListKey !== null && senderListGroup === undefined) {
-      setSenderListKey(null);
+      setSenderList(null);
       longPressOpenedRef.current = false;
     }
   }, [senderListGroup, senderListKey]);
@@ -665,31 +663,23 @@ function TimelineItemRowView({
     placement: "below"
   });
 
-  const reactionTooltipPlacement = useFloatingPlacement({
-    align: "start",
-    anchorRef: reactionTooltipAnchorRef,
-    contentRef: reactionTooltipRef,
-    enabled: openReactionTooltip !== null,
-    placement: "above"
-  });
-
   useEffect(() => {
-    if (openReactionTooltip === null) {
+    if (senderListKey === null || senderListPinned) {
       return undefined;
     }
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.defaultPrevented) {
-        setOpenReactionTooltip(null);
+        setSenderList(null);
       }
     };
     document.addEventListener("keydown", closeOnEscape);
     return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [openReactionTooltip]);
+  }, [senderListKey, senderListPinned]);
 
   useEffect(
     () => () => {
-      if (reactionTooltipCloseTimerRef.current !== null) {
-        clearTimeout(reactionTooltipCloseTimerRef.current);
+      if (reactionHoverCloseTimerRef.current !== null) {
+        clearTimeout(reactionHoverCloseTimerRef.current);
       }
     },
     []
@@ -1331,22 +1321,23 @@ function TimelineItemRowView({
     }, REACTION_LONG_PRESS_MS);
   }
   /** The pointer crosses a gap between the chip and the list, so closing waits a beat. */
-  function cancelReactionTooltipClose() {
-    if (reactionTooltipCloseTimerRef.current !== null) {
-      clearTimeout(reactionTooltipCloseTimerRef.current);
-      reactionTooltipCloseTimerRef.current = null;
+  function cancelReactionHoverClose() {
+    if (reactionHoverCloseTimerRef.current !== null) {
+      clearTimeout(reactionHoverCloseTimerRef.current);
+      reactionHoverCloseTimerRef.current = null;
     }
   }
-  function showReactionTooltip(event: React.SyntheticEvent<HTMLElement>, pillKey: string) {
-    cancelReactionTooltipClose();
-    reactionTooltipAnchorRef.current = event.currentTarget;
-    setOpenReactionTooltip(pillKey);
+  function showReactionSendersOnHover(reactionKey: string, anchor: Element) {
+    cancelReactionHoverClose();
+    if (senderList?.pinned) return;
+    senderListAnchorRef.current = anchor;
+    setSenderList({ key: reactionKey, pinned: false });
   }
-  function scheduleReactionTooltipClose() {
-    cancelReactionTooltipClose();
-    reactionTooltipCloseTimerRef.current = setTimeout(() => {
-      reactionTooltipCloseTimerRef.current = null;
-      setOpenReactionTooltip(null);
+  function scheduleReactionHoverClose() {
+    cancelReactionHoverClose();
+    reactionHoverCloseTimerRef.current = setTimeout(() => {
+      reactionHoverCloseTimerRef.current = null;
+      setSenderList((current) => (current?.pinned ? current : null));
     }, REACTION_TOOLTIP_CLOSE_DELAY_MS);
   }
   /**
@@ -1368,23 +1359,30 @@ function TimelineItemRowView({
     longPressOpenedRef.current = false;
     return true;
   }
-  function openReactionSenders(reactionKey: string, anchor: Element) {
+  /**
+   * Pin the list to a chip. A right-click on the chip that already shows its
+   * pinned list closes it; `toggle: false` (the click of a Control-click) only
+   * ever opens.
+   */
+  function openReactionSenders(reactionKey: string, anchor: Element, toggle = true) {
+    cancelReactionHoverClose();
     // Where the focus came from: a right-click from the composer must return the
     // caret there, not to the chip the pointer happened to land on.
-    if (senderListKey === null) {
+    if (!senderList?.pinned) {
       const active = document.activeElement;
       senderListReturnFocusRef.current = active instanceof HTMLElement ? active : null;
     }
     senderListAnchorRef.current = anchor;
-    setSenderListKey((current) => {
-      if (current !== reactionKey) return reactionKey;
+    if (toggle && senderList?.pinned && senderList.key === reactionKey) {
       // A second right-click on the same chip closes what it opened.
       longPressOpenedRef.current = false;
-      return null;
-    });
+      setSenderList(null);
+      return;
+    }
+    setSenderList({ key: reactionKey, pinned: true });
   }
   function closeReactionSenders(restoreFocus = true) {
-    setSenderListKey(null);
+    setSenderList(null);
     longPressOpenedRef.current = false;
     if (!restoreFocus) return;
     const previous = senderListReturnFocusRef.current;
@@ -2021,12 +2019,6 @@ function TimelineItemRowView({
                     key: reaction.key,
                     count: reaction.count
                   });
-                  const reactionTooltip = formatReactionTooltip(
-                    reaction.key,
-                    reaction.count,
-                    reaction.sender_preview,
-                    reactionSendersByUserId
-                  );
                   const pillKey = `${reaction.key}:${reaction.my_reaction_event_id ?? index}`;
                   // #2111: the shell owns the right-click and long-press. A
                   // read-only chip stays `disabled` (#2066) and a disabled
@@ -2042,44 +2034,30 @@ function TimelineItemRowView({
                         cancelReactionLongPress();
                         openReactionSenders(reaction.key, event.currentTarget);
                       }}
-                      onFocus={(event) => showReactionTooltip(event, pillKey)}
+                      onFocus={(event) =>
+                        showReactionSendersOnHover(reaction.key, event.currentTarget)
+                      }
                       onBlur={(event) => {
                         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                          scheduleReactionTooltipClose();
+                          scheduleReactionHoverClose();
                         }
                       }}
                       onPointerDown={(event) => startReactionLongPress(event, reaction.key)}
-                      onPointerEnter={(event) => showReactionTooltip(event, pillKey)}
+                      onPointerEnter={(event) => {
+                        if (event.pointerType === "touch") return;
+                        showReactionSendersOnHover(reaction.key, event.currentTarget);
+                      }}
                       onPointerMove={trackReactionLongPress}
                       onPointerUp={cancelReactionLongPress}
                       onPointerCancel={cancelReactionLongPress}
                       onPointerLeave={() => {
                         cancelReactionLongPress();
-                        scheduleReactionTooltipClose();
+                        scheduleReactionHoverClose();
                       }}
                     >
                       {pill}
                     </span>
                   );
-                  const tooltip =
-                    reactionTooltip && openReactionTooltip === pillKey ? (
-                      <FloatingLayer>
-                        <span
-                          ref={reactionTooltipRef}
-                          className="reaction-tooltip"
-                          role="tooltip"
-                          dir="auto"
-                          style={forwardListStyle(reactionTooltipPlacement)}
-                          // Entering the list keeps it open; it scrolls when the
-                          // names outgrow it, and a press inside must not toggle
-                          // the reaction.
-                          onPointerEnter={cancelReactionTooltipClose}
-                          onClick={(event) => event.stopPropagation()}
-                        >
-                          {reactionTooltip}
-                        </span>
-                      </FloatingLayer>
-                    ) : null;
                   if (!eventId) {
                     return shell(
                       <span
@@ -2091,7 +2069,6 @@ function TimelineItemRowView({
                           {reactionKeyDisplayText(reaction.key)}
                         </span>
                         <span className="reaction-pill-count">{reaction.count}</span>
-                        {tooltip}
                       </span>
                     );
                   }
@@ -2103,10 +2080,17 @@ function TimelineItemRowView({
                       type="button"
                       aria-pressed={reaction.reacted_by_me}
                       // A right-click (or the ContextMenu key) opens the list, so
-                      // the chip announces one; its click still toggles.
+                      // the chip announces one; a plain click still toggles.
                       aria-haspopup="dialog"
                       disabled={!canWrite}
-                      onClick={() => {
+                      onClick={(event) => {
+                        // #2249: a Control-click is the macOS right-click. It
+                        // opens the list and never toggles the reaction.
+                        if (event.ctrlKey) {
+                          const shell = event.currentTarget.closest(".reaction-pill-shell");
+                          if (shell) openReactionSenders(reaction.key, shell, false);
+                          return;
+                        }
                         // A long press already opened the sender list; the click
                         // that ends it is not a toggle.
                         if (consumeReactionLongPress()) return;
@@ -2128,15 +2112,25 @@ function TimelineItemRowView({
                         {reactionKeyDisplayText(reaction.key)}
                       </span>
                       <span className="reaction-pill-count">{reaction.count}</span>
-                      {tooltip}
                     </button>
                   );
                 })}
               </div>
             ) : null}
             {senderListGroup ? (
+              // `display: contents`: only React's enter/leave tracking, which
+              // follows the portal, is wanted, so the pointer can cross the gap
+              // to the hover list and keep it open.
+              <span
+                style={{ display: "contents" }}
+                onPointerEnter={cancelReactionHoverClose}
+                onPointerLeave={() => {
+                  if (!senderListPinned) scheduleReactionHoverClose();
+                }}
+              >
               <ReactionSenders
                 anchorRef={senderListAnchorRef}
+                focusOnOpen={senderListPinned}
                 currentUserId={currentUserId}
                 open
                 profiles={reactionSendersByUserId}
@@ -2151,6 +2145,7 @@ function TimelineItemRowView({
                 }
                 onRequestAvatarThumbnail={onRequestAvatarThumbnail}
               />
+              </span>
             ) : null}
             {receiptTotalCount > 0 ? (
               <ReceiptReaders
@@ -2296,32 +2291,6 @@ const TWEMOJI_FE0F_ONLY_BASES = new Set(["\u00A9", "\u00AE", "\u2122", "\u24C2"]
 export function reactionKeyDisplayText(reactionKey: string): string {
   const base = reactionKey.replace(EMOJI_VARIATION_SELECTORS, "");
   return TWEMOJI_FE0F_ONLY_BASES.has(base) ? `${base}\uFE0F` : base;
-}
-
-function formatReactionTooltip(
-  reactionKey: string,
-  totalCount: number,
-  senderPreview: readonly ReactionSender[],
-  sendersByUserId: Readonly<Record<string, ReactionSenderProfile>> = {}
-): string | null {
-  if (totalCount <= 0) {
-    return null;
-  }
-  const previewLabels = senderPreview.map((sender) =>
-    peopleFacingLabel(
-      sender.display_label?.trim() || sendersByUserId[sender.user_id]?.label || null
-    )
-  );
-  const overflowCount = Math.max(0, totalCount - previewLabels.length);
-  const labels =
-    overflowCount > 0
-      ? [...previewLabels, t("timeline.reactionSenderOverflow", { count: overflowCount })]
-      : previewLabels;
-  const names =
-    labels.length > 0
-      ? uiListFormat({ style: "long", type: "conjunction" }).format(labels)
-      : t("timeline.reactionSenderUnknown", { count: totalCount });
-  return t("timeline.reactionTooltip", { names, key: reactionKey });
 }
 
 function syntheticDateDividerTimestampMs(

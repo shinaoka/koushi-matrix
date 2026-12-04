@@ -91,13 +91,16 @@ test("room people labels never promote raw Matrix ids in timeline metadata", asy
   await expect(row.getByText("Sender Alias", { exact: true })).toBeVisible();
   await expect(row.getByText("Unknown user", { exact: true })).toBeVisible();
   await expect(row.getByText(/Latest Alias: Latest reply/)).toBeVisible();
-  // #2212: the who-reacted list is drawn in the body-level layer and mounts
-  // only while its chip is hovered or focused, so open it and read it there.
+  // #2249: the who-reacted list is the one surface that names the reactors. It
+  // is drawn in the body-level layer and mounts only while its chip is hovered
+  // or focused; each reactor is a row, and there is no second hover sentence.
   await row.getByRole("button", { name: /✅/ }).hover();
-  const reactionList = page.getByRole("tooltip");
-  await expect(
-    reactionList.getByText("Known Reactor and Unknown user reacted with ✅", { exact: true })
-  ).toBeVisible();
+  const reactionList = page.getByRole("dialog", { name: "Reacted with ✅" });
+  await expect(reactionList).toBeVisible();
+  await expect(reactionList.getByRole("listitem")).toHaveCount(2);
+  await expect(reactionList).toContainText("Known Reactor");
+  await expect(reactionList).toContainText("Unknown user");
+  await expect(page.getByRole("tooltip").getByText(/reacted with/)).toHaveCount(0);
   await expect(reactionList).not.toContainText("@raw-");
   await expect(reactionList).not.toContainText("@missing-reactor:example.invalid");
   await expect(row).not.toContainText("@raw-");

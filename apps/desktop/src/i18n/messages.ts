@@ -1903,7 +1903,6 @@ export type MessageId =
   | "timeline.reactionSummary"
   | "timeline.reactionPicker"
   | "timeline.reactionOption"
-  | "timeline.reactionTooltip"
   | "timeline.reactionSenderOverflow"
   | "timeline.reactionSenderUnknown"
   | "timeline.reactionSenders"
@@ -4485,7 +4484,6 @@ const en: Catalog = {
   "timeline.reactionSummary": "Reaction {key}, count {count}",
   "timeline.reactionPicker": "Choose reaction",
   "timeline.reactionOption": "React with {emoji}",
-  "timeline.reactionTooltip": "{names} reacted with {key}",
   // #2111: the dialog that lists everyone who reacted with one key.
   "timeline.reactionSenders": "Reacted with {key}",
   "timeline.reactionSenderOverflow": "{count} more",
@@ -6951,7 +6949,6 @@ const ja: Catalog = {
   "timeline.reactionSummary": "リアクション {key}、{count} 件",
   "timeline.reactionPicker": "リアクションを選択",
   "timeline.reactionOption": "{emoji}でリアクション",
-  "timeline.reactionTooltip": "{names} が {key} でリアクションしました",
   "timeline.reactionSenders": "{key} でリアクションした人",
   "timeline.reactionSenderOverflow": "他 {count} 人",
   "timeline.reactionSenderUnknown": "{count} 人",

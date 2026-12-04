@@ -692,8 +692,7 @@ describe("styles.css token system", () => {
     ]);
     // #314: the reader popup is a viewport-fixed floating panel, so offset and
     // the hover transition tokens no longer belong to this block. The tokens
-    // stay defined for `.reaction-tooltip`, which is a floating-layer list too
-    // since #2212 and takes its offset from the placement resolver.
+    // stay defined; the who-reacted list is the same popup (#2249).
     // #2098: the width cap is this block's own now — the popup is sized from
     // its content (`inline-size: max-content`) up to these two tokens.
     const readerPopupBlock = selectorBlock(".receipt-tooltip");
@@ -714,11 +713,6 @@ describe("styles.css token system", () => {
     ]) {
       expect(readerPopupBlock).not.toContain(rowLocalOnly);
     }
-    const reactionList = selectorBlock(".reaction-tooltip");
-    expectBlockUses(reactionList, ["--receipt-tooltip-min-inline-size"]);
-    // #2212: viewport-fixed in the floating layer, bounded, scrolling its names.
-    expect(reactionList).toContain("position: fixed;");
-    expect(reactionList).toContain("overflow-y: auto;");
   });
 
   test("hover actions float over the row instead of the timestamp flow", () => {
