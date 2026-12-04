@@ -351,6 +351,36 @@ impl TimelineActor {
         )
         .await
     }
+
+    /// #2286: republish the members whose `m.room.member` profile content
+    /// changed in a live diff batch.
+    ///
+    /// The profile notice row is published from the batch, but a receipt reader
+    /// label resolves the room profile row ahead of the label captured when the
+    /// receipt was observed, and nothing refreshed those rows for a rename. A
+    /// reader list opened afterwards therefore kept the old name until the next
+    /// receipt or a timeline rebuild. Reading the changed members back from the
+    /// local store publishes exactly the members this batch touched. A lookup
+    /// failure publishes nothing: the next receipt observation reads the same
+    /// store and retries the labels.
+    pub(super) async fn republish_changed_member_profiles(&self, user_ids: Vec<String>) -> bool {
+        if user_ids.is_empty() {
+            return true;
+        }
+        let Ok(profiles) = self
+            .session
+            .room_member_profiles_no_sync(self.key.room_id(), &user_ids)
+            .await
+        else {
+            return true;
+        };
+        for action in room_profile_republication_actions(self.key.room_id(), profiles) {
+            if !self.emit_action_reliable(action).await {
+                return false;
+            }
+        }
+        true
+    }
     fn emit_timeline_item_set(&mut self, index: usize) -> bool {
         let core_diffs = vec![TimelineDiff::Set {
             index,
@@ -1740,6 +1770,19 @@ fn profile_actions_to_actions(
         });
     }
     (actions, has_profiles)
+}
+
+/// #2286: the action pair a receipt observation publishes for the members it
+/// looked up, for callers that observed a member's `m.room.member` content
+/// change instead of a receipt.
+///
+/// The room-scoped rows come first, because a receipt label resolves the room
+/// profile ahead of the label captured when the receipt was observed.
+pub(super) fn room_profile_republication_actions(
+    room_id: &str,
+    profiles: Vec<MatrixUserProfile>,
+) -> Vec<AppAction> {
+    profile_actions_to_actions(room_id, profiles).0
 }
 
 fn build_receipt_observation_actions(
