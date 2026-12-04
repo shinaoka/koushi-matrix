@@ -197,14 +197,19 @@ async fn paginate_anchored(
         mirror: ProjectionMirror::default(),
         projected: false,
     };
-    {
-        // Rows delivered before this loop (the jump wait discards its events)
-        // never reappear as diffs; replay the current projection to seed.
-        seed_projection(conn, anchored_key, &mut observed, live_tail).await?;
-        println!(
-            "anchored_{label}_seed_contains={}",
-            observed.mirror.contains(body)
-        );
+    // Rows delivered before this loop (the jump wait discards its events)
+    // never reappear as diffs; replay the current projection to seed.
+    seed_projection(conn, anchored_key, &mut observed, live_tail).await?;
+    println!(
+        "anchored_{label}_seed_contains={}",
+        observed.mirror.contains(body)
+    );
+    if direction == PaginationDirection::Backward {
+        // After #2039/#2043 the focused view is seeded from the room event
+        // cache, so `seed_contains=true` is expected here. This stage proves
+        // "the anchor is in the anchored projection after backward
+        // pagination", not "a page added it".
+        println!("anchored_backward_premise=anchor_in_projection_after_pagination");
     }
     let mut skipped_pages = 0;
     let mut released_waits = 0;
