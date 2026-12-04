@@ -164,12 +164,8 @@ export function MediaPdfViewerDialog({
       return;
     }
     const body = bodyRef.current;
-    if (body && event.target === body) {
-      const canScroll =
-        step < 0 ? body.scrollLeft > 0 : body.scrollLeft < body.scrollWidth - body.clientWidth - 1;
-      if (canScroll) {
-        return;
-      }
+    if (body && event.target === body && canScrollSideways(body, step)) {
+      return;
     }
     event.preventDefault();
     if (step < 0) {
@@ -253,4 +249,16 @@ export function MediaPdfViewerDialog({
       </div>
     </ModalDialog>
   );
+}
+
+/**
+ * Whether the body can still scroll toward the arrow's side. `scrollLeft` is
+ * 0 at the inline start, so it runs 0…max left to right but 0…-max right to
+ * left; measuring from the left edge covers both.
+ */
+function canScrollSideways(body: HTMLElement, step: -1 | 1): boolean {
+  const max = body.scrollWidth - body.clientWidth;
+  const fromLeftEdge =
+    getComputedStyle(body).direction === "rtl" ? body.scrollLeft + max : body.scrollLeft;
+  return step < 0 ? fromLeftEdge > 1 : fromLeftEdge < max - 1;
 }

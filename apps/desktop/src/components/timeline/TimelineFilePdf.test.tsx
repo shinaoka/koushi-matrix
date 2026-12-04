@@ -226,6 +226,38 @@ describe("PDF attachment card (#2096)", () => {
     await screen.findByText(t("timeline.pdfViewerPage", { page: 1, count: 3 }));
   });
 
+  it("scrolls a zoomed page before paging in a right-to-left layout too", async () => {
+    renderCard(2048, READY);
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: t("timeline.mediaPdfPreviewOpen", { filename: "report.pdf" })
+      })
+    );
+    await screen.findByText(t("timeline.pdfViewerPage", { page: 1, count: 3 }));
+    fireEvent.click(screen.getByRole("button", { name: t("timeline.pdfViewerNext") }));
+    await screen.findByText(t("timeline.pdfViewerPage", { page: 2, count: 3 }));
+
+    // A page twice the body's width. In RTL, scrollLeft runs from 0 at the
+    // start (right edge) down to -900 at the left edge.
+    const body = document.querySelector(".media-pdf-viewer-body") as HTMLElement;
+    body.style.direction = "rtl";
+    Object.defineProperty(body, "scrollWidth", { configurable: true, value: 1800 });
+    Object.defineProperty(body, "clientWidth", { configurable: true, value: 900 });
+    body.scrollLeft = 0;
+    const page = (n: number) => t("timeline.pdfViewerPage", { page: n, count: 3 });
+
+    // At the right edge, Left still has page to reveal; Right has none and pages.
+    fireEvent.keyDown(body, { key: "ArrowLeft" });
+    expect(screen.queryByText(page(2))).not.toBeNull();
+    fireEvent.keyDown(body, { key: "ArrowRight" });
+    await screen.findByText(page(3));
+
+    // At the left edge, Left pages back.
+    body.scrollLeft = -900;
+    fireEvent.keyDown(body, { key: "ArrowLeft" });
+    await screen.findByText(page(2));
+  });
+
   it("neither reads nor previews a PDF above the cap, and says so", () => {
     const { onSaveMediaFile } = renderCard(PDF_PREVIEW_MAX_BYTES + 1, READY);
     expect(readDownloadedPdf).not.toHaveBeenCalled();
