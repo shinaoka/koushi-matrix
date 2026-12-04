@@ -8,7 +8,7 @@ use koushi_state::LiveEventReceipts;
 
 use matrix_sdk_ui::timeline::{
     EncryptedMessage, EventTimelineItem, TimelineFocus, TimelineItem as SdkTimelineItem,
-    TimelineReadReceiptTracking,
+    TimelineItemContent, TimelineReadReceiptTracking,
 };
 use tokio::sync::{broadcast, mpsc};
 
@@ -114,6 +114,40 @@ fn pending_display_inputs_for_incoming_transactions(
         );
     }
     (pending_items, suppressed)
+}
+
+/// #2286: the members whose `m.room.member` profile content changed in a diff
+/// batch, as the SDK resolved the change (the state key, not the event sender).
+fn profile_change_member_user_ids(
+    diffs: &[eyeball_im::VectorDiff<Arc<SdkTimelineItem>>],
+) -> Vec<String> {
+    let mut user_ids = Vec::new();
+    for diff in diffs {
+        let values: Vec<&Arc<SdkTimelineItem>> = match diff {
+            eyeball_im::VectorDiff::PushFront { value }
+            | eyeball_im::VectorDiff::PushBack { value }
+            | eyeball_im::VectorDiff::Insert { value, .. }
+            | eyeball_im::VectorDiff::Set { value, .. } => vec![value],
+            eyeball_im::VectorDiff::Reset { values }
+            | eyeball_im::VectorDiff::Append { values } => values.iter().collect(),
+            eyeball_im::VectorDiff::PopFront
+            | eyeball_im::VectorDiff::PopBack
+            | eyeball_im::VectorDiff::Remove { .. }
+            | eyeball_im::VectorDiff::Truncate { .. }
+            | eyeball_im::VectorDiff::Clear => continue,
+        };
+        for value in values {
+            let Some(event) = value.as_event() else {
+                continue;
+            };
+            if let TimelineItemContent::ProfileChange(change) = event.content() {
+                user_ids.push(change.user_id().to_string());
+            }
+        }
+    }
+    user_ids.sort_unstable();
+    user_ids.dedup();
+    user_ids
 }
 
 /// #2267: the row keys a batch's visibility change moves read receipts off or
@@ -441,6 +475,8 @@ impl TimelineActor {
             self.settle_decrypt_retry(operation, result);
         }
         let sdk_diffs = diffs;
+        // #2286: the members whose room profile content changed in this batch.
+        let profile_change_user_ids = profile_change_member_user_ids(&sdk_diffs);
         // Issue #460: automatic one-shot key requests for Thread timelines.
         // Admission is Rust-owned (the automatic guard in
         // handle_request_room_key refuses repeats for events that already
@@ -898,6 +934,18 @@ impl TimelineActor {
                     receipts_by_event,
                 ),
             )
+            .await
+        {
+            return;
+        }
+
+        // #2286: a member's rename or new avatar is published here as a profile
+        // notice, but the room profile rows a reader label resolves against were
+        // only refreshed when a receipt was observed. Republish the changed
+        // members from the local store, so the reader list and the row tooltip
+        // carry the new name while the room stays open and quiet.
+        if !self
+            .republish_changed_member_profiles(profile_change_user_ids)
             .await
         {
             return;
@@ -1911,6 +1959,8 @@ mod canonical_subscription_tests;
 mod display_policy_visibility_tests;
 #[cfg(test)]
 mod ignored_reset_tests;
+#[cfg(test)]
+mod issue_2286_tests;
 #[cfg(test)]
 mod reply_quote_actor_tests;
 #[cfg(test)]
