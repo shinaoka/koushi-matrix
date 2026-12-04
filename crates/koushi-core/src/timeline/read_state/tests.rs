@@ -4120,7 +4120,7 @@ async fn unchanged_authoritative_observations_keep_the_pending_backoff() {
     // Drain any stale requests before observing.
     while read_network_rx.try_recv().is_ok() {}
 
-    for read_key in pending.iter().cloned() {
+    for read_key in pending.iter() {
         for event_id in [None, Some("$unrelated:test".to_owned())] {
             for _ in 0..3 {
                 manager
