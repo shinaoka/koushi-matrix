@@ -1,6 +1,6 @@
 use koushi_protocol::event::{TimelineDiff, TimelineItem};
 
-use super::ProjectionMirror;
+use super::{Observed, PaginationDirection, ProjectionMirror};
 use crate::event_wait::projection_timeline_item;
 
 fn row(body: &str) -> TimelineItem {
@@ -46,4 +46,77 @@ fn reset_and_clear_replace_the_projection() {
     assert!(mirror.contains("y"));
     mirror.apply(&TimelineDiff::Clear);
     assert!(!mirror.contains("y"));
+}
+
+fn observed(direction: PaginationDirection) -> Observed<'static> {
+    Observed {
+        direction,
+        body: "anchor",
+        mirror: ProjectionMirror::default(),
+        projected: false,
+    }
+}
+
+#[test]
+fn forward_accepts_a_seeded_row() {
+    let mut o = observed(PaginationDirection::Forward);
+    o.reset_to(&[row("a"), row("anchor")]);
+    assert!(o.projected);
+}
+
+#[test]
+fn forward_accepts_a_reset_holding_the_row() {
+    let mut o = observed(PaginationDirection::Forward);
+    o.apply_diffs(&[TimelineDiff::Reset {
+        items: vec![row("anchor")],
+    }]);
+    assert!(o.projected);
+}
+
+#[test]
+fn backward_rejects_a_seeded_row() {
+    let mut o = observed(PaginationDirection::Backward);
+    o.reset_to(&[row("anchor"), row("b")]);
+    assert!(o.mirror.contains("anchor"));
+    assert!(!o.projected);
+}
+
+#[test]
+fn backward_rejects_a_reset_replaying_the_row() {
+    let mut o = observed(PaginationDirection::Backward);
+    o.apply_diffs(&[TimelineDiff::Reset {
+        items: vec![row("anchor")],
+    }]);
+    assert!(!o.projected);
+}
+
+#[test]
+fn backward_rejects_a_set_or_push_back_of_the_row() {
+    let mut o = observed(PaginationDirection::Backward);
+    o.apply_diffs(&[
+        TimelineDiff::PushBack { item: row("x") },
+        TimelineDiff::Set {
+            index: 0,
+            item: row("anchor"),
+        },
+        TimelineDiff::PushBack {
+            item: row("anchor"),
+        },
+    ]);
+    assert!(!o.projected);
+}
+
+#[test]
+fn backward_accepts_a_page_that_adds_the_row() {
+    let mut o = observed(PaginationDirection::Backward);
+    o.apply_diffs(&[TimelineDiff::PushFront {
+        item: row("anchor"),
+    }]);
+    assert!(o.projected);
+    let mut o = observed(PaginationDirection::Backward);
+    o.apply_diffs(&[TimelineDiff::Insert {
+        index: 0,
+        item: row("anchor"),
+    }]);
+    assert!(o.projected);
 }

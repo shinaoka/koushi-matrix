@@ -113,6 +113,7 @@ impl ProjectionMirror {
 
 /// What a paginating wait has observed of the anchored projection.
 struct Observed<'a> {
+    direction: PaginationDirection,
     body: &'a str,
     mirror: ProjectionMirror,
     projected: bool,
@@ -124,17 +125,47 @@ impl Observed<'_> {
     fn observe(&mut self, event: &TimelineEvent, anchored_key: &TimelineKey) -> bool {
         match event {
             TimelineEvent::InitialItems { key, items, .. } if key == anchored_key => {
-                self.mirror.reset_to(items);
+                self.reset_to(items);
             }
             TimelineEvent::ItemsUpdated { key, diffs, .. } if key == anchored_key => {
-                for diff in diffs {
-                    self.mirror.apply(diff);
-                }
+                self.apply_diffs(diffs);
             }
             _ => return false,
         }
-        self.projected |= self.mirror.contains(self.body);
         true
+    }
+
+    fn reset_to(&mut self, items: &[koushi_protocol::event::TimelineItem]) {
+        self.mirror.reset_to(items);
+        // Forward: the row being in the projection is the proof. Backward: an
+        // `InitialItems` replay never proves a page added the row.
+        if self.direction == PaginationDirection::Forward {
+            self.projected |= self.mirror.contains(self.body);
+        }
+    }
+
+    fn apply_diffs(&mut self, diffs: &[TimelineDiff]) {
+        for diff in diffs {
+            self.mirror.apply(diff);
+        }
+        match self.direction {
+            PaginationDirection::Forward => self.projected |= self.mirror.contains(self.body),
+            PaginationDirection::Backward => {
+                self.projected |= diffs.iter().any(|diff| diff_adds_body(diff, self.body));
+            }
+        }
+    }
+}
+
+/// Whether a diff adds a row carrying `body`. A backward page proves itself
+/// only by adding the row, never by a reset that could replay the initial
+/// `/context` page.
+fn diff_adds_body(diff: &TimelineDiff, body: &str) -> bool {
+    match diff {
+        TimelineDiff::PushFront { item } | TimelineDiff::Insert { item, .. } => {
+            item.body.as_deref() == Some(body)
+        }
+        _ => false,
     }
 }
 
@@ -175,8 +206,8 @@ pub(super) async fn paginate_anchored_forward_to_live_end(
     Ok((pages, live_tail))
 }
 
-/// Both directions need `body` in the mirrored projection: forward pages run
-/// to `EndReached`; backward pages stop once it is projected, or fail at the
+/// Forward pages run to `EndReached` and need `body` in the mirrored (seeded)
+/// projection; backward pages stop once a page adds `body`, or fail at the
 /// room start without it.
 async fn paginate_anchored(
     conn: &mut CoreConnection,
@@ -193,23 +224,16 @@ async fn paginate_anchored(
         return Err(format!("anchored {label} pagination needs a focused key"));
     }
     let mut observed = Observed {
+        direction,
         body,
         mirror: ProjectionMirror::default(),
         projected: false,
     };
-    // Rows delivered before this loop (the jump wait discards its events)
-    // never reappear as diffs; replay the current projection to seed.
-    seed_projection(conn, anchored_key, &mut observed, live_tail).await?;
-    println!(
-        "anchored_{label}_seed_contains={}",
-        observed.mirror.contains(body)
-    );
-    if direction == PaginationDirection::Backward {
-        // After #2039/#2043 the focused view is seeded from the room event
-        // cache, so `seed_contains=true` is expected here. This stage proves
-        // "the anchor is in the anchored projection after backward
-        // pagination", not "a page added it".
-        println!("anchored_backward_premise=anchor_in_projection_after_pagination");
+    if direction == PaginationDirection::Forward {
+        // Rows delivered before this loop (the jump wait discards its events)
+        // never reappear as diffs; replay the current projection to seed.
+        // Backward is never seeded: a page must add the row itself.
+        seed_projection(conn, anchored_key, &mut observed, live_tail).await?;
     }
     let mut skipped_pages = 0;
     let mut released_waits = 0;
