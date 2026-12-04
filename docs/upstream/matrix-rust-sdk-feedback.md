@@ -170,8 +170,6 @@ or SDK boundary without logging private Matrix payloads.
   Upstream intent: submit together with the focused-state correction as one
   transactional-construction change.
 
-The [2026-09-14 thread unread evidence packet](2026-09-14-thread-unread-regressions.md) records exact historical revisions, separate reproduction cases, sanitized RED/GREEN results, and patch export instructions. It distinguishes fork test evidence from still-pending clean upstream verification.
-
 - Absent `unread_notifications` must not clear a room's counts (#1176, 2026-10-08,
   local SDK topic `fix/1176-unread-count-updates`). MSC4186 and v3 sync responses
   carry `unread_notifications` flattened with `#[serde(default)]`, so the pair is
@@ -1241,7 +1239,6 @@ survive `replace_raw`; filtering only `marks_as_unread` left notifications and
 mentions behind. A wrapper cannot correct SDK-owned aggregate counts without
 duplicating cache ownership. This minimal fork fix is intended for upstream
 submission with its production-redaction and cache-restoration regression.
-See [reproduction and historical limits](2026-09-15-redacted-notifications.md).
 
 ## 2026-10-10 (#1188): upstream base moves to `matrix-sdk-0.19.1`
 
@@ -1252,8 +1249,7 @@ The vendored fork's upstream base moved from `6602de58e` (upstream `main`,
 in the snapshot above survives. Eight files conflicted and were resolved to keep
 the Koushi contract (search, event-cache gap repair/live tail, validated edit
 selection, receipt counting, secret-storage helpers); the full list and each
-resolution are in the merge commit message and in
-[the worklog](../../docs/worklogs/2026-10-10-issue1188-sdk-0191.md).
+resolution are in the merge commit message.
 
 One upstream change did not preserve a Koushi requirement, so this adds a new
 topic to the stack:
@@ -1795,8 +1791,7 @@ the commands and the adapter module).
 
 Element X's `matrix-sdk-crypto.sqlite3` is not read at all: every value in it is
 encrypted under a passphrase the app keeps in its own keychain, so it is
-detected and reported as unimportable. See
-[element-key-import.md](../architecture/element-key-import.md).
+detected and reported as unimportable.
 
 ## 2026-12-02 (#2226): a rate-limited login no longer retries to a timeout
 

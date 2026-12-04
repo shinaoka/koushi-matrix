@@ -41,38 +41,21 @@ not dated snapshots; they are amended in place through review.
 
 ## Working documents (dated, short-term)
 
-These are implementation guides, plans, and snapshots. They are valid for the
-work they describe and become historical once that work lands. They must not
-contradict the normative documents; if an implementation discovery requires a
-design change, amend `architecture/overview.md` first.
-
-- `superpowers/specs/` — dated design specs for a specific implementation
-  effort (e.g. `2026-06-12-headless-core-runtime-design.md` is the migration
-  guide toward the runtime described in `architecture/overview.md`).
-- `superpowers/plans/` — dated execution plans.
-- `architecture/` (dated files) — point-in-time architecture snapshots such as
-  `desktop-foundation.md`.
-- `spikes/` — spike results.
-- `reviews/` — review records.
-- `qa/` — QA audit records, including
-  [`qa/known-issues.md`](qa/known-issues.md) for open QA/product blockers that
-  must be checked before claiming release readiness.
-- `upstream/` — upstream SDK feedback notes.
+Dated plans, specs and worklogs are not kept once their work lands; git history
+has them. The few that remain under `superpowers/`, `worklogs/` and `qa/` are
+cited by code or read by tests. `upstream/` holds the upstream SDK feedback
+notes.
 
 ## Operational notes
 
-- [`/AGENTS.md`](../AGENTS.md) (repo root) — the router: essential contracts
-  plus a task table into `agents/` and the canon. Kept small because every
-  agent session loads it.
-- [`agents/`](agents/) — the operational detail, one topic per file:
+- [`/AGENTS.md`](../AGENTS.md) (repo root) — the essential contracts every
+  agent session loads. Rules a check can enforce live in `scripts/check-*.mjs`
+  instead.
+- [`agents/`](agents/) — operational detail, one topic per file:
   [`environment.md`](agents/environment.md) (setup, toolchains, containers),
   [`verification.md`](agents/verification.md) (how to prove a change),
   [`qa-lanes.md`](agents/qa-lanes.md) (every lane, scenario, and evidence token),
-  [`state-ownership.md`](agents/state-ownership.md) (who owns which state, per
-  area), [`troubleshooting.md`](agents/troubleshooting.md) (known symptoms),
-  [`history.md`](agents/history.md) (superseded contracts), and
-  [`plans.md`](agents/plans.md) (dated plan index).
-
-  Durable rules that emerge there must be promoted to `../REPOSITORY_RULES.md` or
-  `policies/engineering-rules.md`; the tree keeps the operational how-to.
-  `scripts/check-agents-docs.mjs` guards the routing.
+  [`troubleshooting.md`](agents/troubleshooting.md) (known symptoms), and
+  [`history.md`](agents/history.md) (superseded contracts).
+  `scripts/check-agents-docs.mjs` checks the retired flags and scenario names
+  in them.

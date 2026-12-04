@@ -272,9 +272,8 @@ command side effect.
 
 ### Phase A — state stream RED, then Core/Tauri cutover
 
-Amend `docs/architecture/overview.md`, `docs/architecture/state-machine.md`,
-`docs/architecture/frontend-ownership-inventory.md`,
-`docs/agents/state-ownership.md` and `docs/policies/engineering-rules.md` first so the new state-update, command-watermark
+Amend `docs/architecture/overview.md`, `docs/architecture/state-machine.md`
+and `docs/policies/engineering-rules.md` first so the new state-update, command-watermark
 and renderer-independent projection contracts are canon before production edits.
 Then write failing tests:
 

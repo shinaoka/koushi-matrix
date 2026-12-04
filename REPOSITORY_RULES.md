@@ -13,11 +13,12 @@ to upstream or revert.
   `docs/architecture/state-machine.md` (transitions and guards),
   `docs/architecture/i18n.md` (product text and locale/display), and
   `docs/policies/engineering-rules.md` (detailed security, runtime, and gate
-  policy); use `docs/agents/plans.md` to find a governing dated plan. Questions
+  policy). Questions
   and documentation-only edits need the applicable contracts, not unrelated
   feature specifications.
-- `AGENTS.md` is the router, small enough to load every session; `docs/agents/`
-  carries setup, lane, ownership, troubleshooting, and historical detail.
+- `AGENTS.md` holds only the contracts no check enforces, small enough to load
+  every session; `docs/agents/` carries setup, lane, troubleshooting, and
+  historical detail.
   Durable rules discovered there are promoted into this file or the engineering
   rules.
 - When two normative documents appear to disagree, stop and reconcile the canon
