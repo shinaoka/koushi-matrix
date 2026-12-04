@@ -5344,34 +5344,6 @@ button.reply-quote-thumbnail:focus-visible {
   white-space: nowrap;
 }
 
-/* #2212: drawn in the body-level floating layer (a row is \`contain: layout\`, so a
-   list inside it was painted under every later row). The layer owns the
-   position, the inline size and \`max-block-size\`; #2111's cap is the ceiling,
-   and the names scroll here past it. */
-.reaction-tooltip {
-  position: fixed;
-  z-index: var(--receipt-tooltip-z-index);
-  min-inline-size: var(--receipt-tooltip-min-inline-size);
-  max-inline-size: min(
-    var(--receipt-tooltip-max-inline-size),
-    var(--receipt-tooltip-max-viewport-inline-size)
-  );
-  padding-block: var(--receipt-tooltip-padding-block);
-  padding-inline: var(--receipt-tooltip-padding-inline);
-  border: 1px solid var(--line);
-  border-radius: var(--r-sm);
-  color: var(--text);
-  background: var(--surface);
-  box-shadow: 0 12px 28px rgb(15 27 45 / 18%);
-  font-size: var(--receipt-tooltip-font-size);
-  font-weight: 600;
-  line-height: 1.35;
-  max-block-size: min(40vh, 220px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  white-space: normal;
-}
-
 .reaction-pill[data-reacted-by-me="true"] {
   border-color: var(--brand);
   background: var(--brand-weak);

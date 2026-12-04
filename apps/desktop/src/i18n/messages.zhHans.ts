@@ -1913,7 +1913,6 @@ export const zhHans: Catalog = {
   "timeline.reactionSummary": "回应 {key}，共 {count} 个",
   "timeline.reactionPicker": "选择回应",
   "timeline.reactionOption": "用 {emoji} 回应",
-  "timeline.reactionTooltip": "{names} 用 {key} 作了回应",
   "timeline.reactionSenders": "用 {key} 回应的人",
   "timeline.reactionSenderOverflow": "另外 {count} 人",
   "timeline.reactionSenderUnknown": "{count} 人",

@@ -25,6 +25,7 @@ export type ReactionSenderProfile = {
 export function ReactionSenders({
   anchorRef,
   currentUserId,
+  focusOnOpen = true,
   open,
   reactionLabel,
   senders,
@@ -36,6 +37,8 @@ export function ReactionSenders({
 }: {
   anchorRef: React.RefObject<Element | null>;
   currentUserId?: string | null;
+  /** A hover list leaves the keyboard focus where it was (#2249). */
+  focusOnOpen?: boolean;
   open: boolean;
   /** The reaction key as the chip paints it, used in the dialog's label. */
   reactionLabel: string;
@@ -69,7 +72,7 @@ export function ReactionSenders({
   return (
     <PersonListPopover
       anchorRef={anchorRef}
-      focusOnOpen
+      focusOnOpen={focusOnOpen}
       label={label}
       open={open}
       overflowCount={overflowCount}

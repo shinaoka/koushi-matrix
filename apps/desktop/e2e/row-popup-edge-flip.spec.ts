@@ -161,7 +161,7 @@ test("the who-reacted list below a top chip is drawn over later rows and can be 
   await scrollTimeline(page, "top");
   const chip = page.locator("[data-testid=timeline-view] .reaction-pill").first();
   await chip.hover();
-  const tooltip = page.locator("body .reaction-tooltip");
+  const tooltip = page.locator("body .receipt-tooltip");
   await expect(tooltip).toBeVisible();
   const geometry = await tooltip.evaluate((node) => {
     const rect = node.getBoundingClientRect();
