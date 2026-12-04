@@ -200,6 +200,9 @@ impl TimelineActor {
         {
             return;
         }
+        // #2284: a changed ignore list changes whose receipts are drawn, even
+        // when no row's own visibility moves.
+        let ignore_list_changed = self.ignored_user_ids != ignored_user_ids;
         self.ignored_user_ids = ignored_user_ids;
         let hide_redacted = self.hide_redacted;
         let show_room_and_member_changes = self.show_room_and_member_changes;
@@ -223,6 +226,9 @@ impl TimelineActor {
         if core_diffs.is_empty() {
             drop(activity_commit_lease);
             drop(activity_permit);
+            if ignore_list_changed {
+                self.republish_row_receipts().await;
+            }
             return;
         }
 
@@ -288,6 +294,7 @@ impl TimelineActor {
             &self.key,
             self.actor_generation,
             &room_id,
+            &self.ignored_user_ids,
             receipts_by_row(&self.display_projection, &self.receipt_endpoints, resident),
             ReceiptObservationTarget::Live {
                 scope: receipt_scope_for_timeline_kind(&self.key.kind),
@@ -343,6 +350,7 @@ impl TimelineActor {
             &self.key,
             self.actor_generation,
             &room_id,
+            &self.ignored_user_ids,
             receipts_by_row(&self.display_projection, &self.receipt_endpoints, resident),
             ReceiptObservationTarget::Live {
                 scope: receipt_scope_for_timeline_kind(&self.key.kind),
@@ -1763,13 +1771,16 @@ fn build_receipt_observation_actions(
 fn compact_live_receipt_summaries(
     receipts_by_event: Vec<LiveEventReceipts>,
     own_user_id: Option<&str>,
+    ignored_user_ids: &BTreeSet<String>,
 ) -> Vec<LiveEventReceiptSummaryUpdate> {
     receipts_by_event
         .into_iter()
         .map(|entry| {
             let mut by_user = BTreeMap::new();
             for receipt in entry.receipts {
-                if own_user_id.is_some_and(|own| own == receipt.user_id) {
+                if own_user_id.is_some_and(|own| own == receipt.user_id)
+                    || ignored_user_ids.contains(&receipt.user_id)
+                {
                     continue;
                 }
                 by_user
@@ -1830,7 +1841,7 @@ pub(super) fn build_live_receipt_observation_actions(
         room_id,
         ReceiptScope::Main,
         Vec::new(),
-        compact_live_receipt_summaries(receipts_by_event, None),
+        compact_live_receipt_summaries(receipts_by_event, None, &BTreeSet::new()),
         profiles,
     )
 }
@@ -1849,6 +1860,7 @@ pub(super) async fn live_receipt_observation_actions_from_sdk_receipts(
             scope: ReceiptScope::Main,
             scoped_event_ids: Vec::new(),
         },
+        &BTreeSet::new(),
     )
     .await
 }
@@ -1858,6 +1870,7 @@ async fn receipt_observation_actions_from_sdk_receipts(
     room_id: &str,
     receipts_by_event: Vec<LiveEventReceipts>,
     target: ReceiptObservationTarget,
+    ignored_user_ids: &BTreeSet<String>,
 ) -> Vec<AppAction> {
     match target {
         ReceiptObservationTarget::Live {
@@ -1868,6 +1881,7 @@ async fn receipt_observation_actions_from_sdk_receipts(
             let summaries = compact_live_receipt_summaries(
                 receipts_by_event,
                 own_user_id.as_ref().map(|user_id| user_id.as_str()),
+                ignored_user_ids,
             );
             let lookup_user_ids = summaries
                 .iter()
@@ -1892,6 +1906,15 @@ async fn receipt_observation_actions_from_sdk_receipts(
             scope,
             scoped_event_ids,
         } => {
+            // #2284: the authoritative reconcile never carries an ignored reader.
+            let mut receipts_by_event = receipts_by_event;
+            if !ignored_user_ids.is_empty() {
+                for entry in &mut receipts_by_event {
+                    entry
+                        .receipts
+                        .retain(|receipt| !ignored_user_ids.contains(&receipt.user_id));
+                }
+            }
             let user_ids = receipts_by_event
                 .iter()
                 .flat_map(|entry| entry.receipts.iter())
@@ -1970,12 +1993,18 @@ pub(super) async fn emit_receipt_observation_actions(
     key: &TimelineKey,
     actor_generation: u64,
     room_id: &str,
+    ignored_user_ids: &BTreeSet<String>,
     receipts_by_event: Vec<LiveEventReceipts>,
     target: ReceiptObservationTarget,
 ) -> bool {
-    let actions =
-        receipt_observation_actions_from_sdk_receipts(session, room_id, receipts_by_event, target)
-            .await;
+    let actions = receipt_observation_actions_from_sdk_receipts(
+        session,
+        room_id,
+        receipts_by_event,
+        target,
+        ignored_user_ids,
+    )
+    .await;
     send_generation_fenced(
         action_tx,
         timeline_actor_generations,
@@ -1986,6 +2015,7 @@ pub(super) async fn emit_receipt_observation_actions(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn emit_live_receipt_observation_actions(
     session: &MatrixClientSession,
     action_tx: &mpsc::Sender<Vec<AppAction>>,
@@ -1993,6 +2023,7 @@ pub(super) async fn emit_live_receipt_observation_actions(
     key: &TimelineKey,
     actor_generation: u64,
     room_id: &str,
+    ignored_user_ids: &BTreeSet<String>,
     receipts_by_event: Vec<LiveEventReceipts>,
 ) -> bool {
     emit_receipt_observation_actions(
@@ -2002,6 +2033,7 @@ pub(super) async fn emit_live_receipt_observation_actions(
         key,
         actor_generation,
         room_id,
+        ignored_user_ids,
         receipts_by_event,
         ReceiptObservationTarget::Live {
             scope: receipt_scope_for_timeline_kind(&key.kind),

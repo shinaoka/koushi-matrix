@@ -2752,6 +2752,7 @@ async fn production_receipt_diff_delivery_refreshes_unknown_with_room_profile() 
             &key,
             actor_generation,
             room_id.as_str(),
+            &Default::default(),
             receipts.clone(),
         )
         .await
@@ -2845,6 +2846,7 @@ async fn production_receipt_diff_delivery_uses_global_cache_when_local_lookup_mi
             &key,
             actor_generation,
             room_id.as_str(),
+            &Default::default(),
             receipts.clone(),
         )
         .await
@@ -3060,6 +3062,7 @@ async fn compact_receipt_profile_lookup_is_bounded_for_1500_readers() {
             &key,
             actor_generation,
             room_id.as_str(),
+            &Default::default(),
             receipts,
         )
         .await
@@ -3132,6 +3135,7 @@ async fn production_receipt_diff_delivery_sends_receipts_when_local_lookup_fails
             &key,
             actor_generation,
             "not-a-room-id",
+            &Default::default(),
             receipts,
         )
         .await
@@ -3213,6 +3217,7 @@ async fn stale_production_receipt_diff_result_is_discarded_after_generation_repl
                 &key,
                 stale_generation,
                 "not-a-room-id",
+                &Default::default(),
                 receipts,
             )
             .await

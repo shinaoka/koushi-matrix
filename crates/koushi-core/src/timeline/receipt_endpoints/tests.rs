@@ -365,7 +365,15 @@ fn row_window_epoch_survives_unrelated_changes_and_dies_with_its_endpoints() {
     );
     let window = |mirror: &ReceiptEndpointMirror| {
         mirror
-            .read_row_window(&source, &["$reply".to_owned()], &current, 0, limit, None)
+            .read_row_window(
+                &source,
+                &["$reply".to_owned()],
+                &current,
+                0,
+                limit,
+                None,
+                &Default::default(),
+            )
             .unwrap()
     };
     let open = window(&mirror);
@@ -417,6 +425,7 @@ fn row_window_merges_both_endpoints_in_order_and_pages_them() {
                 start,
                 ReaderWindowLimit::try_from(limit).unwrap(),
                 None,
+                &Default::default(),
             )
             .unwrap();
         (
@@ -458,7 +467,15 @@ fn row_window_follows_a_partner_that_changes_after_a_new_reply() {
     );
     let users = |mirror: &ReceiptEndpointMirror, partner: &str| {
         let window = mirror
-            .read_row_window(&source, &[partner.to_owned()], &current, 0, limit, None)
+            .read_row_window(
+                &source,
+                &[partner.to_owned()],
+                &current,
+                0,
+                limit,
+                None,
+                &Default::default(),
+            )
             .unwrap();
         (
             window.total_count,
@@ -522,6 +539,7 @@ fn row_window_unions_a_drawn_row_with_the_hidden_rows_it_stands_for() {
             0,
             ReaderWindowLimit::try_from(16).unwrap(),
             None,
+            &Default::default(),
         )
         .expect("the drawn row's endpoints exist");
     assert_eq!(window.total_count, 3);
@@ -534,4 +552,35 @@ fn row_window_unions_a_drawn_row_with_the_hidden_rows_it_stands_for() {
         vec!["@b:example.org", "@c:example.org", "@a:example.org"],
         "@b appears once, with the newer receipt from the second hidden row"
     );
+}
+
+#[test]
+fn read_row_window_omits_ignored_readers() {
+    use koushi_protocol::view::ReaderWindowLimit;
+    let (current, source) = row_fixture();
+    let mirror = ReceiptEndpointMirror::from_entries(
+        [
+            reader_endpoint("$root", &[("@a:example.org", 10), ("@bad:example.org", 40)]),
+            reader_endpoint(
+                "$reply",
+                &[("@bad:example.org", 50), ("@c:example.org", 30)],
+            ),
+        ]
+        .into(),
+    );
+    let limit = ReaderWindowLimit::try_from(16).unwrap();
+    let ignored = std::collections::BTreeSet::from(["@bad:example.org".to_owned()]);
+    for partners in [Vec::new(), vec!["$reply".to_owned()]] {
+        let window = mirror
+            .read_row_window(&source, &partners, &current, 0, limit, None, &ignored)
+            .unwrap();
+        assert!(
+            window
+                .receipts
+                .iter()
+                .all(|receipt| receipt.user_id != "@bad:example.org")
+        );
+        assert_eq!(window.total_count, window.receipts.len() as u64);
+        assert_eq!(window.total_count, if partners.is_empty() { 1 } else { 2 });
+    }
 }

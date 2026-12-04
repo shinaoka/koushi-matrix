@@ -963,22 +963,15 @@ async fn a_live_ignored_sender_message_publishes_its_readers_on_the_earlier_row(
         .expect("the ignored sender's row is hidden by the live diff");
 
     // The sender's own read receipt rides along with the sync that carries the
-    // message, so the hidden row already has a reader to place.
-    reduce_until_rows_settle(
-        &mut fixture.actions,
-        &mut state,
-        room_id.as_str(),
-        |state| row_readers(state, room_id.as_str(), before.as_str()).len() == 1,
-    )
-    .await;
+    // message. #2284: the sender is ignored, so that receipt is never drawn.
+    reduce_until_rows_settle(&mut fixture.actions, &mut state, room_id.as_str(), |_| true).await;
     assert!(
         row_readers(&state, room_id.as_str(), ignored.as_str()).is_empty(),
         "#2267: an ignored sender's hidden row publishes no readers of its own"
     );
-    assert_eq!(
-        row_readers(&state, room_id.as_str(), before.as_str()),
-        vec![bob.to_string()],
-        "#2267: the ignored sender's reader is published on the row above, not on the hidden row"
+    assert!(
+        row_readers(&state, room_id.as_str(), before.as_str()).is_empty(),
+        "#2284: an ignored member's receipt is not published on any row"
     );
 
     // A reader in another client reads that hidden message. The receipt batch
@@ -998,7 +991,7 @@ async fn a_live_ignored_sender_message_publishes_its_readers_on_the_earlier_row(
         &mut fixture.actions,
         &mut state,
         room_id.as_str(),
-        |state| row_readers(state, room_id.as_str(), before.as_str()).len() == 2,
+        |state| row_readers(state, room_id.as_str(), before.as_str()).len() == 1,
     )
     .await;
     assert!(
@@ -1007,7 +1000,7 @@ async fn a_live_ignored_sender_message_publishes_its_readers_on_the_earlier_row(
     );
     assert_eq!(
         row_readers(&state, room_id.as_str(), before.as_str()),
-        vec![bob.to_string(), carol.to_string()],
+        vec![carol.to_string()],
         "#2267: the readers of a hidden ignored-sender row belong to the row above it"
     );
 }

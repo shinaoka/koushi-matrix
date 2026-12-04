@@ -2206,6 +2206,7 @@ impl TimelineActor {
                     &key,
                     actor_generation,
                     &room_id,
+                    &ignored_user_ids,
                     receipts_by_row(&display_projection, &receipt_endpoints, initial_receipts),
                     ReceiptObservationTarget::Live {
                         scope: initial_receipt_scope,
@@ -2867,6 +2868,7 @@ impl TimelineActor {
                     start,
                     limit,
                     self.own_user_id.as_deref(),
+                    &self.ignored_user_ids,
                 );
                 if let Some(window) = window.as_mut() {
                     if let Err(error) = window.source_revision() {

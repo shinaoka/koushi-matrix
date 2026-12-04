@@ -892,6 +892,7 @@ impl TimelineActor {
                 &self.key,
                 self.actor_generation,
                 &room_id,
+                &self.ignored_user_ids,
                 receipts_by_row(
                     &self.display_projection,
                     &self.receipt_endpoints,
@@ -1330,6 +1331,7 @@ impl TimelineActor {
                 &self.key,
                 self.actor_generation,
                 &receipt_observation.room_id,
+                &self.ignored_user_ids,
                 receipts_by_row(
                     &self.display_projection,
                     &self.receipt_endpoints,
