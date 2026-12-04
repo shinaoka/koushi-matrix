@@ -234,10 +234,6 @@ carry tokens and counts only. The full prohibited list is in
   must wait for DOM state such as `.message`, `data-event-id`, or
   `button[aria-label="Message actions"]`; `timeline_items=0` in the QA title can
   be normal because that token comes from the snapshot DTO.
-- `send_text` must route through the SDK UI `Timeline::send` path, not a direct
-  `room.send_queue().send` call. The latter can settle `SendCompleted` while
-  starving the event-driven `TimelineView` of local-echo diffs in the Linux
-  WebView lane.
 - Core must not depend on that SDK local-echo diff for first visibility. The
   session-scoped send coordinator owns one bounded pending display projection
   from accepted client transaction through SDK/event identity convergence. The
