@@ -72,7 +72,11 @@ export function ReactionSenders({
   return (
     <PersonListPopover
       anchorRef={anchorRef}
+      // A hover list sits clear of its chip: drawn over it, it would take the
+      // pointer and close itself. A pinned list keeps #2248's clamp.
+      clearOfAnchor={!focusOnOpen}
       focusOnOpen={focusOnOpen}
+      tabStops={focusOnOpen}
       label={label}
       open={open}
       overflowCount={overflowCount}
