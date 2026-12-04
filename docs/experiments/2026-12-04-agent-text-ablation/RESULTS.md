@@ -32,7 +32,7 @@ identical across conditions: T1 2/4 and T2 1/3 in every replicate.
 Both steps fail the keep criterion in both arms, so the text is deleted:
 
 - **Router.** AGENTS.md is cut to the condition-C content: Essential
-  contracts plus Rust builds, 33 lines instead of 82.
+  contracts plus Rust builds, 31 lines instead of 82.
 - **Files.** 646 files (7.4 MB) are deleted because no code, test, script, CI
   workflow, site build or remaining doc refers to them.
 - **Fixtures.** 26 files are still read or cited, so they stay but are
@@ -139,7 +139,8 @@ the doc, or drop the comment citation.
    applied in full either way, so no score changed.
 3. **Router wording.** The tested condition-C router kept unlinked "see the
    issue language policy" fragments. The committed router drops those
-   fragments and adds a three-line experimental header. No contract changed.
+   fragments and adds a one-line pointer to the `scripts/check-*.mjs` checks.
+   No contract changed.
 4. **`docs/security/code-signing-policy.md` stays.** `mkcond.sh` removed it
    in condition C, but it is a public signing policy, not agent text.
 5. **The koushi-release skill stays.** It is out of scope per the

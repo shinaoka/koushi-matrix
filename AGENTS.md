@@ -1,7 +1,5 @@
 # Agent Notes
 
-Operational entry point. Experimental: pruned to the contracts below by the
-agent-text ablation in `docs/experiments/2026-12-04-agent-text-ablation/`.
 Rules that a check can enforce live in `scripts/check-*.mjs`, not here.
 
 ## Essential contracts
