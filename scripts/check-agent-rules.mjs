@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Agent-facing rules that used to be prose in AGENTS.md / docs/agents and are
-// now checked instead (agent-text ablation, docs/experiments/2026-12-04-*).
+// now checked instead.
 // Each rule carries its own rationale in the failure message, so the prose it
 // replaced can go.
 //

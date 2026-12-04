@@ -2,8 +2,8 @@
 // Guards AGENTS.md and the remaining docs/agents/ files.
 //
 // AGENTS.md is loaded into every agent session, so its size is a per-session
-// cost. The agent-text ablation (docs/experiments/2026-12-04-*) unrouted the
-// docs/agents/ topics; the files that remain are read by tests and scripts.
+// cost. AGENTS.md no longer routes to docs/agents/; the topic files that
+// remain are read by tests and scripts.
 //
 //   1. AGENTS.md stays within its line budget.
 //   2. Every docs/agents link in AGENTS.md resolves.
