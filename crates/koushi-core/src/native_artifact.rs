@@ -147,6 +147,24 @@ impl NativeArtifactRegistry {
     }
 }
 
+impl Drop for NativeArtifactRegistry {
+    /// #2288: if the account actor's queue is dropped after an import was
+    /// admitted but before the handler took the file (shutdown, tab close), the
+    /// staged plaintext keys would wait for the startup / hourly sweep. Delete
+    /// every remaining self-deleting artifact; user-picked paths are left alone.
+    fn drop(&mut self) {
+        let entries = match self.entries.get_mut() {
+            Ok(entries) => entries,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for ((_, kind), path) in entries.drain() {
+            if kind.deletes_itself_when_rejected() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
 impl NativeArtifactPort for NativeArtifactRegistry {
     fn register(
         &self,
@@ -339,5 +357,32 @@ mod tests {
         assert!(registry.is_empty());
         let debug = format!("{registry:?}");
         assert!(!debug.contains("private-synthetic-path"));
+    }
+
+    #[test]
+    fn dropping_the_registry_deletes_unconsumed_staging_files_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let staging = dir.path().join("koushi-migrated-keys-left-over.json");
+        let picked = dir.path().join("user-picked-keys.json");
+        std::fs::write(&staging, b"synthetic").expect("staging file");
+        std::fs::write(&picked, b"synthetic").expect("picked file");
+        let registry = NativeArtifactRegistry::new();
+        registry
+            .register(
+                request(1),
+                NativeArtifactKind::MigratedRoomKeysStaging,
+                staging.clone(),
+            )
+            .unwrap();
+        registry
+            .register(
+                request(2),
+                NativeArtifactKind::RoomKeyImportSource,
+                picked.clone(),
+            )
+            .unwrap();
+        drop(registry);
+        assert!(!staging.exists(), "leftover staging file must be deleted");
+        assert!(picked.exists(), "a user-picked file is never deleted");
     }
 }

@@ -71,7 +71,8 @@ Element X is an iOS app, so on macOS its data sits in a group container:
 ```
 
 Detection counts session directories holding a store and reports
-`{sessions, unsupported_reason}`. The `Sessions` container is shared by every
+`element_x: {sessions}`; `unsupported_reason` is not part of that object but a
+field of the enclosing `MigrationSources`. The `Sessions` container is shared by every
 Element X account on the machine, so the count is machine-wide, not a count of
 this account's sessions; zero means no Element X data is visible on this machine,
 whatever account put it there.
