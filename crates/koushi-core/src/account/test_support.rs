@@ -649,3 +649,33 @@ pub(super) fn spawn_actor_with_dirs_and_registry(
     );
     (handle, action_rx, event_rx)
 }
+
+/// Like [`spawn_actor_with_dirs`], with a caller-owned native artifact port.
+pub(crate) fn spawn_actor_with_native_artifacts(
+    cred_dir: &std::path::Path,
+    data_dir: &std::path::Path,
+    native_artifacts: Arc<dyn crate::native_artifact::NativeArtifactPort>,
+) -> (
+    AccountActorHandle,
+    mpsc::Receiver<Vec<AppAction>>,
+    broadcast::Receiver<CoreEvent>,
+) {
+    let store = StoreActor::with_backend(
+        CredentialStoreBackend::FileDir(koushi_store::FileCredentialStore::new(cred_dir)),
+        data_dir,
+    );
+    let (action_tx, action_rx) = mpsc::channel(16);
+    let (event_tx, event_rx) = broadcast::channel(16);
+    let handle = AccountActor::spawn_with_diagnostics_and_native_artifacts(
+        store,
+        action_tx,
+        event_tx,
+        LinkPreviewContext::default(),
+        Arc::new(ComposerDraftLeaseRegistry::new()),
+        true,
+        crate::SlidingSyncDiagnostics::default(),
+        native_artifacts,
+        crate::account_work::AccountWorkScheduler::default(),
+    );
+    (handle, action_rx, event_rx)
+}
