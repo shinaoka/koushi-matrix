@@ -1042,16 +1042,41 @@ test("a downloaded PDF shows page 1, opens in the viewer and pages without savin
     });
   await expect.poll(paintedPixels).toBeGreaterThan(0);
 
+  // It opens fitted to the body's width: the page neither overflows nor leaves
+  // the dialog's width unused.
+  const body = dialog.locator(".media-pdf-viewer-body");
+  const fitted = () =>
+    body.evaluate((element: HTMLElement) => {
+      const canvasElement = element.querySelector("canvas");
+      const style = getComputedStyle(element);
+      const room =
+        element.clientWidth - parseFloat(style.paddingInlineStart) - parseFloat(style.paddingInlineEnd);
+      return {
+        overflows: element.scrollWidth > element.clientWidth,
+        gap: room - (canvasElement?.getBoundingClientRect().width ?? 0)
+      };
+    });
+  await expect.poll(async () => (await fitted()).gap).toBeLessThan(2);
+  expect((await fitted()).overflows).toBe(false);
+  await expect(dialog.getByRole("button", { name: t("timeline.pdfViewerFitWidth") })).toHaveAttribute(
+    "aria-pressed",
+    "true"
+  );
+
   await dialog.getByRole("button", { name: t("timeline.pdfViewerNext") }).click();
   await expect(dialog.getByText(t("timeline.pdfViewerPage", { page: 2, count: 3 }))).toBeVisible();
-  await dialog.getByRole("button", { name: t("timeline.pdfViewerZoomIn") }).click();
-  await expect(dialog).toContainText("125%");
+  const zoomLevel = dialog.locator(".media-pdf-viewer-zoom");
+  const fittedLevel = await zoomLevel.textContent();
+  // The fixture's 200pt page fits above the largest step, so zoom steps down.
+  await dialog.getByRole("button", { name: t("timeline.pdfViewerZoomOut") }).click();
+  await expect(zoomLevel).not.toHaveText(fittedLevel ?? "");
+  await expect(zoomLevel).toHaveText(/^(50|75|100|125|150|200|300)%$/);
   await expect.poll(paintedPixels).toBeGreaterThan(0);
 
   // Zooming several steps at once must not strand a stale page or an error.
-  const zoomIn = dialog.getByRole("button", { name: t("timeline.pdfViewerZoomIn") });
-  await zoomIn.click();
-  await zoomIn.click();
+  const zoomOut = dialog.getByRole("button", { name: t("timeline.pdfViewerZoomOut") });
+  await zoomOut.click();
+  await zoomOut.click();
   await dialog.getByRole("button", { name: t("timeline.pdfViewerNext") }).click();
   await expect(dialog.getByText(t("timeline.pdfViewerPage", { page: 3, count: 3 }))).toBeVisible();
   await expect.poll(paintedPixels).toBeGreaterThan(0);

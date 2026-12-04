@@ -2067,6 +2067,7 @@ export type MessageId =
   | "timeline.pdfViewerZoomIn"
   | "timeline.pdfViewerZoomOut"
   | "timeline.pdfViewerZoomLevel"
+  | "timeline.pdfViewerFitWidth"
   | "timeline.pdfViewerLoading"
   | "timeline.pdfViewerThumbnail"
   | "timeline.pdfContentPartial"
@@ -4652,6 +4653,7 @@ const en: Catalog = {
   "timeline.pdfViewerZoomIn": "Zoom in",
   "timeline.pdfViewerZoomOut": "Zoom out",
   "timeline.pdfViewerZoomLevel": "Zoom {percent}%",
+  "timeline.pdfViewerFitWidth": "Fit to width",
   "timeline.pdfViewerLoading": "Loading PDF…",
   "timeline.pdfViewerThumbnail": "First page of {filename}",
   "timeline.pdfContentPartial": "Some content could not be displayed.",
@@ -7112,6 +7114,7 @@ const ja: Catalog = {
   "timeline.pdfViewerZoomIn": "拡大",
   "timeline.pdfViewerZoomOut": "縮小",
   "timeline.pdfViewerZoomLevel": "拡大率 {percent}%",
+  "timeline.pdfViewerFitWidth": "幅に合わせる",
   "timeline.pdfViewerLoading": "PDF を読み込み中…",
   "timeline.pdfViewerThumbnail": "{filename} の1ページ目",
   "timeline.pdfContentPartial": "一部の内容を表示できませんでした。",

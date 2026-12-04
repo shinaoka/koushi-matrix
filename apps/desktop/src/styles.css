@@ -12317,10 +12317,19 @@ button.channel-access-pill:focus-visible {
   inline-size: min(900px, calc(100vw - 32px));
 }
 
+/* Toolbar and page body share one key handler, so the wrapper carries the
+   modal's column layout down to the body that scrolls. */
+.media-pdf-viewer {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
 .media-pdf-viewer-toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   padding: 8px 16px;
   border-block-end: 1px solid var(--border);
 }
@@ -12329,20 +12338,24 @@ button.channel-access-pill:focus-visible {
   flex: 1 1 auto;
 }
 
-.media-pdf-viewer-button {
-  min-inline-size: 28px;
-  block-size: 28px;
-  padding: 0 6px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  color: inherit;
-  background: var(--surface);
-  cursor: pointer;
-}
-
-.media-pdf-viewer-button:disabled {
+/* The buttons are the media gallery's plain `.icon-button`s. */
+.media-pdf-viewer-toolbar .icon-button:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+.media-pdf-viewer-toolbar .icon-button:disabled:hover {
+  background: transparent;
+}
+
+.media-pdf-viewer-page,
+.media-pdf-viewer-zoom {
+  font-variant-numeric: tabular-nums;
+}
+
+.media-pdf-viewer-zoom {
+  min-inline-size: 4ch;
+  text-align: center;
 }
 
 .media-pdf-viewer-body {
@@ -12350,6 +12363,9 @@ button.channel-access-pill:focus-visible {
   min-block-size: 0;
   padding: 16px;
   overflow: auto;
+  /* A fitted page is measured against this width; a scrollbar appearing must
+     not shrink it and refit the page in a loop. */
+  scrollbar-gutter: stable;
   background: var(--surface-hover);
   text-align: center;
 }

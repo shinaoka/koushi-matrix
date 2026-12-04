@@ -2077,6 +2077,7 @@ export const zhHant: Catalog = {
   "timeline.pdfViewerZoomIn": "放大",
   "timeline.pdfViewerZoomOut": "縮小",
   "timeline.pdfViewerZoomLevel": "縮放 {percent}%",
+  "timeline.pdfViewerFitWidth": "符合寬度",
   "timeline.pdfViewerLoading": "正在載入 PDF…",
   "timeline.pdfViewerThumbnail": "{filename} 的第一頁",
   "timeline.pdfContentPartial": "部分內容無法顯示。",
