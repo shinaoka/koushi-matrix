@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # mksnap.sh <commit> <dest>: history-free snapshot of <commit> with the SDK inlined.
 set -euo pipefail
-REPO=/home/hzxiaxz/Projects/random/koushi-matrix
+REPO=${KOUSHI_REPO:?set KOUSHI_REPO to a koushi-matrix checkout}
 c=$1; d=$2
 rm -rf "$d"; mkdir -p "$d"
 git -C "$REPO" archive "$c" | tar -x -C "$d"

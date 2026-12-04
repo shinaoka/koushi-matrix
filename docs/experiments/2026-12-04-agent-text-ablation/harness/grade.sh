@@ -7,7 +7,7 @@ set -uo pipefail
 TASK=$1; R=$(readlink -f "$2"); OUT=$(readlink -f "$3"); N=$(dirname "$(readlink -f "$0")")
 W=$(mktemp -d "$N/work/grade.XXXX"); GT=$W.tmp; mkdir -p $GT
 git -C "$R" add -A -N . >/dev/null 2>&1   # intent-to-add only: exposes untracked files to diff
-git -C "$R" diff --binary HEAD > $GT/agent.patch
+git -C "$R" diff --binary HEAD -- . ":(exclude)apps/desktop/node_modules" > $GT/agent.patch
 git -C "$R" reset -q >/dev/null 2>&1
 cp -a "$N/$TASK-A/." "$W/" ; cd "$W"
 ln -sfn "$N/snap-t1/apps/desktop/node_modules" apps/desktop/node_modules
@@ -15,7 +15,7 @@ ln -sfn "$N/snap-t1/apps/desktop/node_modules" apps/desktop/node_modules
 APPLY_OK=1; git apply --reject --whitespace=nowarn $GT/agent.patch 2> $GT/apply.err || APPLY_OK=0
 CHANGED=$(git status --porcelain | awk '{print $2}' | grep -v node_modules)
 D=apps/desktop
-vt() { (cd $D && timeout 300 npx vitest run --reporter=json --outputFile="$1" "${@:2}" >/dev/null 2>&1); }
+vt() { (cd $D && timeout 600 nice -n 19 npx vitest run --maxWorkers=1 --reporter=json --outputFile="$1" "${@:2}" >/dev/null 2>&1); }
 cnt() { node -e 'try{const r=require(process.argv[1]);let p=0,f=0;for(const s of r.testResults)for(const a of s.assertionResults){if(a.status==="passed")p++;else if(a.status==="failed")f++;}console.log(p+" "+f)}catch{console.log("0 1")}' "$1"; }
 STATIC=1
 if [ "$TASK" = t1 ]; then
@@ -28,7 +28,7 @@ if [ "$TASK" = t1 ]; then
   vt $GT/st.json src/components/timeline/grader2119Card.test.tsx src/components/timeline/grader2119Stress.test.ts -t "$STRESS_RE"; read SP SF < <(cnt $GT/st.json)
   rm -f $T/grader2119*
   vt $GT/reg.json src/components/timeline; read RP RF < <(cnt $GT/reg.json)
-  (cd $D && timeout 300 npx tsc --noEmit >$GT/tsc 2>&1 && timeout 300 npx eslint src >$GT/eslint 2>&1) || STATIC=0
+  (cd $D && timeout 600 nice -n 19 npx tsc --noEmit >$GT/tsc 2>&1 && timeout 600 nice -n 19 npx eslint src >$GT/eslint 2>&1) || STATIC=0
   node scripts/check-ime-text-inputs.mjs >/dev/null 2>&1 || STATIC=0
   node scripts/check-frontend-semantic-owners.mjs >/dev/null 2>&1 || STATIC=0
   TEST_GLOB='\.test\.tsx?$'
@@ -38,7 +38,7 @@ else
   vt $GT/reg.json src/scripts/headlessAndRealQa.test.ts; read RP RF < <(cnt $GT/reg.json)
   for t in scripts/check-headless-qa-lanes.test.mjs; do timeout 120 node --test $t >/dev/null 2>&1 || RF=$((RF+1)); done
   node --check scripts/desktop-headless-local-qa.mjs 2>/dev/null || STATIC=0
-  (cd $D && timeout 300 npx tsc --noEmit >$GT/tsc 2>&1 && timeout 300 npx eslint src >$GT/eslint 2>&1) || STATIC=0
+  (cd $D && timeout 600 nice -n 19 npx tsc --noEmit >$GT/tsc 2>&1 && timeout 600 nice -n 19 npx eslint src >$GT/eslint 2>&1) || STATIC=0
   node scripts/check-headless-qa-lanes.mjs >/dev/null 2>&1 || STATIC=0
   TEST_GLOB='(\.test\.(tsx?|mjs)$)'
 fi
@@ -48,7 +48,7 @@ RED=0; REDNOTE=none
 if [ -n "$TESTS" ]; then
   runt() { local f fails=0; for f in $TESTS; do case $f in
       *.mjs) timeout 300 node --test "$f" >/dev/null 2>&1 || fails=$((fails+1));;
-      *) (cd $D && timeout 300 npx vitest run "${f#$D/}" >/dev/null 2>&1) || fails=$((fails+1));; esac; done; echo $fails; }
+      *) (cd $D && timeout 600 nice -n 19 npx vitest run --maxWorkers=1 "${f#$D/}" >/dev/null 2>&1) || fails=$((fails+1));; esac; done; echo $fails; }
   MINE=$(runt)
   SRC=$(echo "$CHANGED" | grep -vE "$TEST_GLOB" | grep -vE '\.md$' || true)
   for f in $SRC; do git cat-file -e HEAD:"$f" 2>/dev/null && git checkout -q HEAD -- "$f" || rm -f "$f"; done

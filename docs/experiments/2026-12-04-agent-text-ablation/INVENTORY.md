@@ -94,7 +94,7 @@ carries the rule's rationale, so the prose was removed:
 | Rule | Was prose in |
 | --- | --- |
 | No compile-time `env!("CARGO_MANIFEST_DIR")` in Rust | AGENTS.md "Rust builds" |
-| One raw HTML sink (`TimelineMessageBody.tsx`) in the desktop app | state-ownership "Formatted message rendering" (rule kept as context) |
+| One raw HTML sink (`TimelineMessageBody.tsx`) in the desktop app | state-ownership "Formatted message rendering" (file later deleted by the prune) |
 | No direct `send_queue().send(` in crates | state-ownership "Timeline items and the outbound send queue" |
 | The three `koushi-release` skill copies stay byte-identical | (implicit) |
 
