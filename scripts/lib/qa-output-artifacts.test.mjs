@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   QaRunFailure,
   failureCoordinate,
+  redactedFailureReport,
   writeFailedQaCoordinate,
   writeValidatedQaOutputFiles
 } from "./qa-output-artifacts.mjs";
@@ -321,4 +322,19 @@ test("validated output is written to separate stdout and stderr artifacts", () =
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("the failure report keeps stage lines and masks secrets, ids and paths", () => {
+  const report = redactedFailureReport({
+    status: 101,
+    stdout: "reply=ok\nlog at /home/runner/work/x/core.log\n",
+    stderr:
+      "Headless core QA failed: anchored forward premise: scenario=reply\n" +
+      "user @alice:example.org pw s3cret-password\n",
+    secrets: ["s3cret-password"]
+  });
+  assert.match(report, /exit status: 101/);
+  assert.match(report, /anchored forward premise: scenario=reply/);
+  assert.match(report, /reply=ok/);
+  assert.doesNotMatch(report, /alice|example\.org|runner|s3cret-password/);
 });

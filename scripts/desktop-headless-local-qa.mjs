@@ -41,6 +41,7 @@ import {
 } from "./lib/qa-token-contract.mjs";
 import {
   QaRunFailure,
+  redactedFailureReport,
   writeFailedQaCoordinate,
   writeValidatedQaOutputFiles
 } from "./lib/qa-output-artifacts.mjs";
@@ -514,6 +515,16 @@ function runCoreHeadlessQa({
         `Headless core QA failed: timeout ${scenario}: ${lastQaProgressToken(result.stdout)}\n`
       );
     } else if (error instanceof QaRunFailure && error.reason === "failed") {
+      // p2.27: print the child's redacted output tail and exit status so the
+      // job log names the stage and coordinate. The artifact stays coordinate-only.
+      console.error(
+        redactedFailureReport({
+          status: result.status,
+          stdout: result.stdout,
+          stderr: result.stderr,
+          secrets: [passwordA, passwordB, passwordC]
+        })
+      );
       // #2274: a non-zero exit used to leave no artifact, so the lane scraped
       // no stage. Record only the validated coordinate — never the raw child
       // output — with the stage and progress checkpoint the run reached.
