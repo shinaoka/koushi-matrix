@@ -322,3 +322,29 @@ test("validated output is written to separate stdout and stderr artifacts", () =
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+// #1516: only the closed-shape stall line survives a failed run, before the
+// coordinate, and never when it carries private data.
+test("a failed run keeps the allow-listed stall line before the coordinate", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-qa-artifacts-test-"));
+  const stall =
+    "history_key_request_stall previous_generation=0 expected_recipients=2 " +
+    "status=requested(recipients=2) generation=1 ledger_generation=1 " +
+    "dispatch_pins=0 attempts=0 sent_at=0 auto_at=0";
+  const stderr = `raw noise at /home/user/x\n${stall}\n${stall} !room:example.org\nHeadless core QA failed: history window: Core request sent timed out\n`;
+  try {
+    const coordinate = writeFailedQaCoordinate({
+      directory,
+      label: "core-core",
+      scenario: "history_key_recovery_window",
+      stdout: "",
+      stderr,
+      validate: validatePrivateData
+    });
+    const written = readFileSync(join(directory, "core-core-stderr.log"), "utf8");
+    assert.equal(written, `${stall}\n${coordinate}\n`);
+    assert.equal(written.includes("/home/user"), false);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

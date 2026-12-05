@@ -166,8 +166,31 @@ export function writeFailedQaCoordinate({
 }) {
   const coordinate = failureCoordinate({ scenario, stdout, stderr, validate });
   if (coordinate === undefined) return undefined;
-  writeFileSync(join(directory, `${label}-stderr.log`), `${coordinate}\n`);
+  // #1516: the diagnostic line goes before the coordinate so the coordinate
+  // stays the last `Headless core QA failed: ` line the lane scrapers read.
+  const diagnostics = allowListedDiagnostics(stderr, validate);
+  writeFileSync(
+    join(directory, `${label}-stderr.log`),
+    `${diagnostics.map((line) => `${line}\n`).join("")}${coordinate}\n`
+  );
   return coordinate;
+}
+
+// Closed shape: a fixed name, then `key=value` pairs of lowercase tokens,
+// digits, and the `requested(recipients=N)` status form. No free text.
+const DIAGNOSTIC_LINE =
+  /^history_key_request_stall( [a-z_]+=[a-z0-9_]+(\(recipients=\d+\))?)+$/;
+const MAX_DIAGNOSTIC_LINES = 3;
+
+/**
+ * Allow-listed child stderr lines that may survive a failed run. Each line must
+ * match the closed shape above and pass the caller's private-data validation.
+ */
+export function allowListedDiagnostics(stderr, validate) {
+  return String(stderr ?? "")
+    .split(/\r?\n/)
+    .filter((line) => DIAGNOSTIC_LINE.test(line) && privateDataFree(line, validate))
+    .slice(-MAX_DIAGNOSTIC_LINES);
 }
 
 export function writeValidatedQaOutputFiles({
