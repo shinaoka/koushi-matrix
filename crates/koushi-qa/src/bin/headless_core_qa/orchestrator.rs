@@ -1194,23 +1194,69 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     }
 
     if scenario.should_run_stage(QaStage::Media) {
-        if scenario.should_run_stage(QaStage::Reply) {
-            // The reply stage leaves both live timelines in the state of its
-            // anchored history (A's sync cycled, 260 seeded events, focused
-            // views opened and closed). The media stage observes the local
-            // echo and the received item on those live timelines, so it runs
-            // on freshly selected and freshly subscribed ones.
+        let (media_key_a, media_key_b) = if scenario.should_run_stage(QaStage::Reply) {
+            // The reply stage leaves the shared room's event cache and both
+            // live timelines in the state of its anchored history (A's sync
+            // cycled, 260 seeded events, focused views opened and closed).
+            // The media stage therefore gets a fresh room (fresh room state,
+            // event cache and live timelines), not the previous case's.
+            let create_id = conn_a.next_request_id();
             conn_a
-                .select_room_and_wait(room_id.clone(), EVENT_TIMEOUT)
+                .command(CoreCommand::Room(RoomCommand::CreateRoom {
+                    request_id: create_id,
+                    options: private_room_options("QA Media Room", false),
+                }))
+                .await
+                .map_err(|e| format!("media isolation: submit create room: {e}"))?;
+            let media_room_id =
+                wait_for_room_created(&mut conn_a, create_id, "media isolation: create room")
+                    .await?;
+            let invite_id = conn_a.next_request_id();
+            conn_a
+                .command(CoreCommand::Room(RoomCommand::InviteUser {
+                    request_id: invite_id,
+                    room_id: media_room_id.clone(),
+                    user_id: user_b_full_id.clone(),
+                }))
+                .await
+                .map_err(|e| format!("media isolation: submit invite B: {e}"))?;
+            wait_for_user_invited(
+                &mut conn_a,
+                invite_id,
+                &media_room_id,
+                &user_b_full_id,
+                "media isolation: invite B",
+            )
+            .await?;
+            let join_id = conn_b.next_request_id();
+            conn_b
+                .command(CoreCommand::Room(RoomCommand::JoinRoom {
+                    request_id: join_id,
+                    room_id: media_room_id.clone(),
+                }))
+                .await
+                .map_err(|e| format!("media isolation: submit join B: {e}"))?;
+            wait_for_room_joined(
+                &mut conn_b,
+                join_id,
+                &media_room_id,
+                "media isolation: B joins",
+            )
+            .await?;
+            conn_a
+                .select_room_and_wait(media_room_id.clone(), EVENT_TIMEOUT)
                 .await
                 .map_err(|e| format!("media isolation: select room: {e:?}"))?;
-            unsubscribe_timeline_for_qa(&mut conn_a, &key_a, "media isolation: release A").await?;
-            unsubscribe_timeline_for_qa(&mut conn_b, &key_b, "media isolation: release B").await?;
-            resubscribe_live_timeline(&mut conn_a, &key_a).await?;
-            resubscribe_live_timeline(&mut conn_b, &key_b).await?;
-        }
+            let fresh_a = TimelineKey::room(account_key_a.clone(), media_room_id.clone());
+            let fresh_b = TimelineKey::room(account_key_b.clone(), media_room_id.clone());
+            resubscribe_live_timeline(&mut conn_a, &fresh_a).await?;
+            resubscribe_live_timeline(&mut conn_b, &fresh_b).await?;
+            (fresh_a, fresh_b)
+        } else {
+            (key_a.clone(), key_b.clone())
+        };
         let proxy = media_proxy.as_ref().expect("media stage uses media proxy");
-        run_media_stage(&mut conn_a, &mut conn_b, &key_a, &key_b, proxy).await?;
+        run_media_stage(&mut conn_a, &mut conn_b, &media_key_a, &media_key_b, proxy).await?;
         let recovery_secret = bootstrap_recovery_secret_a.as_ref().ok_or_else(|| {
             "media gallery history: primary recovery secret unavailable".to_owned()
         })?;
@@ -1218,7 +1264,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             &config,
             recovery_secret,
             &mut conn_a,
-            &key_a,
+            &media_key_a,
         )
         .await?;
     }
