@@ -165,7 +165,7 @@ export const HEADLESS_LOCAL_QA_SCENARIO_TOKENS = Object.freeze({
   ]),
   // #2280: the anchored / `reply` stage, in the order `QaStage::Reply` prints
   // it in orchestrator.rs (b_reply_sent, reply, reply_quote, reply_quote_jump,
-  // anchored_forward_live_end, anchored_live_tail, anchored_backward_history,
+  // anchored_backward_history, anchored_forward_live_end, anchored_live_tail,
   // pin_event, pinned_state, unpin_event). anchored_history.rs prints only the
   // numeric `anchored_{label}_declined_pages=` diagnostics, no success token.
   reply: Object.freeze([
@@ -173,9 +173,9 @@ export const HEADLESS_LOCAL_QA_SCENARIO_TOKENS = Object.freeze({
     "reply=ok",
     "reply_quote=ok",
     "reply_quote_jump=ok",
+    "anchored_backward_history=ok",
     "anchored_forward_live_end=ok",
     "anchored_live_tail=ok",
-    "anchored_backward_history=ok",
     "pin_event=ok",
     "pinned_state=ok",
     "unpin_event=ok"
