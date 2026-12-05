@@ -195,3 +195,38 @@ export function writeValidatedQaOutputFiles({
   writeFileSync(join(directory, `${label}-stdout.log`), output.stdout);
   writeFileSync(join(directory, `${label}-stderr.log`), output.stderr);
 }
+
+const REPORT_TAIL_LINES = 200;
+
+function redactLine(line, secrets) {
+  let out = line;
+  for (const secret of secrets) {
+    if (secret) out = out.split(secret).join("<secret>");
+  }
+  return out
+    .replace(/[@!#$][A-Za-z0-9._=\/+-]+:[A-Za-z0-9.-]+(?::\d+)?/g, "<matrix-id>")
+    .replace(/(?:\/[A-Za-z0-9._@+-]+){2,}/g, "<path>")
+    .replace(/[A-Za-z]:\\(?:[^\\\s]+\\?)+/g, "<path>");
+}
+
+/**
+ * Failure report for the job log: the child's exit status and the tail of its
+ * stdout/stderr, with passwords, Matrix identifiers and local paths masked, so
+ * a failing run names the stage and coordinate instead of vanishing.
+ */
+export function redactedFailureReport({ status, stdout = "", stderr = "", secrets = [] } = {}) {
+  const tail = (text) =>
+    String(text ?? "")
+      .split(/\r?\n/)
+      .filter((line) => line !== "")
+      .slice(-REPORT_TAIL_LINES)
+      .map((line) => redactLine(line, secrets))
+      .join("\n");
+  return [
+    `[core QA child exit status: ${status ?? "unknown"}]`,
+    "[core QA child stdout (redacted tail)]",
+    tail(stdout),
+    "[core QA child stderr (redacted tail)]",
+    tail(stderr)
+  ].join("\n");
+}
