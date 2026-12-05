@@ -28,7 +28,7 @@ use super::registry::{
 use super::scenario_account_notifications::run_account_notifications_stage;
 use super::scenario_anchored_history::{
     BACKWARD_ANCHOR_INDEX, confirm_anchored_live_tail, paginate_anchored_backward_to,
-    paginate_anchored_forward_to_live_end, seed_newer_history,
+    paginate_anchored_forward_to_live_end, resubscribe_live_timeline, seed_newer_history,
 };
 use super::scenario_history_export::run_room_history_export_stage;
 use super::scenario_identity::{
@@ -53,9 +53,10 @@ use super::scenario_timeline::{
     run_composer_stage, run_focused_send_queue_scenario, run_link_preview_stage,
     run_live_signals_stage, run_media_stage, run_scheduled_send_stage, run_send_queue_stage,
     run_timeline_reconnect_scenario, run_timeline_stress_replay_stage, run_timeline_stress_stage,
-    thread_initial_items_need_paginate_backfill, wait_for_edit_diff, wait_for_redact_diff,
-    wait_for_room_timeline_thread_summary, wait_for_thread_panel_and_room_summary,
-    wait_for_thread_reply_item, wait_for_timeline_navigation,
+    thread_initial_items_need_paginate_backfill, unsubscribe_timeline_for_qa, wait_for_edit_diff,
+    wait_for_redact_diff, wait_for_room_timeline_thread_summary,
+    wait_for_thread_panel_and_room_summary, wait_for_thread_reply_item,
+    wait_for_timeline_navigation,
 };
 use super::scenario_user_verification::run_user_verification_stage;
 use super::{
@@ -994,6 +995,17 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         // to paginate. B therefore sends the newer history while A's sync is
         // stopped; A's resumed sync is limited and leaves a cache gap between
         // the older history and the present, as for a client that was away.
+        // A's live timeline of the room would repair that gap (Core's gap
+        // repair back-fills a resident live timeline on resume), so in `all`,
+        // where earlier stages leave it resident, the anchored views could open
+        // on a gap-free room. Release it first; it is resubscribed before the
+        // live-tail check, after both anchored views.
+        unsubscribe_timeline_for_qa(
+            &mut conn_a,
+            &key_a,
+            "anchored history: release A live timeline",
+        )
+        .await?;
         stop_sync_for_qa(&mut conn_a, "anchored history: stop A sync").await?;
         let seeded = seed_newer_history(&mut conn_b, &key_b).await?;
         let newest_body = seeded
@@ -1020,61 +1032,9 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         )
         .await?;
 
-        // #1592: activating the quote opens the original through Rust-owned
-        // focused-context navigation, not a React scroll.
-        let jump_id = conn_a.next_request_id();
-        conn_a
-            .command(CoreCommand::App(AppCommand::NavigateToEvent {
-                request_id: jump_id,
-                room_id: room_id.clone(),
-                event_id: event1_id.clone(),
-                source: EventNavigationSource::ReplyQuote,
-                missing_target_policy: EventNavigationMissingTargetPolicy::Fail,
-            }))
-            .await
-            .map_err(|e| format!("submit reply quote jump: {e}"))?;
-        wait_for_reply_quote_jump(&mut conn_a, &room_id, &event1_id, "reply quote jump").await?;
-        println!("reply_quote_jump=ok");
-
-        let anchored_key = TimelineKey {
-            account_key: key_a.account_key.clone(),
-            kind: TimelineKind::Focused {
-                room_id: room_id.clone(),
-                event_id: event1_id.clone(),
-            },
-        };
-        let (pages, seen_tail) =
-            paginate_anchored_forward_to_live_end(&mut conn_a, &anchored_key, &newest_body).await?;
-        println!("anchored_forward_pages={pages}");
-        println!("anchored_forward_live_end=ok");
-        // #1676: Core latches the live tail; a later live message keeps it.
-        confirm_anchored_live_tail(
-            &mut conn_a,
-            &anchored_key,
-            &key_a,
-            &newest_event_id,
-            seen_tail,
-        )
-        .await?;
-        println!("anchored_live_tail=ok");
-
-        let close_focused_id = conn_a.next_request_id();
-        conn_a
-            .command(CoreCommand::App(AppCommand::CloseFocusedContext {
-                request_id: close_focused_id,
-            }))
-            .await
-            .map_err(|e| format!("close reply quote jump: {e}"))?;
-
         // #1675: a jump into the seeded history paginates backward until the
         // first seeded message, which its `/context` page does not hold.
         let backward_anchor = &seeded[BACKWARD_ANCHOR_INDEX];
-        // The first jump returned the main pane to the live room, where the
-        // anchor is a live row again (#1981); leave it before jumping.
-        conn_a
-            .select_room_and_wait(away_room_id.clone(), EVENT_TIMEOUT)
-            .await
-            .map_err(|e| format!("reselect away room: {e:?}"))?;
         let backward_jump_id = conn_a.next_request_id();
         conn_a
             .command(CoreCommand::App(AppCommand::NavigateToEvent {
@@ -1111,6 +1071,61 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             }))
             .await
             .map_err(|e| format!("close backward anchor jump: {e}"))?;
+
+        // Closing the backward view returned the main pane to the live room, where
+        // the anchor is a live row again (#1981); leave it before jumping.
+        conn_a
+            .select_room_and_wait(away_room_id.clone(), EVENT_TIMEOUT)
+            .await
+            .map_err(|e| format!("reselect away room: {e:?}"))?;
+        // #1592: activating the quote opens the original through Rust-owned
+        // focused-context navigation, not a React scroll.
+        let jump_id = conn_a.next_request_id();
+        conn_a
+            .command(CoreCommand::App(AppCommand::NavigateToEvent {
+                request_id: jump_id,
+                room_id: room_id.clone(),
+                event_id: event1_id.clone(),
+                source: EventNavigationSource::ReplyQuote,
+                missing_target_policy: EventNavigationMissingTargetPolicy::Fail,
+            }))
+            .await
+            .map_err(|e| format!("submit reply quote jump: {e}"))?;
+        wait_for_reply_quote_jump(&mut conn_a, &room_id, &event1_id, "reply quote jump").await?;
+        println!("reply_quote_jump=ok");
+
+        let anchored_key = TimelineKey {
+            account_key: key_a.account_key.clone(),
+            kind: TimelineKind::Focused {
+                room_id: room_id.clone(),
+                event_id: event1_id.clone(),
+            },
+        };
+        let (pages, seen_tail) =
+            paginate_anchored_forward_to_live_end(&mut conn_a, &anchored_key, &newest_body).await?;
+        println!("anchored_forward_pages={pages}");
+        println!("anchored_forward_live_end=ok");
+        // #1676: the live timeline of A is resubscribed only now: its gap repair
+        // would have closed the cache gap both anchored views above start from.
+        // Core latches the live tail; a later live message keeps it.
+        resubscribe_live_timeline(&mut conn_a, &key_a).await?;
+        confirm_anchored_live_tail(
+            &mut conn_a,
+            &anchored_key,
+            &key_a,
+            &newest_event_id,
+            seen_tail,
+        )
+        .await?;
+        println!("anchored_live_tail=ok");
+
+        let close_focused_id = conn_a.next_request_id();
+        conn_a
+            .command(CoreCommand::App(AppCommand::CloseFocusedContext {
+                request_id: close_focused_id,
+            }))
+            .await
+            .map_err(|e| format!("close reply quote jump: {e}"))?;
 
         let pin_id = conn_a.next_request_id();
         conn_a

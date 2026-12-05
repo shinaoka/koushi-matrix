@@ -9,7 +9,7 @@
 use koushi_protocol::CoreEvent;
 use koushi_protocol::event::{PaginationState, TimelineDiff, TimelineEvent};
 
-use super::event_wait::wait_for_send_completed;
+use super::event_wait::{wait_for_initial_items, wait_for_send_completed};
 use super::registry::EVENT_TIMEOUT;
 use super::{
     ComposerDocument, CoreCommand, CoreConnection, PaginationDirection, TimelineCommand,
@@ -53,6 +53,30 @@ pub(super) async fn seed_newer_history(
         seeded.push(SeededMessage { body, event_id });
     }
     Ok(seeded)
+}
+
+/// Subscribes the live room timeline again after it was released so the anchored
+/// views could open on an unrepaired cache gap.
+pub(super) async fn resubscribe_live_timeline(
+    conn: &mut CoreConnection,
+    live_key: &TimelineKey,
+) -> Result<(), String> {
+    let request_id = conn.next_request_id();
+    conn.command(CoreCommand::Timeline(TimelineCommand::Subscribe {
+        request_id,
+        key: live_key.clone(),
+        initial_backfill: koushi_protocol::command::InitialBackfillPolicy::Disabled,
+    }))
+    .await
+    .map_err(|e| format!("submit live timeline resubscribe: {e}"))?;
+    wait_for_initial_items(
+        conn,
+        live_key,
+        request_id,
+        "anchored history: resubscribe live timeline",
+    )
+    .await?;
+    Ok(())
 }
 
 fn diff_contains_body(diff: &TimelineDiff, body: &str) -> bool {
