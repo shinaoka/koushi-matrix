@@ -489,6 +489,7 @@ function runCoreHeadlessQa({
       timeout: timeoutMs
     }
   );
+  let failedCoordinate;
   try {
     writeValidatedQaOutputFiles({
       directory: dirname(logPath),
@@ -517,7 +518,7 @@ function runCoreHeadlessQa({
       // #2274: a non-zero exit used to leave no artifact, so the lane scraped
       // no stage. Record only the validated coordinate — never the raw child
       // output — with the stage and progress checkpoint the run reached.
-      writeFailedQaCoordinate({
+      failedCoordinate = writeFailedQaCoordinate({
         directory: dirname(logPath),
         label: `core-${qaLabel}`,
         scenario,
@@ -531,7 +532,12 @@ function runCoreHeadlessQa({
           ])
       });
     }
-    throw qaRunFailure(`headless core QA (${qaLabel})`, serverKind, error);
+    throw qaRunFailure(
+      `headless core QA (${qaLabel})`,
+      serverKind,
+      error,
+      failedCoordinate
+    );
   }
   appendQaOutput(logPath, result.stdout, result.stderr);
   const requiredTokens = requiredTokensForHeadlessScenario(scenario);
@@ -541,7 +547,7 @@ function runCoreHeadlessQa({
   return result.stdout;
 }
 
-function qaRunFailure(label, serverKind, error) {
+function qaRunFailure(label, serverKind, error, coordinate) {
   if (!(error instanceof QaRunFailure)) {
     return error;
   }
@@ -550,8 +556,11 @@ function qaRunFailure(label, serverKind, error) {
       `${label} timed out for ${serverKind}; child output omitted because the failed run's output was not validated for private data`
     );
   }
+  // The coordinate is the validated, identifier-free stage line, so it is safe
+  // to show even though the raw child output is not.
+  const where = coordinate ? `; ${coordinate}` : "";
   return new Error(
-    `${label} failed for ${serverKind} with status ${error.status ?? "unknown"}; child output omitted because the failed run's output was not validated for private data`
+    `${label} failed for ${serverKind} with status ${error.status ?? "unknown"}${where}; child output omitted because the failed run's output was not validated for private data`
   );
 }
 
