@@ -76,7 +76,7 @@ test("an aggregate run names the scenario whose progress token was observed", ()
 
 // #2280: the anchored / `reply` stage the nightly aggregate keeps failing on.
 const anchoredProgressBeforeFailure =
-  "b_reply_sent=ok\nreply=ok\nreply_quote=ok\nreply_quote_jump=ok\n";
+  "b_reply_sent=ok\nreply=ok\nreply_quote=ok\nanchored_backward_history=ok\nreply_quote_jump=ok\n";
 const anchoredFailure =
   "Headless core QA failed: reply quote jump: timed out waiting for the reply quote jump\n";
 
