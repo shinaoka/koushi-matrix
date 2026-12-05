@@ -18,6 +18,7 @@ struct CoreFixture {
     runtime: Option<CoreRuntime>,
     connection: Option<CoreConnection>,
     _stores: IsolatedStores,
+    client: Client,
 }
 impl CoreFixture {
     fn conn(&self) -> &CoreConnection {
@@ -47,6 +48,7 @@ impl CoreFixture {
             runtime: Some(runtime),
             connection: Some(connection),
             _stores: stores,
+            client: session.client(),
         };
         if let Err(error) = fixture.sync(true).await {
             let _ = fixture.stop().await;
@@ -105,7 +107,7 @@ impl CoreFixture {
             }))
             .await
             .map_err(|_| "history recovery: request command rejected")?;
-        wait_until("Core request sent", || async {
+        let waited = wait_until("Core request sent", || async {
             let snapshot = self.conn().snapshot();
             match snapshot
                 .room_management
@@ -124,7 +126,50 @@ impl CoreFixture {
                 _ => Ok(false),
             }
         })
-        .await
+        .await;
+        if waited.is_err() {
+            self.report_stall(history, previous, recipients).await;
+        }
+        waited
+    }
+    /// Counts and closed tokens only: the stalled request's projected status
+    /// and the persisted ledger episode, for a nightly artifact.
+    async fn report_stall(&self, history: &HistoricalRoom, previous: u64, expected: u16) {
+        let snapshot = self.conn().snapshot();
+        let projected = snapshot
+            .room_management
+            .history_keys
+            .get(history.room_id.as_str())
+            .map(|s| {
+                let status = match s.status {
+                    Status::Idle => "idle".to_owned(),
+                    Status::Sending => "sending".to_owned(),
+                    Status::Requested { recipients, .. } => {
+                        format!("requested(recipients={recipients})")
+                    }
+                    Status::Failed { .. } => "failed".to_owned(),
+                    Status::Partial { .. } => "partial".to_owned(),
+                };
+                format!("status={status} generation={}", s.generation)
+            })
+            .unwrap_or_else(|| "status=absent".to_owned());
+        let record = match ledger(&self.client).await {
+            Ok(v) => {
+                let r = &v["rooms"][history.room_id.as_str()];
+                format!(
+                    "ledger_generation={} dispatch_pins={} attempts={} sent_at={} auto_at={}",
+                    r["generation"],
+                    r["dispatch"].as_array().map_or(0, Vec::len),
+                    r["attempts"].as_object().map_or(0, serde_json::Map::len),
+                    r["sent_at"],
+                    r["auto_at"]
+                )
+            }
+            Err(_) => "ledger=unreadable".to_owned(),
+        };
+        eprintln!(
+            "history_key_request_stall previous_generation={previous} expected_recipients={expected} {projected} {record}"
+        );
     }
 }
 
