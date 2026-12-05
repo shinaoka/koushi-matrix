@@ -234,8 +234,19 @@ async fn paginate_anchored(
     if direction == PaginationDirection::Forward {
         // Rows delivered before this loop (the jump wait discards its events)
         // never reappear as diffs; replay the current projection to seed.
-        // Backward is never seeded: a page must add the row itself.
         seed_projection(conn, anchored_key, &mut observed, live_tail).await?;
+        require_unpaginated_premise(label, &observed.mirror, body)?;
+    } else {
+        // Backward is never seeded: a page must add the row itself. The
+        // replay goes to a separate mirror that only checks the premise.
+        let mut premise = Observed {
+            direction: PaginationDirection::Forward,
+            body,
+            mirror: ProjectionMirror::default(),
+            projected: false,
+        };
+        seed_projection(conn, anchored_key, &mut premise, live_tail).await?;
+        require_unpaginated_premise(label, &premise.mirror, body)?;
     }
     let mut skipped_pages = 0;
     let mut released_waits = 0;
@@ -325,6 +336,25 @@ async fn paginate_anchored(
          (skipped={skipped_pages} released={released_waits} projected={})",
         observed.projected
     ))
+}
+
+/// The stage measures pagination only if the anchored view opens without
+/// `body`. If the jump's window already holds it (for example a jump into a
+/// gap-free run of the room cache, #2043), no page can prove anything, so the
+/// setup is wrong rather than the client: fail before paginating.
+pub(super) fn require_unpaginated_premise(
+    label: &str,
+    initial: &ProjectionMirror,
+    body: &str,
+) -> Result<(), String> {
+    if initial.contains(body) {
+        return Err(format!(
+            "anchored {label} premise: the anchored view opened with its message \
+             before any page, so pagination is not measured"
+        ));
+    }
+    println!("anchored_{label}_premise=unpaginated");
+    Ok(())
 }
 
 /// Replays the anchored key's current projection into `observed`, so rows

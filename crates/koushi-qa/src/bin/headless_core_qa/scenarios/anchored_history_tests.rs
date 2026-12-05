@@ -1,6 +1,6 @@
 use koushi_protocol::event::{TimelineDiff, TimelineItem};
 
-use super::{Observed, PaginationDirection, ProjectionMirror};
+use super::{Observed, PaginationDirection, ProjectionMirror, require_unpaginated_premise};
 use crate::event_wait::projection_timeline_item;
 
 fn row(body: &str) -> TimelineItem {
@@ -187,4 +187,26 @@ fn backward_add_then_remove_keeps_the_page_proof() {
     }]);
     o.apply_diffs(&[TimelineDiff::Remove { index: 0 }]);
     assert!(o.projected);
+}
+
+/// #2043: a jump into a gap-free run of the room cache opens on the whole run.
+/// A view that already holds the target before any page measures nothing, in
+/// either direction, so the stage refuses it instead of passing or blaming
+/// pagination.
+#[test]
+fn a_view_opened_with_its_target_fails_the_premise() {
+    let mut initial = ProjectionMirror::default();
+    initial.reset_to(&[row("created the room"), row("oldest"), row("anchor")]);
+    for label in ["forward", "backward"] {
+        let error = require_unpaginated_premise(label, &initial, "oldest").unwrap_err();
+        assert!(error.contains("premise"), "{error}");
+    }
+}
+
+#[test]
+fn a_view_opened_without_its_target_meets_the_premise() {
+    let mut initial = ProjectionMirror::default();
+    initial.reset_to(&[row("anchor"), row("newer")]);
+    assert!(require_unpaginated_premise("backward", &initial, "oldest").is_ok());
+    assert!(require_unpaginated_premise("forward", &initial, "newest").is_ok());
 }
