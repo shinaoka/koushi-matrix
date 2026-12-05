@@ -1194,6 +1194,21 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     }
 
     if scenario.should_run_stage(QaStage::Media) {
+        if scenario.should_run_stage(QaStage::Reply) {
+            // The reply stage leaves both live timelines in the state of its
+            // anchored history (A's sync cycled, 260 seeded events, focused
+            // views opened and closed). The media stage observes the local
+            // echo and the received item on those live timelines, so it runs
+            // on freshly selected and freshly subscribed ones.
+            conn_a
+                .select_room_and_wait(room_id.clone(), EVENT_TIMEOUT)
+                .await
+                .map_err(|e| format!("media isolation: select room: {e:?}"))?;
+            unsubscribe_timeline_for_qa(&mut conn_a, &key_a, "media isolation: release A").await?;
+            unsubscribe_timeline_for_qa(&mut conn_b, &key_b, "media isolation: release B").await?;
+            resubscribe_live_timeline(&mut conn_a, &key_a).await?;
+            resubscribe_live_timeline(&mut conn_b, &key_b).await?;
+        }
         let proxy = media_proxy.as_ref().expect("media stage uses media proxy");
         run_media_stage(&mut conn_a, &mut conn_b, &key_a, &key_b, proxy).await?;
         let recovery_secret = bootstrap_recovery_secret_a.as_ref().ok_or_else(|| {
