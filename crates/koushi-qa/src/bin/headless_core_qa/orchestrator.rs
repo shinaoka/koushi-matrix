@@ -5,14 +5,14 @@ use super::cleanup::{
 use super::diagnostics::room_list_summary;
 use super::event_wait::{
     find_timeline_item_with_body, print_room_badge_private_summary,
-    send_main_timeline_read_receipt, settle_room_badge_unread_count,
-    wait_for_bodies_and_pagination_settle, wait_for_initial_items, wait_for_item_with_body,
-    wait_for_logged_in, wait_for_logged_out, wait_for_operation_failed_and_signed_out,
-    wait_for_ready_snapshot, wait_for_room_badge_unread_count, wait_for_room_created,
-    wait_for_room_joined, wait_for_root_thread_unread, wait_for_send_completed,
-    wait_for_send_flow_completion, wait_for_session_restored, wait_for_space_child_set,
-    wait_for_space_created, wait_for_sync_started_and_running, wait_for_sync_stopped,
-    wait_for_user_invited,
+    send_main_timeline_read_receipt, settle_room_badge_unread_count, start_sync_for_qa,
+    stop_sync_for_qa, wait_for_bodies_and_pagination_settle, wait_for_initial_items,
+    wait_for_item_with_body, wait_for_logged_in, wait_for_logged_out,
+    wait_for_operation_failed_and_signed_out, wait_for_ready_snapshot,
+    wait_for_room_badge_unread_count, wait_for_room_created, wait_for_room_joined,
+    wait_for_root_thread_unread, wait_for_send_completed, wait_for_send_flow_completion,
+    wait_for_session_restored, wait_for_space_child_set, wait_for_space_created,
+    wait_for_sync_started_and_running, wait_for_sync_stopped, wait_for_user_invited,
 };
 use super::fixtures::private_room_options;
 use super::participants::{
@@ -964,13 +964,61 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         }
         println!("reply_quote=ok");
 
-        // #1668: more newer history than one `/context` page, so the anchored
-        // view must paginate forward to reach the present.
-        let seeded = seed_newer_history(&mut conn_a, &key_a).await?;
+        // #1981: while the original is a row of the live timeline on screen the
+        // quote settles in place and never opens an anchored window. Move the
+        // main pane to another room first so the jump measures the anchored
+        // path the stage is about.
+        let away_create_id = conn_a.next_request_id();
+        conn_a
+            .command(CoreCommand::Room(RoomCommand::CreateRoom {
+                request_id: away_create_id,
+                options: private_room_options("QA Away Room", false),
+            }))
+            .await
+            .map_err(|e| format!("submit create away room: {e}"))?;
+        let away_room_id =
+            wait_for_room_created(&mut conn_a, away_create_id, "create away room").await?;
+        wait_for_redact_edit_snapshot(&mut conn_a, "away room listed", |state| {
+            state.rooms.iter().any(|room| room.room_id == away_room_id)
+        })
+        .await?;
+        conn_a
+            .select_room_and_wait(away_room_id.clone(), EVENT_TIMEOUT)
+            .await
+            .map_err(|e| format!("select away room: {e:?}"))?;
+
+        // #1668/#1675: the anchored stages are about a jump whose window does
+        // not reach the target, so pagination must. Since #2043 a jump into a
+        // gap-free run of A's own room cache opens on that whole run, which
+        // for history A synced live is the entire room: nothing would be left
+        // to paginate. B therefore sends the newer history while A's sync is
+        // stopped; A's resumed sync is limited and leaves a cache gap between
+        // the older history and the present, as for a client that was away.
+        stop_sync_for_qa(&mut conn_a, "anchored history: stop A sync").await?;
+        let seeded = seed_newer_history(&mut conn_b, &key_b).await?;
         let newest_body = seeded
             .last()
             .map(|message| message.body.clone())
             .unwrap_or_default();
+        let newest_event_id = seeded
+            .last()
+            .map(|message| message.event_id.clone())
+            .unwrap_or_default();
+        start_sync_for_qa(&mut conn_a, "anchored history: restart A sync").await?;
+        wait_for_redact_edit_snapshot(
+            &mut conn_a,
+            "anchored history: A synced the newest",
+            |state| {
+                state.rooms.iter().any(|room| {
+                    room.room_id == room_id
+                        && room
+                            .latest_event
+                            .as_ref()
+                            .is_some_and(|latest| latest.event_id == newest_event_id)
+                })
+            },
+        )
+        .await?;
 
         // #1592: activating the quote opens the original through Rust-owned
         // focused-context navigation, not a React scroll.
@@ -1000,10 +1048,6 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         println!("anchored_forward_pages={pages}");
         println!("anchored_forward_live_end=ok");
         // #1676: Core latches the live tail; a later live message keeps it.
-        let newest_event_id = seeded
-            .last()
-            .map(|message| message.event_id.clone())
-            .unwrap_or_default();
         confirm_anchored_live_tail(
             &mut conn_a,
             &anchored_key,
@@ -1025,6 +1069,12 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         // #1675: a jump into the seeded history paginates backward until the
         // first seeded message, which its `/context` page does not hold.
         let backward_anchor = &seeded[BACKWARD_ANCHOR_INDEX];
+        // The first jump returned the main pane to the live room, where the
+        // anchor is a live row again (#1981); leave it before jumping.
+        conn_a
+            .select_room_and_wait(away_room_id.clone(), EVENT_TIMEOUT)
+            .await
+            .map_err(|e| format!("reselect away room: {e:?}"))?;
         let backward_jump_id = conn_a.next_request_id();
         conn_a
             .command(CoreCommand::App(AppCommand::NavigateToEvent {
