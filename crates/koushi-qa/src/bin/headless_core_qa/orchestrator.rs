@@ -995,11 +995,8 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         // to paginate. B therefore sends the newer history while A's sync is
         // stopped; A's resumed sync is limited and leaves a cache gap between
         // the older history and the present, as for a client that was away.
-        // A's live timeline of the room would repair that gap (Core's gap
-        // repair back-fills a resident live timeline on resume), so in `all`,
-        // where earlier stages leave it resident, the anchored views could open
-        // on a gap-free room. Release it first; it is resubscribed before the
-        // live-tail check, after both anchored views.
+        // Core back-fills a gap of up to 128 events on resume, so the batch
+        // is larger than that and the gap survives.
         unsubscribe_timeline_for_qa(
             &mut conn_a,
             &key_a,
@@ -1007,12 +1004,8 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         )
         .await?;
         stop_sync_for_qa(&mut conn_a, "anchored history: stop A sync").await?;
-        let seeded = seed_newer_history(&mut conn_b, &key_b).await?;
-        let newest_body = seeded
-            .last()
-            .map(|message| message.body.clone())
-            .unwrap_or_default();
-        let newest_event_id = seeded
+        let seeded = seed_newer_history(&mut conn_b, &key_b, "").await?;
+        let first_newest_event_id = seeded
             .last()
             .map(|message| message.event_id.clone())
             .unwrap_or_default();
@@ -1026,7 +1019,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
                         && room
                             .latest_event
                             .as_ref()
-                            .is_some_and(|latest| latest.event_id == newest_event_id)
+                            .is_some_and(|latest| latest.event_id == first_newest_event_id)
                 })
             },
         )
@@ -1078,6 +1071,34 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             .select_room_and_wait(away_room_id.clone(), EVENT_TIMEOUT)
             .await
             .map_err(|e| format!("reselect away room: {e:?}"))?;
+
+        // The backward pages back-filled the cache gap the forward view needs,
+        // so a second batch recreates it, newer than everything seen so far.
+        stop_sync_for_qa(&mut conn_a, "anchored history: stop A sync again").await?;
+        let seeded_forward = seed_newer_history(&mut conn_b, &key_b, "forward ").await?;
+        let newest_body = seeded_forward
+            .last()
+            .map(|message| message.body.clone())
+            .unwrap_or_default();
+        let newest_event_id = seeded_forward
+            .last()
+            .map(|message| message.event_id.clone())
+            .unwrap_or_default();
+        start_sync_for_qa(&mut conn_a, "anchored history: restart A sync again").await?;
+        wait_for_redact_edit_snapshot(
+            &mut conn_a,
+            "anchored history: A synced the newest again",
+            |state| {
+                state.rooms.iter().any(|room| {
+                    room.room_id == room_id
+                        && room
+                            .latest_event
+                            .as_ref()
+                            .is_some_and(|latest| latest.event_id == newest_event_id)
+                })
+            },
+        )
+        .await?;
         // #1592: activating the quote opens the original through Rust-owned
         // focused-context navigation, not a React scroll.
         let jump_id = conn_a.next_request_id();
@@ -1105,9 +1126,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             paginate_anchored_forward_to_live_end(&mut conn_a, &anchored_key, &newest_body).await?;
         println!("anchored_forward_pages={pages}");
         println!("anchored_forward_live_end=ok");
-        // #1676: the live timeline of A is resubscribed only now: its gap repair
-        // would have closed the cache gap both anchored views above start from.
-        // Core latches the live tail; a later live message keeps it.
+        // #1676: Core latches the live tail; a later live message keeps it.
         resubscribe_live_timeline(&mut conn_a, &key_a).await?;
         confirm_anchored_live_tail(
             &mut conn_a,

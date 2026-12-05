@@ -16,14 +16,16 @@ use super::{
     TimelineKey, TimelineKind,
 };
 
-/// More newer events than one SDK `/context` page (20 events around the
-/// target) can hold, so the focused timeline cannot start at the live end.
-const NEWER_HISTORY_MESSAGES: usize = 30;
+/// More newer events than Core's foreground gap repair back-fills
+/// (`FOREGROUND_LIVE_TAIL_LIMIT`, 128): a smaller batch is repaired on resume,
+/// even with the live timeline released, and the anchored view then opens on a
+/// gap-free room. It also exceeds one SDK `/context` page (20 events).
+const NEWER_HISTORY_MESSAGES: usize = 130;
 const PAGE_EVENTS: u16 = 20;
-const MAX_PAGES: usize = 10;
+const MAX_PAGES: usize = 24;
 /// The backward jump target: its `/context` page holds about ten earlier
 /// events, so the first seeded message is out of reach without paginating.
-pub(super) const BACKWARD_ANCHOR_INDEX: usize = 25;
+pub(super) const BACKWARD_ANCHOR_INDEX: usize = 125;
 
 /// One seeded message: its body and its event id.
 pub(super) struct SeededMessage {
@@ -31,32 +33,39 @@ pub(super) struct SeededMessage {
     pub(super) event_id: String,
 }
 
-/// Sends newer history after the jump target, oldest first.
+/// Sends newer history after the jump target, oldest first. Each anchored view
+/// needs its own batch: paginating a view fills the room cache gap the next
+/// view would start from. `batch` keeps the bodies of batches distinct.
 pub(super) async fn seed_newer_history(
     conn: &mut CoreConnection,
     key: &TimelineKey,
+    batch: &str,
 ) -> Result<Vec<SeededMessage>, String> {
     let mut seeded = Vec::with_capacity(NEWER_HISTORY_MESSAGES);
     for index in 0..NEWER_HISTORY_MESSAGES {
-        let body = format!("Anchored forward QA message {index}");
+        let body = format!("Anchored forward QA {batch}message {index}");
         let request_id = conn.next_request_id();
         conn.command(CoreCommand::Timeline(TimelineCommand::SendText {
             request_id,
             key: key.clone(),
-            transaction_id: format!("qa-anchored-forward-txn-{index}"),
+            transaction_id: format!("qa-anchored-forward-{batch}txn-{index}"),
             document: ComposerDocument::from_plain_text(body.clone()),
         }))
         .await
         .map_err(|e| format!("submit anchored forward message {index}: {e}"))?;
-        let (_, event_id) =
-            wait_for_send_completed(conn, request_id, key, "anchored forward message").await?;
+        let (_, event_id) = wait_for_send_completed(
+            conn,
+            request_id,
+            key,
+            &format!("anchored forward {batch}message {index}"),
+        )
+        .await?;
         seeded.push(SeededMessage { body, event_id });
     }
     Ok(seeded)
 }
 
-/// Subscribes the live room timeline again after it was released so the anchored
-/// views could open on an unrepaired cache gap.
+/// Subscribes the live room timeline again after the stage released it.
 pub(super) async fn resubscribe_live_timeline(
     conn: &mut CoreConnection,
     live_key: &TimelineKey,
