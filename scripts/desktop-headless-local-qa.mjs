@@ -518,19 +518,20 @@ function runCoreHeadlessQa({
       // #2274: a non-zero exit used to leave no artifact, so the lane scraped
       // no stage. Record only the validated coordinate — never the raw child
       // output — with the stage and progress checkpoint the run reached.
-      failedCoordinate = writeFailedQaCoordinate({
-        directory: dirname(logPath),
-        label: `core-${qaLabel}`,
-        scenario,
-        stdout: result.stdout,
-        stderr: result.stderr,
-        validate: (output) =>
-          assertQaOutputIsPrivate("headless core QA", output, [
-            ["passwordA", passwordA],
-            ["passwordB", passwordB],
-            ["passwordC", passwordC]
-          ])
-      });
+      failedCoordinate =
+        writeFailedQaCoordinate({
+          directory: dirname(logPath),
+          label: `core-${qaLabel}`,
+          scenario,
+          stdout: result.stdout,
+          stderr: result.stderr,
+          validate: (output) =>
+            assertQaOutputIsPrivate("headless core QA", output, [
+              ["passwordA", passwordA],
+              ["passwordB", passwordB],
+              ["passwordC", passwordC]
+            ])
+        });
     }
     throw qaRunFailure(
       `headless core QA (${qaLabel})`,
