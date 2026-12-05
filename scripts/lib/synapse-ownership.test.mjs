@@ -15,6 +15,9 @@ test("Synapse runtime identity avoids upstream chown for non-root POSIX users", 
   assert.deepEqual(fixture.synapseRuntimeIdentity({ uid: 0, gid: 23456 }), [
     "--user", "0:23456", "-e", "UID=0", "-e", "GID=23456"
   ]);
+  assert.deepEqual(fixture.synapseRuntimeIdentity({ uid: 1000, gid: 1000, rootless: true }), [
+    "--user", "0:0", "-e", "UID=0", "-e", "GID=0"
+  ]);
   assert.deepEqual(fixture.synapseRuntimeIdentity({ uid: null, gid: null }), [
     "--user", "991:991"
   ]);
