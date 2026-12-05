@@ -131,8 +131,7 @@ the lane that shows the symptom. Lane commands are in
 - **The lane times out at login with a normal product title.** See
   [environment.md](environment.md#reusing-a-debug-build) — the QA title tokens
   need `VITE_KOUSHI_QA_TITLE=1` at build time.
-- **The WebView blanks after a click.** A missing Tauri DTO field; see
-  [state-ownership.md](state-ownership.md#snapshot-and-wire-contract-mirrors).
+- **The WebView blanks after a click.** A Tauri DTO field is missing.
 - If a lane fails, inspect the scenario-specific artifact run log and screenshots
   under its `--artifact-dir`.
 
@@ -183,7 +182,6 @@ the lane that shows the symptom. Lane commands are in
   their sum. Synapse merges the clash into the unthreaded receipt (MSC4102) and
   is green. Do not synthesize the missing receipt, keep a second unread owner,
   or relax the zero-count assertions; the packing fix belongs upstream (#1708).
-  Measurements: [worklog](../worklogs/2026-12-02-issue1715-tuwunel-clash-receipt-scope.md).
 
 - **Synapse returns 429 while populating one room despite high local/remote join limits.**
   `rc_joins_per_room` is separate from `rc_joins.local` and `.remote`; the pinned
@@ -199,8 +197,7 @@ the lane that shows the symptom. Lane commands are in
   Headless login timeouts also include an allowlisted `trust_path` of stage
   tokens only; read it before rerunning. The full investigation is in
   [history.md](history.md#login-timeout-investigation-334-375).
-- Trust-recheck coalescing is lossless; the contract is in
-  [state ownership](state-ownership.md#e2ee-trust). Focused gates:
+- Trust-recheck coalescing is lossless. Focused gates:
 
 ```bash
 cargo test -p koushi-core --lib explicit_trust_recheck

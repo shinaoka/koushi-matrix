@@ -1,9 +1,7 @@
 # Verification Discipline
 
 How correctness is established in this repository. Read this before fixing
-anything. The lane catalog is in [qa-lanes.md](qa-lanes.md); the contract
-surfaces a change must mirror are in
-[state-ownership.md](state-ownership.md#snapshot-and-wire-contract-mirrors).
+anything. The lane catalog is in [qa-lanes.md](qa-lanes.md).
 
 ## Verify first, no human eyes
 
@@ -192,9 +190,7 @@ Before opening a PR or requesting a review, read the branch's own finished
 diff and judge it against the applicable canon yourself. Trace changed
 production paths, contract mirrors, async/ownership and terminal semantics;
 confirm verify-first evidence and the applicable local gate matrix. The
-`preflight-review` skill can supply general prompts, but use this repository's
-[artifact instructions](state-ownership.md#snapshot-and-wire-contract-mirrors)
-for exact update procedures.
+`preflight-review` skill can supply general prompts.
 
 ```bash
 git diff origin/main...HEAD

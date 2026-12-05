@@ -7,11 +7,6 @@ when a design change is needed, then update or supersede the affected specs.
 
 Last amended: 2026-11-01.
 
-The evidence-based classification of remaining frontend-owned resources and
-semantic migration candidates is maintained in
-[frontend-ownership-inventory.md](frontend-ownership-inventory.md). It is an
-inventory, not authority over the normative layer rules in this document.
-
 ## Product Scope
 
 A Windows/macOS desktop Matrix client following Element X's Rust SDK direction
@@ -742,14 +737,11 @@ Each account remains an in-process actor system in `koushi-core`:
   sender avatar, even if self is absent from the user-profile map. This reuse
   changes neither the sender image identity nor the visible-demand boundary, and
   it only reuses a thumbnail: which sender image a row carries is decided in Core
-  by the [timeline sender avatar rule](../agents/state-ownership.md#activity).
-  All-surface unification is deferred by the user's narrowed scope; see the
-  [avatar demand contract](../superpowers/specs/2026-09-09-issue839-avatar-demand-completion.md).
+  by the timeline sender avatar rule.
+  All-surface unification is deferred by the user's narrowed scope.
   The old room-wide full-reader map is removed from the
   production path rather than retained as a fallback or embedded TimelineItem
   cache.
-  See the [receipt vertical](../superpowers/specs/2026-09-06-receipt-reader-vertical.md)
-  and its linked lifecycle/surface contracts for ownership, reset and focus rules.
 - Room-scoped mention demand enters `RoomActor` through
   `RoomCommand::QueryMentionCandidates`. The actor publishes reducer actions,
   `AppState.mention_candidates` flows through the versioned state-delta
@@ -2204,9 +2196,9 @@ continuing to apply later diffs as if the stream were complete.
 
 ## Timeline Viewport And Scrollback
 
-Replacement proposal: [Timeline viewport redesign](../superpowers/specs/2026-09-05-timeline-viewport-redesign.md)
-records the single-list-engine target, upstream comparison, removal map and
-large-room acceptance gates following the #837/#844 recurrence. The current
+Replacement proposal: the Timeline viewport redesign (2026-09-05) records the
+single-list-engine target, upstream comparison, removal map and large-room
+acceptance gates following the #837/#844 recurrence. The current
 normative implementation contract below remains in force until the proposal's
 feasibility gate selects an engine and this section is amended before production
 replacement. The proposal does not establish a fixed recurrence or a supported
@@ -2900,8 +2892,7 @@ Invariants:
 
 ## Security Model
 
-Historical-key recovery follows the guarded, Rust-owned contract in
-[the historical recovery design](../superpowers/specs/2026-10-17-history-key-recovery-design.md).
+Historical-key recovery follows a guarded, Rust-owned contract.
 Invitation bundles remain eligible for 30 days after acceptance on this
 client. Explicit recovery never shares sessions that lack the SDK's
 shared_history permission, bypasses current membership or owner-cross-signed
@@ -3290,9 +3281,6 @@ a lagged SDK subscriber, Core bounds the internal relay settlement wait and
 exposes a retryable repair failure instead of leaving the timeline permanently
 `Repairing`.
 
-See
-`docs/superpowers/specs/2026-07-03-room-timeline-cache-repair-design.md`.
-
 ## QA Model
 
 QA is layered; GUI automation is the last and weakest layer, never the
@@ -3348,9 +3336,7 @@ not a source of truth.
 ## Phase 10+ Product Surface Roadmap
 
 The headless core runtime is complete through Phase 9 cleanup. Product UI work
-continues in
-`docs/superpowers/plans/2026-06-13-roadmap-phases-10-18.md`
-and keeps the same QA hierarchy.
+keeps the same QA hierarchy.
 
 - **Phase 10:** harden the headless browser harness and IPC mock so the real
   app shell can be mounted under fake `CoreEvent` and snapshot streams.

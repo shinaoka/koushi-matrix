@@ -20,9 +20,6 @@ cache.
 
 ## Verify
 
-Before claiming a GUI gate is green, check
-[`docs/qa/known-issues.md`](qa/known-issues.md).
-
 For the complete Linux/WSL setup, release build, and WSLg window check, use
 [Build on Linux / WSL](#build-on-linux--wsl-ubuntu-2404) below.
 
@@ -409,5 +406,4 @@ python3 -m http.server 4173 --bind 127.0.0.1
 
 Then open `http://127.0.0.1:4173/`.
 
-See `docs/architecture/overview.md`, `docs/architecture/desktop-foundation.md`,
-and `docs/architecture/tauri-react-shell.md` for the architecture.
+See `docs/architecture/overview.md` for the architecture.

@@ -3,11 +3,10 @@
 Status: normative detailed policy, read by task. This document extends the
 root durable rules in [REPOSITORY_RULES.md](../../REPOSITORY_RULES.md) with
 concrete policy for secrets, logging, async/runtime behavior, GUI automation,
-text input, and build gates. `AGENTS.md` is the router; operational setup,
-lanes, and recovery steps live in `docs/agents/`. Feature-level state
-boundaries live in [overview](../architecture/overview.md),
-[state machines](../architecture/state-machine.md), and
-[state ownership](../agents/state-ownership.md); this document keeps only the
+text input, and build gates. Operational setup, lanes, and recovery steps
+live in `docs/agents/`. Feature-level state boundaries live in
+[overview](../architecture/overview.md) and
+[state machines](../architecture/state-machine.md); this document keeps only the
 policy those owners do not state.
 
 ## Design Simplicity
