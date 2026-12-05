@@ -120,3 +120,71 @@ fn backward_accepts_a_page_that_adds_the_row() {
     }]);
     assert!(o.projected);
 }
+
+/// Forward: the EndReached gate reads the final projection, so a row that was
+/// projected and then removed must not count (the flag is not sticky).
+fn forward_with_row() -> Observed<'static> {
+    let mut o = observed(PaginationDirection::Forward);
+    o.reset_to(&[row("a"), row("anchor")]);
+    assert!(o.projected);
+    o
+}
+
+#[test]
+fn forward_reset_without_the_row_unprojects_it() {
+    let mut o = forward_with_row();
+    o.apply_diffs(&[TimelineDiff::Reset {
+        items: vec![row("a")],
+    }]);
+    assert!(!o.projected);
+}
+
+#[test]
+fn forward_remove_of_the_row_unprojects_it() {
+    let mut o = forward_with_row();
+    o.apply_diffs(&[TimelineDiff::Remove { index: 1 }]);
+    assert!(!o.projected);
+}
+
+#[test]
+fn forward_truncate_past_the_row_unprojects_it() {
+    let mut o = forward_with_row();
+    o.apply_diffs(&[TimelineDiff::Truncate { length: 1 }]);
+    assert!(!o.projected);
+}
+
+#[test]
+fn forward_row_removed_then_re_added_is_projected_again() {
+    let mut o = forward_with_row();
+    o.apply_diffs(&[TimelineDiff::Remove { index: 1 }]);
+    o.apply_diffs(&[TimelineDiff::PushBack {
+        item: row("anchor"),
+    }]);
+    assert!(o.projected);
+}
+
+/// Backward: a page's add stays proof; removals never invent or revoke the
+/// diff-add rule, and a removal alone does not project anything.
+#[test]
+fn backward_removals_never_project_the_row() {
+    let mut o = observed(PaginationDirection::Backward);
+    o.reset_to(&[row("anchor"), row("b")]);
+    o.apply_diffs(&[
+        TimelineDiff::Remove { index: 1 },
+        TimelineDiff::Truncate { length: 0 },
+        TimelineDiff::Reset {
+            items: vec![row("anchor")],
+        },
+    ]);
+    assert!(!o.projected);
+}
+
+#[test]
+fn backward_add_then_remove_keeps_the_page_proof() {
+    let mut o = observed(PaginationDirection::Backward);
+    o.apply_diffs(&[TimelineDiff::PushFront {
+        item: row("anchor"),
+    }]);
+    o.apply_diffs(&[TimelineDiff::Remove { index: 0 }]);
+    assert!(o.projected);
+}

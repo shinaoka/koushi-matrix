@@ -140,7 +140,7 @@ impl Observed<'_> {
         // Forward: the row being in the projection is the proof. Backward: an
         // `InitialItems` replay never proves a page added the row.
         if self.direction == PaginationDirection::Forward {
-            self.projected |= self.mirror.contains(self.body);
+            self.projected = self.mirror.contains(self.body);
         }
     }
 
@@ -149,7 +149,9 @@ impl Observed<'_> {
             self.mirror.apply(diff);
         }
         match self.direction {
-            PaginationDirection::Forward => self.projected |= self.mirror.contains(self.body),
+            // Not sticky: a later Reset/Remove/Truncate/Clear that drops the
+            // row must un-project it, so EndReached sees the final projection.
+            PaginationDirection::Forward => self.projected = self.mirror.contains(self.body),
             PaginationDirection::Backward => {
                 self.projected |= diffs.iter().any(|diff| diff_adds_body(diff, self.body));
             }
