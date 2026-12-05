@@ -252,7 +252,7 @@ function startSynapseHomeserver(
     [
       "run",
       "--rm",
-      ...synapseRuntimeIdentity(),
+      ...synapseRuntimeIdentity({ rootless: dockerIsRootless() }),
       "--name",
       containerName,
       "-p",
@@ -280,11 +280,25 @@ function startSynapseHomeserver(
   return child;
 }
 
+/** @returns {boolean} whether the Docker daemon runs rootless. */
+export function dockerIsRootless() {
+  const info = spawnSync("docker", ["info", "--format", "{{json .SecurityOptions}}"], {
+    encoding: "utf8",
+    env: minimalEnvironment()
+  });
+  return info.status === 0 && /name=rootless/.test(info.stdout ?? "");
+}
+
 /** Docker's numeric identity preserves ownership of retained host fixtures. */
 export function synapseRuntimeIdentity({
   uid = process.getuid?.() ?? null,
-  gid = process.getgid?.() ?? null
+  gid = process.getgid?.() ?? null,
+  rootless = false
 } = {}) {
+  // Rootless Docker maps container root to the invoking host user. A numeric
+  // host UID would land in a subordinate-UID range and could not write the
+  // bind-mounted data directory, so run as container root (still the host user).
+  if (rootless) return ["--user", "0:0", "-e", "UID=0", "-e", "GID=0"];
   // Windows Docker Desktop maps host bind permissions and has no POSIX IDs.
   if (uid === null || gid === null) return ["--user", "991:991"];
   const identity = ["--user", `${uid}:${gid}`];
