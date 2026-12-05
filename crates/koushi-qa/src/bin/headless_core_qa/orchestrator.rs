@@ -1146,6 +1146,10 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             .await
             .map_err(|e| format!("close reply quote jump: {e}"))?;
 
+        // Later stages send on the live room timeline; closing the focused
+        // view must leave it subscribed.
+        resubscribe_live_timeline(&mut conn_a, &key_a).await?;
+
         let pin_id = conn_a.next_request_id();
         conn_a
             .command(CoreCommand::Room(RoomCommand::PinEvent {
