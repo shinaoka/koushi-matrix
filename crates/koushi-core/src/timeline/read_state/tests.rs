@@ -4059,3 +4059,93 @@ async fn a_confirmed_read_settles_the_room_list_badge_without_a_sync_echo() {
         "the room the reader is looking at is untouched"
     );
 }
+
+/// #1713: repeated unchanged authoritative checkpoint observations must not
+/// shorten a pending read-state backoff.
+#[tokio::test(start_paused = true)]
+async fn unchanged_authoritative_observations_keep_the_pending_backoff() {
+    let key = room_key();
+    let (actor_handle, _control_rx) = actor_handle_with_positions(7, [("$local-b:test", 2)]);
+    let mut manager = live_tail_test_manager(HashMap::from([(key.clone(), actor_handle)]));
+    let (read_network_tx, mut read_network_rx) = mpsc::unbounded_channel();
+    manager.read_workers = ReadWorkerSupervisor::synthetic_with_retry(
+        read_network_tx,
+        Duration::from_secs(30),
+        Duration::from_secs(30),
+        Duration::from_secs(60),
+    );
+    manager
+        .handle_local_read_boundary_observed(
+            key.clone(),
+            7,
+            ReadTarget::with_position(
+                "$local-b:test".to_owned(),
+                crate::read_state::ReadPositionEvidence {
+                    generation: 7_u128 << 64,
+                    rank: 2,
+                },
+            ),
+        )
+        .await;
+    let mut requests = Vec::new();
+    for _ in 0..2 {
+        requests
+            .push(next_synthetic_request(&mut manager.read_workers, &mut read_network_rx).await);
+    }
+    for request in requests {
+        let operation = request.operation.clone();
+        request.response.send(Err(())).expect("fail local read");
+        let _completion = manager
+            .read_workers
+            .tasks
+            .next()
+            .await
+            .expect("failed read");
+        manager
+            .handle_read_worker_completion(ReadWorkerCompletion::Network {
+                operation,
+                outcome: ReadNetworkOutcome::Failed(ReadNetworkFailure::new(
+                    ReadStateFailureKind::Transport,
+                )),
+            })
+            .await;
+    }
+    let pending: Vec<ReadStateKey> = manager
+        .read_workers
+        .scheduled_retries
+        .keys()
+        .cloned()
+        .collect();
+    assert!(!pending.is_empty(), "failed reads schedule a backoff");
+    // Drain any stale requests before observing.
+    while read_network_rx.try_recv().is_ok() {}
+
+    for read_key in pending.iter() {
+        for event_id in [None, Some("$unrelated:test".to_owned())] {
+            for _ in 0..3 {
+                manager
+                    .handle_authoritative_read_state_observed(
+                        &key,
+                        7,
+                        read_key.clone(),
+                        event_id.clone(),
+                    )
+                    .await;
+            }
+        }
+    }
+
+    for read_key in &pending {
+        assert!(
+            manager
+                .read_workers
+                .scheduled_retries
+                .contains_key(read_key),
+            "unchanged observations must not cancel the pending backoff for {read_key:?}"
+        );
+    }
+    assert!(
+        read_network_rx.try_recv().is_err(),
+        "unchanged observations must not dispatch a read before the backoff elapses"
+    );
+}

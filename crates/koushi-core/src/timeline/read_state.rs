@@ -1229,6 +1229,8 @@ impl TimelineManagerActor {
                 );
             }
         }
+        let was_reconciling = self.read_workers.reconciliation_pending(&read_key);
+        let candidates_before = self.read_workers.state.candidate_count(&read_key);
         let Some(event_id) = event_id else {
             self.read_workers.finish_reconciliation(&read_key);
             record_read_retry(
@@ -1237,7 +1239,11 @@ impl TimelineManagerActor {
                 self.read_workers.state.candidate_count(&read_key),
                 self.read_workers.state.waiter_count(&read_key),
             );
-            self.read_workers.invalidate_retry(&read_key);
+            // #1713: an unchanged checkpoint settles nothing; only the end of a
+            // restored reconciliation may cut the pending backoff short.
+            if was_reconciling {
+                self.read_workers.invalidate_retry(&read_key);
+            }
             self.wake_read_operation(&read_key).await;
             self.project_local_read_correlation(timeline_key).await;
             return;
@@ -1251,12 +1257,17 @@ impl TimelineManagerActor {
             &read_key,
             confirmed,
         );
-        if let Some(superseded) = confirmation.superseded_operation() {
+        let superseded_operation = confirmation.superseded_operation();
+        let mut made_progress = was_reconciling
+            || superseded_operation.is_some()
+            || !confirmation.settlements().is_empty();
+        if let Some(superseded) = superseded_operation {
             self.read_workers.cancel(superseded);
         }
         self.settle_read_waiters(confirmation.settlements().to_vec())
             .await;
         let remaining = self.read_workers.state.candidate_count(&read_key);
+        made_progress |= remaining != candidates_before;
         if remaining == 0 {
             self.read_workers.finish_reconciliation(&read_key);
             self.read_workers.reset_retry(&read_key);
@@ -1287,7 +1298,10 @@ impl TimelineManagerActor {
                 remaining,
                 self.read_workers.state.waiter_count(&read_key),
             );
-            self.read_workers.invalidate_retry(&read_key);
+            // #1713: repeated unchanged checkpoints keep the backoff gating.
+            if made_progress {
+                self.read_workers.invalidate_retry(&read_key);
+            }
             self.wake_read_operation(&read_key).await;
         }
         self.read_workers.publish_persistence();
