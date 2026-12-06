@@ -31,8 +31,8 @@ or session open, or switch to a method that does not need one:
 
 - Your recovery key or security phrase, when the account offers it.
 - Restoring secure backup, which also brings back your encrypted history.
-- Importing a room key export file under **Account Settings → Security &
-  Privacy**, if you saved one from another client.
+- Importing a room key export file under **Account Settings → Encryption**, if
+  you saved one from another client.
 
 If the screen says **This session cannot upload new encryption keys**, the
 server already holds an encryption key with the same identifier as one this
