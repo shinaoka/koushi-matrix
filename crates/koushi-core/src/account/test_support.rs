@@ -274,6 +274,26 @@ pub(super) async fn recv_probe_with_sliding_sync_effects(
     }
 }
 
+/// #2304: every `/delete_devices` request body seen by the fixture servers of
+/// this test process. Tests use unique Device IDs and inspect only their own.
+pub(super) static DELETE_DEVICES_BODIES: std::sync::Mutex<Vec<serde_json::Value>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The recorded `/delete_devices` bodies that name `device_id`.
+pub(super) fn delete_devices_bodies_naming(device_id: &str) -> Vec<serde_json::Value> {
+    DELETE_DEVICES_BODIES
+        .lock()
+        .expect("delete_devices log")
+        .iter()
+        .filter(|body| {
+            body["devices"]
+                .as_array()
+                .is_some_and(|devices| devices.iter().any(|id| id == device_id))
+        })
+        .cloned()
+        .collect()
+}
+
 pub(super) fn spawn_quarantine_password_server() -> String {
     spawn_named_quarantine_password_server("@fixture-user:example.invalid", "FIXTUREDEVICE")
 }
@@ -383,18 +403,39 @@ pub(super) fn spawn_named_quarantine_password_server_with_controls(
             {
                 continue;
             }
-            if text.starts_with("POST /_matrix/client/") && text.contains("/account/deactivate") {
+            if text.starts_with("POST /_matrix/client/")
+                && (text.contains("/account/deactivate") || text.contains("/delete_devices"))
+            {
                 // UIA fixture: unauthenticated → challenge; password
                 // "synthetic-password" → success; any other password → challenge.
                 let request_body = text
                     .split_once("\r\n\r\n")
                     .and_then(|(_, body)| serde_json::from_str::<serde_json::Value>(body).ok())
                     .unwrap_or_default();
-                let accepted = request_body["auth"]["type"] == "m.login.password"
+                if text.contains("/delete_devices") {
+                    DELETE_DEVICES_BODIES
+                        .lock()
+                        .expect("delete_devices log")
+                        .push(request_body.clone());
+                }
+                // A target named SSOONLY models a server whose challenge
+                // offers no password-only flow.
+                let sso_only = text.contains("/delete_devices") && text.contains("SSOONLY");
+                let accepted = !sso_only
+                    && request_body["auth"]["type"] == "m.login.password"
                     && request_body["auth"]["password"] == "synthetic-password"
                     && request_body["auth"]["session"] == "fixture-uia-session";
                 let (status, body) = if accepted {
-                    ("200 OK", r#"{"id_server_unbind_result":"no-support"}"#)
+                    if text.contains("/delete_devices") {
+                        ("200 OK", "{}")
+                    } else {
+                        ("200 OK", r#"{"id_server_unbind_result":"no-support"}"#)
+                    }
+                } else if sso_only {
+                    (
+                        "401 Unauthorized",
+                        r#"{"session":"fixture-uia-session","flows":[{"stages":["m.login.sso"]}],"params":{}}"#,
+                    )
                 } else {
                     (
                         "401 Unauthorized",

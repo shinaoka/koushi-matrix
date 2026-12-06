@@ -933,11 +933,14 @@ export type AccountManagementState =
 
 export type AccountManagementOperation =
   | "changePassword"
-  | "deactivateAccount";
+  | "deactivateAccount"
+  | "signOutOtherSessions";
 
 export interface AccountManagementCapabilities {
   change_password: CapabilityState;
   deactivate_account: CapabilityState;
+  /** #2304: Rust-resolved; enabled only without a server destination. */
+  sign_out_other_sessions: CapabilityState;
 }
 
 // Mirrors koushi_state::state::account_notifications (#981).

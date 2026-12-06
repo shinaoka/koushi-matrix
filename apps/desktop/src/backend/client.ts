@@ -545,6 +545,10 @@ export class TauriDesktopApi implements DesktopApi {
     return this.invokeCommand<CommandAdmission>("deactivate_account", { eraseData, password });
   }
 
+  async signOutOtherSessions(deviceIds: string[], password: string): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("sign_out_other_sessions", { deviceIds, password });
+  }
+
   async currentSessionAccessToken(expectedSession: { homeserver: string; user_id: string; device_id: string }): Promise<import("./desktopApi").SessionAccessTokenReply> {
     return this.invokeCommand("current_session_access_token", { expectedSession });
   }

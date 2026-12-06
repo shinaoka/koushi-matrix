@@ -185,7 +185,7 @@ describe("UserSettingsPanel", () => {
   };
   const idleAccountManagement: import("../domain/types").AccountManagementState = { kind: "idle" };
   const idleAccountManagementCapabilities: import("../domain/types").AccountManagementCapabilities =
-    { change_password: { kind: "unknown" }, deactivate_account: { kind: "unknown" } };
+    { change_password: { kind: "unknown" }, deactivate_account: { kind: "unknown" }, sign_out_other_sessions: { kind: "unknown" } };
 
   afterEach(() => {
     cleanup();
@@ -1907,7 +1907,8 @@ describe("UserSettingsPanel", () => {
         platform="linux"
         accountManagement={idleAccountManagement}
         accountManagementCapabilities={{
-          change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" }
+          change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" },
+          sign_out_other_sessions: { kind: "unknown" }
         }}
         savedSessions={[]}
         profile={profile}
@@ -1934,7 +1935,8 @@ describe("UserSettingsPanel", () => {
         platform="linux"
         accountManagement={idleAccountManagement}
         accountManagementCapabilities={{
-          change_password: { kind: "disabled" }, deactivate_account: { kind: "enabled" }
+          change_password: { kind: "disabled" }, deactivate_account: { kind: "enabled" },
+          sign_out_other_sessions: { kind: "unknown" }
         }}
         savedSessions={[]}
         profile={profile}
@@ -1964,7 +1966,8 @@ describe("UserSettingsPanel", () => {
           operation: "changePassword"
         }}
         accountManagementCapabilities={{
-          change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" }
+          change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" },
+          sign_out_other_sessions: { kind: "unknown" }
         }}
         savedSessions={[]}
         profile={profile}
@@ -1993,7 +1996,8 @@ describe("UserSettingsPanel", () => {
           operation: "deactivateAccount"
         }}
         accountManagementCapabilities={{
-          change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" }
+          change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" },
+          sign_out_other_sessions: { kind: "unknown" }
         }}
         savedSessions={[]}
         profile={profile}
@@ -2024,7 +2028,8 @@ describe("UserSettingsPanel", () => {
           operation: "changePassword"
         }}
         accountManagementCapabilities={{
-          change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" }
+          change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" },
+          sign_out_other_sessions: { kind: "unknown" }
         }}
         savedSessions={[]}
         profile={profile}
@@ -2057,7 +2062,8 @@ describe("UserSettingsPanel", () => {
           operation: "changePassword"
         }}
         accountManagementCapabilities={{
-          change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" }
+          change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" },
+          sign_out_other_sessions: { kind: "unknown" }
         }}
         savedSessions={[]}
         profile={profile}

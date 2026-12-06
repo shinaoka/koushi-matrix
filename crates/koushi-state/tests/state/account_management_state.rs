@@ -21,6 +21,7 @@ fn default_capabilities_are_unknown() {
         AccountManagementCapabilities {
             change_password: CapabilityState::Unknown,
             deactivate_account: CapabilityState::Unknown,
+            sign_out_other_sessions: CapabilityState::Unknown,
         }
     );
 }
@@ -84,6 +85,7 @@ fn capabilities_load_projects_deactivation_independently() {
         AccountManagementCapabilities {
             change_password: CapabilityState::Enabled,
             deactivate_account: CapabilityState::Disabled,
+            sign_out_other_sessions: CapabilityState::Unknown,
         }
     );
 }

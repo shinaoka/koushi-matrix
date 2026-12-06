@@ -1,6 +1,6 @@
 import { SessionAccessTokenSection } from "./user-settings/SessionAccessTokenSection";
 import { secureBackupGateOperational } from "./SessionVerificationGate";
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
   Bell,
   Code2,
@@ -44,7 +44,7 @@ import { TrustSection } from "./user-settings/TrustSection";
 import { AppearanceControls, LanguageControls } from "./user-settings/AppearanceControls";
 import { EmojiPickerSizeRow } from "./user-settings/EmojiPickerSizeRow";
 import { DetailRow } from "./user-settings/SettingsStatusPrimitives";
-import type { DisplayDensity } from "../domain/types";
+import type { DeviceTrustSummary, DisplayDensity } from "../domain/types";
 import {
   notificationPermissionPrompt,
   type NotificationPermission
@@ -55,7 +55,12 @@ import { avatarInitial, currentSavedSession } from "../app/uiShared";
 import { currentSessionStatusDetails } from "../domain/currentSessionStatus";
 import type { RuntimeAlert } from "./Shell";
 import { ModalDialog } from "./ModalDialog";
-import { OtherOwnSessionsList } from "./ownSessions";
+import {
+  type OwnSessionsSignOutRoute,
+  OtherOwnSessionsList,
+  SignOutOwnSessionsDialog,
+  ownSessionsSignOutRoute
+} from "./ownSessions";
 import { toExternalHttpUrl } from "../domain/externalLinks";
 import type {
   AccountTabSummary,
@@ -87,6 +92,12 @@ import type {
 
 /** #1468: the Notifications page's source tabs, one per owner of a notification path. */
 type NotificationTabId = "os" | "device" | "homeserver";
+
+const SIGN_OUT_HINT_BY_ROUTE: Record<OwnSessionsSignOutRoute, MessageId> = {
+  server: "ownSessions.signOutHint",
+  koushi: "ownSessions.signOutHintInKoushi",
+  none: "ownSessions.signOutHintOtherClient"
+};
 
 export function UserSettingsPanel({
   initialCategory = "account",
@@ -146,6 +157,7 @@ export function UserSettingsPanel({
   catalogLocale = "en",
   onChangePassword,
   onDeactivateAccount,
+  onSignOutOtherSessions = () => undefined,
   onSubmitAccountManagementUia,
   onStartCrawlRoom,
   onStopCrawlRoom,
@@ -233,6 +245,7 @@ export function UserSettingsPanel({
   onRetryRuntimeAlert?: (kind: RuntimeAlert["kind"]) => void;
   onChangePassword: (newPassword: string) => void;
   onDeactivateAccount: (eraseData: boolean, password: string) => void;
+  onSignOutOtherSessions?: (deviceIds: string[], password: string) => void;
   onSubmitAccountManagementUia: (flowId: number, password: string) => void;
   onStartCrawlRoom?: (roomId: string) => void;
   onStopCrawlRoom?: (roomId: string) => void;
@@ -251,6 +264,12 @@ export function UserSettingsPanel({
   /** App scope: the account tabs that label MCP assistant permissions (#1536). */
   accountTabs?: readonly AccountTabSummary[];
 }) {
+  const [signOutTargets, setSignOutTargets] = useState<DeviceTrustSummary[] | null>(null);
+  const signOutRoute = ownSessionsSignOutRoute(
+    toExternalHttpUrl(accountManagementUrl) !== null,
+    accountManagementCapabilities.sign_out_other_sessions.kind
+  );
+  const closeSignOutDialog = useCallback(() => setSignOutTargets(null), []);
   const sessionStatusRefreshOwnerRef = useRef<string | null>(null);
   useEffect(() => {
     const owner = currentSession ? sessionKey(currentSession) : null;
@@ -649,9 +668,20 @@ export function UserSettingsPanel({
             aria-label={t("ownSessions.otherSessions")}
           >
             <h3>{t("ownSessions.otherSessions")}</h3>
-            <OtherOwnSessionsList devices={e2eeTrust.devices} label={t("ownSessions.otherSessions")} />
-            {toExternalHttpUrl(accountManagementUrl) ? (
-              <p className="profile-settings-hint">{t("ownSessions.signOutHint")}</p>
+            <OtherOwnSessionsList
+              devices={e2eeTrust.devices}
+              label={t("ownSessions.otherSessions")}
+              onSignOut={signOutRoute === "koushi" ? setSignOutTargets : undefined}
+            />
+            <p className="profile-settings-hint">{t(SIGN_OUT_HINT_BY_ROUTE[signOutRoute])}</p>
+            {signOutTargets && currentSession ? (
+              <SignOutOwnSessionsDialog
+                userId={currentSession.user_id}
+                targets={signOutTargets}
+                accountManagement={accountManagement}
+                onCancel={closeSignOutDialog}
+                onSignOut={onSignOutOtherSessions}
+              />
             ) : null}
           </section>
         </div>

@@ -85,6 +85,30 @@ pub async fn deactivate_account(
     Ok(admission)
 }
 
+/// #2304: sign out other sessions. The core validates the targets against
+/// its own inventory and never accepts the current session.
+#[tauri::command]
+pub async fn sign_out_other_sessions(
+    account_tab_id: Option<String>,
+    device_ids: Vec<String>,
+    password: Option<String>,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
+    let admission = submit_core_command_with_admission(
+        state.inner(),
+        CoreCommand::Account(AccountCommand::SignOutOtherSessions {
+            request_id,
+            device_ids,
+            password: password
+                .filter(|password| !password.is_empty())
+                .map(AuthSecret::new),
+        }),
+    )
+    .await?;
+    Ok(admission)
+}
+
 #[tauri::command]
 pub async fn submit_account_management_uia(
     account_tab_id: Option<String>,

@@ -15,7 +15,8 @@ const session = {
 const idle: AccountManagementState = { kind: "idle" };
 const enabled: AccountManagementCapabilities = {
   change_password: { kind: "enabled" },
-  deactivate_account: { kind: "enabled" }
+  deactivate_account: { kind: "enabled" },
+  sign_out_other_sessions: { kind: "unknown" }
 };
 
 function renderSection(
@@ -112,7 +113,8 @@ describe("account deactivation (#1503)", () => {
   test("the entry point is hidden when the server does not allow deactivation", () => {
     renderSection(vi.fn(), {
       change_password: { kind: "enabled" },
-      deactivate_account: { kind: "disabled" }
+      deactivate_account: { kind: "disabled" },
+      sign_out_other_sessions: { kind: "unknown" }
     });
     expect(screen.queryByTestId("deactivate-account-button")).toBeNull();
   });

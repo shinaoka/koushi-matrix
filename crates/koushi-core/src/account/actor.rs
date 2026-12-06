@@ -444,7 +444,7 @@ pub(crate) enum AccountMessage {
     ActiveSessionAccountManagementUrlResolved {
         generation: u64,
         info: koushi_state::SessionInfo,
-        url: Option<String>,
+        destination: koushi_sdk::AccountManagementDestination,
     },
     #[cfg(test)]
     ConfigureAccountManagementDiscovery {
@@ -626,6 +626,22 @@ pub(crate) enum AccountMessage {
     #[cfg(any(test, feature = "test-hooks"))]
     ProjectSecureBackupGateForTesting {
         gate: koushi_state::SecureBackupGateState,
+    },
+    /// #2304: settle an own-session inventory for the current session, with
+    /// an optional never-finishing check in flight whose abort drops
+    /// `in_flight`.
+    #[cfg(test)]
+    SeedOwnSessionInventory {
+        other_device_ids: Vec<String>,
+        in_flight: Option<oneshot::Sender<()>>,
+    },
+    #[cfg(test)]
+    InspectOwnSessionCheckGeneration {
+        response: oneshot::Sender<u64>,
+    },
+    #[cfg(test)]
+    InspectCurrentDeviceId {
+        response: oneshot::Sender<Option<String>>,
     },
     #[cfg(test)]
     InspectSessionRuntime {
@@ -1497,6 +1513,10 @@ pub struct AccountActor {
     /// aborted whenever the promoted session is no longer usable.
     pub(super) account_management_discovery_task: Option<crate::executor::JoinHandle<()>>,
     pub(super) account_management_discovery_generation: u64,
+    /// #2304: true only after discovery settled for the current session as a
+    /// native Matrix session whose server offers no destination. Re-checked
+    /// before every other-session sign-out request.
+    pub(super) other_sessions_sign_out_available: bool,
     /// Incremented whenever optional account hydration is invalidated.
     pub(super) account_hydration_generation: u64,
     /// Synthetic flow id sequence for SDK-originated verification requests.
@@ -1792,6 +1812,7 @@ impl AccountActor {
             account_hydration_task: None,
             account_management_discovery_task: None,
             account_management_discovery_generation: 0,
+            other_sessions_sign_out_available: false,
             account_hydration_generation: 0,
             next_incoming_verification_sequence: INCOMING_VERIFICATION_FLOW_ID_BASE,
             pending_crawler_notification: None,
@@ -2462,10 +2483,12 @@ impl AccountActor {
                 AccountMessage::ActiveSessionAccountManagementUrlResolved {
                     generation,
                     info,
-                    url,
+                    destination,
                 } => {
                     Box::pin(self.handle_active_session_account_management_url_resolved(
-                        generation, info, url,
+                        generation,
+                        info,
+                        destination,
                     ))
                     .await;
                 }
@@ -2990,6 +3013,33 @@ impl AccountActor {
                         .trust_observation_override
                         .lock()
                         .expect("trust observation override lock") = Some(observation);
+                }
+                #[cfg(test)]
+                AccountMessage::SeedOwnSessionInventory {
+                    other_device_ids,
+                    in_flight,
+                } => {
+                    self.own_session_check.key_id = self.session_key_id.clone();
+                    self.own_session_check.other_device_ids =
+                        Some(other_device_ids.into_iter().collect());
+                    if let Some(in_flight) = in_flight {
+                        self.own_session_check.task = Some(crate::executor::spawn(async move {
+                            let _in_flight = in_flight;
+                            std::future::pending::<()>().await;
+                        }));
+                    }
+                }
+                #[cfg(test)]
+                AccountMessage::InspectOwnSessionCheckGeneration { response } => {
+                    let _ = response.send(self.own_session_check.generation);
+                }
+                #[cfg(test)]
+                AccountMessage::InspectCurrentDeviceId { response } => {
+                    let _ = response.send(
+                        self.session
+                            .as_deref()
+                            .map(|session| session.info.device_id.clone()),
+                    );
                 }
                 #[cfg(test)]
                 AccountMessage::InspectSessionRuntime { response } => {
@@ -3716,6 +3766,14 @@ impl AccountActor {
                 password,
             } => {
                 Box::pin(self.handle_deactivate_account(request_id, erase_data, password)).await;
+            }
+            AccountCommand::SignOutOtherSessions {
+                request_id,
+                device_ids,
+                password,
+            } => {
+                Box::pin(self.handle_sign_out_other_sessions(request_id, device_ids, password))
+                    .await;
             }
             AccountCommand::SubmitAccountManagementUia {
                 request_id,

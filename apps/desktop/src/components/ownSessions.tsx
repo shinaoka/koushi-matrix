@@ -1,6 +1,11 @@
+import { type FormEvent, useEffect, useRef, useState } from "react";
+
+import { ImeSafeForm, SecureImeTextField } from "./ImeTextControl";
 import { ModalDialog } from "./ModalDialog";
 import { uiDateTimeFormat } from "../domain/intlFormatCache";
 import type {
+  AccountManagementState,
+  AuthFailureKind,
   DeviceTrustLevel,
   DeviceTrustSummary,
   UnverifiedOwnSessionsAlert
@@ -14,6 +19,12 @@ const TRUST_LABEL: Record<DeviceTrustLevel, MessageId> = {
   blocked: "trust.deviceBlocked"
 };
 
+const EXPLAIN_BY_ROUTE: Record<OwnSessionsSignOutRoute, MessageId> = {
+  server: "ownSessions.explain",
+  koushi: "ownSessions.explainInKoushi",
+  none: "ownSessions.explainOtherClient"
+};
+
 /** The account's other sessions, unverified first (#1505). */
 export function otherOwnSessions(devices: readonly DeviceTrustSummary[]): DeviceTrustSummary[] {
   return devices
@@ -25,8 +36,35 @@ export function otherOwnSessions(devices: readonly DeviceTrustSummary[]): Device
     );
 }
 
-function OwnSessionRow({ device }: { device: DeviceTrustSummary }) {
-  const name = device.display_name?.trim() || device.device_id;
+/**
+ * Where an account's other sessions can be signed out (#2304): the server's
+ * account-management page, Koushi itself (Rust-enabled for native sessions on
+ * servers without that page), or neither.
+ */
+export type OwnSessionsSignOutRoute = "server" | "koushi" | "none";
+
+export function ownSessionsSignOutRoute(
+  hasServerDestination: boolean,
+  signOutCapability: "unknown" | "enabled" | "disabled"
+): OwnSessionsSignOutRoute {
+  if (hasServerDestination) {
+    return "server";
+  }
+  return signOutCapability === "enabled" ? "koushi" : "none";
+}
+
+function sessionName(device: DeviceTrustSummary): string {
+  return device.display_name?.trim() || device.device_id;
+}
+
+function OwnSessionRow({
+  device,
+  onSignOut
+}: {
+  device: DeviceTrustSummary;
+  onSignOut?: (device: DeviceTrustSummary) => void;
+}) {
+  const name = sessionName(device);
   return (
     <li className="own-session-row" data-trust-level={device.trust_level}>
       <span className="own-session-name">{name}</span>
@@ -41,17 +79,33 @@ function OwnSessionRow({ device }: { device: DeviceTrustSummary }) {
           })}
         </span>
       ) : null}
+      {onSignOut ? (
+        <button
+          type="button"
+          className="own-session-sign-out"
+          onClick={() => onSignOut(device)}
+          data-testid="own-session-sign-out"
+        >
+          {t("ownSessions.signOut")}
+        </button>
+      ) : null}
     </li>
   );
 }
 
-/** Read-only list of the account's other sessions for Settings → Sessions. */
+/**
+ * The account's other sessions for Settings → Sessions. With `onSignOut`
+ * (#2304) each row and the unverified ones as a group can be signed out; the
+ * caller supplies it only when Rust enables sign-out in Koushi.
+ */
 export function OtherOwnSessionsList({
   devices,
-  label
+  label,
+  onSignOut
 }: {
   devices: readonly DeviceTrustSummary[];
   label: string;
+  onSignOut?: (targets: DeviceTrustSummary[]) => void;
 }) {
   const others = otherOwnSessions(devices);
   if (devices.length === 0) {
@@ -60,12 +114,193 @@ export function OtherOwnSessionsList({
   if (others.length === 0) {
     return <p className="profile-settings-hint">{t("ownSessions.none")}</p>;
   }
+  const unverified = others.filter((device) => device.trust_level !== "verified");
   return (
-    <ul className="own-session-list" aria-label={label}>
-      {others.map((device) => (
-        <OwnSessionRow key={device.device_id} device={device} />
-      ))}
-    </ul>
+    <>
+      {onSignOut && unverified.length > 0 ? (
+        <div className="session-actions">
+          <button
+            type="button"
+            className="trust-action-button danger"
+            onClick={() => onSignOut(unverified)}
+            data-testid="own-sessions-sign-out-unverified"
+          >
+            {t("ownSessions.signOutUnverified", { count: unverified.length })}
+          </button>
+        </div>
+      ) : null}
+      <ul className="own-session-list" aria-label={label}>
+        {others.map((device) => (
+          <OwnSessionRow
+            key={device.device_id}
+            device={device}
+            onSignOut={onSignOut ? (target) => onSignOut([target]) : undefined}
+          />
+        ))}
+      </ul>
+    </>
+  );
+}
+
+function signOutFailureText(kind: AuthFailureKind): string {
+  switch (kind) {
+    case "forbidden":
+      return t("ownSessions.signOutWrongPassword");
+    case "unsupported":
+      return t("ownSessions.signOutUnsupported");
+    case "rateLimited":
+      return t("ownSessions.signOutRateLimited");
+    default:
+      return t("settings.accountManagementFailed");
+  }
+}
+
+/**
+ * #2304: confirm signing out other sessions and collect the account password,
+ * which the core uses to answer the server's password challenge. The Device
+ * IDs come from the Rust-projected list; the core re-validates them.
+ */
+export function SignOutOwnSessionsDialog({
+  userId,
+  targets,
+  accountManagement,
+  onCancel,
+  onSignOut
+}: {
+  userId: string;
+  targets: readonly DeviceTrustSummary[];
+  accountManagement: AccountManagementState;
+  onCancel: () => void;
+  onSignOut: (deviceIds: string[], password: string) => void;
+}) {
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const [hasPassword, setHasPassword] = useState(false);
+  // The request id the store held when this dialog last submitted. Only a
+  // newer request's state belongs to this attempt: a terminal state left by
+  // an earlier sign-out must neither close nor unlock the dialog.
+  const [baselineRequestId, setBaselineRequestId] = useState<number | null | undefined>(
+    undefined
+  );
+  // Remounting the field clears the password without writing to the
+  // IME-owned control.
+  const [fieldGeneration, setFieldGeneration] = useState(0);
+
+  const currentRequestId =
+    accountManagement.kind === "idle" ? null : accountManagement.request_id;
+  const submitted = baselineRequestId !== undefined;
+  const ownAttempt =
+    submitted &&
+    accountManagement.kind !== "idle" &&
+    accountManagement.operation === "signOutOtherSessions" &&
+    (baselineRequestId === null || accountManagement.request_id > baselineRequestId);
+  const working = ownAttempt && accountManagement.kind === "working";
+  const succeeded = ownAttempt && accountManagement.kind === "succeeded";
+  const failure =
+    ownAttempt && accountManagement.kind === "failed" ? accountManagement.failureKind : null;
+  const failedRequestId =
+    ownAttempt && accountManagement.kind === "failed" ? accountManagement.request_id : null;
+  // Waiting for this attempt to settle: the confirm button stays locked.
+  // Cancel stays available, so a rejected or dropped request never traps
+  // the user.
+  const pending = submitted && !(ownAttempt && accountManagement.kind !== "working");
+
+  useEffect(() => {
+    if (failedRequestId !== null) {
+      setBaselineRequestId(undefined);
+      setHasPassword(false);
+      setFieldGeneration((generation) => generation + 1);
+    }
+  }, [failedRequestId]);
+
+  useEffect(() => {
+    if (succeeded) {
+      onCancel();
+    }
+  }, [succeeded, onCancel]);
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const password = passwordRef.current?.value ?? "";
+    if (!password || pending) {
+      return;
+    }
+    setHasPassword(false);
+    setFieldGeneration((generation) => generation + 1);
+    setBaselineRequestId(currentRequestId);
+    onSignOut(
+      targets.map((device) => device.device_id),
+      password
+    );
+  }
+
+  const [lastFailure, setLastFailure] = useState<AuthFailureKind | null>(null);
+  useEffect(() => {
+    if (failure) {
+      setLastFailure(failure);
+    }
+  }, [failure]);
+  useEffect(() => {
+    if (pending) {
+      setLastFailure(null);
+    }
+  }, [pending]);
+
+  return (
+    <ModalDialog
+      title={t("ownSessions.signOutTitle", { userId })}
+      className="confirmation-modal sign-out-own-sessions-modal"
+      showCloseButton={false}
+      onClose={onCancel}
+    >
+      <ImeSafeForm
+        className="confirmation-content"
+        onSubmit={submit}
+        data-testid="sign-out-own-sessions-dialog"
+      >
+        <p>{t("ownSessions.signOutIntro", { count: targets.length })}</p>
+        <ul className="own-session-list" aria-label={t("ownSessions.signOutList")}>
+          {targets.map((device) => (
+            <OwnSessionRow key={device.device_id} device={device} />
+          ))}
+        </ul>
+        <p>{t("ownSessions.signOutConsequence")}</p>
+        <label className="profile-settings-field">
+          <span>{t("ownSessions.signOutPassword")}</span>
+          <SecureImeTextField
+            key={fieldGeneration}
+            ref={passwordRef}
+            autoComplete="current-password"
+            autoFocus
+            disabled={pending}
+            onInput={() => setHasPassword(Boolean(passwordRef.current?.value))}
+            data-testid="sign-out-own-sessions-password"
+          />
+        </label>
+        {working ? (
+          <p className="settings-status-text" role="status">
+            {t("ownSessions.signOutWorking")}
+          </p>
+        ) : null}
+        {lastFailure ? (
+          <p className="settings-status-text" role="alert" data-testid="sign-out-own-sessions-error">
+            {signOutFailureText(lastFailure)}
+          </p>
+        ) : null}
+        <div className="dialog-actions">
+          <button type="button" className="dialog-button" onClick={onCancel}>
+            {t("action.cancel")}
+          </button>
+          <button
+            type="submit"
+            className="dialog-button danger"
+            disabled={!hasPassword || pending}
+            data-testid="sign-out-own-sessions-confirm"
+          >
+            {t("ownSessions.signOutAction")}
+          </button>
+        </div>
+      </ImeSafeForm>
+    </ModalDialog>
   );
 }
 
@@ -80,6 +315,7 @@ export function UnverifiedOwnSessionsDialog({
   homeserver,
   alert,
   devices,
+  signOutRoute,
   onReview,
   onLater
 }: {
@@ -88,6 +324,7 @@ export function UnverifiedOwnSessionsDialog({
   homeserver: string;
   alert: UnverifiedOwnSessionsAlert;
   devices: readonly DeviceTrustSummary[];
+  signOutRoute: OwnSessionsSignOutRoute;
   onReview: () => void;
   onLater: () => void;
 }) {
@@ -114,7 +351,7 @@ export function UnverifiedOwnSessionsDialog({
             <OwnSessionRow key={device.device_id} device={device} />
           ))}
         </ul>
-        <p>{t("ownSessions.explain")}</p>
+        <p>{t(EXPLAIN_BY_ROUTE[signOutRoute])}</p>
         <div className="dialog-actions">
           <button type="button" className="dialog-button" onClick={onLater}>
             {t("ownSessions.later")}

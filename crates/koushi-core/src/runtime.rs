@@ -7285,6 +7285,12 @@ fn account_command_projected_action(command: &AccountCommand) -> Option<AppActio
                 operation: AccountManagementOperation::DeactivateAccount,
             })
         }
+        AccountCommand::SignOutOtherSessions { request_id, .. } => {
+            Some(AppAction::AccountManagementRequested {
+                request_id: request_id.sequence,
+                operation: AccountManagementOperation::SignOutOtherSessions,
+            })
+        }
         AccountCommand::SubmitAccountManagementUia {
             request_id: _,
             flow_id,

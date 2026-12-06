@@ -114,3 +114,108 @@ fn authentication_lock_and_trust_quarantine_clear_the_destination() {
     );
     assert_eq!(quarantined.account_management_url, None);
 }
+
+fn sign_out_capability(state: &AppState) -> koushi_state::CapabilityState {
+    state
+        .account_management_capabilities
+        .sign_out_other_sessions
+}
+
+#[test]
+fn other_sessions_sign_out_is_owned_by_the_exact_active_session() {
+    let first = session("https://first.example", "FIRST");
+    let second = session("https://second.example", "SECOND");
+    let mut state = AppState {
+        session: SessionState::Ready(first.clone()),
+        ..AppState::default()
+    };
+    assert_eq!(
+        sign_out_capability(&state),
+        koushi_state::CapabilityState::Unknown
+    );
+
+    reduce(
+        &mut state,
+        AppAction::OtherSessionsSignOutAvailabilityResolved {
+            info: second.clone(),
+            available: true,
+        },
+    );
+    assert_eq!(
+        sign_out_capability(&state),
+        koushi_state::CapabilityState::Unknown
+    );
+
+    reduce(
+        &mut state,
+        AppAction::OtherSessionsSignOutAvailabilityResolved {
+            info: first.clone(),
+            available: true,
+        },
+    );
+    assert_eq!(
+        sign_out_capability(&state),
+        koushi_state::CapabilityState::Enabled
+    );
+
+    // Reloading the password/deactivation capabilities keeps it.
+    reduce(
+        &mut state,
+        AppAction::AccountManagementCapabilitiesLoadRequested,
+    );
+    assert_eq!(
+        sign_out_capability(&state),
+        koushi_state::CapabilityState::Enabled
+    );
+    reduce(
+        &mut state,
+        AppAction::AccountManagementCapabilitiesLoadFailed,
+    );
+    assert_eq!(
+        sign_out_capability(&state),
+        koushi_state::CapabilityState::Enabled
+    );
+
+    reduce(
+        &mut state,
+        AppAction::OtherSessionsSignOutAvailabilityResolved {
+            info: first,
+            available: false,
+        },
+    );
+    assert_eq!(
+        sign_out_capability(&state),
+        koushi_state::CapabilityState::Disabled
+    );
+}
+
+#[test]
+fn session_teardown_clears_other_sessions_sign_out() {
+    let info = session("https://matrix.example", "DEVICE");
+    for action in [
+        AppAction::LogoutFinished,
+        AppAction::SessionAuthenticationInvalidated { soft_logout: true },
+        AppAction::AuthoritativeDeviceTrustChanged {
+            generation: 1,
+            transition_id: 1,
+            trust: koushi_state::CurrentDeviceTrustState::Unknown,
+        },
+    ] {
+        let mut state = AppState {
+            session: SessionState::Ready(info.clone()),
+            ..AppState::default()
+        };
+        reduce(
+            &mut state,
+            AppAction::OtherSessionsSignOutAvailabilityResolved {
+                info: info.clone(),
+                available: true,
+            },
+        );
+        reduce(&mut state, action);
+        assert_eq!(
+            sign_out_capability(&state),
+            koushi_state::CapabilityState::Unknown
+        );
+    }
+}

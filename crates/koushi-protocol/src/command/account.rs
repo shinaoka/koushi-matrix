@@ -382,6 +382,15 @@ pub enum AccountCommand {
         /// this password instead of asking for it again.
         password: Option<koushi_state::AuthSecret>,
     },
+    /// #2304: sign out other sessions of the active native Matrix account.
+    /// The core rejects an empty list and the active session's own Device ID.
+    SignOutOtherSessions {
+        request_id: RequestId,
+        device_ids: Vec<String>,
+        /// Password collected up front by the confirmation dialog, answering
+        /// one UIA challenge as deactivation does.
+        password: Option<koushi_state::AuthSecret>,
+    },
     SubmitAccountManagementUia {
         request_id: RequestId,
         flow_id: u64,
@@ -694,6 +703,16 @@ impl fmt::Debug for AccountCommand {
                 .debug_struct("DeactivateAccount")
                 .field("request_id", request_id)
                 .field("erase_data", erase_data)
+                .field("password", &password.as_ref().map(|_| "AuthSecret(..)"))
+                .finish(),
+            Self::SignOutOtherSessions {
+                request_id,
+                device_ids,
+                password,
+            } => formatter
+                .debug_struct("SignOutOtherSessions")
+                .field("request_id", request_id)
+                .field("device_count", &device_ids.len())
                 .field("password", &password.as_ref().map(|_| "AuthSecret(..)"))
                 .finish(),
             Self::SubmitAccountManagementUia {
@@ -1055,6 +1074,22 @@ mod tests {
         assert_eq!(change_homeserver.request_id(), fake_rid(76));
         assert!(format!("{retry:?}").contains("RetrySlidingSyncCapability"));
         assert!(format!("{change_homeserver:?}").contains("ChangeHomeserver"));
+    }
+
+    #[test]
+    fn sign_out_other_sessions_debug_redacts_device_ids_and_password() {
+        let command = AccountCommand::SignOutOtherSessions {
+            request_id: RequestId {
+                connection_id: crate::ids::RuntimeConnectionId(1),
+                sequence: 1,
+            },
+            device_ids: vec!["SYNTHETICDEVICE".to_owned()],
+            password: Some(koushi_state::AuthSecret::new("synthetic-secret")),
+        };
+        let debug = format!("{command:?}");
+        assert!(debug.contains("device_count: 1"), "{debug}");
+        assert!(!debug.contains("SYNTHETICDEVICE"), "{debug}");
+        assert!(!debug.contains("synthetic-secret"), "{debug}");
     }
 
     #[test]

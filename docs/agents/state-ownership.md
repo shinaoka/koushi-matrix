@@ -1661,7 +1661,12 @@ normal QA-title mode and cannot change product title semantics.
   logout, replacement, or switch. Login discovery owns no account-management
   URL. React renders **Manage account & devices** only when the Rust destination
   exists and never fetches metadata, constructs a URL, retries discovery, or
-  renders local remote-device list/rename/sign-out controls.
+  renders remote-device rename controls. Other-session sign-out (#2304) renders
+  only while Rust reports `sign_out_other_sessions: Enabled`, which Rust sets
+  only for a native session whose server settled as offering no destination.
+  React dispatches Device IDs from the Rust-projected list (the core re-validates
+  them against its own inventory) and keeps no pending/success/failure state of
+  its own; it reads `account_management`.
 - Account notification settings (#981) are Rust-owned server state in
   `AppState.account_notifications` (mirrors: `koushi_state` →
   `koushi_protocol::state_update` changed slice → Tauri `dto.rs` domain slice →

@@ -258,6 +258,7 @@ export function ContextualRightPanel({
   notificationPermission,
   contactSecurityActions,
   onDeactivateAccount = () => undefined,
+  onSignOutOtherSessions = () => undefined,
   onSubmitAccountManagementUia = () => undefined,
   onStartCrawlRoom = () => undefined,
   onStopCrawlRoom = () => undefined,
@@ -451,6 +452,7 @@ export function ContextualRightPanel({
   notificationPermission?: NotificationPermission;
   contactSecurityActions?: ContactSecurityActions;
   onDeactivateAccount?: (eraseData: boolean, password: string) => void;
+  onSignOutOtherSessions?: (deviceIds: string[], password: string) => void;
   onSubmitAccountManagementUia?: (flowId: number, password: string) => void;
   onStartCrawlRoom?: (roomId: string) => void;
   onStopCrawlRoom?: (roomId: string) => void;
@@ -827,6 +829,7 @@ export function ContextualRightPanel({
           notificationDeliveryActions={notificationDeliveryActions}
           notificationPermission={notificationPermission}
           onDeactivateAccount={onDeactivateAccount ?? (() => undefined)}
+          onSignOutOtherSessions={onSignOutOtherSessions}
           onSubmitAccountManagementUia={onSubmitAccountManagementUia ?? (() => undefined)}
           onStartCrawlRoom={onStartCrawlRoom}
           onStopCrawlRoom={onStopCrawlRoom}

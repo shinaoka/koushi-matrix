@@ -262,6 +262,7 @@ export interface DesktopApi {
   ): Promise<NotificationDeliveryPreview>;
   changePassword(newPassword: string): Promise<CommandAdmission>;
   deactivateAccount(eraseData: boolean, password: string): Promise<CommandAdmission>;
+  signOutOtherSessions(deviceIds: string[], password: string): Promise<CommandAdmission>;
   currentSessionAccessToken(expectedSession: {homeserver: string; user_id: string; device_id: string}): Promise<SessionAccessTokenReply>;
   probeLocalEncryptionHealth(): Promise<CommandAdmission>;
   resetLocalData(): Promise<CommandAdmission>;

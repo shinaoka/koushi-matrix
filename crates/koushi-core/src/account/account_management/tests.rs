@@ -8,7 +8,8 @@ use crate::account::{
     session_lifecycle::SessionInvalidationReason,
     test_support::{
         acknowledge_next_verified_projection, consume_initial_unknown_trust_projection,
-        inspect_session_runtime, login_gated_actor, shutdown_and_ack, test_request_id,
+        delete_devices_bodies_naming, inspect_session_runtime, login_gated_actor, shutdown_and_ack,
+        test_request_id,
     },
 };
 
@@ -55,7 +56,10 @@ async fn promoted_restored_session_starts_active_account_management_discovery() 
         loop {
             if matches!(
                 action_rx.recv().await.as_deref(),
-                Some([AppAction::ActiveSessionAccountManagementUrlResolved { .. }])
+                Some([
+                    AppAction::ActiveSessionAccountManagementUrlResolved { .. },
+                    ..
+                ])
             ) {
                 break;
             }
@@ -179,7 +183,9 @@ async fn wrong_session_destination_completion_is_ignored() {
                     device_id: "OTHER".to_owned(),
                     authentication_method: SessionAuthenticationMethod::Password,
                 },
-                url: Some("https://stale.example/devices".to_owned()),
+                destination: koushi_sdk::AccountManagementDestination::Present(
+                    "https://stale.example/devices".to_owned(),
+                ),
             })
             .await
     );
@@ -188,7 +194,10 @@ async fn wrong_session_destination_completion_is_ignored() {
             loop {
                 if matches!(
                     action_rx.recv().await.as_deref(),
-                    Some([AppAction::ActiveSessionAccountManagementUrlResolved { .. }])
+                    Some([
+                        AppAction::ActiveSessionAccountManagementUrlResolved { .. },
+                        ..
+                    ])
                 ) {
                     break;
                 }
@@ -271,4 +280,318 @@ async fn deactivation_without_password_keeps_the_uia_prompt_path() {
             ..
         }
     ));
+}
+
+/// A promoted native session whose server settled as offering no
+/// destination, with a settled inventory of the given other sessions.
+async fn sign_out_ready_actor(
+    inventory: &[&str],
+    in_flight: Option<oneshot::Sender<()>>,
+) -> (
+    crate::account::actor::AccountActorHandle,
+    mpsc::Receiver<Vec<AppAction>>,
+) {
+    let (handle, mut action_rx, release) = promoted_actor_with_blocked_discovery().await;
+    release.send(None).expect("discovery waiting");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let actions = action_rx.recv().await.expect("actor alive");
+            if actions.iter().any(|action| {
+                matches!(
+                    action,
+                    AppAction::OtherSessionsSignOutAvailabilityResolved {
+                        available: true,
+                        ..
+                    }
+                )
+            }) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("sign-out availability");
+    assert!(
+        handle
+            .send(AccountMessage::SeedOwnSessionInventory {
+                other_device_ids: inventory.iter().map(|id| (*id).to_owned()).collect(),
+                in_flight,
+            })
+            .await
+    );
+    (handle, action_rx)
+}
+
+async fn next_account_management_outcome(
+    action_rx: &mut mpsc::Receiver<Vec<AppAction>>,
+) -> AppAction {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let actions = action_rx.recv().await.expect("actor alive");
+            if let Some(action) = actions.into_iter().find(|action| {
+                matches!(
+                    action,
+                    AppAction::AccountManagementSucceeded { .. }
+                        | AppAction::AccountManagementFailed { .. }
+                        | AppAction::AccountManagementUiaRequired { .. }
+                )
+            }) {
+                break action;
+            }
+        }
+    })
+    .await
+    .expect("sign-out outcome")
+}
+
+fn sign_out_command(device_ids: &[&str], password: Option<&str>) -> AccountMessage {
+    AccountMessage::Command(
+        koushi_protocol::command::AccountCommand::SignOutOtherSessions {
+            request_id: koushi_protocol::ids::RequestId {
+                connection_id: koushi_protocol::ids::RuntimeConnectionId(1),
+                sequence: 78,
+            },
+            device_ids: device_ids.iter().map(|id| (*id).to_owned()).collect(),
+            password: password.map(koushi_state::AuthSecret::new),
+        },
+    )
+}
+
+async fn sign_out_and_collect(
+    inventory: &[&str],
+    device_ids: &[&str],
+    password: Option<&str>,
+) -> AppAction {
+    let (handle, mut action_rx) = sign_out_ready_actor(inventory, None).await;
+    assert!(handle.send(sign_out_command(device_ids, password)).await);
+    let outcome = next_account_management_outcome(&mut action_rx).await;
+    let _ = handle.send(AccountMessage::Shutdown).await;
+    outcome
+}
+
+fn sign_out_failed(kind: koushi_state::AuthFailureKind) -> impl Fn(&AppAction) -> bool {
+    move |action| {
+        matches!(
+            action,
+            AppAction::AccountManagementFailed {
+                request_id: 78,
+                operation: koushi_state::AccountManagementOperation::SignOutOtherSessions,
+                kind: failed,
+            } if *failed == kind
+        )
+    }
+}
+
+#[tokio::test]
+async fn sign_out_other_sessions_with_password_answers_the_uia_challenge_once() {
+    let outcome = sign_out_and_collect(
+        &["PWOK1", "PWOK2"],
+        &["PWOK1", "PWOK2", "PWOK1"],
+        Some("synthetic-password"),
+    )
+    .await;
+    assert!(matches!(
+        outcome,
+        AppAction::AccountManagementSucceeded {
+            request_id: 78,
+            operation: koushi_state::AccountManagementOperation::SignOutOtherSessions,
+        }
+    ));
+    let bodies = delete_devices_bodies_naming("PWOK1");
+    assert_eq!(bodies.len(), 2, "unauthenticated attempt, then one retry");
+    assert!(bodies[0].get("auth").is_none());
+    assert_eq!(bodies[1]["auth"]["type"], "m.login.password");
+    // Duplicates are removed before the request.
+    assert_eq!(bodies[1]["devices"], serde_json::json!(["PWOK1", "PWOK2"]));
+}
+
+#[tokio::test]
+async fn sign_out_other_sessions_with_rejected_password_fails_as_forbidden() {
+    let outcome = sign_out_and_collect(&["PWBAD1"], &["PWBAD1"], Some("not-the-password")).await;
+    assert!(sign_out_failed(koushi_state::AuthFailureKind::Forbidden)(
+        &outcome
+    ));
+    assert_eq!(delete_devices_bodies_naming("PWBAD1").len(), 2);
+}
+
+#[tokio::test]
+async fn sign_out_other_sessions_without_password_keeps_the_uia_prompt_path() {
+    assert!(matches!(
+        sign_out_and_collect(&["NOPW1"], &["NOPW1"], None).await,
+        AppAction::AccountManagementUiaRequired {
+            request_id: 78,
+            flow_id: 78,
+            operation: koushi_state::AccountManagementOperation::SignOutOtherSessions,
+        }
+    ));
+}
+
+#[tokio::test]
+async fn sign_out_other_sessions_never_sends_a_password_without_a_password_flow() {
+    let outcome =
+        sign_out_and_collect(&["SSOONLY1"], &["SSOONLY1"], Some("synthetic-password")).await;
+    assert!(sign_out_failed(koushi_state::AuthFailureKind::Unsupported)(
+        &outcome
+    ));
+    let bodies = delete_devices_bodies_naming("SSOONLY1");
+    assert_eq!(bodies.len(), 1);
+    assert!(bodies[0].get("auth").is_none());
+}
+
+#[tokio::test]
+async fn sign_out_other_sessions_never_targets_the_current_session() {
+    let (handle, mut action_rx) = sign_out_ready_actor(&["CURRENTCASE1"], None).await;
+    let (response, current) = oneshot::channel();
+    assert!(
+        handle
+            .send(AccountMessage::InspectCurrentDeviceId { response })
+            .await
+    );
+    let current = current.await.expect("inspection").expect("active session");
+    // Even an inventory that wrongly lists the current session cannot make
+    // it a target.
+    assert!(
+        handle
+            .send(AccountMessage::SeedOwnSessionInventory {
+                other_device_ids: vec!["CURRENTCASE1".to_owned(), current.clone()],
+                in_flight: None,
+            })
+            .await
+    );
+    assert!(
+        handle
+            .send(sign_out_command(
+                &["CURRENTCASE1", current.as_str()],
+                Some("synthetic-password"),
+            ))
+            .await
+    );
+    assert!(sign_out_failed(koushi_state::AuthFailureKind::Unsupported)(
+        &next_account_management_outcome(&mut action_rx).await
+    ));
+    assert!(delete_devices_bodies_naming("CURRENTCASE1").is_empty());
+    let _ = handle.send(AccountMessage::Shutdown).await;
+}
+
+#[tokio::test]
+async fn sign_out_other_sessions_rejects_an_empty_list() {
+    assert!(sign_out_failed(koushi_state::AuthFailureKind::Unsupported)(
+        &sign_out_and_collect(&["EMPTYCASE1"], &[], Some("synthetic-password")).await
+    ));
+}
+
+#[tokio::test]
+async fn sign_out_other_sessions_rejects_a_device_outside_the_inventory() {
+    let outcome = sign_out_and_collect(
+        &["LISTED1"],
+        &["LISTED1", "UNLISTED1"],
+        Some("synthetic-password"),
+    )
+    .await;
+    assert!(sign_out_failed(koushi_state::AuthFailureKind::Unsupported)(
+        &outcome
+    ));
+    assert!(delete_devices_bodies_naming("LISTED1").is_empty());
+}
+
+#[tokio::test]
+async fn sign_out_other_sessions_is_refused_while_a_destination_exists() {
+    let (handle, mut action_rx, release) = promoted_actor_with_blocked_discovery().await;
+    release
+        .send(Some("https://account.example.invalid/devices".to_owned()))
+        .expect("discovery waiting");
+    assert!(
+        handle
+            .send(AccountMessage::SeedOwnSessionInventory {
+                other_device_ids: vec!["DESTCASE1".to_owned()],
+                in_flight: None,
+            })
+            .await
+    );
+    assert!(
+        handle
+            .send(sign_out_command(&["DESTCASE1"], Some("synthetic-password")))
+            .await
+    );
+    assert!(matches!(
+        next_account_management_outcome(&mut action_rx).await,
+        AppAction::AccountManagementFailed {
+            kind: koushi_state::AuthFailureKind::Unsupported,
+            ..
+        }
+    ));
+    assert!(delete_devices_bodies_naming("DESTCASE1").is_empty());
+    let _ = handle.send(AccountMessage::Shutdown).await;
+}
+
+#[tokio::test]
+async fn sign_out_uia_submission_completes_the_pending_flow() {
+    let (handle, mut action_rx) = sign_out_ready_actor(&["UIASUBMIT1"], None).await;
+    assert!(handle.send(sign_out_command(&["UIASUBMIT1"], None)).await);
+    let AppAction::AccountManagementUiaRequired { flow_id, .. } =
+        next_account_management_outcome(&mut action_rx).await
+    else {
+        panic!("expected a UIA prompt");
+    };
+    assert!(
+        handle
+            .send(AccountMessage::Command(
+                koushi_protocol::command::AccountCommand::SubmitAccountManagementUia {
+                    request_id: test_request_id(),
+                    flow_id,
+                    auth: koushi_state::IdentityResetAuthRequest::UiaaPassword {
+                        password: koushi_state::AuthSecret::new("synthetic-password"),
+                    },
+                },
+            ))
+            .await
+    );
+    assert!(matches!(
+        next_account_management_outcome(&mut action_rx).await,
+        AppAction::AccountManagementSucceeded {
+            operation: koushi_state::AccountManagementOperation::SignOutOtherSessions,
+            ..
+        }
+    ));
+    let bodies = delete_devices_bodies_naming("UIASUBMIT1");
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[1]["auth"]["session"], "fixture-uia-session");
+    let _ = handle.send(AccountMessage::Shutdown).await;
+}
+
+#[tokio::test]
+async fn successful_sign_out_replaces_an_in_flight_own_session_check() {
+    let (in_flight, aborted) = oneshot::channel();
+    let (handle, mut action_rx) = sign_out_ready_actor(&["INFLIGHT1"], Some(in_flight)).await;
+    let (response, generation) = oneshot::channel();
+    assert!(
+        handle
+            .send(AccountMessage::InspectOwnSessionCheckGeneration { response })
+            .await
+    );
+    let before = generation.await.expect("generation");
+
+    assert!(
+        handle
+            .send(sign_out_command(&["INFLIGHT1"], Some("synthetic-password")))
+            .await
+    );
+    assert!(matches!(
+        next_account_management_outcome(&mut action_rx).await,
+        AppAction::AccountManagementSucceeded { .. }
+    ));
+    // The stale check is aborted rather than left blocking the schedule, and
+    // a fresh check is armed under a new generation.
+    tokio::time::timeout(Duration::from_secs(5), aborted)
+        .await
+        .expect("stale check aborted")
+        .expect_err("stale check dropped without finishing");
+    let (response, generation) = oneshot::channel();
+    assert!(
+        handle
+            .send(AccountMessage::InspectOwnSessionCheckGeneration { response })
+            .await
+    );
+    assert!(generation.await.expect("generation") > before);
+    let _ = handle.send(AccountMessage::Shutdown).await;
 }

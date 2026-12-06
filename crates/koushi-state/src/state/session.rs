@@ -736,6 +736,7 @@ pub enum AccountManagementState {
 pub enum AccountManagementOperation {
     ChangePassword,
     DeactivateAccount,
+    SignOutOtherSessions,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -751,6 +752,8 @@ pub enum CapabilityState {
 pub struct AccountManagementCapabilities {
     pub change_password: CapabilityState,
     pub deactivate_account: CapabilityState,
+    #[serde(default)]
+    pub sign_out_other_sessions: CapabilityState,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

@@ -328,6 +328,9 @@
         },
         "deactivate_account": {
           "kind": "unknown"
+        },
+        "sign_out_other_sessions": {
+          "kind": "unknown"
         }
       },
       "account_management_url": "https://account.example.invalid/devices",
