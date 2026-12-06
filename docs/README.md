@@ -50,10 +50,6 @@ design change, amend `architecture/overview.md` first.
   effort (e.g. `2026-06-12-headless-core-runtime-design.md` is the migration
   guide toward the runtime described in `architecture/overview.md`).
 - `superpowers/plans/` — dated execution plans.
-- `architecture/` (dated files) — point-in-time architecture snapshots such as
-  `desktop-foundation.md`.
-- `spikes/` — spike results.
-- `reviews/` — review records.
 - `qa/` — QA audit records, including
   [`qa/known-issues.md`](qa/known-issues.md) for open QA/product blockers that
   must be checked before claiming release readiness.
