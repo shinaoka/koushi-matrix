@@ -340,6 +340,37 @@ impl ThreadRootProjectionService {
             })
     }
 
+    /// #1634/#1636: a window root whose latest reply is from another user but whose
+    /// stored unread is still 0. The SDK learns thread receipts after the room
+    /// summary shows the reply, so such a root must be re-read until it settles.
+    pub(crate) fn has_root_awaiting_thread_receipt(
+        &self,
+        room_id: &str,
+        items: &[koushi_protocol::event::TimelineItem],
+        own_user_id: Option<&str>,
+    ) -> bool {
+        items.iter().any(|item| {
+            if item.thread_root.is_some() {
+                return false;
+            }
+            let koushi_protocol::event::TimelineItemId::Event { event_id } = &item.id else {
+                return false;
+            };
+            let Some(sender) = item
+                .thread_summary
+                .as_ref()
+                .and_then(|summary| summary.latest_sender.as_deref())
+            else {
+                return false;
+            };
+            if Some(sender) == own_user_id {
+                return false;
+            }
+            let attention = self.thread_unread_for(room_id, event_id);
+            attention.unread == 0 && attention.highlight == 0
+        })
+    }
+
     /// #1259: the roots whose room-side summary changed, so the caller can read their
     /// SDK thread caches without holding this lock across an await.
     pub(crate) fn roots_needing_unread_refresh(

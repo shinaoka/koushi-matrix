@@ -1414,6 +1414,11 @@ impl TimelineActor {
             }
         }
         self.repaint_thread_unread();
+        // #1634/#1636: a read that raced the receipt stored 0; arm the bounded
+        // recheck unless one is already running (its caller re-arms it itself).
+        if self.thread_unread_recheck.is_none() {
+            self.schedule_thread_unread_recheck(1);
+        }
     }
 
     /// #1259: the SDK learns a threaded read only from the sync echo of its receipt,
@@ -1423,8 +1428,22 @@ impl TimelineActor {
     fn schedule_thread_unread_recheck(&mut self, attempt: u32) {
         const MAX_ATTEMPTS: u32 = 10;
         const INTERVAL: std::time::Duration = std::time::Duration::from_millis(1_000);
-        self.thread_unread_recheck = (attempt <= MAX_ATTEMPTS && self.has_unread_thread_root())
-            .then(|| (attempt, executor::Instant::now() + INTERVAL));
+        self.thread_unread_recheck = (attempt <= MAX_ATTEMPTS
+            && (self.has_unread_thread_root() || self.has_root_awaiting_thread_receipt()))
+        .then(|| (attempt, executor::Instant::now() + INTERVAL));
+    }
+
+    /// #1634/#1636: a first read can race the thread receipt and store 0 for a reply
+    /// from someone else; keep re-reading (bounded) until the receipt shows up.
+    fn has_root_awaiting_thread_receipt(&self) -> bool {
+        self.thread_root_projection_service
+            .lock()
+            .expect("thread-root projection service lock must not be poisoned")
+            .has_root_awaiting_thread_receipt(
+                self.key.room_id(),
+                &self.navigation_items,
+                self.own_user_id.as_ref().map(|user_id| user_id.as_str()),
+            )
     }
 
     /// #1259: whether any tracked thread root still reports unread replies.
@@ -3515,6 +3534,10 @@ mod issue_1892_tests;
 #[cfg(test)]
 #[path = "actor/issue_2135_tests.rs"]
 mod issue_2135_tests;
+
+#[cfg(test)]
+#[path = "actor/issue_1634_tests.rs"]
+mod issue_1634_tests;
 
 #[cfg(test)]
 #[path = "actor/issue_2278_tests.rs"]

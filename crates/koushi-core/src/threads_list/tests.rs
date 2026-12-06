@@ -1457,6 +1457,50 @@ fn thread_unread_is_gated_on_the_room_side_summary_identity() {
     );
 }
 
+/// #1634/#1636: the SDK learns a thread's receipts after the room summary shows the
+/// reply, so a first read can legitimately return 0. A root whose latest reply is from
+/// someone else but whose stored unread is still 0 is "awaiting a receipt" and must
+/// keep being rechecked; a read, an own reply or a non-zero value must not.
+#[test]
+fn a_foreign_reply_with_zero_stored_unread_awaits_the_thread_receipt() {
+    let mut service = ThreadRootProjectionService::default();
+    let room = "!room:test";
+    let item = |sender: Option<&str>| {
+        canonical_timeline_item(
+            "$root:test",
+            ThreadSummaryDto {
+                reply_count: 1,
+                unread_count: 0,
+                latest_event_id: Some("$reply:test".to_owned()),
+                latest_sender: sender.map(str::to_owned),
+                latest_sender_label: None,
+                latest_body_preview: None,
+                latest_timestamp_ms: Some(1),
+            },
+        )
+    };
+    let me = Some("@me:test");
+    let foreign = [item(Some("@b:test"))];
+    // First read raced the receipt and stored 0.
+    service.apply_thread_unread(
+        room,
+        "$root:test",
+        "$reply:test:1".to_owned(),
+        attention(0, 0),
+    );
+    assert!(service.has_root_awaiting_thread_receipt(room, &foreign, me));
+    assert!(!service.has_root_awaiting_thread_receipt(room, &[item(Some("@me:test"))], me));
+    assert!(!service.has_root_awaiting_thread_receipt(room, &[item(None)], me));
+    // Once the receipt arrives the root no longer awaits.
+    service.apply_thread_unread(
+        room,
+        "$root:test",
+        "$reply:test:1".to_owned(),
+        attention(1, 0),
+    );
+    assert!(!service.has_root_awaiting_thread_receipt(room, &foreign, me));
+}
+
 fn reply_quote(event_id: &str, state: koushi_state::ReplyQuoteState) -> koushi_state::ReplyQuote {
     koushi_state::ReplyQuote {
         event_id: event_id.to_owned(),
