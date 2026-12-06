@@ -3,15 +3,16 @@
 // now checked instead. Each rule carries its own rationale in the failure
 // message, so the prose it replaced can go.
 //
-// Patterns run over the whole file with `//` comments blanked, so a call split
-// across lines (`env!(\n    "CARGO_MANIFEST_DIR")`) is still caught.
+// Files are found by walking the working tree, so a new file is checked before
+// `git add`. Patterns run over the whole file with comments blanked (string
+// literals are kept, so a `//` inside "https://..." does not hide the rest of
+// the line), and a call split across lines is still caught.
 //
 // Run standalone: node scripts/check-agent-rules.mjs
 // Wired into: npm --prefix apps/desktop run lint
 
-import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { dirname, extname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -19,7 +20,8 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const RULES = [
   {
     id: "no-compile-time-manifest-dir",
-    pathspecs: ["crates/*.rs", "apps/*.rs", "tests/*.rs"],
+    roots: ["crates", "apps", "tests"],
+    extensions: [".rs"],
     pattern: /\b(?:option_)?env!\(\s*"CARGO_MANIFEST_DIR"\s*\)/g,
     allow: [],
     why:
@@ -29,7 +31,8 @@ export const RULES = [
   },
   {
     id: "single-raw-html-sink",
-    pathspecs: ["apps/desktop/src/*.ts", "apps/desktop/src/*.tsx"],
+    roots: ["apps/desktop/src"],
+    extensions: [".ts", ".tsx"],
     pattern: /dangerouslySetInnerHTML|\.(?:inner|outer)HTML\s*\+?=(?!=)|insertAdjacentHTML\s*\(/g,
     allow: ["apps/desktop/src/components/timeline/TimelineMessageBody.tsx"],
     skipTests: true,
@@ -49,13 +52,48 @@ export const MIRRORED_FILES = [
   ]
 ];
 
+// Build output, dependencies and the vendored SDK are not ours to check.
+const SKIPPED_DIRS = new Set(["node_modules", "dist", "build", "vendor", ".git"]);
+const isSkippedDir = (name) => SKIPPED_DIRS.has(name) || name.startsWith("target");
+
+// Blank `//` and `/* */` comments, keeping string literals and every newline so
+// match offsets still map to the original lines. Rust gets only `"` strings:
+// a `'` there may open a lifetime rather than a char literal.
+export function blankComments(source, path) {
+  const quotes = path.endsWith(".rs") ? ['"'] : ['"', "'", "`"];
+  let out = "";
+  let quote = null;
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i];
+    if (quote) {
+      out += ch;
+      if (ch === "\\" && i + 1 < source.length) out += source[++i];
+      else if (ch === quote) quote = null;
+    } else if (quotes.includes(ch)) {
+      quote = ch;
+      out += ch;
+    } else if (ch === "/" && source[i + 1] === "/") {
+      while (i < source.length && source[i] !== "\n") {
+        out += " ";
+        i += 1;
+      }
+      if (i < source.length) out += "\n";
+    } else if (ch === "/" && source[i + 1] === "*") {
+      const end = source.indexOf("*/", i + 2);
+      const stop = end === -1 ? source.length : end + 2;
+      out += source.slice(i, stop).replace(/[^\n]/g, " ");
+      i = stop - 1;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
 export function scanSource(rule, path, source) {
   if (rule.allow.includes(path)) return [];
   if (rule.skipTests && /\.test\.tsx?$/.test(path)) return [];
-  const code = source
-    .split("\n")
-    .map((line) => line.replace(/\/\/.*$/, ""))
-    .join("\n");
+  const code = blankComments(source, path);
   const lines = new Set();
   for (const match of code.matchAll(rule.pattern)) {
     lines.add(code.slice(0, match.index).split("\n").length);
@@ -63,21 +101,31 @@ export function scanSource(rule, path, source) {
   return [...lines].map((line) => `${path}:${line}: [${rule.id}] ${rule.why}`);
 }
 
-function trackedFiles(pathspecs) {
-  const out = execFileSync("git", ["ls-files", "-z", "--", ...pathspecs], { cwd: repoRoot });
-  return out.toString("utf8").split("\0").filter(Boolean);
+function sourceFiles(root, directory, extensions) {
+  if (!existsSync(directory)) return [];
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) return isSkippedDir(entry.name) ? [] : sourceFiles(root, path, extensions);
+    if (!entry.isFile() || !extensions.includes(extname(entry.name))) return [];
+    return [relative(root, path).split(sep).join("/")];
+  });
 }
 
-export function run() {
+export function run(root = repoRoot) {
   const failures = [];
   for (const rule of RULES) {
-    for (const path of trackedFiles(rule.pathspecs)) {
-      if (path.startsWith("vendor/")) continue;
-      failures.push(...scanSource(rule, path, readFileSync(join(repoRoot, path), "utf8")));
+    for (const top of rule.roots) {
+      for (const path of sourceFiles(root, join(root, top), rule.extensions)) {
+        failures.push(...scanSource(rule, path, readFileSync(join(root, path), "utf8")));
+      }
     }
   }
   for (const group of MIRRORED_FILES) {
-    const [first, ...rest] = group.map((path) => [path, readFileSync(join(repoRoot, path))]);
+    const present = group.filter((path) => existsSync(join(root, path)));
+    for (const path of group.filter((candidate) => !present.includes(candidate))) {
+      failures.push(`${path}: [mirrored-skill] missing; copy ${present[0] ?? group[0]} to it`);
+    }
+    const [first, ...rest] = present.map((path) => [path, readFileSync(join(root, path))]);
     for (const [path, bytes] of rest) {
       if (!bytes.equals(first[1])) {
         failures.push(`${path}: [mirrored-skill] differs from ${first[0]}; copy one over the other`);
@@ -87,8 +135,8 @@ export function run() {
   return failures;
 }
 
-// Compare real paths: a symlinked or space-containing path must still run the
-// check rather than skip it and exit 0.
+// Compare real paths: a symlinked path, one with spaces, or a Windows path
+// must still run the check rather than skip it and exit 0.
 const invokedDirectly =
   process.argv[1] !== undefined &&
   realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
