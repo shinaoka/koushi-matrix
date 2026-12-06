@@ -55,13 +55,14 @@ mod timeline;
 mod sliding_sync_discovery;
 
 pub use auth::{
-    Homeserver, LOCAL_USER_ALIASES_ACCOUNT_DATA_TYPE, LoginDiscovery, LoginDiscoveryError,
-    MatrixLoginDiscovery, MatrixLoginFlow, MatrixLoginFlowKind, OidcAuthorization,
-    PasswordLoginError, PendingOidcLogin, discover_login_flows, finish_oidc_login,
-    login_with_password, login_with_password_blocking, login_with_password_with_new_device,
-    login_with_password_with_store, login_with_password_with_store_and_device, logout_blocking,
-    map_login_flows_to_desktop, parse_login_discovery, parse_login_discovery_http_response,
-    parse_matrix_login_flows, parse_well_known_client,
+    AccountManagementDestination, Homeserver, LOCAL_USER_ALIASES_ACCOUNT_DATA_TYPE, LoginDiscovery,
+    LoginDiscoveryError, MatrixLoginDiscovery, MatrixLoginFlow, MatrixLoginFlowKind,
+    OidcAuthorization, PasswordLoginError, PendingOidcLogin, discover_login_flows,
+    finish_oidc_login, login_with_password, login_with_password_blocking,
+    login_with_password_with_new_device, login_with_password_with_store,
+    login_with_password_with_store_and_device, logout_blocking, map_login_flows_to_desktop,
+    parse_login_discovery, parse_login_discovery_http_response, parse_matrix_login_flows,
+    parse_well_known_client, resolve_active_session_account_management_destination,
     resolve_active_session_account_management_url, resolve_homeserver, start_oidc_login,
     start_oidc_login_with_store,
 };
@@ -80,9 +81,9 @@ pub use client_session::{
 
 pub use e2ee::{
     AccountManagementCapabilities, AccountManagementError, CurrentDeviceTrustObservation,
-    CurrentDeviceTrustRecheckError, CurrentDeviceTrustStream, E2eeRecoveryError,
-    E2eeRecoveryStateStream, E2eeTrustError, E2eeTrustFailureKind, IdentityResetOutcome,
-    KeyBackupRestoreScope, KeyBackupRestoreSummary, MatrixCrossSigningStatus,
+    CurrentDeviceTrustRecheckError, CurrentDeviceTrustStream, DeviceSignOutError,
+    E2eeRecoveryError, E2eeRecoveryStateStream, E2eeTrustError, E2eeTrustFailureKind,
+    IdentityResetOutcome, KeyBackupRestoreScope, KeyBackupRestoreSummary, MatrixCrossSigningStatus,
     MatrixCurrentSessionInspection, MatrixCurrentSessionInspectionError,
     MatrixDeviceCleanupOutcome, MatrixDeviceNameOutcome, MatrixDuplicateKeyUploadObserver,
     MatrixIdentityResetAuthType, MatrixIdentityResetHandle, MatrixIncomingVerificationRequest,
@@ -103,16 +104,16 @@ pub use e2ee::{
     cross_signing_status, deactivate_account, discover_current_session_verification_methods,
     download_joined_room_keys_from_backup, download_room_key_from_backup, enable_key_backup,
     ensure_device_display_name, has_inbound_group_session,
-    incoming_verification_request_protection_counters, late_decryption_report_stream,
-    map_backup_state_to_desktop, map_cross_signing_status_to_desktop,
-    map_identity_reset_auth_type_to_desktop, map_sdk_sas_emojis_to_desktop,
-    mismatch_sas_verification, observe_duplicate_key_upload_errors,
+    incoming_verification_request_protection_counters, is_native_matrix_session,
+    late_decryption_report_stream, map_backup_state_to_desktop,
+    map_cross_signing_status_to_desktop, map_identity_reset_auth_type_to_desktop,
+    map_sdk_sas_emojis_to_desktop, mismatch_sas_verification, observe_duplicate_key_upload_errors,
     observe_incoming_verification_requests, recover_e2ee, recover_e2ee_blocking,
     reported_duplicate_one_time_key_upload, request_device_verification, request_late_decryption,
     request_own_user_sas_verification, request_room_key_for_event, reset_identity,
     restore_key_backup, room_key_receive_diagnostics, room_key_rotation_reason,
-    room_key_withheld_codes, room_key_withheld_stream, start_own_user_sas_verification,
-    start_sas_verification, write_recovery_key_material,
+    room_key_withheld_codes, room_key_withheld_stream, sign_out_devices,
+    start_own_user_sas_verification, start_sas_verification, write_recovery_key_material,
 };
 
 pub use matrix_sdk_base::crypto::IncomingVerificationRequestProtectionCounters;

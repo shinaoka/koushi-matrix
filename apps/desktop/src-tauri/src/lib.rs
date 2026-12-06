@@ -1847,6 +1847,7 @@ pub fn run() {
             commands::account::load_account_management_capabilities,
             commands::account::change_password,
             commands::account::deactivate_account,
+            commands::account::sign_out_other_sessions,
             commands::account::submit_account_management_uia,
             commands::account::load_account_notifications,
             commands::account::load_contact_security,

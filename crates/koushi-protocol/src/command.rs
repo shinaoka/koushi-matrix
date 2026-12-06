@@ -104,6 +104,7 @@ impl CoreCommand {
                 | AccountCommand::LoadAccountManagementCapabilities { request_id }
                 | AccountCommand::ChangePassword { request_id, .. }
                 | AccountCommand::DeactivateAccount { request_id, .. }
+                | AccountCommand::SignOutOtherSessions { request_id, .. }
                 | AccountCommand::SubmitAccountManagementUia { request_id, .. }
                 | AccountCommand::AccountNotifications { request_id, .. }
                 | AccountCommand::ContactSecurity { request_id, .. }

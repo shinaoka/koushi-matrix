@@ -5,7 +5,11 @@ use wiremock::{
     matchers::{method, path},
 };
 
-use super::{MatrixClientSession, resolve_active_session_account_management_url};
+use super::{
+    AccountManagementDestination, MatrixClientSession,
+    resolve_active_session_account_management_destination,
+    resolve_active_session_account_management_url,
+};
 use koushi_state::{SessionAuthenticationMethod, SessionInfo};
 
 async fn password_session(server: &MatrixMockServer) -> MatrixClientSession {
@@ -285,5 +289,88 @@ async fn oauth_session_uses_public_server_metadata_devices_list_action() {
     assert!(
         destination.contains("org.matrix.sessions_list"),
         "{destination}"
+    );
+}
+
+#[tokio::test]
+async fn native_sign_out_destination_is_absent_only_when_the_server_names_no_service() {
+    for response in [
+        ResponseTemplate::new(404),
+        ResponseTemplate::new(200).set_body_json(json!({
+            "m.homeserver": { "base_url": "https://matrix.example.test" }
+        })),
+    ] {
+        let server = MatrixMockServer::new().await;
+        // A homeserver without OAuth answers the metadata request with the
+        // spec's unrecognized-endpoint error, as Tuwunel does.
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex(r"/auth_metadata$"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+                "errcode": "M_UNRECOGNIZED",
+                "error": "Unrecognized request"
+            })))
+            .mount(server.server())
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/.well-known/matrix/client"))
+            .respond_with(response)
+            .expect(1)
+            .mount(server.server())
+            .await;
+
+        assert_eq!(
+            resolve_active_session_account_management_destination(&password_session(&server).await)
+                .await,
+            AccountManagementDestination::Absent
+        );
+    }
+}
+
+#[tokio::test]
+async fn native_sign_out_destination_stays_unresolved_on_failure_or_unusable_service() {
+    for response in [
+        ResponseTemplate::new(500),
+        ResponseTemplate::new(200).set_body_string("not-json"),
+        ResponseTemplate::new(200).set_body_json(json!({ "m.authentication": {} })),
+        ResponseTemplate::new(200).set_body_json(json!({
+            "org.matrix.msc2965.authentication": { "account": "javascript:alert(1)" }
+        })),
+    ] {
+        let server = MatrixMockServer::new().await;
+        Mock::given(method("GET"))
+            .and(path("/.well-known/matrix/client"))
+            .respond_with(response)
+            .expect(1)
+            .mount(server.server())
+            .await;
+
+        assert_eq!(
+            resolve_active_session_account_management_destination(&password_session(&server).await)
+                .await,
+            AccountManagementDestination::Unresolved
+        );
+    }
+}
+
+#[tokio::test]
+async fn native_sign_out_destination_is_unresolved_when_oauth_metadata_exists() {
+    let server = MatrixMockServer::new().await;
+    // Metadata without an account-management URI still means an OAuth server
+    // owns the account, so the native fallback must not be offered.
+    Mock::given(method("GET"))
+        .and(wiremock::matchers::path_regex(r"/auth_metadata$"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(server.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/.well-known/matrix/client"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(server.server())
+        .await;
+
+    assert_eq!(
+        resolve_active_session_account_management_destination(&password_session(&server).await)
+            .await,
+        AccountManagementDestination::Unresolved
     );
 }

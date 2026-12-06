@@ -398,6 +398,7 @@ fn account_command_requires_ready_session(command: &AccountCommand) -> bool {
             | AccountCommand::LoadAccountManagementCapabilities { .. }
             | AccountCommand::ChangePassword { .. }
             | AccountCommand::DeactivateAccount { .. }
+            | AccountCommand::SignOutOtherSessions { .. }
             | AccountCommand::SubmitAccountManagementUia { .. }
             | AccountCommand::AccountNotifications { .. }
             | AccountCommand::ContactSecurity {

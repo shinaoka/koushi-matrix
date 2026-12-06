@@ -106,7 +106,7 @@ pub(crate) fn handle_account_management_auth_submitted(
 pub(crate) fn handle_account_management_capabilities_load_requested(
     state: &mut AppState,
 ) -> Vec<AppEffect> {
-    state.account_management_capabilities = AccountManagementCapabilities::default();
+    reset_loaded_account_management_capabilities(state);
     vec![AppEffect::EmitUiEvent(
         UiEvent::AccountManagementCapabilitiesChanged,
     )]
@@ -134,13 +134,51 @@ pub(crate) fn handle_account_management_capabilities_loaded(
 pub(crate) fn handle_account_management_capabilities_load_failed(
     state: &mut AppState,
 ) -> Vec<AppEffect> {
-    state.account_management_capabilities = AccountManagementCapabilities::default();
+    reset_loaded_account_management_capabilities(state);
+    vec![AppEffect::EmitUiEvent(
+        UiEvent::AccountManagementCapabilitiesChanged,
+    )]
+}
+
+pub(crate) fn handle_other_sessions_sign_out_availability_resolved(
+    state: &mut AppState,
+    info: crate::state::SessionInfo,
+    available: bool,
+) -> Vec<AppEffect> {
+    let capability = if available {
+        CapabilityState::Enabled
+    } else {
+        CapabilityState::Disabled
+    };
+    if !matches!(&state.session, crate::state::SessionState::Ready(active) if active == &info)
+        || state
+            .account_management_capabilities
+            .sign_out_other_sessions
+            == capability
+    {
+        return Vec::new();
+    }
+    state
+        .account_management_capabilities
+        .sign_out_other_sessions = capability;
     vec![AppEffect::EmitUiEvent(
         UiEvent::AccountManagementCapabilitiesChanged,
     )]
 }
 
 // --- Private helpers ---
+
+/// #2304: `sign_out_other_sessions` is resolved with the active session's
+/// account-management destination, not by the capability load, so a reload
+/// keeps it.
+fn reset_loaded_account_management_capabilities(state: &mut AppState) {
+    state.account_management_capabilities = AccountManagementCapabilities {
+        sign_out_other_sessions: state
+            .account_management_capabilities
+            .sign_out_other_sessions,
+        ..AccountManagementCapabilities::default()
+    };
+}
 
 fn account_management_matches(
     state: &AccountManagementState,

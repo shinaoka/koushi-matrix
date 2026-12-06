@@ -1354,6 +1354,22 @@ export type MessageId =
   | "ownSessions.none"
   | "ownSessions.notChecked"
   | "ownSessions.signOutHint"
+  | "ownSessions.explainInKoushi"
+  | "ownSessions.explainOtherClient"
+  | "ownSessions.signOutHintInKoushi"
+  | "ownSessions.signOutHintOtherClient"
+  | "ownSessions.signOut"
+  | "ownSessions.signOutUnverified"
+  | "ownSessions.signOutTitle"
+  | "ownSessions.signOutIntro"
+  | "ownSessions.signOutList"
+  | "ownSessions.signOutConsequence"
+  | "ownSessions.signOutPassword"
+  | "ownSessions.signOutAction"
+  | "ownSessions.signOutWorking"
+  | "ownSessions.signOutWrongPassword"
+  | "ownSessions.signOutUnsupported"
+  | "ownSessions.signOutRateLimited"
   | "settings.manageAccountHint"
   | "settings.changePassword"
   | "settings.changePasswordLabel"
@@ -3932,6 +3948,22 @@ const en: Catalog = {
   "ownSessions.none": "No other sessions are signed in to this account.",
   "ownSessions.notChecked": "Koushi has not checked this account's sessions yet.",
   "ownSessions.signOutHint": "Koushi checks this list at sign-in and at most once every 24 hours. To sign out a session, use Manage account & devices.",
+  "ownSessions.explainInKoushi": "If a session is yours, verify it from that session. If you don't recognize it, sign it out in Settings → Sessions.",
+  "ownSessions.explainOtherClient": "If a session is yours, verify it from that session. If you don't recognize it, sign it out from another Matrix client.",
+  "ownSessions.signOutHintInKoushi": "Koushi checks this list at sign-in, at most once every 24 hours, and right after you sign sessions out.",
+  "ownSessions.signOutHintOtherClient": "Koushi checks this list at sign-in and at most once every 24 hours. To sign out a session, use another Matrix client.",
+  "ownSessions.signOut": "Sign out",
+  "ownSessions.signOutUnverified": "Sign out all unverified sessions ({count})",
+  "ownSessions.signOutTitle": "Sign out sessions of {userId}?",
+  "ownSessions.signOutIntro": "These sessions will be signed out ({count}):",
+  "ownSessions.signOutList": "Sessions to sign out",
+  "ownSessions.signOutConsequence": "Anything still using these sessions, such as another device or an agent or script, will need to sign in again. This session stays signed in.",
+  "ownSessions.signOutPassword": "Enter your password to continue",
+  "ownSessions.signOutAction": "Sign out sessions",
+  "ownSessions.signOutWorking": "Signing out sessions…",
+  "ownSessions.signOutWrongPassword": "Incorrect password. No session was signed out.",
+  "ownSessions.signOutUnsupported": "These sessions can't be signed out here. The list may have changed, or the server needs a step Koushi can't complete. Reopen Sessions and try again, or use another Matrix client.",
+  "ownSessions.signOutRateLimited": "The server is limiting requests. Wait a moment and try again.",
   "settings.manageAccountHint": "Opens this server's account and device management page in your browser.",
   "settings.changePassword": "Change password",
   "settings.changePasswordLabel": "New password",
@@ -6398,6 +6430,22 @@ const ja: Catalog = {
   "ownSessions.none": "このアカウントにサインインしている他のセッションはありません。",
   "ownSessions.notChecked": "Koushi はまだこのアカウントのセッションを確認していません。",
   "ownSessions.signOutHint": "Koushi はこの一覧をサインイン時と、最大 24 時間に 1 回確認します。セッションをサインアウトするには「アカウントとデバイスを管理」を使ってください。",
+  "ownSessions.explainInKoushi": "自分のセッションであれば、そのセッションから検証してください。心当たりがない場合は「設定 → セッション」からサインアウトしてください。",
+  "ownSessions.explainOtherClient": "自分のセッションであれば、そのセッションから検証してください。心当たりがない場合は、別の Matrix クライアントからサインアウトしてください。",
+  "ownSessions.signOutHintInKoushi": "Koushi はこの一覧をサインイン時、最大 24 時間に 1 回、およびセッションをサインアウトした直後に確認します。",
+  "ownSessions.signOutHintOtherClient": "Koushi はこの一覧をサインイン時と、最大 24 時間に 1 回確認します。セッションをサインアウトするには、別の Matrix クライアントを使ってください。",
+  "ownSessions.signOut": "サインアウト",
+  "ownSessions.signOutUnverified": "未検証のセッションをすべてサインアウト（{count} 件）",
+  "ownSessions.signOutTitle": "{userId} のセッションをサインアウトしますか？",
+  "ownSessions.signOutIntro": "次のセッションをサインアウトします（{count} 件）:",
+  "ownSessions.signOutList": "サインアウトするセッション",
+  "ownSessions.signOutConsequence": "これらのセッションを使っている他の端末やエージェント、スクリプトは、再度サインインが必要になります。このセッションはサインインしたままです。",
+  "ownSessions.signOutPassword": "続行するにはパスワードを入力してください",
+  "ownSessions.signOutAction": "サインアウトする",
+  "ownSessions.signOutWorking": "セッションをサインアウトしています…",
+  "ownSessions.signOutWrongPassword": "パスワードが正しくありません。セッションはサインアウトされていません。",
+  "ownSessions.signOutUnsupported": "これらのセッションはここではサインアウトできません。一覧が変わったか、Koushi では完了できない手順をサーバーが求めています。「セッション」を開き直して再度お試しいただくか、別の Matrix クライアントを使ってください。",
+  "ownSessions.signOutRateLimited": "サーバーがリクエストを制限しています。しばらく待ってから再度お試しください。",
   "settings.manageAccountHint": "このサーバーのアカウントとデバイスの管理ページをブラウザで開きます。",
   "settings.changePassword": "パスワードを変更",
   "settings.changePasswordLabel": "新しいパスワード",

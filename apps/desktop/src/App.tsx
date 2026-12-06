@@ -138,7 +138,7 @@ import {
 import { writeClipboardText } from "./components/timeline/TimelineMessageBody";
 import { SenderDeviceAdvisoryDialog } from "./components/timeline/SenderDeviceAdvisoryDialog";
 import { StartDirectMessageDialog } from "./components/StartDirectMessageDialog";
-import { webSearchUrl } from "./domain/externalLinks";
+import { toExternalHttpUrl, webSearchUrl } from "./domain/externalLinks";
 import {
   type ContextMenuActionId,
   type ContextMenuItem
@@ -341,7 +341,7 @@ import type { NotificationDeliveryActions } from "./components/user-settings/Not
 import type { ContactSecurityActions } from "./components/ContactSecurityDetails";
 import type { HistoryExportControls } from "./components/HistoryExportDialog";
 import { historyExportLabels } from "./domain/historyExportLabels";
-import { UnverifiedOwnSessionsDialog } from "./components/ownSessions";
+import { UnverifiedOwnSessionsDialog, ownSessionsSignOutRoute } from "./components/ownSessions";
 import type { SettingsCategoryId } from "./domain/settingsNavigation";
 import type {
   SpaceInviteAvailabilityReason,
@@ -3700,6 +3700,10 @@ function AccountContent({
 
   async function changePassword(newPassword: string) {
     await settleCommand(api.changePassword(newPassword));
+  }
+
+  async function signOutOtherSessions(deviceIds: string[], password: string) {
+    await settleCommand(api.signOutOtherSessions(deviceIds, password));
   }
 
   async function deactivateAccount(eraseData: boolean, password: string) {
@@ -8458,6 +8462,9 @@ function AccountContent({
           onChangePassword={(newPassword) => {
             runInBackground(changePassword(newPassword));
           }}
+          onSignOutOtherSessions={(deviceIds, password) => {
+            runInBackground(signOutOtherSessions(deviceIds, password));
+          }}
           onDeactivateAccount={(eraseData, password) => {
             runInBackground(deactivateAccount(eraseData, password));
           }}
@@ -8782,6 +8789,10 @@ function AccountContent({
             homeserver={session.homeserver}
             alert={alert}
             devices={trust.devices}
+            signOutRoute={ownSessionsSignOutRoute(
+              toExternalHttpUrl(snapshot.state.domain.account_management_url) !== null,
+              snapshot.state.domain.account_management_capabilities.sign_out_other_sessions.kind
+            )}
             onLater={dismiss}
             onReview={() => {
               dismiss();

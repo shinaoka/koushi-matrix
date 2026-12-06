@@ -5552,9 +5552,11 @@ stateDiagram-v2
 - Account Settings renders **Manage account & devices** only while available,
   in Account management and in the current Session action row above Other
   sessions. Both open the same server-owned destination in the system browser.
-  Koushi has no remote-device rename or sign-out state machine; the server
-  destination owns those operations. Current-device diagnostics/name repair and
-  explicit rejected-provisional-device cleanup remain local.
+  Koushi has no remote-device rename state machine. Signing out other sessions
+  belongs to the server destination whenever one is available; only a native
+  Matrix session without a destination signs them out in Koushi (see
+  **Sign out other sessions** below, #2304). Current-device diagnostics/name
+  repair and explicit rejected-provisional-device cleanup remain local.
 - Own-session check (#1505) is a read-only inventory, not a management surface.
   After promotion and proven sync connectivity, the AccountActor loads the
   encrypted per-account last-check time and arms one timer: due at once when the
@@ -5571,7 +5573,8 @@ stateDiagram-v2
   when the current session is verified and at least one other session is not
   verified; otherwise it clears the alert. `UnverifiedOwnSessionsAlertDismissed`
   clears only the alert. The popup names the account and points to Settings →
-  Sessions and **Manage account & devices**; it never signs sessions out.
+  Sessions, and to **Manage account & devices** only while that destination is
+  available; it never signs sessions out itself.
 
 Shared UIA and local account operations:
 
@@ -5608,6 +5611,43 @@ stateDiagram-v2
   native Matrix (password/UIA) sessions, as in Element X. OAuth/MAS accounts
   deactivate through the server's account-management page, so the GUI hides
   its deactivation entry point.
+- Sign out other sessions (#2304) is the shared-UIA operation
+  `SignOutOtherSessions`. Koushi deliberately goes beyond Element X here (it
+  has no native device sign-out) for servers such as Tuwunel that offer no
+  account-management page, following Element Web's `/delete_devices` flow but
+  answering only the password stage.
+- Availability is Rust-owned. Destination discovery settles as `Present`,
+  `Absent`, or `Unresolved`; `Absent` requires the authorization-server
+  metadata request to report the endpoint unimplemented and the well-known
+  client document to be missing (404) or to name no authentication service.
+  Every failure, timeout, or unusable named service is `Unresolved`. With the
+  destination, the account actor reduces
+  `OtherSessionsSignOutAvailabilityResolved { info, available }`, where
+  `available` is true only for `Absent` on a native Matrix (password or SSO
+  login) session. The reducer accepts it only for the exact `Ready` session and
+  stores it as `AccountManagementCapabilities.sign_out_other_sessions`; capability
+  reloads keep it and session teardown clears it. Settings → Sessions renders
+  per-session **Sign out** and **Sign out all unverified sessions** only while it
+  is `Enabled`; the popup and hint name Settings → Sessions, the server
+  destination, or another Matrix client according to the same facts.
+- `AccountCommand::SignOutOtherSessions` carries Device IDs from the
+  Rust-projected list and the password collected by the confirmation dialog;
+  neither enters reducer state, and its `Debug` shows only the ID count. Before
+  any request the actor re-checks availability for the current session and
+  rejects with `Failed`/`Unsupported` an empty list, the active session's own
+  Device ID, or any ID outside the last settled own-session inventory, then
+  deduplicates. It calls `/delete_devices` without auth; on a UIA challenge
+  whose flows include exactly `[m.login.password]` it retries once with the
+  password and the challenge session, as deactivation does. A challenge
+  without that flow ends in `Failed`/`Unsupported` without sending the
+  password; a second challenge ends in `Failed`/`Forbidden`. Without a password
+  the `AwaitingUia` path applies and the validated IDs stay in the actor's
+  pending UIA entry, which logout and account switch clear. Rate limiting maps
+  to `RateLimited` and transport failure to `Network`. The endpoint is one
+  request, so there is no partial success.
+- Success reduces `AccountManagementSucceeded` and makes the own-session check
+  due at once, aborting any in-flight check first, so the device list and alert
+  are replaced only by a fresh server inventory, never edited optimistically.
 
 Soft-logout re-authentication (MSC2697):
 

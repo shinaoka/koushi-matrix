@@ -24,6 +24,9 @@ pub(super) struct OwnSessionCheck {
     pub(super) key_id: Option<SessionKeyId>,
     pub(super) timer: Option<executor::JoinHandle<()>>,
     pub(super) task: Option<executor::JoinHandle<()>>,
+    /// #2304: the other (non-current) Device IDs of the last settled
+    /// inventory, the only targets other-session sign-out accepts.
+    pub(super) other_device_ids: Option<std::collections::BTreeSet<String>>,
 }
 
 impl AccountActor {
@@ -100,6 +103,14 @@ impl AccountActor {
                 // a missed one.
                 let _ = self.store.save_own_session_last_checked_at(&key_id, now_ms);
                 self.arm_own_session_check(own_session_check_due_at_ms(Some(now_ms)));
+                self.own_session_check.other_device_ids = Some(
+                    inventory
+                        .devices
+                        .iter()
+                        .filter(|device| !device.is_current)
+                        .map(|device| device.device_id.clone())
+                        .collect(),
+                );
                 self.send_actions(vec![AppAction::OwnSessionsChecked {
                     devices: inventory.devices,
                     current_session_verified: inventory.current_session_verified,
@@ -112,6 +123,19 @@ impl AccountActor {
         }
     }
 
+    /// #2304: make the check due at once, replacing any in-flight check so
+    /// its stale completion cannot leave the schedule without a task.
+    pub(super) fn request_own_session_check_now(&mut self) {
+        if self.own_session_check.key_id.is_none() {
+            return;
+        }
+        if let Some(task) = self.own_session_check.task.take() {
+            task.abort();
+        }
+        let now_ms = self.session_check_now_ms();
+        self.arm_own_session_check(now_ms);
+    }
+
     pub(super) fn retire_own_session_check(&mut self) {
         if let Some(task) = self.own_session_check.timer.take() {
             task.abort();
@@ -120,6 +144,7 @@ impl AccountActor {
             task.abort();
         }
         self.own_session_check.key_id = None;
+        self.own_session_check.other_device_ids = None;
         self.own_session_check.generation = self.own_session_check.generation.wrapping_add(1);
     }
 }

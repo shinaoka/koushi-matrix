@@ -923,7 +923,7 @@ failure retains the session and keyed persistence for retry. A separately
 confirmed local-only escape is allowed only from that failed state and must say
 that the remote device may remain. Raw Device IDs, UIAA sessions, tokens,
 passwords, and SDK errors stay inside Rust. Remote account/device management is
-not a Koushi surface: after promotion, an AccountActor-owned task resolves one
+delegated to the server wherever the server offers it: after promotion, an AccountActor-owned task resolves one
 optional destination for the exact active session. OAuth uses public SDK server
 metadata plus its devices-list account action; non-OAuth sessions use the active
 homeserver's well-known client metadata. Only HTTP(S) destinations cross into
@@ -931,8 +931,10 @@ AppState, and replacement, authentication lock, trust quarantine, logout, or
 switch invalidates them. The one read-only exception is the own-session check:
 at most once every 24 hours per account (and at the first sign-in), the
 AccountActor reads the account's own session list so Settings can show other
-sessions and a popup can warn about unverified ones; signing them out stays
-with the server destination.
+sessions and a popup can warn about unverified ones. Signing them out stays
+with the server destination; only a native Matrix session whose server offers
+no destination signs other sessions out in Koushi, through the shared password
+UIA operation, never the current session (#2304).
 Login discovery never owns this active-session capability. Ambiguous legacy
 `M_UNKNOWN_TOKEN` and generic `M_NOT_FOUND` errors are not
 proof of target-device absence and therefore remain retryable. Starting a new
