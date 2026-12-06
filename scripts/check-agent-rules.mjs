@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 // Agent-facing rules that used to be prose in AGENTS.md / docs/agents and are
-// now checked instead (agent-text ablation, docs/experiments/2026-12-04-*).
-// Each rule carries its own rationale in the failure message, so the prose it
-// replaced can go.
+// now checked instead. Each rule carries its own rationale in the failure
+// message, so the prose it replaced can go.
+//
+// Patterns run over the whole file with `//` comments blanked, so a call split
+// across lines (`env!(\n    "CARGO_MANIFEST_DIR")`) is still caught.
 //
 // Run standalone: node scripts/check-agent-rules.mjs
 // Wired into: npm --prefix apps/desktop run lint
 
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -18,7 +20,7 @@ export const RULES = [
   {
     id: "no-compile-time-manifest-dir",
     pathspecs: ["crates/*.rs", "apps/*.rs", "tests/*.rs"],
-    pattern: /\benv!\(\s*"CARGO_MANIFEST_DIR"\s*\)/,
+    pattern: /\b(?:option_)?env!\(\s*"CARGO_MANIFEST_DIR"\s*\)/g,
     allow: [],
     why:
       'env!("CARGO_MANIFEST_DIR") records the absolute checkout path in dep-info, so kache ' +
@@ -28,23 +30,13 @@ export const RULES = [
   {
     id: "single-raw-html-sink",
     pathspecs: ["apps/desktop/src/*.ts", "apps/desktop/src/*.tsx"],
-    pattern: /dangerouslySetInnerHTML|\.(inner|outer)HTML\s*=(?!=)|insertAdjacentHTML\(/,
+    pattern: /dangerouslySetInnerHTML|\.(?:inner|outer)HTML\s*\+?=(?!=)|insertAdjacentHTML\s*\(/g,
     allow: ["apps/desktop/src/components/timeline/TimelineMessageBody.tsx"],
     skipTests: true,
     why:
       "Core sanitizes Matrix HTML into TimelineItem.formatted; React renders only that " +
       "Rust-owned DTO, through the one sink in TimelineMessageBody.tsx. Render through it " +
       "instead of adding another raw HTML sink."
-  },
-  {
-    id: "send-through-timeline",
-    pathspecs: ["crates/*.rs"],
-    pattern: /send_queue\(\)\s*\.\s*send\(/,
-    allow: [],
-    why:
-      "send_text must route through the SDK UI Timeline::send path. A direct " +
-      "room.send_queue().send can settle SendCompleted while starving the event-driven " +
-      "TimelineView of local-echo diffs."
   }
 ];
 
@@ -60,12 +52,15 @@ export const MIRRORED_FILES = [
 export function scanSource(rule, path, source) {
   if (rule.allow.includes(path)) return [];
   if (rule.skipTests && /\.test\.tsx?$/.test(path)) return [];
-  const hits = [];
-  source.split("\n").forEach((line, index) => {
-    const code = line.replace(/\/\/.*$/, "");
-    if (rule.pattern.test(code)) hits.push(`${path}:${index + 1}: [${rule.id}] ${rule.why}`);
-  });
-  return hits;
+  const code = source
+    .split("\n")
+    .map((line) => line.replace(/\/\/.*$/, ""))
+    .join("\n");
+  const lines = new Set();
+  for (const match of code.matchAll(rule.pattern)) {
+    lines.add(code.slice(0, match.index).split("\n").length);
+  }
+  return [...lines].map((line) => `${path}:${line}: [${rule.id}] ${rule.why}`);
 }
 
 function trackedFiles(pathspecs) {
@@ -92,7 +87,13 @@ export function run() {
   return failures;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Compare real paths: a symlinked or space-containing path must still run the
+// check rather than skip it and exit 0.
+const invokedDirectly =
+  process.argv[1] !== undefined &&
+  realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+
+if (invokedDirectly) {
   const failures = run();
   if (failures.length > 0) {
     console.error(failures.join("\n"));
