@@ -63,7 +63,7 @@ impl AccountActor {
     }
 
     pub(super) async fn stop_active_session_account_management_discovery(&mut self) {
-        self.other_sessions_sign_out_available = false;
+        self.other_sessions_sign_out_auth = None;
         self.account_management_discovery_generation =
             self.account_management_discovery_generation.wrapping_add(1);
         if let Some(task) = self.account_management_discovery_task.take() {
@@ -87,12 +87,14 @@ impl AccountActor {
         if let Some(task) = self.account_management_discovery_task.take() {
             let _ = task.await;
         }
-        let available = destination == koushi_sdk::AccountManagementDestination::Absent
-            && self
-                .session
-                .as_deref()
-                .is_some_and(koushi_sdk::is_native_matrix_session);
-        self.other_sessions_sign_out_available = available;
+        let auth = (destination == koushi_sdk::AccountManagementDestination::Absent)
+            .then(|| {
+                self.session
+                    .as_deref()
+                    .and_then(koushi_sdk::other_sessions_sign_out_auth)
+            })
+            .flatten();
+        self.other_sessions_sign_out_auth = auth;
         self.send_actions(vec![
             AppAction::ActiveSessionAccountManagementUrlResolved {
                 info: info.clone(),
@@ -100,14 +102,16 @@ impl AccountActor {
                     .into_url()
                     .map(koushi_state::AccountManagementUrl::from_validated),
             },
-            AppAction::OtherSessionsSignOutAvailabilityResolved { info, available },
+            AppAction::OtherSessionsSignOutAvailabilityResolved { info, auth },
         ])
         .await;
     }
 
-    /// #2304: sign out other sessions of a native Matrix account whose server
-    /// offers no account-management destination. Targets must come from the
-    /// last settled own-session inventory and never include this session.
+    /// #2304 / #2307: sign out other sessions of an eligible Matrix account
+    /// whose server offers no account-management destination. Targets must
+    /// come from the last settled own-session inventory and never include this
+    /// session. Sessions created without a password (SSO / token) go straight
+    /// to `/delete_devices` and never ask for a password UIA prompt.
     pub(super) async fn handle_sign_out_other_sessions(
         &mut self,
         request_id: RequestId,
@@ -125,7 +129,9 @@ impl AccountActor {
             .await;
             return;
         };
-        let Some(device_ids) = self.validated_sign_out_targets(&session, device_ids) else {
+        let Some((auth_capability, device_ids)) =
+            self.validated_sign_out_targets(&session, device_ids)
+        else {
             self.project_account_management_failure(
                 request_id,
                 operation,
@@ -136,6 +142,14 @@ impl AccountActor {
             )
             .await;
             return;
+        };
+
+        let password = match auth_capability {
+            koushi_state::OtherSessionsSignOutAuth::Password => password,
+            koushi_state::OtherSessionsSignOutAuth::NoPassword => {
+                drop(password);
+                None
+            }
         };
 
         let mut result = koushi_sdk::sign_out_devices(&session, &device_ids, None, None).await;
@@ -196,7 +210,9 @@ impl AccountActor {
                 session: uiaa_session,
                 password_stage,
             }) => {
-                if !password_stage {
+                if auth_capability != koushi_state::OtherSessionsSignOutAuth::Password
+                    || !password_stage
+                {
                     self.project_account_management_failure(
                         request_id,
                         operation,
@@ -239,15 +255,17 @@ impl AccountActor {
         }
     }
 
-    /// The deduplicated targets, or `None` when the request must be refused
-    /// before any server call: sign-out unavailable for this session, an
-    /// empty list, the current session, or an ID outside the last inventory.
+    /// The session's settled sign-out auth capability and deduplicated
+    /// targets, or `None` when the request must be refused before any server
+    /// call: sign-out unavailable for this session, an empty list, the current
+    /// session, or an ID outside the last inventory.
     fn validated_sign_out_targets(
         &self,
         session: &koushi_sdk::MatrixClientSession,
         device_ids: Vec<String>,
-    ) -> Option<Vec<String>> {
-        if !self.other_sessions_sign_out_available || device_ids.is_empty() {
+    ) -> Option<(koushi_state::OtherSessionsSignOutAuth, Vec<String>)> {
+        let auth_capability = self.other_sessions_sign_out_auth?;
+        if device_ids.is_empty() {
             return None;
         }
         let inventory = self.own_session_check.other_device_ids.as_ref()?;
@@ -259,7 +277,7 @@ impl AccountActor {
         {
             return None;
         }
-        Some(targets.into_iter().collect())
+        Some((auth_capability, targets.into_iter().collect()))
     }
 
     async fn finish_other_sessions_sign_out(&mut self, flow_id: u64) {
@@ -608,7 +626,9 @@ impl AccountActor {
         };
         // Availability may have been lost (trust demotion, rediscovery)
         // while the challenge was pending.
-        if !self.other_sessions_sign_out_available {
+        if self.other_sessions_sign_out_auth
+            != Some(koushi_state::OtherSessionsSignOutAuth::Password)
+        {
             drop(auth);
             self.project_account_management_failure(
                 flow_request_id,

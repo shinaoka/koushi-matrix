@@ -1375,6 +1375,7 @@ export const zhHant: Catalog = {
   "ownSessions.signOutList": "要登出的工作階段",
   "ownSessions.signOutConsequence": "仍在使用這些工作階段的其他裝置、代理程式或指令碼需要重新登入。目前的工作階段會保持登入。",
   "ownSessions.signOutPassword": "輸入密碼以繼續",
+  "ownSessions.signOutNoPassword": "此工作階段不需要輸入密碼。",
   "ownSessions.signOutAction": "登出工作階段",
   "ownSessions.signOutWorking": "正在登出工作階段…",
   "ownSessions.signOutWrongPassword": "密碼不正確。沒有工作階段被登出。",

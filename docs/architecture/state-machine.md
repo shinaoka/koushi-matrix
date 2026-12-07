@@ -5616,31 +5616,42 @@ stateDiagram-v2
   has no native device sign-out) for servers such as Tuwunel that offer no
   account-management page, following Element Web's `/delete_devices` flow but
   answering only the password stage.
-- Availability is Rust-owned. Destination discovery settles as `Present`,
-  `Absent`, or `Unresolved`; `Absent` requires the authorization-server
-  metadata request to report the endpoint unimplemented and the well-known
-  client document to be missing (404) or to name no authentication service.
-  Every failure, timeout, or unusable named service is `Unresolved`. With the
-  destination, the account actor reduces
-  `OtherSessionsSignOutAvailabilityResolved { info, available }`, where
-  `available` is true only for `Absent` on a native Matrix (password or SSO
-  login) session. The reducer accepts it only for the exact `Ready` session and
-  stores it as `AccountManagementCapabilities.sign_out_other_sessions`; capability
-  reloads keep it and session teardown clears it. Settings → Sessions renders
-  per-session **Sign out** and **Sign out all unverified sessions** only while it
-  is `Enabled`; the popup and hint name Settings → Sessions, the server
-  destination, or another Matrix client according to the same facts.
+- Availability and auth capability are Rust-owned (#2304 / #2307). Destination
+  discovery settles as `Present`, `Absent`, or `Unresolved`; `Absent` requires
+  the authorization-server metadata request to report the endpoint unimplemented
+  and the well-known client document to be missing (404) or to name no
+  authentication service. Every failure, timeout, or unusable named service is
+  `Unresolved`. With the destination, the account actor reduces
+  `OtherSessionsSignOutAvailabilityResolved { info, auth }`, where `auth` is
+  `Some(OtherSessionsSignOutAuth::Password)` for `Absent` on a native Matrix
+  session with password capability (password login or legacy unknown native
+  session), `Some(OtherSessionsSignOutAuth::NoPassword)` for `Absent` on a
+  native Matrix session created without a password (SSO or token login), and
+  `None` otherwise (server destination present/unresolved or delegated OAuth).
+  The reducer accepts it only for the exact `Ready` session and stores it as
+  `AccountManagementCapabilities.sign_out_other_sessions` (`Unknown`,
+  `Enabled { auth }`, or `Disabled`); capability reloads keep it and session
+  teardown clears it. Settings → Sessions renders per-session **Sign out** and
+  **Sign out all unverified sessions** only while it is `Enabled`, collects a
+  password only when `auth` is `Password`, and explains that no password is
+  needed when `auth` is `NoPassword`. The popup and hint name Settings →
+  Sessions, the server destination, or another Matrix client according to the
+  same facts.
 - `AccountCommand::SignOutOtherSessions` carries Device IDs from the
-  Rust-projected list and the password collected by the confirmation dialog;
-  neither enters reducer state, and its `Debug` shows only the ID count. Before
-  any request the actor re-checks availability for the current session and
-  rejects with `Failed`/`Unsupported` an empty list, the active session's own
-  Device ID, or any ID outside the last settled own-session inventory, then
-  deduplicates. It calls `/delete_devices` without auth; on a UIA challenge
-  whose flows include exactly `[m.login.password]` it retries once with the
-  password and the challenge session, as deactivation does. A challenge
-  without that flow ends in `Failed`/`Unsupported` without sending the
-  password; a second challenge ends in `Failed`/`Forbidden`. Without a password
+  Rust-projected list and the optional password collected by the confirmation
+  dialog; neither enters reducer state, and its `Debug` shows only the ID count.
+  Before any request the actor re-checks the settled auth capability for the
+  current session and rejects with `Failed`/`Unsupported` an empty list, the
+  active session's own Device ID, or any ID outside the last settled own-session
+  inventory, then deduplicates. It calls `/delete_devices` without auth. When
+  the session's settled capability is `NoPassword` (SSO/token-only), any
+  supplied password is dropped, `200 OK` succeeds directly, and any unexpected
+  UIA challenge ends in `Failed`/`Unsupported` without emitting `AwaitingUia`.
+  When the capability is `Password`, on a UIA challenge whose flows include
+  exactly `[m.login.password]` it retries once with the password and the
+  challenge session, as deactivation does; a challenge without that flow ends in
+  `Failed`/`Unsupported` without sending the password; a second challenge ends
+  in `Failed`/`Forbidden`. Without a password on a `Password`-capable session
   the `AwaitingUia` path applies and the validated IDs stay in the actor's
   pending UIA entry, which logout and account switch clear. Rate limiting maps
   to `RateLimited` and transport failure to `Network`. The endpoint is one

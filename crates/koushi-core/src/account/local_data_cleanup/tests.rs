@@ -531,7 +531,7 @@ async fn reset_local_data_clears_current_account_persistence_and_signs_out_local
         account_hydration_task: None,
         account_management_discovery_task: None,
         account_management_discovery_generation: 0,
-        other_sessions_sign_out_available: false,
+        other_sessions_sign_out_auth: None,
         account_hydration_generation: 0,
         composer_draft_leases: Arc::new(ComposerDraftLeaseRegistry::new()),
         next_incoming_verification_sequence: INCOMING_VERIFICATION_FLOW_ID_BASE,

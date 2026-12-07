@@ -143,12 +143,11 @@ pub(crate) fn handle_account_management_capabilities_load_failed(
 pub(crate) fn handle_other_sessions_sign_out_availability_resolved(
     state: &mut AppState,
     info: crate::state::SessionInfo,
-    available: bool,
+    auth: Option<crate::state::OtherSessionsSignOutAuth>,
 ) -> Vec<AppEffect> {
-    let capability = if available {
-        CapabilityState::Enabled
-    } else {
-        CapabilityState::Disabled
+    let capability = match auth {
+        Some(auth) => crate::state::OtherSessionsSignOutCapability::Enabled { auth },
+        None => crate::state::OtherSessionsSignOutCapability::Disabled,
     };
     if !matches!(&state.session, crate::state::SessionState::Ready(active) if active == &info)
         || state

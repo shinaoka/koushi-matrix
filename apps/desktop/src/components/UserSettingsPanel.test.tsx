@@ -1864,6 +1864,81 @@ describe("UserSettingsPanel", () => {
     expect(markup).not.toContain("Rename device");
   });
 
+  test("does not show a password field in Settings -> Sessions for an SSO session (#2307)", () => {
+    const onSignOutOtherSessions = vi.fn();
+    render(
+      <UserSettingsPanel
+        initialCategory="sessions"
+        currentSession={{
+          homeserver: "https://matrix.example.invalid",
+          user_id: "@demo-user:example.invalid",
+          device_id: "CURRENTSSO"
+        }}
+        currentSessionStatus={{
+          status: "ready",
+          request_id: 1,
+          details: {
+            device_display_name: "Koushi SSO",
+            device_id: "CURRENTSSO",
+            authentication_method: "sso",
+            sync_state: "running",
+            is_cross_signed_by_owner: true,
+            own_identity_verification: "verified",
+            key_backup: "ready",
+            verification: "verified",
+            checked_at_ms: 1_722_000_000_000
+          }
+        }}
+        e2eeTrust={{
+          ...idleE2eeTrust,
+          devices: [
+            {
+              user_id: "@demo-user:example.invalid",
+              device_id: "CURRENTSSO",
+              trust_level: "verified",
+              display_name: "Koushi SSO",
+              last_seen_ts: 5_000,
+              is_current: true
+            },
+            {
+              user_id: "@demo-user:example.invalid",
+              device_id: "STALEOTHER",
+              trust_level: "unverified",
+              display_name: "Old session",
+              last_seen_ts: 1_000,
+              is_current: false
+            }
+          ]
+        }}
+        localEncryption={{ kind: "healthy" }}
+        platform="linux"
+        accountManagement={idleAccountManagement}
+        accountManagementCapabilities={{
+          change_password: { kind: "disabled" },
+          deactivate_account: { kind: "disabled" },
+          sign_out_other_sessions: { kind: "enabled", auth: "noPassword" }
+        }}
+        savedSessions={[]}
+        profile={profile}
+        settings={settings}
+        {...handlers}
+        onSignOutOtherSessions={onSignOutOtherSessions}
+      />
+    );
+
+    fireEvent.click(screen.getByTestId("own-session-sign-out"));
+    expect(screen.getByTestId("sign-out-own-sessions-dialog")).toBeTruthy();
+    expect(screen.queryByTestId("sign-out-own-sessions-password")).toBeNull();
+    expect(screen.getByTestId("sign-out-own-sessions-no-password").textContent).toBe(
+      "No password is needed for this session."
+    );
+    const confirm = screen.getByTestId("sign-out-own-sessions-confirm") as HTMLButtonElement;
+    expect(confirm.disabled).toBe(false);
+    fireEvent.click(confirm);
+    expect(onSignOutOtherSessions).toHaveBeenCalledTimes(1);
+    expect(onSignOutOtherSessions).toHaveBeenCalledWith(["STALEOTHER"]);
+  });
+
   test("renders UIA password prompt when account management awaits UIA", () => {
     const onSubmitAccountManagementUia = vi.fn();
     const markup = renderToStaticMarkup(

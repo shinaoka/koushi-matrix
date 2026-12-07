@@ -748,12 +748,38 @@ pub enum CapabilityState {
     Disabled,
 }
 
+/// #2307: how Koushi authenticates `/delete_devices` for an eligible session
+/// when the server offers no account-management destination.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OtherSessionsSignOutAuth {
+    /// Session can answer a password UIA flow (password login, or a legacy
+    /// native Matrix session whose login method was not recorded).
+    Password,
+    /// Session has no password (SSO or token login); goes straight to
+    /// `/delete_devices` without collecting a password or prompting for UIA.
+    NoPassword,
+}
+
+/// #2304 / #2307: Rust-owned availability and authentication capability for
+/// signing out other sessions inside Koushi.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum OtherSessionsSignOutCapability {
+    #[default]
+    Unknown,
+    Enabled {
+        auth: OtherSessionsSignOutAuth,
+    },
+    Disabled,
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AccountManagementCapabilities {
     pub change_password: CapabilityState,
     pub deactivate_account: CapabilityState,
     #[serde(default)]
-    pub sign_out_other_sessions: CapabilityState,
+    pub sign_out_other_sessions: OtherSessionsSignOutCapability,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

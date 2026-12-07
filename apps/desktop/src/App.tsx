@@ -3702,7 +3702,7 @@ function AccountContent({
     await settleCommand(api.changePassword(newPassword));
   }
 
-  async function signOutOtherSessions(deviceIds: string[], password: string) {
+  async function signOutOtherSessions(deviceIds: string[], password?: string) {
     await settleCommand(api.signOutOtherSessions(deviceIds, password));
   }
 

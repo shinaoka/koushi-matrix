@@ -131,6 +131,7 @@ it("collects the password, dispatches the targets, and closes on success", () =>
     <SignOutOwnSessionsDialog
       userId="@user:example.invalid"
       targets={targets}
+      auth="password"
       accountManagement={idle}
       onCancel={onCancel}
       onSignOut={onSignOut}
@@ -149,6 +150,7 @@ it("collects the password, dispatches the targets, and closes on success", () =>
     <SignOutOwnSessionsDialog
       userId="@user:example.invalid"
       targets={targets}
+      auth="password"
       accountManagement={{ kind: "working", request_id: 3, operation: "signOutOtherSessions" }}
       onCancel={onCancel}
       onSignOut={onSignOut}
@@ -159,6 +161,7 @@ it("collects the password, dispatches the targets, and closes on success", () =>
     <SignOutOwnSessionsDialog
       userId="@user:example.invalid"
       targets={targets}
+      auth="password"
       accountManagement={{ kind: "failed", request_id: 3, operation: "signOutOtherSessions", failureKind: "forbidden" }}
       onCancel={onCancel}
       onSignOut={onSignOut}
@@ -177,7 +180,46 @@ it("collects the password, dispatches the targets, and closes on success", () =>
     <SignOutOwnSessionsDialog
       userId="@user:example.invalid"
       targets={targets}
+      auth="password"
       accountManagement={{ kind: "succeeded", request_id: 4, operation: "signOutOtherSessions" }}
+      onCancel={onCancel}
+      onSignOut={onSignOut}
+    />
+  );
+  expect(onCancel).toHaveBeenCalledTimes(1);
+});
+
+it("signs out without showing a password field when auth capability is noPassword (#2307)", () => {
+  const onSignOut = vi.fn();
+  const onCancel = vi.fn();
+  const targets = [devices[3], devices[2]];
+  const idle: AccountManagementState = { kind: "idle" };
+  const { rerender } = render(
+    <SignOutOwnSessionsDialog
+      userId="@user:example.invalid"
+      targets={targets}
+      auth="noPassword"
+      accountManagement={idle}
+      onCancel={onCancel}
+      onSignOut={onSignOut}
+    />
+  );
+  const dialog = screen.getByRole("dialog");
+  expect(screen.queryByTestId("sign-out-own-sessions-password")).toBeNull();
+  expect(screen.getByTestId("sign-out-own-sessions-no-password").textContent).toBe(
+    "No password is needed for this session."
+  );
+  const confirm = within(dialog).getByRole("button", { name: "Sign out sessions" });
+  expect((confirm as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(confirm);
+  expect(onSignOut).toHaveBeenCalledWith(["NEW", "OLD"]);
+
+  rerender(
+    <SignOutOwnSessionsDialog
+      userId="@user:example.invalid"
+      targets={targets}
+      auth="noPassword"
+      accountManagement={{ kind: "succeeded", request_id: 1, operation: "signOutOtherSessions" }}
       onCancel={onCancel}
       onSignOut={onSignOut}
     />
@@ -197,6 +239,7 @@ it("ignores a terminal state left by an earlier sign-out", () => {
     <SignOutOwnSessionsDialog
       userId="@user:example.invalid"
       targets={[devices[2]]}
+      auth="password"
       accountManagement={earlier}
       onCancel={onCancel}
       onSignOut={onSignOut}
@@ -212,6 +255,7 @@ it("ignores a terminal state left by an earlier sign-out", () => {
     <SignOutOwnSessionsDialog
       userId="@user:example.invalid"
       targets={[devices[2]]}
+      auth="password"
       accountManagement={earlier}
       onCancel={onCancel}
       onSignOut={onSignOut}

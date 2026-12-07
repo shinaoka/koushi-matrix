@@ -1365,6 +1365,7 @@ export type MessageId =
   | "ownSessions.signOutList"
   | "ownSessions.signOutConsequence"
   | "ownSessions.signOutPassword"
+  | "ownSessions.signOutNoPassword"
   | "ownSessions.signOutAction"
   | "ownSessions.signOutWorking"
   | "ownSessions.signOutWrongPassword"
@@ -3959,6 +3960,7 @@ const en: Catalog = {
   "ownSessions.signOutList": "Sessions to sign out",
   "ownSessions.signOutConsequence": "Anything still using these sessions, such as another device or an agent or script, will need to sign in again. This session stays signed in.",
   "ownSessions.signOutPassword": "Enter your password to continue",
+  "ownSessions.signOutNoPassword": "No password is needed for this session.",
   "ownSessions.signOutAction": "Sign out sessions",
   "ownSessions.signOutWorking": "Signing out sessions…",
   "ownSessions.signOutWrongPassword": "Incorrect password. No session was signed out.",
@@ -6441,6 +6443,7 @@ const ja: Catalog = {
   "ownSessions.signOutList": "サインアウトするセッション",
   "ownSessions.signOutConsequence": "これらのセッションを使っている他の端末やエージェント、スクリプトは、再度サインインが必要になります。このセッションはサインインしたままです。",
   "ownSessions.signOutPassword": "続行するにはパスワードを入力してください",
+  "ownSessions.signOutNoPassword": "このセッションではパスワードの入力は不要です。",
   "ownSessions.signOutAction": "サインアウトする",
   "ownSessions.signOutWorking": "セッションをサインアウトしています…",
   "ownSessions.signOutWrongPassword": "パスワードが正しくありません。セッションはサインアウトされていません。",

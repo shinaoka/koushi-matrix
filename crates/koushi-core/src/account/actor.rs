@@ -1513,10 +1513,10 @@ pub struct AccountActor {
     /// aborted whenever the promoted session is no longer usable.
     pub(super) account_management_discovery_task: Option<crate::executor::JoinHandle<()>>,
     pub(super) account_management_discovery_generation: u64,
-    /// #2304: true only after discovery settled for the current session as a
-    /// native Matrix session whose server offers no destination. Re-checked
-    /// before every other-session sign-out request.
-    pub(super) other_sessions_sign_out_available: bool,
+    /// #2304 / #2307: settled auth capability for in-app sign-out of other
+    /// sessions when the server offers no account-management destination.
+    /// Re-checked before every other-session sign-out request.
+    pub(super) other_sessions_sign_out_auth: Option<koushi_state::OtherSessionsSignOutAuth>,
     /// Incremented whenever optional account hydration is invalidated.
     pub(super) account_hydration_generation: u64,
     /// Synthetic flow id sequence for SDK-originated verification requests.
@@ -1812,7 +1812,7 @@ impl AccountActor {
             account_hydration_task: None,
             account_management_discovery_task: None,
             account_management_discovery_generation: 0,
-            other_sessions_sign_out_available: false,
+            other_sessions_sign_out_auth: None,
             account_hydration_generation: 0,
             next_incoming_verification_sequence: INCOMING_VERIFICATION_FLOW_ID_BASE,
             pending_crawler_notification: None,

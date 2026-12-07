@@ -932,9 +932,11 @@ switch invalidates them. The one read-only exception is the own-session check:
 at most once every 24 hours per account (and at the first sign-in), the
 AccountActor reads the account's own session list so Settings can show other
 sessions and a popup can warn about unverified ones. Signing them out stays
-with the server destination; only a native Matrix session whose server offers
-no destination signs other sessions out in Koushi, through the shared password
-UIA operation, never the current session (#2304).
+with the server destination; only an eligible Matrix session whose server offers
+no destination signs other sessions out in Koushi, routing from the session's
+auth capability (the shared password UIA operation when password-capable, or a
+direct `/delete_devices` call with no password prompt for SSO/token-only
+sessions), never the current session (#2304 / #2307).
 Login discovery never owns this active-session capability. Ambiguous legacy
 `M_UNKNOWN_TOKEN` and generic `M_NOT_FOUND` errors are not
 proof of target-device absence and therefore remain retryable. Starting a new

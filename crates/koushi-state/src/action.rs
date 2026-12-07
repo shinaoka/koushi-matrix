@@ -112,12 +112,12 @@ pub enum AppAction {
         info: SessionInfo,
         url: Option<crate::state::AccountManagementUrl>,
     },
-    /// #2304: whether the exact active session may sign out its other
-    /// sessions in Koushi: a native Matrix session whose server settled as
-    /// offering no account-management destination.
+    /// #2304 / #2307: whether and how the exact active session may sign out
+    /// its other sessions in Koushi when the server settled as offering no
+    /// account-management destination.
     OtherSessionsSignOutAvailabilityResolved {
         info: SessionInfo,
-        available: bool,
+        auth: Option<crate::state::OtherSessionsSignOutAuth>,
     },
     AccountManagementRequested {
         request_id: u64,

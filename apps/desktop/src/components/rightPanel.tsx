@@ -452,7 +452,7 @@ export function ContextualRightPanel({
   notificationPermission?: NotificationPermission;
   contactSecurityActions?: ContactSecurityActions;
   onDeactivateAccount?: (eraseData: boolean, password: string) => void;
-  onSignOutOtherSessions?: (deviceIds: string[], password: string) => void;
+  onSignOutOtherSessions?: (deviceIds: string[], password?: string) => void;
   onSubmitAccountManagementUia?: (flowId: number, password: string) => void;
   onStartCrawlRoom?: (roomId: string) => void;
   onStopCrawlRoom?: (roomId: string) => void;

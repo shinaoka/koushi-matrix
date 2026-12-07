@@ -1375,6 +1375,7 @@ export const ko: Catalog = {
   "ownSessions.signOutList": "로그아웃할 세션",
   "ownSessions.signOutConsequence": "이 세션을 사용 중인 다른 기기나 에이전트, 스크립트는 다시 로그인해야 합니다. 현재 세션은 로그인 상태로 유지됩니다.",
   "ownSessions.signOutPassword": "계속하려면 비밀번호를 입력하세요",
+  "ownSessions.signOutNoPassword": "이 세션에서는 비밀번호가 필요하지 않습니다.",
   "ownSessions.signOutAction": "세션 로그아웃",
   "ownSessions.signOutWorking": "세션에서 로그아웃하는 중…",
   "ownSessions.signOutWrongPassword": "비밀번호가 올바르지 않습니다. 로그아웃된 세션이 없습니다.",

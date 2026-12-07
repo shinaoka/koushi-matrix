@@ -330,7 +330,8 @@
           "kind": "unknown"
         },
         "sign_out_other_sessions": {
-          "kind": "unknown"
+          "auth": "noPassword",
+          "kind": "enabled"
         }
       },
       "account_management_url": "https://account.example.invalid/devices",

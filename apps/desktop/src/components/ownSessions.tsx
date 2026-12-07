@@ -8,6 +8,7 @@ import type {
   AuthFailureKind,
   DeviceTrustLevel,
   DeviceTrustSummary,
+  OtherSessionsSignOutAuth,
   UnverifiedOwnSessionsAlert
 } from "../domain/types";
 import { type MessageId, t } from "../i18n/messages";
@@ -142,10 +143,12 @@ export function OtherOwnSessionsList({
   );
 }
 
-function signOutFailureText(kind: AuthFailureKind): string {
+function signOutFailureText(kind: AuthFailureKind, needsPassword: boolean): string {
   switch (kind) {
     case "forbidden":
-      return t("ownSessions.signOutWrongPassword");
+      return needsPassword
+        ? t("ownSessions.signOutWrongPassword")
+        : t("ownSessions.signOutUnsupported");
     case "unsupported":
       return t("ownSessions.signOutUnsupported");
     case "rateLimited":
@@ -156,23 +159,29 @@ function signOutFailureText(kind: AuthFailureKind): string {
 }
 
 /**
- * #2304: confirm signing out other sessions and collect the account password,
- * which the core uses to answer the server's password challenge. The Device
- * IDs come from the Rust-projected list; the core re-validates them.
+ * #2304 / #2307: confirm signing out other sessions. When Rust reports the
+ * session has password capability (`auth === "password"`), collect the account
+ * password up front for the server's password challenge; when the session has
+ * no password (`auth === "noPassword"`, SSO/token login), skip the password
+ * field and go straight to `/delete_devices`. The Device IDs come from the
+ * Rust-projected list; the core re-validates them.
  */
 export function SignOutOwnSessionsDialog({
   userId,
   targets,
+  auth,
   accountManagement,
   onCancel,
   onSignOut
 }: {
   userId: string;
   targets: readonly DeviceTrustSummary[];
+  auth: OtherSessionsSignOutAuth;
   accountManagement: AccountManagementState;
   onCancel: () => void;
-  onSignOut: (deviceIds: string[], password: string) => void;
+  onSignOut: (deviceIds: string[], password?: string) => void;
 }) {
+  const needsPassword = auth === "password";
   const passwordRef = useRef<HTMLInputElement>(null);
   const [hasPassword, setHasPassword] = useState(false);
   // The request id the store held when this dialog last submitted. Only a
@@ -220,17 +229,25 @@ export function SignOutOwnSessionsDialog({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const password = passwordRef.current?.value ?? "";
-    if (!password || pending) {
+    if (pending) {
       return;
     }
-    setHasPassword(false);
-    setFieldGeneration((generation) => generation + 1);
+    if (needsPassword) {
+      const password = passwordRef.current?.value ?? "";
+      if (!password) {
+        return;
+      }
+      setHasPassword(false);
+      setFieldGeneration((generation) => generation + 1);
+      setBaselineRequestId(currentRequestId);
+      onSignOut(
+        targets.map((device) => device.device_id),
+        password
+      );
+      return;
+    }
     setBaselineRequestId(currentRequestId);
-    onSignOut(
-      targets.map((device) => device.device_id),
-      password
-    );
+    onSignOut(targets.map((device) => device.device_id));
   }
 
   const [lastFailure, setLastFailure] = useState<AuthFailureKind | null>(null);
@@ -264,18 +281,24 @@ export function SignOutOwnSessionsDialog({
           ))}
         </ul>
         <p>{t("ownSessions.signOutConsequence")}</p>
-        <label className="profile-settings-field">
-          <span>{t("ownSessions.signOutPassword")}</span>
-          <SecureImeTextField
-            key={fieldGeneration}
-            ref={passwordRef}
-            autoComplete="current-password"
-            autoFocus
-            disabled={pending}
-            onInput={() => setHasPassword(Boolean(passwordRef.current?.value))}
-            data-testid="sign-out-own-sessions-password"
-          />
-        </label>
+        {needsPassword ? (
+          <label className="profile-settings-field">
+            <span>{t("ownSessions.signOutPassword")}</span>
+            <SecureImeTextField
+              key={fieldGeneration}
+              ref={passwordRef}
+              autoComplete="current-password"
+              autoFocus
+              disabled={pending}
+              onInput={() => setHasPassword(Boolean(passwordRef.current?.value))}
+              data-testid="sign-out-own-sessions-password"
+            />
+          </label>
+        ) : (
+          <p data-testid="sign-out-own-sessions-no-password">
+            {t("ownSessions.signOutNoPassword")}
+          </p>
+        )}
         {working ? (
           <p className="settings-status-text" role="status">
             {t("ownSessions.signOutWorking")}
@@ -283,7 +306,7 @@ export function SignOutOwnSessionsDialog({
         ) : null}
         {lastFailure ? (
           <p className="settings-status-text" role="alert" data-testid="sign-out-own-sessions-error">
-            {signOutFailureText(lastFailure)}
+            {signOutFailureText(lastFailure, needsPassword)}
           </p>
         ) : null}
         <div className="dialog-actions">
@@ -293,7 +316,7 @@ export function SignOutOwnSessionsDialog({
           <button
             type="submit"
             className="dialog-button danger"
-            disabled={!hasPassword || pending}
+            disabled={(needsPassword && !hasPassword) || pending}
             data-testid="sign-out-own-sessions-confirm"
           >
             {t("ownSessions.signOutAction")}
