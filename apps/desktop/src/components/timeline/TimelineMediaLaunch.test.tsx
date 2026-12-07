@@ -1,25 +1,46 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { TimelineItem } from "../../domain/coreEvents";
 import type { TimelineMediaDownloadState } from "../../domain/types";
 import { t } from "../../i18n/messages";
 import { TimelineMediaAttachment } from "./TimelineMedia";
+import { MarkdownDocumentOpenerContext } from "./MarkdownDocumentContext";
 
 // #2317: the Images panel opens a non-image tile by launching the timeline's
 // own card, which runs the action a click on the card would take for its kind.
 
 const readDownloadedText = vi.fn<(sourceRef: string) => Promise<string>>();
+
+const readDownloadedMarkdown = vi.fn<(sourceRef: string) => Promise<unknown>>();
+const readDownloadedPdf = vi.fn<(sourceRef: string) => Promise<Uint8Array>>();
 vi.mock("../../backend/linkMediaRuntime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../backend/linkMediaRuntime")>()),
-  readDownloadedText: (sourceRef: string) => readDownloadedText(sourceRef)
+  readDownloadedText: (sourceRef: string) => readDownloadedText(sourceRef),
+  readDownloadedMarkdown: (sourceRef: string) => readDownloadedMarkdown(sourceRef),
+  readDownloadedPdf: (sourceRef: string) => readDownloadedPdf(sourceRef)
+}));
+
+// Same pdf.js stand-in as TimelineFilePdf.test.tsx: jsdom has no canvas.
+vi.mock("./pdfRenderer", () => ({
+  openPdf: vi.fn(async () => ({
+    numPages: 1,
+    renderPage: () => ({
+      done: Promise.resolve({ degraded: false, scale: 1 }),
+      cancel: () => undefined
+    }),
+    destroy: async () => undefined
+  })),
+  renderPdfThumbnail: vi.fn(async () => ({ dataUrl: "data:image/png;base64,AAAA", degraded: false }))
 }));
 
 afterEach(() => {
   cleanup();
   readDownloadedText.mockReset();
+  readDownloadedMarkdown.mockReset();
+  readDownloadedPdf.mockReset();
 });
 
 function media(
@@ -39,9 +60,10 @@ function media(
   };
 }
 
+const READY_REF = "download/1234567890123456/6543210987654321";
 const ready = (mime: string): TimelineMediaDownloadState => ({
   kind: "ready",
-  source_ref: "download/1234567890123456/6543210987654321",
+  source_ref: READY_REF,
   width: null,
   height: null,
   mime_type: mime
@@ -49,12 +71,14 @@ const ready = (mime: string): TimelineMediaDownloadState => ({
 
 function launchCard(
   item: NonNullable<TimelineItem["media"]>,
-  downloadState: TimelineMediaDownloadState | undefined
+  downloadState: TimelineMediaDownloadState | undefined,
+  openMarkdown: ((document: unknown) => void) | null = null
 ) {
   const onDownload = vi.fn();
   const onSaveMediaFile = vi.fn(async () => undefined);
   const onSettled = vi.fn();
   const element = (state: TimelineMediaDownloadState | undefined) => (
+    <MarkdownDocumentOpenerContext.Provider value={openMarkdown as never}>
     <TimelineMediaAttachment
       media={item}
       progress={null}
@@ -67,6 +91,7 @@ function launchCard(
       viewerEntry={null}
       launch={{ onSettled }}
     />
+    </MarkdownDocumentOpenerContext.Provider>
   );
   const view = render(element(downloadState));
   return { onDownload, onSaveMediaFile, onSettled, rerender: (s: TimelineMediaDownloadState) => view.rerender(element(s)) };
@@ -103,5 +128,86 @@ describe("launched attachment card", () => {
   it("does not request a download again after a failure", () => {
     const card = launchCard(media("a.zip", "application/zip"), { kind: "failed", failure_kind: "network" as never });
     expect(card.onDownload).not.toHaveBeenCalled();
+  });
+
+  it("calls onSettled exactly once on the zip path", async () => {
+    const card = launchCard(media("a.zip", "application/zip"), { kind: "notRequested" });
+    card.rerender(ready("application/zip"));
+    await waitFor(() => expect(card.onSettled).toHaveBeenCalledTimes(1));
+    // Closing afterwards must not settle a second time.
+    fireEvent.click(screen.getByRole("button", { name: t("action.close", { title: "a.zip" }) }));
+    expect(card.onSaveMediaFile).toHaveBeenCalledTimes(1);
+    expect(card.onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it("closing mid-download opens no save dialog when the file lands later", async () => {
+    const card = launchCard(media("a.zip", "application/zip"), { kind: "notRequested" });
+    card.rerender({ kind: "pending", progress: null });
+    fireEvent.click(screen.getByRole("button", { name: t("action.close", { title: "a.zip" }) }));
+    expect(card.onSettled).toHaveBeenCalledTimes(1);
+    card.rerender(ready("application/zip"));
+    await Promise.resolve();
+    expect(card.onSaveMediaFile).not.toHaveBeenCalled();
+    expect(card.onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it("closing mid-download opens no PDF dialog when the file lands later", async () => {
+    readDownloadedPdf.mockResolvedValue(new TextEncoder().encode("%PDF-1.4\n"));
+    const card = launchCard(media("r.pdf", "application/pdf"), { kind: "notRequested" });
+    card.rerender({ kind: "pending", progress: null });
+    fireEvent.click(screen.getByRole("button", { name: t("action.close", { title: "r.pdf" }) }));
+    card.rerender(ready("application/pdf"));
+    await Promise.resolve();
+    expect(document.querySelector(".media-pdf-viewer-dialog")).toBeNull();
+    expect(readDownloadedPdf).not.toHaveBeenCalled();
+    expect(card.onSaveMediaFile).not.toHaveBeenCalled();
+    expect(card.onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it("closing while the text read is in flight opens no dialog when it resolves", async () => {
+    let resolveText: (text: string) => void = () => undefined;
+    readDownloadedText.mockReturnValue(new Promise<string>((resolve) => { resolveText = resolve; }));
+    const card = launchCard(media("notes.txt", "text/plain"), ready("text/plain"));
+    await waitFor(() => expect(readDownloadedText).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: t("action.close", { title: "notes.txt" }) }));
+    resolveText("late text");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(screen.queryAllByText("late text")).toHaveLength(0);
+    expect(card.onSaveMediaFile).not.toHaveBeenCalled();
+    expect(card.onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the PDF viewer for a PDF under the size limit and settles when it closes", async () => {
+    readDownloadedPdf.mockResolvedValue(new TextEncoder().encode("%PDF-1.4\n"));
+    const card = launchCard(media("r.pdf", "application/pdf"), ready("application/pdf"));
+    const dialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(".media-pdf-viewer-dialog");
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    expect(card.onSaveMediaFile).not.toHaveBeenCalled();
+    expect(card.onSettled).not.toHaveBeenCalled();
+    const close = dialog.querySelector<HTMLButtonElement>(
+      `button[aria-label="${t("action.close", { title: "r.pdf" })}"]`
+    );
+    expect(close).not.toBeNull();
+    fireEvent.click(close as HTMLButtonElement);
+    expect(card.onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it("hands a Markdown document to the right panel, then settles once", async () => {
+    readDownloadedMarkdown.mockResolvedValue({
+      html: "<h1>Plan</h1>",
+      plain_text: "Plan",
+      code_blocks: []
+    });
+    const openMarkdown = vi.fn();
+    const card = launchCard(media("plan.md", "text/markdown"), ready("text/markdown"), openMarkdown);
+    await waitFor(() => expect(card.onSettled).toHaveBeenCalledTimes(1));
+    expect(openMarkdown).toHaveBeenCalledTimes(1);
+    expect(openMarkdown.mock.calls[0]?.[0]).toMatchObject({ filename: "plan.md" });
+    expect(readDownloadedMarkdown).toHaveBeenCalledWith(READY_REF);
+    expect(card.onSaveMediaFile).not.toHaveBeenCalled();
   });
 });
