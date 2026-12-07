@@ -245,7 +245,7 @@ export function UserSettingsPanel({
   onRetryRuntimeAlert?: (kind: RuntimeAlert["kind"]) => void;
   onChangePassword: (newPassword: string) => void;
   onDeactivateAccount: (eraseData: boolean, password: string) => void;
-  onSignOutOtherSessions?: (deviceIds: string[], password: string) => void;
+  onSignOutOtherSessions?: (deviceIds: string[], password?: string) => void;
   onSubmitAccountManagementUia: (flowId: number, password: string) => void;
   onStartCrawlRoom?: (roomId: string) => void;
   onStopCrawlRoom?: (roomId: string) => void;
@@ -265,10 +265,15 @@ export function UserSettingsPanel({
   accountTabs?: readonly AccountTabSummary[];
 }) {
   const [signOutTargets, setSignOutTargets] = useState<DeviceTrustSummary[] | null>(null);
+  const signOutCapability = accountManagementCapabilities.sign_out_other_sessions;
   const signOutRoute = ownSessionsSignOutRoute(
     toExternalHttpUrl(accountManagementUrl) !== null,
-    accountManagementCapabilities.sign_out_other_sessions.kind
+    signOutCapability.kind
   );
+  const signOutAuth =
+    signOutRoute === "koushi" && signOutCapability.kind === "enabled"
+      ? signOutCapability.auth
+      : null;
   const closeSignOutDialog = useCallback(() => setSignOutTargets(null), []);
   const sessionStatusRefreshOwnerRef = useRef<string | null>(null);
   useEffect(() => {
@@ -674,10 +679,11 @@ export function UserSettingsPanel({
               onSignOut={signOutRoute === "koushi" ? setSignOutTargets : undefined}
             />
             <p className="profile-settings-hint">{t(SIGN_OUT_HINT_BY_ROUTE[signOutRoute])}</p>
-            {signOutTargets && currentSession ? (
+            {signOutTargets && currentSession && signOutAuth ? (
               <SignOutOwnSessionsDialog
                 userId={currentSession.user_id}
                 targets={signOutTargets}
+                auth={signOutAuth}
                 accountManagement={accountManagement}
                 onCancel={closeSignOutDialog}
                 onSignOut={onSignOutOtherSessions}

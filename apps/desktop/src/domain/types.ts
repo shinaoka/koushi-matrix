@@ -936,11 +936,18 @@ export type AccountManagementOperation =
   | "deactivateAccount"
   | "signOutOtherSessions";
 
+export type OtherSessionsSignOutAuth = "password" | "noPassword";
+
+export type OtherSessionsSignOutCapability =
+  | { kind: "unknown" }
+  | { kind: "enabled"; auth: OtherSessionsSignOutAuth }
+  | { kind: "disabled" };
+
 export interface AccountManagementCapabilities {
   change_password: CapabilityState;
   deactivate_account: CapabilityState;
-  /** #2304: Rust-resolved; enabled only without a server destination. */
-  sign_out_other_sessions: CapabilityState;
+  /** #2304 / #2307: Rust-resolved; enabled only without a server destination, carrying the session's auth capability. */
+  sign_out_other_sessions: OtherSessionsSignOutCapability;
 }
 
 // Mirrors koushi_state::state::account_notifications (#981).

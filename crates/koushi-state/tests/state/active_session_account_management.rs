@@ -115,7 +115,7 @@ fn authentication_lock_and_trust_quarantine_clear_the_destination() {
     assert_eq!(quarantined.account_management_url, None);
 }
 
-fn sign_out_capability(state: &AppState) -> koushi_state::CapabilityState {
+fn sign_out_capability(state: &AppState) -> koushi_state::OtherSessionsSignOutCapability {
     state
         .account_management_capabilities
         .sign_out_other_sessions
@@ -131,31 +131,33 @@ fn other_sessions_sign_out_is_owned_by_the_exact_active_session() {
     };
     assert_eq!(
         sign_out_capability(&state),
-        koushi_state::CapabilityState::Unknown
+        koushi_state::OtherSessionsSignOutCapability::Unknown
     );
 
     reduce(
         &mut state,
         AppAction::OtherSessionsSignOutAvailabilityResolved {
             info: second.clone(),
-            available: true,
+            auth: Some(koushi_state::OtherSessionsSignOutAuth::Password),
         },
     );
     assert_eq!(
         sign_out_capability(&state),
-        koushi_state::CapabilityState::Unknown
+        koushi_state::OtherSessionsSignOutCapability::Unknown
     );
 
     reduce(
         &mut state,
         AppAction::OtherSessionsSignOutAvailabilityResolved {
             info: first.clone(),
-            available: true,
+            auth: Some(koushi_state::OtherSessionsSignOutAuth::Password),
         },
     );
     assert_eq!(
         sign_out_capability(&state),
-        koushi_state::CapabilityState::Enabled
+        koushi_state::OtherSessionsSignOutCapability::Enabled {
+            auth: koushi_state::OtherSessionsSignOutAuth::Password,
+        }
     );
 
     // Reloading the password/deactivation capabilities keeps it.
@@ -165,7 +167,9 @@ fn other_sessions_sign_out_is_owned_by_the_exact_active_session() {
     );
     assert_eq!(
         sign_out_capability(&state),
-        koushi_state::CapabilityState::Enabled
+        koushi_state::OtherSessionsSignOutCapability::Enabled {
+            auth: koushi_state::OtherSessionsSignOutAuth::Password,
+        }
     );
     reduce(
         &mut state,
@@ -173,19 +177,35 @@ fn other_sessions_sign_out_is_owned_by_the_exact_active_session() {
     );
     assert_eq!(
         sign_out_capability(&state),
-        koushi_state::CapabilityState::Enabled
+        koushi_state::OtherSessionsSignOutCapability::Enabled {
+            auth: koushi_state::OtherSessionsSignOutAuth::Password,
+        }
+    );
+
+    reduce(
+        &mut state,
+        AppAction::OtherSessionsSignOutAvailabilityResolved {
+            info: first.clone(),
+            auth: Some(koushi_state::OtherSessionsSignOutAuth::NoPassword),
+        },
+    );
+    assert_eq!(
+        sign_out_capability(&state),
+        koushi_state::OtherSessionsSignOutCapability::Enabled {
+            auth: koushi_state::OtherSessionsSignOutAuth::NoPassword,
+        }
     );
 
     reduce(
         &mut state,
         AppAction::OtherSessionsSignOutAvailabilityResolved {
             info: first,
-            available: false,
+            auth: None,
         },
     );
     assert_eq!(
         sign_out_capability(&state),
-        koushi_state::CapabilityState::Disabled
+        koushi_state::OtherSessionsSignOutCapability::Disabled
     );
 }
 
@@ -209,13 +229,13 @@ fn session_teardown_clears_other_sessions_sign_out() {
             &mut state,
             AppAction::OtherSessionsSignOutAvailabilityResolved {
                 info: info.clone(),
-                available: true,
+                auth: Some(koushi_state::OtherSessionsSignOutAuth::NoPassword),
             },
         );
         reduce(&mut state, action);
         assert_eq!(
             sign_out_capability(&state),
-            koushi_state::CapabilityState::Unknown
+            koushi_state::OtherSessionsSignOutCapability::Unknown
         );
     }
 }

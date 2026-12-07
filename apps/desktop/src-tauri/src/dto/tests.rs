@@ -1526,6 +1526,11 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
         sync: SyncState::Running,
         ..AppState::default()
     };
+    state
+        .account_management_capabilities
+        .sign_out_other_sessions = koushi_state::OtherSessionsSignOutCapability::Enabled {
+        auth: koushi_state::OtherSessionsSignOutAuth::NoPassword,
+    };
     state.current_session_status = koushi_state::CurrentSessionStatusState::Ready {
         request_id: 369,
         details: koushi_state::CurrentSessionStatusDetails::new(

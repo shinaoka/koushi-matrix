@@ -493,8 +493,8 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
         AppAction::LoginDiscoveryFailed { homeserver, kind } => {
             session::handle_login_discovery_failed(state, homeserver, kind)
         }
-        AppAction::OtherSessionsSignOutAvailabilityResolved { info, available } => {
-            account::handle_other_sessions_sign_out_availability_resolved(state, info, available)
+        AppAction::OtherSessionsSignOutAvailabilityResolved { info, auth } => {
+            account::handle_other_sessions_sign_out_availability_resolved(state, info, auth)
         }
         AppAction::ActiveSessionAccountManagementUrlResolved { info, url } => {
             session::handle_active_session_account_management_url_resolved(state, info, url)

@@ -1375,6 +1375,7 @@ export const zhHans: Catalog = {
   "ownSessions.signOutList": "要登出的会话",
   "ownSessions.signOutConsequence": "仍在使用这些会话的其他设备、代理或脚本需要重新登录。当前会话保持登录。",
   "ownSessions.signOutPassword": "输入密码以继续",
+  "ownSessions.signOutNoPassword": "此会话不需要输入密码。",
   "ownSessions.signOutAction": "登出会话",
   "ownSessions.signOutWorking": "正在登出会话…",
   "ownSessions.signOutWrongPassword": "密码不正确。没有会话被登出。",

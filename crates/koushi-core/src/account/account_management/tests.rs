@@ -9,7 +9,7 @@ use crate::account::{
     test_support::{
         acknowledge_next_verified_projection, consume_initial_unknown_trust_projection,
         delete_devices_bodies_naming, inspect_session_runtime, login_gated_actor, shutdown_and_ack,
-        test_request_id,
+        sso_login_gated_actor, test_request_id,
     },
 };
 
@@ -300,7 +300,7 @@ async fn sign_out_ready_actor(
                 matches!(
                     action,
                     AppAction::OtherSessionsSignOutAvailabilityResolved {
-                        available: true,
+                        auth: Some(koushi_state::OtherSessionsSignOutAuth::Password),
                         ..
                     }
                 )
@@ -593,5 +593,105 @@ async fn successful_sign_out_replaces_an_in_flight_own_session_check() {
             .await
     );
     assert!(generation.await.expect("generation") > before);
+    let _ = handle.send(AccountMessage::Shutdown).await;
+}
+
+/// A promoted SSO session (no password) whose server settled as offering no
+/// destination, with a settled inventory of the given other sessions.
+async fn sso_sign_out_ready_actor(
+    inventory: &[&str],
+) -> (
+    crate::account::actor::AccountActorHandle,
+    mpsc::Receiver<Vec<AppAction>>,
+) {
+    let (handle, mut action_rx) = sso_login_gated_actor().await;
+    consume_initial_unknown_trust_projection(&mut action_rx).await;
+    let (release, result) = oneshot::channel();
+    assert!(
+        handle
+            .send(AccountMessage::ConfigureAccountManagementDiscovery { result })
+            .await
+    );
+    assert!(
+        handle
+            .send(AccountMessage::CurrentDeviceTrustChanged {
+                generation: 2,
+                trust: CurrentDeviceTrustState::Verified,
+            })
+            .await
+    );
+    acknowledge_next_verified_projection(&handle, &mut action_rx).await;
+    release.send(None).expect("discovery waiting");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let actions = action_rx.recv().await.expect("actor alive");
+            if actions.iter().any(|action| {
+                matches!(
+                    action,
+                    AppAction::OtherSessionsSignOutAvailabilityResolved {
+                        auth: Some(koushi_state::OtherSessionsSignOutAuth::NoPassword),
+                        ..
+                    }
+                )
+            }) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("no-password sign-out availability for SSO session");
+    assert!(
+        handle
+            .send(AccountMessage::SeedOwnSessionInventory {
+                other_device_ids: inventory.iter().map(|id| (*id).to_owned()).collect(),
+                in_flight: None,
+            })
+            .await
+    );
+    (handle, action_rx)
+}
+
+#[tokio::test]
+async fn sso_session_signs_out_other_sessions_without_uia_prompt() {
+    let (handle, mut action_rx) = sso_sign_out_ready_actor(&["DIRECT1", "DIRECT2"]).await;
+    assert!(
+        handle
+            .send(sign_out_command(&["DIRECT1", "DIRECT2", "DIRECT1"], None))
+            .await
+    );
+    let outcome = next_account_management_outcome(&mut action_rx).await;
+    assert!(matches!(
+        outcome,
+        AppAction::AccountManagementSucceeded {
+            request_id: 78,
+            operation: koushi_state::AccountManagementOperation::SignOutOtherSessions,
+        }
+    ));
+    let bodies = delete_devices_bodies_naming("DIRECT1");
+    assert_eq!(bodies.len(), 1, "direct /delete_devices with no UIA retry");
+    assert!(bodies[0].get("auth").is_none());
+    assert_eq!(
+        bodies[0]["devices"],
+        serde_json::json!(["DIRECT1", "DIRECT2"])
+    );
+    let _ = handle.send(AccountMessage::Shutdown).await;
+}
+
+#[tokio::test]
+async fn sso_session_never_prompts_for_uia_when_server_challenges() {
+    let (handle, mut action_rx) = sso_sign_out_ready_actor(&["SSOPWCHALLENGE1"]).await;
+    assert!(
+        handle
+            .send(sign_out_command(&["SSOPWCHALLENGE1"], None))
+            .await
+    );
+    let outcome = next_account_management_outcome(&mut action_rx).await;
+    assert!(
+        sign_out_failed(koushi_state::AuthFailureKind::Unsupported)(&outcome),
+        "expected Unsupported without UIA prompt, got {outcome:?}"
+    );
+    let bodies = delete_devices_bodies_naming("SSOPWCHALLENGE1");
+    assert_eq!(bodies.len(), 1);
+    assert!(bodies[0].get("auth").is_none());
     let _ = handle.send(AccountMessage::Shutdown).await;
 }

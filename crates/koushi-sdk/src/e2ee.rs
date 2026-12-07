@@ -2371,14 +2371,36 @@ pub async fn sign_out_devices(
     }
 }
 
-/// #2304: whether the active session authenticates through the native Matrix
-/// API (password or SSO login), the only sessions whose other devices Koushi
-/// signs out itself.
-pub fn is_native_matrix_session(session: &MatrixClientSession) -> bool {
-    matches!(
+/// #2304 / #2307: how Koushi can authenticate `/delete_devices` for the active
+/// session when the server offers no account-management destination.
+///
+/// - `Some(Password)`: native Matrix session logged in with a password (or a
+///   legacy persisted Matrix session whose login method was not recorded).
+/// - `Some(NoPassword)`: native Matrix session created without a password (SSO
+///   or token login); goes straight to `/delete_devices` without asking for a
+///   password.
+/// - `None`: delegated OAuth/MAS session or unauthenticated client; Koushi does
+///   not sign out other devices in-app.
+pub fn other_sessions_sign_out_auth(
+    session: &MatrixClientSession,
+) -> Option<koushi_state::OtherSessionsSignOutAuth> {
+    if !matches!(
         session.client().auth_api(),
         Some(matrix_sdk::AuthApi::Matrix(_))
-    )
+    ) {
+        return None;
+    }
+    match session.info.authentication_method {
+        koushi_state::SessionAuthenticationMethod::Password
+        | koushi_state::SessionAuthenticationMethod::Unknown => {
+            Some(koushi_state::OtherSessionsSignOutAuth::Password)
+        }
+        koushi_state::SessionAuthenticationMethod::Sso
+        | koushi_state::SessionAuthenticationMethod::Token => {
+            Some(koushi_state::OtherSessionsSignOutAuth::NoPassword)
+        }
+        koushi_state::SessionAuthenticationMethod::OAuth => None,
+    }
 }
 
 pub async fn change_password(
