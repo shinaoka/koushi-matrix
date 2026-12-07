@@ -297,6 +297,7 @@ fn serves_the_audio_tokens_the_inline_player_needs() {
         ("ogg", "audio/ogg"),
         ("opus", "audio/ogg"),
         ("m4v", "video/mp4"),
+        ("mov", "video/quicktime"),
     ] {
         assert_eq!(mime_for_token(token), Some(mime), "{token}");
     }

@@ -24,6 +24,7 @@ const MEDIA_DOWNLOAD_MIME_TOKENS: Readonly<Record<string, string>> = {
   "video/mp4": "mp4",
   "video/webm": "webm",
   "video/x-m4v": "m4v",
+  "video/quicktime": "mov",
   // #2096: the inline player's audio types. The list mirrors the protocol's
   // `MIME_TOKENS`; a type without a token keeps the plain download card.
   "audio/mpeg": "mp3",
@@ -36,6 +37,18 @@ const MEDIA_DOWNLOAD_MIME_TOKENS: Readonly<Record<string, string>> = {
   "audio/ogg": "ogg",
   "audio/opus": "opus"
 };
+
+/**
+ * Look up the `koushi-media` protocol token for a MIME type (#2316).
+ * Shared with the timeline card so inline playback and `mediaSourceUrl`
+ * agree on which types the protocol can serve.
+ */
+export function mediaDownloadMimeToken(
+  mimeType: string | null | undefined
+): string | null {
+  const mime = mimeType?.split(";")[0]?.trim().toLowerCase() ?? "";
+  return MEDIA_DOWNLOAD_MIME_TOKENS[mime] ?? null;
+}
 
 /**
  * Build a `koushi-media` URL for a downloaded image (#1619).
@@ -53,8 +66,7 @@ export function renderableMediaDownloadSourceUrl(
   if (!match) {
     return null;
   }
-  const mime = mimeType?.split(";")[0]?.trim().toLowerCase() ?? "";
-  const token = MEDIA_DOWNLOAD_MIME_TOKENS[mime];
+  const token = mediaDownloadMimeToken(mimeType);
   if (!token) {
     return null;
   }

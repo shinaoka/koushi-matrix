@@ -23,7 +23,7 @@ import { useOutsidePressDismissal } from "../popupDismissal";
 import type { MediaTransferProgress, TimelineItem } from "../../domain/coreEvents";
 import type { TimelineMediaDownloadState } from "../../domain/types";
 import { mediaSourceUrl, readDownloadedMarkdown, readDownloadedPdf, readDownloadedText } from "../../backend/linkMediaRuntime";
-import type { MediaSaveNameFacts } from "../../backend/linkMediaPort";
+import { mediaDownloadMimeToken, type MediaSaveNameFacts } from "../../backend/linkMediaPort";
 import type { TimelineTransport } from "./TimelineTransport";
 import { type FileTypeCategory, fileTypeCategory } from "./fileTypeCategory";
 import {
@@ -546,13 +546,19 @@ export function TimelineMediaAttachment({
       onSaveMediaFile
     );
   };
-  // #2096: a player is its own target, so its card background does nothing
+  // #2096/#2316: a player is its own target, so its card background does nothing
   // rather than saving by accident, and its tile's not-ready click only fetches:
-  // the reader who wanted to hear the file is not asked where to write it. A
-  // ready text preview opens what the card would otherwise save; the tile keeps
-  // saving, and nothing happens while the text is still being read (a click
-  // there must not turn into a Save dialog).
-  const playsInline = previewKind === "audio" || previewKind === "video";
+  // the reader who wanted to hear the file is not asked where to write it. Only
+  // types with a `koushi-media` protocol token can mount a player; anything
+  // without one stays a plain download card so its first click takes #709's
+  // save-intent path instead of a silent fetch. A ready text preview opens what
+  // the card would otherwise save; the tile keeps saving, and nothing happens
+  // while the text is still being read (a click there must not turn into a Save
+  // dialog).
+  const inlineMediaMimeType = readyDownload?.mime_type ?? media.mimetype;
+  const playsInline =
+    (previewKind === "audio" || previewKind === "video") &&
+    mediaDownloadMimeToken(inlineMediaMimeType) !== null;
   const cardAction: (() => void) | null = !canDownload
     ? null
     : downloadState?.kind === "pending"
@@ -599,10 +605,7 @@ export function TimelineMediaAttachment({
   // A type the player cannot render has no protocol token, and the empty URL
   // keeps the plain card rather than mounting a <video> that can never load.
   const inlinePlayerUrl = playsInline && readyDownload !== null
-    ? mediaSourceUrl(
-        readyDownload.source_ref,
-        readyDownload.mime_type ?? media.mimetype
-      ) || null
+    ? mediaSourceUrl(readyDownload.source_ref, inlineMediaMimeType) || null
     : null;
   const failed = downloadState?.kind === "failed";
   const tileLabel = failed

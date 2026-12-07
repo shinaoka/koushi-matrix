@@ -24,6 +24,7 @@ const MIME_TOKENS: &[(&str, &str)] = &[
     ("mp4", "video/mp4"),
     ("webm", "video/webm"),
     ("m4v", "video/mp4"),
+    ("mov", "video/quicktime"),
     ("mp3", "audio/mpeg"),
     ("m4a", "audio/mp4"),
     ("aac", "audio/aac"),
