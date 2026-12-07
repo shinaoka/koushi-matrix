@@ -43,7 +43,7 @@ translated app.
 | App Settings → AI assistants (AI アシスタント) | Switch that lets AI assistants on this computer connect; each assistant's five permissions (Read, Send, Attachments, Change messages, Write drafts) as separate per-account grants, with **Remove access**; **Agent accounts**, which marks an account as an agent account so it raises no notifications and adds nothing to the badge count, with an option to hide its tab while it is not selected; **Who an agent answers**, the sender allow-list for `wait_for_mentions`, which holds your signed-in accounts by default and can be narrowed or extended by Matrix user ID; **Register** buttons that run Claude Code's, Codex's, or pi's own registration command; **Create Claude Desktop extension** on macOS and Windows; registration text to copy for every client, including DeepSeek Harness and other MCP clients. See [Connect an AI assistant](ai-assistants.md). |
 | App Settings → Help & About (ヘルプと情報) | Public GitHub repository URL, copy button, and instructions for asking ChatGPT or another AI assistant. |
 | Account Settings → Account (アカウント) | Profile display name and avatar; account management page when provided by the server; change password when supported. **Deactivate account** sits in a separate **Danger zone** (危険な操作) block and is shown only for password-based accounts; accounts managed by an external provider use the account management page instead. |
-| Account Settings → Sessions (セッション) | Homeserver, user ID, device ID/name, verification, cross-signing, backup and local-store information; Sign out of the account named on the button. **Other sessions** lists the account's other sessions (name, ID, verification, last activity) from the last check, which runs at sign-in and at most once every 24 hours; open **Manage account & devices** beside the current session actions to manage them in your browser. The status shown is the last checked result; Koushi re-checks it automatically when the app or account starts and after a connection outage, and the refresh action checks again immediately. |
+| Account Settings → Sessions (セッション) | Homeserver, user ID, device ID/name, verification, cross-signing, backup and local-store information; Sign out of the account named on the button. **Other sessions** lists the account's other sessions (name, ID, verification, last activity) from the last check, which runs at sign-in, at most once every 24 hours, and right after you sign sessions out in Koushi. Open **Manage account & devices** beside the current session actions when your server provides an account-management page; on a native Matrix account whose server has none, **Other sessions** offers **Sign out** per other session and **Sign out all unverified sessions** (with a password confirmation challenge, never targeting the current session). The status shown is the last checked result; Koushi re-checks it automatically when the app or account starts and after a connection outage, and the refresh action checks again immediately. |
 | Account Settings → Notifications (通知) | Three tabs, **OS notifications** first. **OS notifications** (OS通知): desktop notifications, **Show message content in notifications**, sound and badges. **Sent from this device** (この端末から送信): destinations Koushi sends to from this computer (email or WeChat). **Homeserver notifications** (ホームサーバー通知): account-wide notification rules and **Email notifications**, which apply to every device. See [OS notifications](#os-notifications), [Notifications from this device](#notifications-from-this-device), and [Email notifications](#email-notifications). |
 | Account Settings → Security & Privacy (セキュリティとプライバシー) | URL previews in unencrypted/encrypted rooms; sending read receipts and typing notifications. |
 | Account Settings → Encryption (暗号化) | Identity/session verification and trust; secure backup setup, passphrase changes, and replacing the recovery key; recovery; encrypted room-key import/export; local-encryption diagnostics and local-data reset. Actions appear according to the current encryption state. For the order to try when moving in from Element or Element X, see [Migrate from another app](security-and-recovery.md#migrate-from-another-app). |
@@ -156,6 +156,17 @@ This also works for password or SSO sign-ins on servers that advertise modern
 authentication metadata. Servers using the older client well-known account URL
 remain supported. If neither is available, use the server's own account portal;
 Koushi does not guess an address.
+
+When a server provides that page (including OAuth/MAS servers), signing out
+other sessions stays on **Manage account & devices**. On a native Matrix
+account whose server offers no account-management page, **Account Settings →
+Sessions** instead shows **Sign out** on each other session and **Sign out all
+unverified sessions** under **Other sessions**; Koushi asks for your account
+password to answer the server's confirmation (UIA) challenge, never offers to
+sign out the session you are currently using, and re-checks the session list
+afterward. If neither **Manage account & devices** nor those buttons appear — or
+if the server requires a confirmation step other than a password — sign other
+sessions out from another Matrix client.
 
 ## Deactivate your account
 
