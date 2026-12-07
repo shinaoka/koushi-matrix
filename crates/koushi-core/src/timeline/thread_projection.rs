@@ -1154,6 +1154,21 @@ async fn load_thread_root_projection_item(
     load_thread_root_projection_item_from_room(&room, key, own_user_id, activity).await
 }
 
+/// Test seam for the manager's hydration completion: the item and edit id the
+/// out-of-band fetch would hand to `mark_ready`.
+#[cfg(test)]
+pub(super) async fn hydrate_off_window_root_for_test(
+    room: &matrix_sdk::Room,
+    key: &TimelineKey,
+    own_user_id: Option<&matrix_sdk::ruma::UserId>,
+    activity: &ThreadRootProjectionActivity,
+) -> (TimelineItem, Option<String>) {
+    let hydrated = load_thread_root_projection_item_from_room(room, key, own_user_id, activity)
+        .await
+        .expect("the root hydrates");
+    (hydrated.item, hydrated.root_edit_event_id)
+}
+
 async fn load_thread_root_projection_item_from_room(
     room: &matrix_sdk::Room,
     key: &TimelineKey,
@@ -2277,6 +2292,8 @@ impl TimelineActor {
                     self.emit_navigation_if_changed();
                 }
             }
+            // #1634/#1636: a freshly hydrated off-window root has no unread read yet.
+            Box::pin(self.refresh_thread_unread_counts(false)).await;
         }
     }
 }

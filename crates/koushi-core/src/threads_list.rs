@@ -299,6 +299,39 @@ pub(crate) fn window_thread_roots(
 }
 
 impl ThreadRootProjectionService {
+    /// #1634/#1636: active projected roots of `room_id` that the room window does not
+    /// expose (hydrated out of band), as `(root_event_id, signature, latest_sender)`.
+    /// The signature uses the same `latest_event_id:reply_count` shape as
+    /// [`window_thread_roots`].
+    fn off_window_thread_roots(
+        &self,
+        room_id: &str,
+        items: &[koushi_protocol::event::TimelineItem],
+    ) -> Vec<(String, String, Option<String>)> {
+        let in_window = window_thread_roots(items)
+            .into_iter()
+            .map(|(root_event_id, _)| root_event_id)
+            .collect::<HashSet<_>>();
+        self.attempts
+            .iter()
+            .filter(|&((entry_room_id, root_event_id), record)| {
+                entry_room_id == room_id && !record.retired && !in_window.contains(root_event_id)
+            })
+            .map(|((_, root_event_id), record)| {
+                let aggregate = effective_aggregate(record);
+                (
+                    root_event_id.clone(),
+                    format!(
+                        "{}:{}",
+                        aggregate.latest_event_id.as_deref().unwrap_or_default(),
+                        aggregate.reply_count
+                    ),
+                    aggregate.latest_sender,
+                )
+            })
+            .collect()
+    }
+
     /// A confirmed leave ends the lifetime of cached threaded read state.
     /// Ordinary timeline unsubscribe deliberately retains it.
     pub(crate) fn forget_room_attention(&mut self, room_id: &str) {
@@ -318,6 +351,9 @@ impl ThreadRootProjectionService {
         let mut roots = window_thread_roots(items)
             .into_iter()
             .collect::<BTreeMap<_, _>>();
+        for (root_event_id, signature, _) in self.off_window_thread_roots(room_id, items) {
+            roots.entry(root_event_id).or_insert(signature);
+        }
         for ((tracked_room, root_event_id), attention) in &self.thread_unread {
             if tracked_room != room_id || (attention.unread == 0 && attention.highlight == 0) {
                 continue;
@@ -349,18 +385,8 @@ impl ThreadRootProjectionService {
         items: &[koushi_protocol::event::TimelineItem],
         own_user_id: Option<&str>,
     ) -> bool {
-        items.iter().any(|item| {
-            if item.thread_root.is_some() {
-                return false;
-            }
-            let koushi_protocol::event::TimelineItemId::Event { event_id } = &item.id else {
-                return false;
-            };
-            let Some(sender) = item
-                .thread_summary
-                .as_ref()
-                .and_then(|summary| summary.latest_sender.as_deref())
-            else {
+        let awaiting = |event_id: &str, sender: Option<&str>| {
+            let Some(sender) = sender else {
                 return false;
             };
             if Some(sender) == own_user_id {
@@ -368,7 +394,24 @@ impl ThreadRootProjectionService {
             }
             let attention = self.thread_unread_for(room_id, event_id);
             attention.unread == 0 && attention.highlight == 0
-        })
+        };
+        items.iter().any(|item| {
+            if item.thread_root.is_some() {
+                return false;
+            }
+            let koushi_protocol::event::TimelineItemId::Event { event_id } = &item.id else {
+                return false;
+            };
+            awaiting(
+                event_id,
+                item.thread_summary
+                    .as_ref()
+                    .and_then(|summary| summary.latest_sender.as_deref()),
+            )
+        }) || self
+            .off_window_thread_roots(room_id, items)
+            .iter()
+            .any(|(root_event_id, _, sender)| awaiting(root_event_id, sender.as_deref()))
     }
 
     /// #1259: the roots whose room-side summary changed, so the caller can read their
@@ -378,8 +421,13 @@ impl ThreadRootProjectionService {
         room_id: &str,
         items: &[koushi_protocol::event::TimelineItem],
     ) -> Vec<(String, String)> {
+        let off_window = self
+            .off_window_thread_roots(room_id, items)
+            .into_iter()
+            .map(|(root_event_id, signature, _)| (root_event_id, signature));
         window_thread_roots(items)
             .into_iter()
+            .chain(off_window)
             .filter(|(root_event_id, signature)| {
                 self.thread_unread_signatures
                     .get(&(room_id.to_owned(), root_event_id.clone()))

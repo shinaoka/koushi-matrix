@@ -1608,3 +1608,41 @@ fn sender_label_falls_back_to_the_matrix_account_name() {
         Some("builder-bot".to_owned())
     );
 }
+
+/// #1634/#1636: a root hydrated out of band is not in the room window, yet its
+/// unread must still be read and re-read while a foreign reply awaits its receipt.
+#[test]
+fn an_off_window_hydrated_root_with_a_newer_reply_needs_an_unread_refresh() {
+    let mut service = ThreadRootProjectionService::default();
+    let room = "!room:test";
+    let root = "$offwindow-root:test";
+    let activity = ThreadRootProjectionActivity {
+        room_id: room.to_owned(),
+        root_event_id: root.to_owned(),
+        activity_event_id: "$reply:test".to_owned(),
+        activity_timestamp_ms: Some(10),
+        activity_sender: Some("@b:test".to_owned()),
+        activity_sender_label: None,
+        activity_body_preview: None,
+    };
+    assert!(matches!(
+        service.observe(activity),
+        ThreadRootProjectionDecision::StartFetch(_)
+    ));
+    let me = Some("@me:test");
+
+    // The window is empty: the projected root is the only candidate.
+    let candidates = service.roots_needing_unread_refresh(room, &[]);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].0, root);
+    assert_eq!(service.roots_forced_unread_refresh(room, &[]).len(), 1);
+    assert!(service.has_root_awaiting_thread_receipt(room, &[], me));
+
+    // Once read, an unchanged signature is not re-read and a received unread settles it.
+    service.apply_thread_unread(room, root, candidates[0].1.clone(), attention(1, 0));
+    assert!(service.roots_needing_unread_refresh(room, &[]).is_empty());
+    assert!(!service.has_root_awaiting_thread_receipt(room, &[], me));
+    // A zero read for a foreign reply keeps awaiting the receipt.
+    service.apply_thread_unread(room, root, candidates[0].1.clone(), attention(0, 0));
+    assert!(service.has_root_awaiting_thread_receipt(room, &[], me));
+}

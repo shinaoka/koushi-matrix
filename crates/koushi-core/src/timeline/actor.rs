@@ -1491,6 +1491,25 @@ impl TimelineActor {
         if !core_diffs.is_empty() {
             let _ = self.emit_non_sdk_item_sets(core_diffs);
         }
+        // #1634/#1636: an off-window root is drawn from the projection service,
+        // not from `navigation_items`, so its dot only changes through a reprojection.
+        let display_diffs = self.reproject_display_items();
+        if !display_diffs.is_empty() {
+            let batch_id = self.next_batch_id;
+            if super::navigation::emit_items_updated_for_generation(
+                &self.event_tx,
+                &self.timeline_actor_generations,
+                &self.key,
+                self.actor_generation,
+                self.generation,
+                batch_id,
+                display_diffs,
+            )
+            .accepted
+            {
+                self.next_batch_id = TimelineBatchId(batch_id.0 + 1);
+            }
+        }
     }
 
     /// #2080: repaint this thread timeline's root row from the room timeline's
@@ -1515,14 +1534,17 @@ impl TimelineActor {
         }
     }
 
-    fn drain_thread_summary_projection_wakes(&mut self) {
+    /// Returns whether any wake changed a live projected root, so the caller can
+    /// re-read that root's thread unread (#1634/#1636).
+    fn drain_thread_summary_projection_wakes(&mut self) -> bool {
         if self
             .timeline_actor_generations
             .current_generation(&self.key)
             != Some(self.actor_generation)
         {
-            return;
+            return false;
         }
+        let mut applied = false;
         for wake in self
             .thread_summary_projection
             .drain(&mut self.thread_summary_projection_rx)
@@ -1553,6 +1575,7 @@ impl TimelineActor {
             if cleared && current.is_some() || !cleared && current.is_none() {
                 continue;
             }
+            applied = true;
 
             let mut canonical_set = None;
             if let Some(aggregate) = self
@@ -1616,6 +1639,7 @@ impl TimelineActor {
         }
         // A fetched root can display a quote whose original no batch brings.
         self.maybe_hydrate_reply_quotes();
+        applied
     }
 
     pub(super) async fn publish_thread_summary_window_observations(
@@ -2508,7 +2532,9 @@ impl TimelineActor {
                 let pending = std::mem::take(&mut self.pending_auto_key_requests);
                 self.dispatch_auto_key_requests(pending);
             }
-            self.drain_thread_summary_projection_wakes();
+            if self.drain_thread_summary_projection_wakes() {
+                Box::pin(self.refresh_thread_unread_counts(false)).await;
+            }
             let recheck = self.thread_unread_recheck;
             tokio::select! {
                 biased;
@@ -2516,7 +2542,9 @@ impl TimelineActor {
                     if summary_projection.is_err() {
                         break;
                     }
-                    self.drain_thread_summary_projection_wakes();
+                    if self.drain_thread_summary_projection_wakes() {
+                        Box::pin(self.refresh_thread_unread_counts(false)).await;
+                    }
                 }
                 cleanup = self.cleanup_rx.changed() => {
                     if cleanup.is_err() {

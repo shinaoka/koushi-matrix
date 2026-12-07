@@ -1343,7 +1343,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             "refresh room timeline A after thread send",
         )
         .await?;
-        wait_for_room_timeline_thread_summary(
+        let summary_root_item = wait_for_room_timeline_thread_summary(
             &mut conn_a,
             &key_a,
             &refreshed_room_items,
@@ -1387,10 +1387,15 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         println!("thread_delivery=recorded");
 
         // #1259: an unopened thread with a new remote reply must show the chip dot.
+        // The summary wait consumed the diffs, so seed the check with the root row it
+        // observed: an `unread_count > 0` carried by that same diff must not be lost.
+        let chip_seed_items = summary_root_item
+            .map(|item| vec![item])
+            .unwrap_or_else(|| refreshed_room_items.clone());
         let _chip_unread = wait_for_root_thread_unread(
             &mut conn_a,
             &key_a,
-            &refreshed_room_items,
+            &chip_seed_items,
             &event1_id,
             "chip dot after B thread reply",
             |unread| unread > 0,

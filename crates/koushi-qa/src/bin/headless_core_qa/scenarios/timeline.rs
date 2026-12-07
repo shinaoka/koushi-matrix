@@ -4976,6 +4976,9 @@ struct RoomThreadSummaryObserver<'a> {
     latest_identity_matches: bool,
     latest_body_matches: bool,
     summary_count_sequence: Vec<u32>,
+    /// The newest root row that carried a thread summary. Its `unread_count` can
+    /// already be raised in the very diff that completes the summary wait.
+    last_root_item: Option<TimelineItem>,
 }
 
 impl<'a> RoomThreadSummaryObserver<'a> {
@@ -4997,6 +5000,7 @@ impl<'a> RoomThreadSummaryObserver<'a> {
             latest_identity_matches: false,
             latest_body_matches: false,
             summary_count_sequence: Vec::new(),
+            last_root_item: None,
         }
     }
 
@@ -5015,6 +5019,7 @@ impl<'a> RoomThreadSummaryObserver<'a> {
             && let Some(summary) = item.thread_summary.as_ref()
         {
             self.saw_root_summary = true;
+            self.last_root_item = Some(item.clone());
             self.observed_reply_count = Some(summary.reply_count);
             if self.summary_count_sequence.last() != Some(&summary.reply_count)
                 && self.summary_count_sequence.len() < 8
@@ -5082,7 +5087,7 @@ pub(super) async fn wait_for_room_timeline_thread_summary(
     expected_reply_count: u32,
     root_event_id: &str,
     label: &str,
-) -> Result<(), String> {
+) -> Result<Option<TimelineItem>, String> {
     let mut observer = RoomThreadSummaryObserver::new(
         expected_thread_body,
         expected_latest_event_id,
@@ -5090,7 +5095,7 @@ pub(super) async fn wait_for_room_timeline_thread_summary(
         root_event_id,
     );
     if observer.observe_items(initial_items)? {
-        return Ok(());
+        return Ok(observer.last_root_item);
     }
 
     let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
@@ -5117,7 +5122,7 @@ pub(super) async fn wait_for_room_timeline_thread_summary(
                 ..
             }) if ev_key == key => {
                 if observer.observe_items(&items)? {
-                    return Ok(());
+                    return Ok(observer.last_root_item);
                 }
             }
             CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
@@ -5125,7 +5130,7 @@ pub(super) async fn wait_for_room_timeline_thread_summary(
                 diffs,
                 ..
             }) if ev_key == key && observer.observe_diffs(&diffs)? => {
-                return Ok(());
+                return Ok(observer.last_root_item);
             }
             _ => {}
         }
