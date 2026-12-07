@@ -59,9 +59,24 @@ unverified ones with their last activity.
   sessions** lists every other session of that account.
 - **Later** closes the popup until the next check.
 
-If you do not recognize a session, sign it out with **Manage account &
-devices**; Koushi does not sign other sessions out itself. If you do recognize
-it, verify it from that device.
+If you do not recognize a session, how you sign it out depends on your server
+and account:
+
+- When your server provides an account-management page (including OAuth/MAS
+  servers), use **Manage account & devices** to sign the session out in your
+  browser.
+- On a native Matrix account whose server has no account-management page
+  (**Manage account & devices** is absent), **Account Settings → Sessions**
+  offers **Sign out** for each other session and **Sign out all unverified
+  sessions**. Koushi asks for your account password to answer the server's
+  confirmation (UIA) challenge, re-checks the session list after signing
+  sessions out, and never offers to sign out the session you are currently
+  using.
+- If neither **Manage account & devices** nor the in-app **Sign out** buttons
+  are offered — or if the server requires a confirmation step other than a
+  password — sign the session out from another Matrix client.
+
+If you do recognize a session, verify it from that device.
 
 ## Complete secure backup setup
 
