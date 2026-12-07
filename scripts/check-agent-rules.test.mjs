@@ -56,9 +56,13 @@ test("a comment hides a match, a URL string before it does not", () => {
   const env = rule("no-compile-time-manifest-dir");
   const rust = "fn f<'a>(s: &'a str) {}\nlet u = \"http://x\"; let p = env!(\"CARGO_MANIFEST_DIR\");";
   assert.deepEqual(scanSource(env, "crates/x/src/a.rs", rust).map((hit) => hit.split(": ")[0]), ["crates/x/src/a.rs:2"]);
-  for (const chars of ["'\"'", "'\\''", "'\\\"'", "'é'"]) {
-    const source = `let q = ${chars}; let p = env!("CARGO_MANIFEST_DIR");`;
-    assert.equal(scanSource(env, "crates/x/src/a.rs", source).length, 1, chars);
+  // A quote inside a char literal must not open a string: if it did, the
+  // comment after it would stay unblanked and be reported.
+  for (const chars of ["'\"'", "'\\\"'", "'\\''", "'é'"]) {
+    const commented = `let q = ${chars}; // env!("CARGO_MANIFEST_DIR")`;
+    assert.equal(scanSource(env, "crates/x/src/a.rs", commented).length, 0, chars);
+    const live = `let q = ${chars}; let p = env!("CARGO_MANIFEST_DIR");`;
+    assert.equal(scanSource(env, "crates/x/src/a.rs", live).length, 1, chars);
   }
 });
 
