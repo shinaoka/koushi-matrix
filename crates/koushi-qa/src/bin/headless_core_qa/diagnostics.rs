@@ -310,6 +310,57 @@ pub(super) fn send_lifecycle_diagnostic_summary(
     }
 }
 
+/// One closed-shape stderr line for a stalled anchored-history seed send
+/// (#1636). Every value is a lowercase token or a count: the batch token and
+/// reason are fixed vocabulary, `last_*` come from the `core.send` ring's
+/// fixed stage/outcome names. The QA artifact scrubber allow-lists this shape.
+pub(super) fn anchored_seed_stall_line(
+    batch: &str,
+    index: usize,
+    reason: &str,
+    snapshot: &koushi_diagnostics::DiagnosticSnapshot,
+) -> String {
+    fn token(raw: &str) -> String {
+        let cleaned: String = raw
+            .chars()
+            .map(|c| {
+                if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        if cleaned.is_empty() {
+            "none".to_owned()
+        } else {
+            cleaned
+        }
+    }
+    let sends = snapshot
+        .records
+        .iter()
+        .filter(|record| record.event.source == "core.send")
+        .collect::<Vec<_>>();
+    let (last_stage, last_outcome, last_elapsed_ms) = sends
+        .last()
+        .map(|record| {
+            let event = &record.event;
+            (
+                token(event.stage),
+                token(diagnostic_token_field(event, "outcome").unwrap_or("none")),
+                diagnostic_u64_field(event, "elapsed_since_submission_ms").unwrap_or(0),
+            )
+        })
+        .unwrap_or_else(|| ("none".to_owned(), "none".to_owned(), 0));
+    format!(
+        "anchored_seed_send_stall batch={} index={index} reason={} send_records={} last_stage={last_stage} last_outcome={last_outcome} last_elapsed_ms={last_elapsed_ms}",
+        token(batch),
+        token(reason),
+        sends.len(),
+    )
+}
+
 pub(super) fn invite_observer_diagnostic_summary(
     snapshot: &koushi_diagnostics::DiagnosticSnapshot,
 ) -> String {

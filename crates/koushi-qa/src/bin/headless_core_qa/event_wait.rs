@@ -2216,11 +2216,34 @@ pub(super) async fn wait_for_send_completed(
     key: &TimelineKey,
     label: &str,
 ) -> Result<(String, String), String> {
+    wait_for_send_completed_with_stall(conn, request_id, key, label, |_| {}).await
+}
+
+/// `wait_for_send_completed` that reports `timeout` / `lagged` to `on_stall`
+/// before returning the error, so a caller can emit its own diagnostic line.
+pub(super) async fn wait_for_send_completed_with_stall(
+    conn: &mut CoreConnection,
+    request_id: koushi_protocol::ids::RequestId,
+    key: &TimelineKey,
+    label: &str,
+    on_stall: impl Fn(&str),
+) -> Result<(String, String), String> {
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
-            .await
-            .map_err(|_| format!("{label}: timed out waiting for SendCompleted"))?
-            .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
+        let received = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event()).await;
+        let event = match received {
+            Err(_) => {
+                on_stall("timeout");
+                return Err(format!("{label}: timed out waiting for SendCompleted"));
+            }
+            Ok(Err(lag)) => {
+                on_stall("lagged");
+                return Err(format!(
+                    "{label}: event stream lagged (skipped={})",
+                    lag.skipped
+                ));
+            }
+            Ok(Ok(event)) => event,
+        };
 
         match event {
             CoreEvent::Timeline(TimelineEvent::SendCompleted {

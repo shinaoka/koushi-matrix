@@ -179,7 +179,7 @@ export function writeFailedQaCoordinate({
 // Closed shape: a fixed name, then `key=value` pairs of lowercase tokens,
 // digits, and the `requested(recipients=N)` status form. No free text.
 const DIAGNOSTIC_LINE =
-  /^history_key_request_stall( [a-z_]+=[a-z0-9_]+(\(recipients=\d+\))?)+$/;
+  /^(?:history_key_request_stall( [a-z_]+=[a-z0-9_]+(\(recipients=\d+\))?)+|anchored_seed_send_stall( [a-z_]+=[a-z0-9_]+)+)$/;
 const MAX_DIAGNOSTIC_LINES = 3;
 
 /**

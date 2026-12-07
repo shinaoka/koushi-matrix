@@ -9,7 +9,8 @@
 use koushi_protocol::CoreEvent;
 use koushi_protocol::event::{PaginationState, TimelineDiff, TimelineEvent};
 
-use super::event_wait::{wait_for_initial_items, wait_for_send_completed};
+use super::diagnostics::anchored_seed_stall_line;
+use super::event_wait::{wait_for_initial_items, wait_for_send_completed_with_stall};
 use super::registry::EVENT_TIMEOUT;
 use super::{
     ComposerDocument, CoreCommand, CoreConnection, PaginationDirection, TimelineCommand,
@@ -35,7 +36,8 @@ pub(super) struct SeededMessage {
 
 /// Sends newer history after the jump target, oldest first. Each anchored view
 /// needs its own batch: paginating a view fills the room cache gap the next
-/// view would start from. `batch` keeps the bodies of batches distinct.
+/// view would start from. `batch` is a clean token (`backward`, `forward`: no
+/// spaces) that keeps the bodies and transaction ids of batches distinct.
 pub(super) async fn seed_newer_history(
     conn: &mut CoreConnection,
     key: &TimelineKey,
@@ -43,21 +45,27 @@ pub(super) async fn seed_newer_history(
 ) -> Result<Vec<SeededMessage>, String> {
     let mut seeded = Vec::with_capacity(NEWER_HISTORY_MESSAGES);
     for index in 0..NEWER_HISTORY_MESSAGES {
-        let body = format!("Anchored forward QA {batch}message {index}");
+        let body = format!("Anchored forward QA {batch} message {index}");
         let request_id = conn.next_request_id();
         conn.command(CoreCommand::Timeline(TimelineCommand::SendText {
             request_id,
             key: key.clone(),
-            transaction_id: format!("qa-anchored-forward-{batch}txn-{index}"),
+            transaction_id: format!("qa-anchored-{batch}-txn-{index}"),
             document: ComposerDocument::from_plain_text(body.clone()),
         }))
         .await
-        .map_err(|e| format!("submit anchored forward message {index}: {e}"))?;
-        let (_, event_id) = wait_for_send_completed(
+        .map_err(|e| format!("submit anchored {batch} message {index}: {e}"))?;
+        let (_, event_id) = wait_for_send_completed_with_stall(
             conn,
             request_id,
             key,
-            &format!("anchored forward {batch}message {index}"),
+            &format!("anchored {batch} message {index}"),
+            |reason| {
+                eprintln!(
+                    "{}",
+                    anchored_seed_stall_line(batch, index, reason, &koushi_diagnostics::snapshot())
+                );
+            },
         )
         .await?;
         seeded.push(SeededMessage { body, event_id });

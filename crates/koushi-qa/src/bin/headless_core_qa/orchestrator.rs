@@ -1004,7 +1004,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         )
         .await?;
         stop_sync_for_qa(&mut conn_a, "anchored history: stop A sync").await?;
-        let seeded = seed_newer_history(&mut conn_b, &key_b, "").await?;
+        let seeded = seed_newer_history(&mut conn_b, &key_b, "backward").await?;
         let first_newest_event_id = seeded
             .last()
             .map(|message| message.event_id.clone())
@@ -1075,7 +1075,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         // The backward pages back-filled the cache gap the forward view needs,
         // so a second batch recreates it, newer than everything seen so far.
         stop_sync_for_qa(&mut conn_a, "anchored history: stop A sync again").await?;
-        let seeded_forward = seed_newer_history(&mut conn_b, &key_b, "forward ").await?;
+        let seeded_forward = seed_newer_history(&mut conn_b, &key_b, "forward").await?;
         let newest_body = seeded_forward
             .last()
             .map(|message| message.body.clone())

@@ -348,3 +348,27 @@ test("a failed run keeps the allow-listed stall line before the coordinate", () 
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+// #1636: the anchored-history seed stall line is closed-shape and survives a
+// failed run before the coordinate; a line carrying private data does not.
+test("a failed run keeps the allow-listed anchored seed stall line", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-qa-artifacts-test-"));
+  const stall =
+    "anchored_seed_send_stall batch=forward index=7 reason=timeout " +
+    "send_records=3 last_stage=send_retry_scheduled last_outcome=recoverable last_elapsed_ms=1200";
+  const stderr = `${stall}\n${stall} !room:example.org\nanchored_seed_send_stall batch=forward index=7 reason=timeout /home/user/x\nHeadless core QA failed: anchored forward message 7: timed out waiting for SendCompleted\n`;
+  try {
+    const coordinate = writeFailedQaCoordinate({
+      directory,
+      label: "core-core",
+      scenario: "reply",
+      stdout: "",
+      stderr,
+      validate: validatePrivateData
+    });
+    const written = readFileSync(join(directory, "core-core-stderr.log"), "utf8");
+    assert.equal(written, `${stall}\n${coordinate}\n`);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
