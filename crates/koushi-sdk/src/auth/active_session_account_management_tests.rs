@@ -420,7 +420,7 @@ async fn other_sessions_sign_out_auth_routes_from_session_auth_capability() {
                         device_id: owned_device_id!("NATIVEDEVICE"),
                     },
                     tokens: SessionTokens {
-                        access_token: "synthetic-token".to_owned(),
+                        access_token: "synthetic-token".to_owned(), // secret-scan: allow
                         refresh_token: None,
                     },
                 },
