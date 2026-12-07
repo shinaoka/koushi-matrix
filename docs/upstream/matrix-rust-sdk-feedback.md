@@ -1252,8 +1252,7 @@ The vendored fork's upstream base moved from `6602de58e` (upstream `main`,
 in the snapshot above survives. Eight files conflicted and were resolved to keep
 the Koushi contract (search, event-cache gap repair/live tail, validated edit
 selection, receipt counting, secret-storage helpers); the full list and each
-resolution are in the merge commit message and in
-[the worklog](../../docs/worklogs/2026-10-10-issue1188-sdk-0191.md).
+resolution are in the merge commit message.
 
 One upstream change did not preserve a Koushi requirement, so this adds a new
 topic to the stack:

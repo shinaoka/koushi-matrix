@@ -27,7 +27,7 @@
     "release:preflight:macos-signing": "node ../../scripts/desktop-release-preflight.mjs --macos-signing",
     "release:preflight:strict": "node ../../scripts/desktop-release-preflight.mjs --strict-signing",
     "release:version:check": "node ../../scripts/desktop-release-version.mjs",
-    "lint": "eslint src && node ../../scripts/check-ime-text-inputs.mjs && node ../../scripts/check-agents-docs.mjs && node ../../scripts/check-frontend-semantic-owners.mjs",
+    "lint": "eslint src && node ../../scripts/check-ime-text-inputs.mjs && node ../../scripts/check-agents-docs.mjs && node ../../scripts/check-agent-rules.mjs && node ../../scripts/check-frontend-semantic-owners.mjs",
     "lint:tauri-boundary": "node ../../scripts/check-tauri-adapter-boundary.mjs && node ../../scripts/check-command-snapshot-contract.mjs",
     "lint:domain-deps": "node ../../scripts/check-domain-crate-platform-deps.mjs && node ../../scripts/check-leaf-crate-boundaries.mjs",
     "lint:rust-test-structure": "node ../../scripts/check-rust-test-structure.mjs",

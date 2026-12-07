@@ -1855,8 +1855,6 @@ stateDiagram-v2
   exception must not move ordering into React.
 - This is a deliberate divergence from Element Web's room list V3, which
   virtualizes without truncating and keeps only per-section expansion state.
-  The rationale is recorded in
-  `docs/plans/2026-10-12-issue1363-1366-sidebar-section-bound.md`.
 - The browser harness and browser-fake snapshots look their bounds up in
   `apps/desktop/src/test/sidebarSectionBounds.generated.json`, which a
   `koushi-state` test writes and asserts against the Rust projection. A shape the
@@ -4180,7 +4178,7 @@ stateDiagram-v2
   reconsidered as capacity becomes available, not lost or put in an unbounded
   queue. React owns neither a demand/ref-count registry nor retries for this
   migrated path. Other avatar surfaces retain their existing bridge under the
-  [user-approved delivery scope](../superpowers/specs/2026-09-09-issue839-avatar-demand-completion.md#current-delivery-scope-supersedes-the-original-migration-gates-below);
+  user-approved delivery scope;
   their full migration is not a completion claim or requirement of this batch.
   Core cancels
   a released waiter's active/queued fetch without a terminal event for that

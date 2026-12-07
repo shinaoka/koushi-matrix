@@ -326,6 +326,8 @@ jobs:
       # version-bearing desktop file that it does not list.
       - name: Release version and lockfile sync guard
         run: node scripts/desktop-release-version.mjs
+      - name: Agent rule checker tests
+        run: node --test scripts/check-agent-rules.test.mjs
       - name: Diagnostic test isolation checker tests
         run: node --test scripts/check-diagnostic-test-isolation.test.mjs
       - name: Diagnostic test isolation guard
