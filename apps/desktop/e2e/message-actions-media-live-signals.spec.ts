@@ -832,12 +832,17 @@ test("room media gallery opens a viewer from Rust-owned gallery projection", asy
   await viewer.getByRole("button", { name: "Close media viewer" }).click();
   await expect(viewer).toHaveCount(0);
 
-  // A file stays reachable from the gallery, alone, with no image navigation.
+  // #2317: a file tile no longer opens the image viewer. It launches the
+  // timeline's own attachment card, which starts the download a click on that
+  // card would start; the viewer stays closed.
+  await page.evaluate(() => {
+    window.__harness.setCommandResponse("download_media", () => window.__harness.currentSnapshot());
+  });
+  const downloadsBefore = await invocationCount(page, "download_media");
   await gallery.getByRole("button", { name: "Open old-file.pdf" }).click();
-  await expect(viewer).toBeVisible();
-  await expect(viewer.getByText("old-file.pdf", { exact: true })).toBeVisible();
-  await expect(viewer.getByRole("button", { name: "Next media" })).toHaveCount(0);
-  await viewer.getByRole("button", { name: "Close media viewer" }).click();
+  await expect
+    .poll(() => invocationCount(page, "download_media"))
+    .toBe(downloadsBefore + 1);
   await expect(viewer).toHaveCount(0);
 });
 
