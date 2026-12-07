@@ -1,8 +1,15 @@
-//! #1505: read-only inventory of the account's own sessions.
+//! #1505: inventory read of the account's own sessions.
 //!
 //! The server's device list supplies names and last-seen times; the crypto
-//! store supplies trust. Only reads: renaming and signing out other sessions
-//! stay with the account's server destination ("Manage account & devices").
+//! store supplies trust. The inventory read itself is read-only. Renaming
+//! devices and, when the server has an account-management destination
+//! ("Manage account & devices"), signing out other sessions stay on the
+//! server destination. For a native Matrix session whose server has no
+//! account-management destination (#2304), signing out other sessions is
+//! offered in-app (Sign out / Sign out all unverified sessions) via
+//! `crates/koushi-core/src/account/account_management.rs`
+//! (`handle_sign_out_other_sessions`) and `crates/koushi-sdk/src/e2ee.rs`
+//! (`sign_out_devices`).
 
 use koushi_state::{DeviceTrustLevel, DeviceTrustSummary};
 

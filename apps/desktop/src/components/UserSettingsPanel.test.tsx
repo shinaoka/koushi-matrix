@@ -1836,7 +1836,7 @@ describe("UserSettingsPanel", () => {
     expect(setup).toContain(t("settings.setupSecureBackup"));
   });
 
-  test("lists other sessions read-only without Koushi-owned remote device management", () => {
+  test("lists other sessions read-only unless Rust reports the server has no destination", () => {
     const markup = renderToStaticMarkup(
       <UserSettingsPanel
         currentSession={{
@@ -1856,7 +1856,8 @@ describe("UserSettingsPanel", () => {
       />
     );
 
-    // #1505: a read-only list; signing sessions out stays with the server.
+    // #1505 / #2304: the list is read-only; sign-out of other sessions is
+    // offered in-app only when Rust reports the server has no destination.
     expect(markup).toContain("Other sessions");
     expect(markup).toContain(t("ownSessions.notChecked").replaceAll("'", "&#x27;"));
     expect(markup).not.toContain("Sign out all other sessions");
