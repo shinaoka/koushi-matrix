@@ -1608,3 +1608,44 @@ fn sender_label_falls_back_to_the_matrix_account_name() {
         Some("builder-bot".to_owned())
     );
 }
+
+/// #1634: in a long room the root of a fresh thread is outside the room window and
+/// is only tracked as a hydrated record. The unread refresh set, the forced set and
+/// the awaiting-receipt check must all see it, and an in-window copy must not be
+/// listed twice.
+#[test]
+fn an_off_window_hydrated_root_is_in_the_unread_root_set() {
+    let mut service = ThreadRootProjectionService::default();
+    let room = "!room:test";
+    let item = canonical_timeline_item(
+        "$root:test",
+        ThreadSummaryDto {
+            reply_count: 1,
+            unread_count: 0,
+            latest_event_id: Some("$reply:test".to_owned()),
+            latest_sender: Some("@b:test".to_owned()),
+            latest_sender_label: None,
+            latest_body_preview: None,
+            latest_timestamp_ms: Some(1),
+        },
+    );
+    service.seed_canonical_root(room, &item);
+    let me = Some("@me:test");
+
+    // The window is empty: the root is off-window.
+    let expected = vec![("$root:test".to_owned(), "$reply:test:1".to_owned())];
+    assert_eq!(service.roots_needing_unread_refresh(room, &[]), expected);
+    assert_eq!(service.roots_forced_unread_refresh(room, &[]), expected);
+    assert!(service.has_root_awaiting_thread_receipt(room, &[], me));
+    assert!(
+        service
+            .roots_needing_unread_refresh("!other:test", &[])
+            .is_empty()
+    );
+
+    // Present in the window too, it is listed once.
+    assert_eq!(
+        service.roots_needing_unread_refresh(room, std::slice::from_ref(&item)),
+        expected
+    );
+}

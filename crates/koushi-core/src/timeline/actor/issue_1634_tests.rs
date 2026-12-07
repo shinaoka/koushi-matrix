@@ -10,14 +10,14 @@
 use std::{sync::Arc, time::Duration};
 
 use koushi_protocol::{
-    event::{CoreEvent, TimelineEvent, TimelineItemId},
+    event::{CoreEvent, TimelineDiff, TimelineEvent, TimelineItem, TimelineItemId},
     ids::{AccountKey, TimelineKey, TimelineKind},
 };
 use koushi_sdk::MatrixClientSession;
 use koushi_state::{AppAction, SessionInfo};
 use matrix_sdk::{
     ruma::{event_id, room_id, user_id},
-    test_utils::mocks::MatrixMockServer,
+    test_utils::mocks::{MatrixMockServer, RoomRelationsResponseTemplate},
 };
 use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
 use matrix_sdk_ui::timeline::TimelineFocus;
@@ -168,6 +168,173 @@ async fn a_thread_receipt_learned_after_the_first_read_still_raises_the_chip_dot
         last.0
     );
     drop((server, client));
+}
+
+/// #1634: in a long room the thread root is outside the window, so the actor
+/// hydrates it out of band. Its unread must still be read and repainted onto the
+/// root's display item when another user's reply arrives.
+#[tokio::test]
+async fn an_off_window_hydrated_root_gets_its_unread_repainted() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!issue-1634-off:example.invalid");
+    let me = user_id!("@me:example.invalid");
+    let bob = user_id!("@bob:example.invalid");
+    let root = event_id!("$root:example.invalid");
+    let reply = event_id!("$reply:example.invalid");
+    let f = EventFactory::new().room(room_id);
+    let room = server.sync_joined_room(&client, room_id).await;
+    let reply_event = || {
+        f.text_msg("reply")
+            .sender(bob)
+            .event_id(reply)
+            .in_thread(root, root)
+    };
+    // The root is never in the synced window; the reply arrives live later.
+    server
+        .mock_room_event()
+        .ok(f.text_msg("root").sender(bob).event_id(root).into())
+        .mount()
+        .await;
+    server
+        .mock_room_relations()
+        .ok(RoomRelationsResponseTemplate::default().events(vec![reply_event()]))
+        .mount()
+        .await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(f.text_msg("filler").sender(bob).into_raw_sync()),
+        )
+        .await;
+    let timeline = Arc::new(
+        koushi_timeline_builder(
+            &room,
+            TimelineFocus::Live {
+                hide_threaded_events: false,
+            },
+        )
+        .build()
+        .await
+        .expect("live timeline"),
+    );
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        SessionInfo {
+            homeserver: "https://example.invalid".into(),
+            user_id: me.to_string(),
+            device_id: "SYNTHETIC".into(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let key = TimelineKey {
+        account_key: AccountKey(me.to_string()),
+        kind: TimelineKind::Room {
+            room_id: room_id.to_string(),
+        },
+    };
+    let mut manager = live_tail_test_manager(Default::default());
+    let (action_tx, _action_rx) = mpsc::channel(64);
+    manager.action_tx = action_tx;
+    manager.event_tx = broadcast::channel(1024).0;
+    let mut events = manager.event_tx.subscribe();
+    let actor_generation = manager
+        .timeline_actor_generations
+        .activate_after_quiescence(&key)
+        .await
+        .generation;
+    let actor = TimelineActor::spawn(
+        key.clone(),
+        timeline,
+        session,
+        fake_rid(1),
+        true,
+        manager.action_tx.clone(),
+        manager.event_tx.clone(),
+        None,
+        Default::default(),
+        None,
+        LinkPreviewContext::default(),
+        manager.account_work.clone(),
+        manager.thread_root_projection_service.clone(),
+        koushi_state::TimelineThreadRootOrder::RootEvent,
+        false,
+        true,
+        manager.timeline_actor_generations.clone(),
+        actor_generation,
+        None,
+        Default::default(),
+        manager.terminal_ingress.clone(),
+        manager.msg_tx.clone(),
+        None,
+        Default::default(),
+    )
+    .await;
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !matches!(
+            events.recv().await.expect("event stream"),
+            CoreEvent::Timeline(TimelineEvent::InitialItems { .. })
+        ) {}
+    })
+    .await
+    .expect("initial items");
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(reply_event().into_raw_sync()),
+        )
+        .await;
+
+    // The hydrated root is projected under a synthetic display id, so it is the
+    // only item carrying a thread summary.
+    let root_unread = |item: &TimelineItem| {
+        item.thread_root
+            .is_none()
+            .then(|| {
+                item.thread_summary
+                    .as_ref()
+                    .map(|summary| summary.unread_count)
+            })
+            .flatten()
+    };
+    let mut seen_root = false;
+    let mut raised = false;
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = events.recv().await.expect("event stream");
+            let diff_items: Vec<TimelineItem> = match ev {
+                CoreEvent::Timeline(TimelineEvent::InitialItems { items, .. }) => items,
+                CoreEvent::Timeline(TimelineEvent::ItemsUpdated { diffs, .. }) => diffs
+                    .into_iter()
+                    .flat_map(|diff| match diff {
+                        TimelineDiff::PushFront { item }
+                        | TimelineDiff::PushBack { item }
+                        | TimelineDiff::Insert { item, .. }
+                        | TimelineDiff::Set { item, .. } => vec![item],
+                        TimelineDiff::Reset { items } => items,
+                        _ => Vec::new(),
+                    })
+                    .collect(),
+                _ => continue,
+            };
+            for unread in diff_items.iter().filter_map(root_unread) {
+                seen_root = true;
+                if unread > 0 {
+                    raised = true;
+                    return;
+                }
+            }
+        }
+    })
+    .await;
+    assert!(seen_root, "the off-window root was hydrated and displayed");
+    assert!(
+        raised,
+        "the hydrated root's display item must carry the reply's unread"
+    );
+    drop((actor, server, client));
 }
 
 /// The next `ThreadUnreadObserved` (unread, highlight) within `limit`.

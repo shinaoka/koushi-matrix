@@ -2277,6 +2277,8 @@ impl TimelineActor {
                     self.emit_navigation_if_changed();
                 }
             }
+            // #1634: a root hydrated off-window is tracked only after this commit.
+            self.refresh_thread_unread_counts(false).await;
         }
     }
 }
