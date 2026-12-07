@@ -56,6 +56,10 @@ test("a comment hides a match, a URL string before it does not", () => {
   const env = rule("no-compile-time-manifest-dir");
   const rust = "fn f<'a>(s: &'a str) {}\nlet u = \"http://x\"; let p = env!(\"CARGO_MANIFEST_DIR\");";
   assert.deepEqual(scanSource(env, "crates/x/src/a.rs", rust).map((hit) => hit.split(": ")[0]), ["crates/x/src/a.rs:2"]);
+  for (const chars of ["'\"'", "'\\''", "'\\\"'", "'é'"]) {
+    const source = `let q = ${chars}; let p = env!("CARGO_MANIFEST_DIR");`;
+    assert.equal(scanSource(env, "crates/x/src/a.rs", source).length, 1, chars);
+  }
 });
 
 test("a file not yet added to git is checked, and build output is skipped", () => {

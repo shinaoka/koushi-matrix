@@ -1,9 +1,10 @@
 # Matrix Desktop Architecture Overview
 
 Status: normative. This is the long-term blueprint for the whole application.
-Dated specs and plans under `docs/superpowers/` are implementation guides
-toward this document and must not contradict it. Amend this document first
-when a design change is needed, then update or supersede the affected specs.
+Dated specs and plans are implementation guides toward this document and must
+not contradict it; once their work lands they are deleted and git history keeps
+them. Amend this document first when a design change is needed, then update or
+supersede the affected specs.
 
 Last amended: 2026-11-01.
 

@@ -57,8 +57,9 @@ const SKIPPED_DIRS = new Set(["node_modules", "dist", "build", "vendor", ".git"]
 const isSkippedDir = (name) => SKIPPED_DIRS.has(name) || name.startsWith("target");
 
 // Blank `//` and `/* */` comments, keeping string literals and every newline so
-// match offsets still map to the original lines. Rust gets only `"` strings:
-// a `'` there may open a lifetime rather than a char literal.
+// match offsets still map to the original lines. Rust gets only `"` strings,
+// because a `'` there may open a lifetime; a char literal such as `'"'` or
+// `'\''` is copied whole so its quote cannot open a string.
 export function blankComments(source, path) {
   const quotes = path.endsWith(".rs") ? ['"'] : ['"', "'", "`"];
   let out = "";
@@ -69,6 +70,10 @@ export function blankComments(source, path) {
       out += ch;
       if (ch === "\\" && i + 1 < source.length) out += source[++i];
       else if (ch === quote) quote = null;
+    } else if (ch === "'" && path.endsWith(".rs") && rustCharLength(source, i) > 0) {
+      const length = rustCharLength(source, i);
+      out += source.slice(i, i + length);
+      i += length - 1;
     } else if (quotes.includes(ch)) {
       quote = ch;
       out += ch;
@@ -88,6 +93,17 @@ export function blankComments(source, path) {
     }
   }
   return out;
+}
+
+// Length of a Rust char literal starting at `start` ('x', '\n', '\'', '\u{1F600}'),
+// or 0 when the quote opens a lifetime instead.
+function rustCharLength(source, start) {
+  if (source[start + 1] === "\\") {
+    const end = source.indexOf("'", start + 3);
+    return end === -1 || source.slice(start, end).includes("\n") ? 0 : end - start + 1;
+  }
+  const [char] = String.fromCodePoint(source.codePointAt(start + 1) ?? 0x0a);
+  return char !== "\n" && source[start + 1 + char.length] === "'" ? char.length + 2 : 0;
 }
 
 export function scanSource(rule, path, source) {
