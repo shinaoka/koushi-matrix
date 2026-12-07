@@ -1491,6 +1491,12 @@ impl TimelineActor {
         if !core_diffs.is_empty() {
             let _ = self.emit_non_sdk_item_sets(core_diffs);
         }
+        // #1634: an off-window root has no navigation row; its ThreadRoot display
+        // item is projected from the service, so reproject to carry the new unread.
+        let display_diffs = self.reproject_display_items();
+        if !display_diffs.is_empty() {
+            self.emit_items_updated(display_diffs);
+        }
     }
 
     /// #2080: repaint this thread timeline's root row from the room timeline's
@@ -1515,7 +1521,7 @@ impl TimelineActor {
         }
     }
 
-    fn drain_thread_summary_projection_wakes(&mut self) {
+    async fn drain_thread_summary_projection_wakes(&mut self) {
         if self
             .timeline_actor_generations
             .current_generation(&self.key)
@@ -1523,10 +1529,12 @@ impl TimelineActor {
         {
             return;
         }
+        let mut woke = false;
         for wake in self
             .thread_summary_projection
             .drain(&mut self.thread_summary_projection_rx)
         {
+            woke = true;
             let (root_event_id, activity_revision, summary_revision, cleared) = match wake {
                 ThreadSummaryProjectionWake::Updated {
                     root_event_id,
@@ -1616,6 +1624,10 @@ impl TimelineActor {
         }
         // A fetched root can display a quote whose original no batch brings.
         self.maybe_hydrate_reply_quotes();
+        // #1634: a hydrated off-window root is tracked only now; read its unread.
+        if woke {
+            self.refresh_thread_unread_counts(false).await;
+        }
     }
 
     pub(super) async fn publish_thread_summary_window_observations(
@@ -2508,7 +2520,7 @@ impl TimelineActor {
                 let pending = std::mem::take(&mut self.pending_auto_key_requests);
                 self.dispatch_auto_key_requests(pending);
             }
-            self.drain_thread_summary_projection_wakes();
+            self.drain_thread_summary_projection_wakes().await;
             let recheck = self.thread_unread_recheck;
             tokio::select! {
                 biased;
@@ -2516,7 +2528,7 @@ impl TimelineActor {
                     if summary_projection.is_err() {
                         break;
                     }
-                    self.drain_thread_summary_projection_wakes();
+                    self.drain_thread_summary_projection_wakes().await;
                 }
                 cleanup = self.cleanup_rx.changed() => {
                     if cleanup.is_err() {
