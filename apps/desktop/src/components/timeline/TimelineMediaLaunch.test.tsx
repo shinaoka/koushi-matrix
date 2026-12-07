@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { TimelineItem } from "../../domain/coreEvents";
@@ -170,9 +170,9 @@ describe("launched attachment card", () => {
     const card = launchCard(media("notes.txt", "text/plain"), ready("text/plain"));
     await waitFor(() => expect(readDownloadedText).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: t("action.close", { title: "notes.txt" }) }));
-    resolveText("late text");
-    await Promise.resolve();
-    await Promise.resolve();
+    await act(async () => {
+      resolveText("late text");
+    });
     expect(screen.queryAllByText("late text")).toHaveLength(0);
     expect(card.onSaveMediaFile).not.toHaveBeenCalled();
     expect(card.onSettled).toHaveBeenCalledTimes(1);
