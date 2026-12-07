@@ -18,6 +18,7 @@ import {
 import { type CSSProperties, Fragment, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { t } from "../../i18n/messages";
+import { ModalDialog } from "../ModalDialog";
 import { Tooltip } from "../Tooltip";
 import { useOutsidePressDismissal } from "../popupDismissal";
 import type { MediaTransferProgress, TimelineItem } from "../../domain/coreEvents";
@@ -72,7 +73,8 @@ export function TimelineMediaAttachment({
   onReadMediaMarkdown,
   onReadMediaPdf,
   saveName,
-  viewerEntry
+  viewerEntry,
+  launch
 }: {
   media: NonNullable<TimelineItem["media"]>;
   progress: MediaTransferProgress | null;
@@ -88,6 +90,14 @@ export function TimelineMediaAttachment({
   saveName: MediaSaveNameFacts | null;
   /** The same image as the shared viewer displays it (#1810). */
   viewerEntry: MediaViewerEntry | null;
+  /**
+   * #2317: the Images panel opens a non-image attachment through this same
+   * card instead of a second dispatcher. The card, mounted in a modal, runs the
+   * action a click on it would take for its kind (start the download, then play
+   * it inline, open the PDF viewer, the text dialog or the right-panel document,
+   * or the save dialog) and calls `onSettled` when the reader is done with it.
+   */
+  launch?: { onSettled: () => void };
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsTrigger = useRef<HTMLButtonElement>(null);
@@ -158,6 +168,10 @@ export function TimelineMediaAttachment({
     previewKind === "pdf" && media.size !== null && media.size > PDF_PREVIEW_MAX_BYTES;
   const readyDownload = downloadState?.kind === "ready" ? downloadState : null;
   const readyDownloadRef = readyDownload?.source_ref ?? null;
+  const inlineMediaMimeType = readyDownload?.mime_type ?? media.mimetype;
+  const playsInline =
+    (previewKind === "audio" || previewKind === "video") &&
+    mediaDownloadMimeToken(inlineMediaMimeType) !== null;
   const [previewText, setPreviewText] = useState<
     { kind: "loading" } | { kind: "ready"; text: string } | { kind: "failed" } | null
   >(null);
@@ -173,11 +187,35 @@ export function TimelineMediaAttachment({
     | null
   >(null);
   const [pdfDialogOpen, setPdfDialogOpen] = useState(false);
+  // #2317: once a launched card is settled or closed it must not act again: no
+  // late save dialog, no PDF/text dialog on a card the reader already left, and
+  // no preview read still running for it. `launchClosedRef` answers inside
+  // effects and async callbacks; `launchClosed` re-runs the read effects so
+  // their in-flight reads are cancelled.
+  const launchClosedRef = useRef(false);
+  const [launchClosed, setLaunchClosed] = useState(false);
+  useEffect(() => {
+    launchClosedRef.current = false;
+    return () => {
+      launchClosedRef.current = true;
+    };
+  }, []);
+  const launchSettled = launch?.onSettled;
+  const settleLaunch = useCallback(() => {
+    if (launchClosedRef.current) {
+      return;
+    }
+    launchClosedRef.current = true;
+    setLaunchClosed(true);
+    launchSettled?.();
+  }, [launchSettled]);
   const saveIntentRef = useRef(false);
   const requestDownload = useCallback(() => {
-    saveIntentRef.current = true;
+    // A launched card opens its own preview once the file lands; a save intent
+    // from a retry would also write it to disk.
+    saveIntentRef.current = !launch;
     onDownload();
-  }, [onDownload]);
+  }, [launch, onDownload]);
   useEffect(() => {
     if (downloadState?.kind === "failed") {
       saveIntentRef.current = false;
@@ -203,7 +241,7 @@ export function TimelineMediaAttachment({
   const readText = onReadMediaText ?? readDownloadedText;
   const readMarkdown = onReadMediaMarkdown ?? readDownloadedMarkdown;
   useEffect(() => {
-    if (!markdownAllowed || readyDownloadRef === null) {
+    if (launchClosed || !markdownAllowed || readyDownloadRef === null) {
       setPreviewDocument(null);
       return;
     }
@@ -227,9 +265,9 @@ export function TimelineMediaAttachment({
     return () => {
       cancelled = true;
     };
-  }, [markdownAllowed, media.filename, readMarkdown, readyDownloadRef]);
+  }, [launchClosed, markdownAllowed, media.filename, readMarkdown, readyDownloadRef]);
   useEffect(() => {
-    if (!plainTextPreviewAllowed || readyDownloadRef === null) {
+    if (launchClosed || !plainTextPreviewAllowed || readyDownloadRef === null) {
       setPreviewText(null);
       return;
     }
@@ -250,7 +288,7 @@ export function TimelineMediaAttachment({
     return () => {
       cancelled = true;
     };
-  }, [readText, plainTextPreviewAllowed, readyDownloadRef]);
+  }, [launchClosed, readText, plainTextPreviewAllowed, readyDownloadRef]);
   // #2096 stage 2: page 1 as a thumbnail, drawn offscreen from the bytes the
   // Rust command returns. pdf.js loads on demand, so a room without a PDF never
   // pays for it; the document is destroyed as soon as the thumbnail exists, and
@@ -261,7 +299,7 @@ export function TimelineMediaAttachment({
     [readPdf, readyDownloadRef]
   );
   useEffect(() => {
-    if (!pdfPreviewAllowed || readyDownloadRef === null) {
+    if (launchClosed || !pdfPreviewAllowed || readyDownloadRef === null) {
       setPdfPreview(null);
       return;
     }
@@ -298,7 +336,102 @@ export function TimelineMediaAttachment({
     return () => {
       cancelled = true;
     };
-  }, [pdfPreviewAllowed, readPdfBytes, readyDownloadRef]);
+  }, [launchClosed, pdfPreviewAllowed, readPdfBytes, readyDownloadRef]);
+  // #2317: the launched card's one-shot dispatch, decided from the same
+  // facts the card's own click uses. It requests the download once, then acts
+  // once the file (and, for a preview, its read) is ready.
+  const launchRequestedRef = useRef(false);
+  const launchDoneRef = useRef(false);
+  const launchMode: "play" | "pdf" | "markdown" | "text" | "save" = playsInline
+    ? "play"
+    : pdfPreviewAllowed || pdfViewerOnly
+      ? "pdf"
+      : markdownAllowed
+        ? "markdown"
+        : plainTextPreviewAllowed
+          ? "text"
+          : "save";
+  useEffect(() => {
+    if (!launchSettled || launchClosedRef.current || launchDoneRef.current || !canDownload) {
+      return;
+    }
+    if (readyDownload === null) {
+      if (
+        downloadState?.kind !== "pending" &&
+        downloadState?.kind !== "failed" &&
+        !launchRequestedRef.current
+      ) {
+        launchRequestedRef.current = true;
+        onDownload();
+      }
+      return;
+    }
+    const done = () => {
+      launchDoneRef.current = true;
+    };
+    const saveNow = () => {
+      done();
+      void saveMediaSource(
+        readyDownload.source_ref,
+        mediaSourceUrl(readyDownload.source_ref, readyDownload.mime_type ?? media.mimetype),
+        media.filename,
+        saveName,
+        onSaveMediaFile
+      ).finally(settleLaunch);
+    };
+    if (launchMode === "play") {
+      done();
+    } else if (launchMode === "pdf") {
+      if (!pdfPreviewAllowed || pdfPreview?.kind === "ready") {
+        done();
+        setPdfDialogOpen(true);
+      } else if (pdfPreview?.kind === "failed" || pdfPreview?.kind === "tooManyPages") {
+        saveNow();
+      }
+    } else if (launchMode === "markdown") {
+      if (previewDocument?.kind === "ready" && openMarkdownDocument) {
+        done();
+        openMarkdownDocument(previewDocument.document);
+        settleLaunch();
+      } else if (previewDocument?.kind === "failed") {
+        saveNow();
+      }
+    } else if (launchMode === "text") {
+      if (previewText?.kind === "ready") {
+        done();
+        setTextDialogOpen(true);
+      } else if (previewText?.kind === "failed") {
+        saveNow();
+      }
+    } else {
+      saveNow();
+    }
+  }, [
+    canDownload,
+    downloadState?.kind,
+    launchMode,
+    launchSettled,
+    media.filename,
+    media.mimetype,
+    onDownload,
+    onSaveMediaFile,
+    openMarkdownDocument,
+    pdfPreview,
+    pdfPreviewAllowed,
+    previewDocument,
+    previewText,
+    readyDownload,
+    saveName,
+    settleLaunch
+  ]);
+  const closePdfDialog = () => {
+    setPdfDialogOpen(false);
+    settleLaunch();
+  };
+  const closeTextDialog = () => {
+    setTextDialogOpen(false);
+    settleLaunch();
+  };
   useEffect(() => {
     if (!detailsOpen) {
       return;
@@ -555,10 +688,6 @@ export function TimelineMediaAttachment({
   // the card would otherwise save; the tile keeps saving, and nothing happens
   // while the text is still being read (a click there must not turn into a Save
   // dialog).
-  const inlineMediaMimeType = readyDownload?.mime_type ?? media.mimetype;
-  const playsInline =
-    (previewKind === "audio" || previewKind === "video") &&
-    mediaDownloadMimeToken(inlineMediaMimeType) !== null;
   const cardAction: (() => void) | null = !canDownload
     ? null
     : downloadState?.kind === "pending"
@@ -648,7 +777,7 @@ export function TimelineMediaAttachment({
     </>
   );
 
-  return (
+  const card = (
     <div
       className="message-media message-media-file"
       data-media-kind={media.kind}
@@ -827,17 +956,28 @@ export function TimelineMediaAttachment({
         <MediaPdfViewerDialog
           filename={media.filename}
           readPdf={readPdfBytes}
-          onClose={() => setPdfDialogOpen(false)}
+          onClose={closePdfDialog}
         />
       ) : null}
       {textDialogOpen && previewText?.kind === "ready" ? (
         <MediaTextPreviewDialog
           filename={media.filename}
           text={previewText.text}
-          onClose={() => setTextDialogOpen(false)}
+          onClose={closeTextDialog}
         />
       ) : null}
     </div>
+  );
+  return launch ? (
+    <ModalDialog
+      className="media-launch-dialog"
+      title={media.filename}
+      onClose={settleLaunch}
+    >
+      {card}
+    </ModalDialog>
+  ) : (
+    card
   );
 }
 

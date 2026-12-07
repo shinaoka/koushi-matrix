@@ -37,7 +37,8 @@ import type {
   ComposerDocument,
   MentionSurface,
   ResolveComposerKeyAction,
-  SearchResult
+  SearchResult,
+  TimelineMediaGalleryItem
 } from "../domain/types";
 import { focusedTimelineKey, roomTimelineKey } from "../domain/coreEvents";
 import { invitePreviewLabel } from "../domain/roomDisplayLabel";
@@ -80,12 +81,6 @@ import {
   PinnedMessagesEntry,
   SearchResults
 } from "./mediaLists";
-import {
-  MediaViewer,
-  imageViewerEntriesFromGallery,
-  mediaViewerEntryFromGallery,
-  type MediaViewerEntry
-} from "./mediaViewer";
 import { Composer, type ComposerSendingAccount } from "./composer";
 import { UploadStagingDialog, uploadStagingItemsAreSendable } from "./dialogs";
 import { ImeSafeForm, ImeTextField } from "./ImeTextControl";
@@ -999,10 +994,6 @@ export function TimelinePane({
   const mediaGallery = snapshot.state.ui.timeline.media_gallery ?? [];
   const mediaDownloads = snapshot.state.ui.timeline.media_downloads ?? {};
   const mediaGalleryPagination = snapshot.state.ui.timeline.media_gallery_pagination ?? "idle";
-  const galleryImageEntries = useMemo(
-    () => imageViewerEntriesFromGallery(mediaGallery),
-    [mediaGallery]
-  );
   // #1969: page the room media browser. Rust owns coalescing and the end; the
   // identity changes with the state, so a caller still at the end asks again.
   const loadOlderMedia = useMemo(
@@ -1137,26 +1128,15 @@ export function TimelinePane({
     (entry: TimelineDiagnosticLogEntry) => onTimelineDiagnosticLogEntry?.(entry)
   );
   const [galleryOpen, setGalleryOpen] = useState(false);
-  // #1969: an image is tracked by event id against the live image sequence,
-  // so older images the media browser adds extend navigation while it is open.
-  const [viewer, setViewer] = useState<{
-    eventId: string;
-    single: MediaViewerEntry;
-  } | null>(null);
-  const viewerInSequence = viewer
-    ? galleryImageEntries.some((entry) => entry.eventId === viewer.eventId)
-    : false;
-  const viewerEntries = viewer
-    ? viewerInSequence
-      ? galleryImageEntries
-      : [viewer.single]
-    : [];
-  const viewerIndex = viewer
-    ? Math.max(
-        0,
-        viewerEntries.findIndex((entry) => entry.eventId === viewer.eventId)
-      )
-    : 0;
+  // #2317: a gallery tile opens through the timeline's own opener (viewer or
+  // attachment card), which TimelineView registers.
+  const openGalleryItemRef = useRef<((item: TimelineMediaGalleryItem) => void) | null>(null);
+  const registerOpenGalleryItem = useCallback(
+    (handler: ((item: TimelineMediaGalleryItem) => void) | null) => {
+      openGalleryItemRef.current = handler;
+    },
+    []
+  );
   const jumpToLatestRef = useRef<(() => void) | null>(null);
   const registerJumpToLatest = useCallback((handler: (() => void) | null) => {
     jumpToLatestRef.current = handler;
@@ -1335,15 +1315,9 @@ export function TimelinePane({
           onLoadOlder={loadOlderMedia}
           onOpenItem={(index) => {
             const opened = mediaGallery[index];
-            if (!opened) {
-              return;
+            if (opened) {
+              openGalleryItemRef.current?.(opened);
             }
-            // #1810: an image opens in the room's image sequence; a file or
-            // video opens alone, because the image viewer never walks past it.
-            setViewer({
-              eventId: opened.event_id,
-              single: mediaViewerEntryFromGallery(opened)
-            });
           }}
         />
       ) : null}
@@ -1435,6 +1409,7 @@ export function TimelinePane({
               onDiagnosticsChange={onTimelineDiagnosticsChangeStable}
               onDiagnosticLogEntry={onTimelineDiagnosticLogEntryStable}
               onRegisterJumpToLatest={registerJumpToLatest}
+              onRegisterOpenGalleryItem={registerOpenGalleryItem}
               threadAttention={timelineThreadAttention}
             />
           ) : (
@@ -1537,30 +1512,6 @@ export function TimelinePane({
         onSend={onSendTextStable}
         onDiagnosticLogEntry={onTimelineDiagnosticLogEntryStable}
       />
-      {viewer ? (
-        <MediaViewer
-          index={viewerIndex}
-          items={viewerEntries}
-          mediaDownloads={mediaDownloads}
-          onClose={() => setViewer(null)}
-          onSelectIndex={(next) => {
-            const entry = viewerEntries[next];
-            if (entry) {
-              setViewer({ eventId: entry.eventId, single: entry });
-            }
-          }}
-          onNearOldest={viewerInSequence ? viewerLoadOlderMedia : undefined}
-          onRequestDownload={
-            timelineTransport && timelineRoomId
-              ? (eventId) => {
-                  void timelineTransport
-                    .downloadMedia(timelineRoomId, eventId, timelineKey ?? undefined)
-                    .catch(() => undefined);
-                }
-              : undefined
-          }
-        />
-      ) : null}
     </main>
   );
 }

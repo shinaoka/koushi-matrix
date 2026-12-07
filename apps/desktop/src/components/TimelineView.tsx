@@ -252,9 +252,11 @@ receiptDisplayName
 import {
   MediaViewer,
   imageViewerEntriesFromGallery,
+  mediaViewerEntryFromGallery,
   type MediaViewerActions,
   type MediaViewerEntry
 } from "./mediaViewer";
+import { TimelineMediaAttachment } from "./timeline/TimelineMedia";
 import { useTimelineStoreContext } from "./timelineStoreContext";
 import {
   replyQuoteHasThumbnail,
@@ -501,6 +503,7 @@ export const TimelineView = memo(function TimelineView({
   viewportScheduler: injectedViewportScheduler,
   listRefCallback,
   onRegisterJumpToLatest,
+  onRegisterOpenGalleryItem,
   editMentionCandidates = EMPTY_MENTION_CANDIDATES,
   editMentionCandidatesLoading = false,
   onMentionQueryChange,
@@ -615,6 +618,12 @@ export const TimelineView = memo(function TimelineView({
    * for parent chrome controls.
    */
   onRegisterJumpToLatest?: (handler: (() => void) | null) => void;
+  /**
+   * #2317: registers the opener the room media gallery calls for a clicked
+   * tile, so the gallery opens each attachment through the timeline's own
+   * viewer and card (one dispatch path) instead of a viewer of its own.
+   */
+  onRegisterOpenGalleryItem?: (handler: ((item: TimelineMediaGalleryItem) => void) | null) => void;
   /** Thread attention counters for the root row in the currently selected room. */
   threadAttention?: TimelineThreadAttention | null;
   editMentionCandidates?: MentionCandidate[];
@@ -788,6 +797,22 @@ export const TimelineView = memo(function TimelineView({
         mediaViewerEntries.findIndex((entry) => entry.eventId === mediaViewer.eventId)
       )
     : 0;
+  const [launchedGalleryItem, setLaunchedGalleryItem] =
+    useState<TimelineMediaGalleryItem | null>(null);
+  const openGalleryItem = useCallback(
+    (item: TimelineMediaGalleryItem) => {
+      if (item.media.kind === "Image") {
+        openMediaViewer(mediaViewerEntryFromGallery(item));
+      } else {
+        setLaunchedGalleryItem(item);
+      }
+    },
+    [openMediaViewer]
+  );
+  useEffect(() => {
+    onRegisterOpenGalleryItem?.(openGalleryItem);
+    return () => onRegisterOpenGalleryItem?.(null);
+  }, [onRegisterOpenGalleryItem, openGalleryItem]);
   const closeMediaViewer = useCallback(() => {
     const returnFocusTarget = mediaViewerReturnFocusRef.current;
     setMediaViewer(null);
@@ -5045,6 +5070,27 @@ export const TimelineView = memo(function TimelineView({
         <MessageSourceDialog
           source={messageSource}
           onClose={() => setMessageSource(null)}
+        />
+      ) : null}
+      {launchedGalleryItem ? (
+        <TimelineMediaAttachment
+          media={launchedGalleryItem.media}
+          progress={null}
+          downloadState={mediaDownloads[launchedGalleryItem.event_id]}
+          canDownload
+          onDownload={() => {
+            void transport
+              .downloadMedia(roomId, launchedGalleryItem.event_id, timelineKey)
+              .catch(() => undefined);
+          }}
+          onOpenMediaViewer={openMediaViewer}
+          onSaveMediaFile={transport.saveMediaFile}
+          onReadMediaText={transport.readMediaText}
+          onReadMediaMarkdown={transport.readMediaMarkdown}
+          onReadMediaPdf={transport.readMediaPdf}
+          saveName={{ kind: "file", timestampMs: launchedGalleryItem.timestamp_ms }}
+          viewerEntry={null}
+          launch={{ onSettled: () => setLaunchedGalleryItem(null) }}
         />
       ) : null}
       {mediaViewer ? (
