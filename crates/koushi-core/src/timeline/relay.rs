@@ -708,6 +708,7 @@ impl TimelineActor {
                     });
             }
         }
+        sched_fire_probe_incoming(&self.key, &core_diffs, &previous_navigation_items);
         let display_context =
             DisplayProjectionContext::for_timeline(&self.key.kind, &self.viewport_observation)
                 .with_send_states(&self.send_statuses)
@@ -769,6 +770,13 @@ impl TimelineActor {
                     sdk_diffs.len(),
                     projected_batch.display_diffs.len(),
                     display_projection.display_items().len(),
+                );
+                sched_fire_probe_committed(
+                    &self.key,
+                    emitted_batch_id.0,
+                    &projected_batch.display_diffs,
+                    display_projection.display_items(),
+                    navigation_items.len(),
                 );
                 let display_diffs = projected_batch.display_diffs;
                 let mut events = vec![TimelineEvent::ItemsUpdated {
@@ -1971,3 +1979,111 @@ mod tests;
 #[cfg(test)]
 #[path = "relay/recovery_window_tests.rs"]
 mod recovery_window_tests;
+
+// sched-fire-probe (p89.1, log only): one-line description of a timeline item.
+fn sched_fire_probe_item(item: &koushi_protocol::event::TimelineItem) -> String {
+    let id = match &item.id {
+        koushi_protocol::event::TimelineItemId::Event { event_id } => format!("event={event_id}"),
+        koushi_protocol::event::TimelineItemId::Transaction { transaction_id } => {
+            format!("txn={transaction_id}")
+        }
+        koushi_protocol::event::TimelineItemId::Synthetic { synthetic_id } => {
+            format!("synthetic={synthetic_id}")
+        }
+    };
+    format!(
+        "{id} hidden={} body_len={} body_head={:?}",
+        item.is_hidden,
+        item.body.as_ref().map_or(0, |b| b.len()),
+        item.body
+            .as_deref()
+            .map(|b| b.chars().take(24).collect::<String>())
+    )
+}
+
+fn sched_fire_probe_incoming(
+    key: &TimelineKey,
+    core_diffs: &[TimelineDiff],
+    previous: &[koushi_protocol::event::TimelineItem],
+) {
+    let mut lines = Vec::new();
+    for diff in core_diffs {
+        match diff {
+            TimelineDiff::PushFront { item } => {
+                lines.push(format!("PushFront {}", sched_fire_probe_item(item)))
+            }
+            TimelineDiff::PushBack { item } => {
+                lines.push(format!("PushBack {}", sched_fire_probe_item(item)))
+            }
+            TimelineDiff::Insert { index, item } => {
+                lines.push(format!("Insert@{index} {}", sched_fire_probe_item(item)))
+            }
+            TimelineDiff::Set { index, item } => {
+                lines.push(format!("Set@{index} {}", sched_fire_probe_item(item)))
+            }
+            TimelineDiff::Reset { items } => {
+                lines.push(format!("Reset n={}", items.len()));
+                lines.extend(
+                    items
+                        .iter()
+                        .rev()
+                        .take(3)
+                        .map(|i| format!("  ResetTail {}", sched_fire_probe_item(i))),
+                );
+            }
+            TimelineDiff::Remove { index } => lines.push(format!("Remove@{index}")),
+            TimelineDiff::Truncate { length } => lines.push(format!("Truncate {length}")),
+            TimelineDiff::Clear => lines.push("Clear".to_owned()),
+        }
+    }
+    if lines.is_empty() {
+        return;
+    }
+    eprintln!(
+        "sched-fire-probe incoming kind={:?} prev_items={} batch=[{}]",
+        key.kind,
+        previous.len(),
+        lines.join(" | ")
+    );
+}
+
+fn sched_fire_probe_committed(
+    key: &TimelineKey,
+    batch_id: u64,
+    display_diffs: &[TimelineDiff],
+    display_items: &[koushi_protocol::event::TimelineItem],
+    navigation_len: usize,
+) {
+    let summary = display_diffs
+        .iter()
+        .map(|diff| match diff {
+            TimelineDiff::PushFront { item } => {
+                format!("PushFront {}", sched_fire_probe_item(item))
+            }
+            TimelineDiff::PushBack { item } => format!("PushBack {}", sched_fire_probe_item(item)),
+            TimelineDiff::Insert { index, item } => {
+                format!("Insert@{index} {}", sched_fire_probe_item(item))
+            }
+            TimelineDiff::Set { index, item } => {
+                format!("Set@{index} {}", sched_fire_probe_item(item))
+            }
+            TimelineDiff::Reset { items } => format!("Reset n={}", items.len()),
+            TimelineDiff::Remove { index } => format!("Remove@{index}"),
+            TimelineDiff::Truncate { length } => format!("Truncate {length}"),
+            TimelineDiff::Clear => "Clear".to_owned(),
+        })
+        .collect::<Vec<_>>();
+    eprintln!(
+        "sched-fire-probe decision kind={:?} batch_id={batch_id} navigation_len={navigation_len} display_len={} display_tail=[{}] display_diffs=[{}]",
+        key.kind,
+        display_items.len(),
+        display_items
+            .iter()
+            .rev()
+            .take(3)
+            .map(sched_fire_probe_item)
+            .collect::<Vec<_>>()
+            .join(" | "),
+        summary.join(" | ")
+    );
+}

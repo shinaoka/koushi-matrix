@@ -328,10 +328,23 @@ impl AccountActor {
             .send(get_all_delayed_events::msc4140::Request::new())
             .await
             .ok()?;
-        Some(!crate::scheduled_send::delayed_event_still_scheduled(
+        let still_scheduled = crate::scheduled_send::delayed_event_still_scheduled(
             &response.delayed_events,
             delay_id,
-        ))
+        );
+        let entry = response
+            .delayed_events
+            .iter()
+            .find(|event| event.delay_id == delay_id);
+        eprintln!(
+            "sched-fire-probe queue-listing delay_id={delay_id} listed={} status={:?} fired_event_id={:?} error={} still_scheduled={still_scheduled} total_listed={}",
+            entry.is_some(),
+            entry.map(|event| event.status()),
+            entry.and_then(|event| event.event_id.as_ref()),
+            entry.is_some_and(|event| event.error.is_some()),
+            response.delayed_events.len()
+        );
+        Some(!still_scheduled)
     }
 
     pub(super) async fn handle_cancel_server_delayed_send(
