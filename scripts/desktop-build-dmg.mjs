@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostTarget, stageMcpSidecar, withMcpSidecar } from "./desktop-mcp-sidecar.mjs";
+import { withUpdaterConfig } from "./desktop-updater-config.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const desktopDir = join(repoRoot, "apps", "desktop");
@@ -33,24 +34,39 @@ printStorageNotice();
 
 const bundleVersion = macOSBundleVersion();
 const buildEnvironment = localSigningEnvironment();
-const updaterPublicKey = buildEnvironment.KOUSHI_UPDATER_PUBLIC_KEY?.trim();
-const buildConfig = withMcpSidecar({
-  bundle: {
-    macOS: {
-      bundleVersion,
-      // A linker-signed executable is not a signed app bundle. With no identity,
-      // Tauri otherwise skips sealing Contents/Info.plist and Resources entirely.
-      ...(!args.has("--signed") &&
-      !buildEnvironment.APPLE_SIGNING_IDENTITY &&
-      !buildEnvironment.APPLE_CERTIFICATE &&
-      !buildEnvironment.APPLE_CERTIFICATE_PASSWORD
-        ? { signingIdentity: "-" }
-        : {})
-    },
-    createUpdaterArtifacts: args.has("--signed") || Boolean(updaterPublicKey)
-  },
-  ...(updaterPublicKey ? { plugins: { updater: { pubkey: updaterPublicKey } } } : {})
-});
+const signedBuild = args.has("--signed");
+const enableUpdater =
+  signedBuild || Boolean(buildEnvironment.KOUSHI_UPDATER_PUBLIC_KEY?.trim());
+let buildConfig;
+try {
+  buildConfig = withUpdaterConfig(
+    withMcpSidecar({
+      bundle: {
+        macOS: {
+          bundleVersion,
+          // A linker-signed executable is not a signed app bundle. With no identity,
+          // Tauri otherwise skips sealing Contents/Info.plist and Resources entirely.
+          ...(!signedBuild &&
+          !buildEnvironment.APPLE_SIGNING_IDENTITY &&
+          !buildEnvironment.APPLE_CERTIFICATE &&
+          !buildEnvironment.APPLE_CERTIFICATE_PASSWORD
+            ? { signingIdentity: "-" }
+            : {})
+        }
+      }
+    }),
+    {
+      repoRoot,
+      env: buildEnvironment,
+      enableUpdater,
+      requirePassword: signedBuild,
+      explicitDisableCreateUpdaterArtifacts: true
+    }
+  );
+} catch (error) {
+  console.error(`desktop-build-dmg: ${error.message}`);
+  process.exit(1);
+}
 const buildCommand = [
   "run",
   "tauri",

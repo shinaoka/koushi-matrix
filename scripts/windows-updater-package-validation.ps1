@@ -16,7 +16,7 @@ try {
     $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ''
     $env:KOUSHI_UPDATER_PUBLIC_KEY = (Get-Content "$key.pub" -Raw).Trim()
     $phase = 'signed NSIS build'
-    & npm --prefix apps/desktop run build:windows -- --updater *> $privateLog
+    & npm --prefix apps/desktop run build:windows -- --updater --disposable-updater-key *> $privateLog
     if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
     $installers = @(Get-ChildItem 'target/x86_64-pc-windows-msvc/release/bundle/nsis' -Filter *.exe)
     if ($installers.Count -ne 1) { throw 'Expected one installer' }

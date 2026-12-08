@@ -1,16 +1,28 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { validateUpdaterTrustMaterial, withUpdaterConfig } from "./desktop-updater-config.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const strictSigning = process.argv.includes("--strict-signing");
 const macosSigning = process.argv.includes("--macos-signing") || strictSigning;
-const checkConfig = process.argv.includes("--check-config") || macosSigning;
+const windowsUpdater = process.argv.includes("--windows-updater") || strictSigning;
+const disposableUpdaterKey = process.argv.includes("--disposable-updater-key");
+const githubOutput = process.argv.includes("--github-output");
+const updaterSigning = macosSigning || windowsUpdater;
+const checkConfig = process.argv.includes("--check-config") || updaterSigning;
 
 if (!checkConfig) {
   printUsage();
   process.exit(0);
+}
+
+if (disposableUpdaterKey && (!windowsUpdater || macosSigning || strictSigning)) {
+  console.error(
+    "release preflight failed\n--disposable-updater-key is only allowed with --windows-updater"
+  );
+  process.exit(1);
 }
 
 const tauriConfigPath = join(repoRoot, "apps/desktop/src-tauri/tauri.conf.json");
@@ -188,22 +200,35 @@ requireCheck(
   "npm headless local QA entry exists"
 );
 
+const updaterValidation = validateUpdaterTrustMaterial({
+  repoRoot,
+  env: process.env,
+  requireSigning: updaterSigning,
+  requirePassword: !disposableUpdaterKey,
+  requireExpectedFingerprint: updaterSigning && !disposableUpdaterKey,
+  disposableKey: disposableUpdaterKey
+});
+notes.push(...updaterValidation.notes);
+failures.push(...updaterValidation.failures);
+
+if (updaterSigning && updaterValidation.ok) {
+  const generatedUpdaterConfig = withUpdaterConfig({}, {
+    repoRoot,
+    env: process.env,
+    enableUpdater: true,
+    requirePassword: !disposableUpdaterKey,
+    requireExpectedFingerprint: !disposableUpdaterKey,
+    disposableKey: disposableUpdaterKey
+  });
+  requireCheck(
+    generatedUpdaterConfig.plugins?.updater?.pubkey === updaterValidation.publicKey &&
+      generatedUpdaterConfig.bundle?.createUpdaterArtifacts === true,
+    "updater.pubkey.configParity",
+    "Tauri --config updater pubkey matches KOUSHI_UPDATER_PUBLIC_KEY"
+  );
+}
+
 if (macosSigning) {
-  requireCheck(
-    Boolean(process.env.KOUSHI_UPDATER_PUBLIC_KEY),
-    "env.KOUSHI_UPDATER_PUBLIC_KEY",
-    "required to verify downloaded macOS updates"
-  );
-  requireCheck(
-    Boolean(process.env.TAURI_SIGNING_PRIVATE_KEY),
-    "env.TAURI_SIGNING_PRIVATE_KEY",
-    "required to sign macOS updater archives"
-  );
-  requireCheck(
-    Boolean(process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD),
-    "env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD",
-    "required to unlock the macOS updater signing key"
-  );
   requireCheck(
     Boolean(process.env.APPLE_SIGNING_IDENTITY),
     "env.APPLE_SIGNING_IDENTITY",
@@ -244,8 +269,22 @@ if (failures.length) {
   process.exit(1);
 }
 
+if (githubOutput && updaterSigning && updaterValidation.fingerprint) {
+  if (!process.env.GITHUB_OUTPUT) {
+    console.error("release preflight failed\nmissing GITHUB_OUTPUT for --github-output");
+    process.exit(1);
+  }
+  appendFileSync(
+    process.env.GITHUB_OUTPUT,
+    `updater_pubkey_sha256=${updaterValidation.fingerprint}\n`,
+    "utf8"
+  );
+}
+
 console.log("release preflight passed");
 
 function printUsage() {
-  console.log("Usage: node scripts/desktop-release-preflight.mjs --check-config [--macos-signing | --strict-signing]");
+  console.log(
+    "Usage: node scripts/desktop-release-preflight.mjs --check-config [--macos-signing | --windows-updater [--disposable-updater-key] | --strict-signing] [--github-output]"
+  );
 }

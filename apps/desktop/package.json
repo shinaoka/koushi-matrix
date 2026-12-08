@@ -25,6 +25,7 @@
     "qa:manual": "node ../../scripts/desktop-manual-qa.mjs --markdown",
     "release:preflight": "node ../../scripts/desktop-release-preflight.mjs --check-config",
     "release:preflight:macos-signing": "node ../../scripts/desktop-release-preflight.mjs --macos-signing",
+    "release:preflight:windows-updater": "node ../../scripts/desktop-release-preflight.mjs --windows-updater",
     "release:preflight:strict": "node ../../scripts/desktop-release-preflight.mjs --strict-signing",
     "release:version:check": "node ../../scripts/desktop-release-version.mjs",
     "lint": "eslint src && node ../../scripts/check-ime-text-inputs.mjs && node ../../scripts/check-agents-docs.mjs && node ../../scripts/check-agent-rules.mjs && node ../../scripts/check-frontend-semantic-owners.mjs",
