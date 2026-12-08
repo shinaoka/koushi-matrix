@@ -70,6 +70,10 @@ pub(crate) enum AccountWorkKind {
     VisibleGapRepair,
     /// Explicit or visible timeline pagination.
     ExplicitPagination,
+    /// First history load of the selected account's empty main-room timeline
+    /// (#2323). The one kind that does not wait for the shared slot; see
+    /// [`SchedulerState::can_admit_locked`].
+    InitialRoomHistory,
     /// Selected-room offscreen or live-edge repair.
     OffscreenGapRepair,
     /// Search history crawling and non-visible history hydration.
@@ -144,6 +148,15 @@ impl AccountWorkKind {
                 max_concurrency: 1,
                 batch_limit: 64,
             },
+            Self::InitialRoomHistory => AccountWorkPolicy {
+                priority: 36,
+                class: AccountWorkClass::Foreground,
+                // Bounded by the hydration round cap and released on the first
+                // displayable row; there is no checkpoint to yield to.
+                preemptible: false,
+                max_concurrency: 1,
+                batch_limit: 100,
+            },
             Self::OffscreenGapRepair => AccountWorkPolicy {
                 priority: 96,
                 class: AccountWorkClass::Background,
@@ -182,6 +195,7 @@ impl AccountWorkKind {
             Self::UserRoomOperation => "user_room_operation",
             Self::VisibleGapRepair => "visible_gap_repair",
             Self::ExplicitPagination => "explicit_pagination",
+            Self::InitialRoomHistory => "initial_room_history",
             Self::OffscreenGapRepair => "offscreen_gap_repair",
             Self::SearchCrawl => "search_crawl",
             Self::MediaPrefetch => "media_prefetch",
@@ -448,7 +462,8 @@ impl AccountWorkScheduler {
     /// Admission requires a free account-wide history slot, room under the
     /// kind's `max_concurrency`, no strictly-better-priority waiter ahead, FIFO
     /// order inside one priority, and no active interactive guard outranking
-    /// preemptible work.
+    /// preemptible work. [`AccountWorkKind::InitialRoomHistory`] is the
+    /// exception: it only waits for another initial room history load.
     pub(crate) async fn acquire(&self, kind: AccountWorkKind) -> AccountWorkPermit {
         debug_assert!(
             !kind.is_interactive(),
@@ -566,6 +581,21 @@ impl SchedulerState {
         policy: AccountWorkPolicy,
         waiting: &WaitingWork,
     ) -> bool {
+        // #2323: the selected empty room's first history page must not queue
+        // behind another room's offscreen repair, which holds the shared slot
+        // across its whole SDK call. At most one such load runs across all
+        // accounts, FIFO among themselves. While it runs it counts as active
+        // below, so the next offscreen batch (and any other work) is deferred
+        // until it releases. Same-room ordering stays at the SDK's per-room
+        // pagination lock.
+        if kind == AccountWorkKind::InitialRoomHistory {
+            let running = self.active.iter().any(|active| active.kind == kind);
+            let earlier = self
+                .waiting
+                .iter()
+                .any(|other| other.kind == kind && other.seq < waiting.seq);
+            return !running && !earlier;
+        }
         if self.active.len() >= SHARED_WORK_CONCURRENCY {
             return false;
         }

@@ -213,6 +213,18 @@ carry tokens and counts only. The full prohibited list is in
   is never deferred behind an interactive enqueue. Background work
   (`OffscreenGapRepair`, `SearchCrawl`, `Maintenance`) yields to everything better
   and waits for an interactive enqueue.
+- The one concurrency exception to the shared slot is `InitialRoomHistory`
+  (#2323): the initial history load of the selected account's empty main-room
+  timeline. It does not wait for the shared slot, so a selected room is not
+  queued behind another room's offscreen repair that holds the slot across its
+  SDK call. At most one `InitialRoomHistory` runs across all accounts (later
+  ones queue FIFO), and while one is active it occupies the shared slot for
+  everything else, so the next offscreen repair batch, crawl, or prefetch waits
+  for it. Work already holding the slot keeps it until its batch settles (a
+  preemptible holder is still asked to yield as before). Same-room ordering stays
+  at the SDK's per-room pagination lock. Ordinary scrollback, thread and
+  focused views, and a non-selected account's subscriptions keep
+  `ExplicitPagination`.
 - Permit cancellation is cooperative and is not a failure. Finish the current
   bounded batch, keep the checkpoint, drop the permit, and re-enter scheduling.
   One permit means one bounded batch: gap repair acquires per batch and releases

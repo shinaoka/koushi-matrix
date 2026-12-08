@@ -35,6 +35,7 @@ fn policy_bands_are_ordered_from_interactive_to_maintenance() {
         AccountWorkKind::MessageSend,
         AccountWorkKind::UserRoomOperation,
         AccountWorkKind::VisibleGapRepair,
+        AccountWorkKind::InitialRoomHistory,
         AccountWorkKind::ExplicitPagination,
         AccountWorkKind::OffscreenGapRepair,
         AccountWorkKind::MediaPrefetch,
@@ -58,6 +59,7 @@ fn policy_bands_are_ordered_from_interactive_to_maintenance() {
     // interactive enqueue instead of re-contending.
     for kind in [
         AccountWorkKind::VisibleGapRepair,
+        AccountWorkKind::InitialRoomHistory,
         AccountWorkKind::ExplicitPagination,
     ] {
         assert_eq!(kind.policy().class, AccountWorkClass::Foreground);
@@ -504,4 +506,125 @@ async fn shared_account_work_limits_background_load_and_prioritizes_selected_tab
     bob_release_tx.send(()).expect("Bob task alive");
     alice_task.await.expect("Alice task finished");
     bob_task.await.expect("Bob task finished");
+}
+
+/// #2323: the selected room's initial history load is admitted while another
+/// account's offscreen repair batch holds the shared slot, and that repair's
+/// next batch waits for the foreground load to release.
+#[tokio::test]
+async fn initial_room_history_runs_beside_a_held_repair_and_defers_its_next_batch() {
+    let scheduler = AccountWorkScheduler::default();
+    scheduler.set_selected_account(Some("bob"));
+    let alice = scheduler.for_account("alice");
+    let bob = scheduler.for_account("bob");
+    let repair = alice.acquire(AccountWorkKind::OffscreenGapRepair).await;
+
+    let foreground = tokio::time::timeout(
+        TEST_TIMEOUT,
+        bob.acquire(AccountWorkKind::InitialRoomHistory),
+    )
+    .await
+    .expect("initial room history must not wait for the held repair batch");
+    assert_eq!(
+        scheduler.active_kinds(),
+        vec![
+            AccountWorkKind::OffscreenGapRepair,
+            AccountWorkKind::InitialRoomHistory
+        ]
+    );
+
+    let next_repair = tokio::spawn({
+        let alice = alice.clone();
+        async move { alice.acquire(AccountWorkKind::OffscreenGapRepair).await }
+    });
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        while scheduler.waiting_count() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the next repair batch must queue");
+
+    // The running batch settles; the next one still waits for the foreground load.
+    drop(repair);
+    tokio::task::yield_now().await;
+    assert!(
+        !next_repair.is_finished(),
+        "no second offscreen batch while initial room history runs"
+    );
+    assert_eq!(
+        scheduler.active_kinds(),
+        vec![AccountWorkKind::InitialRoomHistory]
+    );
+
+    drop(foreground);
+    let next = tokio::time::timeout(TEST_TIMEOUT, next_repair)
+        .await
+        .expect("the deferred repair batch resumes after the foreground load")
+        .expect("repair task finished");
+    drop(next);
+    assert!(scheduler.active_kinds().is_empty());
+}
+
+/// #2323: at most one initial room history load runs across accounts; the
+/// next one is admitted FIFO when it releases, and a withdrawn (dropped)
+/// waiter frees its place.
+#[tokio::test]
+async fn at_most_one_initial_room_history_runs_across_accounts() {
+    let scheduler = AccountWorkScheduler::default();
+    let alice = scheduler.for_account("alice");
+    let bob = scheduler.for_account("bob");
+    let carol = scheduler.for_account("carol");
+    let first = alice.acquire(AccountWorkKind::InitialRoomHistory).await;
+
+    let withdrawn = tokio::spawn({
+        let bob = bob.clone();
+        async move {
+            let _permit = bob.acquire(AccountWorkKind::InitialRoomHistory).await;
+        }
+    });
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let latest = tokio::spawn({
+        let carol = carol.clone();
+        async move {
+            let permit = carol.acquire(AccountWorkKind::InitialRoomHistory).await;
+            tx.send(()).expect("receiver alive");
+            permit
+        }
+    });
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        while scheduler.waiting_count() != 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both later loads must queue behind the first");
+    assert!(rx.try_recv().is_err());
+
+    withdrawn.abort();
+    let _ = withdrawn.await;
+    drop(first);
+    tokio::time::timeout(TEST_TIMEOUT, rx.recv())
+        .await
+        .expect("the remaining load is admitted once the first releases")
+        .expect("sender alive");
+    let permit = latest.await.expect("latest load task finished");
+    assert_eq!(
+        scheduler.active_kinds(),
+        vec![AccountWorkKind::InitialRoomHistory]
+    );
+    drop(permit);
+    assert!(scheduler.active_kinds().is_empty());
+}
+
+/// #2323: message sends keep immediate admission while initial room history
+/// runs.
+#[tokio::test]
+async fn message_send_is_admitted_immediately_during_initial_room_history() {
+    let scheduler = AccountWorkScheduler::default();
+    let foreground = scheduler.acquire(AccountWorkKind::InitialRoomHistory).await;
+    let send = scheduler.begin_interactive(AccountWorkKind::MessageSend);
+    drop(send);
+    drop(foreground);
+    assert!(scheduler.active_kinds().is_empty());
 }

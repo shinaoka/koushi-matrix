@@ -1799,6 +1799,16 @@ impl TimelineActor {
             // bound, because a page can also reach the timeline after its
             // pagination call returns, so a "the edges did not move" check could
             // stop one pass too early.
+            //
+            // #2323: on the selected account this is the selected room's first
+            // page, so it takes the distinct foreground admission and holds it
+            // across the bounded rounds: no offscreen batch starts between two
+            // rounds, and the slot is released on the first displayable row,
+            // the start of history, round exhaustion, an error, or teardown
+            // (the actor task is dropped with the permit). A non-selected
+            // account keeps the ordinary per-round pagination admission.
+            let foreground = account_work.is_selected_account();
+            let mut foreground_permit = None;
             let mut hydrate_rounds = 0_u8;
             while should_hydrate_empty_initial_room_timeline(&key.kind, &projected_initial_items)
                 && hydrate_rounds < INITIAL_EMPTY_ROOM_HYDRATION_MAX_ROUNDS
@@ -1806,9 +1816,22 @@ impl TimelineActor {
                 hydrate_rounds += 1;
                 let gate_started = Some(std::time::Instant::now());
                 let hydrate_result = {
-                    let _permit = account_work
-                        .acquire(AccountWorkKind::ExplicitPagination)
-                        .await;
+                    let _round_permit = if foreground {
+                        if foreground_permit.is_none() {
+                            foreground_permit = Some(
+                                account_work
+                                    .acquire(AccountWorkKind::InitialRoomHistory)
+                                    .await,
+                            );
+                        }
+                        None
+                    } else {
+                        Some(
+                            account_work
+                                .acquire(AccountWorkKind::ExplicitPagination)
+                                .await,
+                        )
+                    };
                     let gate_wait = gate_started.map(|started| started.elapsed());
                     trace_timeline_paginate(
                         "initial_hydrate_gate_acquired",
@@ -1873,6 +1896,7 @@ impl TimelineActor {
                     break;
                 }
             }
+            drop(foreground_permit);
         }
         // #2080: the thread pane's root row reads the room timeline's reaction
         // groups, so opening the thread cannot show a second count for the same

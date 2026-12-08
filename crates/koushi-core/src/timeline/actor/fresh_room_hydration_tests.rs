@@ -203,7 +203,7 @@ async fn selected_empty_room_publishes_history_while_another_accounts_repair_hol
             factory
                 .text_msg("Synthetic foreground history")
                 .sender(bob)
-                .event_id(event_id!("$foreground-history:example.invalid"))
+                .event_id(event_id!("$foreground-history:example.invalid")),
         ]))
         .mount()
         .await;
@@ -296,10 +296,7 @@ async fn selected_empty_room_publishes_history_while_another_accounts_repair_hol
                 key: event_key,
                 items,
                 ..
-            }) = events
-                .recv()
-                .await
-                .expect("selected room event stream")
+            }) = events.recv().await.expect("selected room event stream")
                 && event_key == key
             {
                 return (actor, items);
