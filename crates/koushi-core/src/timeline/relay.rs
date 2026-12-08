@@ -667,11 +667,14 @@ impl TimelineActor {
         // committed their readers are re-keyed exactly as a policy pass does it.
         // `self.display_projection` is still the pre-batch projection here, so
         // it names the row a reader is being moved off.
-        let receipt_row_rekeys = receipt_row_rekeys_for_visibility_change(
+        let mut receipt_row_rekeys = receipt_row_rekeys_for_visibility_change(
             &previous_navigation_items,
             &raw_navigation_items,
             &self.display_projection,
         );
+        // #2342: a newer thread reply changes which reply a moved root stands
+        // for without changing any receipt endpoint.
+        let partners_before = self.display_projection.moved_thread_root_partners();
         let mut thread_summary_affected_roots = thread_summary_affected_root_event_ids(
             &self.key,
             &previous_navigation_items,
@@ -914,6 +917,18 @@ impl TimelineActor {
             return;
         }
 
+        let partners_after = self.display_projection.moved_thread_root_partners();
+        for (root, partner) in &partners_after {
+            if let Some(before) = partners_before.get(root)
+                && before != partner
+            {
+                // The root's row, and the reply it no longer stands for.
+                receipt_row_rekeys.push(root.clone());
+                receipt_row_rekeys.push(before.clone());
+            }
+        }
+        receipt_row_rekeys.sort();
+        receipt_row_rekeys.dedup();
         if !receipt_row_rekeys.is_empty()
             && !self.republish_row_receipts_for(&receipt_row_rekeys).await
         {

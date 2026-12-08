@@ -681,16 +681,18 @@ async fn a_newer_thread_reply_republishes_the_moved_root_rows_readers() {
         let crate::threads_list::ThreadRootProjectionCompletion::Updated(record) = guard
             .complete_refresh(
                 &refresh,
-                Ok(crate::threads_list::ThreadRootProjectionRefreshResult::Aggregate(
-                    crate::threads_list::AuthoritativeThreadAggregate {
-                        reply_count: 2,
-                        latest_event_id: Some(reply2.to_string()),
-                        latest_sender: Some(erin.to_string()),
-                        latest_sender_label: None,
-                        latest_body_preview: Some("Synthetic second reply".to_owned()),
-                        latest_timestamp_ms: Some(3_000),
-                    },
-                )),
+                Ok(
+                    crate::threads_list::ThreadRootProjectionRefreshResult::Aggregate(
+                        crate::threads_list::AuthoritativeThreadAggregate {
+                            reply_count: 2,
+                            latest_event_id: Some(reply2.to_string()),
+                            latest_sender: Some(erin.to_string()),
+                            latest_sender_label: None,
+                            latest_body_preview: Some("Synthetic second reply".to_owned()),
+                            latest_timestamp_ms: Some(3_000),
+                        },
+                    ),
+                ),
             )
         else {
             panic!("the refresh must update the root's projection");
@@ -703,8 +705,7 @@ async fn a_newer_thread_reply_republishes_the_moved_root_rows_readers() {
     };
     actor.thread_summary_projection().publish(wake);
     wait_for_moved_root_row(&mut events, &mut items, root.as_str(), reply2.as_str()).await;
-    while let Ok(Some(action)) =
-        tokio::time::timeout(Duration::from_secs(2), actions.recv()).await
+    while let Ok(Some(action)) = tokio::time::timeout(Duration::from_secs(2), actions.recv()).await
     {
         reduce(&mut state, action);
     }
