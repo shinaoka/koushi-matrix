@@ -64,12 +64,10 @@
     "longDescription": "Koushi is a Matrix desktop client used to validate Matrix Rust SDK desktop integration, encrypted local stores, search, and Element-like desktop workflows.",
     "linux": {
       "deb": {
-        "desktopTemplate": "./koushi.desktop",
         "depends": ["xdg-utils"],
         "recommends": ["hunspell-en-us", "gstreamer1.0-libav"]
       },
       "rpm": {
-        "desktopTemplate": "./koushi.desktop",
         "depends": ["xdg-utils"],
         "recommends": ["hunspell-en-US", "gstreamer1-plugin-libav"]
       }
