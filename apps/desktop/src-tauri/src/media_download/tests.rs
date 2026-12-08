@@ -403,3 +403,24 @@ fn unknown_or_escaping_media_refs_are_not_found() {
     }
     drop(temp);
 }
+
+/// #2315: an oversized file is refused from its metadata, before any read.
+#[test]
+fn refuses_an_oversized_media_file_by_size_before_reading_it() {
+    // Larger than any read buffer, one byte over the cap.
+    let cap: u64 = 256 * 1024;
+    let body = vec![0u8; cap as usize + 1];
+    let (temp, root) = cache_with_file("6543210987654321.bin", &body);
+    let source = "download/1234567890123456/6543210987654321";
+    assert_eq!(
+        read_managed_media(std::slice::from_ref(&root), source, cap),
+        Err(MediaPlayerReadError::TooLarge)
+    );
+    assert_eq!(
+        read_managed_media(std::slice::from_ref(&root), source, cap + 1)
+            .expect("exactly at the cap")
+            .len(),
+        body.len()
+    );
+    drop(temp);
+}

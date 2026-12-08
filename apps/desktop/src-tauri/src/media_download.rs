@@ -361,8 +361,12 @@ pub(crate) fn read_managed_media(
     let Ok(opened) = std::fs::File::open(&file) else {
         return Err(MediaPlayerReadError::NotFound);
     };
-    // `take(max + 1)` bounds the allocation even if the file lies about its
-    // length; one byte past the cap is the "too large" signal.
+    // Refuse an oversized file before allocating anything for it.
+    if opened.metadata().is_ok_and(|meta| meta.len() > max_bytes) {
+        return Err(MediaPlayerReadError::TooLarge);
+    }
+    // `take(max + 1)` stays as defence in depth against a file that grows
+    // after the metadata call; one byte past the cap is the "too large" signal.
     let mut bytes = Vec::new();
     if std::io::Read::read_to_end(
         &mut std::io::Read::take(opened, max_bytes.saturating_add(1)),

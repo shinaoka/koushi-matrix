@@ -10,6 +10,7 @@ vi.mock("../backend/linkMediaRuntime", async (importOriginal) => ({
   openExternalHttpUrl: vi.fn(async () => undefined)
 }));
 
+import type { TimelineMediaGalleryItem } from "../domain/types";
 import { type CoreEventPayload, type TimelineItem } from "../domain/coreEvents";
 import { setActiveLocaleProfile } from "../i18n/messages";
 import {
@@ -140,6 +141,58 @@ describe("TimelineView", () => {
   // #2096: the timeline owns the one auto-fetch policy, so a text file small
   // enough to preview fetches itself, a large one never does, and an audio file
   // is left for the reader's click.
+  it("routes a gallery-launched audio attachment through the timeline transport (#2315)", async () => {
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: () => "blob:koushi/gallery" });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: () => undefined });
+    const readMediaBytes = vi.fn(async (_sourceRef: string) => new Uint8Array([1, 2, 3]));
+    const transport = baseTransport({ readMediaBytes });
+    let open: ((item: TimelineMediaGalleryItem) => void) | null = null;
+    const sourceRef = "download/1111111111111111/2222222222222222";
+
+    render(
+      <TimelineView
+        timelineKey={KEY}
+        roomId="!room:example.invalid"
+        transport={transport}
+        mediaDownloads={{
+          "$gallery-audio": {
+            kind: "ready",
+            source_ref: sourceRef,
+            width: null,
+            height: null,
+            mime_type: "audio/mpeg"
+          }
+        }}
+        onRegisterOpenGalleryItem={(handler) => {
+          open = handler;
+        }}
+        onReply={vi.fn()}
+      />
+    );
+
+    await waitFor(() => expect(open).not.toBeNull());
+    act(() => {
+      open!({
+        event_id: "$gallery-audio",
+        room_id: "!room:example.invalid",
+        sender: null,
+        timestamp_ms: 1,
+        media: {
+          kind: "Audio",
+          filename: "voice.mp3",
+          source: { mxc_uri: "mxc://example.invalid/a", encrypted: false, encryption_version: null },
+          mimetype: "audio/mpeg",
+          size: 3,
+          width: null,
+          height: null,
+          thumbnail: null
+        }
+      } as TimelineMediaGalleryItem);
+    });
+
+    await waitFor(() => expect(readMediaBytes).toHaveBeenCalledWith(sourceRef));
+  });
+
   it("auto-fetches only the text attachment a card can preview", async () => {
     let emit: (payload: CoreEventPayload) => void = () => undefined;
     const downloadMedia = vi.fn(async (_roomId: string, _eventId: string) => undefined);
