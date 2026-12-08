@@ -434,6 +434,7 @@ fn resolve_entry(mut entry: SpaceMemberEntry, profiles: &ProfileState) -> SpaceM
             .filter(|value| !value.is_empty())
     });
     let input = super::profile::ProfileResolutionInput {
+        user_id: Some(entry.user_id.as_str()),
         local_alias: profiles
             .local_aliases
             .get(&entry.user_id)
@@ -452,15 +453,15 @@ fn resolve_entry(mut entry: SpaceMemberEntry, profiles: &ProfileState) -> SpaceM
         local_homeserver_label: None,
     };
     let resolved = super::profile::resolve_people_label(input);
-    entry.display_label = resolved.label;
     entry.original_display_label = entry
         .display_name
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .or(cached)
-        .unwrap_or("Unknown user")
-        .to_owned();
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| resolved.label.clone());
+    entry.display_label = resolved.label;
     if entry.avatar_url.is_none() {
         entry.avatar_url = profiles
             .users

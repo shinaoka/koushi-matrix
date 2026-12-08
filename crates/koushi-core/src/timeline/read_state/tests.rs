@@ -2613,7 +2613,8 @@ async fn local_receipt_observation_helper_builds_profile_then_receipt_actions() 
             .readers[0]
             .display_name
             .as_deref(),
-        Some("Unknown user")
+        Some("bob"),
+        "a receipt without a display name is named by its account name"
     );
 
     let action_batch = live_receipt_observation_actions_from_sdk_receipts(
@@ -2736,8 +2737,8 @@ async fn production_receipt_diff_delivery_refreshes_unknown_with_room_profile() 
             [0]
         .display_name
         .as_deref(),
-        Some("Unknown user"),
-        "the production batch must refresh an already-projected Unknown receipt"
+        Some("bob"),
+        "the production batch must refresh an already-projected account-name receipt"
     );
 
     let key = TimelineKey::room(AccountKey(User::Alice.to_string()), room_id.to_string());

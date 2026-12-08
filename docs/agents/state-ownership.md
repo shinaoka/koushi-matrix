@@ -594,7 +594,10 @@ npm --prefix apps/desktop run test -- --run src/components/TimelineView.live-sta
 - Read-receipt readers carry both `display_name` (the Rust-projected visible
   label, despite the legacy field name) and `original_display_label` for
   alias-free hover/profile context. React must not recover original names by
-  looking up profiles or stripping a local alias.
+  looking up profiles or stripping a local alias. A reader with no alias or
+  display name is named by their account name rather than "Unknown user"
+  (#2347); a label equal to the account name is treated as that fallback, not as
+  an observed name, so a display name seen later still wins.
 - Timeline live-signal commands route through `TimelineCommand` and the
   subscribed `TimelineActor`: `SendReadReceipt`, `SetFullyRead`, and `SetTyping`.
   Account presence routes through `AccountCommand::SetPresence`. Keep SDK handles
@@ -614,6 +617,11 @@ npm --prefix apps/desktop run test -- --run src/components/TimelineView.live-sta
   event reference, and dispatch `mark_activity_read`; it must not sort,
   synthesize unread membership, clear rows locally, or derive account-wide
   Activity from `TimelineView` DOM state.
+- Activity sender labels resolve through the #2367 sender-label policy
+  (`resolve_sender_label`), which ends in the account name, so a sender with no
+  display name is named by their account name (never an empty label, which React
+  renders as "Unknown sender") and their row avatar initial comes from that name
+  rather than the room label (#2347).
 - Activity rows are observed by room `TimelineActor`s as `ActivityRowsObserved`
   and materialized by the `AppActor`'s Activity projection cache. The projection
   fills room labels, unread flags, highlight flags, low-priority exclusion, and
@@ -1019,6 +1027,15 @@ npm --prefix apps/desktop run test -- --run src/components/TimelineView.live-sta
   placeholder. Do not repair missing labels in React by
   joining sender ids to `local_aliases`, and do not re-derive the account-name
   fallback there.
+- Every other people-facing label producer uses that same fallback in the same
+  order (#2347): the room-aware timeline resolver
+  (`resolve_timeline_user_display_label_in_room`) for read-receipt readers,
+  pinned messages, and Files senders, the #2367 `resolve_sender_label` policy
+  for Activity rows, and the shared
+  `resolve_people_label` input for Space members and observed profiles
+  (`ProfileResolutionSource::AccountName`). Only a label without a usable
+  account name keeps the unknown-user placeholder. Do not copy the localpart
+  parse into a new surface; pass the user id to one of those two resolvers.
 - Existing timeline rows are relabeled through the keyless Rust
   `TimelineEvent::DisplayLabelsUpdated` patch stream after profile/alias changes.
   Frontend stores may match raw identity fields and apply the supplied labels
@@ -1072,7 +1089,10 @@ npm --prefix apps/desktop run test -- --run src/components/TimelineView.live-sta
   adding only the English catalog makes runtime `t(...)` calls fail before the
   typecheck catches the missing key.
 - Mention candidates come from Rust-owned `AppState.mention_candidates`,
-  projected from SDK room member profiles during room-list observation. React may
+  projected from SDK room member profiles during room-list observation. A
+  candidate's `display_label` and `original_display_label` end in the account
+  name when the member has no alias or display name, so accepting the suggestion
+  never inserts or sends "@Unknown user" (#2347). React may
   insert a selected candidate only as an atomic `ComposerDocument` mention node;
   it must not keep parallel pills/mention metadata.
 

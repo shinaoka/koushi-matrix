@@ -10,12 +10,13 @@ use koushi_sdk::{
     MatrixClientSession, MatrixRoomOperationError, MatrixSpaceMemberEntry,
     MatrixSpaceMembersProjection,
 };
-use koushi_state::{
-    AppAction, OperationFailureKind, SpaceMemberEntry, SpaceMemberInviteOutcome,
-    SpaceMemberMembership, SpaceMembersProjection, UserProfile,
-};
 #[cfg(test)]
-use koushi_state::{ProfileResolutionInput, ProfileResolutionSource, resolve_people_label};
+use koushi_state::ProfileResolutionSource;
+use koushi_state::{
+    AppAction, OperationFailureKind, ProfileResolutionInput, SpaceMemberEntry,
+    SpaceMemberInviteOutcome, SpaceMemberMembership, SpaceMembersProjection, UserProfile,
+    resolve_people_label,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 const SPACE_MEMBER_REFRESH_CONNECTION_ID: RuntimeConnectionId = RuntimeConnectionId(0);
@@ -76,9 +77,16 @@ fn state_space_member_entry(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned);
-    let display_label = display_name
-        .clone()
-        .unwrap_or_else(|| "Unknown user".to_owned());
+    let display_label = resolve_people_label(ProfileResolutionInput {
+        user_id: Some(entry.user_id.as_str()),
+        local_alias: None,
+        relevant_room_label: None,
+        space_room_label: None,
+        payload_label: display_name.as_deref(),
+        cached_label: None,
+        local_homeserver_label: None,
+    })
+    .label;
     SpaceMemberEntry {
         user_id: entry.user_id,
         display_name,
@@ -142,22 +150,27 @@ fn user_profiles_from_space_projection(
         if !has_display_name && entry.avatar_url.is_none() {
             continue;
         }
+        let display_name = entry
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+        let display_label = resolve_people_label(ProfileResolutionInput {
+            user_id: Some(entry.user_id.as_str()),
+            local_alias: None,
+            relevant_room_label: None,
+            space_room_label: None,
+            payload_label: display_name.as_deref(),
+            cached_label: None,
+            local_homeserver_label: None,
+        })
+        .label;
         let next = UserProfile {
             user_id: entry.user_id.clone(),
-            display_name: entry
-                .display_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToOwned::to_owned),
-            display_label: entry
-                .display_name
-                .clone()
-                .unwrap_or_else(|| "Unknown user".to_owned()),
-            original_display_label: entry
-                .display_name
-                .clone()
-                .unwrap_or_else(|| "Unknown user".to_owned()),
+            display_name,
+            display_label: display_label.clone(),
+            original_display_label: display_label,
             mention_search_terms: Vec::new(),
             avatar: avatar_from_mxc_uri(entry.avatar_url.as_deref()),
         };
@@ -570,7 +583,7 @@ fn record_core_profile_resolution(projection: &SpaceMembersProjection) {
         .iter()
         .chain(projection.space_invited.iter())
         .chain(projection.child_room_only.iter());
-    let mut counts = [0_u64; 7];
+    let mut counts = [0_u64; 8];
     let input_count = entries
         .map(|entry| {
             let (relevant_room_label, space_room_label) =
@@ -589,6 +602,7 @@ fn record_core_profile_resolution(projection: &SpaceMembersProjection) {
                     ),
                 };
             let resolution = resolve_people_label(ProfileResolutionInput {
+                user_id: Some(entry.user_id.as_str()),
                 local_alias: None,
                 relevant_room_label,
                 space_room_label,
@@ -603,7 +617,8 @@ fn record_core_profile_resolution(projection: &SpaceMembersProjection) {
                 ProfileResolutionSource::Payload => 3,
                 ProfileResolutionSource::GlobalCache => 4,
                 ProfileResolutionSource::LocalHomeserver => 5,
-                ProfileResolutionSource::Unresolved => 6,
+                ProfileResolutionSource::AccountName => 6,
+                ProfileResolutionSource::Unresolved => 7,
             };
             counts[index] += 1;
         })
@@ -622,7 +637,8 @@ fn record_core_profile_resolution(projection: &SpaceMembersProjection) {
         .field(DiagnosticField::count("payload_count", counts[3]))
         .field(DiagnosticField::count("global_cache_count", counts[4]))
         .field(DiagnosticField::count("local_homeserver_count", counts[5]))
-        .field(DiagnosticField::count("unresolved_count", counts[6]))
+        .field(DiagnosticField::count("account_name_count", counts[6]))
+        .field(DiagnosticField::count("unresolved_count", counts[7]))
         .field(DiagnosticField::token(
             "cache_stale_hit_status",
             "not_tracked",
