@@ -1646,6 +1646,14 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
             scheduled_id,
             delay_id,
         } => timeline::handle_scheduled_send_server_delivered(state, scheduled_id, delay_id),
+        AppAction::ScheduledSendServerCancelledElsewhere {
+            scheduled_id,
+            delay_id,
+        } => timeline::handle_scheduled_send_server_cancelled_elsewhere(
+            state,
+            scheduled_id,
+            delay_id,
+        ),
         AppAction::ScheduledSendPersistenceFailed { message } => {
             timeline::handle_scheduled_send_persistence_failed(state, message)
         }

@@ -51,26 +51,80 @@ pub(crate) fn server_scheduled_send_recheck_at_ms() -> u64 {
         .saturating_add(SERVER_SCHEDULED_SEND_RECHECK_DELAY.as_millis() as u64)
 }
 
-/// Whether the homeserver's listing of the user's delayed events still holds
-/// `delay_id` as scheduled. Every finalised status retires the item: sent,
-/// errored, and cancelled (#1975 review). Cancel matters because MSC4140 is per
-/// user, so another device can cancel the event while the server keeps a
-/// finalised entry; read as scheduled, the item is rechecked every
-/// `SERVER_SCHEDULED_SEND_RECHECK_DELAY` for as long as the app runs.
-pub(crate) fn delayed_event_still_scheduled(
+/// What the homeserver's delayed-event listing says about one `delay_id`,
+/// before the room timeline is consulted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DelayedEventListing {
+    /// Absent, still scheduled, or finalised with an error: keep the item.
+    NotRetirable,
+    /// Finalised as sent, error-free, carrying `event_id`. The listing alone is
+    /// not trusted (nightly Tuwunel: `observed=scheduled, cancel=ok`): the item
+    /// retires only once `event_id` is visible in `room_id`'s timeline.
+    Sent { room_id: String, event_id: String },
+    /// Finalised with no event id and no error: cancelled from another device
+    /// (#1975). Nothing was sent, so no timeline event can ever appear; it
+    /// retires without a timeline check, as a cancellation and not a delivery.
+    CancelledElsewhere,
+}
+
+/// What a check decides once the timeline answer is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServerSendOutcome {
+    Defer,
+    Delivered,
+    CancelledElsewhere,
+}
+
+pub(crate) fn classify_delayed_event(
     delayed_events: &[matrix_sdk::ruma::api::client::delayed_events::DelayedEventData],
     delay_id: &str,
-) -> bool {
+) -> DelayedEventListing {
     use matrix_sdk::ruma::api::client::delayed_events::DelayedEventStatus;
 
-    delayed_events.iter().any(|event| {
-        event.delay_id == delay_id
-            && event.status() == DelayedEventStatus::Scheduled
-            // Belt as well as `status()`: a listing can carry the event id or the
-            // error without `finalised_ts`, which `status()` reads as scheduled.
-            && event.event_id.is_none()
-            && event.error.is_none()
-    })
+    let Some(entry) = delayed_events
+        .iter()
+        .find(|event| event.delay_id == delay_id)
+    else {
+        return DelayedEventListing::NotRetirable;
+    };
+    if entry.error.is_some() {
+        return DelayedEventListing::NotRetirable;
+    }
+    match entry.status() {
+        // `status()` already implies an id; require it explicitly so a future
+        // listing shape cannot slip through.
+        DelayedEventStatus::Send => sent_listing(
+            entry.room_id.as_str(),
+            entry.event_id.as_ref().map(|id| id.as_str()),
+        ),
+        DelayedEventStatus::Cancel => DelayedEventListing::CancelledElsewhere,
+        _ => DelayedEventListing::NotRetirable,
+    }
+}
+
+fn sent_listing(room_id: &str, event_id: Option<&str>) -> DelayedEventListing {
+    match event_id {
+        Some(event_id) => DelayedEventListing::Sent {
+            room_id: room_id.to_owned(),
+            event_id: event_id.to_owned(),
+        },
+        None => DelayedEventListing::NotRetirable,
+    }
+}
+
+/// `event_visible` is whether the room timeline projection shows the listing's
+/// event id at the moment of the decision.
+pub(crate) fn server_send_outcome(
+    listing: &DelayedEventListing,
+    event_visible: bool,
+) -> ServerSendOutcome {
+    match listing {
+        DelayedEventListing::Sent { .. } if event_visible => ServerSendOutcome::Delivered,
+        DelayedEventListing::Sent { .. } | DelayedEventListing::NotRetirable => {
+            ServerSendOutcome::Defer
+        }
+        DelayedEventListing::CancelledElsewhere => ServerSendOutcome::CancelledElsewhere,
+    }
 }
 
 pub(crate) fn scheduled_send_transaction_id(scheduled_id: &str) -> String {
@@ -100,8 +154,9 @@ mod tests {
     use matrix_sdk::ruma::api::FeatureFlag;
 
     use super::{
-        MSC4140_FEATURE, capability_from_unstable_features, delayed_event_still_scheduled,
-        scheduled_send_transaction_id, server_delay_timeout,
+        DelayedEventListing, MSC4140_FEATURE, ServerSendOutcome, capability_from_unstable_features,
+        classify_delayed_event, scheduled_send_transaction_id, server_delay_timeout,
+        server_send_outcome,
     };
 
     fn listed_delayed_events(
@@ -110,46 +165,102 @@ mod tests {
         serde_json::from_value(entries).expect("synthetic delayed-event listing")
     }
 
-    #[test]
-    fn delayed_event_listing_decides_whether_a_server_item_is_still_scheduled() {
-        // #1973: shape of a Tuwunel 2.0 / Synapse listing entry.
-        let scheduled = listed_delayed_events(serde_json::json!([{
-            "delay_id": "delay-pending",
+    fn entry(extra: serde_json::Value) -> serde_json::Value {
+        let mut base = serde_json::json!({
+            "delay_id": "delay-1",
             "room_id": "!room:example.test",
             "type": "m.room.message",
             "content": { "msgtype": "m.text", "body": "synthetic" },
             "delay": 2000,
             "running_since": 1_900_000_000_000_u64
-        }]));
-        assert!(delayed_event_still_scheduled(&scheduled, "delay-pending"));
-        assert!(!delayed_event_still_scheduled(&scheduled, "delay-sent"));
-        assert!(!delayed_event_still_scheduled(&[], "delay-pending"));
+        });
+        base.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        base
+    }
 
-        let finalised = listed_delayed_events(serde_json::json!([{
-            "delay_id": "delay-pending",
-            "room_id": "!room:example.test",
-            "type": "m.room.message",
-            "content": { "msgtype": "m.text", "body": "synthetic" },
-            "delay": 2000,
-            "running_since": 1_900_000_000_000_u64,
+    fn outcome(events: &serde_json::Value, event_visible: bool) -> ServerSendOutcome {
+        let listed = listed_delayed_events(events.clone());
+        server_send_outcome(&classify_delayed_event(&listed, "delay-1"), event_visible)
+    }
+
+    #[test]
+    fn missing_from_listing_does_not_retire() {
+        assert_eq!(
+            classify_delayed_event(&[], "delay-1"),
+            DelayedEventListing::NotRetirable
+        );
+        let other = serde_json::json!([entry(
+            serde_json::json!({ "delay_id": "delay-other", "finalised_ts": 1_u64, "event_id": "$e:example.test" })
+        )]);
+        assert_eq!(outcome(&other, true), ServerSendOutcome::Defer);
+    }
+
+    #[test]
+    fn still_scheduled_does_not_retire() {
+        let scheduled = serde_json::json!([entry(serde_json::json!({}))]);
+        assert_eq!(outcome(&scheduled, true), ServerSendOutcome::Defer);
+    }
+
+    #[test]
+    fn finalised_with_error_does_not_retire() {
+        let errored = serde_json::json!([entry(serde_json::json!({
+            "finalised_ts": 1_900_000_002_000_u64,
+            "error": { "errcode": "M_FORBIDDEN", "error": "synthetic" }
+        }))]);
+        assert_eq!(outcome(&errored, true), ServerSendOutcome::Defer);
+    }
+
+    #[test]
+    fn cancelled_elsewhere_retires_as_a_cancellation_not_a_delivery() {
+        let cancelled = serde_json::json!([entry(
+            serde_json::json!({ "finalised_ts": 1_900_000_002_000_u64 })
+        )]);
+        // No timeline event can exist, so the answer must not depend on it.
+        assert_eq!(
+            outcome(&cancelled, false),
+            ServerSendOutcome::CancelledElsewhere
+        );
+        assert_ne!(outcome(&cancelled, false), ServerSendOutcome::Delivered);
+    }
+
+    #[test]
+    fn sent_without_event_id_in_timeline_defers() {
+        let sent = serde_json::json!([entry(serde_json::json!({
+            "finalised_ts": 1_900_000_002_000_u64,
             "event_id": "$sent:example.test"
-        }]));
-        assert!(!delayed_event_still_scheduled(&finalised, "delay-pending"));
+        }))]);
+        assert_eq!(outcome(&sent, false), ServerSendOutcome::Defer);
+    }
 
-        // #1975 review: cancelling from another device leaves a finalised entry
-        // with neither an event id nor an error. Treating it as scheduled polls
-        // the listing every 10 s and never retires the item. The wire spelling is
-        // `finalised_ts`; a wrong key deserialises to `None`, i.e. scheduled.
-        let cancelled = listed_delayed_events(serde_json::json!([{
-            "delay_id": "delay-pending",
-            "room_id": "!room:example.test",
-            "type": "m.room.message",
-            "content": { "msgtype": "m.text", "body": "synthetic" },
-            "delay": 2000,
-            "running_since": 1_900_000_000_000_u64,
-            "finalised_ts": 1_900_000_002_000_u64
-        }]));
-        assert!(!delayed_event_still_scheduled(&cancelled, "delay-pending"));
+    #[test]
+    fn sent_with_event_id_in_timeline_retires() {
+        let sent = serde_json::json!([entry(serde_json::json!({
+            "finalised_ts": 1_900_000_002_000_u64,
+            "event_id": "$sent:example.test"
+        }))]);
+        let listed = listed_delayed_events(sent.clone());
+        assert_eq!(
+            classify_delayed_event(&listed, "delay-1"),
+            DelayedEventListing::Sent {
+                room_id: "!room:example.test".to_owned(),
+                event_id: "$sent:example.test".to_owned(),
+            }
+        );
+        assert_eq!(outcome(&sent, true), ServerSendOutcome::Delivered);
+    }
+
+    #[test]
+    fn send_without_event_id_defers() {
+        // `status()` only yields `Send` with an id today; the explicit guard
+        // keeps a future listing shape from retiring without one.
+        let listing = super::sent_listing("!room:example.test", None);
+        assert_eq!(listing, DelayedEventListing::NotRetirable);
+        assert_eq!(
+            server_send_outcome(&listing, true),
+            ServerSendOutcome::Defer
+        );
     }
 
     #[test]

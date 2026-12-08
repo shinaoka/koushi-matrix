@@ -386,6 +386,10 @@ pub(crate) enum AccountMessage {
         response_tx: oneshot::Sender<bool>,
     },
     #[cfg(test)]
+    ConfigureTimelineShownEventsForTesting {
+        event_ids: std::collections::HashSet<String>,
+    },
+    #[cfg(test)]
     ConfigureEventCacheFetchForTesting {
         fetch: oneshot::Receiver<super::RoomEventLookupResult>,
     },
@@ -1529,6 +1533,10 @@ pub struct AccountActor {
     /// Actor-owned avatar thumbnail cache: mxc_uri -> last resolved state.
     /// Mutated only from the actor loop; no shared lock needed.
     pub(super) avatar_cache: HashMap<String, AvatarThumbnailState>,
+    /// Test seam: event ids the room timeline projection "shows" for the
+    /// scheduled-send retire check.
+    #[cfg(test)]
+    pub(super) timeline_shown_events_for_testing: Option<std::collections::HashSet<String>>,
     #[cfg(test)]
     pub(super) event_cache_fetch_override: Option<oneshot::Receiver<super::RoomEventLookupResult>>,
     /// In-flight fetches: mxc_uri -> waiting request_ids (single-flight dedup).
@@ -1817,6 +1825,8 @@ impl AccountActor {
             next_incoming_verification_sequence: INCOMING_VERIFICATION_FLOW_ID_BASE,
             pending_crawler_notification: None,
             avatar_cache: HashMap::new(),
+            #[cfg(test)]
+            timeline_shown_events_for_testing: None,
             #[cfg(test)]
             event_cache_fetch_override: None,
             avatar_inflight: HashMap::new(),
@@ -2334,6 +2344,10 @@ impl AccountActor {
                         timestamp_ms,
                     ))
                     .await;
+                }
+                #[cfg(test)]
+                AccountMessage::ConfigureTimelineShownEventsForTesting { event_ids } => {
+                    self.timeline_shown_events_for_testing = Some(event_ids);
                 }
                 #[cfg(test)]
                 AccountMessage::ConfigureEventCacheFetchForTesting { fetch } => {

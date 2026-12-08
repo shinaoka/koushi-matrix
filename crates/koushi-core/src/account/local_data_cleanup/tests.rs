@@ -537,6 +537,7 @@ async fn reset_local_data_clears_current_account_persistence_and_signs_out_local
         next_incoming_verification_sequence: INCOMING_VERIFICATION_FLOW_ID_BASE,
         pending_crawler_notification: None,
         avatar_cache: HashMap::new(),
+        timeline_shown_events_for_testing: None,
         event_cache_fetch_override: None,
         avatar_inflight: HashMap::new(),
         avatar_pending: std::collections::VecDeque::new(),
