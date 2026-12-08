@@ -568,3 +568,152 @@ async fn a_receipt_on_the_latest_thread_reply_shows_when_the_root_left_the_windo
     );
     drop(actor);
 }
+
+/// #2342: a newer reply makes the moved root stand for a different reply, which
+/// changes no receipt endpoint, so nothing republished the row's reader summary.
+/// The icons kept the readers of the previous reply while the hover list (which
+/// resolves the partner when it opens) already named the new set.
+#[tokio::test]
+async fn a_newer_thread_reply_republishes_the_moved_root_rows_readers() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!issue-2342:example.invalid");
+    let alice = user_id!("@alice:example.invalid");
+    let bob = user_id!("@bob:example.invalid");
+    let carol = user_id!("@carol:example.invalid");
+    let dave = user_id!("@dave:example.invalid");
+    let erin = user_id!("@erin:example.invalid");
+    let factory = EventFactory::new().room(room_id);
+    let root = id("root");
+    let reply1 = id("reply1");
+    let reply2 = id("reply2");
+
+    let room = server.sync_joined_room(&client, room_id).await;
+    let service = thread_roots();
+    let sync = JoinedRoomBuilder::new(room_id)
+        .add_timeline_event(
+            factory
+                .text_msg("Synthetic root")
+                .sender(bob)
+                .event_id(&root)
+                .server_ts(1_000_u64)
+                .into_raw_sync(),
+        )
+        .add_timeline_event(
+            factory
+                .text_msg("Synthetic first reply")
+                .sender(carol)
+                .event_id(&reply1)
+                .server_ts(2_000_u64)
+                .in_thread(&root, &root)
+                .into_raw_sync(),
+        );
+    server.sync_room(&client, sync).await;
+
+    let ActorFixture {
+        actor,
+        mut events,
+        mut actions,
+    } = spawn_room_actor(&client, &room, alice.as_str(), service.clone()).await;
+    let mut items = Vec::new();
+    wait_for_moved_root_row(&mut events, &mut items, root.as_str(), reply1.as_str()).await;
+    let mut state = AppState {
+        session: SessionState::Ready(session_info(alice.as_str())),
+        ..AppState::default()
+    };
+    // Dave read the root; Carol, the first reply's sender, has read it.
+    server
+        .sync_room(
+            &client,
+            with_unthreaded_receipt(JoinedRoomBuilder::new(room_id), &factory, &root, dave),
+        )
+        .await;
+    reduce_until_reader_is_published(&mut actions, &mut state, room_id.as_str(), dave.as_str())
+        .await;
+    let icons = row_readers(&state, room_id.as_str(), root.as_str());
+    assert!(
+        icons.contains(&dave.to_string()) && icons.contains(&carol.to_string()),
+        "precondition: the row stands for the first reply, got {icons:?}"
+    );
+    let (_, listed) =
+        row_reader_window(&actor, room_id.as_str(), alice.as_str(), root.as_str()).await;
+    assert_eq!(listed, icons, "precondition: icons and list agree");
+
+    // A newer reply arrives: the row now stands for it.
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(
+                factory
+                    .text_msg("Synthetic second reply")
+                    .sender(erin)
+                    .event_id(&reply2)
+                    .server_ts(3_000_u64)
+                    .in_thread(&root, &root)
+                    .into_raw_sync(),
+            ),
+        )
+        .await;
+    // The test manager has no message loop, so complete the aggregate refresh
+    // the manager would run for the new reply and wake the actor as it does.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let wake = {
+        let mut guard = service.lock().expect("thread-root service lock");
+        let activity = crate::threads_list::ThreadRootProjectionActivity {
+            room_id: room_id.to_string(),
+            root_event_id: root.to_string(),
+            activity_event_id: reply2.to_string(),
+            activity_timestamp_ms: Some(3_000),
+            activity_sender: Some(erin.to_string()),
+            activity_sender_label: None,
+            activity_body_preview: Some("Synthetic second reply".to_owned()),
+        };
+        let _ = guard.observe_live_activity(activity.clone());
+        let refresh = guard
+            .schedule_aggregate_refresh_with_canonical_root(
+                &activity,
+                crate::threads_list::AggregateRefreshCause::SelectedActivity,
+                true,
+                true,
+                false,
+            )
+            .expect("the root's projection record exists");
+        let crate::threads_list::ThreadRootProjectionCompletion::Updated(record) = guard
+            .complete_refresh(
+                &refresh,
+                Ok(crate::threads_list::ThreadRootProjectionRefreshResult::Aggregate(
+                    crate::threads_list::AuthoritativeThreadAggregate {
+                        reply_count: 2,
+                        latest_event_id: Some(reply2.to_string()),
+                        latest_sender: Some(erin.to_string()),
+                        latest_sender_label: None,
+                        latest_body_preview: Some("Synthetic second reply".to_owned()),
+                        latest_timestamp_ms: Some(3_000),
+                    },
+                )),
+            )
+        else {
+            panic!("the refresh must update the root's projection");
+        };
+        super::ThreadSummaryProjectionWake::Updated {
+            root_event_id: record.activity.root_event_id.clone(),
+            activity_revision: record.activity_revision,
+            summary_revision: record.summary_revision,
+        }
+    };
+    actor.thread_summary_projection().publish(wake);
+    wait_for_moved_root_row(&mut events, &mut items, root.as_str(), reply2.as_str()).await;
+    while let Ok(Some(action)) =
+        tokio::time::timeout(Duration::from_secs(2), actions.recv()).await
+    {
+        reduce(&mut state, action);
+    }
+    let icons = row_readers(&state, room_id.as_str(), root.as_str());
+    let (_, listed) =
+        row_reader_window(&actor, room_id.as_str(), alice.as_str(), root.as_str()).await;
+    assert_eq!(
+        icons, listed,
+        "#2342: the row's published readers must equal the reader list after a newer reply"
+    );
+    drop(actor);
+}
