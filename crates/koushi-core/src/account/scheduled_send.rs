@@ -355,6 +355,8 @@ impl AccountActor {
     /// Whether the active account's room timeline projection shows `event_id`
     /// (the same lookup the reply-quote navigation uses, #1981). A timeline
     /// that is not retained, or that does not answer in time, reads as absent.
+    /// Intended: a sent item in a room that was never opened stays pending on
+    /// the 10 s recheck until its timeline is retained; this is not a bug.
     async fn timeline_shows_event(&self, room_id: &str, event_id: &str) -> bool {
         #[cfg(test)]
         if let Some(shown) = &self.timeline_shown_events_for_testing {
