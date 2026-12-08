@@ -1,20 +1,21 @@
 import {
   type KeyboardEvent,
   type MouseEvent,
-  type ReactNode,
   createContext,
   useEffect,
   useRef,
   useState
 } from "react";
 
-import { IS_MAC_PLATFORM } from "../domain/composerKeyEvents";
+import { isComposerCommandModifier } from "../domain/composerKeyEvents";
 import type { ComposerPreview } from "../domain/coreEvents";
 import type { ComposerDocument } from "../domain/types";
 import { t } from "../i18n/messages";
 import {
-  renderFormattedBody,
-  renderPlainTextBody,
+  messageBodyAttributes,
+  renderEmotePrefix,
+  renderMessageBody,
+  useSpoilerReveal,
   writeClipboardText
 } from "./timeline/TimelineMessageBody";
 
@@ -28,19 +29,16 @@ export type RenderComposerPreview = (document: ComposerDocument) => Promise<Comp
  */
 export const ComposerPreviewRendererContext = createContext<RenderComposerPreview | null>(null);
 
-const NO_PROFILE_USERS = {};
-
 /**
  * #2341: Cmd/Ctrl+Shift+P switches between writing and previewing, as on
- * GitHub. Cmd on macOS, where Ctrl is AppKit's text-editing modifier; a
- * composition owns the keyboard.
+ * GitHub, with the formatting shortcuts' modifier; a composition owns the
+ * keyboard.
  */
 export function isComposerPreviewToggleKey(event: KeyboardEvent<HTMLElement>): boolean {
   return (
     !event.nativeEvent.isComposing &&
-    !event.altKey &&
+    isComposerCommandModifier(event) &&
     event.shiftKey &&
-    (IS_MAC_PLATFORM ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) &&
     event.key.toLowerCase() === "p"
   );
 }
@@ -69,8 +67,9 @@ export function ComposerPreviewPane({
   renderPreview: RenderComposerPreview;
   onExit: () => void;
 }) {
-  const [preview, setPreview] = useState<ComposerPreview | null>(null);
-  const [revealedSpoilers, setRevealedSpoilers] = useState<ReadonlySet<string>>(() => new Set());
+  // Each answer gets its own sequence number, the body's identity.
+  const [answer, setAnswer] = useState<{ seq: number; preview: ComposerPreview } | null>(null);
+  const answerSeqRef = useRef(0);
   const paneRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -79,14 +78,13 @@ export function ComposerPreviewPane({
 
   useEffect(() => {
     let current = true;
-    setPreview(null);
-    setRevealedSpoilers(new Set());
+    setAnswer(null);
     renderPreview(document).then(
-      (answer) => {
-        if (current) setPreview(answer);
+      (preview) => {
+        if (current) setAnswer({ seq: ++answerSeqRef.current, preview });
       },
       () => {
-        if (current) setPreview(null);
+        if (current) setAnswer(null);
       }
     );
     return () => {
@@ -124,72 +122,41 @@ export function ComposerPreviewPane({
       className="composer-preview"
       role="region"
       aria-label={t("composer.preview")}
-      aria-busy={preview === null}
+      aria-busy={answer === null}
       tabIndex={-1}
       data-testid="composer-preview"
       onKeyDown={onKeyDown}
       onClick={onClick}
     >
-      {preview ? previewContent(preview, revealedSpoilers, (key) =>
-        setRevealedSpoilers((revealed) => new Set(revealed).add(key))
-      ) : null}
+      {answer ? <PreviewBody key={answer.seq} preview={answer.preview} /> : null}
     </div>
   );
 }
 
-function previewContent(
-  preview: ComposerPreview,
-  revealed: ReadonlySet<string>,
-  reveal: (key: string) => void
-): ReactNode {
+/**
+ * One answer, drawn the way the timeline draws the sent message. Mounted per
+ * answer, so a spoiler revealed in an older preview is hidden again.
+ */
+function PreviewBody({ preview }: { preview: ComposerPreview }) {
+  const spoilerState = useSpoilerReveal();
   if (preview.kind === "empty") {
     return <p className="composer-preview-note">{t("composer.previewEmpty")}</p>;
   }
   if (preview.kind === "notPreviewable") {
     return <p className="composer-preview-note">{t("composer.previewNotAvailable")}</p>;
   }
-  const spoilerState = { revealed, reveal };
-  const mentions = {
-    userIds: new Set(preview.mentioned_user_ids),
-    room: preview.mentions_room
-  };
-  const onCopyText = (text: string) => void writeClipboardText(text);
-  const className = [
-    "message-body",
-    preview.formatted ? "message-formatted-body" : null,
-    preview.message_kind === "emote" ? "message-emote" : null,
-    preview.message_kind === "notice" ? "message-notice" : null
-  ]
-    .filter(Boolean)
-    .join(" ");
   return (
-    <div className={className} dir="auto">
-      {preview.message_kind === "emote" ? (
-        <span className="message-emote-prefix" dir="auto">
-          *{" "}
-        </span>
-      ) : null}
-      {preview.formatted
-        ? renderFormattedBody(
-            preview.formatted,
-            preview.link_ranges,
-            true,
-            onCopyText,
-            [],
-            spoilerState,
-            undefined,
-            mentions
-          )
-        : renderPlainTextBody(
-            preview.body ?? "",
-            preview.link_ranges,
-            preview.spoiler_spans,
-            [],
-            NO_PROFILE_USERS,
-            spoilerState,
-            undefined,
-            mentions
-          )}
+    <div {...messageBodyAttributes(preview, true)}>
+      {preview.message_kind === "emote" ? renderEmotePrefix(null) : null}
+      {renderMessageBody(preview, preview.body ?? "", {
+        codeBlockWrap: true,
+        onCopyText: copyText,
+        spoilerState
+      })}
     </div>
   );
+}
+
+function copyText(text: string): void {
+  void writeClipboardText(text);
 }

@@ -49,6 +49,7 @@ import {
   IS_MAC_PLATFORM,
   applyMacEmacsAction,
   composerKeyEventFromDom,
+  isComposerCommandModifier,
   macEmacsActionFromEvent,
   shouldLetNativeImeHandleComposerKeyEvent,
   shouldResolveComposerKeyEvent
@@ -817,16 +818,10 @@ export const Composer = memo(function Composer({
         return;
       }
     }
-    // #1949: the toolbar's Bold and Italic. Ctrl is AppKit's text-editing modifier
-    // on macOS (see `shortcutIdForKeyboardEvent`), so the format modifier is Cmd
-    // there and Ctrl elsewhere; a composition owns the keyboard and the lock owns
-    // the write path, so neither reaches the document.
-    if (
-      canEdit &&
-      !event.nativeEvent.isComposing &&
-      !event.altKey &&
-      (IS_MAC_PLATFORM ? event.metaKey && !event.ctrlKey : event.ctrlKey)
-    ) {
+    // #1949: the toolbar's Bold and Italic, on the composer's command modifier;
+    // a composition owns the keyboard and the lock owns the write path, so
+    // neither reaches the document.
+    if (canEdit && !event.nativeEvent.isComposing && isComposerCommandModifier(event)) {
       // #2005: Element binds Quote to Cmd/Ctrl+Shift+>.
       if (event.shiftKey && event.key === ">") {
         event.preventDefault();
