@@ -1946,6 +1946,7 @@ pub fn run() {
             commands::timeline::read_downloaded_media_text,
             commands::timeline::read_downloaded_media_markdown,
             commands::timeline::read_downloaded_media_pdf,
+            commands::timeline::read_downloaded_media_bytes,
             commands::timeline::load_message_source,
             commands::timeline::request_room_key,
             commands::room::request_history_keys,

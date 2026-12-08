@@ -1144,6 +1144,9 @@ test("a PDF above the byte cap is neither fetched nor previewed", async ({ page 
 test("a downloaded audio attachment plays inline from the media cache", async ({ page }) => {
   await gotoReadyShell(page);
   const eventId = "$media-audio:example.invalid";
+  await page.evaluate(() => {
+    window.__harness.setCommandResponse("read_downloaded_media_bytes", () => [0, 1, 2, 3]);
+  });
   await seedTimelineItems(page, [
     makeAttachmentItem(eventId, { filename: "voice.mp3", mimetype: "audio/mpeg", size: 64000 })
   ]);
@@ -1156,10 +1159,11 @@ test("a downloaded audio attachment plays inline from the media cache", async ({
   const player = mediaCard.locator("audio");
   await expect(player).toBeVisible();
   await expect(player).toHaveAttribute("controls", "");
-  await expect(player).toHaveAttribute(
-    "src",
-    `koushi-media://localhost/download/mp3/1234567890123456/6543210987654321`
-  );
+  // #2315: the player plays a `blob:` URL built from IPC bytes, not the custom scheme.
+  await expect(player).toHaveAttribute("src", /^blob:/);
+  expect(
+    await page.evaluate(() => window.__harness.invocationsOf("read_downloaded_media_bytes").length)
+  ).toBe(1);
   await expect(player).toHaveAttribute(
     "aria-label",
     t("timeline.mediaAudioPlayer", { filename: "voice.mp3" })
@@ -1181,6 +1185,9 @@ test("a downloaded audio attachment plays inline from the media cache", async ({
 test("a downloaded video attachment plays inline from the media cache", async ({ page }) => {
   await gotoReadyShell(page);
   const eventId = "$media-video:example.invalid";
+  await page.evaluate(() => {
+    window.__harness.setCommandResponse("read_downloaded_media_bytes", () => [0, 1, 2, 3]);
+  });
   await seedTimelineItems(page, [
     makeAttachmentItem(eventId, { filename: "clip.mp4", mimetype: "video/mp4", size: 900000 })
   ]);
@@ -1190,10 +1197,11 @@ test("a downloaded video attachment plays inline from the media cache", async ({
   const player = mediaCard.locator("video");
   await expect(player).toBeVisible();
   await expect(player).toHaveAttribute("controls", "");
-  await expect(player).toHaveAttribute(
-    "src",
-    `koushi-media://localhost/download/mp4/1234567890123456/6543210987654321`
-  );
+  // #2315: the player plays a `blob:` URL built from IPC bytes, not the custom scheme.
+  await expect(player).toHaveAttribute("src", /^blob:/);
+  expect(
+    await page.evaluate(() => window.__harness.invocationsOf("read_downloaded_media_bytes").length)
+  ).toBe(1);
   await expect(player).toHaveAttribute(
     "aria-label",
     t("timeline.mediaVideoPlayer", { filename: "clip.mp4" })
@@ -1204,6 +1212,26 @@ test("a downloaded video attachment plays inline from the media cache", async ({
   expect(
     await page.evaluate(() => window.__harness.invocationsOf("default_media_save_path").length)
   ).toBe(0);
+});
+
+test("a media file above the player cap shows the too-large note and no player (#2315)", async ({ page }) => {
+  await gotoReadyShell(page);
+  const eventId = "$media-video-too-large:example.invalid";
+  await page.evaluate(() => {
+    window.__harness.setCommandResponse("read_downloaded_media_bytes", () => {
+      throw "media-player:too-large";
+    });
+  });
+  await seedTimelineItems(page, [
+    makeAttachmentItem(eventId, { filename: "big.mp4", mimetype: "video/mp4", size: 900000 })
+  ]);
+  await pushMediaDownloadState(page, eventId, readyPreviewState("video/mp4"));
+  const mediaCard = page.locator(`[data-event-id="${eventId}"]`).locator(".message-media");
+  await expect(mediaCard).toContainText(t("timeline.mediaPlayerTooLarge"));
+  await expect(mediaCard.locator("video")).toHaveCount(0);
+  await expect(
+    mediaCard.getByRole("button", { name: t("timeline.downloadMedia", { filename: "big.mp4" }) })
+  ).toBeVisible();
 });
 
 // #2097: what Core's `read_downloaded_media_markdown` answers for the fixture

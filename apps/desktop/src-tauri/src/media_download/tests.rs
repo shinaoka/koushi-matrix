@@ -355,3 +355,72 @@ fn rejects_a_symlink_that_escapes_the_cache_root() {
     }
     drop(temp);
 }
+
+/// #2315: the inline player reads bytes over IPC, with an explicit cap.
+#[test]
+fn reads_managed_media_bytes_up_to_the_cap() {
+    let body = b"\x00\x00\x00\x18ftypmp42 fake mp4 body";
+    let (temp, root) = cache_with_file("6543210987654321.bin", body);
+    let source = "download/1234567890123456/6543210987654321";
+    let size = body.len() as u64;
+    assert_eq!(
+        read_managed_media(std::slice::from_ref(&root), source, size).expect("at the cap"),
+        body
+    );
+    assert_eq!(
+        read_managed_media(std::slice::from_ref(&root), source, size - 1),
+        Err(MediaPlayerReadError::TooLarge)
+    );
+    assert_eq!(MAX_INLINE_PLAYER_BYTES, 64 * 1024 * 1024);
+    assert_eq!(
+        MediaPlayerReadError::TooLarge.message(),
+        "media-player:too-large"
+    );
+    assert_eq!(
+        MediaPlayerReadError::NotFound.message(),
+        "media-player:not-found"
+    );
+    drop(temp);
+}
+
+#[test]
+fn unknown_or_escaping_media_refs_are_not_found() {
+    let (temp, root) = cache_with_file("6543210987654321.bin", b"body");
+    for refused in [
+        "download/1234567890123456/9999999999999999",
+        "download/../../etc/passwd",
+        "/etc/passwd",
+    ] {
+        assert_eq!(
+            read_managed_media(
+                std::slice::from_ref(&root),
+                refused,
+                MAX_INLINE_PLAYER_BYTES
+            ),
+            Err(MediaPlayerReadError::NotFound),
+            "{refused}"
+        );
+    }
+    drop(temp);
+}
+
+/// #2315: an oversized file is refused from its metadata, before any read.
+#[test]
+fn refuses_an_oversized_media_file_by_size_before_reading_it() {
+    // Larger than any read buffer, one byte over the cap.
+    let cap: u64 = 256 * 1024;
+    let body = vec![0u8; cap as usize + 1];
+    let (temp, root) = cache_with_file("6543210987654321.bin", &body);
+    let source = "download/1234567890123456/6543210987654321";
+    assert_eq!(
+        read_managed_media(std::slice::from_ref(&root), source, cap),
+        Err(MediaPlayerReadError::TooLarge)
+    );
+    assert_eq!(
+        read_managed_media(std::slice::from_ref(&root), source, cap + 1)
+            .expect("exactly at the cap")
+            .len(),
+        body.len()
+    );
+    drop(temp);
+}

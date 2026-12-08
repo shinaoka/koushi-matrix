@@ -339,6 +339,66 @@ impl PdfPreviewError {
     }
 }
 
+/// Largest audio/video file the inline player will read over IPC (#2315).
+///
+/// Linux WebKitGTK refuses `koushi-media:` in `<video>`/`<audio>`, so the player
+/// plays a `blob:` URL built from these bytes; the whole file sits in memory
+/// twice (IPC buffer and Blob), hence the cap. Above it the card offers save.
+pub(crate) const MAX_INLINE_PLAYER_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Read a downloaded audio/video file's bytes for the inline player (#2315).
+///
+/// Same ref resolution as the protocol handler; the file is refused above
+/// `max_bytes`, never truncated.
+pub(crate) fn read_managed_media(
+    cache_roots: &[PathBuf],
+    source_ref: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, MediaPlayerReadError> {
+    let Some(file) = resolve_managed_file(cache_roots, source_ref.trim()) else {
+        return Err(MediaPlayerReadError::NotFound);
+    };
+    let Ok(opened) = std::fs::File::open(&file) else {
+        return Err(MediaPlayerReadError::NotFound);
+    };
+    // Refuse an oversized file before allocating anything for it.
+    if opened.metadata().is_ok_and(|meta| meta.len() > max_bytes) {
+        return Err(MediaPlayerReadError::TooLarge);
+    }
+    // `take(max + 1)` stays as defence in depth against a file that grows
+    // after the metadata call; one byte past the cap is the "too large" signal.
+    let mut bytes = Vec::new();
+    if std::io::Read::read_to_end(
+        &mut std::io::Read::take(opened, max_bytes.saturating_add(1)),
+        &mut bytes,
+    )
+    .is_err()
+    {
+        return Err(MediaPlayerReadError::NotFound);
+    }
+    if bytes.len() as u64 > max_bytes {
+        return Err(MediaPlayerReadError::TooLarge);
+    }
+    Ok(bytes)
+}
+
+/// Why a file cannot be handed to the inline player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MediaPlayerReadError {
+    NotFound,
+    TooLarge,
+}
+
+impl MediaPlayerReadError {
+    /// Stable strings the renderer matches on; do not reword them.
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::NotFound => "media-player:not-found",
+            Self::TooLarge => "media-player:too-large",
+        }
+    }
+}
+
 /// Resolve a renderer-supplied ref for the save flow.
 pub(crate) fn cache_path_for_tab(cache_root: &Path, source_ref: &str) -> Option<PathBuf> {
     let path =

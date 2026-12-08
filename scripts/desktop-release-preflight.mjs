@@ -144,6 +144,13 @@ for (const [label, csp] of [
     `${label}.media-src.windowsOrigin`,
     "Windows serves the managed-download protocol as http://koushi-media.localhost"
   );
+  // #2315: Linux WebKitGTK refuses koushi-media: in a media element, so the
+  // player plays a blob: URL built from IPC bytes; media-src must allow it.
+  requireCheck(
+    mediaSrc.split(/\s+/).includes("blob:"),
+    `${label}.media-src.blob`,
+    "blob: allowed in media-src for the inline player's object URL"
+  );
   // #2096: the PDF viewer's pdf.js worker is created from a blob: URL, which
   // `default-src 'none'` blocks. `script-src` must stay as it is; only the
   // worker directive is widened, and only for same-origin and blob: workers.

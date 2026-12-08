@@ -40,5 +40,8 @@ export const browserLinkMediaPort: LinkMediaPort = {
   },
   async readDownloadedPdf() {
     throw new Error("PDF preview is unavailable in the browser shell");
+  },
+  async readDownloadedMediaBytes() {
+    throw new Error("media playback is unavailable in the browser shell");
   }
 };

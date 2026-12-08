@@ -2077,6 +2077,7 @@ export type MessageId =
   | "timeline.mediaDocumentContents"
   | "timeline.mediaPdfPreviewOpen"
   | "timeline.mediaPdfTooLarge"
+  | "timeline.mediaPlayerTooLarge"
   | "timeline.mediaPdfPreviewFailed"
   | "timeline.pdfViewerPage"
   | "timeline.pdfViewerPrevious"
@@ -4680,6 +4681,7 @@ const en: Catalog = {
   "timeline.mediaDocumentContents": "Contents",
   "timeline.mediaPdfPreviewOpen": "Open {filename}",
   "timeline.mediaPdfTooLarge": "Too large to preview",
+  "timeline.mediaPlayerTooLarge": "Too large to play here. Save the file to open it.",
   "timeline.mediaPdfPreviewFailed": "This PDF cannot be previewed.",
   "timeline.pdfViewerPage": "Page {page} of {count}",
   "timeline.pdfViewerPrevious": "Previous page",
@@ -7158,6 +7160,7 @@ const ja: Catalog = {
   "timeline.mediaDocumentContents": "目次",
   "timeline.mediaPdfPreviewOpen": "{filename} を開く",
   "timeline.mediaPdfTooLarge": "プレビューするには大きすぎます",
+  "timeline.mediaPlayerTooLarge": "大きすぎるためここでは再生できません。保存して開いてください。",
   "timeline.mediaPdfPreviewFailed": "この PDF はプレビューできません。",
   "timeline.pdfViewerPage": "{count} ページ中 {page} ページ",
   "timeline.pdfViewerPrevious": "前のページ",
