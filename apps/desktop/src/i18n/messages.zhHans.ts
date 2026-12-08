@@ -1822,6 +1822,8 @@ export const zhHans: Catalog = {
   "shortcut.formatItalics": "斜体",
   "shortcut.formatLink": "插入链接",
   "shortcut.formatQuote": "引用",
+  "shortcut.togglePreview": "在编辑和预览之间切换",
+  "shortcut.noteTogglePreviewAdapted": "Element 没有 Markdown 预览；此快捷键沿用 GitHub 的 Write/Preview 切换。",
   "shortcut.goHome": "返回主页",
   "shortcut.jumpToFirstMessage": "跳到第一条消息",
   "shortcut.jumpToLatestMessage": "跳到最新消息",

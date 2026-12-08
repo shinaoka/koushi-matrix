@@ -82,7 +82,11 @@ import { EntityAvatar } from "./Shell";
 import { useOutsidePressDismissal } from "./popupDismissal";
 import { Tooltip } from "./Tooltip";
 import { useStableEvent } from "./useStableEvent";
-import { ComposerPreviewPane, ComposerPreviewRendererContext } from "./ComposerPreviewPane";
+import {
+  ComposerPreviewPane,
+  ComposerPreviewRendererContext,
+  isComposerPreviewToggleKey
+} from "./ComposerPreviewPane";
 import {
   attachmentPasteNeedsNativeImageRead,
   attachmentTransferHasFiles,
@@ -274,7 +278,8 @@ export const Composer = memo(function Composer({
   // #2341: presentation only. The editor stays mounted (hidden) while the
   // preview shows, so the DOM-owned draft, its selection and IME state survive.
   const [previewOpen, setPreviewOpen] = useState(false);
-  const previewing = previewOpen && renderPreview !== undefined && !editorOnly;
+  const previewAvailable = renderPreview !== undefined && !editorOnly;
+  const previewing = previewOpen && previewAvailable;
   const canInsert = canEdit && !previewing;
   // #2341: the preview hides the editor, so the picker has nowhere to insert.
   useEffect(() => {
@@ -763,6 +768,12 @@ export const Composer = memo(function Composer({
   }
 
   function onComposerKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    // #2341: from the draft to its preview; the preview handles the way back.
+    if (previewAvailable && isComposerPreviewToggleKey(event)) {
+      event.preventDefault();
+      setPreviewOpen(true);
+      return;
+    }
     if (IS_MAC_PLATFORM && !event.nativeEvent.isComposing) {
       const emacsAction = macEmacsActionFromEvent(event);
       if (emacsAction !== null) {
@@ -1310,11 +1321,12 @@ export const Composer = memo(function Composer({
             </button>
           )}
         </Tooltip>
-        {renderPreview !== undefined && !editorOnly ? (
+        {previewAvailable ? (
           <button
             className="composer-preview-toggle"
             type="button"
             aria-pressed={previewing}
+            aria-keyshortcuts={IS_MAC_PLATFORM ? "Meta+Shift+P" : "Control+Shift+P"}
             onMouseDown={keepComposerFocus}
             onClick={() => (previewing ? closePreview() : setPreviewOpen(true))}
           >

@@ -1812,6 +1812,8 @@ export type MessageId =
   | "shortcut.formatItalics"
   | "shortcut.formatLink"
   | "shortcut.formatQuote"
+  | "shortcut.togglePreview"
+  | "shortcut.noteTogglePreviewAdapted"
   | "shortcut.goHome"
   | "shortcut.jumpToFirstMessage"
   | "shortcut.jumpToLatestMessage"
@@ -4413,6 +4415,8 @@ const en: Catalog = {
   "shortcut.formatItalics": "Italics",
   "shortcut.formatLink": "Insert link",
   "shortcut.formatQuote": "Quote",
+  "shortcut.togglePreview": "Switch between writing and preview",
+  "shortcut.noteTogglePreviewAdapted": "Element has no Markdown preview; the key follows GitHub's Write/Preview toggle.",
   "shortcut.goHome": "Go home",
   "shortcut.jumpToFirstMessage": "Jump to first message",
   "shortcut.jumpToLatestMessage": "Jump to latest message",
@@ -6899,6 +6903,8 @@ const ja: Catalog = {
   "shortcut.formatItalics": "斜体",
   "shortcut.formatLink": "リンクを挿入",
   "shortcut.formatQuote": "引用",
+  "shortcut.togglePreview": "編集とプレビューの切り替え",
+  "shortcut.noteTogglePreviewAdapted": "Elementには Markdown プレビューがないため、GitHub の Write/Preview 切り替えと同じキーにしています。",
   "shortcut.goHome": "ホームへ移動",
   "shortcut.jumpToFirstMessage": "最初のメッセージへ移動",
   "shortcut.jumpToLatestMessage": "最新メッセージへ移動",

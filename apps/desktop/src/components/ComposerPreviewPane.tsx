@@ -1,5 +1,6 @@
 import {
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
   createContext,
   useEffect,
@@ -7,6 +8,7 @@ import {
   useState
 } from "react";
 
+import { IS_MAC_PLATFORM } from "../domain/composerKeyEvents";
 import type { ComposerPreview } from "../domain/coreEvents";
 import type { ComposerDocument } from "../domain/types";
 import { t } from "../i18n/messages";
@@ -27,6 +29,25 @@ export type RenderComposerPreview = (document: ComposerDocument) => Promise<Comp
 export const ComposerPreviewRendererContext = createContext<RenderComposerPreview | null>(null);
 
 const NO_PROFILE_USERS = {};
+
+/**
+ * #2341: Cmd/Ctrl+Shift+P switches between writing and previewing, as on
+ * GitHub. Cmd on macOS, where Ctrl is AppKit's text-editing modifier; a
+ * composition owns the keyboard.
+ */
+export function isComposerPreviewToggleKey(event: KeyboardEvent<HTMLElement>): boolean {
+  return (
+    !event.nativeEvent.isComposing &&
+    !event.altKey &&
+    event.shiftKey &&
+    (IS_MAC_PLATFORM ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) &&
+    event.key.toLowerCase() === "p"
+  );
+}
+
+/** Content of the preview that acts on its own click instead of returning to writing. */
+const INTERACTIVE_PREVIEW_CONTENT =
+  "a, button, summary, input, select, textarea, [role='button'], [role='link'], .message-spoiler";
 
 /**
  * #2341: the draft as the timeline will draw it once sent.
@@ -74,11 +95,27 @@ export function ComposerPreviewPane({
   }, [document, renderKey, renderPreview]);
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+    if (
+      (event.key === "Escape" && !event.nativeEvent.isComposing) ||
+      isComposerPreviewToggleKey(event)
+    ) {
       event.preventDefault();
       event.stopPropagation();
       onExit();
     }
+  }
+
+  // A click on the rendered text means "edit this": back to the draft, unless
+  // the click was meant for a link, a code block's copy button or a spoiler, or
+  // ended a text selection the reader wants to copy.
+  function onClick(event: MouseEvent<HTMLDivElement>) {
+    const target = event.target;
+    if (target instanceof Element && target.closest(INTERACTIVE_PREVIEW_CONTENT)) return;
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed && paneRef.current?.contains(selection.anchorNode)) {
+      return;
+    }
+    onExit();
   }
 
   return (
@@ -91,6 +128,7 @@ export function ComposerPreviewPane({
       tabIndex={-1}
       data-testid="composer-preview"
       onKeyDown={onKeyDown}
+      onClick={onClick}
     >
       {preview ? previewContent(preview, revealedSpoilers, (key) =>
         setRevealedSpoilers((revealed) => new Set(revealed).add(key))

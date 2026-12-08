@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComposerPreview } from "../domain/coreEvents";
 import { documentFromText, plainBodyFromDocument } from "../domain/composerDocument";
 import type { ComposerDocument } from "../domain/types";
+import { IS_MAC_PLATFORM } from "../domain/composerKeyEvents";
 import { Composer } from "./composer";
 import {
   ComposerPreviewRendererContext,
@@ -127,6 +128,48 @@ describe("Composer preview (#2341)", () => {
 
     fireEvent.keyDown(region, { key: "Escape" });
 
+    expect(screen.queryByRole("region", { name: "Preview" })).toBeNull();
+    expect(editor().hidden).toBe(false);
+  });
+
+  it("switches both ways with Cmd/Ctrl+Shift+P", async () => {
+    const renderPreview = vi.fn<RenderComposerPreview>(async () =>
+      formattedPreview("<strong>bold</strong> draft", "bold draft")
+    );
+    const { editor } = renderComposer({ renderPreview });
+    const toggleKey = {
+      key: "P",
+      shiftKey: true,
+      ctrlKey: !IS_MAC_PLATFORM,
+      metaKey: IS_MAC_PLATFORM
+    };
+
+    fireEvent.keyDown(editor(), toggleKey);
+    const region = await screen.findByRole("region", { name: "Preview" });
+    expect(editor().hidden).toBe(true);
+
+    fireEvent.keyDown(region, toggleKey);
+    expect(screen.queryByRole("region", { name: "Preview" })).toBeNull();
+    expect(editor().hidden).toBe(false);
+    expect(editor().textContent).toBe("**bold** draft");
+  });
+
+  it("returns to editing on a click in the text, but not on a link", async () => {
+    const renderPreview = vi.fn<RenderComposerPreview>(async () =>
+      formattedPreview(
+        '<strong>bold</strong> and <a href="https://example.invalid/">a link</a>',
+        "bold and a link"
+      )
+    );
+    const { editor } = renderComposer({ renderPreview });
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    const region = await screen.findByRole("region", { name: "Preview" });
+    await waitFor(() => expect(region.querySelector("a")).not.toBeNull());
+
+    fireEvent.click(region.querySelector("a")!);
+    expect(screen.queryByRole("region", { name: "Preview" })).not.toBeNull();
+
+    fireEvent.click(region.querySelector("strong")!);
     expect(screen.queryByRole("region", { name: "Preview" })).toBeNull();
     expect(editor().hidden).toBe(false);
   });

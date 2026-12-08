@@ -44,8 +44,10 @@ To check the result before sending, select **Preview** at the end of the
 formatting row. The draft is shown exactly as the timeline will draw it once
 sent — formatting, links, mentions, math and spoilers included — and follows the
 **Math** switch. The formatting, mention and emoji buttons are unavailable while
-the preview shows; **Send** still sends the draft. Select **Preview** again or
-press **Esc** to return to the same draft. Sending also returns the composer to
+the preview shows; **Send** still sends the draft. **Cmd + Shift + P**
+(**Ctrl** on Windows and Linux) switches between the draft and its preview. To
+return to the same draft, click anywhere in the preview's text, select
+**Preview** again, or press **Esc**. Sending also returns the composer to
 writing. Commands such as `/join` and `/invite` are not previewed, because they
 do not send a message. Message edits have no preview.
 

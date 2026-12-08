@@ -1822,6 +1822,8 @@ export const ko: Catalog = {
   "shortcut.formatItalics": "기울임꼴",
   "shortcut.formatLink": "링크 삽입",
   "shortcut.formatQuote": "인용",
+  "shortcut.togglePreview": "작성과 미리 보기 전환",
+  "shortcut.noteTogglePreviewAdapted": "Element에는 Markdown 미리 보기가 없어 GitHub의 Write/Preview 전환과 같은 키를 사용합니다.",
   "shortcut.goHome": "홈으로 이동",
   "shortcut.jumpToFirstMessage": "첫 메시지로 이동",
   "shortcut.jumpToLatestMessage": "최신 메시지로 이동",
