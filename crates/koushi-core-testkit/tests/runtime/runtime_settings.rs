@@ -5,7 +5,7 @@ use koushi_core::{CoreCommand, CoreRuntime, store::StoreActor};
 use koushi_protocol::command::AppCommand;
 use koushi_state::{
     AppearanceSettings, CatalogLocale, DisplayDensity, DisplayPlatform, DisplaySettings,
-    MediaSettings, NativeAttentionCandidate, NativeAttentionCapabilities,
+    FontPreference, MediaSettings, NativeAttentionCandidate, NativeAttentionCapabilities,
     NativeAttentionCapability, NativeAttentionDispatchState, NativeAttentionState,
     NativeAttentionSummary, NotificationSettings, RoomAttentionKind, SettingsPatch,
     SettingsPersistenceState, TextDirectionPreference, ThemePreference,
@@ -709,6 +709,65 @@ fn settings_store_keeps_hide_redacted_chosen_at_the_current_schema() {
     );
     let values = SettingsStore::new(data_dir.path()).load().expect("load");
     assert!(values.display.hide_redacted);
+}
+
+const SYSTEM_FONT_FILE: &str = r#"{
+  "schema_version": __V__,
+  "locale": { "language_tag": null, "text_direction": "auto" },
+  "appearance": { "theme": "dark" },
+  "typography": { "font": "system", "emoji": "system" },
+  "keyboard": { "composer_send_shortcut": "enter" }
+}
+"#;
+
+/// Builds before schema 6 defaulted the UI font to System and wrote that
+/// default into every saved file, so a stored `system` cannot be told apart
+/// from a choice and moves to the bundled Inter once; `system` saved at schema
+/// 6 or later is a deliberate choice and survives restarts.
+#[test]
+fn settings_store_moves_the_retired_system_font_default_to_inter_once() {
+    let data_dir = tempfile::tempdir().expect("tempdir");
+    let path = write_settings_file(data_dir.path(), &SYSTEM_FONT_FILE.replace("__V__", "5"));
+
+    let values = SettingsStore::new(data_dir.path()).load().expect("load");
+    assert_eq!(
+        values.typography.font,
+        FontPreference::Inter,
+        "stored pre-v6 System default moves to Inter"
+    );
+    let persisted = persisted_settings_json(&path);
+    assert_eq!(persisted["typography"]["font"], serde_json::json!("inter"));
+    assert_eq!(
+        persisted["typography"]["emoji"],
+        serde_json::json!("system")
+    );
+    assert_eq!(
+        persisted["schema_version"],
+        serde_json::json!(SETTINGS_SCHEMA_VERSION)
+    );
+
+    let mut chosen = values;
+    chosen.typography.font = FontPreference::System;
+    SettingsStore::new(data_dir.path())
+        .save(&chosen)
+        .expect("save choice");
+    let reloaded = SettingsStore::new(data_dir.path()).load().expect("reload");
+    assert_eq!(
+        reloaded.typography.font,
+        FontPreference::System,
+        "a post-migration choice is kept"
+    );
+}
+
+#[test]
+fn settings_store_keeps_system_font_chosen_at_the_current_schema() {
+    let data_dir = tempfile::tempdir().expect("tempdir");
+    write_settings_file(
+        data_dir.path(),
+        &SYSTEM_FONT_FILE.replace("__V__", &SETTINGS_SCHEMA_VERSION.to_string()),
+    );
+    let values = SettingsStore::new(data_dir.path()).load().expect("load");
+    assert_eq!(values.typography.font, FontPreference::System);
 }
 
 #[test]
