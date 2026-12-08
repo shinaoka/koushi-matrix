@@ -526,7 +526,9 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "type": "object",
                 "properties": {
                     "account_id": account_id_property(),
-                    "query": { "type": "string", "minLength": 1, "description": "Search text." },
+                    // No minLength: Koushi trims the query and answers a blank one
+                    // with unsupported, so the empty string must reach it (#2332).
+                    "query": { "type": "string", "description": "Search text." },
                     "room_ids": {
                         "type": "array",
                         "items": { "type": "string" },
