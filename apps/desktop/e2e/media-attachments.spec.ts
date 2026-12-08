@@ -1202,8 +1202,9 @@ test("a downloaded audio attachment plays inline from the media cache", async ({
     "aria-label",
     t("timeline.mediaAudioPlayer", { filename: "voice.wav" })
   );
-  // #2350: a source the media stack can decode keeps the player and shows no
-  // format note; HAVE_METADATA proves the decoder accepted these bytes.
+  // #2350: a supported source keeps the player and shows no format note;
+  // readyState > 0 (HAVE_METADATA) under preload="metadata" proves the media
+  // stack accepted the container and metadata without erroring.
   await expect
     .poll(() => player.evaluate((element) => (element as HTMLMediaElement).readyState))
     .toBeGreaterThan(0);

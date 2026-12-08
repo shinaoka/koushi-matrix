@@ -7,14 +7,23 @@ import { t } from "../../i18n/messages";
 const MEDIA_ERR_DECODE = 3;
 const MEDIA_ERR_SRC_NOT_SUPPORTED = 4;
 
+/** Revoke and clear a tracked object URL at most once. */
+function revokeTrackedObjectUrl(ref: { current: string | null }): void {
+  const url = ref.current;
+  if (url !== null) {
+    ref.current = null;
+    URL.revokeObjectURL(url);
+  }
+}
+
 /**
  * #2315: an inline `<audio>`/`<video>` fed from a `blob:` URL.
  *
  * Linux WebKitGTK's media stack refuses custom URI schemes such as
  * `koushi-media:`, so the bytes come over IPC and are wrapped in a Blob. The
- * object URL is revoked when the source changes or the player unmounts. A file
- * above the backend's cap loads no player and says so; the card's save tile
- * stays available.
+ * object URL is revoked when the source changes, when decoding fails, or when
+ * the player unmounts. A file above the backend's cap loads no player and says
+ * so; the card's save tile stays available.
  *
  * #2350: WebKitGTK plays only the codecs its GStreamer plugins provide, so an
  * H.264 MP4 can fail on Linux while the same room plays a WebM file. A decode
@@ -42,10 +51,12 @@ export function InlineMediaPlayer({
     | { kind: "unsupportedFormat" }
     | { kind: "failed" }
   >({ kind: "loading" });
+  const objectUrlRef = useRef<string | null>(null);
   /** The media stack cannot decode this source (#2350); do not guess why. */
   const onMediaError = (event: SyntheticEvent<HTMLMediaElement>) => {
     const code = event.currentTarget.error?.code;
     if (code === MEDIA_ERR_DECODE || code === MEDIA_ERR_SRC_NOT_SUPPORTED) {
+      revokeTrackedObjectUrl(objectUrlRef);
       setState({ kind: "unsupportedFormat" });
     }
   };
@@ -54,14 +65,14 @@ export function InlineMediaPlayer({
   readBytesRef.current = readBytes;
   useEffect(() => {
     let cancelled = false;
-    let objectUrl: string | null = null;
     setState({ kind: "loading" });
     readBytesRef.current(sourceRef).then(
       (bytes) => {
         if (cancelled) {
           return;
         }
-        objectUrl = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeType ?? "" }));
+        const objectUrl = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeType ?? "" }));
+        objectUrlRef.current = objectUrl;
         setState({ kind: "ready", url: objectUrl });
       },
       (error: unknown) => {
@@ -72,9 +83,7 @@ export function InlineMediaPlayer({
     );
     return () => {
       cancelled = true;
-      if (objectUrl !== null) {
-        URL.revokeObjectURL(objectUrl);
-      }
+      revokeTrackedObjectUrl(objectUrlRef);
     };
   }, [sourceRef, mimeType]);
 

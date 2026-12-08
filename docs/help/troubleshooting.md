@@ -72,7 +72,7 @@ can open it in another player.
 
 On Linux the media support comes from GStreamer plugins, and H.264 video from
 phones needs a decoder that is often not installed by default. Install the
-decoder for that codec, then reopen the message: on Debian or Ubuntu,
+decoder for that codec, then restart Koushi: on Debian or Ubuntu,
 `gstreamer1.0-libav`; on Fedora, `gstreamer1-plugin-libav`.
 
 ## Message will not send
