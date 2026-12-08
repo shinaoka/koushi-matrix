@@ -1050,6 +1050,17 @@ impl ScheduledSendStore {
         self.items.remove(scheduled_id)
     }
 
+    /// The server finalised `delay_id` as cancelled from another device: retire
+    /// the item. A result for a replaced handle is ignored.
+    pub fn remove_cancelled_elsewhere_server(
+        &mut self,
+        scheduled_id: &str,
+        delay_id: &str,
+    ) -> Option<ScheduledSendItem> {
+        self.server_item_mut(scheduled_id, delay_id)?;
+        self.items.remove(scheduled_id)
+    }
+
     fn server_item_mut(
         &mut self,
         scheduled_id: &str,

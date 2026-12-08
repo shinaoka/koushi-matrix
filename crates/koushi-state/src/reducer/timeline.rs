@@ -519,6 +519,28 @@ pub(crate) fn handle_scheduled_send_server_delivered(
     scheduled_send_room_changed(state, item.room_id)
 }
 
+/// A delayed event cancelled from another device (#1975) retires its item
+/// without a delivery: the item is removed exactly as a delivered one is, but
+/// through its own action so the outcome stays "cancelled", not "delivered".
+pub(crate) fn handle_scheduled_send_server_cancelled_elsewhere(
+    state: &mut AppState,
+    scheduled_id: String,
+    delay_id: String,
+) -> Vec<AppEffect> {
+    if !is_session_ready(state) {
+        abandon_server_check(state, &scheduled_id, &delay_id);
+        return Vec::new();
+    }
+
+    let Some(item) = state
+        .scheduled_sends
+        .remove_cancelled_elsewhere_server(&scheduled_id, &delay_id)
+    else {
+        return Vec::new();
+    };
+    scheduled_send_room_changed(state, item.room_id)
+}
+
 /// Release the in-flight mark of a check whose result a reducer dropped because
 /// the session was not Ready (#1973 review). Nothing the UI shows changes, so no
 /// effect is emitted.

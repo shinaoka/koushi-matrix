@@ -1487,9 +1487,16 @@ pub enum AppAction {
         delay_id: String,
         recheck_at_ms: u64,
     },
-    /// The homeserver no longer holds the delayed event as scheduled: it has
-    /// sent it, so the item leaves the queue.
+    /// The homeserver finalised the delayed event as sent and its event id is
+    /// visible in the room timeline, so the item leaves the queue.
     ScheduledSendServerDelivered {
+        scheduled_id: String,
+        delay_id: String,
+    },
+    /// The delayed event was cancelled from another device (#1975): the server
+    /// finalised it with no event id and no error. Nothing was sent, so this is
+    /// not a delivery; the item leaves the queue.
+    ScheduledSendServerCancelledElsewhere {
         scheduled_id: String,
         delay_id: String,
     },

@@ -702,10 +702,10 @@ async fn server_item_check_defers_while_scheduled_and_retires_once_sent() {
     assert!(
         matches!(
             &cancelled_result,
-            AppAction::ScheduledSendServerDelivered { scheduled_id, delay_id }
+            AppAction::ScheduledSendServerCancelledElsewhere { scheduled_id, delay_id }
                 if scheduled_id == "scheduled-check" && delay_id == "delay-check"
         ),
-        "a delayed event cancelled elsewhere must retire: {cancelled_result:?}"
+        "a delayed event cancelled elsewhere must retire as a cancellation: {cancelled_result:?}"
     );
     drop(cancelled);
 
@@ -777,6 +777,26 @@ async fn server_item_check_defers_while_scheduled_and_retires_once_sent() {
         })))
         .mount_as_scoped(server.server())
         .await;
+    // The listing says sent, but the event is not in the room timeline yet.
+    assert!(handle.send(check("delay-check")).await);
+    let invisible = next_server_check_result(&mut action_rx)
+        .await
+        .expect("the not-yet-visible check must be answered");
+    assert!(
+        matches!(
+            invisible,
+            AppAction::ScheduledSendServerCheckDeferred { .. }
+        ),
+        "a sent listing whose event is absent from the timeline must defer: {invisible:?}"
+    );
+    // Now the room timeline projection shows the event id.
+    assert!(
+        handle
+            .send(AccountMessage::ConfigureTimelineShownEventsForTesting {
+                event_ids: std::collections::HashSet::from(["$sent:localhost".to_owned()]),
+            })
+            .await
+    );
     assert!(handle.send(check("delay-check")).await);
     let delivered = next_server_check_result(&mut action_rx)
         .await
@@ -824,6 +844,7 @@ async fn next_server_check_result(
                     action,
                     AppAction::ScheduledSendServerCheckDeferred { .. }
                         | AppAction::ScheduledSendServerDelivered { .. }
+                        | AppAction::ScheduledSendServerCancelledElsewhere { .. }
                 ) {
                     return action;
                 }
