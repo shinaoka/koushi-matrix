@@ -278,9 +278,9 @@ impl AccountActor {
     }
 
     /// #1973: the homeserver fires a server-handle item itself, so Core only
-    /// confirms delivery. The item is retired once the user's delayed-event
-    /// listing no longer holds its `delay_id` as scheduled; otherwise, or when
-    /// the listing cannot be read, the check is deferred. Nothing is sent here.
+    /// confirms delivery. The item is retired only once the user's delayed-event
+    /// listing shows its `delay_id` finalised as sent or cancelled without error; otherwise
+    /// (absent, scheduled, errored, or unreadable) the check is deferred. Nothing is sent here.
     pub(super) async fn handle_check_server_scheduled_send(
         &self,
         origin_session_key: SessionKeyId,
@@ -314,8 +314,8 @@ impl AccountActor {
         self.send_actions(vec![action]).await;
     }
 
-    /// `Some(true)` when the homeserver no longer holds `delay_id` as
-    /// scheduled, `Some(false)` while it does, `None` when it cannot be asked.
+    /// `Some(true)` when the homeserver lists `delay_id` as finalised without error,
+    /// `Some(false)` otherwise, `None` when it cannot be asked.
     async fn server_delayed_event_delivered(
         &self,
         session: &MatrixClientSession,
@@ -328,7 +328,7 @@ impl AccountActor {
             .send(get_all_delayed_events::msc4140::Request::new())
             .await
             .ok()?;
-        Some(!crate::scheduled_send::delayed_event_still_scheduled(
+        Some(crate::scheduled_send::delayed_event_retirable(
             &response.delayed_events,
             delay_id,
         ))

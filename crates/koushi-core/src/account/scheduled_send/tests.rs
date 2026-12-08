@@ -709,12 +709,72 @@ async fn server_item_check_defers_while_scheduled_and_retires_once_sent() {
     );
     drop(cancelled);
 
-    // The homeserver sent it: the listing no longer holds the delay id.
-    let _sent = wiremock::Mock::given(method("GET"))
+    // Absent from the listing is not proof of a send: keep it pending.
+    let absent = wiremock::Mock::given(method("GET"))
         .and(path(LISTING))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(serde_json::json!({ "delayed_events": [] })),
         )
+        .mount_as_scoped(server.server())
+        .await;
+    assert!(handle.send(check("delay-check")).await);
+    let absent_result = next_server_check_result(&mut action_rx)
+        .await
+        .expect("the absent check must be answered");
+    assert!(
+        matches!(
+            absent_result,
+            AppAction::ScheduledSendServerCheckDeferred { .. }
+        ),
+        "a delayed event missing from the listing must not retire: {absent_result:?}"
+    );
+    drop(absent);
+
+    // Finalised with an error: not sent, so it must not retire.
+    let errored = wiremock::Mock::given(method("GET"))
+        .and(path(LISTING))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "delayed_events": [{
+                "delay_id": "delay-check",
+                "room_id": "!scheduled-check:localhost",
+                "type": "m.room.message",
+                "content": { "msgtype": "m.text", "body": "synthetic" },
+                "delay": 60000,
+                "running_since": 1_900_000_000_000_u64,
+                "finalised_ts": 1_900_000_060_000_u64,
+                "error": { "errcode": "M_FORBIDDEN", "error": "synthetic" }
+            }]
+        })))
+        .mount_as_scoped(server.server())
+        .await;
+    assert!(handle.send(check("delay-check")).await);
+    let errored_result = next_server_check_result(&mut action_rx)
+        .await
+        .expect("the errored check must be answered");
+    assert!(
+        matches!(
+            errored_result,
+            AppAction::ScheduledSendServerCheckDeferred { .. }
+        ),
+        "a delayed event finalised with an error must not retire: {errored_result:?}"
+    );
+    drop(errored);
+
+    // The homeserver sent it: the listing holds a finalised entry with the event id.
+    let _sent = wiremock::Mock::given(method("GET"))
+        .and(path(LISTING))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "delayed_events": [{
+                "delay_id": "delay-check",
+                "room_id": "!scheduled-check:localhost",
+                "type": "m.room.message",
+                "content": { "msgtype": "m.text", "body": "synthetic" },
+                "delay": 60000,
+                "running_since": 1_900_000_000_000_u64,
+                "finalised_ts": 1_900_000_060_000_u64,
+                "event_id": "$sent:localhost"
+            }]
+        })))
         .mount_as_scoped(server.server())
         .await;
     assert!(handle.send(check("delay-check")).await);
@@ -727,7 +787,7 @@ async fn server_item_check_defers_while_scheduled_and_retires_once_sent() {
             AppAction::ScheduledSendServerDelivered { scheduled_id, delay_id }
                 if scheduled_id == "scheduled-check" && delay_id == "delay-check"
         ),
-        "a delayed event the server no longer lists must retire: {delivered:?}"
+        "a successfully finalised delayed event must retire: {delivered:?}"
     );
 
     // A check for another session never retires anything.
