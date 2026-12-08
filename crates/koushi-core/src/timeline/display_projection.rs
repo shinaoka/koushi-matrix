@@ -203,6 +203,22 @@ impl DisplayProjectionState {
         (event_id, None)
     }
 
+    /// #2342: every moved thread root row's content event id with the hidden
+    /// reply it stands for. Compared before and after a projection commit, a
+    /// root whose reply changed has a reader set the receipt endpoints alone
+    /// do not republish.
+    pub(super) fn moved_thread_root_partners(&self) -> std::collections::HashMap<String, String> {
+        self.display_items
+            .iter()
+            .filter_map(|item| {
+                let metadata = item.display_metadata.as_ref()?;
+                let content = metadata.content_event_id.as_deref()?;
+                let activity = metadata.activity_event_id.as_deref()?;
+                (content != activity).then(|| (content.to_owned(), activity.to_owned()))
+            })
+            .collect()
+    }
+
     /// #1783: the event id a moved thread root row stands for, with its hidden
     /// latest reply, when `event_id` is either half of that pair.
     fn moved_thread_root_row<'a>(&'a self, event_id: &'a str) -> Option<(&'a str, &'a str)> {

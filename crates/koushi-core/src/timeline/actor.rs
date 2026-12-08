@@ -1538,6 +1538,10 @@ impl TimelineActor {
             return;
         }
         let mut woke = false;
+        // #2342: a wake can change which reply a moved thread root stands for,
+        // which changes no receipt endpoint, so nothing else republishes the
+        // row's reader summary.
+        let partners_before = self.display_projection.moved_thread_root_partners();
         for wake in self
             .thread_summary_projection
             .drain(&mut self.thread_summary_projection_rx)
@@ -1629,6 +1633,18 @@ impl TimelineActor {
                 // A reprojected root can move the read divider's display row.
                 self.emit_navigation_if_changed();
             }
+        }
+        let mut rekeys = Vec::new();
+        for (root, partner) in self.display_projection.moved_thread_root_partners() {
+            if let Some(before) = partners_before.get(&root)
+                && *before != partner
+            {
+                rekeys.push(root);
+                rekeys.push(before.clone());
+            }
+        }
+        if !rekeys.is_empty() && !self.republish_row_receipts_for(&rekeys).await {
+            return;
         }
         // A fetched root can display a quote whose original no batch brings.
         self.maybe_hydrate_reply_quotes();
