@@ -74,8 +74,6 @@
       "pacman": {
         "pkgname": "koushi-matrix-bin",
         "depends": [
-          "webkit2gtk-4.1",
-          "gtk3",
           "dbus",
           "libsecret",
           "openssl",
