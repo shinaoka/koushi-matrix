@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MediaPlayerTooLargeError } from "../../backend/linkMediaPort";
@@ -18,6 +18,23 @@ beforeEach(() => {
 });
 
 afterEach(() => cleanup());
+
+/** Render a video player whose bytes are already available. */
+async function renderVideo() {
+  createObjectURL.mockReturnValue("blob:koushi/video-1");
+  const readBytes = vi.fn(async () => new Uint8Array([1, 2, 3]));
+  const { container } = render(
+    <InlineMediaPlayer kind="video" sourceRef="download/a/b" mimeType="video/mp4" filename="clip.mp4" readBytes={readBytes} />
+  );
+  const player = await screen.findByLabelText(t("timeline.mediaVideoPlayer", { filename: "clip.mp4" }));
+  return { container, player };
+}
+
+/** Report a `MediaError` the way the media stack does for a failed source. */
+function failMedia(player: HTMLElement, code: number): void {
+  Object.defineProperty(player, "error", { configurable: true, value: { code, message: "" } });
+  fireEvent.error(player);
+}
 
 describe("InlineMediaPlayer (#2315)", () => {
   it("plays a blob: URL built from the IPC bytes and revokes it on unmount", async () => {
@@ -59,6 +76,28 @@ describe("InlineMediaPlayer (#2315)", () => {
     expect(await screen.findByText(t("timeline.mediaPlayerTooLarge"))).toBeTruthy();
     expect(container.querySelector("video, audio")).toBeNull();
     expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("says the format cannot be played when the media element reports MEDIA_ERR_SRC_NOT_SUPPORTED (#2350)", async () => {
+    const { container, player } = await renderVideo();
+    failMedia(player, 4);
+    expect(await screen.findByText(t("timeline.mediaPlayerUnsupportedFormat"))).toBeTruthy();
+    expect(container.querySelector("video, audio")).toBeNull();
+  });
+
+  it("says the format cannot be played when the media element reports MEDIA_ERR_DECODE (#2350)", async () => {
+    const { container, player } = await renderVideo();
+    failMedia(player, 3);
+    expect(await screen.findByText(t("timeline.mediaPlayerUnsupportedFormat"))).toBeTruthy();
+    expect(container.querySelector("video, audio")).toBeNull();
+  });
+
+  it("keeps the player for a network error (#2350)", async () => {
+    const { container, player } = await renderVideo();
+    failMedia(player, 2);
+    await Promise.resolve();
+    expect(screen.queryByText(t("timeline.mediaPlayerUnsupportedFormat"))).toBeNull();
+    expect(container.querySelector("video")).toBe(player);
   });
 
   it("creates no URL when unmounted before the bytes arrive", async () => {

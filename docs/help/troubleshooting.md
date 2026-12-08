@@ -63,6 +63,18 @@ status, and **App Settings → Search history** for the shared background-work
 speed or pause control. See [Search](search.md). Rebuilding the index does not
 recover missing keys.
 
+## A video or audio file will not play
+
+Audio and video play inline with the media support this computer provides. A
+file whose format no installed decoder handles shows a note that the format
+cannot be played here, and the card's download tile still saves the file so you
+can open it in another player.
+
+On Linux the media support comes from GStreamer plugins, and H.264 video from
+phones needs a decoder that is often not installed by default. Install the
+decoder for that codec, then reopen the message: on Debian or Ubuntu,
+`gstreamer1.0-libav`; on Fedora, `gstreamer1-plugin-libav`.
+
 ## Message will not send
 
 If you have already completed session verification and secure backup setup,
