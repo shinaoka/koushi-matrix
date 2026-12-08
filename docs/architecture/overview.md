@@ -782,7 +782,13 @@ Each account remains an in-process actor system in `koushi-core`:
   store does not hold; those `/messages` requests
   are account-wide backpressured: `TimelineActor` pagination and
   `SearchActor` crawler pages share one gate per account, and user-visible
-  timeline pagination has priority over background crawler work.
+  timeline pagination has priority over background crawler work. One narrow
+  exception (#2323): initial history for the committed, empty main-room
+  selection of the shown account has its own foreground slot (at most one
+  across accounts), so it never serializes behind an offscreen repair batch
+  holding the shared slot; while it is queued or running, the next background
+  batch is deferred, and a batch already running finishes and publishes. Same-room
+  ordering stays with the SDK's per-room pagination lock.
 - `StoreActor` — credential store access, store/search keys, per-account
   paths, cleanup, debug/test secret injection policy. All account runtimes use
   the manager's shared credential-store handle. The credential backend

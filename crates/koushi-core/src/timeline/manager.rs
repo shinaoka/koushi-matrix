@@ -2870,6 +2870,16 @@ impl TimelineManagerActor {
         subscription_generation: Option<u64>,
     ) -> TimelineActorHandle {
         record_subscribe_stage("spawn_begin", None);
+        // #2323: only the committed main-room selection may take the
+        // foreground initial-history slot; residents, sync rebuilds, threads and
+        // focused views keep ordinary pagination admission.
+        let account_work = if matches!(key.kind, TimelineKind::Room { .. })
+            && self.live_tail_refreshes.active_key() == Some(key)
+        {
+            self.account_work.for_selected_room_initial_history()
+        } else {
+            self.account_work.clone()
+        };
         // The actor's initial load subscribes the event cache and may paginate.
         let spawn = TimelineActor::spawn(
             key.clone(),
@@ -2883,7 +2893,7 @@ impl TimelineManagerActor {
             self.ignored_user_ids.clone(),
             self.data_dir.clone(),
             self.link_preview_policy.for_room(key.room_id()),
-            self.account_work.clone(),
+            account_work,
             Arc::clone(&self.thread_root_projection_service),
             self.thread_root_order,
             self.hide_redacted,
