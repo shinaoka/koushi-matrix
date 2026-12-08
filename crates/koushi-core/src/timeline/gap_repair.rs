@@ -352,6 +352,14 @@ fn is_global_commit_inspection_target(kind: &TimelineKind) -> bool {
     matches!(kind, TimelineKind::Room { .. })
 }
 
+/// #2323: holds one repair batch's scheduler permit after admission, before
+/// its SDK call, so a test can prove other work is not serialized behind it.
+#[cfg(test)]
+pub(super) struct TestGapRepairAdmissionPause {
+    pub(super) admitted: oneshot::Sender<AccountWorkKind>,
+    pub(super) release: oneshot::Receiver<()>,
+}
+
 #[cfg(test)]
 pub(super) struct TestGapRepairCompletionPause {
     reached: oneshot::Sender<()>,
@@ -2520,12 +2528,19 @@ impl TimelineActor {
             .begin(actor_generation, projection_operation);
         #[cfg(test)]
         let completion_pause = self.test_gap_repair_completion_pause.take();
+        #[cfg(test)]
+        let admission_pause = self.test_gap_repair_admission_pause.take();
         self.gap_work_task = Some(executor::spawn(async move {
             // One bounded batch per permit: the slot is released before local
             // projection settlement so a send or visible pagination does not
             // wait for it, and the next batch re-enters scheduling.
             let mut result = {
                 let permit = account_work.acquire(work_kind).await;
+                #[cfg(test)]
+                if let Some(TestGapRepairAdmissionPause { admitted, release }) = admission_pause {
+                    let _ = admitted.send(work_kind);
+                    let _ = release.await;
+                }
                 let outcome = session
                     .repair_room_timeline_gap(
                         &descriptor,

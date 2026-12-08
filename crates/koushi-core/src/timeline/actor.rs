@@ -443,6 +443,11 @@ pub(super) enum TimelineActorMessage {
         acknowledged: oneshot::Sender<()>,
     },
     #[cfg(test)]
+    TestArmGapRepairAdmissionPause {
+        pause: super::gap_repair::TestGapRepairAdmissionPause,
+        acknowledged: oneshot::Sender<()>,
+    },
+    #[cfg(test)]
     TestArmGapRepairCompletionPause {
         pause: TestGapRepairCompletionPause,
         acknowledged: oneshot::Sender<()>,
@@ -1132,6 +1137,9 @@ pub(super) struct TimelineActor {
     pub(super) gap_relay_settlement_task: Option<executor::JoinHandle<()>>,
     #[cfg(test)]
     pub(super) test_gap_repair_completion_pause: Option<TestGapRepairCompletionPause>,
+    #[cfg(test)]
+    pub(super) test_gap_repair_admission_pause:
+        Option<super::gap_repair::TestGapRepairAdmissionPause>,
     last_gap_repair_evaluation_diagnostic: Option<GapRepairEvaluationDiagnosticSignature>,
     /// Diagnostic-only evidence that this actor received foreground repair demand.
     /// It deliberately does not affect repair admission or actor lifecycle.
@@ -1800,15 +1808,26 @@ impl TimelineActor {
             // pagination call returns, so a "the edges did not move" check could
             // stop one pass too early.
             let mut hydrate_rounds = 0_u8;
+            // #2323: keep the selected room's demand registered between rounds
+            // so the next offscreen batch cannot take the shared slot in the
+            // gap; released on the first displayable row, history start, the
+            // round cap, an error, or teardown of this future.
+            let _foreground_demand = (account_work.initial_room_history_kind()
+                == AccountWorkKind::InitialRoomHistory)
+                .then(|| account_work.hold_foreground_demand());
             while should_hydrate_empty_initial_room_timeline(&key.kind, &projected_initial_items)
                 && hydrate_rounds < INITIAL_EMPTY_ROOM_HYDRATION_MAX_ROUNDS
             {
                 hydrate_rounds += 1;
                 let gate_started = Some(std::time::Instant::now());
+                // #2323: the committed selection of the shown account admits
+                // through the foreground slot, so it does not serialize behind
+                // an offscreen repair holding the shared slot. Rechecked each
+                // round; same-room ordering stays with the SDK's per-room
+                // pagination lock.
+                let hydrate_work_kind = account_work.initial_room_history_kind();
                 let hydrate_result = {
-                    let _permit = account_work
-                        .acquire(AccountWorkKind::ExplicitPagination)
-                        .await;
+                    let _permit = account_work.acquire(hydrate_work_kind).await;
                     let gate_wait = gate_started.map(|started| started.elapsed());
                     trace_timeline_paginate(
                         "initial_hydrate_gate_acquired",
@@ -2423,6 +2442,8 @@ impl TimelineActor {
             gap_relay_settlement_task: None,
             #[cfg(test)]
             test_gap_repair_completion_pause: None,
+            #[cfg(test)]
+            test_gap_repair_admission_pause: None,
             last_gap_repair_evaluation_diagnostic: None,
             foreground_gap_demand_active: false,
             decrypt_retry: DecryptRetryController::default(),
@@ -3436,6 +3457,14 @@ impl TimelineActor {
             } => {
                 let provenance = ThreadAttentionBatchProvenance::from_sdk_diffs(&diffs);
                 Box::pin(self.handle_diff_batch(diffs, provenance, projections)).await;
+                let _ = acknowledged.send(());
+            }
+            #[cfg(test)]
+            TimelineActorMessage::TestArmGapRepairAdmissionPause {
+                pause,
+                acknowledged,
+            } => {
+                self.test_gap_repair_admission_pause = Some(pause);
                 let _ = acknowledged.send(());
             }
             #[cfg(test)]

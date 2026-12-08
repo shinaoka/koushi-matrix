@@ -505,3 +505,309 @@ async fn shared_account_work_limits_background_load_and_prioritizes_selected_tab
     alice_task.await.expect("Alice task finished");
     bob_task.await.expect("Bob task finished");
 }
+
+/// Let every ready task on the current-thread test runtime run its next step.
+async fn settle_ready_tasks() {
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+}
+
+async fn wait_for_waiting_count(scheduler: &AccountWorkScheduler, expected: usize) {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        while scheduler.waiting_count() != expected {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("expected {expected} queued requests"));
+}
+
+#[test]
+fn initial_room_history_is_a_foreground_kind_with_its_own_slot_and_token() {
+    let policy = AccountWorkKind::InitialRoomHistory.policy();
+    assert_eq!(policy.class, AccountWorkClass::Foreground);
+    assert_eq!(policy.max_concurrency, 1);
+    // The initial-history request size stays the existing 100-event page.
+    assert_eq!(policy.batch_limit, 100);
+    assert_eq!(
+        AccountWorkKind::OffscreenGapRepair.policy().batch_limit,
+        64,
+        "#2323 keeps the 64-event repair request limit"
+    );
+    assert_eq!(
+        AccountWorkKind::InitialRoomHistory.token(),
+        "initial_room_history"
+    );
+    assert!(AccountWorkKind::InitialRoomHistory.uses_foreground_slot());
+    for kind in [
+        AccountWorkKind::VisibleGapRepair,
+        AccountWorkKind::ExplicitPagination,
+        AccountWorkKind::OffscreenGapRepair,
+        AccountWorkKind::MediaPrefetch,
+        AccountWorkKind::SearchCrawl,
+        AccountWorkKind::Maintenance,
+    ] {
+        assert!(!kind.uses_foreground_slot(), "{}", kind.token());
+    }
+}
+
+#[test]
+fn only_the_selected_room_handle_of_the_selected_account_uses_the_foreground_slot() {
+    let scheduler = AccountWorkScheduler::default();
+    scheduler.set_selected_account(Some("alice"));
+    let alice = scheduler.for_account("alice");
+    assert_eq!(
+        alice.initial_room_history_kind(),
+        AccountWorkKind::ExplicitPagination,
+        "a resident or rebuilt room keeps ordinary admission"
+    );
+    let selected_room = alice.for_selected_room_initial_history();
+    assert_eq!(
+        selected_room.initial_room_history_kind(),
+        AccountWorkKind::InitialRoomHistory
+    );
+    // Rechecked per round: switching accounts withdraws the foreground claim.
+    scheduler.set_selected_account(Some("bob"));
+    assert_eq!(
+        selected_room.initial_room_history_kind(),
+        AccountWorkKind::ExplicitPagination
+    );
+    // A handle derived for another account does not inherit the claim.
+    assert_eq!(
+        selected_room.for_account("bob").initial_room_history_kind(),
+        AccountWorkKind::ExplicitPagination
+    );
+}
+
+#[tokio::test]
+async fn initial_room_history_is_admitted_while_offscreen_repair_holds_the_shared_slot() {
+    let scheduler = AccountWorkScheduler::default();
+    let repair = scheduler.acquire(AccountWorkKind::OffscreenGapRepair).await;
+    let initial = tokio::time::timeout(
+        TEST_TIMEOUT,
+        scheduler.acquire(AccountWorkKind::InitialRoomHistory),
+    )
+    .await
+    .expect("#2323: the selected room's initial history must not wait for offscreen repair");
+    // The running repair is asked to stop after its current batch.
+    tokio::time::timeout(TEST_TIMEOUT, repair.cancelled())
+        .await
+        .expect("offscreen repair must be asked to yield after its batch");
+    assert_eq!(
+        scheduler.active_kinds(),
+        vec![
+            AccountWorkKind::OffscreenGapRepair,
+            AccountWorkKind::InitialRoomHistory
+        ]
+    );
+    drop(initial);
+    drop(repair);
+    assert!(scheduler.active_kinds().is_empty());
+    assert_eq!(scheduler.waiting_count(), 0);
+}
+
+#[tokio::test]
+async fn foreground_initial_history_admits_one_load_across_accounts_and_defers_background() {
+    let scheduler = AccountWorkScheduler::default();
+    scheduler.set_selected_account(Some("alice"));
+    let alice = scheduler.for_account("alice");
+    let bob = scheduler.for_account("bob");
+    let repair = bob.acquire(AccountWorkKind::OffscreenGapRepair).await;
+    let alice_initial = alice.acquire(AccountWorkKind::InitialRoomHistory).await;
+
+    let (entered_tx, mut entered_rx) = mpsc::unbounded_channel();
+    let bob_initial = tokio::spawn({
+        let bob = bob.clone();
+        let entered_tx = entered_tx.clone();
+        async move {
+            let _permit = bob.acquire(AccountWorkKind::InitialRoomHistory).await;
+            entered_tx.send("bob_initial").expect("receiver alive");
+        }
+    });
+    wait_for_waiting_count(&scheduler, 1).await;
+    // The current repair batch finishes; the next one must wait.
+    drop(repair);
+    let next_repair = tokio::spawn({
+        let bob = bob.clone();
+        let entered_tx = entered_tx.clone();
+        async move {
+            let _permit = bob.acquire(AccountWorkKind::OffscreenGapRepair).await;
+            entered_tx.send("next_repair").expect("receiver alive");
+        }
+    });
+    wait_for_waiting_count(&scheduler, 2).await;
+    settle_ready_tasks().await;
+    assert!(
+        entered_rx.try_recv().is_err(),
+        "at most one foreground load across accounts, and no offscreen batch while it runs"
+    );
+    assert_eq!(
+        scheduler.active_kinds(),
+        vec![AccountWorkKind::InitialRoomHistory]
+    );
+
+    // Message sends keep immediate admission, and ordinary foreground
+    // pagination still uses the free shared slot.
+    let send = scheduler.begin_interactive(AccountWorkKind::MessageSend);
+    drop(send);
+    let pagination = tokio::time::timeout(
+        TEST_TIMEOUT,
+        alice.acquire(AccountWorkKind::ExplicitPagination),
+    )
+    .await
+    .expect("explicit pagination keeps using the shared slot");
+    drop(pagination);
+
+    // Alice's load ends: Bob's load claims the foreground slot, and the
+    // repair is still deferred because foreground demand is running.
+    drop(alice_initial);
+    assert_eq!(
+        tokio::time::timeout(TEST_TIMEOUT, entered_rx.recv())
+            .await
+            .expect("the second account's load must be admitted")
+            .expect("sender alive"),
+        "bob_initial"
+    );
+    bob_initial.await.expect("Bob initial task finished");
+    // Bob's permit dropped with its task: background progress resumes.
+    assert_eq!(
+        tokio::time::timeout(TEST_TIMEOUT, entered_rx.recv())
+            .await
+            .expect("deferred repair must resume after foreground demand ends")
+            .expect("sender alive"),
+        "next_repair"
+    );
+    next_repair.await.expect("repair task finished");
+    assert!(scheduler.active_kinds().is_empty());
+    assert_eq!(scheduler.waiting_count(), 0);
+}
+
+#[tokio::test]
+async fn latest_selection_claims_the_foreground_slot_after_rapid_switches() {
+    // A -> B -> C on the selected account while another account's request
+    // waits: the newest selected request wins, older ones still settle, and
+    // every permit is released.
+    let scheduler = AccountWorkScheduler::default();
+    scheduler.set_selected_account(Some("alice"));
+    let alice = scheduler.for_account("alice");
+    let bob = scheduler.for_account("bob");
+    let room_a = alice.acquire(AccountWorkKind::InitialRoomHistory).await;
+
+    let (entered_tx, mut entered_rx) = mpsc::unbounded_channel();
+    let labels = ["bob", "room_b", "room_c"];
+    let mut tasks = Vec::new();
+    for (label, handle) in labels.into_iter().zip([bob, alice.clone(), alice]) {
+        let entered_tx = entered_tx.clone();
+        tasks.push(tokio::spawn(async move {
+            let _permit = handle.acquire(AccountWorkKind::InitialRoomHistory).await;
+            entered_tx.send(label).expect("receiver alive");
+            std::future::pending::<()>().await;
+        }));
+        wait_for_waiting_count(&scheduler, tasks.len()).await;
+    }
+
+    // Room A's load fails late: its permit drops without a result.
+    drop(room_a);
+    let mut order = Vec::new();
+    for _ in 0..labels.len() {
+        let label = tokio::time::timeout(TEST_TIMEOUT, entered_rx.recv())
+            .await
+            .expect("each waiter is eventually admitted")
+            .expect("sender alive");
+        settle_ready_tasks().await;
+        assert!(
+            entered_rx.try_recv().is_err(),
+            "only one foreground load at a time"
+        );
+        order.push(label);
+        // Teardown of the admitted load releases its permit.
+        let index = labels
+            .iter()
+            .position(|candidate| *candidate == label)
+            .expect("known label");
+        tasks[index].abort();
+    }
+    assert_eq!(order, vec!["room_c", "room_b", "bob"]);
+    for task in tasks {
+        let _ = task.await;
+    }
+    assert!(scheduler.active_kinds().is_empty());
+    assert_eq!(scheduler.waiting_count(), 0);
+}
+
+#[tokio::test]
+async fn a_cancelled_foreground_waiter_releases_background_deferral() {
+    // Teardown of a pending selection: its waiter is dropped, and deferred
+    // background work becomes eligible again.
+    let scheduler = AccountWorkScheduler::default();
+    let initial = scheduler.acquire(AccountWorkKind::InitialRoomHistory).await;
+    let queued = tokio::spawn({
+        let scheduler = scheduler.clone();
+        async move {
+            let _permit = scheduler.acquire(AccountWorkKind::InitialRoomHistory).await;
+        }
+    });
+    wait_for_waiting_count(&scheduler, 1).await;
+    let (entered_tx, mut entered_rx) = mpsc::unbounded_channel();
+    let repair = tokio::spawn({
+        let scheduler = scheduler.clone();
+        async move {
+            let _permit = scheduler.acquire(AccountWorkKind::OffscreenGapRepair).await;
+            entered_tx.send(()).expect("receiver alive");
+        }
+    });
+    wait_for_waiting_count(&scheduler, 2).await;
+    drop(initial);
+    queued.abort();
+    let _ = queued.await;
+    tokio::time::timeout(TEST_TIMEOUT, entered_rx.recv())
+        .await
+        .expect("background repair resumes once foreground demand is withdrawn")
+        .expect("sender alive");
+    repair.await.expect("repair task finished");
+    assert!(scheduler.active_kinds().is_empty());
+    assert_eq!(scheduler.waiting_count(), 0);
+}
+
+#[tokio::test]
+async fn foreground_demand_hold_defers_background_between_initial_history_rounds() {
+    // Between two bounded rounds no foreground permit is held, but the demand
+    // must stay registered so the next offscreen batch cannot slip in.
+    let scheduler = AccountWorkScheduler::default();
+    let demand = scheduler.hold_foreground_demand();
+    let round = scheduler.acquire(AccountWorkKind::InitialRoomHistory).await;
+    drop(round);
+
+    let (entered_tx, mut entered_rx) = mpsc::unbounded_channel();
+    let repair = tokio::spawn({
+        let scheduler = scheduler.clone();
+        async move {
+            let _permit = scheduler.acquire(AccountWorkKind::OffscreenGapRepair).await;
+            entered_tx.send(()).expect("receiver alive");
+        }
+    });
+    wait_for_waiting_count(&scheduler, 1).await;
+    settle_ready_tasks().await;
+    assert!(
+        entered_rx.try_recv().is_err(),
+        "no offscreen batch between initial-history rounds"
+    );
+    // Foreground pagination of the shared slot is not deferred by the hold.
+    let pagination = tokio::time::timeout(
+        TEST_TIMEOUT,
+        scheduler.acquire(AccountWorkKind::ExplicitPagination),
+    )
+    .await
+    .expect("explicit pagination is not deferred by foreground demand");
+    drop(pagination);
+
+    drop(demand);
+    tokio::time::timeout(TEST_TIMEOUT, entered_rx.recv())
+        .await
+        .expect("background repair resumes when the demand ends")
+        .expect("sender alive");
+    repair.await.expect("repair task finished");
+    assert!(scheduler.active_kinds().is_empty());
+    assert_eq!(scheduler.waiting_count(), 0);
+}
