@@ -70,6 +70,36 @@
       "rpm": {
         "depends": ["xdg-utils"],
         "recommends": ["hunspell-en-US", "gstreamer1-plugin-libav"]
+      },
+      "pacman": {
+        "pkgname": "koushi-matrix-bin",
+        "depends": [
+          "webkit2gtk-4.1",
+          "gtk3",
+          "dbus",
+          "libsecret",
+          "openssl",
+          "cairo",
+          "gdk-pixbuf2",
+          "glib2",
+          "hicolor-icon-theme",
+          "org.freedesktop.secrets",
+          "hunspell",
+          "hunspell-dictionary",
+          "xdg-utils"
+        ],
+        "optdepends": [
+          "gst-plugins-good: audio and video playback",
+          "gst-libav: H.264 and AAC playback"
+        ],
+        "provides": ["koushi-desktop"],
+        "conflicts": ["koushi-desktop"],
+        "files": {
+          "/usr/share/koushi-desktop/package-managed": "./packaging/package-managed"
+        },
+        "source": [
+          "https://github.com/shinaoka/koushi-matrix/releases/download/v${_pkgver}/Koushi-linux-x64-pacman.tar.gz"
+        ]
       }
     },
     "macOS": {

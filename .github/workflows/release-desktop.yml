@@ -422,7 +422,7 @@ jobs:
           retention-days: 14
 
   build-linux:
-    name: Linux x64 AppImage, deb, and RPM packages
+    name: Linux x64 AppImage, deb, RPM, and pacman packages
     needs: prepare
     if: needs.prepare.outputs.proceed == 'true'
     runs-on: ubuntu-22.04
@@ -507,7 +507,7 @@ jobs:
       - name: Submodule sync guard
         run: node scripts/check-sdk-submodule.mjs
 
-      - name: Build Linux AppImage, deb, and RPM packages
+      - name: Build Linux AppImage, deb, RPM, and pacman packages
         run: npm --prefix apps/desktop run build:linux
 
       - name: Stage Linux artifacts and checksums
@@ -525,6 +525,17 @@ jobs:
             count="$(find "$bundle_root/$dir" -maxdepth 1 -name "$pattern" -print | wc -l | tr -d ' ')"
             [[ "$count" == "1" ]]
             cp "$(find "$bundle_root/$dir" -maxdepth 1 -name "$pattern" -print)" "release-assets/$asset"
+            (cd release-assets && sha256sum "$asset" > "$asset.sha256")
+          done
+          # The pacman archive plus the PKGBUILD and .SRCINFO generated for it.
+          # The PKGBUILD downloads Koushi-linux-x64-pacman.tar.gz from this
+          # release's tag and pins its sha512, so the three ship together.
+          pacman_dir="$bundle_root/pacman"
+          [[ "$(find "$pacman_dir" -maxdepth 1 -name '*.tar.gz' -print | wc -l | tr -d ' ')" == "1" ]]
+          cp "$(find "$pacman_dir" -maxdepth 1 -name '*.tar.gz' -print)" release-assets/Koushi-linux-x64-pacman.tar.gz
+          cp "$pacman_dir/PKGBUILD" release-assets/Koushi-linux-x64.PKGBUILD
+          cp "$pacman_dir/.SRCINFO" release-assets/Koushi-linux-x64.SRCINFO
+          for asset in Koushi-linux-x64-pacman.tar.gz Koushi-linux-x64.PKGBUILD Koushi-linux-x64.SRCINFO; do
             (cd release-assets && sha256sum "$asset" > "$asset.sha256")
           done
 

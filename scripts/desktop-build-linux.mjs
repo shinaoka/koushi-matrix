@@ -2,8 +2,9 @@
 // Linux x86_64 AppImage + deb trial build entry point.
 //
 // Analogous to desktop-build-windows.mjs. Produces ONE AppImage, ONE
-// Debian package, and ONE RPM package:
-//   tauri build --bundles appimage,deb,rpm --target x86_64-unknown-linux-gnu
+// Debian package, ONE RPM package, and ONE pacman archive with its PKGBUILD
+// and .SRCINFO:
+//   tauri build --bundles appimage,deb,rpm,pacman --target x86_64-unknown-linux-gnu
 // then validates the outputs (exactly one each, non-empty, freshly
 // generated) and prints the absolute paths + SHA-256. The artifacts are
 // unsigned trial builds: never implies signing, never publishes a release
@@ -23,6 +24,7 @@ const bundleRoot = join(repoRoot, "target", target, "release", "bundle");
 const appimageDir = join(bundleRoot, "appimage");
 const debDir = join(bundleRoot, "deb");
 const rpmDir = join(bundleRoot, "rpm");
+const pacmanDir = join(bundleRoot, "pacman");
 const args = new Set(process.argv.slice(2));
 
 if (args.has("--help")) {
@@ -43,7 +45,7 @@ const buildCommand = [
   "--",
   "build",
   "--bundles",
-  "appimage,deb,rpm",
+  "appimage,deb,rpm,pacman",
   "--target",
   target,
   "--config",
@@ -67,12 +69,19 @@ run("npm", buildCommand, desktopDir);
 const appimages = listArtifacts(appimageDir, ".AppImage");
 const debs = listArtifacts(debDir, ".deb");
 const rpms = listArtifacts(rpmDir, ".rpm");
+const pacmanArchives = listArtifacts(pacmanDir, ".tar.gz");
 validateSingleArtifact(appimages, appimageDir, "AppImage");
 validateSingleArtifact(debs, debDir, "deb package");
 validateSingleArtifact(rpms, rpmDir, "RPM package");
+validateSingleArtifact(pacmanArchives, pacmanDir, "pacman archive");
+// The PKGBUILD pins the archive's sha512, so both must come from this run.
+for (const name of ["PKGBUILD", ".SRCINFO"]) {
+  const file = join(pacmanDir, name);
+  validateSingleArtifact(existsSync(file) ? [file] : [], pacmanDir, `pacman ${name}`);
+}
 
 console.log("desktop-build-linux: UNSIGNED trial artifacts (not code-signed)");
-for (const artifact of [appimages[0], debs[0], rpms[0]]) {
+for (const artifact of [appimages[0], debs[0], rpms[0], pacmanArchives[0]]) {
   console.log("  artifact: " + artifact);
   console.log("  sha256:   " + sha256Of(artifact));
 }
