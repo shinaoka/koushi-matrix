@@ -216,7 +216,9 @@ For a failed send, see [sending troubleshooting](troubleshooting.md#message-will
 ## Preview a file without saving it
 
 Text and source files show their first lines in the timeline card, and audio and
-video files play in the card once they are downloaded. Selecting a text file's
+video files play in the card once they are downloaded. A file whose format this
+computer cannot decode shows a note that the format cannot be played here; the
+download tile still saves a copy. Selecting a text file's
 card opens the whole file in a preview window. A Markdown file (`.md` or
 `.markdown`) shows its first blocks as a rendered document instead, and selecting
 it opens the whole document in the right panel when the window has one, otherwise

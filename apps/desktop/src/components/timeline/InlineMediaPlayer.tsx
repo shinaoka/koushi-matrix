@@ -1,7 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type SyntheticEvent } from "react";
 
 import { MediaPlayerTooLargeError } from "../../backend/linkMediaPort";
 import { t } from "../../i18n/messages";
+
+/** `MediaError` codes for a source the media stack cannot decode. */
+const MEDIA_ERR_DECODE = 3;
+const MEDIA_ERR_SRC_NOT_SUPPORTED = 4;
 
 /**
  * #2315: an inline `<audio>`/`<video>` fed from a `blob:` URL.
@@ -11,6 +15,12 @@ import { t } from "../../i18n/messages";
  * object URL is revoked when the source changes or the player unmounts. A file
  * above the backend's cap loads no player and says so; the card's save tile
  * stays available.
+ *
+ * #2350: WebKitGTK plays only the codecs its GStreamer plugins provide, so an
+ * H.264 MP4 can fail on Linux while the same room plays a WebM file. A decode
+ * or unsupported-source failure replaces the player with a catalog message
+ * instead of leaving the native controls in their silent error state; the
+ * card's save/open action stays available. Other failures keep the player.
  */
 export function InlineMediaPlayer({
   kind,
@@ -26,8 +36,19 @@ export function InlineMediaPlayer({
   readBytes: (sourceRef: string) => Promise<Uint8Array>;
 }) {
   const [state, setState] = useState<
-    { kind: "loading" } | { kind: "ready"; url: string } | { kind: "tooLarge" } | { kind: "failed" }
+    | { kind: "loading" }
+    | { kind: "ready"; url: string }
+    | { kind: "tooLarge" }
+    | { kind: "unsupportedFormat" }
+    | { kind: "failed" }
   >({ kind: "loading" });
+  /** The media stack cannot decode this source (#2350); do not guess why. */
+  const onMediaError = (event: SyntheticEvent<HTMLMediaElement>) => {
+    const code = event.currentTarget.error?.code;
+    if (code === MEDIA_ERR_DECODE || code === MEDIA_ERR_SRC_NOT_SUPPORTED) {
+      setState({ kind: "unsupportedFormat" });
+    }
+  };
   // A parent re-render may hand a new function identity; it must not re-read.
   const readBytesRef = useRef(readBytes);
   readBytesRef.current = readBytes;
@@ -64,6 +85,13 @@ export function InlineMediaPlayer({
       </p>
     );
   }
+  if (state.kind === "unsupportedFormat") {
+    return (
+      <p className="message-media-preview-note" title={t("timeline.mediaPlayerUnsupportedFormat")}>
+        {t("timeline.mediaPlayerUnsupportedFormat")}
+      </p>
+    );
+  }
   if (state.kind !== "ready") {
     return null;
   }
@@ -74,6 +102,7 @@ export function InlineMediaPlayer({
       controls
       preload="metadata"
       aria-label={t("timeline.mediaAudioPlayer", { filename })}
+      onError={onMediaError}
     />
   ) : (
     <video
@@ -82,6 +111,7 @@ export function InlineMediaPlayer({
       controls
       preload="metadata"
       aria-label={t("timeline.mediaVideoPlayer", { filename })}
+      onError={onMediaError}
     />
   );
 }
