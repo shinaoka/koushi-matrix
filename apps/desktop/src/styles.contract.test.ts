@@ -849,6 +849,68 @@ describe("styles.css token system", () => {
     }
   });
 
+  test("text sizes and weights come from the type scale", () => {
+    // 42 font sizes and 11 weights (up to 850) had grown one rule at a time,
+    // so neighbouring labels differed by a pixel or by 50 units of weight and
+    // nothing read as a clear step. Chrome text now takes one of seven sizes
+    // and four weights. Exempt: avatar initials (sized from their circle),
+    // emoji and SAS glyphs (picture sizes, not text), em sizes relative to
+    // their own text, and the density overrides.
+    const scale = new Map([
+      ["--font-size-2xs", "11px"],
+      ["--font-size-xs", "12px"],
+      ["--font-size-sm", "13px"],
+      ["--font-size-md", "16px"],
+      ["--font-size-lg", "18px"],
+      ["--font-size-xl", "20px"],
+      ["--font-size-2xl", "24px"]
+    ]);
+    for (const [token, value] of scale) {
+      expect(css).toContain(`${token}: ${value};`);
+    }
+    for (const [token, value] of [
+      ["--font-weight-regular", "400"],
+      ["--font-weight-medium", "500"],
+      ["--font-weight-semibold", "600"],
+      ["--font-weight-bold", "700"]
+    ]) {
+      expect(css).toContain(`${token}: ${value};`);
+    }
+    const exempt = /avatar|invite-row-icon|invite-preview-icon|emoji-picker-item|trust-sas-item|data-density/;
+    const textSizeTokens = [
+      "--nav-badge-font-size",
+      "--room-count-font-size",
+      "--tooltip-font-size",
+      "--receipt-row-font-size",
+      "--receipt-tooltip-font-size"
+    ];
+    for (const token of textSizeTokens) {
+      expect(css, token).toMatch(new RegExp(`${escapeRegExp(token)}: var\\(--font-size-[0-9a-z]+\\);`));
+    }
+    const offScale: string[] = [];
+    for (const match of css.matchAll(/(?<sel>[^{}]+)\{(?<body>[^{}]*)\}/g)) {
+      const selector = (match.groups?.sel ?? "").replace(/\/\*[\s\S]*?\*\//g, "").trim();
+      if (exempt.test(selector) || selector.startsWith(":root")) {
+        continue;
+      }
+      const body = match.groups?.body ?? "";
+      for (const [, value] of body.matchAll(/(?:^|[\s;])font-size:\s*([^;]+);/g)) {
+        const ok =
+          /^var\(--font-size-[0-9a-z]+\)$/.test(value) ||
+          textSizeTokens.some((token) => value === `var(${token})`) ||
+          /^[\d.]+em$/.test(value) ||
+          value === "inherit";
+        if (!ok) offScale.push(`${selector}: font-size ${value}`);
+      }
+      for (const [, value] of body.matchAll(/(?:^|[\s;])font-weight:\s*([^;]+);/g)) {
+        if (!/^var\(--font-weight-[a-z]+\)$/.test(value) && value !== "inherit") {
+          offScale.push(`${selector}: font-weight ${value}`);
+        }
+      }
+    }
+    expect(offScale).toEqual([]);
+  });
+
   test("sidebar sort controls read as a compact secondary control row", () => {
     const categoryBlock = selectorBlock(".room-list-category");
     const sortBlock = selectorBlock(".room-list-sort");
@@ -861,11 +923,11 @@ describe("styles.css token system", () => {
     expect(sortBlock).toContain("grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);");
     expect(sortBlock).toContain("padding: 2px;");
     expect(sortBlock).toContain("background: transparent;");
-    expect(sortLabelBlock).toContain("font-size: 11px;");
-    expect(sortLabelBlock).toContain("font-weight: 800;");
+    expect(sortLabelBlock).toContain("font-size: var(--font-size-2xs);");
+    expect(sortLabelBlock).toContain("font-weight: var(--font-weight-bold);");
     expect(sortButtonBlock).toContain("min-height: 24px;");
-    expect(sortButtonBlock).toContain("font-size: 11px;");
-    expect(sortButtonBlock).toContain("font-weight: 700;");
+    expect(sortButtonBlock).toContain("font-size: var(--font-size-2xs);");
+    expect(sortButtonBlock).toContain("font-weight: var(--font-weight-bold);");
     expect(selectedSortButtonBlock).toContain("color: var(--brand);");
     expect(selectedSortButtonBlock).toContain("background: var(--brand-weak);");
     expect(selectedSortButtonBlock).not.toContain("var(--brand-contrast)");
@@ -894,7 +956,7 @@ describe("styles.css token system", () => {
     expect(markerBlock).toContain("min-height: 18px;");
     expect(markerBlock).toContain("margin: 4px 0;");
     expect(markerBlock).toContain("gap: 8px;");
-    expect(markerBlock).toContain("font-size: 11px;");
+    expect(markerBlock).toContain("font-size: var(--font-size-2xs);");
   });
 
   test("compact continuation styling stays density-scoped and accessible", () => {
@@ -1030,7 +1092,7 @@ describe("styles.css token system", () => {
 
   test("a notice row is one muted inline line, not a message box (#2041)", () => {
     const row = selectorBlock(".message.message-notice-row");
-    expect(row).toContain("font-size: 12px");
+    expect(row).toContain("font-size: var(--font-size-xs)");
     expect(row).toContain("line-height: 1.45");
     // Tighter than a message row's 6 / 10 / 14, and ordered the same way, so a
     // notice follows the density scale instead of adding a fourth one.
@@ -1056,7 +1118,7 @@ describe("styles.css token system", () => {
     const body = selectorBlock(".message-notice-row > .message-main > .message-body");
     expect(body).toContain("display: inline");
     expect(body).toContain("margin: 0");
-    expect(body).toContain("font-size: 12px");
+    expect(body).toContain("font-size: var(--font-size-xs)");
     for (const box of ["border", "background", "box-shadow"]) {
       expect(body).not.toContain(`${box}:`);
     }

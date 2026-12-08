@@ -3055,7 +3055,7 @@ test("timeline sender profile navigation uses stable user ids and latest-wins se
     })
   ]);
   expect(buttonTypography).toEqual(spanTypography);
-  expect(buttonTypography.fontWeight).toBe("800");
+  expect(buttonTypography.fontWeight).toBe("600");
   const firstSender = firstRow.getByRole("button", { name: "Open profile for Duplicate Name" });
   await page.keyboard.press("Tab");
   await firstSender.focus();
