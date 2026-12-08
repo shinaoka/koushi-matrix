@@ -1335,7 +1335,7 @@
           },
           "typography": {
             "emoji": "system",
-            "font": "system"
+            "font": "inter"
           },
           "updates": {
             "auto_check": true,
@@ -1445,8 +1445,8 @@
       "typography_profile": {
         "emoji": "system",
         "emoji_asset": "systemFallback",
-        "font": "system",
-        "font_asset": "systemFallback",
+        "font": "inter",
+        "font_asset": "bundledPreferred",
         "platform": "linux"
       }
     },

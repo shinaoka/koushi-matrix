@@ -781,9 +781,13 @@ pub struct TypographySettings {
 }
 
 impl Default for TypographySettings {
+    /// Bundled Inter by default, as Element does: the type scale then has the
+    /// same widths and its four weights on every platform. `System` remains a
+    /// choice; `system-ui` on Linux is whatever face the distribution or user
+    /// installed, often with only regular and bold.
     fn default() -> Self {
         Self {
-            font: FontPreference::System,
+            font: FontPreference::Inter,
             emoji: EmojiPreference::System,
         }
     }

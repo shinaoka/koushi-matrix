@@ -35,7 +35,7 @@ fn app_state_carries_default_non_secret_settings() {
     );
     assert_eq!(
         state.settings.values.typography.font,
-        FontPreference::System
+        FontPreference::Inter
     );
     assert_eq!(
         state.settings.values.typography.emoji,

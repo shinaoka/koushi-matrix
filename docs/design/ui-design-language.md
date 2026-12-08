@@ -106,7 +106,14 @@ Non-color tokens (theme-independent):
 - Spacing scale (px): 4 / 8 / 12 / 16 / 20 / 24.
 - Elevation (dialogs/menus): light `0 12px 40px rgb(15 27 45 / 18%)`,
   dark `0 12px 40px rgb(0 0 0 / 50%)`.
-- Type: Inter (bundled later); sizes 11/12/13.5/16/20; weights 400/650/750/800.
+- Type: Inter, bundled and the default UI font (System stays selectable).
+  Sizes `--font-size-2xs` … `--font-size-2xl`: 11 / 12 / 13 for chrome
+  (badges, metadata, secondary UI), 16 / 18 / 20 / 24 from body text up (about
+  1.125–1.2 per step). Weights `--font-weight-regular` / `-medium` /
+  `-semibold` / `-bold`: 400 / 500 / 600 / 700, the four bundled Inter faces.
+  Reading text is regular, names and labels semibold, titles bold; nothing is
+  heavier than bold. `styles.contract.test.ts` rejects literal sizes and
+  weights outside the exempt glyph/avatar rules.
 
 ## 3. Theming mechanism
 
@@ -213,8 +220,11 @@ Search results / Settings as modes (Rust-owned `thread` + right-panel mode).
 
 - Icons: `lucide-react` (already used). No Element icons. Stroke 1.75, 18–20px,
   `currentColor`.
-- Font: Inter (bundle locally in a later font/emoji track — Issue #1 Track 3);
-  system fallback today. Tabular numerals for counts/timestamps.
+- Font: Inter, bundled (`@fontsource/inter`, weights 400–700) and the default
+  `typography.font` on every platform, as in Element; System remains a
+  setting. On Linux `system-ui` is whatever face the distribution or user
+  installed, often with only regular and bold, so it cannot show the weight
+  steps. Tabular numerals for counts/timestamps.
 - App identity is blue + the `#`/home glyph; no Element logo/brand.
 
 ## 8. Accessibility
