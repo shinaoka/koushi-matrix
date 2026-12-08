@@ -425,6 +425,46 @@ Lane scope notes:
   run-directory file. Release builds compile the override out
   (`scripts/desktop-release-gate-check.mjs`).
 
+## Manual inspection sandbox
+
+Use this when a person has to look at or listen to something in a real window:
+media playback, layout, or a platform integration. It never touches a real
+account, and it is a confirmation step, not correctness evidence (see
+[verification.md](verification.md)). `scripts/desktop-manual-qa.mjs` is only a
+printed checklist; it starts nothing.
+
+Start a disposable Tuwunel in one shell and leave it running. It registers a
+synthetic sender, creates one room, and posts a text message plus media that
+`ffmpeg` generates (PNG, WebM VP9/Opus, MP4 H.264/AAC, MP3, Ogg Opus). Without
+`ffmpeg`, or with `--no-media`, the room holds only the text message:
+
+```bash
+node scripts/desktop-manual-sandbox.mjs serve
+```
+
+In another shell, launch a desktop binary against it:
+
+```bash
+node scripts/desktop-manual-sandbox.mjs launch --binary=target/debug/koushi-desktop
+```
+
+- Each launch registers a fresh user joined to the sandbox room and uses a new
+  profile under `artifacts/manual-sandbox/profiles/`. A new account has no
+  other device, so the device-verification gate never appears. Signing the same
+  user in a second time would bring it up.
+- The app inherits the caller's display, audio and D-Bus session. All
+  inherited `KOUSHI_*` variables are dropped, and the profile, credential store
+  and login come from the sandbox. Saved sessions and the keychain are not used.
+- A debug build signs in by itself through `KOUSHI_QA_LOGIN_PIPE`. A release
+  build, or any build while another Koushi is running (single instance),
+  reports `manual_sandbox_launch=no_auto_login`. In that case quit the other
+  instance, or sign in by hand with the profile's `login.json` (mode 0600).
+- Build the debug binary with `tauri/custom-protocol`, as described in
+  [environment.md](environment.md#reusing-a-debug-build). Without it the window
+  loads the Vite dev URL and shows a connection error.
+- Interrupting `serve` stops the server, and the sandbox state is gone. The next
+  `serve` wipes the old server data and profiles.
+
 ## Browser-headless (Playwright) lane
 
 ```bash
