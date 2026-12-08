@@ -155,7 +155,51 @@ describe("styles.css token system", () => {
       expect(css).toContain(`${token}:`);
     }
     for (let index = 1; index <= 8; index += 1) {
-      expect(selectorBlock(`.avatar-c${index}`)).toContain(`background: var(--avatar-${index});`);
+      expect(css).toContain(`--avatar-${index}-text:`);
+      const block = selectorBlock(`.avatar-c${index}`);
+      expect(block).toContain(`background: var(--avatar-${index});`);
+      // The class carries its initial colour, so an initial never sits white
+      // on a pale tint.
+      expect(block).toContain(`--avatar-contrast: var(--avatar-${index}-text);`);
+    }
+  });
+
+  test("sizes every avatar initial as one fraction of its circle", () => {
+    // A literal per-site font size let the letter drift between 31% and 50% of
+    // the circle, so the same person's initial looked heavier in one place than
+    // another. Each site states only its circle size; the initial follows it.
+    for (const selector of [
+      ".account-tab-avatar",
+      ".workspace-button-avatar",
+      ".room-avatar",
+      ".channel-avatar",
+      ".activity-row-avatar",
+      ".pinned-event-avatar",
+      ".directory-result-avatar",
+      ".avatar",
+      ".people-list-avatar",
+      ".space-members-avatar",
+      ".profile-large-avatar",
+      ".profile-settings-avatar",
+      ".account-switcher-avatar",
+      ".mention-option-avatar"
+    ]) {
+      const block = selectorBlock(selector);
+      expect(block, selector).not.toMatch(/font-size:\s*\d+px;/);
+      expect(block, selector).not.toMatch(/font-weight:\s*\d+;/);
+      expect(block, selector).toContain("font-weight: var(--avatar-initial-weight);");
+    }
+    for (const token of [
+      "--room-avatar-font-size",
+      "--message-avatar-font-size",
+      "--avatar-compact-font-size",
+      "--directory-avatar-font-size",
+      "--directory-avatar-compact-font-size"
+    ]) {
+      expect(css, token).toMatch(
+        new RegExp(`${escapeRegExp(token)}:[^;]*var\\(--avatar-initial-scale\\)`)
+      );
+      expect(css, token).not.toMatch(new RegExp(`${escapeRegExp(token)}:\\s*\\d+px;`));
     }
   });
 
@@ -546,9 +590,11 @@ describe("styles.css token system", () => {
         return m![1];
       };
       expect(ratio(token("--brand-contrast"), token("--unread"))).toBeGreaterThanOrEqual(4.5);
+      // Each tinted letter avatar pairs its pale fill with its own dark initial.
       for (let i = 1; i <= 8; i += 1) {
-        expect(ratio(token("--avatar-contrast"), token(`--avatar-${i}`))).toBeGreaterThanOrEqual(4.5);
+        expect(ratio(token(`--avatar-${i}-text`), token(`--avatar-${i}`)), `--avatar-${i}`).toBeGreaterThanOrEqual(4.5);
       }
+      expect(ratio(token("--avatar-contrast"), token("--avatar-8"))).toBeGreaterThanOrEqual(4.5);
     }
   });
 

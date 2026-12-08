@@ -66,15 +66,31 @@
   --file-type-teal: #0c7d72;
   --file-type-purple: #7c5cd6;
   --file-type-gray: #6b7684;
-  --avatar-contrast: #ffffff;
-  --avatar-1: #2d6fef;
-  --avatar-2: #0c7d72;
-  --avatar-3: #7c5cd6;
-  --avatar-4: #b34482;
-  --avatar-5: #b34d28;
-  --avatar-6: #2f7d50;
-  --avatar-7: #96690f;
-  --avatar-8: #64748b;
+  /* Avatar system. Sizes sit on a short scale (24 / 28 / 32 / 40, with 52 and
+     80 for profile heroes); a tiny list or receipt avatar keeps its own row
+     size. An initial is always the same fraction of its circle, so a letter
+     avatar reads the same weight at every size; small circles get a floor
+     so the letter stays legible. */
+  --avatar-initial-scale: 0.44;
+  --avatar-initial-min: 9px;
+  --avatar-initial-weight: 700;
+  --avatar-contrast: #46505e;
+  --avatar-1: #e5eeff;
+  --avatar-1-text: #1f4fbf;
+  --avatar-2: #d9f3ee;
+  --avatar-2-text: #0a6158;
+  --avatar-3: #f1efff;
+  --avatar-3-text: #5d26cd;
+  --avatar-4: #ffecf0;
+  --avatar-4-text: #9f0850;
+  --avatar-5: #ffefe4;
+  --avatar-5-text: #9b2200;
+  --avatar-6: #e0f8d9;
+  --avatar-6-text: #005f00;
+  --avatar-7: #fbf0d6;
+  --avatar-7-text: #7a5200;
+  --avatar-8: #e3e7ed;
+  --avatar-8-text: #46505e;
   --space-avatar-bg-1: #e0f8d9;
   --space-avatar-text-1: #005f00;
   --space-avatar-bg-2: #e3f5f8;
@@ -131,11 +147,12 @@
   --room-count-padding-inline: 6px;
   --room-count-font-size: 12px;
   --room-avatar-size: 22px;
-  --room-avatar-font-size: 10px;
+  --room-avatar-font-size: max(var(--avatar-initial-min), calc(var(--room-avatar-size) * var(--avatar-initial-scale)));
   --room-member-row-height: 92px;
-  --message-avatar-column-inline-size: 44px;
-  --message-avatar-size: 40px;
-  --message-avatar-font-size: 14px;
+  --message-avatar-column-inline-size: 36px;
+  --message-avatar-size: 32px;
+  --message-avatar-font-size: calc(var(--message-avatar-size) * var(--avatar-initial-scale));
+  --header-avatar-size: 28px;
   --timeline-navigation-gap: 8px;
   --timeline-navigation-padding-block: 8px;
   --timeline-navigation-padding-inline: 20px;
@@ -151,14 +168,14 @@
   --scheduled-chip-padding-inline: 8px;
   --scheduled-input-block-size: 34px;
   --scheduled-input-padding-inline: 10px;
-  --avatar-compact-size: 34px;
-  --avatar-compact-radius: 7px;
-  --avatar-compact-font-size: 12px;
+  --avatar-compact-size: 28px;
+  --avatar-compact-radius: 50%;
+  --avatar-compact-font-size: calc(var(--avatar-compact-size) * var(--avatar-initial-scale));
   --thread-reply-avatar-column-inline-size: 36px;
-  --directory-avatar-size: 42px;
-  --directory-avatar-font-size: 13px;
-  --directory-avatar-compact-size: 36px;
-  --directory-avatar-compact-font-size: 12px;
+  --directory-avatar-size: 40px;
+  --directory-avatar-font-size: calc(var(--directory-avatar-size) * var(--avatar-initial-scale));
+  --directory-avatar-compact-size: 32px;
+  --directory-avatar-compact-font-size: calc(var(--directory-avatar-compact-size) * var(--avatar-initial-scale));
   --tooltip-offset-inline: 10px;
   --tooltip-max-inline-size: 260px;
   --tooltip-max-viewport-inline-size: 70vw;
@@ -200,25 +217,29 @@
 }
 
 .desktop[data-density="compact"] {
+  --room-avatar-font-size: max(var(--avatar-initial-min), calc(var(--room-avatar-size) * var(--avatar-initial-scale)));
+  --message-avatar-font-size: calc(var(--message-avatar-size) * var(--avatar-initial-scale));
   --room-avatar-size: 20px;
-  --message-avatar-size: 36px;
-  --message-avatar-column-inline-size: 40px;
+  --message-avatar-size: 28px;
+  --message-avatar-column-inline-size: 32px;
   --timeline-navigation-padding-block: 6px;
   --timeline-navigation-control-block-size: 30px;
 }
 
 .desktop[data-density="default"] {
+  --room-avatar-font-size: max(var(--avatar-initial-min), calc(var(--room-avatar-size) * var(--avatar-initial-scale)));
+  --message-avatar-font-size: calc(var(--message-avatar-size) * var(--avatar-initial-scale));
   --room-avatar-size: 22px;
-  --message-avatar-size: 40px;
-  --message-avatar-column-inline-size: 44px;
+  --message-avatar-size: 32px;
+  --message-avatar-column-inline-size: 36px;
 }
 
 .desktop[data-density="comfortable"] {
+  --room-avatar-font-size: max(var(--avatar-initial-min), calc(var(--room-avatar-size) * var(--avatar-initial-scale)));
+  --message-avatar-font-size: calc(var(--message-avatar-size) * var(--avatar-initial-scale));
   --room-avatar-size: 26px;
-  --room-avatar-font-size: 11px;
-  --message-avatar-size: 44px;
-  --message-avatar-column-inline-size: 50px;
-  --message-avatar-font-size: 15px;
+  --message-avatar-size: 36px;
+  --message-avatar-column-inline-size: 40px;
   --timeline-navigation-control-block-size: 36px;
 }
 
@@ -296,15 +317,23 @@
     --file-type-teal: #3fb8a9;
     --file-type-purple: #a68cf0;
     --file-type-gray: #9aa6b6;
-    --avatar-contrast: #101214;
-    --avatar-1: #5c8df6;
-    --avatar-2: #35b1a2;
-    --avatar-3: #a08aec;
-    --avatar-4: #d678ad;
-    --avatar-5: #d97e57;
-    --avatar-6: #58b183;
-    --avatar-7: #d0a13c;
-    --avatar-8: #8b9bb4;
+    --avatar-contrast: #a7b2c2;
+    --avatar-1: #0b2350;
+    --avatar-1-text: #8db3ff;
+    --avatar-2: #00302b;
+    --avatar-2-text: #4fc7b6;
+    --avatar-3: #22006a;
+    --avatar-3-text: #ad9cfe;
+    --avatar-4: #450018;
+    --avatar-4-text: #fe84a2;
+    --avatar-5: #470000;
+    --avatar-5-text: #f6913d;
+    --avatar-6: #002600;
+    --avatar-6-text: #56c02c;
+    --avatar-7: #3a2800;
+    --avatar-7-text: #e0b45a;
+    --avatar-8: #262c36;
+    --avatar-8-text: #a7b2c2;
     --space-avatar-bg-1: #002600;
     --space-avatar-text-1: #56c02c;
     --space-avatar-bg-2: #001b4e;
@@ -351,15 +380,23 @@
   --file-type-teal: #3fb8a9;
   --file-type-purple: #a68cf0;
   --file-type-gray: #9aa6b6;
-  --avatar-contrast: #101214;
-  --avatar-1: #5c8df6;
-  --avatar-2: #35b1a2;
-  --avatar-3: #a08aec;
-  --avatar-4: #d678ad;
-  --avatar-5: #d97e57;
-  --avatar-6: #58b183;
-  --avatar-7: #d0a13c;
-  --avatar-8: #8b9bb4;
+  --avatar-contrast: #a7b2c2;
+  --avatar-1: #0b2350;
+  --avatar-1-text: #8db3ff;
+  --avatar-2: #00302b;
+  --avatar-2-text: #4fc7b6;
+  --avatar-3: #22006a;
+  --avatar-3-text: #ad9cfe;
+  --avatar-4: #450018;
+  --avatar-4-text: #fe84a2;
+  --avatar-5: #470000;
+  --avatar-5-text: #f6913d;
+  --avatar-6: #002600;
+  --avatar-6-text: #56c02c;
+  --avatar-7: #3a2800;
+  --avatar-7-text: #e0b45a;
+  --avatar-8: #262c36;
+  --avatar-8-text: #a7b2c2;
   --space-avatar-bg-1: #002600;
   --space-avatar-text-1: #56c02c;
   --space-avatar-bg-2: #001b4e;
@@ -916,8 +953,8 @@ button:disabled {
      content colour (as .avatar and .rail-account-avatar do), never the tab's
      name colour that it would otherwise inherit. */
   color: var(--avatar-contrast);
-  font-size: 11px;
-  font-weight: 750;
+  font-size: max(var(--avatar-initial-min), calc(22px * var(--avatar-initial-scale)));
+  font-weight: var(--avatar-initial-weight);
 }
 
 .account-tab-avatar img {
@@ -1596,8 +1633,8 @@ button:disabled {
   border-radius: 50%;
   color: var(--avatar-contrast);
   background: var(--avatar-8);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: max(var(--avatar-initial-min), calc(var(--workspace-avatar-size) * var(--avatar-initial-scale)));
+  font-weight: var(--avatar-initial-weight);
 }
 
 .avatar-fallback {
@@ -1733,7 +1770,7 @@ button:disabled {
   border-radius: 50%;
   color: var(--avatar-contrast);
   font-size: 15px;
-  font-weight: 750;
+  font-weight: var(--avatar-initial-weight);
 }
 
 .rail-account-avatar img {
@@ -2215,7 +2252,7 @@ button:disabled {
   color: var(--avatar-contrast);
   background: var(--avatar-8);
   font-size: var(--room-avatar-font-size);
-  font-weight: 800;
+  font-weight: var(--avatar-initial-weight);
 }
 
 .room-avatar-shell {
@@ -2510,14 +2547,14 @@ button:disabled {
   display: grid;
   flex: 0 0 auto;
   place-items: center;
-  width: 34px;
-  height: 34px;
+  width: var(--header-avatar-size);
+  height: var(--header-avatar-size);
   overflow: hidden;
   border-radius: 50%;
   color: var(--avatar-contrast);
   background: var(--avatar-8);
-  font-size: 13px;
-  font-weight: 800;
+  font-size: max(var(--avatar-initial-min), calc(var(--header-avatar-size) * var(--avatar-initial-scale)));
+  font-weight: var(--avatar-initial-weight);
 }
 
 .channel-avatar img {
@@ -2672,14 +2709,14 @@ button:disabled {
   display: grid;
   place-items: center;
   flex: 0 0 auto;
-  inline-size: 40px;
-  block-size: 40px;
+  inline-size: 32px;
+  block-size: 32px;
   overflow: hidden;
   border-radius: 50%;
   color: var(--avatar-contrast);
   background: var(--avatar-8);
-  font-size: 14px;
-  font-weight: 800;
+  font-size: max(var(--avatar-initial-min), calc(32px * var(--avatar-initial-scale)));
+  font-weight: var(--avatar-initial-weight);
 }
 
 .activity-row-avatar img {
@@ -2977,8 +3014,8 @@ button:disabled {
   height: 24px;
   overflow: hidden;
   border-radius: 50%;
-  font-size: 10px;
-  font-weight: 800;
+  font-size: max(var(--avatar-initial-min), calc(24px * var(--avatar-initial-scale)));
+  font-weight: var(--avatar-initial-weight);
 }
 
 .pinned-event-avatar img {
@@ -3221,7 +3258,7 @@ button:disabled {
   color: var(--brand-contrast);
   background: var(--brand);
   font-size: var(--directory-avatar-font-size);
-  font-weight: 800;
+  font-weight: var(--avatar-initial-weight);
 }
 
 .directory-result-main {
@@ -3338,14 +3375,14 @@ button:disabled {
 .invite-preview-icon {
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   overflow: hidden;
   border-radius: 50%;
   color: var(--avatar-contrast);
   background: var(--avatar-8);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: max(var(--avatar-initial-min), calc(32px * var(--avatar-initial-scale)));
+  font-weight: var(--avatar-initial-weight);
 }
 
 .invite-row-icon img,
@@ -3622,7 +3659,7 @@ button:disabled {
   border-radius: 50%;
   color: var(--avatar-contrast);
   font-size: var(--message-avatar-font-size);
-  font-weight: 800;
+  font-weight: var(--avatar-initial-weight);
   background: var(--avatar-8);
 }
 
@@ -3658,35 +3695,49 @@ button:disabled {
   transform: none;
 }
 
+/* Letter avatars are a pale tint with the initial in the same hue's dark
+   shade (Element's Compound decorative pairs, extended to eight hues). A solid
+   saturated disc with a white initial was the heaviest mark in the timeline,
+   heavier than the text it labels; the tint keeps the colour as identity
+   without outweighing the content. Each colour class sets --avatar-contrast,
+   so every rule that colours an initial with it picks up the pair. */
 .avatar-c1 {
+  --avatar-contrast: var(--avatar-1-text);
   background: var(--avatar-1);
 }
 
 .avatar-c2 {
+  --avatar-contrast: var(--avatar-2-text);
   background: var(--avatar-2);
 }
 
 .avatar-c3 {
+  --avatar-contrast: var(--avatar-3-text);
   background: var(--avatar-3);
 }
 
 .avatar-c4 {
+  --avatar-contrast: var(--avatar-4-text);
   background: var(--avatar-4);
 }
 
 .avatar-c5 {
+  --avatar-contrast: var(--avatar-5-text);
   background: var(--avatar-5);
 }
 
 .avatar-c6 {
+  --avatar-contrast: var(--avatar-6-text);
   background: var(--avatar-6);
 }
 
 .avatar-c7 {
+  --avatar-contrast: var(--avatar-7-text);
   background: var(--avatar-7);
 }
 
 .avatar-c8 {
+  --avatar-contrast: var(--avatar-8-text);
   background: var(--avatar-8);
 }
 
@@ -6459,7 +6510,8 @@ mark {
 .mention-option-avatar {
   width: 28px;
   height: 28px;
-  font-size: 12px;
+  font-size: max(var(--avatar-initial-min), calc(28px * var(--avatar-initial-scale)));
+  font-weight: var(--avatar-initial-weight);
 }
 
 .mention-option-avatar img,
@@ -8291,14 +8343,14 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   display: grid;
   place-items: center;
   flex: 0 0 auto;
-  inline-size: 36px;
-  block-size: 36px;
+  inline-size: 32px;
+  block-size: 32px;
   overflow: hidden;
   border-radius: 50%;
   color: var(--avatar-contrast);
   background: var(--avatar-8);
-  font-size: 13px;
-  font-weight: 800;
+  font-size: max(var(--avatar-initial-min), calc(32px * var(--avatar-initial-scale)));
+  font-weight: var(--avatar-initial-weight);
 }
 
 .people-list-text {
@@ -8518,8 +8570,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   border-radius: 50%;
   color: var(--avatar-contrast);
   background: var(--avatar-8);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: max(var(--avatar-initial-min), calc(32px * var(--avatar-initial-scale)));
+  font-weight: var(--avatar-initial-weight);
 }
 
 .space-members-avatar-content {
@@ -8672,8 +8724,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   border-radius: 50%;
   color: var(--avatar-contrast);
   background: var(--avatar-8);
-  font-size: 28px;
-  font-weight: 800;
+  font-size: max(var(--avatar-initial-min), calc(80px * var(--avatar-initial-scale)));
+  font-weight: var(--avatar-initial-weight);
 }
 
 /* #1540: scale the picture to the circle instead of clipping its corner. */
@@ -10027,8 +10079,8 @@ kbd {
   height: 52px;
   overflow: hidden;
   border-radius: 50%;
-  font-size: 18px;
-  font-weight: 800;
+  font-size: max(var(--avatar-initial-min), calc(52px * var(--avatar-initial-scale)));
+  font-weight: var(--avatar-initial-weight);
 }
 
 .profile-settings-avatar img {
@@ -10762,13 +10814,13 @@ kbd {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   color: var(--brand-contrast);
   background: var(--brand);
-  font-size: 13px;
-  font-weight: 800;
+  font-size: max(var(--avatar-initial-min), calc(32px * var(--avatar-initial-scale)));
+  font-weight: var(--avatar-initial-weight);
 }
 
 .account-switcher-main {
