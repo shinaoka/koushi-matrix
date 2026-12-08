@@ -193,6 +193,7 @@ export const ko: Catalog = {
   "composer.preview": "미리 보기",
   "composer.previewEmpty": "미리 볼 내용이 없습니다",
   "composer.previewNotAvailable": "명령어는 미리 볼 수 없습니다",
+  "composer.previewFailed": "미리 보기를 표시할 수 없습니다",
   "composer.mention": "멘션",
   "composer.inlineMention": "멘션: {label}",
   "composer.mentionLoading": "사용자 불러오는 중…",

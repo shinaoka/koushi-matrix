@@ -135,6 +135,24 @@ fn double_slash_previews_as_the_escaped_text() {
     assert_eq!(preview.body.as_deref(), Some("/shrug"));
 }
 
+/// #450: an unknown command is ordinary text, sent with its slash.
+#[test]
+fn unknown_commands_preview_as_the_literal_text_they_send() {
+    let preview = message(preview("/shrug ok"));
+    assert_eq!(preview.kind, TimelineMessageKind::Text);
+    assert_eq!(preview.body.as_deref(), Some("/shrug ok"));
+}
+
+/// A bare `/me` sends an empty emote, so the preview shows that emote rather
+/// than "nothing to preview": the preview must not hide what Send would do.
+#[test]
+fn bare_me_previews_as_the_empty_emote_it_sends() {
+    let preview = message(preview("/me"));
+    assert_eq!(preview.kind, TimelineMessageKind::Emote);
+    assert_eq!(preview.body.as_deref().unwrap_or_default(), "");
+    assert_eq!(preview.html, None);
+}
+
 #[test]
 fn commands_that_do_not_send_a_message_are_not_previewable() {
     for text in [

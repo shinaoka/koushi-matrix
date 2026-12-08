@@ -195,6 +195,7 @@ export type MessageId =
   | "composer.preview"
   | "composer.previewEmpty"
   | "composer.previewNotAvailable"
+  | "composer.previewFailed"
   | "composer.mention"
   | "composer.inlineMention"
   | "composer.mentionLoading"
@@ -2637,6 +2638,7 @@ const en: Catalog = {
   "composer.preview": "Preview",
   "composer.previewEmpty": "Nothing to preview",
   "composer.previewNotAvailable": "Commands are not previewed",
+  "composer.previewFailed": "The preview could not be shown",
   "composer.mention": "Mention",
   "composer.inlineMention": "Mention: {label}",
   "composer.mentionLoading": "Loading people…",
@@ -5136,6 +5138,7 @@ const ja: Catalog = {
   "composer.preview": "プレビュー",
   "composer.previewEmpty": "プレビューする内容がありません",
   "composer.previewNotAvailable": "コマンドはプレビューできません",
+  "composer.previewFailed": "プレビューを表示できませんでした",
   "composer.mention": "メンション",
   "composer.inlineMention": "メンション: {label}",
   "composer.mentionLoading": "メンバーを読み込み中…",

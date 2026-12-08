@@ -2555,6 +2555,8 @@ pub(super) fn build_submit_thread_composer_command(
 }
 
 #[cfg(test)]
+mod composer_preview_wire_tests;
+#[cfg(test)]
 mod composer_wire_tests;
 #[cfg(test)]
 mod issue551_moved_tests;

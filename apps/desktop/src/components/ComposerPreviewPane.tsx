@@ -43,6 +43,9 @@ export function isComposerPreviewToggleKey(event: KeyboardEvent<HTMLElement>): b
   );
 }
 
+/** Core's answer, or the request failing before Core could give one. */
+type PreviewAnswer = ComposerPreview | { kind: "failed" };
+
 /** Content of the preview that acts on its own click instead of returning to writing. */
 const INTERACTIVE_PREVIEW_CONTENT =
   "a, button, summary, input, select, textarea, [role='button'], [role='link'], .message-spoiler";
@@ -67,8 +70,11 @@ export function ComposerPreviewPane({
   renderPreview: RenderComposerPreview;
   onExit: () => void;
 }) {
-  // Each answer gets its own sequence number, the body's identity.
-  const [answer, setAnswer] = useState<{ seq: number; preview: ComposerPreview } | null>(null);
+  // Each answer gets its own sequence number, the body's identity. The shown
+  // answer stays up while a newer request is out, so a re-render (math mode)
+  // does not blank the pane; `pending` marks it busy meanwhile.
+  const [answer, setAnswer] = useState<{ seq: number; preview: PreviewAnswer } | null>(null);
+  const [pending, setPending] = useState(true);
   const answerSeqRef = useRef(0);
   const paneRef = useRef<HTMLDivElement>(null);
 
@@ -78,15 +84,13 @@ export function ComposerPreviewPane({
 
   useEffect(() => {
     let current = true;
-    setAnswer(null);
-    renderPreview(document).then(
-      (preview) => {
-        if (current) setAnswer({ seq: ++answerSeqRef.current, preview });
-      },
-      () => {
-        if (current) setAnswer(null);
-      }
-    );
+    setPending(true);
+    const settle = (preview: PreviewAnswer) => {
+      if (!current) return;
+      setAnswer({ seq: ++answerSeqRef.current, preview });
+      setPending(false);
+    };
+    renderPreview(document).then(settle, () => settle({ kind: "failed" }));
     return () => {
       current = false;
     };
@@ -122,7 +126,7 @@ export function ComposerPreviewPane({
       className="composer-preview"
       role="region"
       aria-label={t("composer.preview")}
-      aria-busy={answer === null}
+      aria-busy={pending}
       tabIndex={-1}
       data-testid="composer-preview"
       onKeyDown={onKeyDown}
@@ -137,8 +141,11 @@ export function ComposerPreviewPane({
  * One answer, drawn the way the timeline draws the sent message. Mounted per
  * answer, so a spoiler revealed in an older preview is hidden again.
  */
-function PreviewBody({ preview }: { preview: ComposerPreview }) {
+function PreviewBody({ preview }: { preview: PreviewAnswer }) {
   const spoilerState = useSpoilerReveal();
+  if (preview.kind === "failed") {
+    return <p className="composer-preview-note">{t("composer.previewFailed")}</p>;
+  }
   if (preview.kind === "empty") {
     return <p className="composer-preview-note">{t("composer.previewEmpty")}</p>;
   }

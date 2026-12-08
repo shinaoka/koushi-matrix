@@ -193,6 +193,7 @@ export const zhHans: Catalog = {
   "composer.preview": "预览",
   "composer.previewEmpty": "没有可预览的内容",
   "composer.previewNotAvailable": "命令无法预览",
+  "composer.previewFailed": "无法显示预览",
   "composer.mention": "提及",
   "composer.inlineMention": "提及：{label}",
   "composer.mentionLoading": "正在加载成员…",

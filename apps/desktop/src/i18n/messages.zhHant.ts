@@ -193,6 +193,7 @@ export const zhHant: Catalog = {
   "composer.preview": "預覽",
   "composer.previewEmpty": "沒有可預覽的內容",
   "composer.previewNotAvailable": "指令無法預覽",
+  "composer.previewFailed": "無法顯示預覽",
   "composer.mention": "提及",
   "composer.inlineMention": "提及：{label}",
   "composer.mentionLoading": "正在載入成員…",

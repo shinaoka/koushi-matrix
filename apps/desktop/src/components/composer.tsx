@@ -764,6 +764,8 @@ export const Composer = memo(function Composer({
     ) {
       return;
     }
+    // #2341: a scheduled send leaves the preview the way a send does.
+    setPreviewOpen(false);
     await onScheduleSend?.(sendAtMs, localDocument);
     setScheduleOpen(false);
   }
