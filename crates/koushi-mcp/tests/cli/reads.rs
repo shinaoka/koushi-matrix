@@ -250,6 +250,43 @@ mod unix {
     }
 
     #[test]
+    fn an_empty_query_reaches_the_app_and_exits_6_not_2() {
+        // The documented contract leaves the blank-query rule to Koushi, which
+        // trims the text and answers unsupported (exit 6). A schema minLength
+        // used to refuse the empty string before connecting (exit 2) while a
+        // whitespace-only query went through, so the empty string was the one
+        // case where the app never got to decide.
+        let (_dir, endpoint, server, ready) =
+            app(json!({"isError":true,"structuredContent":{"error":{"code":"unsupported"}}}));
+        let mut child = cli()
+            .args(["search_messages", "--args-stdin", "--endpoint"])
+            .arg(endpoint)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(br#"{"account_id":"account:@member1:example.invalid","query":""}"#)
+            .expect("query");
+        let output = child.wait_with_output().expect("output");
+        assert_eq!(output.status.code(), Some(6));
+        assert!(output.stdout.is_empty());
+        assert_eq!(output.stderr, b"koushi: unsupported\n");
+        // The call reached the app rather than stopping at a local usage error.
+        ready
+            .recv_timeout(Duration::from_secs(5))
+            .expect("reaches the app");
+        assert_eq!(
+            server.join().expect("server")["arguments"],
+            json!({"account_id":"account:@member1:example.invalid","query":""})
+        );
+    }
+
+    #[test]
     fn repeated_options_fill_arrays_in_order() {
         let args = [
             "read_recent_activity",
