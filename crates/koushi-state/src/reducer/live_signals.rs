@@ -41,7 +41,7 @@ pub(crate) fn handle_live_room_profiles_observed(
 
     if changed {
         let own_user_id = session_user_id(state).map(str::to_owned);
-        crate::state::refresh_live_receipt_display_projection(
+        crate::state::refresh_live_typing_user_display_projection(
             &mut state.live_signals,
             &state.profile,
             own_user_id.as_deref(),
@@ -236,9 +236,21 @@ pub(crate) fn handle_typing_users_updated(
         typing_user_ids: user_ids,
     }
     .into_room_signals_with_profiles(&state.profile, own_user_id.as_deref());
-    let room = state.live_signals.rooms.entry(room_id).or_default();
+    let room = state.live_signals.rooms.entry(room_id.clone()).or_default();
+    room.typing_users = normalized
+        .typing_user_ids
+        .iter()
+        .map(|user_id| crate::state::LiveTypingUser {
+            user_id: user_id.clone(),
+            display_label: crate::state::resolve_live_typing_label(
+                &state.profile,
+                &room_id,
+                user_id,
+                own_user_id.as_deref(),
+            ),
+        })
+        .collect();
     room.typing_user_ids = normalized.typing_user_ids;
-    room.typing_users = normalized.typing_users;
     vec![AppEffect::EmitUiEvent(UiEvent::LiveSignalsChanged)]
 }
 

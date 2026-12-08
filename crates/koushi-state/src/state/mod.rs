@@ -348,6 +348,7 @@ pub use live_signals::{
     LiveRoomSignalUpdate, LiveSignalsState, LiveTypingUser, PresenceKind, ReceiptScope,
     RoomLiveSignals, enrich_live_receipt, refresh_live_receipt_display_projection,
     refresh_live_typing_user_display_projection, resolve_live_receipt_profile,
+    resolve_live_typing_label,
 };
 
 // ── Re-exports: mention candidates ──────────────────────────────────────────

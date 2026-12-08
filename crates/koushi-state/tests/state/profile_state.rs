@@ -1072,7 +1072,7 @@ fn profile_cache_updates_existing_receipt_after_space_child_observation() {
 }
 
 #[test]
-fn typing_user_labels_follow_profile_and_local_alias_updates_without_mxid_fallback() {
+fn typing_user_labels_follow_profile_and_local_alias_updates_with_account_name_fallback() {
     let mut state = ready_state();
 
     reduce(
@@ -1087,11 +1087,11 @@ fn typing_user_labels_follow_profile_and_local_alias_updates_without_mxid_fallba
         vec![
             koushi_state::LiveTypingUser {
                 user_id: "@bob:localhost".to_owned(),
-                display_label: None,
+                display_label: Some("bob".to_owned()),
             },
             koushi_state::LiveTypingUser {
                 user_id: "@unknown:localhost".to_owned(),
-                display_label: None,
+                display_label: Some("unknown".to_owned()),
             },
         ]
     );
@@ -1127,6 +1127,76 @@ fn typing_user_labels_follow_profile_and_local_alias_updates_without_mxid_fallba
             .display_label
             .as_deref(),
         Some("Bobby")
+    );
+}
+
+/// #2345: a typer known only through the room's member list (never posted, so
+/// not in `profiles.users`) is named by the room profile, and one with no
+/// display name by the account name, as the timeline labels them.
+#[test]
+fn typing_user_label_uses_room_member_profile_then_account_name() {
+    let mut state = ready_state();
+    reduce(
+        &mut state,
+        AppAction::LiveRoomProfilesObserved {
+            room_id: "!room:localhost".to_owned(),
+            profiles: vec![UserProfile {
+                user_id: "@gina:localhost".to_owned(),
+                display_name: Some("Gina Walsh".to_owned()),
+                display_label: String::new(),
+                original_display_label: String::new(),
+                mention_search_terms: Vec::new(),
+                avatar: None,
+            }],
+        },
+    );
+
+    for (typer, expected) in [
+        ("@gina:localhost", "Gina Walsh"),
+        ("@frank:localhost", "frank"),
+    ] {
+        reduce(
+            &mut state,
+            AppAction::TypingUsersUpdated {
+                room_id: "!room:localhost".to_owned(),
+                user_ids: vec![typer.to_owned()],
+            },
+        );
+        assert_eq!(
+            state.live_signals.rooms["!room:localhost"].typing_users[0]
+                .display_label
+                .as_deref(),
+            Some(expected)
+        );
+    }
+
+    // The member list arriving after the typing notice also updates the label.
+    reduce(
+        &mut state,
+        AppAction::TypingUsersUpdated {
+            room_id: "!room:localhost".to_owned(),
+            user_ids: vec!["@hana:localhost".to_owned()],
+        },
+    );
+    reduce(
+        &mut state,
+        AppAction::LiveRoomProfilesObserved {
+            room_id: "!room:localhost".to_owned(),
+            profiles: vec![UserProfile {
+                user_id: "@hana:localhost".to_owned(),
+                display_name: Some("Hana Late".to_owned()),
+                display_label: String::new(),
+                original_display_label: String::new(),
+                mention_search_terms: Vec::new(),
+                avatar: None,
+            }],
+        },
+    );
+    assert_eq!(
+        state.live_signals.rooms["!room:localhost"].typing_users[0]
+            .display_label
+            .as_deref(),
+        Some("Hana Late")
     );
 }
 

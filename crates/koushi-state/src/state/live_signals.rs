@@ -377,27 +377,40 @@ pub fn resolve_live_receipt_profile(
     })
 }
 
+/// The typing-line label of one typer in `room_id` (#2345): the room's member
+/// name, then the account name, as the timeline labels the same person.
+pub fn resolve_live_typing_label(
+    profiles: &ProfileState,
+    room_id: &str,
+    user_id: &str,
+    own_user_id: Option<&str>,
+) -> Option<String> {
+    super::profile::resolve_timeline_user_display_label_in_room(
+        profiles,
+        room_id,
+        user_id,
+        None,
+        own_user_id,
+    )
+}
+
 pub fn refresh_live_typing_user_display_projection(
     live_signals: &mut LiveSignalsState,
     profiles: &ProfileState,
     own_user_id: Option<&str>,
 ) -> bool {
     let mut changed = false;
-    for room in live_signals.rooms.values_mut() {
+    for (room_id, room) in live_signals.rooms.iter_mut() {
         for typing_user in &mut room.typing_users {
-            let display_label = resolve_optional_user_display_name(
-                profiles,
-                &typing_user.user_id,
-                None,
-                own_user_id,
-            );
+            let display_label =
+                resolve_live_typing_label(profiles, room_id, &typing_user.user_id, own_user_id);
             if typing_user.display_label != display_label {
                 typing_user.display_label = display_label;
                 changed = true;
             }
         }
     }
-    changed || refresh_live_receipt_display_projection(live_signals, profiles, own_user_id)
+    refresh_live_receipt_display_projection(live_signals, profiles, own_user_id) || changed
 }
 
 pub fn refresh_live_receipt_display_projection(
