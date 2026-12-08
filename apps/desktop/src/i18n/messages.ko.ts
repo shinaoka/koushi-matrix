@@ -2087,6 +2087,7 @@ export const ko: Catalog = {
   "timeline.mediaDocumentContents": "목차",
   "timeline.mediaPdfPreviewOpen": "{filename} 열기",
   "timeline.mediaPdfTooLarge": "미리 보기에는 너무 큽니다",
+  "timeline.mediaPlayerTooLarge": "너무 커서 여기서 재생할 수 없습니다. 파일을 저장해서 여세요.",
   "timeline.mediaPdfPreviewFailed": "이 PDF는 미리 볼 수 없습니다.",
   "timeline.pdfViewerPage": "{count}쪽 중 {page}쪽",
   "timeline.pdfViewerPrevious": "이전 쪽",

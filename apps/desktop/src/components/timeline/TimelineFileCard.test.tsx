@@ -1,14 +1,17 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const readDownloadedText = vi.fn<(sourceRef: string) => Promise<string>>();
 const readDownloadedMarkdown = vi.fn<
   (sourceRef: string) => Promise<TimelineFormattedBodyDto>
 >();
+// #2315: the inline player plays a blob: URL built from IPC bytes.
+const readDownloadedMediaBytes = vi.fn(async (_sourceRef: string) => new Uint8Array([1, 2, 3]));
 vi.mock("../../backend/linkMediaRuntime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../backend/linkMediaRuntime")>()),
+  readDownloadedMediaBytes: (sourceRef: string) => readDownloadedMediaBytes(sourceRef),
   readDownloadedText: (sourceRef: string) => readDownloadedText(sourceRef),
   readDownloadedMarkdown: (sourceRef: string) => readDownloadedMarkdown(sourceRef)
 }));
@@ -22,6 +25,11 @@ import type { MediaTransferProgress } from "../../domain/coreEvents";
 import type { TimelineMediaDownloadState } from "../../domain/types";
 import type { TimelineFormattedBodyDto } from "../../backend/linkMediaPort";
 import { t } from "../../i18n/messages";
+
+beforeEach(() => {
+  Object.defineProperty(URL, "createObjectURL", { configurable: true, value: () => "blob:koushi/test-player" });
+  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: () => undefined });
+});
 
 afterEach(() => {
   cleanup();
@@ -325,7 +333,7 @@ describe("timeline file card previews (#2096)", () => {
     expect(card.querySelector(".message-media-text-preview")).toBeNull();
   });
 
-  it("plays a downloaded audio file inline instead of saving it", () => {
+  it("plays a downloaded audio file inline instead of saving it", async () => {
     const onDownload = vi.fn();
     const card = renderCard({
       media: audioMedia(),
@@ -334,12 +342,14 @@ describe("timeline file card previews (#2096)", () => {
     });
 
 
-    const audio = card.querySelector("audio");
-    expect(audio).not.toBeNull();
+    const audio = await waitFor(() => {
+      const found = card.querySelector("audio");
+      expect(found).not.toBeNull();
+      return found;
+    });
     expect(audio?.getAttribute("controls")).not.toBeNull();
-    expect(audio?.getAttribute("src")).toBe(
-      "koushi-media://localhost/download/mp3/1234567890123456/6543210987654321"
-    );
+    expect(audio?.getAttribute("src")).toBe("blob:koushi/test-player");
+    expect(readDownloadedMediaBytes).toHaveBeenCalledWith("download/1234567890123456/6543210987654321");
     expect(audio?.getAttribute("aria-label")).toBe(
       t("timeline.mediaAudioPlayer", { filename: "clip.mp3" })
     );
@@ -350,13 +360,15 @@ describe("timeline file card previews (#2096)", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("plays a downloaded video file inline", () => {
+  it("plays a downloaded video file inline", async () => {
     const card = renderCard({ media: videoMedia(), downloadState: readyDownload("video/mp4") });
 
-    const video = card.querySelector("video");
-    expect(video?.getAttribute("src")).toBe(
-      "koushi-media://localhost/download/mp4/1234567890123456/6543210987654321"
-    );
+    const video = await waitFor(() => {
+      const found = card.querySelector("video");
+      expect(found).not.toBeNull();
+      return found;
+    });
+    expect(video?.getAttribute("src")).toBe("blob:koushi/test-player");
     expect(video?.getAttribute("aria-label")).toBe(
       t("timeline.mediaVideoPlayer", { filename: "clip.mp4" })
     );
@@ -390,7 +402,7 @@ describe("timeline file card previews (#2096)", () => {
   // #2316: every video/audio type that fileTypeCategory routes to a media card
   // must either produce a koushi-media player URL or take the #709 save-intent
   // path on the first click instead of spending that click on a silent fetch.
-  it("either serves an inline player URL or saves on first click for every video/audio type (#2316)", () => {
+  it("either serves an inline player URL or saves on first click for every video/audio type (#2316)", async () => {
     const downloadRef = "download/1234567890123456/6543210987654321";
     const urlFor = (token: string) => `koushi-media://localhost/download/${token}/1234567890123456/6543210987654321`;
     const cases: ReadonlyArray<{
@@ -466,7 +478,9 @@ describe("timeline file card previews (#2096)", () => {
       const card = rendered.container.querySelector<HTMLElement>(".message-media");
       if (entry.inlineUrl !== "") {
         expect(onSaveMediaFile).not.toHaveBeenCalled();
-        expect(card?.querySelector(entry.category)?.getAttribute("src")).toBe(entry.inlineUrl);
+        await waitFor(() =>
+          expect(card?.querySelector(entry.category)?.getAttribute("src")).toBe("blob:koushi/test-player")
+        );
       } else {
         expect(onSaveMediaFile).toHaveBeenCalledTimes(1);
         expect(onSaveMediaFile).toHaveBeenCalledWith(downloadRef, entry.filename, null);

@@ -109,7 +109,23 @@ export interface LinkMediaPort {
    * instead of truncating it, and no path crosses this boundary.
    */
   readDownloadedPdf(sourceRef: string, accountTabId?: string): Promise<Uint8Array>;
+  /**
+   * #2315: the bytes of a downloaded audio/video file, for a `blob:` player URL.
+   * Rejects with `MediaPlayerTooLargeError` above the backend's cap.
+   */
+  readDownloadedMediaBytes(sourceRef: string, accountTabId?: string): Promise<Uint8Array>;
 }
 
 /** The formatted body Core renders for a Markdown document (#2097). */
 export type TimelineFormattedBodyDto = NonNullable<TimelineItem["formatted"]>;
+
+/** The backend's stable error strings for the inline-player read (#2315). */
+export const MEDIA_PLAYER_TOO_LARGE_ERROR = "media-player:too-large";
+
+/** The file is above the inline-player cap: offer save instead of a player. */
+export class MediaPlayerTooLargeError extends Error {
+  constructor() {
+    super("media file is too large for inline playback");
+    this.name = "MediaPlayerTooLargeError";
+  }
+}

@@ -23,7 +23,7 @@ import { Tooltip } from "../Tooltip";
 import { useOutsidePressDismissal } from "../popupDismissal";
 import type { MediaTransferProgress, TimelineItem } from "../../domain/coreEvents";
 import type { TimelineMediaDownloadState } from "../../domain/types";
-import { mediaSourceUrl, readDownloadedMarkdown, readDownloadedPdf, readDownloadedText } from "../../backend/linkMediaRuntime";
+import { mediaSourceUrl, readDownloadedMarkdown, readDownloadedMediaBytes, readDownloadedPdf, readDownloadedText } from "../../backend/linkMediaRuntime";
 import { mediaDownloadMimeToken, type MediaSaveNameFacts } from "../../backend/linkMediaPort";
 import type { TimelineTransport } from "./TimelineTransport";
 import { type FileTypeCategory, fileTypeCategory } from "./fileTypeCategory";
@@ -41,6 +41,7 @@ import { type MarkdownDocument, useMarkdownDocumentOpener } from "./MarkdownDocu
 import { parseMarkdownDocument, renderMarkdownDocument } from "./TimelineMessageBody";
 import { MediaPdfViewerDialog } from "./MediaPdfViewerDialog";
 import { runPdfThumbnailJob } from "./pdfThumbnailQueue";
+import { InlineMediaPlayer } from "./InlineMediaPlayer";
 import { MediaTextPreviewDialog } from "./MediaTextPreviewDialog";
 import { formatDimensions } from "../../app/uiShared";
 import { saveMediaSource, type MediaViewerEntry } from "../mediaViewer";
@@ -72,6 +73,7 @@ export function TimelineMediaAttachment({
   onReadMediaText,
   onReadMediaMarkdown,
   onReadMediaPdf,
+  onReadMediaBytes,
   saveName,
   viewerEntry,
   launch
@@ -87,6 +89,7 @@ export function TimelineMediaAttachment({
   onReadMediaText?: TimelineTransport["readMediaText"];
   onReadMediaMarkdown?: TimelineTransport["readMediaMarkdown"];
   onReadMediaPdf?: TimelineTransport["readMediaPdf"];
+  onReadMediaBytes?: TimelineTransport["readMediaBytes"];
   saveName: MediaSaveNameFacts | null;
   /** The same image as the shared viewer displays it (#1810). */
   viewerEntry: MediaViewerEntry | null;
@@ -733,9 +736,9 @@ export function TimelineMediaAttachment({
           : cardAction;
   // A type the player cannot render has no protocol token, and the empty URL
   // keeps the plain card rather than mounting a <video> that can never load.
-  const inlinePlayerUrl = playsInline && readyDownload !== null
-    ? mediaSourceUrl(readyDownload.source_ref, inlineMediaMimeType) || null
-    : null;
+  // #2315: the player plays a `blob:` URL built from IPC bytes (WebKitGTK
+  // refuses custom schemes in media elements), so only the ref is needed here.
+  const inlinePlayerRef = playsInline && readyDownload !== null ? readyDownload.source_ref : null;
   const failed = downloadState?.kind === "failed";
   const tileLabel = failed
     ? t("timeline.mediaDownloadRetry")
@@ -891,22 +894,13 @@ export function TimelineMediaAttachment({
         {pdfPreviewAllowed && pdfPreview?.kind === "failed" ? (
           <p className="message-media-preview-note">{t("timeline.mediaPdfPreviewFailed")}</p>
         ) : null}
-        {inlinePlayerUrl && previewKind === "audio" ? (
-          <audio
-            className="message-media-audio-player"
-            src={inlinePlayerUrl}
-            controls
-            preload="metadata"
-            aria-label={t("timeline.mediaAudioPlayer", { filename: media.filename })}
-          />
-        ) : null}
-        {inlinePlayerUrl && previewKind === "video" ? (
-          <video
-            className="message-media-video-player"
-            src={inlinePlayerUrl}
-            controls
-            preload="metadata"
-            aria-label={t("timeline.mediaVideoPlayer", { filename: media.filename })}
+        {inlinePlayerRef && (previewKind === "audio" || previewKind === "video") ? (
+          <InlineMediaPlayer
+            kind={previewKind}
+            sourceRef={inlinePlayerRef}
+            mimeType={inlineMediaMimeType}
+            filename={media.filename}
+            readBytes={onReadMediaBytes ?? readDownloadedMediaBytes}
           />
         ) : null}
       </div>

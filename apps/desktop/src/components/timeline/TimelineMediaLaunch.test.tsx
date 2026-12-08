@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TimelineItem } from "../../domain/coreEvents";
 import type { TimelineMediaDownloadState } from "../../domain/types";
@@ -16,11 +16,13 @@ const readDownloadedText = vi.fn<(sourceRef: string) => Promise<string>>();
 
 const readDownloadedMarkdown = vi.fn<(sourceRef: string) => Promise<unknown>>();
 const readDownloadedPdf = vi.fn<(sourceRef: string) => Promise<Uint8Array>>();
+const readDownloadedMediaBytes = vi.fn(async (_sourceRef: string) => new Uint8Array([1]));
 vi.mock("../../backend/linkMediaRuntime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../backend/linkMediaRuntime")>()),
   readDownloadedText: (sourceRef: string) => readDownloadedText(sourceRef),
   readDownloadedMarkdown: (sourceRef: string) => readDownloadedMarkdown(sourceRef),
-  readDownloadedPdf: (sourceRef: string) => readDownloadedPdf(sourceRef)
+  readDownloadedPdf: (sourceRef: string) => readDownloadedPdf(sourceRef),
+  readDownloadedMediaBytes: (sourceRef: string) => readDownloadedMediaBytes(sourceRef)
 }));
 
 // Same pdf.js stand-in as TimelineFilePdf.test.tsx: jsdom has no canvas.
@@ -35,6 +37,11 @@ vi.mock("./pdfRenderer", () => ({
   })),
   renderPdfThumbnail: vi.fn(async () => ({ dataUrl: "data:image/png;base64,AAAA", degraded: false }))
 }));
+
+beforeEach(() => {
+  Object.defineProperty(URL, "createObjectURL", { configurable: true, value: () => "blob:koushi/test-player" });
+  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: () => undefined });
+});
 
 afterEach(() => {
   cleanup();

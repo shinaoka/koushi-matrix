@@ -2087,6 +2087,7 @@ export const zhHant: Catalog = {
   "timeline.mediaDocumentContents": "目錄",
   "timeline.mediaPdfPreviewOpen": "開啟 {filename}",
   "timeline.mediaPdfTooLarge": "檔案過大，無法預覽",
+  "timeline.mediaPlayerTooLarge": "檔案過大，無法在此播放。請儲存後開啟。",
   "timeline.mediaPdfPreviewFailed": "無法預覽此 PDF。",
   "timeline.pdfViewerPage": "第 {page} 頁，共 {count} 頁",
   "timeline.pdfViewerPrevious": "上一頁",

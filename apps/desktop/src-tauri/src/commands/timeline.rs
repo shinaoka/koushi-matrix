@@ -1632,6 +1632,38 @@ pub async fn read_downloaded_media_pdf(
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// #2315: the bytes of a downloaded audio/video file for the inline player.
+///
+/// Linux WebKitGTK cannot play `koushi-media://` in a media element, so the
+/// renderer builds a `blob:` URL from these bytes. Refused above
+/// `MAX_INLINE_PLAYER_BYTES` with the stable `media-player:too-large` error;
+/// an unknown ref is `media-player:not-found`.
+#[tauri::command]
+pub async fn read_downloaded_media_bytes(
+    account_tab_id: Option<String>,
+    source_ref: String,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<tauri::ipc::Response, String> {
+    let tab_id = account_tab_id
+        .map(koushi_core::account_runtime_manager::AccountTabId::from_string)
+        .unwrap_or_else(|| state.runtime.selected_tab_id());
+    let cache_root = state
+        .runtime
+        .media_cache_dir_for_tab(&tab_id)
+        .ok_or_else(|| "media cache is unavailable".to_owned())?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        crate::media_download::read_managed_media(
+            &[cache_root],
+            &source_ref,
+            crate::media_download::MAX_INLINE_PLAYER_BYTES,
+        )
+        .map_err(|error| error.message().to_owned())
+    })
+    .await
+    .map_err(|error| format!("media bytes read failed: {error}"))??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
 #[tauri::command]
 pub async fn default_media_save_path(
     filename: String,

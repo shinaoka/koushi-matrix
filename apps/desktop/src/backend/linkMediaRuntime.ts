@@ -70,3 +70,11 @@ export async function readDownloadedPdf(
 ): Promise<Uint8Array> {
   return activePort().readDownloadedPdf(sourceRef, accountTabId);
 }
+
+/** #2315: the bytes of a downloaded audio/video file for the inline player. */
+export async function readDownloadedMediaBytes(
+  sourceRef: string,
+  accountTabId?: string
+): Promise<Uint8Array> {
+  return activePort().readDownloadedMediaBytes(sourceRef, accountTabId);
+}

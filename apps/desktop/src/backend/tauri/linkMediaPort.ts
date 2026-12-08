@@ -4,7 +4,11 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { t, tInvariant } from "../../i18n/messages";
 import type { LinkMediaPort, TimelineFormattedBodyDto } from "../linkMediaPort";
-import { renderableMediaDownloadSourceUrl } from "../linkMediaPort";
+import {
+  MEDIA_PLAYER_TOO_LARGE_ERROR,
+  MediaPlayerTooLargeError,
+  renderableMediaDownloadSourceUrl
+} from "../linkMediaPort";
 import { isRendererSelectedAccountTabId } from "../client";
 
 function safeDownloadFilename(filename: string): string {
@@ -135,5 +139,19 @@ export const tauriLinkMediaPort: LinkMediaPort = {
       ...(accountTabId === undefined ? {} : { accountTabId })
     });
     return new Uint8Array(bytes);
+  },
+  async readDownloadedMediaBytes(sourceRef, accountTabId) {
+    try {
+      const bytes = await invoke<ArrayBuffer | number[]>("read_downloaded_media_bytes", {
+        sourceRef,
+        ...(accountTabId === undefined ? {} : { accountTabId })
+      });
+      return new Uint8Array(bytes);
+    } catch (error) {
+      if (error === MEDIA_PLAYER_TOO_LARGE_ERROR) {
+        throw new MediaPlayerTooLargeError();
+      }
+      throw error;
+    }
   }
 };

@@ -4989,6 +4989,7 @@ export const TimelineView = memo(function TimelineView({
                 onReadMediaText={transport.readMediaText}
                 onReadMediaMarkdown={transport.readMediaMarkdown}
                 onReadMediaPdf={transport.readMediaPdf}
+                onReadMediaBytes={transport.readMediaBytes}
                 forwardDestinations={effectiveForwardDestinations}
                 onOpenMatrixTarget={onOpenMatrixTarget}
                 onOpenReplyQuote={onOpenReplyQuote}

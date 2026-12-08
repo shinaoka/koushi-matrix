@@ -398,6 +398,7 @@ function TimelineItemRowView({
   onReadMediaText,
   onReadMediaMarkdown,
   onReadMediaPdf,
+  onReadMediaBytes,
   forwardDestinations = [],
   onRetrySend = ignoreSendQueueAction,
   onCancelSend = ignoreSendQueueAction,
@@ -486,6 +487,7 @@ function TimelineItemRowView({
   onReadMediaText?: TimelineTransport["readMediaText"];
   onReadMediaMarkdown?: TimelineTransport["readMediaMarkdown"];
   onReadMediaPdf?: TimelineTransport["readMediaPdf"];
+  onReadMediaBytes?: TimelineTransport["readMediaBytes"];
   forwardDestinations?: readonly TimelineForwardDestination[];
   onRetrySend?: TimelineRowActionHandlers["onRetrySend"];
   onCancelSend?: TimelineRowActionHandlers["onCancelSend"];
@@ -1286,6 +1288,7 @@ function TimelineItemRowView({
         onReadMediaText={onReadMediaText}
         onReadMediaMarkdown={onReadMediaMarkdown}
         onReadMediaPdf={onReadMediaPdf}
+        onReadMediaBytes={onReadMediaBytes}
         saveName={mediaSaveName}
         viewerEntry={
           eventId
