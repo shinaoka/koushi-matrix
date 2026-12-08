@@ -20,13 +20,17 @@ use super::{
 /// More newer events than Core's foreground gap repair back-fills
 /// (`FOREGROUND_LIVE_TAIL_LIMIT`, 128): a smaller batch is repaired on resume,
 /// even with the live timeline released, and the anchored view then opens on a
-/// gap-free room. It also exceeds one SDK `/context` page (20 events).
-const NEWER_HISTORY_MESSAGES: usize = 130;
+/// gap-free room. It also exceeds one SDK `/context` page (20 events). Rows the
+/// resumed sync delivers add to that back-fill, so the batch needs a wide margin
+/// over 128: at 130 a couple of synced rows closed the gap and the premise
+/// assertions refused intermittently (#1634, #1636).
+const NEWER_HISTORY_MESSAGES: usize = 200;
 const PAGE_EVENTS: u16 = 20;
-const MAX_PAGES: usize = 24;
+/// The forward view crosses both seeded batches (2 x 200 rows) in 20-event pages.
+const MAX_PAGES: usize = 48;
 /// The backward jump target: its `/context` page holds about ten earlier
 /// events, so the first seeded message is out of reach without paginating.
-pub(super) const BACKWARD_ANCHOR_INDEX: usize = 125;
+pub(super) const BACKWARD_ANCHOR_INDEX: usize = NEWER_HISTORY_MESSAGES - 5;
 
 /// One seeded message: its body and its event id.
 pub(super) struct SeededMessage {

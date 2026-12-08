@@ -26,9 +26,11 @@ use super::{
 };
 
 const MEDIA_BYTES: &[u8] = b"koushi synthetic gallery history fixture";
-/// More than the SDK's default room-subscription timeline limit (20), so the
-/// fresh device's synced window no longer holds the attachment.
-const FILLER_COUNT: usize = 25;
+/// The fresh device syncs the SDK's default room-subscription window (20), and
+/// Core then back-fills the live tail by up to 128 rows when the room is
+/// selected. The fillers must outnumber both together, or the window reaches
+/// the attachment and the precondition refuses intermittently.
+const FILLER_COUNT: usize = 200;
 /// Each request pages one media-browser batch; the room is small, so a
 /// handful reaches its start. The cap only bounds a regression.
 const MAX_PAGINATE_REQUESTS: usize = 40;

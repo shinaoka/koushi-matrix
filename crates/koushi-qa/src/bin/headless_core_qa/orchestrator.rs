@@ -1196,7 +1196,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     if scenario.should_run_stage(QaStage::Media) {
         if scenario.should_run_stage(QaStage::Reply) {
             // The reply stage leaves both live timelines in the state of its
-            // anchored history (A's sync cycled, 260 seeded events, focused
+            // anchored history (A's sync cycled, 400 seeded events, focused
             // views opened and closed). The media stage observes the local
             // echo and the received item on those live timelines, so it runs
             // on freshly selected and freshly subscribed ones.
