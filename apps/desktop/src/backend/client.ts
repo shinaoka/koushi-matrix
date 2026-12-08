@@ -80,6 +80,7 @@ import type {
 } from "../domain/types";
 import type { DiagnosticLogSnapshot } from "../domain/diagnostics";
 import type {
+  ComposerPreview,
   ReceiptSourceRef,
   ReaderWindowRequest,
   ReaderAvatarObservation,
@@ -712,6 +713,10 @@ export class TauriDesktopApi implements DesktopApi {
       autocompleteOpen: options.autocomplete_open,
       sendEnabled: options.send_enabled
     });
+  }
+
+  async renderComposerPreview(document: ComposerDocument): Promise<ComposerPreview> {
+    return this.invokeCommand<ComposerPreview>("render_composer_preview", { document });
   }
 
   async selectSpace(spaceId: string | null, input?: import("./desktopApi").NavigationInput): Promise<CommandAdmission> {

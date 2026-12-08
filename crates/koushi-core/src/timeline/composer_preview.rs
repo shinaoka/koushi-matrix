@@ -1,0 +1,59 @@
+//! Composer preview (#2341).
+//!
+//! The preview is the sent message as the timeline will draw it. It is not a
+//! second renderer: the event content comes from the send path's own builder,
+//! and the body-rendering fields come from the timeline's own projection of that
+//! content. Whatever either side changes, the preview follows.
+
+use koushi_protocol::event::ComposerPreview;
+use koushi_state::{ComposerDocument, ComposerFormattingOptions};
+use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
+
+use super::composer::build_room_message_content_without_relation_from_composer_document_with_options;
+use super::item_projection::{
+    link_ranges_for_message_projection, mentioned_user_ids_from_event_json,
+    mentions_room_from_event_json, message_projection_from_msgtype,
+};
+
+/// Render a composer draft the way its sent message will appear.
+pub fn render_composer_preview(
+    document: ComposerDocument,
+    formatting_options: ComposerFormattingOptions,
+) -> ComposerPreview {
+    // The send button refuses a blank draft, so nothing would be sent.
+    if document.plain_body().trim().is_empty() {
+        return ComposerPreview::Empty;
+    }
+    let Ok(content) =
+        build_room_message_content_without_relation_from_composer_document_with_options(
+            document,
+            formatting_options,
+        )
+    else {
+        return ComposerPreview::NotPreviewable;
+    };
+    preview_from_content(&content)
+}
+
+fn preview_from_content(content: &RoomMessageEventContentWithoutRelation) -> ComposerPreview {
+    let projection = message_projection_from_msgtype(&content.msgtype, content.msgtype.body());
+    let link_ranges = link_ranges_for_message_projection(
+        projection.body.as_deref(),
+        projection.formatted.as_ref(),
+    );
+    // The timeline reads mention facts from the event JSON; read them the same
+    // way from the content the send would carry.
+    let event = serde_json::json!({ "content": content });
+    ComposerPreview::Message {
+        body: projection.body,
+        message_kind: projection.message_kind,
+        spoiler_spans: projection.spoiler_spans,
+        formatted: projection.formatted,
+        link_ranges,
+        mentioned_user_ids: mentioned_user_ids_from_event_json(&event),
+        mentions_room: mentions_room_from_event_json(&event),
+    }
+}
+
+#[cfg(test)]
+mod tests;

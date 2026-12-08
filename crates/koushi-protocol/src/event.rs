@@ -20,19 +20,19 @@ pub use live_signals::LiveSignalsEvent;
 pub use room::{RoomEvent, RoomMessageItem, RoomMessageKind, RoomMessagesPage};
 pub use search::{SearchEvent, SearchResultItem};
 pub use timeline::{
-    CjkTextPolicyEvent, LinkPreview, LinkPreviewImage, LinkPreviewState, PaginationDirection,
-    PaginationState, ReactionGroup, ReactionSender, RoomKeyRequestStage, RoomKeyRequestStateDto,
-    RoomKeyRequestWithheldCode, ThreadSummaryDto, ThreadsListEvent, TimelineBottomArrival,
-    TimelineCodeBlock, TimelineDiff, TimelineDisplayKind, TimelineDisplayLabelUpdate,
-    TimelineDisplayMetadata, TimelineDisplayWindow, TimelineEvent, TimelineFormattedBody,
-    TimelineGapId, TimelineGapPosition, TimelineItem, TimelineItemId, TimelineLinkRange,
-    TimelineMedia, TimelineMediaKind, TimelineMediaSource, TimelineMediaThumbnail,
-    TimelineMegolmSessionReason, TimelineMessageActions, TimelineMessageKind,
-    TimelineMessageSource, TimelineNavigationSnapshot, TimelineNoticeCategory, TimelineNoticeI18n,
-    TimelineNoticeI18nKey, TimelinePendingSendTransaction, TimelineReadStateSync,
-    TimelineResyncReason, TimelineSendFailureReason, TimelineSendState, TimelineSpoilerSpan,
-    TimelineUnableToDecrypt, TimelineUnableToDecryptReason, TimelineUnreadPosition,
-    TimelineViewportObservation,
+    CjkTextPolicyEvent, ComposerPreview, LinkPreview, LinkPreviewImage, LinkPreviewState,
+    PaginationDirection, PaginationState, ReactionGroup, ReactionSender, RoomKeyRequestStage,
+    RoomKeyRequestStateDto, RoomKeyRequestWithheldCode, ThreadSummaryDto, ThreadsListEvent,
+    TimelineBottomArrival, TimelineCodeBlock, TimelineDiff, TimelineDisplayKind,
+    TimelineDisplayLabelUpdate, TimelineDisplayMetadata, TimelineDisplayWindow, TimelineEvent,
+    TimelineFormattedBody, TimelineGapId, TimelineGapPosition, TimelineItem, TimelineItemId,
+    TimelineLinkRange, TimelineMedia, TimelineMediaKind, TimelineMediaSource,
+    TimelineMediaThumbnail, TimelineMegolmSessionReason, TimelineMessageActions,
+    TimelineMessageKind, TimelineMessageSource, TimelineNavigationSnapshot, TimelineNoticeCategory,
+    TimelineNoticeI18n, TimelineNoticeI18nKey, TimelinePendingSendTransaction,
+    TimelineReadStateSync, TimelineResyncReason, TimelineSendFailureReason, TimelineSendState,
+    TimelineSpoilerSpan, TimelineUnableToDecrypt, TimelineUnableToDecryptReason,
+    TimelineUnreadPosition, TimelineViewportObservation,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

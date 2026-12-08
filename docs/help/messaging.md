@@ -40,6 +40,15 @@ shortcuts do nothing while an IME composition is in progress or while the
 composer is read-only. The full shortcut list is under
 **App Settings → Keyboard**.
 
+To check the result before sending, select **Preview** at the end of the
+formatting row. The draft is shown exactly as the timeline will draw it once
+sent — formatting, links, mentions, math and spoilers included — and follows the
+**Math** switch. The formatting, mention and emoji buttons are unavailable while
+the preview shows; **Send** still sends the draft. Select **Preview** again or
+press **Esc** to return to the same draft. Sending also returns the composer to
+writing. Commands such as `/join` and `/invite` are not previewed, because they
+do not send a message. Message edits have no preview.
+
 ## Read older messages
 
 Scroll upward to read earlier messages. Older history loads automatically as you

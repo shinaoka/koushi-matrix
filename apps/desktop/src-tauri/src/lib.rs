@@ -1897,6 +1897,7 @@ pub fn run() {
             commands::e2ee::submit_identity_reset_password,
             commands::e2ee::submit_identity_reset_oauth,
             commands::timeline::resolve_composer_key_action,
+            commands::timeline::render_composer_preview,
             commands::timeline::begin_composer_draft_renderer_generation,
             commands::timeline::acquire_composer_draft_lease,
             commands::timeline::release_composer_draft_lease,

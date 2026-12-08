@@ -192,6 +192,9 @@ export type MessageId =
   | "composer.mathMode"
   | "composer.mathModeOff"
   | "composer.mathModeOn"
+  | "composer.preview"
+  | "composer.previewEmpty"
+  | "composer.previewNotAvailable"
   | "composer.mention"
   | "composer.inlineMention"
   | "composer.mentionLoading"
@@ -2629,6 +2632,9 @@ const en: Catalog = {
   "composer.mathMode": "Math",
   "composer.mathModeOff": "Math formatting off",
   "composer.mathModeOn": "Math formatting on",
+  "composer.preview": "Preview",
+  "composer.previewEmpty": "Nothing to preview",
+  "composer.previewNotAvailable": "Commands are not previewed",
   "composer.mention": "Mention",
   "composer.inlineMention": "Mention: {label}",
   "composer.mentionLoading": "Loading people…",
@@ -5123,6 +5129,9 @@ const ja: Catalog = {
   "composer.mathMode": "数式",
   "composer.mathModeOff": "数式モード: OFF",
   "composer.mathModeOn": "数式モード: ON",
+  "composer.preview": "プレビュー",
+  "composer.previewEmpty": "プレビューする内容がありません",
+  "composer.previewNotAvailable": "コマンドはプレビューできません",
   "composer.mention": "メンション",
   "composer.inlineMention": "メンション: {label}",
   "composer.mentionLoading": "メンバーを読み込み中…",

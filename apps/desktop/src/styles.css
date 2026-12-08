@@ -6367,6 +6367,71 @@ mark {
   }
 }
 
+/* #2341: Preview is a pressed/unpressed button beside the math switch, in the
+   same chip vocabulary; only aria-pressed marks it on. */
+.composer-preview-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  block-size: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  color: var(--text-muted);
+  background: var(--surface);
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.composer-preview-toggle:hover {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--text) 28%, var(--line));
+  background: var(--surface-hover);
+}
+
+.composer-preview-toggle:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.composer-preview-toggle[aria-pressed="true"] {
+  color: var(--brand);
+  border-color: var(--brand);
+  background: var(--brand-weak);
+}
+
+/* The editor stays mounted under the preview; its own display rule would
+   otherwise win over the hidden attribute. */
+.composer-inline-editor[hidden] {
+  display: none;
+}
+
+/* #2341: occupies the editor's box so the composer does not jump on toggle. */
+.composer-preview {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-block-size: 82px;
+  max-block-size: min(240px, 30vh);
+  padding: 12px 14px;
+  overflow: auto;
+  outline: none;
+  color: var(--text);
+  font-family: var(--font-message);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.composer-preview:focus-visible {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--brand) 45%, transparent);
+}
+
+.composer-preview-note {
+  margin: 0;
+  color: var(--text-faint);
+}
+
 .composer-attachment-preview {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
