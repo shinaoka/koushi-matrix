@@ -66,12 +66,12 @@
       "deb": {
         "desktopTemplate": "./koushi.desktop",
         "depends": ["xdg-utils"],
-        "recommends": ["hunspell-en-us"]
+        "recommends": ["hunspell-en-us", "gstreamer1.0-libav"]
       },
       "rpm": {
         "desktopTemplate": "./koushi.desktop",
         "depends": ["xdg-utils"],
-        "recommends": ["hunspell-en-US"]
+        "recommends": ["hunspell-en-US", "gstreamer1-plugin-libav"]
       }
     },
     "macOS": {
