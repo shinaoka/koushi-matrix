@@ -93,6 +93,8 @@ export default defineConfig({
       },
       testMatch: [
         /editor-history-shortcuts\.spec\.ts$/,
+        // #2341: leaving the Preview was reported broken in the WebKitGTK build.
+        /composer-preview\.spec\.ts$/,
         /room-list-filter-native-clear\.spec\.ts$/,
         /upload-preview-heic\.spec\.ts$/,
         // #1574: short-image overlay clipping was reported in macOS WebKit.
