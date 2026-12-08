@@ -11,9 +11,10 @@
  *   b) it reaches HAVE_METADATA and `currentTime` advances after `play()`;
  *   c) the object URL is revoked when the player unmounts.
  *
- * If the engine's media stack cannot decode the fixture at all (a bare
- * headless WebKit build without GStreamer VP8/Opus), (b) is skipped with the
- * probe result in the skip reason; (a) and (c) still run. Decode is never faked.
+ * (b) is required on both Chromium and headless WebKit, not skipped: the CI job
+ * installs gstreamer1.0-plugins-{base,good,bad} and gstreamer1.0-libav, which is
+ * what lets WebKit decode the VP8/Opus fixture. Decode is never faked, and the
+ * probe result is attached to every assertion message as the CI diagnostic.
  */
 
 import { readFileSync } from "node:fs";
@@ -148,8 +149,8 @@ for (const c of CASES) {
     expect(src).toMatch(/^blob:/);
     expect(src).not.toMatch(/^(koushi-media|asset|http\+?s?):/);
 
-    // (b) decode: metadata loads and the clock advances. Probe first so a
-    // stack without VP8/Opus is an explicit skip, not a false failure.
+    // (b) decode: metadata loads and the clock advances. Probe first so the
+    // failure message carries the engine's own account of what went wrong.
     const decode = await player.evaluate(async (el) => {
       const media = el as HTMLMediaElement;
       const loaded = await new Promise<string>((resolve) => {
@@ -164,6 +165,7 @@ for (const c of CASES) {
         setTimeout(() => resolve("timeout"), 8000);
       });
       if (loaded !== "loadedmetadata") {
+        // Probe only: the assertion below turns this into a hard failure.
         return { loaded, readyState: media.readyState, t0: 0, t1: 0, duration: media.duration };
       }
       media.muted = true;
@@ -189,14 +191,9 @@ for (const c of CASES) {
       return { loaded, readyState: media.readyState, t0, t1: media.currentTime, duration: media.duration };
     });
     const probe = JSON.stringify(decode);
-    if (decode.loaded !== "loadedmetadata") {
-      // Explicit skip of (b) only; (c) below still runs.
-      test.info().annotations.push({ type: "skip-decode", description: `engine cannot decode fixture: ${probe}` });
-      console.warn(`[#2327] SKIPPED decode assertion (${c.tag}, ${test.info().project.name}): ${probe}`);
-    } else {
-      expect(decode.readyState, probe).toBeGreaterThanOrEqual(1);
-      expect(decode.t1, probe).toBeGreaterThan(decode.t0);
-    }
+    expect(decode.loaded, probe).toBe("loadedmetadata");
+    expect(decode.readyState, probe).toBeGreaterThanOrEqual(1);
+    expect(decode.t1, probe).toBeGreaterThan(decode.t0);
 
     // (c) unmount: replacing the timeline unmounts the card and its player.
     const created = await page.evaluate(() => (window as unknown as { __created: string[] }).__created);
