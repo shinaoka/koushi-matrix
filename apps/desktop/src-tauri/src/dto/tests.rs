@@ -270,7 +270,7 @@ fn frontend_snapshot_serializes_to_the_typescript_contract() {
     // behavior from Rust-owned settings/profile resolution.
     assert_eq!(
         value["state"]["domain"]["typography_profile"]["font"],
-        json!("system")
+        json!("inter")
     );
     assert_eq!(
         value["state"]["domain"]["typography_profile"]["emoji"],
@@ -278,7 +278,7 @@ fn frontend_snapshot_serializes_to_the_typescript_contract() {
     );
     assert_eq!(
         value["state"]["domain"]["typography_profile"]["font_asset"],
-        json!("systemFallback")
+        json!("bundledPreferred")
     );
     assert_eq!(
         value["state"]["domain"]["typography_profile"]["emoji_asset"],
