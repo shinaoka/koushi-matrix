@@ -1721,7 +1721,10 @@ pub fn run() {
                                 .close_to_tray
                         })
                         .unwrap_or(false);
-                    let action = close_requested_action(tray::tray_is_available(), close_to_tray);
+                    // Read once: on Linux it asks the session bus, and the
+                    // decision and its diagnostic must agree.
+                    let tray_available = tray::tray_is_available();
+                    let action = close_requested_action(tray_available, close_to_tray);
                     koushi_diagnostics::record(
                         DiagnosticEvent::new(
                             DiagnosticLevel::Info,
@@ -1730,10 +1733,7 @@ pub fn run() {
                         )
                         .field(DiagnosticField::token("action", action.diagnostic_token()))
                         .field(DiagnosticField::boolean("close_to_tray", close_to_tray))
-                        .field(DiagnosticField::boolean(
-                            "tray_available",
-                            tray::tray_is_available(),
-                        )),
+                        .field(DiagnosticField::boolean("tray_available", tray_available)),
                     );
                     if matches!(action, CloseRequestedAction::HideToTray) {
                         // Persist geometry exactly as a real close would, then

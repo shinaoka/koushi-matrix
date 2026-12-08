@@ -7,11 +7,19 @@
 //! `NativeAttentionCapabilities.tray` can be resolved truthfully instead of
 //! claiming a tray that does not exist.
 //!
-//! Tray creation failing is a NORMAL outcome: a Linux session without a
-//! status-notifier host has no tray to attach to. The failure is recorded as a
-//! diagnostic, the capability becomes `Unavailable`, close-to-hide stays off,
-//! and the app keeps running as an ordinary windowed application.
+//! A missing tray is a NORMAL outcome: a Linux session without a
+//! StatusNotifierItem host has no tray to show. The Linux tray builds even
+//! then, so its availability also requires a host registered with the
+//! session's StatusNotifierWatcher (`status_notifier`). Either failure is
+//! recorded as a diagnostic, the capability becomes `Unavailable`,
+//! close-to-hide stays off, and the app keeps running as an ordinary windowed
+//! application.
 
+#[cfg(target_os = "linux")]
+mod status_notifier;
+
+#[cfg(target_os = "linux")]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel};
@@ -50,6 +58,12 @@ const TRAY_UNAVAILABLE: u8 = 2;
 /// `setup` has attempted the build.
 static TRAY_AVAILABILITY: AtomicU8 = AtomicU8::new(TRAY_UNKNOWN);
 
+/// Whether the Linux StatusNotifierItem tray was built. Building succeeds
+/// without a host to display it (see `status_notifier`), so availability is
+/// this AND a registered host, and the host is asked again at each close.
+#[cfg(target_os = "linux")]
+static TRAY_BUILT: AtomicBool = AtomicBool::new(false);
+
 fn record_tray_availability(available: bool) {
     TRAY_AVAILABILITY.store(
         if available {
@@ -84,6 +98,13 @@ fn tray_capability_from_observation(observation: u8) -> NativeAttentionCapabilit
 /// unconditionally and never reads it.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn tray_is_available() -> bool {
+    // A panel can restart and an extension can be toggled after startup, so
+    // the close gate asks the watcher again instead of trusting the startup
+    // answer. That also keeps the DTO capability current.
+    #[cfg(target_os = "linux")]
+    if TRAY_BUILT.load(Ordering::Acquire) {
+        record_tray_availability(status_notifier::session_host_registered());
+    }
     matches!(
         observed_tray_capability(),
         NativeAttentionCapability::Available
@@ -93,6 +114,18 @@ pub(crate) fn tray_is_available() -> bool {
 /// Create the process-wide tray icon. Best-effort by contract.
 pub(crate) fn install_tray_icon(app: &tauri::App) {
     match build_tray_icon(app) {
+        Ok(()) if !tray_host_registered() => {
+            record_tray_availability(false);
+            koushi_diagnostics::record(
+                DiagnosticEvent::new(
+                    DiagnosticLevel::Warn,
+                    "desktop.lifecycle",
+                    "tray_unavailable",
+                )
+                .field(DiagnosticField::boolean("available", false))
+                .field(DiagnosticField::token("reason", "no_status_notifier_host")),
+            );
+        }
         Ok(()) => {
             record_tray_availability(true);
             koushi_diagnostics::record(
@@ -115,6 +148,19 @@ pub(crate) fn install_tray_icon(app: &tauri::App) {
             );
         }
     }
+}
+
+/// Whether a built tray is visible. On Linux this records the build and asks
+/// the StatusNotifierWatcher; elsewhere the platform always shows a built tray.
+#[cfg(target_os = "linux")]
+fn tray_host_registered() -> bool {
+    TRAY_BUILT.store(true, Ordering::Release);
+    status_notifier::session_host_registered()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tray_host_registered() -> bool {
+    true
 }
 
 fn tray_failure_token(error: &tauri::Error) -> &'static str {

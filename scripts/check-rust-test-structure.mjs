@@ -947,7 +947,7 @@ export function checkDesktopNativeWindowLifecycleContract(sourceOverride) {
   // The section spans both close-request branches: it opens at the macOS
   // unconditional hide and closes at the shared persistence path.
   const close = sourceSection(source, "tauri::WindowEvent::CloseRequested", "if window_event_should_persist");
-  for (const marker of ["prevent_close()", ".hide()", "window.is_fullscreen()", "window.set_fullscreen(false)", "= macos_close_requested_action(", "= close_requested_action(tray::tray_is_available(), close_to_tray)", "close_to_tray", "CloseRequestedAction::HideToTray"]) if (!close?.includes(marker)) failures.push(sourceContractFailure(rule, `close handler lacks ${marker}`));
+  for (const marker of ["prevent_close()", ".hide()", "window.is_fullscreen()", "window.set_fullscreen(false)", "= macos_close_requested_action(", "let tray_available = tray::tray_is_available();", "= close_requested_action(tray_available, close_to_tray)", "close_to_tray", "CloseRequestedAction::HideToTray"]) if (!close?.includes(marker)) failures.push(sourceContractFailure(rule, `close handler lacks ${marker}`));
   failures.push(...orderedMarkers(rule, close ?? "", ["window.set_fullscreen(false)", "window.hide()"]));
   if (close?.includes("AppCommand::Shutdown {")) failures.push(sourceContractFailure(rule, "close request submits shutdown"));
   return failures;

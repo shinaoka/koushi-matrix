@@ -1621,7 +1621,13 @@ recorded so it can be resolved truthfully into
 `NativeAttentionCapabilities.tray`. Tray creation is best-effort: a desktop
 environment without a status-notifier host is a NORMAL outcome, the adapter
 records the failure as a diagnostic, reports the capability as unavailable, and
-the app must still run as an ordinary windowed application. The tray carries no
+the app must still run as an ordinary windowed application. The Linux tray uses
+the StatusNotifierItem protocol (Tauri's `linux-ksni` feature), which builds
+even when no host can display it, so on Linux the tray is available only while
+the session's StatusNotifierWatcher reports a registered host
+(`IsStatusNotifierHostRegistered`); the adapter asks at startup and again at
+every close request. A primary click on the tray icon shows the `main` window;
+the menu opens on the secondary click. The tray carries no
 Matrix data — only a static tooltip and two commands, Show and Quit — so it is
 not an attention rendering surface and must not display room labels, counts, or
 message content. Its Show and Quit labels are catalog message ids that ride the
@@ -1635,7 +1641,7 @@ performs. macOS keeps the hide unconditional, per platform convention, because
 the application stays alive in the Dock with no window. On Linux and Windows the
 behavior is gated by the Rust-owned persisted setting
 `SettingsValues.window.close_to_tray` (default `true`) and additionally requires
-that the tray icon was created: hiding the only window with no tray and no dock
+that the tray icon is available: hiding the only window with no tray and no dock
 presence would leave the process unreachable, so when the setting is off or the
 tray is unavailable the close proceeds and destroys the window. React must not
 own this decision; it may only render the setting toggle and dispatch a settings
