@@ -66,6 +66,11 @@ webkit2gtk = "3"
 # (#2327): the `linux-ksni` tray builds even when nothing can display it. Same
 # zbus 5 that ksni and notify-rust already link.
 zbus = "5"
+# Raises the window from a tray click on Wayland (#2327): the click's XDG
+# activation token comes from the vendored tray-icon (root `[patch.crates-io]`)
+# and goes to GDK. Both are the versions Tauri 2.13 and tao already link.
+tray-icon = { version = "0.27", default-features = false }
+gdkwayland-sys = "0.19"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # UNUserNotificationCenter delegate delivers body clicks asynchronously.

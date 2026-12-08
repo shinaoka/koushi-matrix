@@ -1,3 +1,6 @@
 [submodule "vendor/matrix-rust-sdk"]
 	path = vendor/matrix-rust-sdk
 	url = https://github.com/shinaoka/matrix-rust-sdk-work.git
+[submodule "vendor/tray-icon"]
+	path = vendor/tray-icon
+	url = https://github.com/hz-xiaxz/tray-icon.git

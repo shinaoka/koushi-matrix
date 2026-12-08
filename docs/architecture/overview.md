@@ -1627,7 +1627,11 @@ even when no host can display it, so on Linux the tray is available only while
 the session's StatusNotifierWatcher reports a registered host
 (`IsStatusNotifierHostRegistered`); the adapter asks at startup and again at
 every close request. A primary click on the tray icon shows the `main` window;
-the menu opens on the secondary click. The tray carries no
+the menu opens on the secondary click. On Wayland the window comes to the front
+only with the XDG activation token the host sends with the click: the adapter
+hands it to GDK before showing the window. Tauri 2.13 drops that token, so the
+`vendor/tray-icon` submodule (a tray-icon 0.27 branch) records it for the
+adapter until Tauri forwards it itself. The tray carries no
 Matrix data — only a static tooltip and two commands, Show and Quit — so it is
 not an attention rendering surface and must not display room labels, counts, or
 message content. Its Show and Quit labels are catalog message ids that ride the

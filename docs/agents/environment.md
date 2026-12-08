@@ -9,11 +9,12 @@ live in [troubleshooting.md](troubleshooting.md).
 
 The policy is
 [engineering rules Build item 1](../policies/engineering-rules.md#build-dependencies-qa-gates).
-After updating or switching worktrees, initialize the exact gitlink and run the
-guard before compiling:
+After updating or switching worktrees, initialize the exact gitlinks and run the
+guard before compiling. Cargo also needs `vendor/tray-icon`, the tray-icon
+patch the root `[patch.crates-io]` points at, so initialize every submodule:
 
 ```bash
-git submodule update --init --recursive vendor/matrix-rust-sdk
+git submodule update --init --recursive
 node scripts/check-sdk-submodule.mjs
 ```
 

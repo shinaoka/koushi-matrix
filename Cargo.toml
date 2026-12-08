@@ -32,7 +32,7 @@ default-members = [
     "apps/desktop/src-tauri",
 ]
 resolver = "2"
-exclude = ["vendor/matrix-rust-sdk"]
+exclude = ["vendor/matrix-rust-sdk", "vendor/tray-icon"]
 
 [workspace.package]
 license = "MIT OR Apache-2.0"
@@ -82,3 +82,10 @@ strip = "symbols"
 # shipped; release binaries keep the release profile's own strip setting.
 [profile.release.build-override]
 strip = "none"
+
+# Tauri 2.13's tray-icon with the ksni XDG activation token recorded per click
+# (#2327), from the vendor/tray-icon submodule (koushi/tray-icon-0.27). Drop
+# this, the submodule, and `tray::wayland_activation` once Tauri releases
+# tauri-apps/tauri#16757 with tauri-apps/tray-icon#417.
+[patch.crates-io]
+tray-icon = { path = "vendor/tray-icon" }

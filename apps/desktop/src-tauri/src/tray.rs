@@ -14,9 +14,17 @@
 //! recorded as a diagnostic, the capability becomes `Unavailable`,
 //! close-to-hide stays off, and the app keeps running as an ordinary windowed
 //! application.
+//!
+//! On Wayland a primary click raises the window with the activation token the
+//! StatusNotifier host sent with the click (`wayland_activation`). Tauri 2.13
+//! drops that token, so the vendored tray-icon records it beside the event.
 
 #[cfg(target_os = "linux")]
 mod status_notifier;
+#[cfg(all(test, target_os = "linux"))]
+mod test_bus;
+#[cfg(target_os = "linux")]
+mod wayland_activation;
 
 #[cfg(target_os = "linux")]
 use std::sync::atomic::AtomicBool;
@@ -220,6 +228,12 @@ fn build_tray_icon(app: &tauri::App) -> tauri::Result<()> {
         .on_menu_event(|app, event| handle_tray_menu_event(app, event.id().as_ref()))
         .on_tray_icon_event(|tray, event| {
             if tray_icon_event_activates_window(&event) {
+                // Wayland raises the window only with the click's activation
+                // token (#2327); it must reach GDK before the window is shown.
+                #[cfg(target_os = "linux")]
+                if let Some(token) = tray_icon::take_activation_token() {
+                    wayland_activation::set_startup_notification_id(&token);
+                }
                 crate::ensure_main_window_visible_for_handle(tray.app_handle());
             }
         });
@@ -254,6 +268,10 @@ fn tray_icon_event_activates_window(event: &tauri::tray::TrayIconEvent) -> bool 
         }
     )
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "tray/activation_token_tests.rs"]
+mod activation_token_tests;
 
 #[cfg(test)]
 mod tests {
