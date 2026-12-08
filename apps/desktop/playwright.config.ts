@@ -97,6 +97,9 @@ export default defineConfig({
         /upload-preview-heic\.spec\.ts$/,
         // #1574: short-image overlay clipping was reported in macOS WebKit.
         /media-attachments\.spec\.ts$/,
+        // #2327: inline audio/video must play from a blob: URL on WebKit (the
+        // Linux WebKitGTK refusal of custom schemes is what broke #2315).
+        /inline-media-playback\.spec\.ts$/,
         // #2063: #2041's acceptance states "Both engines: a headless spec pins the
         // collapsed count, the expand, and the preference". The defect itself is
         // not engine-native; #2063 and qa-lanes' both-engines exception are why
