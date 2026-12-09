@@ -1,5 +1,6 @@
 import { toExternalHttpUrl } from "../domain/externalLinks";
 import { browserLinkMediaPort } from "./browser/linkMediaPort";
+import { canDecodeImageMime } from "./imageDecodeSupport";
 import type { LinkMediaPort, MediaSaveNameFacts, TimelineFormattedBodyDto } from "./linkMediaPort";
 import { isTauriRuntime } from "./runtimeEnvironment";
 import { tauriLinkMediaPort } from "./tauri/linkMediaPort";
@@ -17,6 +18,9 @@ export async function openExternalHttpUrl(rawUrl: string): Promise<void> {
 }
 
 export function mediaSourceUrl(sourceRef: string, mimeType?: string | null): string {
+  if (!canDecodeImageMime(mimeType)) {
+    return "";
+  }
   return activePort().mediaSourceUrl(sourceRef, mimeType);
 }
 

@@ -5870,6 +5870,20 @@ button.message-media-type-tile:focus-visible .message-media-type-overlay {
   white-space: nowrap;
 }
 
+.message-media-placeholder-save {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-block-start: 4px;
+  min-inline-size: 0;
+  block-size: 30px;
+  padding-block: 0;
+  padding-inline: 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
 .message-media-hover-actions {
   position: absolute;
   inset-block-start: var(--media-action-inset);
@@ -7378,9 +7392,13 @@ mark {
 
 .media-viewer-image-placeholder,
 .media-viewer-file-placeholder {
+  position: static;
+  inset: auto;
   display: grid;
   gap: 8px;
   place-items: center;
+  inline-size: auto;
+  block-size: auto;
   max-width: 80%;
   color: var(--text-muted);
   text-align: center;
@@ -7394,6 +7412,10 @@ mark {
   color: var(--text);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.media-viewer-image-placeholder .message-media-placeholder-meta {
+  color: var(--text-muted);
 }
 
 .dialog-overlay {

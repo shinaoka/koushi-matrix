@@ -22,6 +22,7 @@ import type {
   UserProfile
 } from "../domain/types";
 import { contextMenuItems } from "../domain/contextMenus";
+import { useImageDecodeSupport } from "../backend/imageDecodeSupport";
 import {
   mediaSourceUrl,
   renderableThumbnailSourceUrl
@@ -117,6 +118,7 @@ function RoomMediaGallery({
   pagination?: MediaGalleryPagination;
   onLoadOlder?: () => void;
 }) {
+  useImageDecodeSupport();
   const canLoadOlder = onLoadOlder !== undefined && pagination !== "reachedStart";
   const end = canLoadOlder ? (
     <MediaGalleryEnd pagination={pagination} onLoadOlder={onLoadOlder} />
