@@ -9,13 +9,15 @@ use std::{sync::Arc, time::Duration};
 use koushi_protocol::{
     command::TimelineCommand,
     event::{CoreEvent, TimelineEvent, TimelineItemId},
-    ids::{AccountKey, TimelineKey, TimelineKind},
+    ids::{AccountKey, TimelineKey},
 };
 use koushi_sdk::MatrixClientSession;
 use koushi_state::SessionInfo;
 use matrix_sdk::{
-    linked_chunk::{ChunkIdentifier, LinkedChunkId, Update},
-    ruma::{event_id, room_id, user_id},
+    linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update},
+    ruma::{
+        events::room::message::RedactedRoomMessageEventContent, event_id, room_id, user_id,
+    },
     test_utils::mocks::{MatrixMockServer, RoomMessagesResponseTemplate},
 };
 use matrix_sdk_base::event_cache::Gap;
@@ -63,9 +65,11 @@ async fn selected_room_publishes_from_in_flight_same_room_repair_without_second_
     let room_b = room_id!("!selected-under-repair:example.invalid");
     let factory_b = EventFactory::new().room(room_b).sender(alice);
 
-    // Persist a gap with no displayable rows. Repairing it supplies the room's
-    // first visible message, exactly the case where the old initial window was
-    // empty and the old history fetch queued behind the SDK's per-room lock.
+    // Persist a gap behind one redacted row. The in-flight repair's actor
+    // projects that row (hide_redacted=false), but the selected actor hides it
+    // (hide_redacted=true), so its projection is empty and would otherwise
+    // take the redundant initial-history path. Repairing the gap supplies the
+    // selected room's first displayable message.
     {
         let store = client
             .event_cache_store()
@@ -83,13 +87,36 @@ async fn selected_room_publishes_from_in_flight_same_room_repair_without_second_
                         new: ChunkIdentifier::new(0),
                         next: None,
                     },
+                    Update::PushItems {
+                        at: Position::new(ChunkIdentifier::new(0), 0),
+                        items: vec![
+                            factory_b
+                                .redacted(alice, RedactedRoomMessageEventContent::new())
+                                .event_id(event_id!("$older-redacted:example.invalid"))
+                                .into_event(),
+                        ],
+                    },
                     Update::NewGapChunk {
                         previous: Some(ChunkIdentifier::new(0)),
                         new: ChunkIdentifier::new(1),
-                        next: None,
+                        next: Some(ChunkIdentifier::new(2)),
                         gap: Gap {
                             token: "room-b-in-flight-repair-token".to_owned(),
                         },
+                    },
+                    Update::NewItemsChunk {
+                        previous: Some(ChunkIdentifier::new(1)),
+                        new: ChunkIdentifier::new(2),
+                        next: None,
+                    },
+                    Update::PushItems {
+                        at: Position::new(ChunkIdentifier::new(2), 0),
+                        items: vec![
+                            factory_b
+                                .redacted(alice, RedactedRoomMessageEventContent::new())
+                                .event_id(event_id!("$newer-redacted:example.invalid"))
+                                .into_event(),
+                        ],
                     },
                 ],
             )
@@ -124,17 +151,7 @@ async fn selected_room_publishes_from_in_flight_same_room_repair_without_second_
 
     let session = session_for(client.clone(), alice.as_str());
     let account = AccountKey(alice.to_string());
-    let room_key = TimelineKey::room(account.clone(), room_b.to_string());
-    // A second timeline of the same room (a thread view) owns the in-flight
-    // repair. It stays out of `manager.timelines`, so selecting the room builds
-    // its own actor while this repair is still running.
-    let repair_key = TimelineKey {
-        account_key: account,
-        kind: TimelineKind::Thread {
-            room_id: room_b.to_string(),
-            root_event_id: "$thread-root:example.invalid".to_owned(),
-        },
-    };
+    let room_key = TimelineKey::room(account, room_b.to_string());
 
     let (action_tx, mut action_rx) = mpsc::channel(256);
     let _action_drain = executor::spawn(async move { while action_rx.recv().await.is_some() {} });
@@ -146,8 +163,14 @@ async fn selected_room_publishes_from_in_flight_same_room_repair_without_second_
     manager.event_tx = event_tx;
     manager.msg_tx = manager_tx;
     manager.test_session_available = false;
+    // The committed selection hides redacted rows; the resident repair actor
+    // below keeps them so it has a projection and does not hydrate.
+    manager.hide_redacted = true;
     let scheduler = manager.account_work.clone();
 
+    // A second actor for the same room owns the in-flight repair. It stays out
+    // of `manager.timelines`, so selecting the room builds its own actor while
+    // this repair is still running.
     let repair_timeline = Arc::new(
         koushi_timeline_builder(
             &room,
@@ -161,11 +184,11 @@ async fn selected_room_publishes_from_in_flight_same_room_repair_without_second_
     );
     let repair_generation = manager
         .timeline_actor_generations
-        .activate_after_quiescence(&repair_key)
+        .activate_after_quiescence(&room_key)
         .await
         .generation;
     let repair_actor = TimelineActor::spawn(
-        repair_key,
+        room_key.clone(),
         repair_timeline,
         session,
         fake_rid(23_280),
