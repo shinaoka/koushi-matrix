@@ -902,6 +902,27 @@ impl AccountWorkScheduler {
         self.waiting_count()
     }
 
+    /// Number of concurrent selectors parked on the in-flight gap repair of
+    /// `room_id` in this account (#2328). Test-only ordering barrier: a
+    /// replacement actor is at its repair-reuse wait once this reads non-zero.
+    #[cfg(test)]
+    pub(crate) fn active_room_repair_waiters_for_testing(&self, room_id: &str) -> usize {
+        lock_state(&self.inner)
+            .active
+            .iter()
+            .filter(|active| {
+                matches!(
+                    active.kind,
+                    AccountWorkKind::OffscreenGapRepair | AccountWorkKind::VisibleGapRepair
+                ) && active.account_tab_id == self.account_tab_id
+                    && active.room_id.as_deref() == Some(room_id)
+            })
+            .filter_map(|active| active.repair_settlement.as_ref())
+            .map(|settlement| settlement.receiver_count())
+            .max()
+            .unwrap_or(0)
+    }
+
     #[cfg(test)]
     fn active_kinds(&self) -> Vec<AccountWorkKind> {
         lock_state(&self.inner)

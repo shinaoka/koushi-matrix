@@ -1858,7 +1858,16 @@ impl TimelineActor {
                     selection_withdrawn = true;
                 }
                 RoomRepairWaitOutcome::Settled(projection_id) => {
-                    if let Some(projection_id) = projection_id {
+                    // The SDK projection barrier is published by the timeline
+                    // that ran the repair. A replacement actor's fresh timeline
+                    // owns a different controller, so wait only when the tag
+                    // names this actor; otherwise the permit's settlement
+                    // already means the repaired rows are committed to the
+                    // shared event cache and the resubscription below reads
+                    // them. Waiting on a foreign tag would only time out.
+                    if let Some(projection_id) = projection_id
+                        && projection_id.actor_generation == actor_generation
+                    {
                         let _ = executor::timeout(
                             super::gap_repair::TIMELINE_GAP_OBSERVABLE_SETTLEMENT_TIMEOUT,
                             timeline.wait_for_gap_repair_projection(projection_id),
@@ -3651,6 +3660,9 @@ impl TimelineActor {
 #[cfg(test)]
 #[path = "actor/fresh_room_hydration_tests.rs"]
 mod fresh_room_hydration_tests;
+#[cfg(test)]
+#[path = "actor/feedback_pagination_tests.rs"]
+mod feedback_pagination_tests;
 #[cfg(test)]
 mod tests;
 
