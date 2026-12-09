@@ -1820,3 +1820,25 @@ forces a 429 `M_LIMIT_EXCEEDED` with `retry_after_ms` and asserts one login
 request and a typed `PasswordLoginError::Auth` detail. Upstreaming intent:
 propose the setter as-is; it is a one-method API addition with no behavior
 change for existing callers.
+
+## 2026-12-09 — Search reads on live messages and catch-up
+
+The SDK live indexer can commit a message before Koushi's history crawler
+acknowledges the same root. The search fork now writes canonical root
+replacements directly with Tantivy's primary and deletion terms. A bounded
+per-room record of recent root fingerprints lets a replay acknowledge an
+identical document after verifying an opaque commit nonce under the writer
+lock. Child edits and mixed operations retain their existing reconciliation
+path. This change preserves the encrypted index format and existing stores.
+
+In a single-room encrypted 2–4-gram index seeded with 32,768 synthetic
+documents, a standalone SDK probe submitted four arrivals twice each to
+reproduce the write pattern. It required four commits instead of eight. On copies of the same index the writes decrypted
+277,095,885 bytes, down from 1,108,125,149. The maximum tracked capacity
+of live decrypted component buffers fell from 186,390,528 to 93,192,192
+bytes. Read traffic for queries was excluded.
+
+The Core regression exercises a real catch-up page after the SDK has already
+made its new event searchable. The SDK tests cover ordered changes to a root
+and invalidation by a second writer. The optimization can be proposed upstream
+at the room-index layer independently of Koushi's crawler. [SDK PR 41](https://github.com/shinaoka/matrix-rust-sdk-work/pull/41)
