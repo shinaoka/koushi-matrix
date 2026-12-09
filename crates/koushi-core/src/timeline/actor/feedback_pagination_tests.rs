@@ -342,14 +342,20 @@ async fn deselected_room_withdraws_queued_initial_load_and_releases_the_account_
 
     server.sync_joined_room(&client, room_b).await;
     let room_c_handle = server.sync_joined_room(&client, room_c).await;
-    // B's queue entry is withdrawn before it may call `/messages`.
-    server
-        .mock_room_messages()
-        .match_limit(100)
-        .ok(RoomMessagesResponseTemplate::default())
+    // B's queue entry is withdrawn before it may call `/messages`. The SDK's
+    // `/messages` mock cannot be scoped to one room, so B's guard matches B's
+    // path directly; mounted first, it cannot absorb C's request below.
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path_regex(
+            r"^/_matrix/client/v3/rooms/[^/]*queued-b[^/]*/messages$",
+        ))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "chunk": [], "start": "room-b-start" })),
+        )
         .expect(0)
         .named("room-b-withdrawn-initial-history")
-        .mount()
+        .mount(server.server())
         .await;
     server
         .mock_room_messages()
@@ -372,14 +378,14 @@ async fn deselected_room_withdraws_queued_initial_load_and_releases_the_account_
     let (action_tx, mut action_rx) = mpsc::channel(256);
     let _action_drain = executor::spawn(async move { while action_rx.recv().await.is_some() {} });
     let (event_tx, mut events) = broadcast::channel(1024);
-    let (manager_tx, _manager_rx) = mpsc::channel(64);
     let mut manager = live_tail_test_manager(Default::default());
     manager.session = Some(session);
     manager.action_tx = action_tx;
     manager.event_tx = event_tx;
-    manager.msg_tx = manager_tx;
     manager.test_session_available = false;
     let scheduler = manager.account_work.clone();
+    // Keep the manager's own `msg_tx`/`msg_rx` pair: the switch to C below
+    // must reach the manager through its production mailbox.
     let control_tx = manager.msg_tx.clone();
 
     // Barrier 1: another load occupies the account-wide foreground step, so
