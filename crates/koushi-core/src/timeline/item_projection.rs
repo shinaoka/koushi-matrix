@@ -1142,9 +1142,11 @@ pub(super) fn eligible_activity_preview(item: &TimelineItem) -> Option<String> {
     if let Some(formatted) = item.formatted.as_ref()
         && !item.mentioned_user_ids.is_empty()
     {
-        let marked = mention_marked_text(&formatted.plain_text, &formatted.html, |user_id| {
-            item.mentioned_user_ids.iter().any(|id| id == user_id)
-        });
+        let marked = mention_marked_text(
+            &formatted.plain_text,
+            &formatted.html,
+            &item.mentioned_user_ids,
+        );
         return collapsed_preview(&marked, REPLY_QUOTE_PREVIEW_MAX_CHARS);
     }
     let source = item
@@ -1164,80 +1166,33 @@ pub(crate) fn mention_marked_message_preview(
     body: &str,
     mentions: Option<&matrix_sdk::ruma::events::Mentions>,
 ) -> String {
-    let Some(user_ids) = mentions
-        .map(|mentions| &mentions.user_ids)
-        .filter(|user_ids| !user_ids.is_empty())
-    else {
-        return body.to_owned();
-    };
-    let formatted = match msgtype {
-        MessageType::Text(content) => content.formatted.as_ref(),
-        MessageType::Notice(content) => content.formatted.as_ref(),
-        MessageType::Emote(content) => content.formatted.as_ref(),
-        _ => None,
-    }
-    .and_then(project_formatted_body);
-    let Some(formatted) = formatted else {
-        return body.to_owned();
-    };
-    mention_marked_text(body, &formatted.formatted.html, |user_id| {
-        user_ids.iter().any(|id| id.as_str() == user_id)
-    })
+    let facts = koushi_sdk::MatrixFormattedMentions::from_message(msgtype, mentions);
+    message_preview_from_mention_facts(body, facts.as_ref())
 }
 
-/// Inserts `@` before each label of a mention anchor in `html` that `text`
-/// spells without one, matching labels in document order.
-fn mention_marked_text(text: &str, html: &str, is_mentioned: impl Fn(&str) -> bool) -> String {
-    let html = Html::parse(html);
-    let mut labels = Vec::new();
-    collect_mention_labels_from_nodes(html.children(), &is_mentioned, &mut labels);
-    let mut marked = String::with_capacity(text.len() + labels.len());
-    let mut remaining = text;
-    for label in labels {
-        let Some(offset) = remaining.find(&label) else {
-            continue;
-        };
-        marked.push_str(&remaining[..offset]);
-        if !marked.ends_with('@') {
-            marked.push('@');
-        }
-        marked.push_str(&label);
-        remaining = &remaining[offset + label.len()..];
-    }
-    marked.push_str(remaining);
-    marked
+pub(crate) fn message_preview_from_mention_facts(
+    body: &str,
+    facts: Option<&koushi_sdk::MatrixFormattedMentions>,
+) -> String {
+    let Some(facts) = facts else {
+        return body.to_owned();
+    };
+    let html = super::html_sanitize::sanitize_matrix_html(&facts.html, &[]);
+    mention_marked_text(body, &html, &facts.user_ids)
 }
 
-fn collect_mention_labels_from_nodes(
-    nodes: impl Iterator<Item = matrix_sdk::ruma::html::NodeRef>,
-    is_mentioned: &impl Fn(&str) -> bool,
-    out: &mut Vec<String>,
-) {
-    for node in nodes {
-        let Some(element) = node.as_element() else {
-            continue;
-        };
-        let href =
-            element.attrs.borrow().iter().find_map(|attr| {
-                (attr.name.local.as_ref() == "href").then(|| attr.value.to_string())
-            });
-        let is_user_mention = href
-            .as_deref()
-            .and_then(matrix_to_mention_target)
-            .is_some_and(|target| {
-                matches!(target, MentionTarget::User { user_id, .. } if is_mentioned(&user_id))
-            });
-        if is_user_mention {
-            let mut label = String::new();
-            collect_plain_text_from_nodes(node.children(), &mut label);
-            let label = label.strip_prefix('@').unwrap_or(&label);
-            if !label.is_empty() {
-                out.push(label.to_owned());
-            }
-        } else {
-            collect_mention_labels_from_nodes(node.children(), is_mentioned, out);
-        }
-    }
+fn mention_marked_text(body: &str, html: &str, user_ids: &[String]) -> String {
+    let mentions = MentionIntent {
+        targets: user_ids
+            .iter()
+            .map(|id| MentionTarget::User {
+                user_id: id.clone(),
+                display_label: String::new(),
+            })
+            .collect(),
+    };
+    composer_document_from_formatted_mentions(body, html, &mentions, false)
+        .map_or_else(|| body.to_owned(), |document| document.plain_body())
 }
 
 pub(super) fn is_attention_eligible_event(item: &TimelineItem) -> bool {
@@ -1475,39 +1430,103 @@ fn composer_document_from_event_json(raw: &serde_json::Value) -> Option<Composer
     let body = content.get("body")?.as_str()?;
     let mentions = mention_intent_from_event_json(raw).unwrap_or_default();
     let formatted_body = content.get("formatted_body")?.as_str()?;
+    composer_document_from_formatted_mentions(body, formatted_body, &mentions, true)
+}
+
+fn composer_document_from_formatted_mentions(
+    body: &str,
+    formatted_body: &str,
+    mentions: &MentionIntent,
+    include_rooms: bool,
+) -> Option<ComposerDocument> {
     let html = Html::parse(formatted_body);
     let mut parsed = Vec::new();
-    collect_composer_inlines_from_nodes(html.children(), &mentions, &mut parsed);
+    collect_composer_inlines_from_nodes(html.children(), mentions, &mut parsed);
     let mut inlines = Vec::new();
-    let mut remaining = body;
+    let mut copied = 0;
+    let mut cursor = 0;
+    let links = markdown_link_targets(body);
     for inline in parsed {
-        let ComposerInline::Mention {
-            target,
-            display_label,
-        } = inline
-        else {
-            continue;
+        let label = match &inline {
+            ComposerInline::Text { text } => text,
+            ComposerInline::Mention {
+                target,
+                display_label,
+            } if include_rooms || matches!(target, MentionTarget::User { .. }) => {
+                let range = mention_source_range(body, cursor, &links, target, display_label)?;
+                inlines.push(ComposerInline::Text {
+                    text: body[copied..range.start].to_owned(),
+                });
+                inlines.push(inline);
+                copied = range.end;
+                cursor = copied;
+                continue;
+            }
+            ComposerInline::Mention { display_label, .. } => display_label,
         };
-        let needle = format!("@{display_label}");
-        let offset = remaining.find(&needle)?;
-        if offset > 0 {
-            inlines.push(ComposerInline::Text {
-                text: remaining[..offset].to_owned(),
-            });
+        // Advance over ordinary HTML text too. Identically spelled text before
+        // the anchor must remain editable text, including any Markdown markup.
+        if let Some(offset) = body[cursor..].find(label) {
+            cursor += offset + label.len();
         }
-        inlines.push(ComposerInline::Mention {
-            target,
-            display_label,
-        });
-        remaining = &remaining[offset + needle.len()..];
     }
-    if !remaining.is_empty() {
-        inlines.push(ComposerInline::Text {
-            text: remaining.to_owned(),
-        });
+    if inlines.is_empty() {
+        return None;
     }
-    let document = ComposerDocument::new(inlines);
-    (!document.mention_intent().targets.is_empty()).then_some(document)
+    inlines.push(ComposerInline::Text {
+        text: body[copied..].to_owned(),
+    });
+    Some(ComposerDocument::new(inlines))
+}
+
+type SourceLink = (std::ops::Range<usize>, Option<String>);
+
+fn markdown_link_targets(body: &str) -> Vec<SourceLink> {
+    use pulldown_cmark::{Event, Parser, Tag};
+    if !body.contains("](") {
+        return Vec::new();
+    }
+    Parser::new(body)
+        .into_offset_iter()
+        .filter_map(|(event, range)| match event {
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                Some((range, matrix_mention_identifier(&dest_url)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn mention_source_range(
+    body: &str,
+    mut start: usize,
+    links: &[SourceLink],
+    target: &MentionTarget,
+    label: &str,
+) -> Option<std::ops::Range<usize>> {
+    let identifier = match target {
+        MentionTarget::User { user_id, .. } => Some(user_id.as_str()),
+        MentionTarget::Room { room_id, .. } => Some(room_id.as_str()),
+        MentionTarget::RoomMention { .. } => None,
+    };
+    let plain_range = |start: usize, end: usize| {
+        let text = &body[start..end];
+        let offset = text.find(label)?;
+        let marked_start = text[..offset].strip_suffix('@').map_or(offset, str::len);
+        Some(start + marked_start..start + offset + label.len())
+    };
+    for (range, link) in &links[links.partition_point(|(range, _)| range.end <= start)..] {
+        if start <= range.start {
+            if let Some(plain) = plain_range(start, range.start) {
+                return Some(plain);
+            }
+            if identifier.is_some() && identifier == link.as_deref() {
+                return Some(range.clone());
+            }
+        }
+        start = range.end;
+    }
+    plain_range(start, body.len())
 }
 
 fn collect_composer_inlines_from_nodes(
@@ -1534,12 +1553,18 @@ fn collect_composer_inlines_from_nodes(
             .any(|attr| attr.name.local.as_ref() == "data-mx-mention");
         drop(attrs);
 
+        let identifier = href.as_deref().and_then(matrix_mention_identifier);
+        if identifier.is_none() && !room_mention {
+            collect_composer_inlines_from_nodes(node.children(), mentions, out);
+            continue;
+        }
         let mut label = String::new();
         collect_plain_text_from_nodes(node.children(), &mut label);
         let display_label = label.strip_prefix('@').unwrap_or(&label).to_owned();
-        if let Some(target) = href
-            .as_deref()
-            .and_then(matrix_to_mention_target)
+        if display_label.trim().is_empty() {
+            continue;
+        }
+        if let Some(target) = identifier
             .and_then(|target| allowed_editable_mention_target(target, mentions, &display_label))
         {
             out.push(ComposerInline::Mention {
@@ -1559,74 +1584,35 @@ fn collect_composer_inlines_from_nodes(
     }
 }
 
-fn matrix_to_mention_target(href: &str) -> Option<MentionTarget> {
-    let url = url::Url::parse(href).ok()?;
-    if url.scheme() != "https" || url.host_str()? != "matrix.to" {
-        return None;
-    }
-    let encoded = url.fragment()?.strip_prefix('/')?.split('?').next()?;
-    let identifier = percent_decode_matrix_identifier(encoded)?;
-    if identifier.starts_with('@') {
-        Some(MentionTarget::User {
-            user_id: identifier,
-            display_label: String::new(),
-        })
-    } else if identifier.starts_with('!') || identifier.starts_with('#') {
-        Some(MentionTarget::Room {
-            room_id: identifier,
-            display_label: String::new(),
-        })
-    } else {
-        None
+fn matrix_mention_identifier(href: &str) -> Option<String> {
+    use matrix_sdk::ruma::{MatrixToUri, matrix_uri::MatrixId};
+    match MatrixToUri::parse(href).ok()?.id() {
+        MatrixId::User(id) => Some(id.to_string()),
+        MatrixId::Room(id) => Some(id.to_string()),
+        MatrixId::RoomAlias(id) => Some(id.to_string()),
+        _ => None,
     }
 }
 
 fn allowed_editable_mention_target(
-    target: MentionTarget,
+    id: String,
     mentions: &MentionIntent,
     display_label: &str,
 ) -> Option<MentionTarget> {
-    match target {
-        MentionTarget::User { user_id, .. } => mentions
+    if id.starts_with('@') {
+        mentions
             .targets
             .iter()
-            .any(|target| matches!(target, MentionTarget::User { user_id: existing, .. } if existing == &user_id))
+            .any(|target| matches!(target, MentionTarget::User { user_id, .. } if user_id == &id))
             .then(|| MentionTarget::User {
-                user_id,
+                user_id: id,
                 display_label: display_label.to_owned(),
-            }),
-        MentionTarget::Room { room_id, .. } => Some(MentionTarget::Room {
-            room_id,
+            })
+    } else {
+        Some(MentionTarget::Room {
+            room_id: id,
             display_label: display_label.to_owned(),
-        }),
-        MentionTarget::RoomMention { .. } => None,
-    }
-}
-
-fn percent_decode_matrix_identifier(value: &str) -> Option<String> {
-    let bytes = value.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' {
-            let high = hex_value(*bytes.get(index + 1)?)?;
-            let low = hex_value(*bytes.get(index + 2)?)?;
-            decoded.push((high << 4) | low);
-            index += 3;
-        } else {
-            decoded.push(bytes[index]);
-            index += 1;
-        }
-    }
-    String::from_utf8(decoded).ok()
-}
-
-fn hex_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
+        })
     }
 }
 
