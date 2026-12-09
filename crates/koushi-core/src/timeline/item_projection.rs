@@ -2134,8 +2134,13 @@ pub(super) fn live_event_receipts_from_endpoint_changes(
 /// "Hide deleted messages" off, an ignored sender): their endpoints are part of
 /// the row's reader set too. Call this after the display projection that decides
 /// the rows is committed: a receipt observed before the row stands for its reply
-/// stays under the reply's own id until that endpoint changes again, because
-/// nothing republishes on a projection change.
+/// stays under the reply's own id until that endpoint changes again, because a
+/// projection change alone republishes nothing. #2342 is the exception for a
+/// moved thread root whose hidden partner reply changes: no receipt endpoint
+/// changes there, so the actor and the live-diff relay compare
+/// `moved_thread_root_partners()` across the commit and, for a root whose reply
+/// moved, call `republish_row_receipts_for` for the root and for the reply it no
+/// longer stands for.
 pub(super) fn receipts_by_row(
     display_projection: &super::display_projection::DisplayProjectionState,
     endpoints: &super::receipt_endpoints::ReceiptEndpointMirror,
