@@ -87,7 +87,7 @@ async fn cancelling_while_the_send_queue_is_closed_removes_only_that_request() {
         .activate_after_quiescence(&key)
         .await
         .generation;
-    let actor = TimelineActor::spawn(
+    let actor = TimelineActor::spawn_unclaimed(
         key.clone(),
         timeline,
         session,

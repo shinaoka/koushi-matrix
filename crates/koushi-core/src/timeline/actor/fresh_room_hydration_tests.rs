@@ -104,7 +104,7 @@ async fn fresh_room_subscription_reaches_a_message_behind_hidden_state_events() 
         .activate_after_quiescence(&key)
         .await
         .generation;
-    let _actor = TimelineActor::spawn(
+    let _actor = TimelineActor::spawn_unclaimed(
         key.clone(),
         timeline,
         session,

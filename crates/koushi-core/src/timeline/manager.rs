@@ -2988,12 +2988,18 @@ impl TimelineManagerActor {
             self.own_avatar_mxc_uri.clone(),
             self.cold_rooms.read_boundary(key),
         );
-        let handle =
+        let spawned =
             if selected_room_claim.is_some() && matches!(key.kind, TimelineKind::Room { .. }) {
                 Box::pin(self.await_room_spawn_cancellable(key, spawn)).await?
             } else {
                 Box::pin(self.await_driving_manager_workers(spawn)).await
             };
+        // #2328: the actor returns no handle when its selection claim went
+        // stale during hydration; that selection is superseded, not failed.
+        let Some(handle) = spawned else {
+            record_subscribe_stage("spawn_withdrawn", None);
+            return Err(BuildActorError::Superseded);
+        };
         if let Some(tx) = &self.history_recovery {
             let _ = handle
                 .tx

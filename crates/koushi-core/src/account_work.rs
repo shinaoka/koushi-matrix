@@ -25,7 +25,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel};
 use koushi_state::SearchCrawlerSpeed;
-use matrix_sdk_ui::timeline::GapRepairProjectionId;
 use tokio::sync::{Notify, watch};
 
 use crate::executor;
@@ -242,10 +241,11 @@ struct SelectedRoomHistoryClaim {
 pub(crate) enum RoomRepairWaitOutcome {
     /// No gap repair was active for this room.
     NoActiveRepair,
-    /// The in-flight gap repair settled; carries its SDK projection tag if it
-    /// produced a timeline diff batch.
-    Settled(Option<GapRepairProjectionId>),
-    /// This room's selection claim was withdrawn while waiting.
+    /// The in-flight gap repair settled while this handle's selection claim
+    /// was still current: its rows are committed to the shared event cache.
+    Settled,
+    /// This room's selection claim was withdrawn before or while waiting,
+    /// including after the repair settled but before the waiter observed it.
     Withdrawn,
 }
 
@@ -309,7 +309,7 @@ struct ActiveWork {
     preempted: bool,
     /// Published when a room gap repair permit drops (#2328), so a concurrent
     /// selection of the same room can wait for settlement and reuse its rows.
-    repair_settlement: Option<watch::Sender<Option<Option<GapRepairProjectionId>>>>,
+    repair_settlement: Option<watch::Sender<bool>>,
 }
 
 #[derive(Debug)]
@@ -336,8 +336,7 @@ pub(crate) struct AccountWorkPermit {
     kind: AccountWorkKind,
     cancel: Arc<Notify>,
     started: Instant,
-    repair_settlement: Option<watch::Sender<Option<Option<GapRepairProjectionId>>>>,
-    room_repair_projection: Option<GapRepairProjectionId>,
+    repair_settlement: Option<watch::Sender<bool>>,
 }
 
 impl AccountWorkPermit {
@@ -348,12 +347,6 @@ impl AccountWorkPermit {
     /// scheduling later.
     pub(crate) async fn cancelled(&self) {
         self.cancel.notified().await;
-    }
-
-    /// Record the SDK projection tag emitted by this room's gap-repair batch
-    /// before the permit drops (#2328).
-    pub(crate) fn record_room_repair_projection(&mut self, projection: GapRepairProjectionId) {
-        self.room_repair_projection = Some(projection);
     }
 
     /// Report a cooperative yield before the permit is released.
@@ -381,7 +374,7 @@ impl Drop for AccountWorkPermit {
             state.preempt_locked();
         }
         if let Some(settlement) = self.repair_settlement.take() {
-            let _ = settlement.send(Some(self.room_repair_projection));
+            let _ = settlement.send(true);
         }
         self.inner.notify.notify_waiters();
         record_stage(
@@ -758,28 +751,34 @@ impl AccountWorkScheduler {
             key: (self.account_tab_id.clone(), room_id.to_owned()),
         };
         loop {
-            if let Some(projection) = *settlement_rx.borrow_and_update() {
-                return RoomRepairWaitOutcome::Settled(projection);
-            }
             let notified = self.inner.notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
+            // The claim is re-checked before a settlement is reported: the
+            // repair can settle and the room be re-selected (claim bumped)
+            // before this waiter is polled again, and a stale selection must
+            // not proceed as if it still owned the room.
             if !self.is_selected_room_claim_current() {
                 return RoomRepairWaitOutcome::Withdrawn;
             }
+            if *settlement_rx.borrow_and_update() {
+                return RoomRepairWaitOutcome::Settled;
+            }
             tokio::select! {
+                biased;
                 changed = settlement_rx.changed() => {
                     if changed.is_err() {
-                        let projection = *settlement_rx.borrow_and_update();
-                        return RoomRepairWaitOutcome::Settled(projection.flatten());
+                        // Every sender is gone, so the repair is over either way.
+                        break;
                     }
                 }
-                _ = notified => {
-                    if !self.is_selected_room_claim_current() {
-                        return RoomRepairWaitOutcome::Withdrawn;
-                    }
-                }
+                _ = notified => {}
             }
+        }
+        if self.is_selected_room_claim_current() {
+            RoomRepairWaitOutcome::Settled
+        } else {
+            RoomRepairWaitOutcome::Withdrawn
         }
     }
 
@@ -851,7 +850,7 @@ impl AccountWorkScheduler {
                             kind,
                             AccountWorkKind::OffscreenGapRepair | AccountWorkKind::VisibleGapRepair
                         ))
-                    .then(|| watch::channel(None).0);
+                    .then(|| watch::channel(false).0);
                     state.active.push(ActiveWork {
                         id,
                         kind,
@@ -884,7 +883,6 @@ impl AccountWorkScheduler {
                         cancel,
                         started: Instant::now(),
                         repair_settlement,
-                        room_repair_projection: None,
                     });
                 }
                 state.preempt_locked();

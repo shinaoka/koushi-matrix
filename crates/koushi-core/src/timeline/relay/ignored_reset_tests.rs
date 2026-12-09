@@ -159,7 +159,7 @@ async fn exercise_ignored_reset(case: ResetCase) {
         .activate_after_quiescence(&key)
         .await
         .generation;
-    let actor = TimelineActor::spawn(
+    let actor = TimelineActor::spawn_unclaimed(
         key,
         timeline,
         session,

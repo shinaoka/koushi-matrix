@@ -371,7 +371,7 @@ const MAX_TIMELINE_GAP_REPAIR_BATCHES: u32 = 32;
 
 const MAX_LIVE_EDGE_GAP_REPAIR_BATCHES: u32 = 4;
 
-pub(super) const TIMELINE_GAP_OBSERVABLE_SETTLEMENT_TIMEOUT: Duration = Duration::from_secs(5);
+const TIMELINE_GAP_OBSERVABLE_SETTLEMENT_TIMEOUT: Duration = Duration::from_secs(5);
 
 const TIMELINE_GAP_RELAY_SETTLEMENT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -2537,7 +2537,7 @@ impl TimelineActor {
             // projection settlement so a send or visible pagination does not
             // wait for it, and the next batch re-enters scheduling.
             let mut result = {
-                let mut permit = account_work.acquire(work_kind).await;
+                let permit = account_work.acquire(work_kind).await;
                 #[cfg(test)]
                 if let Some(TestGapRepairAdmissionPause { admitted, release }) = admission_pause {
                     let _ = admitted.send(work_kind);
@@ -2551,20 +2551,6 @@ impl TimelineActor {
                         projection_operation.encode_transport(),
                     )
                     .await;
-                if let Some(projection_batch) = outcome
-                    .as_ref()
-                    .ok()
-                    .and_then(|result| result.last_projection_batch)
-                {
-                    permit.record_room_repair_projection(
-                        CausalProjectionId {
-                            actor_generation,
-                            operation: projection_operation,
-                            projection_batch,
-                        }
-                        .encode_transport(),
-                    );
-                }
                 permit.record_yield(1, gap_repair_batch_events(&outcome));
                 outcome
             };

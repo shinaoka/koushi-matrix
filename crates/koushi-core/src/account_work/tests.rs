@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 
-use super::{AccountWorkClass, AccountWorkKind, AccountWorkScheduler};
+use super::{AccountWorkClass, AccountWorkKind, AccountWorkScheduler, RoomRepairWaitOutcome};
 use koushi_state::SearchCrawlerSpeed;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(1);
@@ -810,4 +810,65 @@ async fn foreground_demand_hold_defers_background_between_initial_history_rounds
     repair.await.expect("repair task finished");
     assert!(scheduler.active_kinds().is_empty());
     assert_eq!(scheduler.waiting_count(), 0);
+}
+
+/// #2328 review: the same-room repair settles and the room is re-selected
+/// (claim bumped) before the parked selector is polled again. Both wakeups are
+/// ready on that poll; the stale selector must report `Withdrawn`, not
+/// `Settled`, so it cannot proceed as if it still owned the room.
+#[tokio::test]
+async fn room_repair_wait_withdraws_when_the_room_is_reselected_after_settlement() {
+    const ROOM_B: &str = "!b:example.invalid";
+    let scheduler = AccountWorkScheduler::default().for_account("alice");
+    let first_selection = scheduler.set_selected_room(Some(ROOM_B));
+    let selector = scheduler.for_selected_room_claim(ROOM_B, first_selection);
+    let repair = scheduler
+        .for_room_repair(ROOM_B)
+        .acquire(AccountWorkKind::OffscreenGapRepair)
+        .await;
+
+    // Barrier 1: the selector is parked on B's in-flight repair.
+    let mut wait = Box::pin(selector.wait_for_active_room_repair(ROOM_B));
+    tokio::select! {
+        biased;
+        outcome = &mut wait => panic!("the repair is still in flight: {outcome:?}"),
+        () = std::future::ready(()) => {}
+    }
+    assert_eq!(scheduler.active_room_repair_waiters_for_testing(ROOM_B), 1);
+
+    // Barrier 2: the repair settles, then B is selected again, both before the
+    // parked selector runs.
+    drop(repair);
+    let second_selection = scheduler.set_selected_room(Some(ROOM_B));
+    assert!(second_selection > first_selection);
+
+    let outcome = tokio::time::timeout(TEST_TIMEOUT, wait)
+        .await
+        .expect("a settled repair ends the wait");
+    assert_eq!(
+        outcome,
+        RoomRepairWaitOutcome::Withdrawn,
+        "#2328: a selector whose claim went stale must not report the settlement"
+    );
+    assert_eq!(scheduler.active_room_repair_waiters_for_testing(ROOM_B), 0);
+
+    // The current selection of B still reuses a settled repair.
+    let current = scheduler.for_selected_room_claim(ROOM_B, second_selection);
+    let repair = scheduler
+        .for_room_repair(ROOM_B)
+        .acquire(AccountWorkKind::OffscreenGapRepair)
+        .await;
+    let mut wait = Box::pin(current.wait_for_active_room_repair(ROOM_B));
+    tokio::select! {
+        biased;
+        outcome = &mut wait => panic!("the repair is still in flight: {outcome:?}"),
+        () = std::future::ready(()) => {}
+    }
+    drop(repair);
+    assert_eq!(
+        tokio::time::timeout(TEST_TIMEOUT, wait)
+            .await
+            .expect("a settled repair ends the wait"),
+        RoomRepairWaitOutcome::Settled
+    );
 }

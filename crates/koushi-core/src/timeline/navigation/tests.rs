@@ -1546,7 +1546,7 @@ async fn room_actor_hydrates_a_historical_sender_without_a_live_event() {
         .activate_after_quiescence(&key)
         .await
         .generation;
-    let _actor = TimelineActor::spawn(
+    let _actor = TimelineActor::spawn_unclaimed(
         key.clone(),
         timeline,
         session,
@@ -1673,7 +1673,7 @@ async fn timeline_actor_spawn_returns_before_authoritative_publish_waits_for_man
 
     let handle = executor::timeout(
         Duration::from_millis(100),
-        TimelineActor::spawn(
+        TimelineActor::spawn_unclaimed(
             key.clone(),
             timeline,
             session,
@@ -3005,7 +3005,7 @@ async fn replay_initial_items_republishes_unchanged_read_navigation() {
         .activate_after_quiescence(&key)
         .await
         .generation;
-    let actor = TimelineActor::spawn(
+    let actor = TimelineActor::spawn_unclaimed(
         key.clone(),
         timeline,
         session,
@@ -3149,7 +3149,7 @@ async fn an_acknowledged_read_advances_a_boundary_the_window_cannot_place() {
         .activate_after_quiescence(&key)
         .await
         .generation;
-    let actor = TimelineActor::spawn(
+    let actor = TimelineActor::spawn_unclaimed(
         key.clone(),
         timeline,
         session,
@@ -3274,7 +3274,7 @@ async fn a_queued_read_projection_cannot_roll_back_a_confirmed_boundary() {
         .activate_after_quiescence(&key)
         .await
         .generation;
-    let actor = TimelineActor::spawn(
+    let actor = TimelineActor::spawn_unclaimed(
         key.clone(),
         timeline,
         session,

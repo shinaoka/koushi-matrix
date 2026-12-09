@@ -12,7 +12,7 @@ use koushi_protocol::{
     ids::{AccountKey, TimelineKey},
 };
 use koushi_sdk::MatrixClientSession;
-use koushi_state::SessionInfo;
+use koushi_state::{AppAction, SessionInfo};
 use matrix_sdk::{
     linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update},
     ruma::{event_id, room_id, user_id},
@@ -195,7 +195,7 @@ async fn selected_room_publishes_from_in_flight_same_room_repair_without_second_
         .activate_after_quiescence(&room_key)
         .await
         .generation;
-    let repair_actor = TimelineActor::spawn(
+    let repair_actor = TimelineActor::spawn_unclaimed(
         room_key.clone(),
         repair_timeline,
         session,
@@ -691,4 +691,122 @@ async fn control_items_read_during_a_cancelled_room_spawn_are_all_kept_in_order(
     );
     assert_eq!(scheduler.waiting_count_for_testing(), 0);
     drop(holder);
+}
+
+/// #2328 review: room B is selected while B's offscreen repair holds its
+/// room-tagged permit, so the selected actor parks on that repair. The repair
+/// settles and B is selected again (its claim is bumped) before the first
+/// selection runs. The superseded selection must install no actor, start no
+/// subscription and spend no `/messages` page, and must leave the newer claim
+/// in place.
+#[tokio::test]
+async fn reselection_while_parked_on_same_room_repair_installs_no_superseded_actor() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let alice = user_id!("@alice:example.invalid");
+    let room_b = room_id!("!reselected-under-repair:example.invalid");
+    server.sync_joined_room(&client, room_b).await;
+    // The superseded selection must not take its empty-room hydration path.
+    server
+        .mock_room_messages()
+        .ok(RoomMessagesResponseTemplate::default())
+        .expect(0)
+        .named("no-initial-history-for-a-superseded-selection")
+        .mount()
+        .await;
+
+    let session = session_for(client, alice.as_str());
+    let account = AccountKey(alice.to_string());
+    let key_b = TimelineKey::room(account, room_b.to_string());
+
+    let (action_tx, mut action_rx) = mpsc::channel(256);
+    let (event_tx, mut events) = broadcast::channel(1024);
+    let mut manager = live_tail_test_manager(Default::default());
+    manager.session = Some(session);
+    manager.action_tx = action_tx;
+    manager.event_tx = event_tx;
+    manager.test_session_available = false;
+    let scheduler = manager.account_work.clone();
+
+    // Barrier 1: B's offscreen repair is in flight and holds its room-tagged
+    // permit, as `TimelineActor::run_gap_repair` acquires it.
+    let repair = scheduler
+        .for_room_repair(room_b.as_str())
+        .acquire(AccountWorkKind::OffscreenGapRepair)
+        .await;
+
+    // Barrier 2: B is selected; its empty actor parks on the repair.
+    let mut selection = Box::pin(manager.handle_committed_room_selection(
+        fake_rid(23_287),
+        key_b.clone(),
+        false,
+        true,
+    ));
+    tokio::select! {
+        _ = &mut selection => {
+            panic!("#2328: selecting room B must park on its in-flight repair");
+        }
+        parked = tokio::time::timeout(TEST_BOUND, async {
+            while scheduler.active_room_repair_waiters_for_testing(room_b.as_str()) == 0 {
+                tokio::task::yield_now().await;
+            }
+        }) => parked.expect("the selected actor parks on B's repair"),
+    }
+    while events.try_recv().is_ok() {}
+    while action_rx.try_recv().is_ok() {}
+
+    // Barrier 3: the repair settles, then B is selected again, both before the
+    // parked selection is polled again.
+    drop(repair);
+    let reselection = scheduler.set_selected_room(Some(room_b.as_str()));
+    tokio::time::timeout(TEST_BOUND, selection)
+        .await
+        .expect("the superseded selection must return");
+
+    assert!(
+        !manager.timelines.contains_key(&key_b),
+        "#2328: the superseded selection must not install its actor"
+    );
+    assert!(manager.timelines.is_empty());
+    assert!(
+        !manager.room_is_leased(room_b.as_str()),
+        "#2328: the superseded selection must release its actor lease on B"
+    );
+    let mut published_initial_items = 0;
+    while let Ok(event) = events.try_recv() {
+        if let CoreEvent::Timeline(TimelineEvent::InitialItems { key, .. }) = event
+            && key == key_b
+        {
+            published_initial_items += 1;
+        }
+    }
+    assert_eq!(
+        published_initial_items, 0,
+        "#2328: the superseded selection must not publish a subscription snapshot"
+    );
+    let mut subscribed = 0;
+    while let Ok(actions) = action_rx.try_recv() {
+        subscribed += actions
+            .iter()
+            .filter(|action| {
+                matches!(action, AppAction::TimelineSubscribed { room_id } if room_id == room_b.as_str())
+            })
+            .count();
+    }
+    assert_eq!(
+        subscribed, 0,
+        "#2328: the superseded selection must not confirm a subscription"
+    );
+    assert!(
+        scheduler
+            .for_selected_room_claim(room_b.as_str(), reselection)
+            .is_selected_room_claim_current(),
+        "the superseded selection must not clear the newer claim on B"
+    );
+    assert_eq!(
+        scheduler.active_room_repair_waiters_for_testing(room_b.as_str()),
+        0
+    );
+    assert_eq!(scheduler.waiting_count_for_testing(), 0);
+    assert!(scheduler.active_kinds_for_testing().is_empty());
 }

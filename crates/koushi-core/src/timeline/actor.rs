@@ -1719,7 +1719,74 @@ impl TimelineActor {
         drop(commit_lease);
     }
 
+    /// Spawn an actor whose handle has no selection claim (tests only): such an
+    /// actor is never withdrawn, so it always returns a handle.
+    #[cfg(test)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "actor wiring: independent owned handles moved into one task"
+    )]
+    pub(super) async fn spawn_unclaimed(
+        key: TimelineKey,
+        timeline: Arc<Timeline>,
+        session: Arc<MatrixClientSession>,
+        subscribe_request_id: RequestId,
+        send_read_receipts: bool,
+        action_tx: mpsc::Sender<Vec<AppAction>>,
+        event_tx: broadcast::Sender<CoreEvent>,
+        search_index_tx: Option<mpsc::Sender<crate::search::SearchIndexMessage>>,
+        ignored_user_ids: std::collections::BTreeSet<String>,
+        data_dir: Option<std::path::PathBuf>,
+        link_preview_policy: LinkPreviewContext,
+        account_work: AccountWorkScheduler,
+        thread_root_projection_service: Arc<Mutex<ThreadRootProjectionService>>,
+        thread_root_order: TimelineThreadRootOrder,
+        hide_redacted: bool,
+        show_room_and_member_changes: bool,
+        timeline_actor_generations: Arc<TimelineActorGenerationGate>,
+        actor_generation: u64,
+        subscription_generation: Option<u64>,
+        send_completion: SharedSendCompletionCoordinator,
+        terminal_ingress: TimelineSendTerminalIngress,
+        manager_tx: mpsc::Sender<TimelineMessage>,
+        own_avatar_mxc_uri: Option<String>,
+        cold_room_read_boundary: super::cold_room::ColdRoomReadBoundary,
+    ) -> TimelineActorHandle {
+        Self::spawn(
+            key,
+            timeline,
+            session,
+            subscribe_request_id,
+            send_read_receipts,
+            action_tx,
+            event_tx,
+            search_index_tx,
+            ignored_user_ids,
+            data_dir,
+            link_preview_policy,
+            account_work,
+            thread_root_projection_service,
+            thread_root_order,
+            hide_redacted,
+            show_room_and_member_changes,
+            timeline_actor_generations,
+            actor_generation,
+            subscription_generation,
+            send_completion,
+            terminal_ingress,
+            manager_tx,
+            own_avatar_mxc_uri,
+            cold_room_read_boundary,
+        )
+        .await
+        .expect("an actor whose handle holds no selection claim is never withdrawn")
+    }
+
     /// Spawn the actor, emit InitialItems, and return the handle.
+    ///
+    /// Returns `None` when `account_work` is bound to a room-selection claim
+    /// that went stale during the empty-room hydration (#2328): the superseded
+    /// selection installs no actor and starts no subscription.
     #[expect(
         clippy::too_many_arguments,
         reason = "actor wiring: independent owned handles moved into one task"
@@ -1749,7 +1816,7 @@ impl TimelineActor {
         manager_tx: mpsc::Sender<TimelineMessage>,
         own_avatar_mxc_uri: Option<String>,
         cold_room_read_boundary: super::cold_room::ColdRoomReadBoundary,
-    ) -> TimelineActorHandle {
+    ) -> Option<TimelineActorHandle> {
         struct AbortTasksOnDrop(Vec<executor::JoinHandle<()>>);
         impl AbortTasksOnDrop {
             fn push(&mut self, task: executor::JoinHandle<()>) {
@@ -1860,23 +1927,11 @@ impl TimelineActor {
                 RoomRepairWaitOutcome::Withdrawn => {
                     selection_withdrawn = true;
                 }
-                RoomRepairWaitOutcome::Settled(projection_id) => {
-                    // The SDK projection barrier is published by the timeline
-                    // that ran the repair. A replacement actor's fresh timeline
-                    // owns a different controller, so wait only when the tag
-                    // names this actor; otherwise the permit's settlement
-                    // already means the repaired rows are committed to the
-                    // shared event cache and the resubscription below reads
-                    // them. Waiting on a foreign tag would only time out.
-                    if let Some(projection_id) = projection_id
-                        && projection_id.actor_generation == actor_generation
-                    {
-                        let _ = executor::timeout(
-                            super::gap_repair::TIMELINE_GAP_OBSERVABLE_SETTLEMENT_TIMEOUT,
-                            timeline.wait_for_gap_repair_projection(projection_id),
-                        )
-                        .await;
-                    }
+                RoomRepairWaitOutcome::Settled => {
+                    // The repair ran on another actor's timeline; its permit
+                    // drops only after the repaired rows are committed to the
+                    // shared event cache, so the resubscription below reads
+                    // them.
                     if account_work.is_selected_room_claim_current() {
                         let resubscribe_started = Some(startup_trace::now());
                         let (hydrated_items, hydrated_stream) =
@@ -1906,6 +1961,7 @@ impl TimelineActor {
                 && hydrate_rounds < INITIAL_EMPTY_ROOM_HYDRATION_MAX_ROUNDS
             {
                 if !account_work.is_selected_room_claim_current() {
+                    selection_withdrawn = true;
                     break;
                 }
                 hydrate_rounds += 1;
@@ -1927,6 +1983,7 @@ impl TimelineActor {
                         .acquire_if_claim_current(hydrate_work_kind)
                         .await
                     else {
+                        selection_withdrawn = true;
                         break;
                     };
                     let gate_wait = gate_started.map(|started| started.elapsed());
@@ -1968,7 +2025,11 @@ impl TimelineActor {
                     outcome
                 };
                 let reached_start = matches!(&hydrate_result, Ok(true));
-                if hydrate_result.is_err() || !account_work.is_selected_room_claim_current() {
+                if !account_work.is_selected_room_claim_current() {
+                    selection_withdrawn = true;
+                    break;
+                }
+                if hydrate_result.is_err() {
                     break;
                 }
                 let resubscribe_started = Some(startup_trace::now());
@@ -1994,6 +2055,13 @@ impl TimelineActor {
                 }
             }
             drop(foreground_demand);
+            // #2328: a superseded selection must not install an actor or start
+            // a subscription. Returning here drops this build's timeline
+            // subscription and aborts its auxiliary tasks; the manager rolls
+            // the activation back as a superseded spawn.
+            if selection_withdrawn {
+                return None;
+            }
         }
         // #2080: the thread pane's root row reads the room timeline's reaction
         // groups, so opening the thread cannot show a second count for the same
@@ -2593,7 +2661,7 @@ impl TimelineActor {
         }
         let task = executor::spawn(actor.run());
 
-        TimelineActorHandle {
+        Some(TimelineActorHandle {
             tx: actor_tx,
             control_tx: Some(actor_control_tx),
             thread_summary_projection,
@@ -2602,7 +2670,7 @@ impl TimelineActor {
             auxiliary_tasks: auxiliary_tasks.into_vec(),
             subscription_generation,
             enqueue_context: Some(enqueue_context),
-        }
+        })
     }
     async fn run(mut self) {
         let mut stop = self.cleanup_rx.clone();

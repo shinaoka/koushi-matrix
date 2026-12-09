@@ -172,7 +172,7 @@ async fn a_repeated_viewport_observation_publishes_nothing() {
         .activate_after_quiescence(&key)
         .await
         .generation;
-    let actor = TimelineActor::spawn(
+    let actor = TimelineActor::spawn_unclaimed(
         key.clone(),
         timeline,
         session,
