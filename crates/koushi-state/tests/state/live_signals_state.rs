@@ -33,8 +33,11 @@ fn signals_for(
         fully_read_event_id: None,
         typing_user_ids: vec![],
     };
-    let room_signals =
-        update.into_room_signals_with_profiles(&koushi_state::ProfileState::default(), own_user_id);
+    let room_signals = update.into_room_signals_with_profiles(
+        &koushi_state::ProfileState::default(),
+        "!ev:localhost",
+        own_user_id,
+    );
     room_signals
         .receipts_by_event
         .get("$ev:localhost")
@@ -148,4 +151,83 @@ fn no_exclusion_when_own_user_id_is_none() {
 
     assert_eq!(summary.total_count, 2);
     assert_eq!(summary.readers.len(), 2);
+}
+
+// ---------------------------------------------------------------------------
+// 6. Typing labels come from the same room-aware/account-name resolver as the
+//    timeline (#2345): a member seen only through the room's member list is
+//    named by that room profile, and a member with no display name by the
+//    account name, never the unknown-user placeholder.
+// ---------------------------------------------------------------------------
+
+fn typing_labels_for(
+    profiles: &koushi_state::ProfileState,
+    room_id: &str,
+    typing_user_ids: Vec<String>,
+) -> Vec<Option<String>> {
+    koushi_state::LiveRoomSignalUpdate {
+        receipts_by_event: Vec::new(),
+        fully_read_event_id: None,
+        typing_user_ids,
+    }
+    .into_room_signals_with_room_profiles(
+        profiles,
+        room_id,
+        profiles.room_users.get(room_id),
+        Some("@alice:localhost"),
+    )
+    .typing_users
+    .into_iter()
+    .map(|typing_user| typing_user.display_label)
+    .collect()
+}
+
+#[test]
+fn typing_label_for_a_member_known_only_from_the_room_member_list() {
+    // Gina joined and is named by the room's member list; she has never posted,
+    // so the account-wide cache does not know her.
+    let mut profiles = koushi_state::ProfileState::default();
+    profiles.room_users.insert(
+        "!room:localhost".to_owned(),
+        std::collections::BTreeMap::from([(
+            "@gina:localhost".to_owned(),
+            room_member_profile("@gina:localhost", Some("Gina Walsh")),
+        )]),
+    );
+
+    assert_eq!(
+        typing_labels_for(
+            &profiles,
+            "!room:localhost",
+            vec!["@gina:localhost".to_owned()]
+        ),
+        vec![Some("Gina Walsh".to_owned())],
+        "a member named only by the room member list must be named on the typing line"
+    );
+}
+
+#[test]
+fn typing_label_for_a_member_without_a_display_name_is_the_account_name() {
+    let profiles = koushi_state::ProfileState::default();
+
+    assert_eq!(
+        typing_labels_for(
+            &profiles,
+            "!room:localhost",
+            vec!["@frank:localhost".to_owned()]
+        ),
+        vec![Some("frank".to_owned())],
+        "a member with no display name must be labelled with the account name"
+    );
+}
+
+fn room_member_profile(user_id: &str, display_name: Option<&str>) -> koushi_state::UserProfile {
+    koushi_state::UserProfile {
+        user_id: user_id.to_owned(),
+        display_name: display_name.map(str::to_owned),
+        display_label: String::new(),
+        original_display_label: String::new(),
+        mention_search_terms: Vec::new(),
+        avatar: None,
+    }
 }
