@@ -118,7 +118,12 @@ pub(super) fn normalize_rooms_with_previous(
                         sender_id: event.sender_id.clone(),
                         sender_label: event.sender_label.clone(),
                         sender_avatar: avatar_from_mxc_uri(event.sender_avatar_mxc_uri.as_deref()),
-                        preview: event.preview.clone(),
+                        preview: event.preview.as_deref().map(|body| {
+                            crate::timeline::message_preview_from_mention_facts(
+                                body,
+                                event.formatted_mentions.as_ref(),
+                            )
+                        }),
                         // #1427: the delivery prefix source, in memory only. The
                         // room-list `preview` above is the sidebar's row and is
                         // serialized; this field is skipped by serde.

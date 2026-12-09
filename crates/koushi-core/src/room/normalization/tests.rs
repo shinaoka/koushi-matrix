@@ -75,6 +75,7 @@ fn normalize_rooms_preserves_latest_redaction_fact() {
                 sender_id: None,
                 sender_label: None,
                 sender_avatar_mxc_uri: None,
+                formatted_mentions: None,
                 preview: Some("deleted".to_owned()),
                 message_text: None,
                 timestamp_ms: 42,

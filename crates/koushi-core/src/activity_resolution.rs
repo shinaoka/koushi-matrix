@@ -156,7 +156,10 @@ fn activity_row(item: &MatrixTimelineItem) -> ActivityRow {
         Some(item.sender.clone()),
         String::new(),
         Some(item.sender.clone()),
-        Some(item.body.clone()),
+        Some(crate::timeline::message_preview_from_mention_facts(
+            &item.body,
+            item.formatted_mentions.as_ref(),
+        )),
         item.timestamp_ms,
         false,
         false,
@@ -175,6 +178,7 @@ mod tests {
             event_id: event_id.to_owned(),
             sender: "@private:example.invalid".to_owned(),
             timestamp_ms,
+            formatted_mentions: None,
             body: "private body".to_owned(),
             thread_root: None,
         }
@@ -262,6 +266,22 @@ mod tests {
         let row = activity_row(&thread_reply("$reply", 30, "$thread-root"));
         assert_eq!(row.thread_root_event_id.as_deref(), Some("$thread-root"));
         assert_eq!(activity_row(&item("$plain", 30)).thread_root_event_id, None);
+    }
+
+    #[test]
+    fn unread_activity_uses_the_mention_label_and_preserves_ordinary_links() {
+        let mut message = item("$unread", 30);
+        message.body =
+            "[同僚](https://matrix.to/#/%40bob%3Aexample.test) [資料](https://example.test/docs)"
+                .into();
+        message.formatted_mentions = Some(koushi_sdk::MatrixFormattedMentions {
+            html: "<a href=\"https://matrix.to/#/@bob:example.test\">同僚</a> <a href=\"https://example.test/docs\">資料</a>".into(),
+            user_ids: vec!["@bob:example.test".into()],
+        });
+        assert_eq!(
+            activity_row(&message).preview.as_deref(),
+            Some("@同僚 [資料](https://example.test/docs)")
+        );
     }
 
     #[test]
