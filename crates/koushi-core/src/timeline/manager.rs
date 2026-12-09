@@ -635,11 +635,14 @@ impl TimelineManagerHandle {
     }
 }
 
-/// Ingress items observed while awaiting a cancellable room-actor spawn (#2328),
-/// replayed in order on the next manager loop iteration.
+/// Ingress items observed while awaiting a cancellable room-actor spawn (#2328).
+///
+/// Replay invariant: the manager loop drains `control` before reading
+/// `control_rx` and drains `messages` before reading `msg_rx`, each in arrival
+/// order, so no observed item is dropped or reordered against later ingress.
 #[derive(Default)]
 pub(super) struct DeferredManagerIngress {
-    pub(super) control: Option<TimelineManagerControl>,
+    pub(super) control: VecDeque<TimelineManagerControl>,
     pub(super) messages: VecDeque<TimelineMessage>,
 }
 
@@ -977,7 +980,7 @@ impl TimelineManagerActor {
             let msg = tokio::select! {
                 biased;
                 control = async {
-                    if let Some(control) = self.deferred_ingress.control.take() {
+                    if let Some(control) = self.deferred_ingress.control.pop_front() {
                         return Some(control);
                     }
                     match self.control_rx.as_mut() {
@@ -1097,12 +1100,11 @@ impl TimelineManagerActor {
                     Box::pin(self.release_cold_room(key)).await;
                     continue;
                 }
-                msg = async {
-                    if let Some(msg) = self.deferred_ingress.messages.pop_front() {
-                        return Some(msg);
-                    }
-                    self.msg_rx.recv().await
-                } => msg,
+                // #2328: messages deferred during a cancellable room spawn are
+                // replayed, in arrival order, before any new mailbox item.
+                deferred = async { self.deferred_ingress.messages.pop_front() },
+                    if !self.deferred_ingress.messages.is_empty() => deferred,
+                msg = self.msg_rx.recv() => msg,
             };
             let Some(msg) = msg else { break };
             match msg {
@@ -2149,25 +2151,6 @@ impl TimelineManagerActor {
         }
     }
 
-    pub(super) async fn handle_subscribe(
-        &mut self,
-        request_id: RequestId,
-        key: TimelineKey,
-        replay_existing: bool,
-        emit_failure_terminal: bool,
-        initial_backfill: InitialBackfillPolicy,
-    ) {
-        Box::pin(self.handle_subscribe_with_selection_claim(
-            request_id,
-            key,
-            replay_existing,
-            emit_failure_terminal,
-            initial_backfill,
-            None,
-        ))
-        .await;
-    }
-
     pub(super) async fn handle_subscribe_with_selection_claim(
         &mut self,
         request_id: RequestId,
@@ -2420,6 +2403,25 @@ impl TimelineManagerActor {
                     .await;
             }
         }
+    }
+
+    pub(super) async fn handle_subscribe(
+        &mut self,
+        request_id: RequestId,
+        key: TimelineKey,
+        replay_existing: bool,
+        emit_failure_terminal: bool,
+        initial_backfill: InitialBackfillPolicy,
+    ) {
+        Box::pin(self.handle_subscribe_with_selection_claim(
+            request_id,
+            key,
+            replay_existing,
+            emit_failure_terminal,
+            initial_backfill,
+            None,
+        ))
+        .await;
     }
 
     /// #1394: content-free snapshot of the resident timeline set, sampled by
@@ -2822,6 +2824,7 @@ impl TimelineManagerActor {
         let mut future = Box::pin(future);
         let mut nav_watch = self.navigation_projection_rx.clone();
         let mut msg_rx_closed = false;
+        let mut control_rx_closed = false;
         let mut driven = Vec::new();
         let output = loop {
             tokio::select! {
@@ -2829,23 +2832,23 @@ impl TimelineManagerActor {
                 output = &mut future => break Ok(output),
                 control = async {
                     match self.control_rx.as_mut() {
-                        Some(receiver) if self.deferred_ingress.control.is_none() => {
-                            receiver.recv().await
-                        }
-                        _ => futures_util::future::pending().await,
+                        Some(receiver) => receiver.recv().await,
+                        None => futures_util::future::pending().await,
                     }
-                } => {
+                }, if !control_rx_closed => {
                     match control {
                         Some(control) => {
                             let is_shutdown =
                                 matches!(control, TimelineManagerControl::Shutdown { .. });
-                            self.deferred_ingress.control = Some(control);
+                            self.deferred_ingress.control.push_back(control);
                             if is_shutdown {
                                 break Err(BuildActorError::Superseded);
                             }
                         }
                         None => {
-                            self.control_rx = None;
+                            // Leave `control_rx` in place so the manager loop
+                            // observes the closure itself and stops.
+                            control_rx_closed = true;
                         }
                     }
                 }

@@ -263,6 +263,9 @@ pub(crate) struct AccountWorkScheduler {
     /// When set, queued loads and per-round checks withdraw immediately once
     /// the account switches away from this room or generation.
     selected_room_claim: Option<SelectedRoomHistoryClaim>,
+    /// Room whose gap repair this handle admits (#2328). Permits acquired
+    /// through it are room-tagged and publish a settlement when they drop.
+    repair_room_id: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -285,6 +288,10 @@ struct SchedulerState {
     /// Open [`ForegroundDemandGuard`]s: a selected room's initial history
     /// between its bounded rounds (#2323).
     foreground_demand_holds: usize,
+    /// Selectors currently parked in
+    /// [`AccountWorkScheduler::wait_for_active_room_repair`], keyed by
+    /// `(account_tab_id, room_id)` (#2328). Observability only.
+    parked_room_repair_waiters: HashMap<(Option<String>, String), usize>,
     search_crawler_speed: SearchCrawlerSpeed,
     last_background_completed: Option<Instant>,
 }
@@ -447,6 +454,17 @@ impl AccountWorkScheduler {
             mention_registry: self.mention_registry.clone(),
             selected_room_initial_history: false,
             selected_room_claim: None,
+            repair_room_id: None,
+        }
+    }
+
+    /// The handle a room's gap repair acquires through (#2328): its permits are
+    /// tagged with `room_id` so a concurrent selection of the same room can
+    /// wait for and reuse the in-flight repair.
+    pub(crate) fn for_room_repair(&self, room_id: &str) -> Self {
+        Self {
+            repair_room_id: Some(room_id.to_owned()),
+            ..self.clone()
         }
     }
 
@@ -692,22 +710,9 @@ impl AccountWorkScheduler {
     /// only the free foreground slot, and background work also waits while
     /// that foreground demand is pending or running (#2323).
     pub(crate) async fn acquire(&self, kind: AccountWorkKind) -> AccountWorkPermit {
-        self.acquire_inner(kind, None, false)
+        self.acquire_inner(kind, self.repair_room_id.clone(), false)
             .await
             .expect("unconditional acquire always returns a permit")
-    }
-
-    /// Acquire a permit tagged with `room_id`, used by room gap repair so a
-    /// concurrent selection of the same room can observe and reuse the
-    /// in-flight repair (#2328).
-    pub(crate) async fn acquire_for_room(
-        &self,
-        kind: AccountWorkKind,
-        room_id: &str,
-    ) -> AccountWorkPermit {
-        self.acquire_inner(kind, Some(room_id.to_owned()), false)
-            .await
-            .expect("unconditional room acquire always returns a permit")
     }
 
     /// Wait for a slot only while this handle's selected-room claim remains
@@ -725,7 +730,7 @@ impl AccountWorkScheduler {
     /// instead of issuing a redundant `/messages` fetch (#2328).
     pub(crate) async fn wait_for_active_room_repair(&self, room_id: &str) -> RoomRepairWaitOutcome {
         let mut settlement_rx = {
-            let state = lock_state(&self.inner);
+            let mut state = lock_state(&self.inner);
             if !self.is_claim_current_locked(&state) {
                 return RoomRepairWaitOutcome::Withdrawn;
             }
@@ -741,7 +746,16 @@ impl AccountWorkScheduler {
             let Some(settlement) = &active.repair_settlement else {
                 return RoomRepairWaitOutcome::NoActiveRepair;
             };
-            settlement.subscribe()
+            let settlement_rx = settlement.subscribe();
+            *state
+                .parked_room_repair_waiters
+                .entry((self.account_tab_id.clone(), room_id.to_owned()))
+                .or_default() += 1;
+            settlement_rx
+        };
+        let _parked = ParkedRoomRepairWaiter {
+            inner: Arc::clone(&self.inner),
+            key: (self.account_tab_id.clone(), room_id.to_owned()),
         };
         loop {
             if let Some(projection) = *settlement_rx.borrow_and_update() {
@@ -912,18 +926,9 @@ impl AccountWorkScheduler {
     #[cfg(test)]
     pub(crate) fn active_room_repair_waiters_for_testing(&self, room_id: &str) -> usize {
         lock_state(&self.inner)
-            .active
-            .iter()
-            .filter(|active| {
-                matches!(
-                    active.kind,
-                    AccountWorkKind::OffscreenGapRepair | AccountWorkKind::VisibleGapRepair
-                ) && active.account_tab_id == self.account_tab_id
-                    && active.room_id.as_deref() == Some(room_id)
-            })
-            .filter_map(|active| active.repair_settlement.as_ref())
-            .map(|settlement| settlement.receiver_count())
-            .max()
+            .parked_room_repair_waiters
+            .get(&(self.account_tab_id.clone(), room_id.to_owned()))
+            .copied()
             .unwrap_or(0)
     }
 
@@ -1174,6 +1179,24 @@ fn work_rank(
 
 /// Keeps a waiter visible to the scheduler until it is admitted, and removes it
 /// again if the waiting future is dropped.
+/// Counts one selector parked in `wait_for_active_room_repair` (#2328).
+struct ParkedRoomRepairWaiter {
+    inner: Arc<SchedulerInner>,
+    key: (Option<String>, String),
+}
+
+impl Drop for ParkedRoomRepairWaiter {
+    fn drop(&mut self) {
+        let mut state = lock_state(&self.inner);
+        if let Some(count) = state.parked_room_repair_waiters.get_mut(&self.key) {
+            *count -= 1;
+            if *count == 0 {
+                state.parked_room_repair_waiters.remove(&self.key);
+            }
+        }
+    }
+}
+
 struct WaitingSlot {
     inner: Option<Arc<SchedulerInner>>,
     work: WaitingWork,

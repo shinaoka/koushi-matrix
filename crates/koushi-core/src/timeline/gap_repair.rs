@@ -2519,7 +2519,9 @@ impl TimelineActor {
         let timeline = self.timeline.clone();
         let actor_tx = self.msg_tx.clone();
         let work_kind = gap_repair_work_kind(trigger, self.gap_repair.last_projected_candidate);
-        let account_work = self.account_work.clone();
+        // #2328: tag the permit with this room so a concurrent selection of the
+        // same room can observe and reuse the in-flight repair.
+        let account_work = self.account_work.for_room_repair(&room_id);
         let budget = timeline_gap_repair_budget(trigger, work_kind);
         let actor_generation = self.actor_generation;
         let timeline_generation = self.generation;
@@ -2530,15 +2532,12 @@ impl TimelineActor {
         let completion_pause = self.test_gap_repair_completion_pause.take();
         #[cfg(test)]
         let admission_pause = self.test_gap_repair_admission_pause.take();
-        let repair_room_id = room_id.clone();
         self.gap_work_task = Some(executor::spawn(async move {
             // One bounded batch per permit: the slot is released before local
             // projection settlement so a send or visible pagination does not
             // wait for it, and the next batch re-enters scheduling.
             let mut result = {
-                let mut permit = account_work
-                    .acquire_for_room(work_kind, &repair_room_id)
-                    .await;
+                let mut permit = account_work.acquire(work_kind).await;
                 #[cfg(test)]
                 if let Some(TestGapRepairAdmissionPause { admitted, release }) = admission_pause {
                     let _ = admitted.send(work_kind);
