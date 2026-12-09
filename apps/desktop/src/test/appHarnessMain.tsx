@@ -35,6 +35,7 @@ import type {
 import { roomTimelineKey } from "../domain/coreEvents";
 import type { DesktopNotificationActivation } from "../domain/desktopNotification";
 import { applyDeltaToState, useAppStore } from "../domain/appStore";
+import { probeAvifDecodeSupport } from "../backend/imageDecodeSupport";
 import {
   SNAPSHOT_SCHEMA_VERSION,
   type ActivityTab,
@@ -4480,6 +4481,7 @@ const harnessControl: AppHarnessControl = {
 async function boot() {
   try {
     document.body.style.visibility = "hidden";
+    void probeAvifDecodeSupport();
     const { App } = await import("../App");
 
   const root = document.getElementById("root");

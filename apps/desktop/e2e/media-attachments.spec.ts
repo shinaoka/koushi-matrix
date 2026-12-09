@@ -1484,3 +1484,144 @@ test("a .txt attachment keeps the plain-text preview (#2097)", async ({ page }) 
     await page.evaluate(() => window.__harness.invocationsOf("read_downloaded_media_markdown").length)
   ).toBe(0);
 });
+
+// ---------------------------------------------------------------------------
+// #2357: undecodable images fall back to the placeholder card, and the startup
+// AVIF probe gates image/avif inline rendering when the webview lacks a decoder.
+// ---------------------------------------------------------------------------
+
+const VALID_1X1_AVIF_DATA_URL =
+  "data:image/avif;base64,AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAEcbWV0YQAAAAAAAABIaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAGNhdmlmIC0gaHR0cHM6Ly9naXRodWIuY29tL2xpbmstdS9jYXZpZgAAAAAeaWxvYwAAAAAEQAABAAEAAAAAAUQAAQAAABcAAAAqaWluZgEAAAAAAAABAAAAGmluZmUCAAAAAAEAAGF2MDFJbWFnZQAAAAAOcGl0bQAAAAAAAQAAAHJpcHJwAAAAUmlwY28AAAAQcGFzcAAAAAEAAAABAAAAFGlzcGUAAAAAAAAAAQAAAAEAAAAQcGl4aQAAAAADCAgIAAAAFmF2MUOBAAwACggYAAYICGgIIAAAABhpcG1hAAAAAAAAAAEAAQUBAoMDhAAAAB9tZGF0CggYAAYICGgIIBoFHiAAAEQiBACwDoA=";
+
+test("undecodable image falls back to the placeholder card with Save (#2357)", async ({
+  page
+}) => {
+  await gotoReadyShell(page);
+  const eventId = "$media-broken-img:example.invalid";
+  await seedTimelineItems(page, [makeImageItem(eventId)]);
+
+  // Malformed bytes trigger a real browser <img> error event.
+  await pushMediaDownloadState(page, eventId, {
+    kind: "ready",
+    source_ref: "data:image/jpeg;base64,AAAA",
+    width: 800,
+    height: 600,
+    mime_type: "image/jpeg"
+  });
+
+  const article = page.locator(`[data-event-id="${eventId}"]`);
+  const placeholder = article.locator(".message-media-image-placeholder");
+  await expect(placeholder).toBeVisible();
+  await expect(article.locator("img")).toHaveCount(0);
+  await expect(placeholder).toContainText("photo.jpg");
+  await expect(placeholder).toContainText("image/jpeg");
+  await expect(placeholder).toContainText("100 KB");
+  await expect(
+    placeholder.getByRole("button", { name: t("timeline.downloadMedia", { filename: "photo.jpg" }) })
+  ).toBeVisible();
+});
+
+test("startup AVIF probe renders AVIF inline when supported and falls back when AVIF decoding is unavailable (#2357)", async ({
+  page,
+  context,
+  browserName
+}) => {
+  await gotoReadyShell(page);
+  // Chromium always decodes AVIF; WebKit builds may or may not ship libavif, so
+  // check the engine's real createImageBitmap capability before asserting inline
+  // rendering on non-Chromium engines.
+  const nativeAvifSupported =
+    browserName === "chromium"
+      ? true
+      : await page.evaluate(async (dataUrl) => {
+          try {
+            const response = await fetch(dataUrl);
+            const blob = await response.blob();
+            const bitmap = await createImageBitmap(blob);
+            const ok = bitmap.width > 0 && bitmap.height > 0;
+            bitmap.close?.();
+            return ok;
+          } catch {
+            return false;
+          }
+        }, VALID_1X1_AVIF_DATA_URL);
+
+  const okEventId = "$media-avif-ok:example.invalid";
+  const okItem = makeImageItem(okEventId);
+  okItem.media = {
+    ...(okItem.media as Record<string, unknown>),
+    filename: "pic-labelled-avif.avif",
+    mimetype: "image/avif",
+    size: 12 * 1024,
+    width: 320,
+    height: 200
+  };
+  await seedTimelineItems(page, [okItem]);
+  await pushMediaDownloadState(page, okEventId, {
+    kind: "ready",
+    source_ref: VALID_1X1_AVIF_DATA_URL,
+    width: 320,
+    height: 200,
+    mime_type: "image/avif"
+  });
+
+  const okArticle = page.locator(`[data-event-id="${okEventId}"]`);
+  if (nativeAvifSupported) {
+    const okImg = okArticle.locator("img.message-media-image");
+    await expect(okImg).toBeVisible();
+    await expect
+      .poll(() => okImg.evaluate((el) => (el as HTMLImageElement).naturalWidth))
+      .toBe(1);
+  } else {
+    await expect(okArticle.locator(".message-media-image-placeholder")).toBeVisible();
+    await expect(okArticle.locator("img")).toHaveCount(0);
+  }
+
+  // Second page with createImageBitmap rejecting AVIF (simulating WebKitGTK without libavif).
+  const noAvifPage = await context.newPage();
+  await noAvifPage.addInitScript(() => {
+    const original = globalThis.createImageBitmap;
+    globalThis.createImageBitmap = ((source: ImageBitmapSource, ...rest: unknown[]) => {
+      if (source instanceof Blob && source.type === "image/avif") {
+        return Promise.reject(new DOMException("AVIF unsupported", "InvalidStateError"));
+      }
+      return (original as (...args: unknown[]) => Promise<ImageBitmap>)(source, ...rest);
+    }) as typeof createImageBitmap;
+  });
+  try {
+    await gotoReadyShell(noAvifPage);
+    const blockedEventId = "$media-avif-blocked:example.invalid";
+    const blockedItem = makeImageItem(blockedEventId);
+    blockedItem.media = {
+      ...(blockedItem.media as Record<string, unknown>),
+      filename: "pic-labelled-avif.avif",
+      mimetype: "image/avif",
+      size: 12 * 1024,
+      width: 320,
+      height: 200
+    };
+    await seedTimelineItems(noAvifPage, [blockedItem]);
+    await pushMediaDownloadState(noAvifPage, blockedEventId, {
+      kind: "ready",
+      source_ref: "download/1234567890123456/6543210987654321",
+      width: 320,
+      height: 200,
+      mime_type: "image/avif"
+    });
+
+    const blockedArticle = noAvifPage.locator(`[data-event-id="${blockedEventId}"]`);
+    const placeholder = blockedArticle.locator(".message-media-image-placeholder");
+    await expect(placeholder).toBeVisible();
+    await expect(blockedArticle.locator("img")).toHaveCount(0);
+    await expect(placeholder).toContainText("pic-labelled-avif.avif");
+    await expect(placeholder).toContainText("image/avif");
+    await expect(placeholder).toContainText("12 KB");
+    await expect(
+      placeholder.getByRole("button", {
+        name: t("timeline.downloadMedia", { filename: "pic-labelled-avif.avif" })
+      })
+    ).toBeVisible();
+  } finally {
+    await noAvifPage.close();
+  }
+});
