@@ -656,9 +656,9 @@ fn message_supersedes_room_spawn(msg: &TimelineMessage, key: &TimelineKey) -> bo
         | TimelineMessage::CommandWithComposerFormatting { command: cmd, .. }
         | TimelineMessage::LeasedCommand { command: cmd, .. }
         | TimelineMessage::LeasedCommandWithComposerFormatting { command: cmd, .. } => match cmd {
-            TimelineCommand::EnsureSubscribed {
-                key: next_key, ..
-            } => matches!(next_key.kind, TimelineKind::Room { .. }) && next_key != key,
+            TimelineCommand::EnsureSubscribed { key: next_key, .. } => {
+                matches!(next_key.kind, TimelineKind::Room { .. }) && next_key != key
+            }
             TimelineCommand::Unsubscribe { key: unsub_key, .. } => unsub_key == key,
             _ => false,
         },
@@ -3001,7 +3001,9 @@ impl TimelineManagerActor {
                 }
             }
             TimelineKind::Focused { .. } => {
-                focused_timeline_focus(key).map_err(BuildActorError::Failed)?.1
+                focused_timeline_focus(key)
+                    .map_err(BuildActorError::Failed)?
+                    .1
             }
         };
 
@@ -3021,19 +3023,21 @@ impl TimelineManagerActor {
 
         trace("build_begin");
         let build_started = Some(startup_trace::now());
-        let timeline_result = if selected_room_claim.is_some()
-            && matches!(key.kind, TimelineKind::Room { .. })
-        {
-            Box::pin(
-                self.await_room_spawn_cancellable(key, koushi_timeline_builder(&room, focus).build()),
-            )
-            .await?
-        } else {
-            Box::pin(
-                self.await_driving_manager_workers(koushi_timeline_builder(&room, focus).build()),
-            )
-            .await
-        };
+        let timeline_result =
+            if selected_room_claim.is_some() && matches!(key.kind, TimelineKind::Room { .. }) {
+                Box::pin(self.await_room_spawn_cancellable(
+                    key,
+                    koushi_timeline_builder(&room, focus).build(),
+                ))
+                .await?
+            } else {
+                Box::pin(
+                    self.await_driving_manager_workers(
+                        koushi_timeline_builder(&room, focus).build(),
+                    ),
+                )
+                .await
+            };
         startup_trace::trace_phase(StartupPhase::TimelineBuild, build_started);
         trace("build_done");
 
@@ -3141,13 +3145,12 @@ impl TimelineManagerActor {
             self.own_avatar_mxc_uri.clone(),
             self.cold_rooms.read_boundary(key),
         );
-        let handle = if selected_room_claim.is_some()
-            && matches!(key.kind, TimelineKind::Room { .. })
-        {
-            Box::pin(self.await_room_spawn_cancellable(key, spawn)).await?
-        } else {
-            Box::pin(self.await_driving_manager_workers(spawn)).await
-        };
+        let handle =
+            if selected_room_claim.is_some() && matches!(key.kind, TimelineKind::Room { .. }) {
+                Box::pin(self.await_room_spawn_cancellable(key, spawn)).await?
+            } else {
+                Box::pin(self.await_driving_manager_workers(spawn)).await
+            };
         if let Some(tx) = &self.history_recovery {
             let _ = handle
                 .tx

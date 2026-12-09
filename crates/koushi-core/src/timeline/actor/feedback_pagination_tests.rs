@@ -36,10 +36,7 @@ const REPAIRED_VISIBLE_EVENT_ID: &str = "$repaired-visible:example.invalid";
 const ROOM_C_VISIBLE_EVENT_ID: &str = "$room-c-visible:example.invalid";
 const TEST_BOUND: Duration = Duration::from_secs(10);
 
-fn session_for(
-    client: matrix_sdk::Client,
-    user_id: &str,
-) -> Arc<MatrixClientSession> {
+fn session_for(client: matrix_sdk::Client, user_id: &str) -> Arc<MatrixClientSession> {
     Arc::new(MatrixClientSession::from_client_for_testing(
         client,
         SessionInfo {
@@ -390,9 +387,7 @@ async fn deselected_room_withdraws_queued_initial_load_and_releases_the_account_
 
     // Barrier 1: another load occupies the account-wide foreground step, so
     // room B's initial history queues instead of touching its SDK lock.
-    let holder = scheduler
-        .acquire(AccountWorkKind::InitialRoomHistory)
-        .await;
+    let holder = scheduler.acquire(AccountWorkKind::InitialRoomHistory).await;
 
     // Barrier 2: B is selected; its actor is built but its load is queued.
     let mut selection = Box::pin(manager.handle_committed_room_selection(
@@ -410,11 +405,13 @@ async fn deselected_room_withdraws_queued_initial_load_and_releases_the_account_
         }
         // Same account, another room: production subscription ingress.
         control_tx
-            .send(TimelineMessage::Command(TimelineCommand::EnsureSubscribed {
-                request_id: fake_rid(23_283),
-                key: key_c.clone(),
-                replay_existing: false,
-            }))
+            .send(TimelineMessage::Command(
+                TimelineCommand::EnsureSubscribed {
+                    request_id: fake_rid(23_283),
+                    key: key_c.clone(),
+                    replay_existing: false,
+                },
+            ))
             .await
             .expect("manager mailbox");
     };

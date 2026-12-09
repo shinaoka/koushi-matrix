@@ -1852,7 +1852,10 @@ impl TimelineActor {
             // wait for it to settle and re-evaluate projected rows before
             // issuing a redundant backward `/messages` fetch.
             let mut selection_withdrawn = false;
-            match account_work.wait_for_active_room_repair(key.room_id()).await {
+            match account_work
+                .wait_for_active_room_repair(key.room_id())
+                .await
+            {
                 RoomRepairWaitOutcome::NoActiveRepair => {}
                 RoomRepairWaitOutcome::Withdrawn => {
                     selection_withdrawn = true;
@@ -3658,11 +3661,11 @@ impl TimelineActor {
 }
 
 #[cfg(test)]
-#[path = "actor/fresh_room_hydration_tests.rs"]
-mod fresh_room_hydration_tests;
-#[cfg(test)]
 #[path = "actor/feedback_pagination_tests.rs"]
 mod feedback_pagination_tests;
+#[cfg(test)]
+#[path = "actor/fresh_room_hydration_tests.rs"]
+mod fresh_room_hydration_tests;
 #[cfg(test)]
 mod tests;
 

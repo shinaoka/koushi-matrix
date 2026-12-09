@@ -520,9 +520,13 @@ impl AccountWorkScheduler {
     pub(crate) fn clear_selected_room_claim(&self, room_id: &str, selection_generation: u64) {
         let changed = {
             let mut state = lock_state(&self.inner);
-            if state.selected_rooms.get(&self.account_tab_id).is_some_and(
-                |claim| claim.room_id == room_id && claim.selection_generation == selection_generation,
-            ) {
+            if state
+                .selected_rooms
+                .get(&self.account_tab_id)
+                .is_some_and(|claim| {
+                    claim.room_id == room_id && claim.selection_generation == selection_generation
+                })
+            {
                 state.selected_rooms.remove(&self.account_tab_id);
                 state.preempt_locked();
                 true
