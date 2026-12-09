@@ -76,6 +76,13 @@ impl TimelineManagerActor {
         }
         let mut future = Box::pin(future);
         let mut nav_watch = self.navigation_projection_rx.clone();
+        // A closed `control_rx` or `msg_rx` only disables its arm; it does not
+        // end this wait. That is safe because the in-flight build/spawn holds
+        // no manager sender (`msg_tx` is cloned into the actor only for its
+        // later run loop), so it cannot be waiting on either channel: it ends
+        // on its own, through the scheduler, or through navigation. The manager
+        // loop observes either closure after this returns. If a build ever
+        // needs a manager channel, a closure here must cancel the spawn.
         let mut msg_rx_closed = false;
         let mut control_rx_closed = false;
         let mut driven = Vec::new();

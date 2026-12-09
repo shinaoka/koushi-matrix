@@ -473,34 +473,38 @@ impl AccountWorkScheduler {
     }
 
     /// Record the currently selected room for this account tab and return a
-    /// monotonic selection generation (#2328). Any previously queued initial
-    /// history load for another room or older generation in this account wakes
-    /// and withdraws immediately.
+    /// monotonic selection generation (#2328).
+    ///
+    /// Only a handle bound to the claim this call replaces can be withdrawn by
+    /// it: its queued initial-history load or same-room repair wait returns as
+    /// withdrawn once woken. `Notify` cannot target those waiters, so replacing
+    /// a claim wakes every waiter of the scheduler and each re-checks its own
+    /// state under the lock; when this account held no claim there is nothing
+    /// to withdraw and nobody is woken.
     pub(crate) fn set_selected_room(&self, room_id: Option<&str>) -> u64 {
         let selection_generation = self
             .inner
             .next_selection_generation
             .fetch_add(1, Ordering::Relaxed)
             + 1;
-        {
+        let replaced_claim = {
             let mut state = lock_state(&self.inner);
-            match room_id {
-                Some(room_id) => {
-                    state.selected_rooms.insert(
-                        self.account_tab_id.clone(),
-                        SelectedRoomHistoryClaim {
-                            room_id: room_id.to_owned(),
-                            selection_generation,
-                        },
-                    );
-                }
-                None => {
-                    state.selected_rooms.remove(&self.account_tab_id);
-                }
-            }
+            let replaced = match room_id {
+                Some(room_id) => state.selected_rooms.insert(
+                    self.account_tab_id.clone(),
+                    SelectedRoomHistoryClaim {
+                        room_id: room_id.to_owned(),
+                        selection_generation,
+                    },
+                ),
+                None => state.selected_rooms.remove(&self.account_tab_id),
+            };
             state.preempt_locked();
+            replaced.is_some()
+        };
+        if replaced_claim {
+            self.inner.notify.notify_waiters();
         }
-        self.inner.notify.notify_waiters();
         selection_generation
     }
 
@@ -1175,8 +1179,6 @@ fn work_rank(
     (class, account_priority, policy.priority)
 }
 
-/// Keeps a waiter visible to the scheduler until it is admitted, and removes it
-/// again if the waiting future is dropped.
 /// Counts one selector parked in `wait_for_active_room_repair` (#2328).
 struct ParkedRoomRepairWaiter {
     inner: Arc<SchedulerInner>,
@@ -1195,6 +1197,8 @@ impl Drop for ParkedRoomRepairWaiter {
     }
 }
 
+/// Keeps a waiter visible to the scheduler until it is admitted, and removes it
+/// again if the waiting future is dropped.
 struct WaitingSlot {
     inner: Option<Arc<SchedulerInner>>,
     work: WaitingWork,
