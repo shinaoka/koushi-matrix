@@ -829,7 +829,11 @@ fn local_user_aliases_project_receipt_original_display_labels() {
         fully_read_event_id: None,
         typing_user_ids: Vec::new(),
     }
-    .into_room_signals_with_profiles(&state.profile, Some("@qa:localhost"));
+    .into_room_signals_with_profiles(
+        &state.profile,
+        "!event-room:localhost",
+        Some("@qa:localhost"),
+    );
     let summary = signals
         .receipts_by_event
         .get("$event:localhost")
