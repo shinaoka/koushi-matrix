@@ -19,14 +19,15 @@ use matrix_sdk::{
     test_utils::mocks::{MatrixMockServer, RoomMessagesResponseTemplate},
 };
 use matrix_sdk_base::event_cache::Gap;
-use matrix_sdk_test::event_factory::EventFactory;
+use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
 use matrix_sdk_ui::timeline::TimelineFocus;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::super::{
     actor::{TimelineActor, TimelineActorMessage},
+    display_projection::apply_timeline_diffs_to_display_items,
     gap_repair::{TestGapRepairAdmissionPause, TimelineGapRepairTrigger},
-    manager::TimelineMessage,
+    manager::{TimelineManagerControl, TimelineMessage},
     relay::koushi_timeline_builder,
     test_support::{fake_rid, live_tail_test_manager},
 };
@@ -34,6 +35,18 @@ use crate::{account_work::AccountWorkKind, executor, link_preview::LinkPreviewCo
 
 const REPAIRED_VISIBLE_EVENT_ID: &str = "$repaired-visible:example.invalid";
 const ROOM_C_VISIBLE_EVENT_ID: &str = "$room-c-visible:example.invalid";
+const LIVE_FIRST_EVENT_ID: &str = "$live-first:example.invalid";
+const LIVE_SECOND_EVENT_ID: &str = "$live-second:example.invalid";
+
+fn shown_event_count(items: &[koushi_protocol::event::TimelineItem], event_id: &str) -> usize {
+    items
+        .iter()
+        .filter(|item| {
+            !item.is_hidden
+                && matches!(&item.id, TimelineItemId::Event { event_id: id } if id == event_id)
+        })
+        .count()
+}
 const TEST_BOUND: Duration = Duration::from_secs(10);
 
 fn session_for(client: matrix_sdk::Client, user_id: &str) -> Arc<MatrixClientSession> {
@@ -322,6 +335,84 @@ async fn selected_room_publishes_from_in_flight_same_room_repair_without_second_
         Vec::<AccountWorkKind>::new(),
         "the repair permit is released after settlement"
     );
+
+    // Reusing the repair re-subscribes the selected actor's SDK timeline. That
+    // subscription must replace the startup one, not run beside it: exactly
+    // one diff relay is live. Stop the repair actor (the only other publisher
+    // for this key), take a fresh snapshot, then sync two live events and fold
+    // every `ItemsUpdated` batch onto it. A second live relay would apply each
+    // batch twice and show the first live row twice.
+    repair_actor.stop().await;
+    while events.try_recv().is_ok() {}
+    manager
+        .timelines
+        .get(&room_key)
+        .expect("selected room B actor is installed")
+        .send(TimelineActorMessage::ReplayInitialItems {
+            cause_request_id: None,
+        })
+        .await
+        .then_some(())
+        .expect("selected actor mailbox");
+    let mut shown = tokio::time::timeout(TEST_BOUND, async {
+        loop {
+            if let Ok(CoreEvent::Timeline(TimelineEvent::InitialItems {
+                key: event_key,
+                items,
+                ..
+            })) = events.recv().await
+                && event_key == room_key
+            {
+                break items;
+            }
+        }
+    })
+    .await
+    .expect("the selected actor replays its snapshot");
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_b)
+                .add_timeline_event(
+                    factory_b
+                        .text_msg("first live message")
+                        .event_id(event_id!("$live-first:example.invalid"))
+                        .into_raw_sync(),
+                )
+                .add_timeline_event(
+                    factory_b
+                        .text_msg("second live message")
+                        .event_id(event_id!("$live-second:example.invalid"))
+                        .into_raw_sync(),
+                ),
+        )
+        .await;
+    tokio::time::timeout(TEST_BOUND, async {
+        while shown_event_count(&shown, LIVE_SECOND_EVENT_ID) == 0 {
+            match events.recv().await {
+                Ok(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+                    key: event_key,
+                    diffs,
+                    ..
+                })) if event_key == room_key => {
+                    apply_timeline_diffs_to_display_items(&mut shown, &diffs);
+                }
+                Ok(_) => {}
+                Err(error) => panic!("timeline event stream: {error:?}"),
+            }
+        }
+    })
+    .await
+    .expect("the selected actor's relay publishes the live events");
+    assert_eq!(
+        (
+            shown_event_count(&shown, LIVE_FIRST_EVENT_ID),
+            shown_event_count(&shown, LIVE_SECOND_EVENT_ID),
+            shown_event_count(&shown, REPAIRED_VISIBLE_EVENT_ID),
+        ),
+        (1, 1, 1),
+        "#2328: exactly one diff relay is live after the repair reuse"
+    );
 }
 
 /// #2328 item 2: a load queued for room B must be withdrawn when the same
@@ -475,4 +566,129 @@ async fn deselected_room_withdraws_queued_initial_load_and_releases_the_account_
     );
     assert_eq!(scheduler.waiting_count_for_testing(), 0);
     assert!(scheduler.active_kinds_for_testing().is_empty());
+}
+
+/// #2328 review: while a committed room spawn is awaited, every control item
+/// the manager reads is kept, in arrival order, for the manager loop. Two
+/// control items arriving during one spawn must both be kept: the second must
+/// neither overwrite the first nor stall behind it.
+#[tokio::test]
+async fn control_items_read_during_a_cancelled_room_spawn_are_all_kept_in_order() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let alice = user_id!("@alice:example.invalid");
+    let room_b = room_id!("!queued-b-control:example.invalid");
+    let room_c = room_id!("!selected-c-control:example.invalid");
+    server.sync_joined_room(&client, room_b).await;
+    server.sync_joined_room(&client, room_c).await;
+    // B's load is withdrawn before it may call `/messages`.
+    server
+        .mock_room_messages()
+        .ok(RoomMessagesResponseTemplate::default())
+        .expect(0)
+        .named("no-initial-history-while-queued")
+        .mount()
+        .await;
+
+    let session = session_for(client, alice.as_str());
+    let account = AccountKey(alice.to_string());
+    let key_b = TimelineKey::room(account.clone(), room_b.to_string());
+    let key_c = TimelineKey::room(account, room_c.to_string());
+
+    let (action_tx, mut action_rx) = mpsc::channel(256);
+    let _action_drain = executor::spawn(async move { while action_rx.recv().await.is_some() {} });
+    let mut manager = live_tail_test_manager(Default::default());
+    manager.session = Some(session);
+    manager.action_tx = action_tx;
+    manager.test_session_available = false;
+    // Production capacity: one control item in flight at a time.
+    let (control_tx, control_rx) = mpsc::channel(1);
+    manager.control_rx = Some(control_rx);
+    let thread_root_order = manager.thread_root_order;
+    let scheduler = manager.account_work.clone();
+    let mailbox_tx = manager.msg_tx.clone();
+
+    // Barrier 1: hold the account-wide foreground step so B's load queues.
+    let holder = scheduler.acquire(AccountWorkKind::InitialRoomHistory).await;
+    let mut selection = Box::pin(manager.handle_committed_room_selection(
+        fake_rid(23_285),
+        key_b.clone(),
+        false,
+        true,
+    ));
+    let (display_ack_tx, _display_ack_rx) = oneshot::channel();
+    let (diagnostics_tx, _diagnostics_rx) = oneshot::channel();
+    let ingress = async {
+        loop {
+            if scheduler.waiting_count_for_testing() == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        // Barrier 2: two control items while B's spawn is still awaited. With
+        // capacity 1 the second send completes only after the spawn wait read
+        // the first one.
+        control_tx
+            .send(TimelineManagerControl::DisplayPolicyChanged {
+                thread_root_order,
+                hide_redacted: true,
+                show_room_and_member_changes: false,
+                acknowledged: display_ack_tx,
+            })
+            .await
+            .expect("manager control channel");
+        tokio::time::timeout(
+            TEST_BOUND,
+            control_tx.send(TimelineManagerControl::ResidencyDiagnostics {
+                response: diagnostics_tx,
+            }),
+        )
+        .await
+        .expect("#2328: a second control item must not stall behind a deferred one")
+        .expect("manager control channel");
+        // The same account switches to C, which supersedes B's spawn.
+        mailbox_tx
+            .send(TimelineMessage::Command(
+                TimelineCommand::EnsureSubscribed {
+                    request_id: fake_rid(23_286),
+                    key: key_c.clone(),
+                    replay_existing: false,
+                },
+            ))
+            .await
+            .expect("manager mailbox");
+    };
+    tokio::select! {
+        _ = &mut selection => {
+            panic!("#2328: room B's queued load must keep the selection pending");
+        }
+        _ = ingress => {}
+    }
+    tokio::time::timeout(TEST_BOUND, selection)
+        .await
+        .expect("selecting another room must withdraw B's queued load");
+
+    let deferred_control = manager
+        .deferred_ingress
+        .control
+        .iter()
+        .map(|control| match control {
+            TimelineManagerControl::DisplayPolicyChanged { .. } => "display_policy",
+            TimelineManagerControl::ResidencyDiagnostics { .. } => "residency_diagnostics",
+            TimelineManagerControl::ReadStatePolicyChanged { .. } => "read_state_policy",
+            TimelineManagerControl::Shutdown { .. } => "shutdown",
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        deferred_control,
+        vec!["display_policy", "residency_diagnostics"],
+        "#2328: both control items are kept for the manager loop, in arrival order"
+    );
+    assert_eq!(
+        manager.deferred_ingress.messages.len(),
+        1,
+        "the superseding EnsureSubscribed(C) is kept for replay"
+    );
+    assert_eq!(scheduler.waiting_count_for_testing(), 0);
+    drop(holder);
 }
