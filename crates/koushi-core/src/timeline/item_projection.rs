@@ -14,7 +14,9 @@ use koushi_state::{
     ReplyQuoteFormattedBody, ReplyQuoteMedia, ReplyQuoteMediaKind, ReplyQuoteState,
 };
 
-use matrix_sdk::attachment::{AttachmentInfo, BaseFileInfo, BaseImageInfo, Thumbnail};
+use matrix_sdk::attachment::{
+    AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo, Thumbnail,
+};
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
 use matrix_sdk::room::edit::EditedContent;
 use matrix_sdk::room::reply::{EnforceThread, Reply};
@@ -4193,6 +4195,15 @@ pub(super) fn cache_sdk_item_media_source(
     }
 }
 
+fn normalized_mime_top_level_type(mime_type: &str) -> Option<&str> {
+    let essence = mime_type.split(';').next()?.trim();
+    let (top_level, subtype) = essence.split_once('/')?;
+    if top_level.is_empty() || subtype.is_empty() || subtype.contains('/') {
+        return None;
+    }
+    Some(top_level)
+}
+
 pub(super) fn attachment_info_for_upload(request: &UploadMediaRequest) -> AttachmentInfo {
     let size = u64::try_from(request.bytes.len())
         .ok()
@@ -4205,7 +4216,24 @@ pub(super) fn attachment_info_for_upload(request: &UploadMediaRequest) -> Attach
             size,
             ..Default::default()
         }),
-        UploadMediaKind::File => AttachmentInfo::File(BaseFileInfo { size }),
+        UploadMediaKind::File => match normalized_mime_top_level_type(&request.mime_type) {
+            // #2360: `matrix-sdk` selects `m.audio` / `m.video` from the MIME
+            // top-level type (`audio/*` / `video/*`) and drops `size` if
+            // `AttachmentInfo` is `File` instead of the matching variant.
+            Some(kind) if kind.eq_ignore_ascii_case("audio") => {
+                AttachmentInfo::Audio(BaseAudioInfo {
+                    size,
+                    ..Default::default()
+                })
+            }
+            Some(kind) if kind.eq_ignore_ascii_case("video") => {
+                AttachmentInfo::Video(BaseVideoInfo {
+                    size,
+                    ..Default::default()
+                })
+            }
+            _ => AttachmentInfo::File(BaseFileInfo { size }),
+        },
     }
 }
 
@@ -4891,3 +4919,6 @@ mod profile_notice_tests;
 
 #[cfg(test)]
 mod pin_action_tests;
+
+#[cfg(test)]
+mod attachment_info_tests;
