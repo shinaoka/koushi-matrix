@@ -18,7 +18,7 @@ use matrix_sdk_ui::timeline::Timeline;
 use matrix_sdk_ui::timeline::TimelineItem as SdkTimelineItem;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
-use crate::account_work::{AccountWorkKind, AccountWorkScheduler};
+use crate::account_work::{AccountWorkKind, AccountWorkScheduler, RoomRepairWaitOutcome};
 #[cfg(test)]
 use crate::causal_projection::CausalProjectionId;
 use crate::executor;
@@ -1750,7 +1750,23 @@ impl TimelineActor {
         own_avatar_mxc_uri: Option<String>,
         cold_room_read_boundary: super::cold_room::ColdRoomReadBoundary,
     ) -> TimelineActorHandle {
-        let mut auxiliary_tasks: Vec<executor::JoinHandle<()>> = Vec::new();
+        struct AbortTasksOnDrop(Vec<executor::JoinHandle<()>>);
+        impl AbortTasksOnDrop {
+            fn push(&mut self, task: executor::JoinHandle<()>) {
+                self.0.push(task);
+            }
+            fn into_vec(mut self) -> Vec<executor::JoinHandle<()>> {
+                std::mem::take(&mut self.0)
+            }
+        }
+        impl Drop for AbortTasksOnDrop {
+            fn drop(&mut self) {
+                for task in &self.0 {
+                    task.abort();
+                }
+            }
+        }
+        let mut auxiliary_tasks = AbortTasksOnDrop(Vec::new());
 
         // Subscribe the event cache BEFORE the timeline load so the initial
         // load's provenance (store=cache vs network) is observed. The helper
@@ -1824,26 +1840,83 @@ impl TimelineActor {
             // pagination call returns, so a "the edges did not move" check could
             // stop one pass too early.
             let mut hydrate_rounds = 0_u8;
-            // #2323: keep the selected room's demand registered between rounds
-            // so the next offscreen batch cannot take the shared slot in the
-            // gap; released on the first displayable row, history start, the
+            // #2323 / #2328: keep the selected room's demand registered while
+            // this handle still owns the foreground initial-history claim, and
+            // release it immediately if the user switches rooms or accounts
+            // between rounds, on the first displayable row, history start, the
             // round cap, an error, or teardown of this future.
-            let _foreground_demand = (account_work.initial_room_history_kind()
+            let mut foreground_demand = (account_work.initial_room_history_kind()
                 == AccountWorkKind::InitialRoomHistory)
                 .then(|| account_work.hold_foreground_demand());
-            while should_hydrate_empty_initial_room_timeline(&key.kind, &projected_initial_items)
+            // #2328: if a gap repair for this same room is already in flight,
+            // wait for it to settle and re-evaluate projected rows before
+            // issuing a redundant backward `/messages` fetch.
+            let mut selection_withdrawn = false;
+            match account_work.wait_for_active_room_repair(key.room_id()).await {
+                RoomRepairWaitOutcome::NoActiveRepair => {}
+                RoomRepairWaitOutcome::Withdrawn => {
+                    selection_withdrawn = true;
+                }
+                RoomRepairWaitOutcome::Settled(projection_id) => {
+                    if let Some(projection_id) = projection_id {
+                        let _ = executor::timeout(
+                            super::gap_repair::TIMELINE_GAP_OBSERVABLE_SETTLEMENT_TIMEOUT,
+                            timeline.wait_for_gap_repair_projection(projection_id),
+                        )
+                        .await;
+                    }
+                    if account_work.is_selected_room_claim_current() {
+                        let resubscribe_started = Some(startup_trace::now());
+                        let (hydrated_items, hydrated_stream) =
+                            koushi_timeline_subscribe(timeline.clone()).await;
+                        startup_trace::trace_phase_items(
+                            StartupPhase::TimelineSubscribe,
+                            resubscribe_started,
+                            hydrated_items.len(),
+                        );
+                        initial_sdk_items = hydrated_items;
+                        diff_stream = hydrated_stream;
+                        projected_initial_items = project_initial_items(
+                            &key,
+                            &initial_sdk_items,
+                            own_user_id.as_deref(),
+                            hide_redacted,
+                            &ignored_user_ids,
+                            show_room_and_member_changes,
+                        );
+                    } else {
+                        selection_withdrawn = true;
+                    }
+                }
+            }
+            while !selection_withdrawn
+                && should_hydrate_empty_initial_room_timeline(&key.kind, &projected_initial_items)
                 && hydrate_rounds < INITIAL_EMPTY_ROOM_HYDRATION_MAX_ROUNDS
             {
+                if !account_work.is_selected_room_claim_current() {
+                    break;
+                }
                 hydrate_rounds += 1;
                 let gate_started = Some(std::time::Instant::now());
-                // #2323: the committed selection of the shown account admits
-                // through the foreground slot, so it does not serialize behind
-                // an offscreen repair holding the shared slot. Rechecked each
-                // round; same-room ordering stays with the SDK's per-room
-                // pagination lock.
+                // #2323 / #2328: the committed selection of the shown account
+                // admits through the foreground slot, rechecked per round
+                // against both the shown account and this room's selection
+                // generation.
                 let hydrate_work_kind = account_work.initial_room_history_kind();
+                if hydrate_work_kind == AccountWorkKind::InitialRoomHistory {
+                    if foreground_demand.is_none() {
+                        foreground_demand = Some(account_work.hold_foreground_demand());
+                    }
+                } else {
+                    foreground_demand = None;
+                }
                 let hydrate_result = {
-                    let _permit = account_work.acquire(hydrate_work_kind).await;
+                    let Some(_permit) = account_work
+                        .acquire_if_claim_current(hydrate_work_kind)
+                        .await
+                    else {
+                        break;
+                    };
                     let gate_wait = gate_started.map(|started| started.elapsed());
                     trace_timeline_paginate(
                         "initial_hydrate_gate_acquired",
@@ -1883,7 +1956,7 @@ impl TimelineActor {
                     outcome
                 };
                 let reached_start = matches!(&hydrate_result, Ok(true));
-                if hydrate_result.is_err() {
+                if hydrate_result.is_err() || !account_work.is_selected_room_claim_current() {
                     break;
                 }
                 let resubscribe_started = Some(startup_trace::now());
@@ -1908,6 +1981,7 @@ impl TimelineActor {
                     break;
                 }
             }
+            drop(foreground_demand);
         }
         // #2080: the thread pane's root row reads the room timeline's reaction
         // groups, so opening the thread cannot show a second count for the same
@@ -2513,7 +2587,7 @@ impl TimelineActor {
             thread_summary_projection,
             position_rx: Some(position_rx),
             task: Some(task),
-            auxiliary_tasks,
+            auxiliary_tasks: auxiliary_tasks.into_vec(),
             subscription_generation,
             enqueue_context: Some(enqueue_context),
         }

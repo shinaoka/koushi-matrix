@@ -402,6 +402,7 @@ impl TimelineManagerActor {
             msg_tx,
             msg_rx,
             control_rx: None,
+            deferred_ingress: Default::default(),
             navigation_projection_rx: None,
             last_navigation_projection_generation: 0,
             applied_room_projection: None,
@@ -1052,6 +1053,7 @@ impl TimelineManagerActor {
             activation.generation,
             subscription_generation,
             koushi_protocol::command::InitialBackfillPolicy::Disabled,
+            None,
         ))
         .await
         {
@@ -1064,7 +1066,11 @@ impl TimelineManagerActor {
                 self.replay_retained_room_subscription_checkpoint(&key)
                     .await;
             }
-            Err(kind) => {
+            Err(super::manager::BuildActorError::Superseded) => {
+                self.timeline_actor_generations
+                    .restore_failed_activation(&key, activation);
+            }
+            Err(super::manager::BuildActorError::Failed(kind)) => {
                 self.timeline_actor_generations
                     .restore_failed_activation(&key, activation);
                 self.emit_subscription_failure(request_id, &key, kind, true)

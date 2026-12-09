@@ -854,6 +854,7 @@ impl TimelineManagerActor {
         self.retire_undesired_focused_timelines(demand.focused.as_ref())
             .await;
         let Some(intent) = demand.room else {
+            self.account_work.set_selected_room(None);
             return;
         };
         if intent.generation < self.last_navigation_projection_generation {
@@ -946,12 +947,14 @@ impl TimelineManagerActor {
             }
         }
 
-        Box::pin(self.handle_subscribe(
+        let selection_generation = self.account_work.set_selected_room(Some(key.room_id()));
+        Box::pin(self.handle_subscribe_with_selection_claim(
             request_id,
             key.clone(),
             replay_existing,
             emit_failure_terminal,
             koushi_protocol::command::InitialBackfillPolicy::Disabled,
+            Some(selection_generation),
         ))
         .await;
         if let Some(handle) = self.timelines.get(&key) {

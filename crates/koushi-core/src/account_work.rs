@@ -19,12 +19,14 @@
 //! deferred; a batch already running finishes and publishes normally.
 
 use crate::executor::Instant;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel};
 use koushi_state::SearchCrawlerSpeed;
-use tokio::sync::Notify;
+use matrix_sdk_ui::timeline::GapRepairProjectionId;
+use tokio::sync::{Notify, watch};
 
 use crate::executor;
 
@@ -229,6 +231,24 @@ impl AccountWorkKind {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct SelectedRoomHistoryClaim {
+    room_id: String,
+    selection_generation: u64,
+}
+
+/// Outcome of waiting for an in-flight gap repair on the same room (#2328).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RoomRepairWaitOutcome {
+    /// No gap repair was active for this room.
+    NoActiveRepair,
+    /// The in-flight gap repair settled; carries its SDK projection tag if it
+    /// produced a timeline diff batch.
+    Settled(Option<GapRepairProjectionId>),
+    /// This room's selection claim was withdrawn while waiting.
+    Withdrawn,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct AccountWorkScheduler {
     inner: Arc<SchedulerInner>,
@@ -239,6 +259,10 @@ pub(crate) struct AccountWorkScheduler {
     /// Set by the timeline manager on the handle it gives the actor of the
     /// committed room selection (#2323); see [`Self::initial_room_history_kind`].
     selected_room_initial_history: bool,
+    /// Selected room + selection generation claim for this handle (#2328).
+    /// When set, queued loads and per-round checks withdraw immediately once
+    /// the account switches away from this room or generation.
+    selected_room_claim: Option<SelectedRoomHistoryClaim>,
 }
 
 #[derive(Debug, Default)]
@@ -247,6 +271,7 @@ struct SchedulerInner {
     notify: Notify,
     next_id: AtomicU64,
     next_seq: AtomicU64,
+    next_selection_generation: AtomicU64,
 }
 
 #[derive(Debug, Default)]
@@ -255,6 +280,8 @@ struct SchedulerState {
     waiting: Vec<WaitingWork>,
     interactive: Vec<InteractiveWork>,
     selected_account_tab_id: Option<String>,
+    /// Current committed room selection per account tab (#2328).
+    selected_rooms: HashMap<Option<String>, SelectedRoomHistoryClaim>,
     /// Open [`ForegroundDemandGuard`]s: a selected room's initial history
     /// between its bounded rounds (#2323).
     foreground_demand_holds: usize,
@@ -267,11 +294,15 @@ struct ActiveWork {
     id: u64,
     kind: AccountWorkKind,
     account_tab_id: Option<String>,
+    room_id: Option<String>,
     priority: u8,
     preemptible: bool,
     cancel: Arc<Notify>,
     /// Set once so a repeatedly re-evaluated queue cannot re-report preemption.
     preempted: bool,
+    /// Published when a room gap repair permit drops (#2328), so a concurrent
+    /// selection of the same room can wait for settlement and reuse its rows.
+    repair_settlement: Option<watch::Sender<Option<Option<GapRepairProjectionId>>>>,
 }
 
 #[derive(Debug)]
@@ -298,6 +329,8 @@ pub(crate) struct AccountWorkPermit {
     kind: AccountWorkKind,
     cancel: Arc<Notify>,
     started: Instant,
+    repair_settlement: Option<watch::Sender<Option<Option<GapRepairProjectionId>>>>,
+    room_repair_projection: Option<GapRepairProjectionId>,
 }
 
 impl AccountWorkPermit {
@@ -308,6 +341,12 @@ impl AccountWorkPermit {
     /// scheduling later.
     pub(crate) async fn cancelled(&self) {
         self.cancel.notified().await;
+    }
+
+    /// Record the SDK projection tag emitted by this room's gap-repair batch
+    /// before the permit drops (#2328).
+    pub(crate) fn record_room_repair_projection(&mut self, projection: GapRepairProjectionId) {
+        self.room_repair_projection = Some(projection);
     }
 
     /// Report a cooperative yield before the permit is released.
@@ -333,6 +372,9 @@ impl Drop for AccountWorkPermit {
                 state.last_background_completed = Some(Instant::now());
             }
             state.preempt_locked();
+        }
+        if let Some(settlement) = self.repair_settlement.take() {
+            let _ = settlement.send(Some(self.room_repair_projection));
         }
         self.inner.notify.notify_waiters();
         record_stage(
@@ -404,27 +446,131 @@ impl AccountWorkScheduler {
             account_tab_id: Some(account_tab_id.to_owned()),
             mention_registry: self.mention_registry.clone(),
             selected_room_initial_history: false,
+            selected_room_claim: None,
         }
     }
 
     /// The handle for the actor of the committed main-room selection: its
     /// empty-timeline hydration admits through the foreground slot (#2323).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn for_selected_room_initial_history(&self) -> Self {
         Self {
             selected_room_initial_history: true,
+            selected_room_claim: None,
             ..self.clone()
         }
+    }
+
+    /// Record the currently selected room for this account tab and return a
+    /// monotonic selection generation (#2328). Any previously queued initial
+    /// history load for another room or older generation in this account wakes
+    /// and withdraws immediately.
+    pub(crate) fn set_selected_room(&self, room_id: Option<&str>) -> u64 {
+        let selection_generation = self
+            .inner
+            .next_selection_generation
+            .fetch_add(1, Ordering::Relaxed)
+            + 1;
+        {
+            let mut state = lock_state(&self.inner);
+            match room_id {
+                Some(room_id) => {
+                    state.selected_rooms.insert(
+                        self.account_tab_id.clone(),
+                        SelectedRoomHistoryClaim {
+                            room_id: room_id.to_owned(),
+                            selection_generation,
+                        },
+                    );
+                }
+                None => {
+                    state.selected_rooms.remove(&self.account_tab_id);
+                }
+            }
+            state.preempt_locked();
+        }
+        self.inner.notify.notify_waiters();
+        selection_generation
+    }
+
+    /// Clear this account's selected-room claim if it still names `room_id`.
+    pub(crate) fn clear_selected_room_if(&self, room_id: &str) {
+        let changed = {
+            let mut state = lock_state(&self.inner);
+            if state
+                .selected_rooms
+                .get(&self.account_tab_id)
+                .is_some_and(|claim| claim.room_id == room_id)
+            {
+                state.selected_rooms.remove(&self.account_tab_id);
+                state.preempt_locked();
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.inner.notify.notify_waiters();
+        }
+    }
+
+    /// Clear this account's selected-room claim only if it still matches
+    /// `(room_id, selection_generation)` so an obsolete build cannot clobber a
+    /// newer selection of the same room (#2328).
+    pub(crate) fn clear_selected_room_claim(&self, room_id: &str, selection_generation: u64) {
+        let changed = {
+            let mut state = lock_state(&self.inner);
+            if state.selected_rooms.get(&self.account_tab_id).is_some_and(
+                |claim| claim.room_id == room_id && claim.selection_generation == selection_generation,
+            ) {
+                state.selected_rooms.remove(&self.account_tab_id);
+                state.preempt_locked();
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.inner.notify.notify_waiters();
+        }
+    }
+
+    /// Handle bound to one committed main-room selection `(room_id,
+    /// selection_generation)` (#2328).
+    pub(crate) fn for_selected_room_claim(&self, room_id: &str, selection_generation: u64) -> Self {
+        Self {
+            selected_room_initial_history: true,
+            selected_room_claim: Some(SelectedRoomHistoryClaim {
+                room_id: room_id.to_owned(),
+                selection_generation,
+            }),
+            ..self.clone()
+        }
+    }
+
+    /// Whether this handle's bound room-selection claim is still active.
+    /// Unbound handles return `true`.
+    pub(crate) fn is_selected_room_claim_current(&self) -> bool {
+        let Some(claim) = &self.selected_room_claim else {
+            return true;
+        };
+        lock_state(&self.inner)
+            .selected_rooms
+            .get(&self.account_tab_id)
+            == Some(claim)
     }
 
     /// Work kind for one bounded initial-history round of an empty room.
     ///
     /// Only a handle the manager flagged for its committed room selection uses
-    /// the foreground slot, and only while its account is the shown one
-    /// (rechecked before every round); any other empty room (a resident, a
-    /// thread or focused view, an account that is no longer shown) keeps
-    /// ordinary explicit-pagination admission.
+    /// the foreground slot, and only while both its account and its room
+    /// selection generation are still current (rechecked before every round);
+    /// any other empty room keeps ordinary explicit-pagination admission.
     pub(crate) fn initial_room_history_kind(&self) -> AccountWorkKind {
-        if self.selected_room_initial_history && self.is_selected_account() {
+        if self.selected_room_initial_history
+            && self.is_selected_account()
+            && self.is_selected_room_claim_current()
+        {
             AccountWorkKind::InitialRoomHistory
         } else {
             AccountWorkKind::ExplicitPagination
@@ -542,10 +688,103 @@ impl AccountWorkScheduler {
     /// only the free foreground slot, and background work also waits while
     /// that foreground demand is pending or running (#2323).
     pub(crate) async fn acquire(&self, kind: AccountWorkKind) -> AccountWorkPermit {
+        self.acquire_inner(kind, None, false)
+            .await
+            .expect("unconditional acquire always returns a permit")
+    }
+
+    /// Acquire a permit tagged with `room_id`, used by room gap repair so a
+    /// concurrent selection of the same room can observe and reuse the
+    /// in-flight repair (#2328).
+    pub(crate) async fn acquire_for_room(
+        &self,
+        kind: AccountWorkKind,
+        room_id: &str,
+    ) -> AccountWorkPermit {
+        self.acquire_inner(kind, Some(room_id.to_owned()), false)
+            .await
+            .expect("unconditional room acquire always returns a permit")
+    }
+
+    /// Wait for a slot only while this handle's selected-room claim remains
+    /// current (#2328). Returns `None` immediately when the room is deselected
+    /// within the same account, removing the waiter and waking deferred work.
+    pub(crate) async fn acquire_if_claim_current(
+        &self,
+        kind: AccountWorkKind,
+    ) -> Option<AccountWorkPermit> {
+        self.acquire_inner(kind, None, true).await
+    }
+
+    /// Wait for any in-flight gap repair on `room_id` (within this account) to
+    /// drop its scheduler permit so the caller can re-evaluate projected rows
+    /// instead of issuing a redundant `/messages` fetch (#2328).
+    pub(crate) async fn wait_for_active_room_repair(&self, room_id: &str) -> RoomRepairWaitOutcome {
+        let mut settlement_rx = {
+            let state = lock_state(&self.inner);
+            if !self.is_claim_current_locked(&state) {
+                return RoomRepairWaitOutcome::Withdrawn;
+            }
+            let Some(active) = state.active.iter().find(|active| {
+                matches!(
+                    active.kind,
+                    AccountWorkKind::OffscreenGapRepair | AccountWorkKind::VisibleGapRepair
+                ) && active.account_tab_id == self.account_tab_id
+                    && active.room_id.as_deref() == Some(room_id)
+            }) else {
+                return RoomRepairWaitOutcome::NoActiveRepair;
+            };
+            let Some(settlement) = &active.repair_settlement else {
+                return RoomRepairWaitOutcome::NoActiveRepair;
+            };
+            settlement.subscribe()
+        };
+        loop {
+            if let Some(projection) = *settlement_rx.borrow_and_update() {
+                return RoomRepairWaitOutcome::Settled(projection);
+            }
+            let notified = self.inner.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !self.is_selected_room_claim_current() {
+                return RoomRepairWaitOutcome::Withdrawn;
+            }
+            tokio::select! {
+                changed = settlement_rx.changed() => {
+                    if changed.is_err() {
+                        let projection = *settlement_rx.borrow_and_update();
+                        return RoomRepairWaitOutcome::Settled(projection.flatten());
+                    }
+                }
+                _ = notified => {
+                    if !self.is_selected_room_claim_current() {
+                        return RoomRepairWaitOutcome::Withdrawn;
+                    }
+                }
+            }
+        }
+    }
+
+    fn is_claim_current_locked(&self, state: &SchedulerState) -> bool {
+        let Some(claim) = &self.selected_room_claim else {
+            return true;
+        };
+        state.selected_rooms.get(&self.account_tab_id) == Some(claim)
+    }
+
+    async fn acquire_inner(
+        &self,
+        kind: AccountWorkKind,
+        room_id: Option<String>,
+        withdraw_on_stale_claim: bool,
+    ) -> Option<AccountWorkPermit> {
         debug_assert!(
             !kind.is_interactive(),
             "interactive work must use begin_interactive so it never queues"
         );
+        if withdraw_on_stale_claim && !self.is_selected_room_claim_current() {
+            return None;
+        }
         let policy = kind.policy();
         let id = self.next_id();
         let queued = Instant::now();
@@ -562,9 +801,16 @@ impl AccountWorkScheduler {
 
         loop {
             let notified = self.inner.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             let wait_until;
             {
                 let mut state = lock_state(&self.inner);
+                if withdraw_on_stale_claim && !self.is_claim_current_locked(&state) {
+                    drop(state);
+                    drop(slot);
+                    return None;
+                }
                 let waiting = slot
                     .as_ref()
                     .map(|slot| &slot.work)
@@ -582,14 +828,22 @@ impl AccountWorkScheduler {
                 let rate_limit_elapsed = rate_limit.is_none_or(|deadline| deadline <= now);
                 if !paused && rate_limit_elapsed && state.can_admit_locked(kind, policy, waiting) {
                     let cancel = Arc::new(Notify::new());
+                    let repair_settlement = (room_id.is_some()
+                        && matches!(
+                            kind,
+                            AccountWorkKind::OffscreenGapRepair | AccountWorkKind::VisibleGapRepair
+                        ))
+                    .then(|| watch::channel(None).0);
                     state.active.push(ActiveWork {
                         id,
                         kind,
                         account_tab_id: self.account_tab_id.clone(),
+                        room_id,
                         priority: policy.priority,
                         preemptible: policy.preemptible,
                         cancel: cancel.clone(),
                         preempted: false,
+                        repair_settlement: repair_settlement.clone(),
                     });
                     let (better, worse) = state.active_priority_counts(policy.priority);
                     slot.take()
@@ -605,13 +859,15 @@ impl AccountWorkScheduler {
                         None,
                         Some((better, worse)),
                     );
-                    return AccountWorkPermit {
+                    return Some(AccountWorkPermit {
                         inner: self.inner.clone(),
                         id,
                         kind,
                         cancel,
                         started: Instant::now(),
-                    };
+                        repair_settlement,
+                        room_repair_projection: None,
+                    });
                 }
                 state.preempt_locked();
                 wait_until = rate_limit.filter(|deadline| *deadline > now);
