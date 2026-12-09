@@ -444,6 +444,28 @@ fn empty_room_initial_snapshot_needs_initial_backfill() {
     ));
 }
 
+/// A hidden-only first page still renders a synthetic date divider; that marker
+/// is not a content row, so the room still needs its guarded backfill (#2328).
+#[test]
+fn date_divider_only_room_initial_snapshot_needs_initial_backfill() {
+    let key = room_key();
+    let mut divider = timeline_item("$unused:example.test", None, "@alice:example.test", false);
+    divider.id = TimelineItemId::Synthetic {
+        synthetic_id: "date-divider-1".to_owned(),
+    };
+    let hidden = timeline_item(
+        "$hidden:example.test",
+        Some("hidden"),
+        "@alice:example.test",
+        true,
+    );
+
+    assert!(should_hydrate_empty_initial_room_timeline(
+        &key.kind,
+        &[divider, hidden],
+    ));
+}
+
 /// #1110: a snapshot whose items are all suppressed technical updates is still
 /// empty for the reader, so it must take the same guarded backfill instead of
 /// leaving the conversation blank with no path to real history.

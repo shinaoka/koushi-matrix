@@ -15,9 +15,7 @@ use koushi_sdk::MatrixClientSession;
 use koushi_state::SessionInfo;
 use matrix_sdk::{
     linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update},
-    ruma::{
-        events::room::message::RedactedRoomMessageEventContent, event_id, room_id, user_id,
-    },
+    ruma::{event_id, room_id, user_id},
     test_utils::mocks::{MatrixMockServer, RoomMessagesResponseTemplate},
 };
 use matrix_sdk_base::event_cache::Gap;
@@ -65,11 +63,11 @@ async fn selected_room_publishes_from_in_flight_same_room_repair_without_second_
     let room_b = room_id!("!selected-under-repair:example.invalid");
     let factory_b = EventFactory::new().room(room_b).sender(alice);
 
-    // Persist a gap behind one redacted row. The in-flight repair's actor
-    // projects that row (hide_redacted=false), but the selected actor hides it
-    // (hide_redacted=true), so its projection is empty and would otherwise
-    // take the redundant initial-history path. Repairing the gap supplies the
-    // selected room's first displayable message.
+    // Persist a gap behind room-member notices. The in-flight repair's actor
+    // shows membership changes, but the selected actor hides them, so its
+    // projection is empty and would otherwise take the redundant
+    // initial-history path. Repairing the gap supplies the selected room's
+    // first displayable message.
     {
         let store = client
             .event_cache_store()
@@ -91,15 +89,15 @@ async fn selected_room_publishes_from_in_flight_same_room_repair_without_second_
                         at: Position::new(ChunkIdentifier::new(0), 0),
                         items: vec![
                             factory_b
-                                .redacted(alice, RedactedRoomMessageEventContent::new())
-                                .event_id(event_id!("$older-redacted:example.invalid"))
+                                .member(alice)
+                                .event_id(event_id!("$older-member:example.invalid"))
                                 .into_event(),
                         ],
                     },
                     Update::NewGapChunk {
                         previous: Some(ChunkIdentifier::new(0)),
                         new: ChunkIdentifier::new(1),
-                        next: Some(ChunkIdentifier::new(2)),
+                        next: None,
                         gap: Gap {
                             token: "room-b-in-flight-repair-token".to_owned(),
                         },
@@ -113,8 +111,8 @@ async fn selected_room_publishes_from_in_flight_same_room_repair_without_second_
                         at: Position::new(ChunkIdentifier::new(2), 0),
                         items: vec![
                             factory_b
-                                .redacted(alice, RedactedRoomMessageEventContent::new())
-                                .event_id(event_id!("$newer-redacted:example.invalid"))
+                                .member(alice)
+                                .event_id(event_id!("$newer-member:example.invalid"))
                                 .into_event(),
                         ],
                     },
@@ -163,9 +161,9 @@ async fn selected_room_publishes_from_in_flight_same_room_repair_without_second_
     manager.event_tx = event_tx;
     manager.msg_tx = manager_tx;
     manager.test_session_available = false;
-    // The committed selection hides redacted rows; the resident repair actor
-    // below keeps them so it has a projection and does not hydrate.
-    manager.hide_redacted = true;
+    // The committed selection hides membership notices; the resident repair
+    // actor below keeps them so it has a projection and does not hydrate.
+    manager.show_room_and_member_changes = false;
     let scheduler = manager.account_work.clone();
 
     // A second actor for the same room owns the in-flight repair. It stays out
@@ -232,6 +230,14 @@ async fn selected_room_publishes_from_in_flight_same_room_repair_without_second_
         .await
         .expect("repair actor mailbox");
     armed_rx.await.expect("admission pause armed");
+    // This harness has no room-list service, so the actor's startup live-edge
+    // inspection waits for a checkpoint that never comes. Ending demand clears
+    // that pending trigger exactly as a room switch does.
+    repair_actor
+        .tx
+        .send(TimelineActorMessage::EndGapRepairDemand)
+        .await
+        .expect("repair actor mailbox");
     repair_actor
         .tx
         .send(TimelineActorMessage::BeginGapRepairDemand)
