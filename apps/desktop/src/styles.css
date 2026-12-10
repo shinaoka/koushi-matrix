@@ -3885,7 +3885,7 @@ button:disabled {
   gap: 4px;
   margin-block-end: 3px;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   overflow-wrap: anywhere;
 }
 
@@ -3901,8 +3901,8 @@ button:disabled {
   background: transparent;
   color: var(--brand);
   font: inherit;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
   cursor: pointer;
 }
 
