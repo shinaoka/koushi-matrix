@@ -117,6 +117,7 @@ pub(super) fn scripted_connection(
             snapshot_rx,
             sliding_sync_diagnostics: crate::SlidingSyncDiagnostics::default(),
             next_sequence: AtomicU64::new(1),
+            timeline_sender_hints: Default::default(),
         },
         command_rx,
         event_tx,
@@ -926,6 +927,7 @@ async fn timeline_sender_label_and_reaction_sender_preview_follow_people_facing_
         snapshot_rx,
         sliding_sync_diagnostics: crate::SlidingSyncDiagnostics::default(),
         next_sequence: AtomicU64::new(1),
+        timeline_sender_hints: Default::default(),
     };
     let key = TimelineKey {
         account_key: AccountKey("@me:example.invalid".to_owned()),

@@ -14,7 +14,7 @@ fn fake_rid(sequence: u64) -> RequestId {
         sequence,
     }
 }
-fn timeline_item_fixture(event_id: &str, is_redacted: bool) -> TimelineItem {
+pub(super) fn timeline_item_fixture(event_id: &str, is_redacted: bool) -> TimelineItem {
     TimelineItem {
         request_state: None,
         id: TimelineItemId::Event {
@@ -869,10 +869,12 @@ fn display_labels_updated_event_serializes_and_redacts_debug() {
     let labels = vec![
         TimelineDisplayLabelUpdate {
             user_id: "@alice:example.invalid".to_owned(),
+            room_id: None,
             display_label: "Alice Alias".to_owned(),
         },
         TimelineDisplayLabelUpdate {
             user_id: "@bob:example.invalid".to_owned(),
+            room_id: None,
             display_label: "Bobby".to_owned(),
         },
     ];

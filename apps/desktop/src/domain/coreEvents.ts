@@ -474,6 +474,11 @@ export interface MediaTransferProgress {
 
 export interface TimelineDisplayLabelUpdate {
   user_id: string;
+  /**
+   * #2367: the room this label is resolved for. Absent for an account-wide
+   * entry, which applies to every room's timelines.
+   */
+  room_id?: string | null;
   display_label: string;
 }
 

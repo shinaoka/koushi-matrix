@@ -287,6 +287,9 @@ pub struct CoreConnection {
     /// process-wide diagnostic ring to the runtime it is talking to.
     sliding_sync_diagnostics: crate::SlidingSyncDiagnostics,
     next_sequence: AtomicU64,
+    /// #2367: the per-room SDK sender-name hints of the timeline rows this
+    /// consumer was shown, so a profile-change patch is projected per room.
+    timeline_sender_hints: std::sync::Mutex<crate::event_projection::TimelineSenderHints>,
 }
 
 /// Lightweight command submitter that can be cloned without cloning event or
@@ -353,6 +356,7 @@ impl CoreRuntime {
             snapshot_rx: self.snapshot_rx.clone(),
             sliding_sync_diagnostics: self.sliding_sync_diagnostics.clone(),
             next_sequence: AtomicU64::new(1),
+            timeline_sender_hints: Default::default(),
         }
     }
 }
@@ -1019,6 +1023,7 @@ impl CoreConnection {
                 snapshot_rx,
                 sliding_sync_diagnostics: crate::SlidingSyncDiagnostics::default(),
                 next_sequence: AtomicU64::new(1),
+                timeline_sender_hints: Default::default(),
             },
             CoreConnectionTestControl {
                 command_rx,
@@ -1417,6 +1422,19 @@ impl CoreConnection {
         match &mut event {
             CoreEvent::Timeline(timeline_event) => {
                 let snapshot = self.snapshot_rx.borrow().state.clone();
+                // #2367: record the raw SDK hints before projection replaces
+                // them, and project profile patches per room from that record.
+                let mut hints = self
+                    .timeline_sender_hints
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                hints.observe(timeline_event);
+                if let koushi_protocol::event::TimelineEvent::DisplayLabelsUpdated { labels } =
+                    timeline_event
+                {
+                    hints.project_label_updates(labels, &snapshot);
+                }
+                drop(hints);
                 project_timeline_event_display_labels(timeline_event, &snapshot);
             }
             CoreEvent::Room(room_event) => {

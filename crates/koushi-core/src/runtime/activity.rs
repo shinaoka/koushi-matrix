@@ -399,6 +399,16 @@ impl ActivityProjection {
                 .as_ref()
                 .expect("sanitized activity rows have an event id")
                 .clone();
+            // #2367: the resolver copy of this event inherits the window's
+            // genuine SDK hint, so releasing the window cannot regress it.
+            if let Some(hint) = row.sender_label.as_ref()
+                && let Some(resolver) = self.resolution_rows_by_event_id.get_mut(&event_id)
+                && resolver.room_id == row.room_id
+                && resolver.sender_id == row.sender_id
+                && resolver.sender_label.is_none()
+            {
+                resolver.sender_label = Some(hint.clone());
+            }
             self.canonical_row_ordinals
                 .insert((room_id.clone(), event_id.clone()), ordinal);
             stored_rows.insert(event_id, row);
@@ -444,6 +454,15 @@ impl ActivityProjection {
         }
         row.room_label.clear();
         row.unread = false;
+        // #2367: a cached row keeps only the producer's genuine upstream name
+        // hint; the published label is resolved from it at publication.
+        row.sender_label = match row.sender_id.as_deref() {
+            Some(sender_id) => {
+                koushi_state::genuine_sender_name_hint(sender_id, row.sender_label.as_deref())
+                    .map(str::to_owned)
+            }
+            None => row.sender_label,
+        };
         Some(row)
     }
 
@@ -493,6 +512,17 @@ impl ActivityProjection {
             return;
         }
         let event_id = event_id.clone();
+        let mut row = row;
+        if row.sender_label.is_none() {
+            // #2367: a canonical window already saw this event's SDK sender
+            // profile; the resolver copy keeps that hint past window release.
+            row.sender_label = self
+                .canonical_rows_by_room
+                .get(&row.room_id)
+                .and_then(|rows| rows.get(&event_id))
+                .filter(|canonical| canonical.sender_id == row.sender_id)
+                .and_then(|canonical| canonical.sender_label.clone());
+        }
         self.resolution_rows_by_event_id
             .insert(event_id.clone(), row);
         let ordinal = self.next_ordinal();
@@ -784,7 +814,34 @@ impl ActivityProjection {
             && emitted.own_user_id.as_deref() == own_user_id
             && emitted.recent.iter().all(|row| {
                 self.sender_avatar_is_current(state, own_user_id, row, self.embedded_avatar(row))
+                    && row.sender_label.as_deref()
+                        == published_sender_label_ref(
+                            state,
+                            own_user_id,
+                            &row.room_id,
+                            row.sender_id.as_deref(),
+                            self.embedded_sender_hint(row),
+                        )
             })
+    }
+
+    /// The upstream sender-name hint a recent row was built from (#2367): its
+    /// cached row's hint, else the room's latest displayable event's.
+    fn embedded_sender_hint(&self, row: &ActivityRow) -> Option<&str> {
+        let event_id = row.event_id.as_deref()?;
+        if let Some(cached) = self
+            .canonical_rows_by_room
+            .get(&row.room_id)
+            .and_then(|rows| rows.get(event_id))
+            .or_else(|| self.resolution_rows_by_event_id.get(event_id))
+        {
+            return cached.sender_label.as_deref();
+        }
+        self.room_profiles
+            .get(&row.room_id)
+            .and_then(|profile| profile.latest_display_event.as_ref())
+            .filter(|latest| latest.event_id == event_id)
+            .and_then(|latest| latest.sender_label.as_deref())
     }
 
     /// The avatar copy a recent row was built from: its cached row, else the
@@ -953,8 +1010,17 @@ impl ActivityProjection {
                 row.sender_id.as_deref(),
                 row.sender_avatar.as_ref(),
             );
+            let sender_label = published_sender_label_ref(
+                state,
+                own_user_id,
+                &row.room_id,
+                row.sender_id.as_deref(),
+                row.sender_label.as_deref(),
+            )
+            .map(str::to_owned);
             let row = ActivityRow {
                 room_label: profile.display_label.clone(),
+                sender_label,
                 sender_avatar,
                 context_label: profile.context_label.clone(),
                 unread: false,
@@ -995,7 +1061,14 @@ impl ActivityProjection {
                 latest_event.event_id.clone(),
                 latest_event.sender_id.clone(),
                 profile.display_label.clone(),
-                latest_event.sender_label.clone(),
+                published_sender_label_ref(
+                    state,
+                    own_user_id,
+                    &room.room_id,
+                    latest_event.sender_id.as_deref(),
+                    latest_event.sender_label.as_deref(),
+                )
+                .map(str::to_owned),
                 latest_event.preview.clone(),
                 latest_event.timestamp_ms,
                 false,
@@ -1111,6 +1184,26 @@ impl ActivityProjection {
             .map(|(_, row)| row);
         canonical.chain(resolution)
     }
+}
+
+/// #2367: the one sender-label policy for every Recent row source (resolver,
+/// canonical window, latest-event summary). `hint` is the source's upstream
+/// display-name hint, or `None` when it had none; the label resolves through
+/// the room-aware profile policy with the account-name fallback.
+fn published_sender_label_ref<'a>(
+    state: &'a AppState,
+    own_user_id: Option<&str>,
+    room_id: &str,
+    sender_id: Option<&'a str>,
+    hint: Option<&'a str>,
+) -> Option<&'a str> {
+    koushi_state::resolve_sender_label_ref(
+        &state.profile,
+        Some(room_id),
+        sender_id,
+        hint,
+        own_user_id,
+    )
 }
 
 fn preserve_resolution(
@@ -1243,5 +1336,7 @@ pub(super) fn cap_activity_resolution_requests(
 
 #[cfg(test)]
 mod incremental_tests;
+#[cfg(test)]
+mod sender_label_tests;
 #[cfg(test)]
 mod tests;

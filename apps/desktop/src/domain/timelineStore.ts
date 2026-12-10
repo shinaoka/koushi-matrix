@@ -816,20 +816,43 @@ function applyDisplayPolicyUpdated(
   return _store;
 }
 
+type DisplayLabelPatch = Map<string, string | null>;
+
+/**
+ * #2367: Core projects a profile/alias change per room, because one sender can
+ * carry a different genuine room name in each room. A room-scoped entry
+ * applies only to that room's timelines and wins over an unscoped entry for
+ * the same user; an unscoped entry still applies to every room. The values are
+ * Rust-resolved labels; the store only matches identities.
+ */
 function applyDisplayLabelsUpdated(
   store: TimelineStoreState,
   payload: Extract<TimelineEvent, { DisplayLabelsUpdated: unknown }>["DisplayLabelsUpdated"]
 ): TimelineStoreState {
   if (payload.labels.length === 0 || store.keys.size === 0) return store;
-  const labels = new Map<string, string | null>(
-    payload.labels.map((label) => [
-      label.user_id,
-      label.display_label.trim().length === 0 ? null : label.display_label
-    ])
-  );
+  const unscoped: DisplayLabelPatch = new Map();
+  const scoped = new Map<string, DisplayLabelPatch>();
+  for (const label of payload.labels) {
+    const value = label.display_label.trim().length === 0 ? null : label.display_label;
+    if (label.room_id) {
+      let roomLabels = scoped.get(label.room_id);
+      if (!roomLabels) {
+        roomLabels = new Map();
+        scoped.set(label.room_id, roomLabels);
+      }
+      roomLabels.set(label.user_id, value);
+    } else {
+      unscoped.set(label.user_id, value);
+    }
+  }
   let changed = false;
   const next = new Map<string, TimelineKeyState>();
   for (const [key, state] of store.keys) {
+    const labels = displayLabelsForKey(key, unscoped, scoped);
+    if (labels.size === 0) {
+      next.set(key, state);
+      continue;
+    }
     let itemsChanged = false;
     const items = state.items.map((item) => {
       const updated = applyDisplayLabelUpdateToItem(item, labels);
@@ -842,9 +865,26 @@ function applyDisplayLabelsUpdated(
   return changed ? withKeys(store, next) : store;
 }
 
+function displayLabelsForKey(
+  key: string,
+  unscoped: DisplayLabelPatch,
+  scoped: Map<string, DisplayLabelPatch>
+): DisplayLabelPatch {
+  const roomLabels = scoped.size === 0 ? undefined : scoped.get(timelineKeyIdentityRoomId(key));
+  if (!roomLabels) return unscoped;
+  if (unscoped.size === 0) return roomLabels;
+  return new Map([...unscoped, ...roomLabels]);
+}
+
+/** The room id of a `timelineKeyIdentity` string (`[account, kind, room_id, ...]`). */
+function timelineKeyIdentityRoomId(key: string): string {
+  const parts: unknown = JSON.parse(key);
+  return Array.isArray(parts) && typeof parts[2] === "string" ? parts[2] : "";
+}
+
 function applyDisplayLabelUpdateToItem(
   item: TimelineItem,
-  labels: Map<string, string | null>
+  labels: DisplayLabelPatch
 ): TimelineItem {
   let updated: TimelineItem = item;
 
@@ -876,6 +916,25 @@ function applyDisplayLabelUpdateToItem(
           latest_sender_label: latestSenderLabel
         }
       };
+    }
+  }
+
+  if (updated.reactions?.length) {
+    let reactionsChanged = false;
+    const reactions = updated.reactions.map((reaction) => {
+      let previewChanged = false;
+      const senderPreview = reaction.sender_preview.map((sender) => {
+        const label = labelUpdateFor(sender.user_id, labels);
+        if (label === undefined || sender.display_label === label) return sender;
+        previewChanged = true;
+        return { ...sender, display_label: label };
+      });
+      if (!previewChanged) return reaction;
+      reactionsChanged = true;
+      return { ...reaction, sender_preview: senderPreview };
+    });
+    if (reactionsChanged) {
+      updated = { ...updated, reactions };
     }
   }
 

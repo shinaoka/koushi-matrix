@@ -1718,6 +1718,75 @@ describe("DisplayLabelsUpdated", () => {
     expect(items[0].sender_label).toBeNull();
   });
 
+  test("applies room-scoped labels only to that room's timelines, headers and reactions (#2367)", () => {
+    // One peer with a different genuine room name in each room. Core projects
+    // the profile patch per room; a single unscoped string cannot restore
+    // both names after a local alias is cleared.
+    const peer = "@peer:example.invalid";
+    const roomA = "!room-a:example.invalid";
+    const roomB = "!room-b:example.invalid";
+    const keyA = roomTimelineKey(ACCOUNT_KEY, roomA);
+    const keyB = roomTimelineKey(ACCOUNT_KEY, roomB);
+    const peerItem = (id: string, label: string): TimelineItem => ({
+      ...makeMsg(id, "hello"),
+      sender: peer,
+      sender_label: label,
+      reactions: [
+        {
+          key: "👍",
+          count: 1,
+          reacted_by_me: false,
+          my_reaction_event_id: null,
+          sender_preview: [{ user_id: peer, display_label: label }]
+        }
+      ]
+    });
+    let store = createTimelineStore();
+    store = applyTimelineEvent(store, {
+      InitialItems: {
+        request_id: null,
+        key: keyA,
+        generation: 0,
+        items: [peerItem("$in-a", "Peer in Room A")]
+      }
+    });
+    store = applyTimelineEvent(store, {
+      InitialItems: {
+        request_id: null,
+        key: keyB,
+        generation: 0,
+        items: [peerItem("$in-b", "Peer in Room B")]
+      }
+    });
+    const labelsOf = (key: TimelineKey) => {
+      const [item] = getItems(store, key);
+      return [item.sender_label, item.reactions[0].sender_preview[0].display_label];
+    };
+
+    store = applyTimelineEvent(store, {
+      DisplayLabelsUpdated: {
+        labels: [
+          { user_id: peer, room_id: roomA, display_label: "Local Alias" },
+          { user_id: peer, room_id: roomB, display_label: "Local Alias" }
+        ]
+      }
+    });
+    expect(labelsOf(keyA)).toEqual(["Local Alias", "Local Alias"]);
+    expect(labelsOf(keyB)).toEqual(["Local Alias", "Local Alias"]);
+
+    store = applyTimelineEvent(store, {
+      DisplayLabelsUpdated: {
+        labels: [
+          { user_id: peer, room_id: roomA, display_label: "Peer in Room A" },
+          { user_id: peer, room_id: roomB, display_label: "Peer in Room B" }
+        ]
+      }
+    });
+    expect(labelsOf(keyA)).toEqual(["Peer in Room A", "Peer in Room A"]);
+    expect(labelsOf(keyB)).toEqual(["Peer in Room B", "Peer in Room B"]);
+    expect(getItems(store, keyA)[0].sender).toBe(peer);
+  });
+
 });
 
 describe("DisplayPolicyUpdated", () => {
