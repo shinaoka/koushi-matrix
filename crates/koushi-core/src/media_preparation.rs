@@ -1290,23 +1290,25 @@ fn descriptor_from_image_variant(
 /// "Use original".
 fn original_mime_type(declared_mime: &str, bytes: &[u8]) -> String {
     let declared = declared_mime.trim();
-    let is_generic_or_image = declared.is_empty()
-        || declared.eq_ignore_ascii_case("application/octet-stream")
-        || declared
-            .get(..6)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"));
-    if is_generic_or_image {
-        if let Some(kind) = image_kind(bytes) {
-            return kind.mime_type.to_owned();
-        }
-        if heif_mime_type(bytes) == Some("image/heic") {
-            return "image/heic".to_owned();
-        }
-    }
-    if !declared.is_empty() && !declared.eq_ignore_ascii_case("application/octet-stream") {
+    let is_missing_or_generic =
+        declared.is_empty() || declared.eq_ignore_ascii_case("application/octet-stream");
+    let is_image_declared = declared
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"));
+    if !is_missing_or_generic && !is_image_declared {
         return declared.to_owned();
     }
-    if let Some(mime_type) = heif_mime_type(bytes) {
+    if let Some(kind) = image_kind(bytes) {
+        return kind.mime_type.to_owned();
+    }
+    let detected_heif = heif_mime_type(bytes);
+    if detected_heif == Some("image/heic") {
+        return "image/heic".to_owned();
+    }
+    if !is_missing_or_generic {
+        return declared.to_owned();
+    }
+    if let Some(mime_type) = detected_heif {
         return mime_type.to_owned();
     }
     normalized_mime(declared_mime)

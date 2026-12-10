@@ -246,3 +246,34 @@ fn sniff_mime_type(bytes: &[u8], filename: &str) -> &'static str {
         _ => "application/octet-stream",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::sniff_mime_type;
+
+    #[test]
+    fn sniff_mime_type_returns_image_avif_for_avif_ftyp_headers() {
+        let avif_major = b"\x00\x00\x00\x20ftypavif\x00\x00\x00\x00avifmif1miafMA1B";
+        let avis_major = b"\x00\x00\x00\x20ftypavis\x00\x00\x00\x00avismif1miafMA1B";
+        let mif1_with_avif = b"\x00\x00\x00\x1cftypmif1\x00\x00\x00\x00mif1miafavif";
+        let mif1_with_avis = b"\x00\x00\x00\x1cftypmif1\x00\x00\x00\x00mif1miafavis";
+        let generic_mif1 = b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1miaf";
+
+        for header in [
+            &avif_major[..],
+            &avis_major[..],
+            &mif1_with_avif[..],
+            &mif1_with_avis[..],
+        ] {
+            assert_eq!(sniff_mime_type(header, "attachment.bin"), "image/avif");
+            assert_eq!(sniff_mime_type(header, "photo.heic"), "image/avif");
+        }
+
+        // Generic `mif1` without AVIF brands is not claimed as AVIF here;
+        // HEIF detection happens in media preparation.
+        assert_eq!(
+            sniff_mime_type(generic_mif1, "attachment.bin"),
+            "application/octet-stream"
+        );
+    }
+}
