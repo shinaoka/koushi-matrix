@@ -104,8 +104,11 @@ import { ReactionSenders, type ReactionSenderProfile } from "./ReactionSenders";
 import { TimelineMediaAttachment } from "./TimelineMedia";
 import { mediaViewerEntryFromMedia, type MediaViewerEntry } from "../mediaViewer";
 import {
+  messageBodyAttributes,
+  renderEmotePrefix,
   renderFormattedBody,
-  renderPlainTextBody,
+  renderMessageBody,
+  useSpoilerReveal,
   type OpenMatrixTargetHandler
 } from "./TimelineMessageBody";
 import {
@@ -584,9 +587,7 @@ function TimelineItemRowView({
   const [isForwardMenuOpen, setForwardMenuOpen] = useState(false);
   const forwardMenuItemRef = useRef<HTMLDivElement>(null);
   const forwardMenuListRef = useRef<HTMLDivElement>(null);
-  const [revealedSpoilers, setRevealedSpoilers] = useState<ReadonlySet<string>>(
-    () => new Set()
-  );
+  const spoilerState = useSpoilerReveal();
   const reactionTriggerRef = useRef<HTMLButtonElement>(null);
   // #2111: the fixed list of everyone who reacted with one key. A tooltip
   // vanishes as soon as the pointer moves, so a chip opens this one instead.
@@ -764,17 +765,6 @@ function TimelineItemRowView({
   const closeForwardList = useCallback(() => {
     setForwardMenuOpen(false);
     forwardMenuItemRef.current?.querySelector("button")?.focus();
-  }, []);
-
-  const revealSpoiler = useCallback((spoilerKey: string) => {
-    setRevealedSpoilers((current) => {
-      if (current.has(spoilerKey)) {
-        return current;
-      }
-      const next = new Set(current);
-      next.add(spoilerKey);
-      return next;
-    });
   }, []);
 
   const openEditForm = useCallback(() => {
@@ -1016,7 +1006,6 @@ function TimelineItemRowView({
     threadUnreadCount > 0
       ? t("timeline.threadNotificationCount", { count: threadUnreadCount })
       : "";
-  const spoilerState = { revealed: revealedSpoilers, reveal: revealSpoiler };
   const displayBody = localizedTimelineItemBody(item);
   // #2041: the four profile notices build their sentence around `{sender}`, and
   // the line already shows that name as the profile button, so the sentence is
@@ -1044,47 +1033,15 @@ function TimelineItemRowView({
     (item.display_metadata?.group_position ?? 0) === 0;
   const replyLabel = t("timeline.replyToMessage");
   const replyInThreadLabel = t("timeline.replyInThread");
-  const messageBodyClassName = [
-    "message-body",
-    item.formatted ? "message-formatted-body" : null,
-    messageKind === "emote" ? "message-emote" : null,
-    messageKind === "notice" ? "message-notice" : null
-  ]
-    .filter(Boolean)
-    .join(" ");
-  // #874/#1123: the message's own `m.mentions` decides which text may render as
-  // a pill: the user ids it named, and whether it flagged the whole room.
-  const mentions = {
-    userIds: new Set(item.mentioned_user_ids ?? []),
-    room: item.mentions_room === true
-  };
-  const messageBodyContent = item.formatted
-    ? renderFormattedBody(
-        item.formatted,
-        item.link_ranges ?? [],
-        codeBlockWrap,
-        onCopyText,
-        searchHighlights,
-        spoilerState,
-        onOpenMatrixTarget,
-        mentions
-      )
-    : renderPlainTextBody(
-        noticeBody,
-        item.link_ranges ?? [],
-        item.spoiler_spans,
-        searchHighlights,
-        mentionProfileUsers,
-        spoilerState,
-        onOpenMatrixTarget,
-        mentions
-      );
-  const emotePrefix =
-    messageKind === "emote" ? (
-      <span className="message-emote-prefix" dir="auto">
-        * <span className="message-emote-sender">{senderDisplayLabel}</span>
-      </span>
-    ) : null;
+  const messageBodyContent = renderMessageBody(item, noticeBody, {
+    codeBlockWrap,
+    onCopyText,
+    spoilerState,
+    highlightRanges: searchHighlights,
+    profileUsers: mentionProfileUsers,
+    onOpenMatrixTarget
+  });
+  const emotePrefix = messageKind === "emote" ? renderEmotePrefix(senderDisplayLabel) : null;
   const replyQuote = !isRedacted ? item.reply_quote : null;
   const replyQuoteOpenable = Boolean(
     replyQuote?.can_open && replyQuote.permalink && onOpenReplyQuote
@@ -1246,11 +1203,7 @@ function TimelineItemRowView({
       </div>
     </ImeSafeForm>
   ) : (
-    <div
-      className={messageBodyClassName}
-      dir="auto"
-      data-code-block-wrap={item.formatted && codeBlockWrap ? "true" : undefined}
-    >
+    <div {...messageBodyAttributes(item, codeBlockWrap)}>
       {emotePrefix}
       {messageBodyContent}
       {item.notice_i18n?.replacement_room_id ? (

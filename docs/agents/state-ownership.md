@@ -97,6 +97,13 @@ regression publishes (#1061). Regenerate it with
 `UPDATE_ACTIVITY_RENDERER_GOLDEN=1 cargo test -p koushi-core --lib activity_renderer_states`,
 then follow the same inspect-and-rerun procedure.
 
+A `ComposerPreview` shape change (the `render_composer_preview` command's
+answer, #2341) also affects `apps/desktop/src/domain/composerPreview.generated.json`,
+which `composerPreviewWire.test.ts` compares with literals of the TypeScript
+mirror. Regenerate it with
+`UPDATE_COMPOSER_PREVIEW_GOLDEN=1 cargo test -p koushi-desktop --lib composer_preview_wire_format_matches_checked_in_contract_artifact`,
+then follow the same inspect-and-rerun procedure.
+
 Likewise, rerun the frontend snapshot golden test without `UPDATE_GOLDEN` after
 regeneration. Neither update switch substitutes for checking the intended shape.
 

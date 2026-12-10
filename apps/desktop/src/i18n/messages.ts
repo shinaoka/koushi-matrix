@@ -192,6 +192,10 @@ export type MessageId =
   | "composer.mathMode"
   | "composer.mathModeOff"
   | "composer.mathModeOn"
+  | "composer.preview"
+  | "composer.previewEmpty"
+  | "composer.previewNotAvailable"
+  | "composer.previewFailed"
   | "composer.mention"
   | "composer.inlineMention"
   | "composer.mentionLoading"
@@ -1809,6 +1813,8 @@ export type MessageId =
   | "shortcut.formatItalics"
   | "shortcut.formatLink"
   | "shortcut.formatQuote"
+  | "shortcut.togglePreview"
+  | "shortcut.noteTogglePreviewAdapted"
   | "shortcut.goHome"
   | "shortcut.jumpToFirstMessage"
   | "shortcut.jumpToLatestMessage"
@@ -2631,6 +2637,10 @@ const en: Catalog = {
   "composer.mathMode": "Math",
   "composer.mathModeOff": "Math formatting off",
   "composer.mathModeOn": "Math formatting on",
+  "composer.preview": "Preview",
+  "composer.previewEmpty": "Nothing to preview",
+  "composer.previewNotAvailable": "Commands are not previewed",
+  "composer.previewFailed": "The preview could not be shown",
   "composer.mention": "Mention",
   "composer.inlineMention": "Mention: {label}",
   "composer.mentionLoading": "Loading people…",
@@ -4409,6 +4419,8 @@ const en: Catalog = {
   "shortcut.formatItalics": "Italics",
   "shortcut.formatLink": "Insert link",
   "shortcut.formatQuote": "Quote",
+  "shortcut.togglePreview": "Switch between writing and preview",
+  "shortcut.noteTogglePreviewAdapted": "Element has no Markdown preview; the key follows GitHub's Write/Preview toggle.",
   "shortcut.goHome": "Go home",
   "shortcut.jumpToFirstMessage": "Jump to first message",
   "shortcut.jumpToLatestMessage": "Jump to latest message",
@@ -5127,6 +5139,10 @@ const ja: Catalog = {
   "composer.mathMode": "数式",
   "composer.mathModeOff": "数式モード: OFF",
   "composer.mathModeOn": "数式モード: ON",
+  "composer.preview": "プレビュー",
+  "composer.previewEmpty": "プレビューする内容がありません",
+  "composer.previewNotAvailable": "コマンドはプレビューできません",
+  "composer.previewFailed": "プレビューを表示できませんでした",
   "composer.mention": "メンション",
   "composer.inlineMention": "メンション: {label}",
   "composer.mentionLoading": "メンバーを読み込み中…",
@@ -6894,6 +6910,8 @@ const ja: Catalog = {
   "shortcut.formatItalics": "斜体",
   "shortcut.formatLink": "リンクを挿入",
   "shortcut.formatQuote": "引用",
+  "shortcut.togglePreview": "編集とプレビューの切り替え",
+  "shortcut.noteTogglePreviewAdapted": "Elementには Markdown プレビューがないため、GitHub の Write/Preview 切り替えと同じキーにしています。",
   "shortcut.goHome": "ホームへ移動",
   "shortcut.jumpToFirstMessage": "最初のメッセージへ移動",
   "shortcut.jumpToLatestMessage": "最新メッセージへ移動",

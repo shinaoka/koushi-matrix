@@ -913,6 +913,47 @@ impl fmt::Debug for TimelineLinkRange {
             .finish()
     }
 }
+/// #2341: a composer draft as the timeline will draw it once sent.
+///
+/// Core builds the event content with the send path's own builder and projects
+/// it with the timeline's own message projection, so the fields are exactly the
+/// body-rendering fields of the sent message's `TimelineItem`.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ComposerPreview {
+    /// Nothing would be sent.
+    Empty,
+    /// The draft sends as this message.
+    Message {
+        body: Option<String>,
+        message_kind: TimelineMessageKind,
+        spoiler_spans: Vec<TimelineSpoilerSpan>,
+        formatted: Option<TimelineFormattedBody>,
+        link_ranges: Vec<TimelineLinkRange>,
+        mentioned_user_ids: Vec<String>,
+        mentions_room: bool,
+    },
+    /// The draft is a command (`/join`, `/invite`, ...), not a message.
+    NotPreviewable,
+}
+impl fmt::Debug for ComposerPreview {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => formatter.write_str("Empty"),
+            Self::Message {
+                message_kind,
+                formatted,
+                ..
+            } => formatter
+                .debug_struct("Message")
+                .field("message_kind", message_kind)
+                .field("body", &"MessageBody(..)")
+                .field("formatted", &formatted.is_some())
+                .finish_non_exhaustive(),
+            Self::NotPreviewable => formatter.write_str("NotPreviewable"),
+        }
+    }
+}
 /// Timeline item DTO. Phase 5 concretizes content kinds from the SDK
 /// projection; the identity contract is stable from Phase 1.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

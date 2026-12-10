@@ -296,6 +296,25 @@ export interface TimelineLinkRange {
   end_utf16: number;
 }
 
+/**
+ * #2341: mirror of `koushi_protocol::event::ComposerPreview`, a composer draft
+ * as the timeline will draw it once sent. The `message` fields are the sent
+ * message's own body-rendering fields.
+ */
+export type ComposerPreview =
+  | { kind: "empty" }
+  | { kind: "notPreviewable" }
+  | {
+      kind: "message";
+      body: string | null;
+      message_kind: TimelineMessageKind;
+      spoiler_spans: TimelineSpoilerSpan[];
+      formatted: TimelineFormattedBody | null;
+      link_ranges: TimelineLinkRange[];
+      mentioned_user_ids: string[];
+      mentions_room: boolean;
+    };
+
 export type TimelineNoticeI18nKey =
   | "timeline.notice.roomCreate"
   | "timeline.notice.roomPowerLevels"

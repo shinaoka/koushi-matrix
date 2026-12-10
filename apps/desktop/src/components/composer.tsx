@@ -7,6 +7,7 @@ import {
   type RefObject,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useRef,
@@ -18,6 +19,7 @@ import {
   Bot,
   Clock3,
   Code2,
+  Eye,
   Italic,
   Link2,
   List,
@@ -47,6 +49,7 @@ import {
   IS_MAC_PLATFORM,
   applyMacEmacsAction,
   composerKeyEventFromDom,
+  isComposerCommandModifier,
   macEmacsActionFromEvent,
   shouldLetNativeImeHandleComposerKeyEvent,
   shouldResolveComposerKeyEvent
@@ -80,6 +83,11 @@ import { EntityAvatar } from "./Shell";
 import { useOutsidePressDismissal } from "./popupDismissal";
 import { Tooltip } from "./Tooltip";
 import { useStableEvent } from "./useStableEvent";
+import {
+  ComposerPreviewPane,
+  ComposerPreviewRendererContext,
+  isComposerPreviewToggleKey
+} from "./ComposerPreviewPane";
 import {
   attachmentPasteNeedsNativeImageRead,
   attachmentTransferHasFiles,
@@ -266,6 +274,18 @@ export const Composer = memo(function Composer({
   const [activeMentionIndex, setActiveMentionIndex] = useState(0);
   const [dismissedMentionKey, setDismissedMentionKey] = useState<string | null>(null);
   const [fileDragActive, setFileDragActive] = useState(false);
+  // #2341: the host supplies Core's renderer; without one there is no Preview.
+  const renderPreview = useContext(ComposerPreviewRendererContext) ?? undefined;
+  // #2341: presentation only. The editor stays mounted (hidden) while the
+  // preview shows, so the DOM-owned draft, its selection and IME state survive.
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const previewAvailable = renderPreview !== undefined && !editorOnly;
+  const previewing = previewOpen && previewAvailable;
+  const canInsert = canEdit && !previewing;
+  // #2341: the preview hides the editor, so the picker has nowhere to insert.
+  useEffect(() => {
+    if (previewing) closeEmojiPicker();
+  }, [previewing, closeEmojiPicker]);
   // A surface that hosts the editor (the upload staging dialog) owns the
   // decision of when its editor takes focus, so it can hand in its own handle
   // instead of the composer keeping the only reference.
@@ -289,6 +309,8 @@ export const Composer = memo(function Composer({
     documentEpochRef.current += 1;
     // A different draft must never reuse a selection captured for the old one.
     emojiInsertionSelectionRef.current = null;
+    // #2341: another room's draft opens for writing, not in a preview.
+    setPreviewOpen(false);
   }
   const localValue = plainBodyFromDocument(localDocument);
   const mentionQueryText = localDocument.inlines
@@ -306,8 +328,8 @@ export const Composer = memo(function Composer({
       : mentionCandidates;
   const autocompleteOpen =
     // #1941: a draft saved with an unfinished `@query` must not offer mention
-    // rows the locked composer cannot insert.
-    canEdit &&
+    // rows the locked composer cannot insert. #2341: nor while previewing.
+    canInsert &&
     activeMention !== null &&
     activeMentionKey !== dismissedMentionKey &&
     (activeMentionSuggestions.length > 0 || mentionCandidatesLoading);
@@ -458,6 +480,18 @@ export const Composer = memo(function Composer({
     event.preventDefault();
   }
 
+  /** #2341: back to the same draft, with the caret where it was. */
+  function closePreview() {
+    setPreviewOpen(false);
+    const selection = documentSelection;
+    requestAnimationFrame(() => {
+      const handle = editorRef.current;
+      if (!handle) return;
+      handle.focus();
+      handle.setSelection(selection);
+    });
+  }
+
   function appendSubmitDiagnostic(stage: string, details: string) {
     onDiagnosticLogEntry?.({
       timestampMs: Date.now(),
@@ -490,6 +524,8 @@ export const Composer = memo(function Composer({
       return;
     }
     appendSubmitDiagnostic("handoff", `trigger=${trigger} target=text`);
+    // #2341: as on GitHub, sending returns the composer to writing.
+    setPreviewOpen(false);
     void Promise.resolve(onSend(intentDocument)).then(
       () => appendSubmitDiagnostic("callback_settled", `trigger=${trigger} outcome=resolved`),
       () => appendSubmitDiagnostic("callback_settled", `trigger=${trigger} outcome=rejected`)
@@ -728,11 +764,19 @@ export const Composer = memo(function Composer({
     ) {
       return;
     }
+    // #2341: a scheduled send leaves the preview the way a send does.
+    setPreviewOpen(false);
     await onScheduleSend?.(sendAtMs, localDocument);
     setScheduleOpen(false);
   }
 
   function onComposerKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    // #2341: from the draft to its preview; the preview handles the way back.
+    if (previewAvailable && isComposerPreviewToggleKey(event)) {
+      event.preventDefault();
+      setPreviewOpen(true);
+      return;
+    }
     if (IS_MAC_PLATFORM && !event.nativeEvent.isComposing) {
       const emacsAction = macEmacsActionFromEvent(event);
       if (emacsAction !== null) {
@@ -776,16 +820,10 @@ export const Composer = memo(function Composer({
         return;
       }
     }
-    // #1949: the toolbar's Bold and Italic. Ctrl is AppKit's text-editing modifier
-    // on macOS (see `shortcutIdForKeyboardEvent`), so the format modifier is Cmd
-    // there and Ctrl elsewhere; a composition owns the keyboard and the lock owns
-    // the write path, so neither reaches the document.
-    if (
-      canEdit &&
-      !event.nativeEvent.isComposing &&
-      !event.altKey &&
-      (IS_MAC_PLATFORM ? event.metaKey && !event.ctrlKey : event.ctrlKey)
-    ) {
+    // #1949: the toolbar's Bold and Italic, on the composer's command modifier;
+    // a composition owns the keyboard and the lock owns the write path, so
+    // neither reaches the document.
+    if (canEdit && !event.nativeEvent.isComposing && isComposerCommandModifier(event)) {
       // #2005: Element binds Quote to Cmd/Ctrl+Shift+>.
       if (event.shiftKey && event.key === ">") {
         event.preventDefault();
@@ -930,7 +968,7 @@ export const Composer = memo(function Composer({
             aria-label={t("composer.emoji")}
             aria-expanded={emojiPickerOpen}
             aria-haspopup="dialog"
-            disabled={!canEdit}
+            disabled={!canInsert}
             onClick={toggleEmojiPicker}
             {...tooltipProps}
           >
@@ -991,7 +1029,7 @@ export const Composer = memo(function Composer({
             className="icon-button"
             type="button"
             aria-label={t("composer.mention")}
-            disabled={!canEdit}
+            disabled={!canInsert}
             onMouseDown={keepComposerFocus}
             onClick={insertMentionTrigger}
             {...tooltipProps}
@@ -1149,7 +1187,7 @@ export const Composer = memo(function Composer({
               className="icon-button"
               type="button"
               aria-label={t("composer.bold")}
-              disabled={!canEdit}
+              disabled={!canInsert}
               onMouseDown={keepComposerFocus}
               onClick={() => applyInlineFormat("bold")}
               {...tooltipProps}
@@ -1164,7 +1202,7 @@ export const Composer = memo(function Composer({
               className="icon-button"
               type="button"
               aria-label={t("composer.italic")}
-              disabled={!canEdit}
+              disabled={!canInsert}
               onMouseDown={keepComposerFocus}
               onClick={() => applyInlineFormat("italic")}
               {...tooltipProps}
@@ -1179,7 +1217,7 @@ export const Composer = memo(function Composer({
               className="icon-button"
               type="button"
               aria-label={t("composer.link")}
-              disabled={!canEdit}
+              disabled={!canInsert}
               onMouseDown={keepComposerFocus}
               onClick={applyLinkMarkdown}
               {...tooltipProps}
@@ -1194,7 +1232,7 @@ export const Composer = memo(function Composer({
               className="icon-button"
               type="button"
               aria-label={t("composer.list")}
-              disabled={!canEdit}
+              disabled={!canInsert}
               onMouseDown={keepComposerFocus}
               onClick={() => applyBlockPrefix("- ", isListLine)}
               {...tooltipProps}
@@ -1209,7 +1247,7 @@ export const Composer = memo(function Composer({
               className="icon-button"
               type="button"
               aria-label={t("composer.quote")}
-              disabled={!canEdit}
+              disabled={!canInsert}
               onMouseDown={keepComposerFocus}
               onClick={() => applyBlockPrefix("> ", isQuoteLine)}
               {...tooltipProps}
@@ -1224,7 +1262,7 @@ export const Composer = memo(function Composer({
               className="icon-button"
               type="button"
               aria-label={t("composer.code")}
-              disabled={!canEdit}
+              disabled={!canInsert}
               onMouseDown={keepComposerFocus}
               onClick={() => applyInlineMarkdown("`", "`", "code")}
               {...tooltipProps}
@@ -1280,6 +1318,19 @@ export const Composer = memo(function Composer({
             </button>
           )}
         </Tooltip>
+        {previewAvailable ? (
+          <button
+            className="composer-preview-toggle"
+            type="button"
+            aria-pressed={previewing}
+            aria-keyshortcuts={IS_MAC_PLATFORM ? "Meta+Shift+P" : "Control+Shift+P"}
+            onMouseDown={keepComposerFocus}
+            onClick={() => (previewing ? closePreview() : setPreviewOpen(true))}
+          >
+            <Eye size={ICON_SIZE.input} aria-hidden="true" />
+            <span>{t("composer.preview")}</span>
+          </button>
+        ) : null}
       </div>
       <MentionAutocomplete
         open={autocompleteOpen}
@@ -1293,8 +1344,17 @@ export const Composer = memo(function Composer({
         onAccept={acceptMention}
         onMouseDown={keepComposerFocus}
       />
+      {previewing && renderPreview ? (
+        <ComposerPreviewPane
+          document={localDocument}
+          renderKey={mathModeEnabled ? "math" : "plain"}
+          renderPreview={renderPreview}
+          onExit={closePreview}
+        />
+      ) : null}
       <ImeInlineMentionEditor
         ref={editorRef}
+        hidden={previewing}
         aria-label={ariaLabel}
         className="composer-inline-editor"
         data-placeholder={placeholder ?? t("composer.placeholder", { roomName })}
