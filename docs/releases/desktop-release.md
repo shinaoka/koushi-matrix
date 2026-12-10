@@ -88,7 +88,7 @@ Claude Code and OpenCode have equivalent discovery entry points under
   and the DMG script fails if either is missing. A future Windows `--signed-input` flow must sign
   `koushi-mcp.exe` and `koushi.exe` as well as `koushi-desktop.exe`; the `--bundle-only` stage
   requires both executables staged by the build stage.
-- The Linux x64 AppImage, deb, and RPM packages are unsigned; users verify
+- The Linux x64 AppImage, deb, RPM, and pacman packages are unsigned; users verify
   the adjacent SHA-256 files. Credentials use the freedesktop Secret Service
   (GNOME Keyring / KWallet) via the `koushi-desktop` service.
 - High or critical npm vulnerabilities stop the release.
@@ -119,8 +119,11 @@ directly, not a legacy ZIP. Updater signing is distinct from Authenticode:
 Both `latest.json` and `latest-beta.json` contain `darwin-aarch64` and
 `windows-x86_64`; the moving beta Release carries both platform assets.
 
-Distribution packagers who repackage the Linux artifacts (for example an AUR
-package built from the `.deb`) install the empty marker file
+The pacman package (`Koushi-linux-x64-pacman.tar.gz` with its generated
+`Koushi-linux-x64.PKGBUILD` and `.SRCINFO`) ships this marker itself, from
+`apps/desktop/src-tauri/packaging/package-managed`. Distribution packagers who
+repackage the other Linux artifacts (for example an AUR package built from the
+`.deb`) install the empty marker file
 `/usr/share/koushi-desktop/package-managed`. With the marker present the update
 adapter reports `unsupported` with reason `package_managed`, selects no install
 backend, makes no update request, and never spawns `pkexec`, `sudo`, `dpkg`, or
@@ -188,7 +191,9 @@ The workflow:
 5. verifies both apps' signatures, notarization tickets, stapling, and
    Gatekeeper trust;
 6. builds the unsigned Windows x64 NSIS trial installer;
-7. builds the unsigned Linux x64 AppImage, deb, and RPM packages;
+7. builds the unsigned Linux x64 AppImage, deb, RPM, and pacman packages; the
+   pacman archive ships with the `PKGBUILD` and `.SRCINFO` generated for it,
+   which download the archive from the release tag and pin its sha512;
 8. creates SHA-256 files for every installer and updater archive;
 9. creates `latest.json` from the verified archive signature;
 10. creates `latest-beta.json` and updates the moving `latest-beta` Release
@@ -236,6 +241,9 @@ file:
 - `Koushi-linux-x64.AppImage`
 - `Koushi-linux-x64.deb`
 - `Koushi-linux-x64.rpm`
+- `Koushi-linux-x64-pacman.tar.gz`
+- `Koushi-linux-x64.PKGBUILD`
+- `Koushi-linux-x64.SRCINFO`
 
 Stable download links:
 
