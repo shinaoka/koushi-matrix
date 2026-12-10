@@ -3224,4 +3224,134 @@ function modelledExtent(timeline: HTMLElement): number {
     expect(timelineTotalHeight()).toBe(totalBeforeEdit + (EDITED_HEIGHT - ROW_HEIGHT));
   });
 
+  it("re-emits viewport observation when timeline generation or actorGeneration restarts with the same displayWindow revision", async () => {
+    let listener: ((payload: CoreEventPayload) => void) | null = null;
+    const observeViewport = vi.fn().mockResolvedValue(undefined);
+    const transport = baseTransport({
+      observeViewport,
+      listenCoreEvents(nextListener) {
+        listener = nextListener;
+        return () => undefined;
+      }
+    });
+    const scrollContainerRef: { current: HTMLElement | null } = { current: null };
+    mockTimelineRects(
+      {
+        "$row0": { top: 0, height: 60 },
+        "$row1": { top: 60, height: 60 }
+      },
+      { top: 0, height: 600 },
+      scrollContainerRef
+    );
+    render(
+      <TimelineView
+        timelineKey={KEY}
+        roomId="!room:example.invalid"
+        transport={transport}
+        onReply={vi.fn()}
+        listRefCallback={(element) => {
+          scrollContainerRef.current =
+            element?.closest<HTMLElement>("[data-testid=timeline-view]") ?? null;
+        }}
+      />
+    );
+    const timeline = screen.getByTestId("timeline-view");
+    Object.defineProperties(timeline, {
+      scrollHeight: { value: 120, writable: true, configurable: true },
+      clientHeight: { value: 600, configurable: true },
+      scrollTop: { value: 0, writable: true, configurable: true }
+    });
+    const items = [message("$row0", "first"), message("$row1", "second")];
+    act(() => {
+      listener?.({
+        kind: "Timeline",
+        event: {
+          InitialItems: {
+            request_id: null,
+            key: KEY,
+            actor_generation: 1,
+            generation: 1,
+            items
+          }
+        }
+      });
+      listener?.({
+        kind: "Timeline",
+        event: {
+          NavigationUpdated: {
+            key: KEY,
+            snapshot: {
+              display_window: {
+                revision: 0,
+                first_event_id: "$row0",
+                last_event_id: "$row1",
+                reaches_live_end: true
+              },
+              read_marker_event_id: null,
+              read_marker_display_event_id: null,
+              first_unread_event_id: null,
+              first_unread_display_event_id: null,
+              unread_event_count: 0,
+              unread_position: "none",
+              newer_event_count: 0,
+              can_jump_to_bottom: false,
+              local_viewed_event_id: null,
+              server_confirmed_read_event_id: null,
+              read_state_sync: "notRequested"
+            }
+          }
+        }
+      });
+    });
+    await waitFor(() => {
+      expect(observeViewport).toHaveBeenCalledTimes(1);
+    });
+
+    // Actor restarts with a new actor_generation (2) while display_window.revision resets to 0.
+    act(() => {
+      listener?.({
+        kind: "Timeline",
+        event: {
+          InitialItems: {
+            request_id: null,
+            key: KEY,
+            actor_generation: 2,
+            generation: 2,
+            items
+          }
+        }
+      });
+      listener?.({
+        kind: "Timeline",
+        event: {
+          NavigationUpdated: {
+            key: KEY,
+            snapshot: {
+              display_window: {
+                revision: 0,
+                first_event_id: "$row0",
+                last_event_id: "$row1",
+                reaches_live_end: true
+              },
+              read_marker_event_id: null,
+              read_marker_display_event_id: null,
+              first_unread_event_id: null,
+              first_unread_display_event_id: null,
+              unread_event_count: 0,
+              unread_position: "none",
+              newer_event_count: 0,
+              can_jump_to_bottom: false,
+              local_viewed_event_id: null,
+              server_confirmed_read_event_id: null,
+              read_state_sync: "notRequested"
+            }
+          }
+        }
+      });
+    });
+    await waitFor(() => {
+      expect(observeViewport).toHaveBeenCalledTimes(2);
+    });
+  });
+
 });

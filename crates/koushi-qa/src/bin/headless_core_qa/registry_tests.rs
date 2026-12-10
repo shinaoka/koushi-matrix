@@ -1309,3 +1309,10 @@ fn coverage_pins_the_runner_sdk_skip_and_core_guards() {
         assert!(!scenario.coverage().requires_core(), "{name}");
     }
 }
+
+#[test]
+fn thread_room_read_final_tokens_include_thread_room_read_and_badge_cleared() {
+    let tokens = final_tokens_for_scenario(QaScenario::ThreadRoomRead);
+    assert!(tokens.contains(&"thread_room_read=ok"));
+    assert!(tokens.contains(&"thread_room_badge_cleared=ok"));
+}
