@@ -31,10 +31,8 @@ pub(crate) const THREAD_SUMMARY_PROJECTION_MAX_ROOTS: usize = 120;
 const THREADS_LIST_SHUTDOWN_SEND_TIMEOUT: Duration = Duration::from_secs(1);
 const THREADS_LIST_SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Exact reply activity that requires a root outside the Room timeline's
-/// canonical window. It is intentionally independent of `ThreadsListState`:
-/// the side-panel service can be closed or paginated without affecting this
-/// bounded room-timeline projection path.
+/// Exact reply activity for a thread aggregate, including when the root is
+/// outside the canonical window or its pane is closed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ThreadRootProjectionActivity {
     pub room_id: String,
@@ -42,7 +40,7 @@ pub struct ThreadRootProjectionActivity {
     pub activity_event_id: String,
     pub activity_timestamp_ms: Option<u64>,
     /// Live reply metadata is authoritative over a potentially stale bundled
-    /// root summary when rendering the moved root's thread preview.
+    /// root summary when rendering its thread preview.
     pub activity_sender: Option<String>,
     pub activity_sender_label: Option<String>,
     pub activity_body_preview: Option<String>,
@@ -153,6 +151,10 @@ pub(crate) struct ThreadRootProjectionRecord {
     aggregate_failure: Option<OperationFailureKind>,
     live_activity_floor: Option<LiveActivityFloor>,
     pending_rollback: Option<AuthoritativeThreadAggregate>,
+    /// The latest identity actually supplied by the SDK, before the display
+    /// aggregate merges provisional activity from a bounded room window.
+    sdk_latest_reply: Option<String>,
+    acknowledged_room_reply: Option<String>,
     invalidated_activity: Option<(String, Option<u64>)>,
     /// #2239: the newest cached `m.replace` for this root at the time
     /// `root_item` was built (`None` when the cache held none). A later refresh
@@ -165,38 +167,11 @@ pub(crate) struct ThreadRootProjectionRecord {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ThreadRootDisplayData {
     pub root_event_id: String,
-    /// #1259: the SDK thread cache's unread value for this root, filled by
-    /// [`ThreadRootProjectionService::display_data_for_room`].
     pub unread: u32,
-    pub activity_event_id: String,
-    pub activity_timestamp_ms: Option<u64>,
-    pub item: Option<TimelineItem>,
     pub aggregate: AuthoritativeThreadAggregate,
-    pub pending: bool,
-    pub failure_kind: Option<OperationFailureKind>,
 }
 
 impl ThreadRootProjectionRecord {
-    pub(crate) fn display_data(&self) -> ThreadRootDisplayData {
-        ThreadRootDisplayData {
-            root_event_id: self.activity.root_event_id.clone(),
-            unread: 0,
-            activity_event_id: self.activity.activity_event_id.clone(),
-            activity_timestamp_ms: self.activity.activity_timestamp_ms,
-            item: self.root_item.clone(),
-            aggregate: effective_aggregate(self),
-            // Summary refreshes must not replace an accepted root body with
-            // a hydration placeholder. Keep operation status on the record;
-            // only roots without content need a loading/error display row.
-            pending: self.root_item.is_none() && self.is_pending(),
-            failure_kind: if self.root_item.is_none() {
-                self.failure_kind()
-            } else {
-                None
-            },
-        }
-    }
-
     pub(crate) fn item(&self) -> Option<&TimelineItem> {
         self.root_item.as_ref()
     }
@@ -541,6 +516,7 @@ impl ThreadRootProjectionService {
             if record.retired {
                 return;
             }
+            record.sdk_latest_reply = aggregate.latest_event_id.clone();
             record.root_item = Some(item.clone());
             if aggregate.reply_count < effective_aggregate(record).reply_count {
                 // Bundled roots are provisional: an edit can expose its
@@ -566,6 +542,8 @@ impl ThreadRootProjectionService {
         self.attempts.insert(
             key,
             ThreadRootProjectionRecord {
+                sdk_latest_reply: aggregate.latest_event_id.clone(),
+                acknowledged_room_reply: None,
                 activity,
                 aggregate,
                 activity_revision: 1,
@@ -645,6 +623,8 @@ impl ThreadRootProjectionService {
         self.attempts.insert(
             key,
             ThreadRootProjectionRecord {
+                sdk_latest_reply: None,
+                acknowledged_room_reply: None,
                 activity: activity.clone(),
                 aggregate: AuthoritativeThreadAggregate::default(),
                 activity_revision: 1,
@@ -1013,6 +993,42 @@ impl ThreadRootProjectionService {
         true
     }
 
+    pub(crate) fn can_observe_latest_reply(&self, room_id: &str, root: &str, event: &str) -> bool {
+        self.attempts
+            .get(&(room_id.to_owned(), root.to_owned()))
+            .is_some_and(|record| {
+                !record.retired
+                    && record.sdk_latest_reply.as_deref() == Some(event)
+                    && record.acknowledged_room_reply.as_deref() != Some(event)
+                    && record
+                        .invalidated_activity
+                        .as_ref()
+                        .is_none_or(|(id, _)| id != event)
+                    && record
+                        .live_activity_floor
+                        .as_ref()
+                        .map_or(record.aggregate.latest_event_id.as_deref(), |floor| {
+                            Some(floor.activity.activity_event_id.as_str())
+                        })
+                        == Some(event)
+            })
+    }
+
+    pub(crate) fn acknowledged_thread_reply(&self, room: &str, root: &str) -> Option<&str> {
+        self.attempts.get(&(room.to_owned(), root.to_owned()))
+            .and_then(|record| record.acknowledged_room_reply.as_deref())
+    }
+
+    pub(crate) fn acknowledge_thread_reply(&mut self, room_id: &str, root: &str, event: &str) {
+        if let Some(record) = self
+            .attempts
+            .get_mut(&(room_id.to_owned(), root.to_owned()))
+            && record.sdk_latest_reply.as_deref() == Some(event)
+        {
+            record.acknowledged_room_reply = Some(event.to_owned());
+        }
+    }
+
     pub(crate) fn current_aggregate(
         &self,
         room_id: &str,
@@ -1067,34 +1083,31 @@ impl ThreadRootProjectionService {
     }
 
     pub(crate) fn display_data_for_room(&self, room_id: &str) -> Vec<ThreadRootDisplayData> {
-        let mut roots = self
-            .attempts
+        self.attempts
             .iter()
             .filter(|&((entry_room_id, _), record)| entry_room_id == room_id && !record.retired)
-            .map(|((_entry_room_id, _), record)| record.display_data())
-            .collect::<Vec<_>>();
-        roots.sort_by(|left, right| left.root_event_id.cmp(&right.root_event_id));
-        for root in roots.iter_mut() {
-            root.unread = self.thread_unread_for(room_id, &root.root_event_id).unread;
-        }
-        roots
+            .map(|((_, root_event_id), record)| ThreadRootDisplayData {
+                root_event_id: root_event_id.clone(),
+                unread: self.thread_unread_for(room_id, root_event_id).unread,
+                aggregate: effective_aggregate(record),
+            })
+            .collect()
     }
 
-    pub(crate) fn display_data_at_revision(
+    pub(crate) fn has_display_revision(
         &self,
         room_id: &str,
         root_event_id: &str,
         activity_revision: u64,
         summary_revision: u64,
-    ) -> Option<ThreadRootDisplayData> {
+    ) -> bool {
         self.attempts
             .get(&(room_id.to_owned(), root_event_id.to_owned()))
-            .filter(|record| {
+            .is_some_and(|record| {
                 !record.retired
                     && record.activity_revision == activity_revision
                     && record.summary_revision == summary_revision
             })
-            .map(ThreadRootProjectionRecord::display_data)
     }
 
     pub(crate) fn active_activities(
@@ -1251,6 +1264,9 @@ fn merge_aggregate(
     candidate: AuthoritativeThreadAggregate,
     force_disappearance: bool,
 ) -> &'static str {
+    record
+        .sdk_latest_reply
+        .clone_from(&candidate.latest_event_id);
     let rollback_confirmed = record.pending_rollback.take().is_some_and(|pending| {
         pending.reply_count == candidate.reply_count
             && pending.latest_event_id == candidate.latest_event_id

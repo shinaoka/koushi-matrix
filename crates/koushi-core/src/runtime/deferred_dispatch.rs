@@ -165,7 +165,6 @@ fn crawler_dispatch_of_message(message: AccountMessage) -> CrawlerDispatch {
 enum SettingsPolicyMessage {
     ReadReceipts(bool),
     Display {
-        thread_root_order: koushi_state::TimelineThreadRootOrder,
         hide_redacted: bool,
         show_room_and_member_changes: bool,
     },
@@ -183,11 +182,9 @@ impl SettingsPolicyMessage {
                 AccountMessage::ReadStatePolicyChanged { send_read_receipts }
             }
             Self::Display {
-                thread_root_order,
                 hide_redacted,
                 show_room_and_member_changes,
             } => AccountMessage::DisplayPolicyChanged {
-                thread_root_order,
                 hide_redacted,
                 show_room_and_member_changes,
             },
@@ -309,7 +306,6 @@ impl AppActor {
         let mut messages = std::collections::VecDeque::from([
             SettingsPolicyMessage::ReadReceipts(values.notifications.send_read_receipts),
             SettingsPolicyMessage::Display {
-                thread_root_order: values.timeline.thread_root_order,
                 hide_redacted: values.display.hide_redacted,
                 show_room_and_member_changes: values.display.show_room_and_member_changes,
             },

@@ -59,11 +59,7 @@ export function projectionStructureChanged(
   return previous.signature !== next.signature || previous.chromeSignature !== next.chromeSignature;
 }
 
-/**
- * Pick only ordinary rows that survive a projection change with both
- * identities intact. Thread-root rows are intentionally excluded even when
- * their row id survives: their visual placement is the mutation in progress.
- */
+/** Rows which survive a projection change with their event identities intact. */
 export function stableProjectionAnchorRowIds(
   previousRows: readonly TimelineDisplayRow[],
   nextRows: readonly TimelineDisplayRow[]
@@ -74,8 +70,6 @@ export function stableProjectionAnchorRowIds(
     const next = nextByRowId.get(previous.row_id);
     if (
       next === undefined ||
-      previous.kind === "threadRoot" ||
-      next.kind === "threadRoot" ||
       previous.content_event_id !== next.content_event_id ||
       previous.activity_event_id !== next.activity_event_id
     ) {

@@ -1,13 +1,4 @@
-//! #1783: a reader whose receipt sits on a thread reply must still show in the
-//! main pane once the thread root is drawn at that reply.
-//!
-//! The room timeline keeps thread replies (`hide_threaded_events: false`), so
-//! the SDK places an unthreaded `m.read` on the reply event itself. Under
-//! `LatestReply` ordering the display projection hides that reply and draws the
-//! root at its position. The renderer reads a row's readers from the Main
-//! receipt scope under the row's `content_event_id`, which for a moved root is
-//! the root event, so the reader must be published there. The root event is
-//! covered both inside the bounded window and outside it (#1657).
+//! A main-scope receipt on a reply belongs to its own visible row.
 
 use std::{sync::Arc, time::Duration};
 
@@ -68,15 +59,16 @@ fn apply(items: &mut Vec<TimelineItem>, event: &CoreEvent) {
     }
 }
 
-/// The rendered row whose content is `root` and whose activity is `activity`.
-fn moved_root_row<'a>(
+/// The visible reply in the named thread.
+fn reply_row<'a>(
     items: &'a [TimelineItem],
     root: &str,
     activity: &str,
 ) -> Option<&'a TimelineItem> {
     items.iter().filter(|item| !item.is_hidden).find(|item| {
         item.display_metadata.as_ref().is_some_and(|metadata| {
-            metadata.content_event_id.as_deref() == Some(root)
+            item.thread_root.as_deref() == Some(root)
+                && metadata.content_event_id.as_deref() == Some(activity)
                 && metadata.activity_event_id.as_deref() == Some(activity)
         })
     })
@@ -122,8 +114,7 @@ struct ActorFixture {
     actions: mpsc::UnboundedReceiver<AppAction>,
 }
 
-/// A room actor under `LatestReply` ordering, the setting that moves a thread
-/// root to its latest reply.
+/// A room actor with the production room projection.
 async fn spawn_room_actor(
     client: &matrix_sdk::Client,
     room: &matrix_sdk::Room,
@@ -180,7 +171,6 @@ async fn spawn_room_actor(
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         manager.thread_root_projection_service.clone(),
-        koushi_state::TimelineThreadRootOrder::LatestReply,
         false,
         true,
         manager.timeline_actor_generations.clone(),
@@ -202,7 +192,7 @@ async fn spawn_room_actor(
 
 /// Absorbs actor events into the local display mirror until the root is drawn
 /// at `activity`.
-async fn wait_for_moved_root_row(
+async fn wait_for_reply_row(
     events: &mut broadcast::Receiver<CoreEvent>,
     items: &mut Vec<TimelineItem>,
     root: &str,
@@ -212,7 +202,7 @@ async fn wait_for_moved_root_row(
         loop {
             let event = events.recv().await.expect("actor event stream");
             apply(items, &event);
-            if moved_root_row(items, root, activity).is_some() {
+            if reply_row(items, root, activity).is_some() {
                 break;
             }
         }
@@ -220,7 +210,7 @@ async fn wait_for_moved_root_row(
     .await
     .unwrap_or_else(|_| {
         panic!(
-            "#1783 precondition: the root must be drawn at its latest reply; rows {:?}",
+            "#1783 precondition: the reply must occupy its own row; rows {:?}",
             items
                 .iter()
                 .filter(|item| !item.is_hidden)
@@ -285,9 +275,7 @@ fn with_unthreaded_receipt(
     )
 }
 
-/// The moved root row is the only row that publishes these readers, under the
-/// content event id the renderer looks up.
-fn assert_moved_root_row_publishes(
+fn assert_reply_row_publishes(
     items: &[TimelineItem],
     state: &AppState,
     room_id: &str,
@@ -295,24 +283,11 @@ fn assert_moved_root_row_publishes(
     reply: &str,
     readers: &[&UserId],
 ) {
-    assert!(
-        moved_root_row(items, root, reply).is_some(),
-        "#1783: the root must be drawn at its latest reply"
-    );
+    assert!(reply_row(items, root, reply).is_some());
     for reader in readers {
         assert_eq!(
             main_scope_events_with_reader(state, room_id, reader.as_str()),
-            [root],
-            "#1783: {reader} must be published only under the moved root row's \
-             content event id"
-        );
-    }
-    let published = row_readers(state, room_id, root);
-    for reader in readers {
-        assert!(
-            published.contains(&reader.as_str().to_owned()),
-            "#1783: the moved root row publishes the readers of both its own event \
-             and the hidden reply it stands for, but holds {published:?}"
+            [reply]
         );
     }
 }
@@ -359,7 +334,7 @@ async fn row_reader_window(
 }
 
 #[tokio::test]
-async fn a_receipt_on_the_latest_thread_reply_shows_on_the_moved_root_row() {
+async fn a_receipt_on_a_thread_reply_shows_on_the_reply_row() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
     let room_id = room_id!("!issue-1783:example.invalid");
@@ -372,8 +347,7 @@ async fn a_receipt_on_the_latest_thread_reply_shows_on_the_moved_root_row() {
     let main = id("main");
     let reply = id("reply");
 
-    // Oldest first: the root, a later main message, then a reply in the root's
-    // thread, so `LatestReply` moves the root below the main message.
+    // A later main message separates the root and reply.
     let room = server.sync_joined_room(&client, room_id).await;
     server
         .sync_room(
@@ -413,7 +387,7 @@ async fn a_receipt_on_the_latest_thread_reply_shows_on_the_moved_root_row() {
         mut actions,
     } = spawn_room_actor(&client, &room, alice.as_str(), thread_roots()).await;
     let mut items = Vec::new();
-    wait_for_moved_root_row(&mut events, &mut items, root.as_str(), reply.as_str()).await;
+    wait_for_reply_row(&mut events, &mut items, root.as_str(), reply.as_str()).await;
 
     let mut state = AppState {
         session: SessionState::Ready(session_info(alice.as_str())),
@@ -429,7 +403,7 @@ async fn a_receipt_on_the_latest_thread_reply_shows_on_the_moved_root_row() {
         .await;
     reduce_until_reader_is_published(&mut actions, &mut state, room_id.as_str(), carol.as_str())
         .await;
-    assert_moved_root_row_publishes(
+    assert_reply_row_publishes(
         &items,
         &state,
         room_id.as_str(),
@@ -439,9 +413,9 @@ async fn a_receipt_on_the_latest_thread_reply_shows_on_the_moved_root_row() {
     );
     // #2123: every receipt is on the reply, yet the row shows an icon, so the
     // list it opens must name that reader instead of coming up empty.
-    let icons = row_readers(&state, room_id.as_str(), root.as_str());
+    let icons = row_readers(&state, room_id.as_str(), reply.as_str());
     let (total, listed) =
-        row_reader_window(&actor, room_id.as_str(), alice.as_str(), root.as_str()).await;
+        row_reader_window(&actor, room_id.as_str(), alice.as_str(), reply.as_str()).await;
     assert!(listed.contains(&carol.to_string()), "#2123: {listed:?}");
     assert_eq!(
         (total as usize, listed),
@@ -449,8 +423,7 @@ async fn a_receipt_on_the_latest_thread_reply_shows_on_the_moved_root_row() {
         "#2123: the row's reader window must name the readers of the reply"
     );
 
-    // A later receipt on the root itself replaces the one summary the row owns,
-    // so the update must carry the readers of the reply it stands for.
+    // A receipt on the root leaves the reply readers intact.
     server
         .sync_room(
             &client,
@@ -459,15 +432,18 @@ async fn a_receipt_on_the_latest_thread_reply_shows_on_the_moved_root_row() {
         .await;
     reduce_until_reader_is_published(&mut actions, &mut state, room_id.as_str(), dave.as_str())
         .await;
-    assert_moved_root_row_publishes(
+    assert_reply_row_publishes(
         &items,
         &state,
         room_id.as_str(),
         root.as_str(),
         reply.as_str(),
-        &[carol, dave],
+        &[carol],
     );
-    // #2123: the list names exactly the union the icons show.
+    assert_eq!(
+        main_scope_events_with_reader(&state, room_id.as_str(), dave.as_str()),
+        [root.as_str()]
+    );
     let icons = row_readers(&state, room_id.as_str(), root.as_str());
     let (total, listed) =
         row_reader_window(&actor, room_id.as_str(), alice.as_str(), root.as_str()).await;
@@ -549,7 +525,7 @@ async fn a_receipt_on_the_latest_thread_reply_shows_when_the_root_left_the_windo
         mut actions,
     } = spawn_room_actor(&client, &room, alice.as_str(), thread_roots).await;
     let mut items = Vec::new();
-    wait_for_moved_root_row(&mut events, &mut items, root.as_str(), reply.as_str()).await;
+    wait_for_reply_row(&mut events, &mut items, root.as_str(), reply.as_str()).await;
 
     // The initial window observation already publishes this receipt.
     let mut state = AppState {
@@ -558,7 +534,7 @@ async fn a_receipt_on_the_latest_thread_reply_shows_when_the_root_left_the_windo
     };
     reduce_until_reader_is_published(&mut actions, &mut state, room_id.as_str(), carol.as_str())
         .await;
-    assert_moved_root_row_publishes(
+    assert_reply_row_publishes(
         &items,
         &state,
         room_id.as_str(),
@@ -569,12 +545,9 @@ async fn a_receipt_on_the_latest_thread_reply_shows_when_the_root_left_the_windo
     drop(actor);
 }
 
-/// #2342: a newer reply makes the moved root stand for a different reply, which
-/// changes no receipt endpoint, so nothing republished the row's reader summary.
-/// The icons kept the readers of the previous reply while the hover list (which
-/// resolves the partner when it opens) already named the new set.
+/// New activity in the thread preserves the root and reply receipt endpoints.
 #[tokio::test]
-async fn a_newer_thread_reply_republishes_the_moved_root_rows_readers() {
+async fn a_newer_reply_preserves_the_readers_of_the_root_and_previous_reply() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
     let room_id = room_id!("!issue-2342:example.invalid");
@@ -616,7 +589,7 @@ async fn a_newer_thread_reply_republishes_the_moved_root_rows_readers() {
         mut actions,
     } = spawn_room_actor(&client, &room, alice.as_str(), service.clone()).await;
     let mut items = Vec::new();
-    wait_for_moved_root_row(&mut events, &mut items, root.as_str(), reply1.as_str()).await;
+    wait_for_reply_row(&mut events, &mut items, root.as_str(), reply1.as_str()).await;
     let mut state = AppState {
         session: SessionState::Ready(session_info(alice.as_str())),
         ..AppState::default()
@@ -632,7 +605,7 @@ async fn a_newer_thread_reply_republishes_the_moved_root_rows_readers() {
         .await;
     let icons = row_readers(&state, room_id.as_str(), root.as_str());
     assert!(
-        icons.contains(&dave.to_string()) && icons.contains(&carol.to_string()),
+        icons.contains(&dave.to_string()) && !icons.contains(&carol.to_string()),
         "precondition: the row stands for the first reply, got {icons:?}"
     );
     let (_, listed) =
@@ -654,57 +627,7 @@ async fn a_newer_thread_reply_republishes_the_moved_root_rows_readers() {
             ),
         )
         .await;
-    // The test manager has no message loop, so complete the aggregate refresh
-    // the manager would run for the new reply and wake the actor as it does.
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let wake = {
-        let mut guard = service.lock().expect("thread-root service lock");
-        let activity = crate::threads_list::ThreadRootProjectionActivity {
-            room_id: room_id.to_string(),
-            root_event_id: root.to_string(),
-            activity_event_id: reply2.to_string(),
-            activity_timestamp_ms: Some(3_000),
-            activity_sender: Some(erin.to_string()),
-            activity_sender_label: None,
-            activity_body_preview: Some("Synthetic second reply".to_owned()),
-        };
-        let _ = guard.observe_live_activity(activity.clone());
-        let refresh = guard
-            .schedule_aggregate_refresh_with_canonical_root(
-                &activity,
-                crate::threads_list::AggregateRefreshCause::SelectedActivity,
-                true,
-                true,
-                false,
-            )
-            .expect("the root's projection record exists");
-        let crate::threads_list::ThreadRootProjectionCompletion::Updated(record) = guard
-            .complete_refresh(
-                &refresh,
-                Ok(
-                    crate::threads_list::ThreadRootProjectionRefreshResult::Aggregate(
-                        crate::threads_list::AuthoritativeThreadAggregate {
-                            reply_count: 2,
-                            latest_event_id: Some(reply2.to_string()),
-                            latest_sender: Some(erin.to_string()),
-                            latest_sender_label: None,
-                            latest_body_preview: Some("Synthetic second reply".to_owned()),
-                            latest_timestamp_ms: Some(3_000),
-                        },
-                    ),
-                ),
-            )
-        else {
-            panic!("the refresh must update the root's projection");
-        };
-        super::ThreadSummaryProjectionWake::Updated {
-            root_event_id: record.activity.root_event_id.clone(),
-            activity_revision: record.activity_revision,
-            summary_revision: record.summary_revision,
-        }
-    };
-    actor.thread_summary_projection().publish(wake);
-    wait_for_moved_root_row(&mut events, &mut items, root.as_str(), reply2.as_str()).await;
+    wait_for_reply_row(&mut events, &mut items, root.as_str(), reply2.as_str()).await;
     while let Ok(Some(action)) = tokio::time::timeout(Duration::from_secs(2), actions.recv()).await
     {
         reduce(&mut state, action);

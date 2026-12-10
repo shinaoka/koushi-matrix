@@ -49,9 +49,6 @@ describe("KeyboardSettingsPanel", () => {
                 quality_percent: 82
               }
             },
-            timeline: {
-              thread_root_order: { kind: "rootEvent" }
-            },
             search_crawler: {
               speed: "standard" as const,
               include_media_captions: true,
@@ -118,9 +115,6 @@ describe("KeyboardSettingsPanel", () => {
                 target_long_edge: 2048,
                 quality_percent: 82
               }
-            },
-            timeline: {
-              thread_root_order: { kind: "rootEvent" }
             },
             search_crawler: {
               speed: "standard",

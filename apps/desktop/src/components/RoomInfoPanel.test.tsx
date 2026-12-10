@@ -83,9 +83,6 @@ const baseAppSettings: SettingsState = {
         quality_percent: 82
       }
     },
-    timeline: {
-      thread_root_order: { kind: "rootEvent" }
-    },
     search_crawler: {
       speed: "standard" as const,
       include_media_captions: true,

@@ -876,9 +876,6 @@ fn settings_patch_field_names(patch: &SettingsPatch) -> Vec<&'static str> {
     if patch.media.is_some() {
         fields.push("media");
     }
-    if patch.timeline.is_some() {
-        fields.push("timeline");
-    }
     if patch.thread_list_order.is_some() {
         fields.push("thread_list_order");
     }

@@ -59,9 +59,6 @@ describe("UserSettingsPanel", () => {
           quality_percent: 82
         }
       },
-      timeline: {
-        thread_root_order: { kind: "rootEvent" }
-      },
       search_crawler: {
         speed: "standard" as const,
         include_media_captions: true,
@@ -974,8 +971,7 @@ describe("UserSettingsPanel", () => {
     });
   });
 
-  test("keeps thread-root latest placement off by default and patches the full timeline setting", () => {
-    const onUpdateSettings = vi.fn();
+  test("omits the retired thread placement preference", () => {
     render(
       <UserSettingsPanel
         settingsScope="app"
@@ -993,76 +989,13 @@ describe("UserSettingsPanel", () => {
         profile={profile}
         settings={settings}
         {...handlers}
-        onUpdateSettings={onUpdateSettings}
       />
     );
 
     fireEvent.click(screen.getByRole("tab", { name: "Preferences" }));
-    const control = screen.getByRole("switch", {
+    expect(screen.queryByRole("switch", {
       name: "Place threaded conversations at their latest reply"
-    });
-    expect(control.getAttribute("aria-checked")).toBe("false");
-    expect(
-      screen.getByText("Move each root message and its reply summary to the time of its latest reply")
-    ).toBeTruthy();
-
-    fireEvent.click(control);
-
-    expect(onUpdateSettings).toHaveBeenCalledWith({
-      timeline: {
-        ...settings.values.timeline,
-        thread_root_order: { kind: "latestReply" }
-      }
-    });
-  });
-
-  test("turns thread-root latest placement back off without changing other timeline settings", () => {
-    const onUpdateSettings = vi.fn();
-    const enabledSettings = {
-      ...settings,
-      values: {
-        ...settings.values,
-        timeline: {
-          ...settings.values.timeline,
-          thread_root_order: { kind: "latestReply" as const }
-        }
-      }
-    };
-    render(
-      <UserSettingsPanel
-        settingsScope="app"
-        currentSession={{
-          homeserver: "https://matrix.org",
-          user_id: "@demo-user:example.invalid",
-          device_id: "FAKEDEVICE"
-        }}
-        e2eeTrust={idleE2eeTrust}
-        localEncryption={{ kind: "healthy" }}
-        platform="linux"
-        accountManagement={idleAccountManagement}
-        accountManagementCapabilities={idleAccountManagementCapabilities}
-        savedSessions={[]}
-        profile={profile}
-        settings={enabledSettings}
-        {...handlers}
-        onUpdateSettings={onUpdateSettings}
-      />
-    );
-
-    fireEvent.click(screen.getByRole("tab", { name: "Preferences" }));
-    const control = screen.getByRole("switch", {
-      name: "Place threaded conversations at their latest reply"
-    });
-    expect(control.getAttribute("aria-checked")).toBe("true");
-
-    fireEvent.click(control);
-
-    expect(onUpdateSettings).toHaveBeenCalledWith({
-      timeline: {
-        ...enabledSettings.values.timeline,
-        thread_root_order: { kind: "rootEvent" }
-      }
-    });
+    })).toBeNull();
   });
 
   test("shows active crawler progress copy and raw counts in the activity section", () => {

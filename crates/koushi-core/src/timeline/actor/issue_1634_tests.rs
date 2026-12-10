@@ -109,7 +109,6 @@ async fn a_thread_receipt_learned_after_the_first_read_still_raises_the_chip_dot
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         manager.thread_root_projection_service.clone(),
-        koushi_state::TimelineThreadRootOrder::RootEvent,
         false,
         true,
         manager.timeline_actor_generations.clone(),
@@ -170,11 +169,9 @@ async fn a_thread_receipt_learned_after_the_first_read_still_raises_the_chip_dot
     drop((server, client));
 }
 
-/// #1634: in a long room the thread root is outside the window, so the actor
-/// hydrates it out of band. Its unread must still be read and repainted onto the
-/// root's display item when another user's reply arrives.
+/// A root outside the room window must not replace a newly received reply.
 #[tokio::test]
-async fn an_off_window_hydrated_root_gets_its_unread_repainted() {
+async fn a_live_reply_to_an_off_window_root_is_displayed_on_arrival() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
     let room_id = room_id!("!issue-1634-off:example.invalid");
@@ -258,7 +255,6 @@ async fn an_off_window_hydrated_root_gets_its_unread_repainted() {
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         manager.thread_root_projection_service.clone(),
-        koushi_state::TimelineThreadRootOrder::RootEvent,
         false,
         true,
         manager.timeline_actor_generations.clone(),
@@ -287,53 +283,27 @@ async fn an_off_window_hydrated_root_gets_its_unread_repainted() {
         )
         .await;
 
-    // The hydrated root is projected under a synthetic display id, so it is the
-    // only item carrying a thread summary.
-    let root_unread = |item: &TimelineItem| {
-        item.thread_root
-            .is_none()
-            .then(|| {
-                item.thread_summary
-                    .as_ref()
-                    .map(|summary| summary.unread_count)
-            })
-            .flatten()
-    };
-    let mut seen_root = false;
-    let mut raised = false;
-    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+    // A late reply is immediately visible even when the root is outside the window.
+    tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let ev = events.recv().await.expect("event stream");
-            let diff_items: Vec<TimelineItem> = match ev {
+            let items: Vec<TimelineItem> = match ev {
                 CoreEvent::Timeline(TimelineEvent::InitialItems { items, .. }) => items,
                 CoreEvent::Timeline(TimelineEvent::ItemsUpdated { diffs, .. }) => diffs
-                    .into_iter()
-                    .flat_map(|diff| match diff {
-                        TimelineDiff::PushFront { item }
-                        | TimelineDiff::PushBack { item }
-                        | TimelineDiff::Insert { item, .. }
-                        | TimelineDiff::Set { item, .. } => vec![item],
+                    .into_iter().flat_map(|diff| match diff {
+                        TimelineDiff::PushFront { item } | TimelineDiff::PushBack { item }
+                        | TimelineDiff::Insert { item, .. } | TimelineDiff::Set { item, .. } => vec![item],
                         TimelineDiff::Reset { items } => items,
                         _ => Vec::new(),
-                    })
-                    .collect(),
+                    }).collect(),
                 _ => continue,
             };
-            for unread in diff_items.iter().filter_map(root_unread) {
-                seen_root = true;
-                if unread > 0 {
-                    raised = true;
-                    return;
-                }
+            assert!(!items.iter().any(|item| matches!(&item.id, koushi_protocol::event::TimelineItemId::Event {event_id} if event_id == root.as_str())));
+            if items.iter().any(|item| item.thread_root.as_deref() == Some(root.as_str()) && !item.is_hidden) {
+                return;
             }
         }
-    })
-    .await;
-    assert!(seen_root, "the off-window root was hydrated and displayed");
-    assert!(
-        raised,
-        "the hydrated root's display item must carry the reply's unread"
-    );
+    }).await.expect("visible canonical reply");
     drop((actor, server, client));
 }
 

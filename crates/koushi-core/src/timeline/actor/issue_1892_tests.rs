@@ -186,7 +186,6 @@ async fn a_repeated_viewport_observation_publishes_nothing() {
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         manager.thread_root_projection_service.clone(),
-        koushi_state::TimelineThreadRootOrder::RootEvent,
         false,
         true,
         manager.timeline_actor_generations.clone(),

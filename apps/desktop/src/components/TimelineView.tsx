@@ -1,7 +1,7 @@
+import { observeSettledReplyEnds } from "./timeline/settledReplyVisibility";
 import { canRetrySend, isUnsentForDisplay } from "./timeline/sendStateNeeds";
 import { NativeModal } from "./ModalDialog";
 import {
-ThreadRootStatusPlaceholder,
 TimelineItemRow,
 aliasTargetIsActive,
 type OpenSenderDeviceAdvisory,
@@ -40,8 +40,6 @@ export { timelineBackfillThresholdForTests } from "./timeline/TimelineViewportOb
 import {
   canonicalTimelineContainsActivityEventId,
   captureAnchor,
-  captureFreeScrollAnchor,
-  capturePrependAnchor,
   captureRoomScrollAnchor,
   centerTimelineRow,
   findTimelineEventNode,
@@ -986,7 +984,7 @@ export const TimelineView = memo(function TimelineView({
   // #1892: one viewport observation per frame. Scroll events and layout effects
   // can ask many times inside one frame; the visible range is read and sent once.
   const pendingViewportObservationFrameRef = useRef<TimelineScheduledFrame | null>(null);
-  const runViewportObservationRef = useRef<(() => void) | null>(null);
+  const runViewportObservationRef = useRef<((settledReplyIds?: string[]) => boolean | undefined) | null>(null);
   const flushViewportObservationRef = useRef<(() => void) | null>(null);
   const requestViewportObservationRef = useRef<(() => void) | null>(null);
   const autoReturnToLiveIdentityRef = useRef<string | null>(null);
@@ -1215,7 +1213,7 @@ export const TimelineView = memo(function TimelineView({
   }, []);
   const captureStableAnchor = useCallback((container: HTMLElement) => {
     const previous = stableAnchor();
-    const fresh = captureFreeScrollAnchor(container, viewportModel());
+    const fresh = captureAnchor(container, viewportModel());
     const residual = previous ? measureAnchorDelta(container, previous) ?? 0 : 0;
     rememberStableAnchor(fresh ? { ...fresh, offsetTop: fresh.offsetTop - residual } : null, container);
   }, [rememberStableAnchor, stableAnchor, viewportModel]);
@@ -1571,7 +1569,7 @@ export const TimelineView = memo(function TimelineView({
     }
     const container = containerRef.current;
     if (container) {
-      const fresh = capturePrependAnchor(container, viewportModel());
+      const fresh = captureAnchor(container, viewportModel());
       const pendingDelta = transaction.anchor ? measureAnchorDelta(container, transaction.anchor) : 0;
       if (fresh && pendingDelta !== null) owner.rebase(transaction.id, { ...fresh, offsetTop: fresh.offsetTop - pendingDelta });
     }
@@ -1783,7 +1781,7 @@ export const TimelineView = memo(function TimelineView({
     if (transaction && !transaction.projectionCommitted && container && (rebased === null || scrollTop !== transaction.scrollTop)) {
       const movement = scrollTop - transaction.scrollTop;
       const measuredDelta = rebased ? measureAnchorDelta(container, rebased) : null;
-      const fresh = captureFreeScrollAnchor(container, viewportModel());
+      const fresh = captureAnchor(container, viewportModel());
       // Recapture the OLD projection, retaining any height displacement that
       // still needs compensation rather than mistaking it for user movement.
       if (fresh && (rebased === null || measuredDelta !== null)) rebased = { ...fresh, offsetTop: fresh.offsetTop - (measuredDelta === null ? 0 : measuredDelta + movement) };
@@ -2355,7 +2353,7 @@ export const TimelineView = memo(function TimelineView({
     });
   }, []);
   // The SDK-owned store stays canonical. Only these presentation rows feed
-  // rendering, measuring, and virtualization for an opt-in Room projection.
+  // rendering, measuring, and virtualization for this timeline.
   // #2041: a collapsed group draws its head only. Core already keeps the
   // unread divider's row at a group head, so only a navigation target has to
   // force a group open here.
@@ -2455,7 +2453,7 @@ export const TimelineView = memo(function TimelineView({
         key: timelineKeyHash,
         generation,
         anchor: viewportTransactionRef.current.active()?.anchor ?? stableAnchor() ??
-          (container ? capturePrependAnchor(container, viewportModel()) : null),
+          (container ? captureAnchor(container, viewportModel()) : null),
         scrollTop: container?.scrollTop ?? 0,
         phase: "waiting-prepend"
       });
@@ -2505,7 +2503,7 @@ export const TimelineView = memo(function TimelineView({
       const anchor =
         !heldAnchorSurvives && container && (viewportIntentRef.current.kind !== "live-edge" || !windowReachesLiveEndRef.current)
           ? purePrepend
-            ? capturePrependAnchor(container, viewportModel())
+            ? captureAnchor(container, viewportModel())
             : captureAnchor(container, viewportModel(), {
                 isEligible: (row) => stableRowIds.has(row.row_id)
               })
@@ -2867,13 +2865,7 @@ export const TimelineView = memo(function TimelineView({
         ? roomSignals.focused_receipts_by_event?.[timelineKey.kind.Focused.event_id] ?? {}
         : roomSignals.receipts_by_event
     : null;
-  // Read receipts and fully-read state remain canonical timeline facts. A
-  // moved root only changes presentation; it must not cause the root id to be
-  // sent as the room's latest readable event.
   const latestReadableEventId = latestEventBackedItemId(items);
-  // Viewport observations name displayed activity identities. A moved thread
-  // root still has its original content id; comparing that id to the viewport
-  // would miss a visible live edge. Rust resolves the observation's read target.
   const latestViewportEventId = visibleRows.at(-1)?.activity_event_id ?? null;
   useEffect(() => {
     const anchorEventId = focusedTimelineTargetEventId ?? initialTargetEventId ?? "anchored";
@@ -3047,7 +3039,8 @@ export const TimelineView = memo(function TimelineView({
     },
     [canWrite, effectiveForwardDestinations, roomId, rowTransportActions, visibleRows]
   );
-  const runViewportObservation = useCallback(() => {
+  const actorGeneration = timelineKeyState?.actorGeneration;
+  const runViewportObservation = useCallback((settledReplyIds?: string[]) => {
     const observeViewport = transport.observeViewport;
     const canObserveTimelineViewport = Boolean(
       observeViewport && viewportTimelineRoomId === roomId
@@ -3109,25 +3102,24 @@ export const TimelineView = memo(function TimelineView({
         .join("\u0002"),
       effectiveAtBottom ? "bottom" : "not-bottom",
       bottomArrival,
-      displayWindow?.revision ?? ""
+      displayWindow?.revision ?? "",
+      ...(settledReplyIds ?? [])
     ].join("\u0000");
     if (lastViewportObservationRef.current === signature) {
-      return;
+      return true;
     }
     lastViewportObservationRef.current = signature;
-    void observeViewport(
-        roomId,
-        visible.firstVisibleEventId,
-        visible.lastVisibleEventId,
-        visible.visibleGapIds,
-        effectiveAtBottom,
-        bottomArrival,
-        viewportThreadRootEventId,
-        ...(displayWindow ? [displayWindow.revision] : [])
-      )
+    const settledArgs: [revision?: number, ids?: string[], generation?: number, actor?: number] =
+      displayWindow && settledReplyIds && actorGeneration !== undefined ? [displayWindow.revision, settledReplyIds, generation, actorGeneration]
+        : displayWindow ? [displayWindow.revision] : [];
+    void observeViewport(roomId, visible.firstVisibleEventId, visible.lastVisibleEventId,
+      visible.visibleGapIds, effectiveAtBottom, bottomArrival, viewportThreadRootEventId, ...settledArgs)
       .catch(() => undefined);
+    return true;
   }, [
+    actorGeneration,
     displayWindow,
+    generation,
     deferPurePrepend,
     focusedTimelineTargetEventId,
     isAnchored,
@@ -3140,6 +3132,22 @@ export const TimelineView = memo(function TimelineView({
     viewportTimelineRoomId
   ]);
   runViewportObservationRef.current = runViewportObservation;
+  const displayRevision = displayWindow?.revision;
+  const hasRoomWindow = displayRevision !== undefined && roomTimelineRoomId === roomId;
+  const replyVisibility = useRef<ReturnType<typeof observeSettledReplyEnds> | null>(null);
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!root || !hasRoomWindow) return;
+    const monitor = observeSettledReplyEnds(root, ids => runViewportObservationRef.current?.(ids) === true);
+    replyVisibility.current = monitor;
+    return () => {
+      monitor.dispose();
+      replyVisibility.current = null;
+    };
+  }, [hasRoomWindow, timelineKeyHash, actorGeneration, generation]);
+  useEffect(() => {
+    replyVisibility.current?.refresh();
+  }, [displayRevision]);
 
   /**
    * #1892: coalesce every ask in one frame into one observation. The requesters
@@ -3399,7 +3407,7 @@ export const TimelineView = memo(function TimelineView({
         anchorTopDeltaPx: delta
       }));
       if (viewportIntentRef.current.kind !== "live-edge") {
-        const fresh = captureFreeScrollAnchor(container, viewportModel());
+        const fresh = captureAnchor(container, viewportModel());
         const residual = anchor ? measureAnchorDelta(container, anchor) ?? 0 : 0;
         rememberStableAnchor(fresh ? { ...fresh, offsetTop: fresh.offsetTop - residual } : null, container);
       }
@@ -3830,8 +3838,7 @@ export const TimelineView = memo(function TimelineView({
 
   // #1981: Core settled a reply-quote jump on a row this live view already
   // shows. Scroll it into view once per navigation generation. The row is
-  // matched by its content event, because a moved thread root sits at its
-  // latest reply's position. Core read its own display window, which can run
+  // matched by its content event. Core read its own display window, which can run
   // ahead of the diffs applied here, so a missing row is retried as items
   // arrive, a bounded number of times, and otherwise left alone: the view never
   // repairs navigation state.
@@ -4895,6 +4902,7 @@ export const TimelineView = memo(function TimelineView({
               // membership notice carries the actor as sender, so without this
               // a member's first message after their own join notice continued
               // a group headed by whoever spoke before it.
+              !(presentationContext === "room" && (item.thread_root || previousRow?.item.thread_root)) &&
               item.message_kind !== "notice" &&
               previousRow?.item.message_kind !== "notice" &&
               item.sender &&
@@ -4933,14 +4941,6 @@ export const TimelineView = memo(function TimelineView({
                     </button>
                   ) : null}
                 </div>
-              ) : row.kind === "threadRootPending" || row.kind === "threadRootFailed" ? (
-                <ThreadRootStatusPlaceholder
-                  row={row}
-                  state={row.kind === "threadRootPending" ? "pending" : "failed"}
-                  roomId={roomId}
-                  onOpenThread={onOpenThread}
-                  showThreadSummary={presentationContext !== "thread"}
-                />
               ) : (
                 <TimelineItemRow
                 accountTabId={accountTabId}
@@ -4951,6 +4951,7 @@ export const TimelineView = memo(function TimelineView({
                 contentEventId={contentEventId}
                 activityEventId={activityEventId}
                 contentTimestampMs={row.content_timestamp_ms}
+                threadRootItem={item.thread_root ? visibleRowsById.get(item.thread_root)?.item : undefined}
                 roomId={roomId}
                 keyRequestPending={pendingKeyRequests.has(`event:${timelineItemDomId(item.id)}`)}
                 presentationContext={presentationContext}

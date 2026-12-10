@@ -1,9 +1,9 @@
 use super::{
     QaVisibleGapCapture, ReconnectPaginationStep, ReconnectPaginationWaiter, ReconnectProjection,
-    RoomThreadSummaryObserver, assert_room_timeline_projects_root_activity_and_summary,
-    assert_thread_reply_relation, diff_reflects_edit, select_visible_gap_for_qa,
-    thread_initial_items_need_paginate_backfill, thread_reply_should_repaginate_on_idle,
-    timeline_item_has_thread_summary_reply, timeline_item_has_visible_payload,
+    RoomThreadSummaryObserver, assert_thread_reply_relation, diff_reflects_edit,
+    select_visible_gap_for_qa, thread_initial_items_need_paginate_backfill,
+    thread_reply_should_repaginate_on_idle, timeline_item_has_thread_summary_reply,
+    timeline_item_has_visible_payload,
 };
 use crate::contracts::{
     reconnect_test_bodies, reconnect_test_items, reconnect_test_request, synthetic_timeline_item,
@@ -950,54 +950,6 @@ fn thread_summary_helper_requires_root_item_with_reply_count() {
 }
 
 #[test]
-fn room_thread_assertion_requires_rust_projected_root_activity_and_summary() {
-    let unprojected = synthetic_timeline_item(
-        "$root:test",
-        Some("root message"),
-        None,
-        None,
-        Some(ThreadSummaryDto {
-            reply_count: 1,
-            unread_count: 0,
-            latest_event_id: Some("$reply:test".to_owned()),
-            latest_sender: None,
-            latest_sender_label: None,
-            latest_body_preview: Some("Phase 11 QA thread reply from B".to_owned()),
-            latest_timestamp_ms: Some(2),
-        }),
-    );
-    assert!(
-        assert_room_timeline_projects_root_activity_and_summary(
-            std::slice::from_ref(&unprojected),
-            "Phase 11 QA thread reply from B",
-            "$root:test",
-        )
-        .is_err(),
-        "a Room display stream must carry Rust projection metadata"
-    );
-
-    let mut projected = unprojected;
-    projected.display_metadata = Some(koushi_protocol::event::TimelineDisplayMetadata {
-        row_id: "thread-root:$root:test".to_owned(),
-        kind: koushi_protocol::event::TimelineDisplayKind::ThreadRoot,
-        content_event_id: Some("$root:test".to_owned()),
-        activity_event_id: Some("$reply:test".to_owned()),
-        display_timestamp_ms: Some(2),
-        group_count: 1,
-        group_position: 0,
-        group_id: None,
-    });
-    assert!(
-        assert_room_timeline_projects_root_activity_and_summary(
-            &[projected],
-            "Phase 11 QA thread reply from B",
-            "$root:test",
-        )
-        .is_ok()
-    );
-}
-
-#[test]
 fn room_thread_summary_observer_waits_for_late_summary_diff() {
     let mut observer = RoomThreadSummaryObserver::new(
         "Phase 11 QA thread reply from B",
@@ -1066,7 +1018,7 @@ fn room_thread_summary_observer_rejects_stale_non_null_summary_until_rust_advanc
     assert!(!observer.observe_items(&[stale_root]).unwrap());
     assert!(!observer.observe_items(&[live_reply]).unwrap());
 
-    let mut current_root = synthetic_timeline_item(
+    let current_root = synthetic_timeline_item(
         "$root:test",
         Some("root message"),
         None,
@@ -1081,16 +1033,6 @@ fn room_thread_summary_observer_rejects_stale_non_null_summary_until_rust_advanc
             latest_timestamp_ms: Some(200),
         }),
     );
-    current_root.display_metadata = Some(koushi_protocol::event::TimelineDisplayMetadata {
-        row_id: "thread-root:$root:test".to_owned(),
-        kind: koushi_protocol::event::TimelineDisplayKind::ThreadRoot,
-        content_event_id: Some("$root:test".to_owned()),
-        activity_event_id: Some("$reply-b:test".to_owned()),
-        display_timestamp_ms: Some(200),
-        group_count: 1,
-        group_position: 0,
-        group_id: None,
-    });
     assert!(
         observer
             .observe_diffs(&[TimelineDiff::Set {

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use koushi_state::{AppAction, TimelineThreadRootOrder};
+use koushi_state::AppAction;
 
 use tokio::sync::mpsc;
 
@@ -261,7 +261,6 @@ fn historical_display_projection_context() -> DisplayProjectionContext {
         max_live_edge_items: None,
         include_append: true,
         project_thread_roots: true,
-        thread_root_order: TimelineThreadRootOrder::RootEvent,
         thread_roots: Vec::new(),
         send_states: Default::default(),
     }
@@ -1010,7 +1009,7 @@ async fn sdk_batch_generation_fence_rejects_activity_and_state_together() {
 }
 
 #[test]
-fn room_latest_reply_projection_emits_one_stable_root_and_suppresses_reply() {
+fn room_projection_emits_the_root_and_reply_once() {
     let key = room_key();
     let before = timeline_item("$before:test", Some("before"), "@a:test", false);
     let mut root = timeline_item("$root:test", Some("root"), "@a:test", false);
@@ -1024,34 +1023,27 @@ fn room_latest_reply_projection_emits_one_stable_root_and_suppresses_reply() {
     let mut state = DisplayProjectionState::from_canonical_window(&canonical, 0..canonical.len());
     let context =
         DisplayProjectionContext::for_timeline(&key.kind, &TimelineViewportObservation::default())
-            .with_thread_roots(
-                TimelineThreadRootOrder::LatestReply,
-                vec![crate::threads_list::ThreadRootDisplayData {
-                    root_event_id: "$root:test".to_owned(),
-                    unread: 0,
-                    activity_event_id: "$reply:test".to_owned(),
-                    activity_timestamp_ms: Some(400),
-                    item: Some(root),
-                    aggregate: crate::threads_list::AuthoritativeThreadAggregate {
-                        reply_count: 1,
-                        latest_event_id: Some("$reply:test".to_owned()),
-                        latest_sender: Some("@b:test".to_owned()),
-                        latest_sender_label: Some("B".to_owned()),
-                        latest_body_preview: Some("reply".to_owned()),
-                        latest_timestamp_ms: Some(400),
-                    },
-                    pending: false,
-                    failure_kind: None,
-                }],
-            );
+            .with_thread_roots(vec![crate::threads_list::ThreadRootDisplayData {
+                root_event_id: "$root:test".to_owned(),
+                unread: 0,
+
+                aggregate: crate::threads_list::AuthoritativeThreadAggregate {
+                    reply_count: 1,
+                    latest_event_id: Some("$reply:test".to_owned()),
+                    latest_sender: Some("@b:test".to_owned()),
+                    latest_sender_label: Some("B".to_owned()),
+                    latest_body_preview: Some("reply".to_owned()),
+                    latest_timestamp_ms: Some(400),
+                },
+            }]);
 
     state.reproject(&context);
     let rows = state.display_items();
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), 5);
     assert_eq!(
         rows.iter()
             .filter_map(|item| item.display_metadata.as_ref())
-            .filter(|metadata| metadata.row_id == "thread-root:$root:test")
+            .filter(|metadata| metadata.row_id == "$root:test")
             .count(),
         1
     );
@@ -1060,14 +1052,14 @@ fn room_latest_reply_projection_emits_one_stable_root_and_suppresses_reply() {
         .find(|item| {
             item.display_metadata
                 .as_ref()
-                .is_some_and(|metadata| metadata.row_id == "thread-root:$root:test")
+                .is_some_and(|metadata| metadata.row_id == "$root:test")
         })
         .expect("projected root");
     let metadata = projected_root.display_metadata.as_ref().unwrap();
     assert_eq!(metadata.content_event_id.as_deref(), Some("$root:test"));
-    assert_eq!(metadata.activity_event_id.as_deref(), Some("$reply:test"));
-    assert!(rows.iter().all(|item| {
-        !matches!(&item.id, TimelineItemId::Event { event_id } if event_id == "$reply:test")
+    assert_eq!(metadata.activity_event_id.as_deref(), Some("$root:test"));
+    assert!(rows.iter().any(|item| {
+        matches!(&item.id, TimelineItemId::Event { event_id } if event_id == "$reply:test")
     }));
 }
 
@@ -1081,9 +1073,7 @@ fn reset_push_and_reordered_batches_converge_without_root_disappearance() {
     let root_data = crate::threads_list::ThreadRootDisplayData {
         root_event_id: "$root:test".to_owned(),
         unread: 0,
-        activity_event_id: "$reply:test".to_owned(),
-        activity_timestamp_ms: Some(400),
-        item: Some(root.clone()),
+
         aggregate: crate::threads_list::AuthoritativeThreadAggregate {
             reply_count: 1,
             latest_event_id: Some("$reply:test".to_owned()),
@@ -1092,8 +1082,6 @@ fn reset_push_and_reordered_batches_converge_without_root_disappearance() {
             latest_body_preview: Some("reply".to_owned()),
             latest_timestamp_ms: Some(400),
         },
-        pending: false,
-        failure_kind: None,
     };
     let cases = [
         vec![vec![TimelineDiff::Reset {
@@ -1120,20 +1108,20 @@ fn reset_push_and_reordered_batches_converge_without_root_disappearance() {
             &key.kind,
             &TimelineViewportObservation::default(),
         )
-        .with_thread_roots(
-            TimelineThreadRootOrder::LatestReply,
-            vec![root_data.clone()],
-        );
+        .with_thread_roots(vec![root_data.clone()]);
         for batch in batches {
             project_sdk_batch(&mut canonical, &mut state, &batch, &context);
             let present = state.display_items().iter().any(|item| {
                 item.display_metadata
                     .as_ref()
-                    .is_some_and(|metadata| metadata.row_id == "thread-root:$root:test")
+                    .is_some_and(|metadata| metadata.row_id == "$root:test")
             });
             assert!(
-                present,
-                "a retained root must be present in every projection"
+                present
+                    == canonical
+                        .iter()
+                        .any(|item| timeline_item_event_id(item) == Some("$root:test")),
+                "a root must be present exactly when in the window"
             );
         }
         final_rows.push(
@@ -1145,11 +1133,11 @@ fn reset_push_and_reordered_batches_converge_without_root_disappearance() {
         );
     }
     assert!(final_rows.windows(2).all(|pair| pair[0] == pair[1]));
-    assert_eq!(final_rows[0], ["thread-root:$root:test"]);
+    assert_eq!(final_rows[0], ["$root:test", "$reply:test"]);
 }
 
 #[test]
-fn latest_reply_keeps_retained_root_visible_after_root_leaves_window() {
+fn reply_stays_in_its_own_row_after_root_leaves_window() {
     let key = room_key();
     let root = timeline_item("$root:test", Some("root"), "@a:test", false);
     let mut reply = timeline_item("$reply:test", Some("reply"), "@b:test", false);
@@ -1157,26 +1145,19 @@ fn latest_reply_keeps_retained_root_visible_after_root_leaves_window() {
     reply.timestamp_ms = Some(400);
     let context =
         DisplayProjectionContext::for_timeline(&key.kind, &TimelineViewportObservation::default())
-            .with_thread_roots(
-                TimelineThreadRootOrder::LatestReply,
-                vec![crate::threads_list::ThreadRootDisplayData {
-                    root_event_id: "$root:test".to_owned(),
-                    unread: 0,
-                    activity_event_id: "$reply:test".to_owned(),
-                    activity_timestamp_ms: Some(400),
-                    item: Some(root.clone()),
-                    aggregate: crate::threads_list::AuthoritativeThreadAggregate {
-                        reply_count: 1,
-                        latest_event_id: Some("$reply:test".to_owned()),
-                        latest_sender: Some("@b:test".to_owned()),
-                        latest_sender_label: Some("B".to_owned()),
-                        latest_body_preview: Some("reply".to_owned()),
-                        latest_timestamp_ms: Some(400),
-                    },
-                    pending: false,
-                    failure_kind: None,
-                }],
-            );
+            .with_thread_roots(vec![crate::threads_list::ThreadRootDisplayData {
+                root_event_id: "$root:test".to_owned(),
+                unread: 0,
+
+                aggregate: crate::threads_list::AuthoritativeThreadAggregate {
+                    reply_count: 1,
+                    latest_event_id: Some("$reply:test".to_owned()),
+                    latest_sender: Some("@b:test".to_owned()),
+                    latest_sender_label: Some("B".to_owned()),
+                    latest_body_preview: Some("reply".to_owned()),
+                    latest_timestamp_ms: Some(400),
+                },
+            }]);
     let mut canonical = vec![root, reply];
     let mut state = DisplayProjectionState::from_canonical_window(&canonical, 0..2);
     state.reproject(&context);
@@ -1186,7 +1167,7 @@ fn latest_reply_keeps_retained_root_visible_after_root_leaves_window() {
             .iter()
             .map(super::timeline_item_render_id)
             .collect::<Vec<_>>(),
-        ["thread-root:$root:test"]
+        ["$root:test", "$reply:test"]
     );
 
     project_sdk_batch(
@@ -1201,10 +1182,10 @@ fn latest_reply_keeps_retained_root_visible_after_root_leaves_window() {
             .iter()
             .map(super::timeline_item_render_id)
             .collect::<Vec<_>>(),
-        ["thread-root:$root:test"]
+        ["$reply:test"]
     );
     let projected_root = &state.display_items()[0];
-    assert_eq!(timeline_item_event_id(projected_root), Some("$root:test"));
+    assert_eq!(timeline_item_event_id(projected_root), Some("$reply:test"));
     assert_eq!(
         projected_root
             .display_metadata
@@ -1223,19 +1204,12 @@ fn thread_timeline_preserves_ordinary_reply_rows_even_when_room_roots_exist() {
     let mut state = DisplayProjectionState::from_canonical_window(&canonical, 0..1);
     let context =
         DisplayProjectionContext::for_timeline(&key.kind, &TimelineViewportObservation::default())
-            .with_thread_roots(
-                TimelineThreadRootOrder::LatestReply,
-                vec![crate::threads_list::ThreadRootDisplayData {
-                    root_event_id: "$root:test".to_owned(),
-                    unread: 0,
-                    activity_event_id: "$reply:test".to_owned(),
-                    activity_timestamp_ms: Some(1),
-                    item: None,
-                    aggregate: crate::threads_list::AuthoritativeThreadAggregate::default(),
-                    pending: true,
-                    failure_kind: None,
-                }],
-            );
+            .with_thread_roots(vec![crate::threads_list::ThreadRootDisplayData {
+                root_event_id: "$root:test".to_owned(),
+                unread: 0,
+
+                aggregate: crate::threads_list::AuthoritativeThreadAggregate::default(),
+            }]);
     state.reproject(&context);
     assert_eq!(state.display_items().len(), 1);
     assert_eq!(
@@ -1253,9 +1227,7 @@ fn metadata_only_thread_activity_change_emits_one_stable_set() {
     let display_data = |timestamp| crate::threads_list::ThreadRootDisplayData {
         root_event_id: "$root:test".to_owned(),
         unread: 0,
-        activity_event_id: "$reply:test".to_owned(),
-        activity_timestamp_ms: Some(timestamp),
-        item: Some(root.clone()),
+
         aggregate: crate::threads_list::AuthoritativeThreadAggregate {
             reply_count: 1,
             latest_event_id: Some("$reply:test".to_owned()),
@@ -1264,15 +1236,10 @@ fn metadata_only_thread_activity_change_emits_one_stable_set() {
             latest_body_preview: Some("reply".to_owned()),
             latest_timestamp_ms: Some(timestamp),
         },
-        pending: false,
-        failure_kind: None,
     };
     let context = |timestamp| {
         DisplayProjectionContext::for_timeline(&key.kind, &TimelineViewportObservation::default())
-            .with_thread_roots(
-                TimelineThreadRootOrder::LatestReply,
-                vec![display_data(timestamp)],
-            )
+            .with_thread_roots(vec![display_data(timestamp)])
     };
     state.reproject(&context(400));
     let diffs = state.reproject(&context(401));
@@ -1280,8 +1247,8 @@ fn metadata_only_thread_activity_change_emits_one_stable_set() {
         diffs.as_slice(),
         [TimelineDiff::Set { index: 0, item }]
             if item.display_metadata.as_ref().is_some_and(|metadata|
-                metadata.row_id == "thread-root:$root:test"
-                    && metadata.display_timestamp_ms == Some(401))
+                metadata.row_id == "$root:test"
+                    && metadata.display_timestamp_ms == root.timestamp_ms && item.thread_summary.as_ref().unwrap().latest_timestamp_ms == Some(401))
     ));
 }
 
@@ -1405,10 +1372,7 @@ fn display_diff_application_normalizes_duplicate_render_identities() {
 }
 
 #[test]
-fn thread_replies_do_not_evict_the_ordinary_rows_from_the_live_edge_window() {
-    // #873: the room live-edge window was sized in canonical items, so a run of
-    // suppressed thread replies filled it and the ordinary history drained away
-    // one row per reply until only the thread root remained.
+fn thread_replies_use_normal_live_edge_capacity() {
     let mut canonical_items = synthetic_projection_items(8);
     let root_event_id = "$canonical-0:test";
     let mut state =
@@ -1436,19 +1400,8 @@ fn thread_replies_do_not_evict_the_ordinary_rows_from_the_live_edge_window() {
         .iter()
         .filter_map(timeline_item_event_id)
         .collect::<Vec<_>>();
-    for index in 0..8 {
-        let ordinary = format!("$canonical-{index}:test");
-        assert!(
-            visible.iter().any(|event_id| event_id == &ordinary),
-            "ordinary row {ordinary} was evicted by thread replies: {visible:?}"
-        );
-    }
-    assert!(
-        !visible
-            .iter()
-            .any(|event_id| event_id.starts_with("$reply-")),
-        "thread replies must not render as room rows: {visible:?}"
-    );
+    assert_eq!(visible.len(), ROOM_REPLAY_INITIAL_ITEMS_MAX);
+    assert_eq!(visible[0], "$reply-10:test");
 }
 
 #[test]
@@ -1468,15 +1421,11 @@ fn reset_window_counts_displayed_rows_not_canonical_items() {
     }
     let start = super::live_edge_window_start(&items, ROOM_REPLAY_INITIAL_ITEMS_MAX);
 
-    assert_eq!(start, 0, "every ordinary row is inside the window");
+    assert_eq!(start, items.len() - ROOM_REPLAY_INITIAL_ITEMS_MAX);
 }
 
 #[test]
-fn live_edge_window_retains_one_reply_slot_per_root() {
-    // #873: replies stay in the window only as far as LatestReply placement
-    // needs them — the newest canonical index per root. The bounded window must
-    // not grow with the thread, or protecting the ordinary rows above would just
-    // move the memory and per-batch cost into the reply tail.
+fn live_edge_window_bounds_runs_of_replies() {
     let mut canonical_items = synthetic_projection_items(8);
     let mut state =
         DisplayProjectionState::from_canonical_window(&canonical_items, 0..canonical_items.len());
@@ -1503,47 +1452,8 @@ fn live_edge_window_retains_one_reply_slot_per_root() {
         .iter()
         .filter(|slot| slot.item.thread_root.is_some())
         .count();
-    assert_eq!(
-        reply_slots, 1,
-        "only the newest reply of a root stays in the window"
-    );
-    // Eight ordinary rows (one of them the thread root) and the retained reply.
-    assert_eq!(state.slots.len(), 9);
-}
-
-#[test]
-fn thread_reply_items_survive_room_order_setting_toggle() {
-    let root = timeline_item("$root:test", Some("root"), "@other:test", false);
-    let mut items = vec![root];
-    for index in 0..6 {
-        let mut reply = timeline_item(
-            &format!("$reply-{index}:test"),
-            Some("reply"),
-            "@other:test",
-            false,
-        );
-        reply.thread_root = Some("$root:test".to_owned());
-        items.push(reply);
-    }
-    let mut projection = DisplayProjectionState::from_canonical_window(&items, 0..items.len());
-    let mut model = projection.display_items().to_vec();
-    for order in [
-        TimelineThreadRootOrder::LatestReply,
-        TimelineThreadRootOrder::RootEvent,
-        TimelineThreadRootOrder::LatestReply,
-    ] {
-        let context = DisplayProjectionContext::for_timeline(
-            &thread_key().kind,
-            &TimelineViewportObservation::default(),
-        )
-        .with_thread_roots(order, Vec::new());
-        let diffs = projection.reproject(&context);
-        apply_timeline_diffs_to_items(&mut model, &diffs);
-        assert_eq!(
-            model.iter().map(|item| &item.id).collect::<Vec<_>>(),
-            items.iter().map(|item| &item.id).collect::<Vec<_>>()
-        );
-    }
+    assert_eq!(reply_slots, ROOM_REPLAY_INITIAL_ITEMS_MAX);
+    assert_eq!(state.slots.len(), ROOM_REPLAY_INITIAL_ITEMS_MAX);
 }
 
 #[test]
@@ -1571,17 +1481,11 @@ fn edited_thread_root_keeps_latest_document_through_service_and_display() {
         service.seed_canonical_root("!room:example.test", &root);
         let data = service.display_data_for_room("!room:example.test");
         assert_eq!(data.len(), 1);
-        let stored = data[0].item.as_ref().expect("seeded root copy");
-        // In the window the row renders the live root; outside it, the
-        // service's copy. Both carry the latest revision.
-        for content in [&root, stored] {
-            let display =
-                super::root_display_item(&data[0], content, "$reply:example.test".into(), Some(2));
-            assert_eq!(
-                display.actions.editable_document.unwrap().plain_body(),
-                body
-            );
-        }
+        let display = super::root_display_item(&data[0], &root);
+        assert_eq!(
+            display.actions.editable_document.unwrap().plain_body(),
+            body
+        );
     }
 }
 
@@ -1595,12 +1499,9 @@ fn live_receipt(user_id: &str) -> koushi_state::LiveReadReceipt {
     }
 }
 
-/// #1783: the renderer reads a row's readers under its `content_event_id`, and
-/// the row that represents a hidden thread reply is the moved root, so a receipt
-/// on the reply is published under the root. Ordinary rows keep their own id and
-/// readers of both the root and its suppressed activity land on the one row.
+/// Main-scope receipts follow each actual event in the room timeline.
 #[test]
-fn hidden_thread_reply_receipts_are_keyed_by_the_row_that_represents_them() {
+fn room_receipts_are_keyed_separately_by_root_and_reply() {
     let key = room_key();
     let root = timeline_item("$root:test", Some("root"), "@a:test", false);
     let after = timeline_item("$after:test", Some("after"), "@a:test", false);
@@ -1611,26 +1512,19 @@ fn hidden_thread_reply_receipts_are_keyed_by_the_row_that_represents_them() {
     let mut state = DisplayProjectionState::from_canonical_window(&canonical, 0..3);
     let context =
         DisplayProjectionContext::for_timeline(&key.kind, &TimelineViewportObservation::default())
-            .with_thread_roots(
-                TimelineThreadRootOrder::LatestReply,
-                vec![crate::threads_list::ThreadRootDisplayData {
-                    root_event_id: "$root:test".to_owned(),
-                    unread: 0,
-                    activity_event_id: "$reply:test".to_owned(),
-                    activity_timestamp_ms: Some(400),
-                    item: Some(root),
-                    aggregate: crate::threads_list::AuthoritativeThreadAggregate {
-                        reply_count: 1,
-                        latest_event_id: Some("$reply:test".to_owned()),
-                        latest_sender: Some("@b:test".to_owned()),
-                        latest_sender_label: None,
-                        latest_body_preview: Some("reply".to_owned()),
-                        latest_timestamp_ms: Some(400),
-                    },
-                    pending: false,
-                    failure_kind: None,
-                }],
-            );
+            .with_thread_roots(vec![crate::threads_list::ThreadRootDisplayData {
+                root_event_id: "$root:test".to_owned(),
+                unread: 0,
+
+                aggregate: crate::threads_list::AuthoritativeThreadAggregate {
+                    reply_count: 1,
+                    latest_event_id: Some("$reply:test".to_owned()),
+                    latest_sender: Some("@b:test".to_owned()),
+                    latest_sender_label: None,
+                    latest_body_preview: Some("reply".to_owned()),
+                    latest_timestamp_ms: Some(400),
+                },
+            }]);
     state.reproject(&context);
 
     let receipts = state.receipts_by_representing_row(vec![
@@ -1653,7 +1547,7 @@ fn hidden_thread_reply_receipts_are_keyed_by_the_row_that_represents_them() {
             .iter()
             .map(|entry| entry.event_id.as_str())
             .collect::<Vec<_>>(),
-        ["$after:test", "$root:test"]
+        ["$after:test", "$reply:test", "$root:test"]
     );
     assert_eq!(
         receipts[1]
@@ -1661,7 +1555,7 @@ fn hidden_thread_reply_receipts_are_keyed_by_the_row_that_represents_them() {
             .iter()
             .map(|receipt| receipt.user_id.as_str())
             .collect::<Vec<_>>(),
-        ["@reader:test", "@third:test"]
+        ["@reader:test"]
     );
 }
 

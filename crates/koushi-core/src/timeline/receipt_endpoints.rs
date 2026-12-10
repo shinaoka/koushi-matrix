@@ -389,7 +389,7 @@ impl ReceiptEndpointMirror {
     }
 
     /// The readers of one display row. `row_partners` are the other events the
-    /// row stands for: a moved thread root's hidden latest reply (#1783) and the
+    /// row stands for, including the
     /// policy-hidden rows re-keyed onto it (#2267). The window lists the union
     /// of every endpoint involved, one line per user with the newest receipt,
     /// which is the set the row's icons publish (#2123).

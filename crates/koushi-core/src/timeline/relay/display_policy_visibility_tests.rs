@@ -158,7 +158,6 @@ async fn redaction_preference_toggle_is_published_as_row_diffs() {
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         manager.thread_root_projection_service.clone(),
-        manager.thread_root_order,
         false,
         true,
         manager.timeline_actor_generations.clone(),
@@ -190,7 +189,6 @@ async fn redaction_preference_toggle_is_published_as_row_diffs() {
 
         actor
             .send(TimelineActorMessage::DisplayPolicyChanged {
-                thread_root_order: manager.thread_root_order,
                 hide_redacted: true,
                 show_room_and_member_changes: true,
             })
@@ -207,7 +205,6 @@ async fn redaction_preference_toggle_is_published_as_row_diffs() {
 
         actor
             .send(TimelineActorMessage::DisplayPolicyChanged {
-                thread_root_order: manager.thread_root_order,
                 hide_redacted: false,
                 show_room_and_member_changes: true,
             })
@@ -349,7 +346,6 @@ async fn room_and_member_change_preference_hides_only_profile_and_membership_row
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         manager.thread_root_projection_service.clone(),
-        manager.thread_root_order,
         false,
         true,
         manager.timeline_actor_generations.clone(),
@@ -389,7 +385,6 @@ async fn room_and_member_change_preference_hides_only_profile_and_membership_row
 
         actor
             .send(TimelineActorMessage::DisplayPolicyChanged {
-                thread_root_order: manager.thread_root_order,
                 hide_redacted: false,
                 show_room_and_member_changes: false,
             })
@@ -418,7 +413,6 @@ async fn room_and_member_change_preference_hides_only_profile_and_membership_row
 
         actor
             .send(TimelineActorMessage::DisplayPolicyChanged {
-                thread_root_order: manager.thread_root_order,
                 hide_redacted: false,
                 show_room_and_member_changes: true,
             })
@@ -549,7 +543,6 @@ async fn readers_on_a_hidden_row_are_published_on_the_earlier_drawn_row() {
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         manager.thread_root_projection_service.clone(),
-        manager.thread_root_order,
         false,
         true,
         manager.timeline_actor_generations.clone(),
@@ -598,7 +591,6 @@ async fn readers_on_a_hidden_row_are_published_on_the_earlier_drawn_row() {
         // change, so only the visibility pass can move the readers.
         actor
             .send(TimelineActorMessage::DisplayPolicyChanged {
-                thread_root_order: manager.thread_root_order,
                 hide_redacted: true,
                 show_room_and_member_changes: true,
             })
@@ -625,7 +617,6 @@ async fn readers_on_a_hidden_row_are_published_on_the_earlier_drawn_row() {
 
         actor
             .send(TimelineActorMessage::DisplayPolicyChanged {
-                thread_root_order: manager.thread_root_order,
                 hide_redacted: false,
                 show_room_and_member_changes: true,
             })
@@ -739,7 +730,6 @@ async fn spawn_live_receipt_actor(
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         manager.thread_root_projection_service.clone(),
-        manager.thread_root_order,
         hide_redacted,
         true,
         manager.timeline_actor_generations.clone(),

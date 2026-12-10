@@ -1333,11 +1333,6 @@
           "thread_list_order": {
             "kind": "latestReply"
           },
-          "timeline": {
-            "thread_root_order": {
-              "kind": "latestReply"
-            }
-          },
           "typography": {
             "emoji": "system",
             "font": "system"

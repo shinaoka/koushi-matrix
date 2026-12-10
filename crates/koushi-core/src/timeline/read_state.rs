@@ -20,9 +20,7 @@ use crate::read_state::{
     ReadStateEngine, ReadStateKey, ReadTarget, ReadWaiterId, ReadWaiterTerminal, ReadWakeResult,
     confirmed_boundary_accepts,
 };
-use koushi_protocol::event::{
-    CoreEvent, LiveSignalsEvent, TimelineBottomArrival, TimelineItem, TimelineReadStateSync,
-};
+use koushi_protocol::event::{CoreEvent, LiveSignalsEvent, TimelineItem, TimelineReadStateSync};
 use koushi_protocol::failure::{CoreFailure, ReadStateFailureKind, TimelineFailureKind};
 use koushi_protocol::ids::{RequestId, TimelineKey, TimelineKind};
 
@@ -770,6 +768,14 @@ impl ReadWorkerSupervisor {
             return;
         };
         for read_key in correlation.required_keys.keys() {
+            // Closing a thread pane must not cancel a receipt the room actor
+            // owns for the same Matrix thread key.
+            if matches!(read_key, ReadStateKey::ThreadRead { .. })
+                && self.state.desired_target(read_key).and_then(ReadTarget::position)
+                    .is_some_and(|position| (position.generation >> 64) != u128::from(correlation.actor_generation))
+            {
+                continue;
+            }
             if let Some(active) = self.state.retire(read_key) {
                 self.cancel(active);
             }
@@ -1358,6 +1364,16 @@ impl TimelineManagerActor {
                                 return;
                             }
                         }
+                        ReadStateKey::ThreadRead { room_id, .. }
+                            if self.read_workers.state.waiter_count(operation.key()) == 0
+                                && self
+                                    .read_timeline_key_for_operation(&operation)
+                                    .is_none_or(|key| !self.timelines.contains_key(&key)) =>
+                        {
+                            // A room observation (or restored background write) has
+                            // no thread actor to acknowledge. The server accepted it.
+                            Box::pin(self.refresh_room_after_thread_read(room_id)).await;
+                        }
                         ReadStateKey::ThreadRead { .. }
                         | ReadStateKey::FullyReadAndPrivateUnthreaded { .. } => {
                             if self.spawn_read_actor_apply(operation.clone()) {
@@ -1479,6 +1495,17 @@ impl TimelineManagerActor {
                 room_id.clone(),
                 operation.target().event_id().to_owned(),
             );
+        }
+        if disposition == ReadCompletionDisposition::Succeeded
+            && let ReadStateKey::ThreadRead {
+                room_id,
+                root_event_id,
+            } = &read_key
+        {
+            self.thread_root_projection_service
+                .lock()
+                .expect("thread-root projection lock")
+                .acknowledge_thread_reply(room_id, root_event_id, operation.target().event_id());
         }
         let mut room_list_boundary = None;
         if disposition == ReadCompletionDisposition::Succeeded
@@ -1909,13 +1936,14 @@ impl TimelineManagerActor {
         {
             return;
         }
-        let previous_server_confirmed_read_event_id = self
+        let mut previous_server_confirmed_read_event_id = self
             .read_workers
             .local_read_correlations
             .get(&key)
             .filter(|correlation| correlation.actor_generation == actor_generation)
             .and_then(|correlation| correlation.server_confirmed_read_event_id.clone());
         let mut required_keys = std::collections::BTreeMap::new();
+        let mut thread_receipt_covered = false;
         match &key.kind {
             TimelineKind::Room { room_id } => {
                 if self.read_workers.send_read_receipts {
@@ -1937,13 +1965,16 @@ impl TimelineManagerActor {
                 room_id,
                 root_event_id,
             } if self.read_workers.send_read_receipts => {
-                required_keys.insert(
-                    ReadStateKey::ThreadRead {
-                        room_id: room_id.clone(),
-                        root_event_id: root_event_id.clone(),
-                    },
-                    target.clone(),
-                );
+                let read_key = ReadStateKey::ThreadRead { room_id: room_id.clone(), root_event_id: root_event_id.clone() };
+                if let Some((known, acknowledged)) = self.covered_thread_receipt(&key, &read_key, target.event_id()) {
+                    if acknowledged {
+                        previous_server_confirmed_read_event_id = Some(known.event_id().to_owned());
+                    }
+                    required_keys.insert(read_key, known);
+                    thread_receipt_covered = true;
+                } else {
+                    required_keys.insert(read_key, target.clone());
+                }
             }
             TimelineKind::Thread { .. } => {}
             TimelineKind::Focused { .. } => return,
@@ -1956,6 +1987,7 @@ impl TimelineManagerActor {
             .map(|(read_key, read_target)| (read_key.clone(), read_target.clone()))
             .collect::<Vec<_>>();
         for (read_key, read_target) in &required {
+            if thread_receipt_covered { continue; }
             let admission = self.read_workers.state.admit_background(
                 session_generation,
                 read_key.clone(),
@@ -2112,44 +2144,37 @@ impl TimelineManagerActor {
 /// The newest canonical item a settled viewport can claim the user
 /// read, together with its navigation index.
 ///
-/// A Room timeline hides thread replies behind their root row and reports the
-/// root row's *activity* event id as the visible identity, so the newest
-/// eligible canonical item beside the bottom row is usually a reply the room
-/// never renders. Advancing the unthreaded viewed boundary onto it marks replies
-/// read that the user never saw — and consumes the room's own unread badge with
-/// them. Only an event that is itself a displayed row may be read.
+/// A room receipt acknowledges visible main content. When the live edge is a
+/// reply, the latest main event must itself be in the reported viewport.
+/// A thread pane acknowledges its own latest visible event.
 fn viewed_boundary_target<'a>(
     kind: &TimelineKind,
     navigation_items: &'a [TimelineItem],
     display_items: &'a [TimelineItem],
     last_visible_event_id: &str,
-    _bottom_arrival: TimelineBottomArrival,
+    first_visible_event_id: Option<&str>,
 ) -> Option<(usize, &'a TimelineItem)> {
-    // The caller has already proved that the latest event is visible at a
-    // settled, gap-free bottom. How the viewport arrived there cannot make a
-    // visible thread reply unread.
     if matches!(kind, TimelineKind::Room { .. }) {
-        // A reordered root can expose a reply's activity identity. It proves
-        // the viewport reached this row, not that the hidden reply was read.
-        let last_row = display_items
+        let last = display_items
             .iter()
-            .rev()
-            .find(|item| is_attention_eligible_event(item))?;
-        let activity_id = last_row
-            .display_metadata
-            .as_ref()
-            .and_then(|metadata| metadata.activity_event_id.as_deref());
-        if timeline_item_event_id(last_row) != Some(last_visible_event_id)
-            && activity_id != Some(last_visible_event_id)
-        {
+            .rposition(is_attention_eligible_event)?;
+        if timeline_item_event_id(&display_items[last]) != Some(last_visible_event_id) {
             return None;
         }
-        return navigation_items.iter().enumerate().rev().find(|(_, item)| {
-            is_attention_eligible_event(item)
+        let first = match first_visible_event_id {
+            Some(id) => display_items[..=last]
+                .iter()
+                .position(|row| timeline_item_event_id(row) == Some(id))?,
+            None => last,
+        };
+        let row = display_items[first..=last]
+            .iter()
+            .rfind(|row| row.thread_root.is_none() && is_attention_eligible_event(row))?;
+        let id = timeline_item_event_id(row)?;
+        return navigation_items.iter().enumerate().rfind(|(_, item)| {
+            timeline_item_event_id(item) == Some(id)
                 && item.thread_root.is_none()
-                && display_items.iter().any(|displayed| {
-                    timeline_item_event_id(displayed) == timeline_item_event_id(item)
-                })
+                && is_attention_eligible_event(item)
         });
     }
     let (target_index, target_item) = navigation_items
@@ -2178,7 +2203,7 @@ impl TimelineActor {
             &self.navigation_items,
             self.display_projection.display_items(),
             last_visible_event_id,
-            self.viewport_observation.bottom_arrival,
+            self.viewport_observation.first_visible_event_id.as_deref(),
         )?;
         let koushi_protocol::event::TimelineItemId::Event { event_id } = &target_item.id else {
             return None;
@@ -2456,3 +2481,7 @@ pub(super) async fn run_typing_notifications(
 mod issue_1110_tests;
 #[cfg(test)]
 mod tests;
+
+mod room_reply;
+#[cfg(test)]
+mod room_reply_tests;

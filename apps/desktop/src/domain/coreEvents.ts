@@ -419,9 +419,7 @@ export interface ThreadSummaryDto {
 
 export type TimelineDisplayKind =
   | { kind: "event" }
-  | { kind: "threadRoot" }
-  | { kind: "threadRootPending" }
-  | { kind: "threadRootFailed"; failure_kind: OperationFailureKind };
+  | { kind: "threadRoot" };
 
 export interface TimelineDisplayMetadata {
   row_id: string;

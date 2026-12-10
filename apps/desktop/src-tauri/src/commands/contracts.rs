@@ -853,6 +853,9 @@ fn tauri_command_routes_build_expected_core_commands() {
         TimelineBottomArrival::User,
         None,
         None,
+        Vec::new(),
+        None,
+        None,
     ) {
         CoreCommand::Timeline(TimelineCommand::ObserveViewport {
             request_id,

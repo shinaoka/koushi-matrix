@@ -285,11 +285,12 @@ carry tokens and counts only. The full prohibited list is in
 
 `TimelineActor` owns the verified local viewed boundary for Room and Thread
 windows. It accepts only an at-bottom viewport observation of the final eligible
-visible row. In Room timelines, a row's latest-reply activity identity is resolved
-back to displayed content; the boundary is the latest eligible displayed main
-conversation event, never a hidden thread reply. Hidden replies after that event
+visible row. In Room timelines each displayed event has its own identity; the boundary
+is the latest eligible displayed main conversation event. Thread replies after that event
 must not stall the main conversation's read progress. Thread timelines retain
-per-thread reading. Every accepted target has exact actor-generation
+per-thread reading. In a Room, a separate settled-visibility observation can
+advance the receipt for the exact latest visible reply in its own thread.
+Every accepted target has exact actor-generation
 and position-index evidence, and is not obscured by a visible gap. It emits the
 local boundary immediately; it never calls receipt or read-marker IPC.
 
@@ -539,8 +540,8 @@ npm --prefix apps/desktop run test -- --run src/components/TimelineView.live-sta
   thread contribution to a room badge rests on the named SDK event-cache filters,
   not on a badge. Rust State mirrors only
   explicit Core lifecycle actions. The Room actor's `DisplayProjectionState`
-  applies root-event/latest-reply order, standalone-reply suppression, stable row
-  identity and display-relative diffs. `TimelineItem` display metadata is a
+  retains canonical order and event identity for each visible root and reply
+  and emits display-relative diffs. `TimelineItem` display metadata is a
   hand-maintained Rust/Tauri/TypeScript wire contract and must update every mirror
   listed in [Snapshot and wire-contract mirrors](#snapshot-and-wire-contract-mirrors).
   `timelineStore` applies the projected items/diffs and prunes only an entire

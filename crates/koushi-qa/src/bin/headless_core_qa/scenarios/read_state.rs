@@ -472,6 +472,9 @@ pub(super) async fn observe_viewport(
         conn,
         key,
         TimelineViewportObservation {
+            settled_thread_reply_event_ids: Vec::new(),
+            settled_thread_reply_generation: None,
+            settled_thread_reply_actor_generation: None,
             display_window_revision: None,
             first_visible_event_id: Some(event_id.to_owned()),
             last_visible_event_id: Some(event_id.to_owned()),

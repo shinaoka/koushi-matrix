@@ -7221,6 +7221,10 @@ function AccountContent({
           runInBackground(setComposerReplyTarget(target.message.room_id, target.message.event_id));
           return;
         case "openThread":
+          if (target.onOpenThread) {
+            target.onOpenThread();
+            return;
+          }
           runInBackground(
             openThread(
               target.message.room_id,

@@ -327,7 +327,7 @@ impl TimelineActor {
             // The event's own key is retired too: while its row was drawn, its
             // readers were published under it.
             scoped_event_ids.insert(event_id.clone());
-            row_event_ids.insert(self.display_projection.receipt_row(event_id).0.to_owned());
+            row_event_ids.insert(self.display_projection.receipt_row(event_id).to_owned());
         }
         for row_event_id in &row_event_ids {
             scoped_event_ids.insert(row_event_id.clone());
@@ -2125,22 +2125,8 @@ pub(super) fn live_event_receipts_from_endpoint_changes(
 
 /// #1783: Publish each receipt entry under the row that represents it.
 ///
-/// A moved thread root row publishes the readers of its own event and of the
-/// hidden reply it stands for under that root's id, and the reducer replaces a
-/// row's summary wholesale. Every entry is therefore widened to its row's whole
-/// reader set from the endpoint mirror before re-keying, so an update of one
-/// endpoint never drops readers the row already shows. #2267: the same holds for
-/// the policy-hidden rows re-keyed onto a drawn row (a redacted message with
-/// "Hide deleted messages" off, an ignored sender): their endpoints are part of
-/// the row's reader set too. Call this after the display projection that decides
-/// the rows is committed: a receipt observed before the row stands for its reply
-/// stays under the reply's own id until that endpoint changes again, because a
-/// projection change alone republishes nothing. #2342 is the exception for a
-/// moved thread root whose hidden partner reply changes: no receipt endpoint
-/// changes there, so the actor and the live-diff relay compare
-/// `moved_thread_root_partners()` across the commit and, for a root whose reply
-/// moved, call `republish_row_receipts_for` for the root and for the reply it no
-/// longer stands for.
+/// Rebuild the visible row's full reader set when one of its policy-hidden
+/// endpoints changes. Apply after the display projection has committed.
 pub(super) fn receipts_by_row(
     display_projection: &super::display_projection::DisplayProjectionState,
     endpoints: &super::receipt_endpoints::ReceiptEndpointMirror,
@@ -2152,7 +2138,7 @@ pub(super) fn receipts_by_row(
         .collect::<HashSet<_>>();
     let mut row_event_ids = receipts_by_event
         .iter()
-        .map(|entry| display_projection.receipt_row(&entry.event_id).0.to_owned())
+        .map(|entry| display_projection.receipt_row(&entry.event_id).to_owned())
         .collect::<Vec<_>>();
     row_event_ids.sort();
     row_event_ids.dedup();

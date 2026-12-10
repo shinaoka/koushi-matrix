@@ -2102,6 +2102,9 @@ pub(super) async fn run_timeline_reconnect_scenario_impl(config: &QaConfig) -> R
             &mut detached_conn,
             &key_a,
             TimelineViewportObservation {
+                settled_thread_reply_event_ids: Vec::new(),
+                settled_thread_reply_generation: None,
+                settled_thread_reply_actor_generation: None,
                 display_window_revision: None,
                 first_visible_event_id: visible_gap.first_visible_event_id.clone(),
                 last_visible_event_id: visible_gap.last_visible_event_id.clone(),
@@ -4969,7 +4972,7 @@ struct RoomThreadSummaryObserver<'a> {
     expected_latest_event_id: &'a str,
     expected_reply_count: u32,
     root_event_id: &'a str,
-    saw_projected_root_activity: bool,
+    saw_room_reply: bool,
     saw_summary: bool,
     saw_root_summary: bool,
     observed_reply_count: Option<u32>,
@@ -4990,7 +4993,7 @@ impl<'a> RoomThreadSummaryObserver<'a> {
             expected_latest_event_id,
             expected_reply_count,
             root_event_id,
-            saw_projected_root_activity: false,
+            saw_room_reply: false,
             saw_summary: false,
             saw_root_summary: false,
             observed_reply_count: None,
@@ -5001,15 +5004,12 @@ impl<'a> RoomThreadSummaryObserver<'a> {
     }
 
     fn observe_item(&mut self, item: &TimelineItem) -> Result<(), String> {
-        if item.display_metadata.as_ref().is_some_and(|metadata| {
-            metadata.content_event_id.as_deref() == Some(self.root_event_id)
-                && metadata.activity_event_id.as_deref() == Some(self.expected_latest_event_id)
-                && matches!(
-                    metadata.kind,
-                    koushi_protocol::event::TimelineDisplayKind::ThreadRoot
-                )
-        }) {
-            self.saw_projected_root_activity = true;
+        if !item.is_hidden
+            && timeline_item_event_id(item) == Some(self.expected_latest_event_id)
+            && item.thread_root.as_deref() == Some(self.root_event_id)
+            && timeline_item_body_contains(item, self.expected_thread_body)
+        {
+            self.saw_room_reply = true;
         }
         if timeline_item_event_id(item) == Some(self.root_event_id)
             && let Some(summary) = item.thread_summary.as_ref()
@@ -5035,7 +5035,7 @@ impl<'a> RoomThreadSummaryObserver<'a> {
     }
 
     fn is_complete(&self) -> bool {
-        self.saw_projected_root_activity && self.saw_summary
+        self.saw_room_reply && self.saw_summary
     }
 
     fn summary_is_complete(&self) -> bool {
@@ -5044,8 +5044,8 @@ impl<'a> RoomThreadSummaryObserver<'a> {
 
     fn diagnostic(&self) -> String {
         format!(
-            "projected_root_activity={} root_summary={} reply_count={} expected_count={} latest_matches={} body_matches={} count_sequence={:?}",
-            self.saw_projected_root_activity,
+            "room_reply={} root_summary={} reply_count={} expected_count={} latest_matches={} body_matches={} count_sequence={:?}",
+            self.saw_room_reply,
             self.saw_root_summary,
             self.observed_reply_count
                 .map_or_else(|| "none".to_owned(), |count| count.to_string()),
@@ -5234,35 +5234,6 @@ pub(super) async fn wait_for_thread_panel_and_room_summary(
             return Ok(());
         }
     }
-}
-
-#[allow(dead_code)]
-fn assert_room_timeline_projects_root_activity_and_summary(
-    items: &[TimelineItem],
-    expected_thread_body: &str,
-    root_event_id: &str,
-) -> Result<(), String> {
-    let projected = items.iter().any(|item| {
-        let Some(summary) = item.thread_summary.as_ref() else {
-            return false;
-        };
-        let Some(metadata) = item.display_metadata.as_ref() else {
-            return false;
-        };
-        metadata.content_event_id.as_deref() == Some(root_event_id)
-            && metadata.activity_event_id.as_deref() == summary.latest_event_id.as_deref()
-            && summary.reply_count >= 1
-            && summary
-                .latest_body_preview
-                .as_deref()
-                .is_some_and(|body| body.contains(expected_thread_body))
-    });
-    if !projected {
-        return Err(
-            "thread projection failed: Room root activity/summary was not observed".to_owned(),
-        );
-    }
-    Ok(())
 }
 
 pub(super) fn assert_thread_reply_relation(

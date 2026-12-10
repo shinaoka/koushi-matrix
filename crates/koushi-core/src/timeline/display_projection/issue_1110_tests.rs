@@ -69,7 +69,7 @@ fn only_rendered_event_rows_occupy_display_capacity() {
 
     assert!(item_occupies_display_row(&visible));
     assert!(!item_occupies_display_row(&hidden));
-    assert!(!item_occupies_display_row(&reply));
+    assert!(item_occupies_display_row(&reply));
 }
 
 /// A visible tail still bounds the window, so the change never widens it.

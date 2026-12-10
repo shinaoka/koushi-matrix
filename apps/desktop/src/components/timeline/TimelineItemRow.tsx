@@ -77,7 +77,6 @@ import {
 import { resolvedAvatar } from "../../domain/avatarThumbnails";
 import { toExternalHttpUrl } from "../../domain/externalLinks";
 import type { TimelineForwardDestination } from "../../domain/projectionTypes";
-import type { TimelineDisplayRow } from "../../domain/timelineDisplayProjection";
 import type {
   AvatarThumbnailState,
   ComposerDocument,
@@ -282,74 +281,6 @@ export type TimelineAliasTarget = {
   originalDisplayLabel: string;
 };
 
-export function ThreadRootStatusPlaceholder({
-  row,
-  state,
-  roomId,
-  onOpenThread,
-  showThreadSummary = true
-}: {
-  row: TimelineDisplayRow;
-  state: "pending" | "failed";
-  roomId: string;
-  onOpenThread: TimelineRowActionHandlers["onOpenThread"];
-  showThreadSummary?: boolean;
-}) {
-  const replyCount = row.item.thread_summary?.reply_count ?? 0;
-  const rootEventId = row.content_event_id;
-  const displayKind = row.item.display_metadata?.kind;
-  // NotFound/Forbidden mean the server will not show this root to the
-  // account (e.g. sent before joining under joined-only history), which is
-  // permanent; other failures keep the generic unavailable text.
-  const rootNotVisible =
-    displayKind?.kind === "threadRootFailed" &&
-    (displayKind.failure_kind === "notFound" || displayKind.failure_kind === "forbidden");
-  const statusText =
-    state === "pending"
-      ? t("timeline.threadRootLoading")
-      : rootNotVisible
-        ? t("timeline.threadRootNotVisible")
-        : t("timeline.threadRootUnavailable");
-  const replyCountText = t(
-    replyCount === 1 ? "timeline.threadReplyCountOne" : "timeline.threadReplyCountMany",
-    { count: replyCount }
-  );
-  return (
-    <article
-      className="message thread-root-projection-placeholder"
-      data-item-id={row.row_id}
-      data-row-id={row.row_id}
-      data-content-event-id={row.content_event_id ?? undefined}
-      data-activity-event-id={row.activity_event_id ?? undefined}
-      data-event-id={row.activity_event_id ?? undefined}
-      data-thread-root-projection-state={state}
-    >
-      <div className="message-main">
-        <p className="timeline-thread-root-projection-status" role="status">
-          {statusText}
-        </p>
-        {showThreadSummary && rootEventId ? (
-          <button
-            className="thread-summary-chip"
-            type="button"
-            aria-label={t("timeline.openThreadSummary", { summary: replyCountText })}
-            onClick={() =>
-              onOpenThread(
-                roomId,
-                rootEventId,
-                replyCount > 0 ? "existingThread" : "newThreadDraft"
-              )
-            }
-          >
-            <MessageCircle size={13} />
-            <span>{replyCountText}</span>
-          </button>
-        ) : null}
-      </div>
-    </article>
-  );
-}
-
 function TimelineItemRowView({
   item,
   accountTabId,
@@ -357,6 +288,7 @@ function TimelineItemRowView({
   contentEventId,
   activityEventId,
   contentTimestampMs,
+  threadRootItem,
   roomId,
   presentationContext = "room",
   codeBlockWrap = true,
@@ -441,6 +373,8 @@ function TimelineItemRowView({
   activityEventId?: string | null;
   /** The content event timestamp, independent of presentation placement. */
   contentTimestampMs?: number | null;
+  /** Visible room root, when loaded, for the reply’s context label and count. */
+  threadRootItem?: TimelineItem;
   roomId: string;
   keyRequestPending?: boolean;
   presentationContext?: "room" | "thread" | "focused";
@@ -848,15 +782,14 @@ function TimelineItemRowView({
     onReply(roomId, eventId);
   }, [eventId, onReply, roomId]);
   const submitOpenThread = useCallback(() => {
-    if (!eventId) {
-      return;
-    }
+    const rootId = item.thread_root ?? eventId;
+    if (!rootId) return;
     const intent: ThreadOpenIntent =
-      (item.thread_summary?.reply_count ?? 0) > 0
+      item.thread_root || (item.thread_summary?.reply_count ?? 0) > 0
         ? "existingThread"
         : "newThreadDraft";
-    onOpenThread(roomId, eventId, intent);
-  }, [eventId, item.thread_summary?.reply_count, onOpenThread, roomId]);
+    onOpenThread(roomId, rootId, intent);
+  }, [eventId, item.thread_root, item.thread_summary?.reply_count, onOpenThread, roomId]);
   const submitRedaction = useCallback(() => {
     if (!eventId) {
       return;
@@ -972,7 +905,19 @@ function TimelineItemRowView({
     canViewSource ||
     canForward;
   const canShowThreadSummary = Boolean(showThreadSummary && eventId && item.thread_summary);
-  const separatePostingTime = presentationContext === "room" && canShowThreadSummary && activityId !== eventId;
+  const isRoomThreadReply = presentationContext === "room" && Boolean(item.thread_root);
+  const rootLabel = threadRootItem?.sender_label ? peopleFacingLabel(threadRootItem.sender_label) : null;
+  const threadOrigin = rootLabel
+    ? t("timeline.replyToThreadAuthor", { sender: `\u2068${rootLabel}\u2069` })
+    : t("timeline.threadReply");
+  const rootReplyCount = threadRootItem?.thread_summary?.reply_count;
+  const replyCountLabel = rootReplyCount
+    ? t(rootReplyCount === 1 ? "timeline.threadReplyCountOne" : "timeline.threadReplyCountMany", {
+        count: rootReplyCount
+      })
+    : null;
+  const hasReadableContent = !isRedacted && !item.unable_to_decrypt &&
+    Boolean(item.media || item.body?.trim() || item.formatted?.plain_text.trim());
   const postingTimestampMs = contentTimestampMs ?? item.timestamp_ms ?? null;
   const canShowReactions = !isRedacted && !isEditing && item.reactions.length > 0;
   const senderAvatar = resolvedAvatar(item.sender_avatar, profile?.avatar, ownAvatar);
@@ -1415,7 +1360,7 @@ function TimelineItemRowView({
       canManage: canWrite && currentUserId === item.sender,
       canEdit: canWrite && canEditRow,
       canReply: canShowReply,
-      hasThread: item.thread_summary != null && presentationContext !== "thread",
+      hasThread: (item.thread_summary != null || isRoomThreadReply) && presentationContext !== "thread",
       senderUserId: item.sender ?? "",
       currentUserId: currentUserId ?? "",
       roomId,
@@ -1439,6 +1384,7 @@ function TimelineItemRowView({
       },
       onOpenEdit: openEditForm,
       onReply: submitReply,
+      onOpenThread: submitOpenThread,
       selectedText
     }, items);
   }
@@ -1764,6 +1710,7 @@ function TimelineItemRowView({
       data-redacted={isRedacted || undefined}
       data-reply={item.in_reply_to_event_id ? "true" : undefined}
       data-message-kind={messageKind}
+      data-thread-reply={isRoomThreadReply || undefined}
       onContextMenu={handleContextMenu}
       onMouseDown={(event) => {
         // #1155: a right-button mousedown collapses the DOM selection before
@@ -1777,6 +1724,17 @@ function TimelineItemRowView({
     >
       {isNoticeRow ? null : avatarElement}
       <div className="message-main">
+        {isRoomThreadReply ? (
+          <div className="thread-reply-origin">
+            <Reply size={13} aria-hidden="true" />
+            <span>
+              {threadOrigin}
+              {threadRootItem?.timestamp_ms != null ? (
+                <> · {formatMessageTimestamp(threadRootItem.timestamp_ms, undefined, "activity")}</>
+              ) : null}
+            </span>
+          </div>
+        ) : null}
         <div className="message-heading">
           <MessageMeta
             senderDisplayLabel={senderDisplayLabel}
@@ -1790,9 +1748,7 @@ function TimelineItemRowView({
                 ? noticeGroupExpanded
                   ? postingTimestampMs
                   : null
-                : separatePostingTime
-                  ? null
-                  : postingTimestampMs
+                : postingTimestampMs
             }
             isEdited={item.is_edited}
             isRedacted={isRedacted}
@@ -1816,21 +1772,41 @@ function TimelineItemRowView({
           />
         </div>
         {isNoticeRow && !noticeNamesSender ? " " : null}
-        {separatePostingTime && postingTimestampMs !== null ? (
-          <div className="message-posted-at">
-            <span>{t("timeline.postedAt")}</span>
-            <MessageTimestamp timestampMs={postingTimestampMs} style="posted" />
-          </div>
-        ) : null}
         {replyQuoteContent}
-        {mediaContent ? (
-          <>
+        {isRoomThreadReply && !isEditing ? (
+          <div
+            onClick={(event) => {
+              const target = event.target;
+              if (!(target instanceof Element) || event.defaultPrevented) return;
+              const control = target.closest(
+                "a, button, input, select, textarea, [role='button'], [role='link'], [tabindex]"
+              );
+              if (event.currentTarget.contains(control) || window.getSelection()?.isCollapsed === false) return;
+              submitOpenThread();
+            }}
+          >
             {mediaContent}
             {bodyContent}
-          </>
+            {eventId && hasReadableContent ? (
+              <span className="thread-reply-end" aria-hidden="true" data-thread-reply-end={eventId} />
+            ) : null}
+          </div>
         ) : (
-          bodyContent
+          <>{mediaContent}{bodyContent}</>
         )}
+        {isRoomThreadReply && !isEditing ? (
+          <button
+            type="button"
+            className="thread-reply-open"
+            aria-label={t("timeline.openThreadSummary", {
+              summary: replyCountLabel ? `${threadOrigin} · ${replyCountLabel}` : threadOrigin
+            })}
+            onClick={submitOpenThread}
+          >
+            {replyCountLabel ? <>{replyCountLabel} · </> : null}
+            {t("threads.open")}
+          </button>
+        ) : null}
         {isNoticeGroupHead && noticeGroupId && onToggleNoticeGroup ? (
           <button
             className="message-notice-group-toggle"

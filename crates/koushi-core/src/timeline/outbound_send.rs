@@ -2530,7 +2530,6 @@ impl TimelineActor {
                     self.own_avatar_mxc_uri.as_deref(),
                 )
                 .with_thread_roots(
-                    self.thread_root_order,
                     self.thread_root_projection_service
                         .lock()
                         .expect("thread-root projection service lock must not be poisoned")

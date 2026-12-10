@@ -233,6 +233,9 @@ fn thread_summary_dto_debug_redacts_latest_event_sender_and_preview() {
 #[test]
 fn timeline_viewport_observation_debug_redacts_visible_event_ids() {
     let observation = TimelineViewportObservation {
+        settled_thread_reply_event_ids: Vec::new(),
+        settled_thread_reply_generation: None,
+        settled_thread_reply_actor_generation: None,
         display_window_revision: Some(7),
         first_visible_event_id: Some(PRIVATE_EVENT_ID.to_owned()),
         last_visible_event_id: Some(PRIVATE_REACTION_EVENT_ID.to_owned()),

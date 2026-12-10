@@ -124,7 +124,6 @@ async fn spawn_room_actor(
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         manager.thread_root_projection_service.clone(),
-        manager.thread_root_order,
         false,
         true,
         manager.timeline_actor_generations.clone(),
@@ -361,12 +360,9 @@ async fn a_thread_root_replying_to_an_off_window_original_resolves_its_quote() {
     );
 }
 
-/// A thread root outside the window is fetched by the manager and reaches the
-/// room through the shared projection and a wake, not through a batch. The
-/// reply target of that fetched root is a displayed `Loading` quote like any
-/// other, so the actor must look its original up and resolve it.
+/// Hydrating an off-window root leaves the canonical reply visible on replay.
 #[tokio::test]
-async fn a_fetched_thread_root_resolves_the_quote_of_its_reply_target() {
+async fn a_fetched_thread_root_does_not_replace_the_visible_reply() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
     let room_id = room_id!("!fetched-root-quote:example.invalid");
@@ -400,23 +396,15 @@ async fn a_fetched_thread_root_resolves_the_quote_of_its_reply_target() {
         )
         .await;
     let mut fixture = spawn_room_actor(&room, &client, room_id, alice).await;
-    // The actor has observed the missing root once its placeholder row is drawn.
     fixture
-        .wait_for(|_, items| thread_root_row(items).is_some())
+        .wait_for(|_, items| {
+            items
+                .iter()
+                .any(|item| item.thread_root.as_deref() == Some(ROOT))
+        })
         .await
-        .expect("precondition: the off-window root is drawn at its latest reply");
-    assert_eq!(thread_root_quote_state(&fixture.items), None);
-    // Let the actor's start-up batches finish first. Any later batch starts
-    // lookups for displayed quotes on its own, which would hide a wake path
-    // that forgets to.
-    while fixture
-        .wait_for_within(Duration::from_millis(300), |_, _| false)
-        .await
-        .is_ok()
-    {}
+        .expect("the reply is initially visible without its root");
 
-    // The manager's fetch completes: the raw projection of a root that replies
-    // to the off-window original.
     let mut fetched = timeline_item(ROOT, Some("Synthetic root"), alice.as_str(), false);
     fetched.in_reply_to_event_id = Some(ORIGINAL.to_owned());
     fetched.reply_quote = Some(placeholder_quote(ORIGINAL, ReplyQuoteState::Loading));
@@ -439,16 +427,28 @@ async fn a_fetched_thread_root_resolves_the_quote_of_its_reply_target() {
         }
     };
     fixture.actor.thread_summary_projection().publish(wake);
-
     fixture
-        .wait_for(|_, items| thread_root_quote_state(items) == Some(ReplyQuoteState::Ready))
+        .actor
+        .send_control(
+            super::super::actor::TimelineActorControl::ReplayInitialItems {
+                cause_request_id: fake_rid(991),
+            },
+        )
+        .await;
+    fixture
+        .wait_for(|event, _| {
+            matches!(
+                event,
+                CoreEvent::Timeline(TimelineEvent::InitialItems { .. })
+            )
+        })
         .await
-        .expect("the fetched root's quote must be looked up and resolved");
-    let quote = thread_root_row(&fixture.items)
-        .and_then(|item| item.reply_quote.as_ref())
-        .expect("resolved quote");
+        .expect("the actor republishes its canonical window");
+    assert!(thread_root_row(&fixture.items).is_none());
     assert!(
-        quote.can_open && quote.permalink.is_some(),
-        "a resolved quote opens its original"
+        fixture
+            .items
+            .iter()
+            .any(|item| item.thread_root.as_deref() == Some(ROOT) && !item.is_hidden)
     );
 }

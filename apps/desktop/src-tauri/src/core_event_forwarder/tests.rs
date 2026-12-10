@@ -390,11 +390,11 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
         send_state: None,
         unable_to_decrypt: None,
         display_metadata: Some(TimelineDisplayMetadata {
-            row_id: "thread-root:$e1".to_owned(),
+            row_id: "$e1".to_owned(),
             kind: TimelineDisplayKind::ThreadRoot,
             content_event_id: Some("$e1".to_owned()),
-            activity_event_id: Some("$thread-reply:example.test".to_owned()),
-            display_timestamp_ms: Some(124),
+            activity_event_id: Some("$e1".to_owned()),
+            display_timestamp_ms: Some(123),
             group_count: 1,
             group_position: 0,
             group_id: None,
@@ -750,11 +750,11 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
                 "mentioned_user_ids": ["@mentioned:example.test"],
                 "mentions_room": false,
                 "display_metadata": {
-                    "row_id": "thread-root:$e1",
+                    "row_id": "$e1",
                     "kind": { "kind": "threadRoot" },
                     "content_event_id": "$e1",
-                    "activity_event_id": "$thread-reply:example.test",
-                    "display_timestamp_ms": 124
+                    "activity_event_id": "$e1",
+                    "display_timestamp_ms": 123
             },
                 "actions": {
                     "can_copy": true,

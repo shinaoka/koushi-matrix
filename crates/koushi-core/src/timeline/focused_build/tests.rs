@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use koushi_state::{AppAction, TimelineThreadRootOrder};
+use koushi_state::AppAction;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::executor;
@@ -179,7 +179,6 @@ async fn focused_build_in_flight_does_not_block_control_or_newer_navigation() {
     harness
         .control_tx
         .send(TimelineManagerControl::DisplayPolicyChanged {
-            thread_root_order: TimelineThreadRootOrder::LatestReply,
             hide_redacted: true,
             show_room_and_member_changes: true,
             acknowledged,
@@ -675,7 +674,6 @@ async fn sdk_focused_build_waiting_on_context_is_cancelled_and_retry_starts_fres
     harness
         .control_tx
         .send(TimelineManagerControl::DisplayPolicyChanged {
-            thread_root_order: TimelineThreadRootOrder::LatestReply,
             hide_redacted: false,
             show_room_and_member_changes: true,
             acknowledged,

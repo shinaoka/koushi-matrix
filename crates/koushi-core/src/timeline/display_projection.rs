@@ -9,9 +9,7 @@ use koushi_protocol::event::{
     TimelineMessageKind, TimelineNoticeI18nKey, TimelineSendState, TimelineViewportObservation,
 };
 use koushi_protocol::ids::{TimelineKey, TimelineKind};
-use koushi_state::{
-    AvatarImage, AvatarThumbnailState, LiveEventReceipts, LiveReadReceipt, TimelineThreadRootOrder,
-};
+use koushi_state::{AvatarImage, AvatarThumbnailState, LiveEventReceipts, LiveReadReceipt};
 
 // BEGIN GENERATED SIBLING IMPORTS
 use super::item_projection::SendStateAuthority;
@@ -34,7 +32,7 @@ struct DisplayProjectionSlot {
 }
 
 /// #1692: how much of an unrepresented canonical run, counted from each end,
-/// holds only items that occupy no display row (suppressed thread replies and
+/// holds only items that occupy no display row (policy-hidden messages and
 /// hidden technical events). Those items are transparent for front-insertion
 /// adjacency; the rest of the run is trimmed. `lead == len` marks a run that
 /// holds no display row at all (`trail` is then 0).
@@ -70,8 +68,7 @@ impl GapEnds {
 pub(super) struct DisplayProjectionState {
     slots: Vec<DisplayProjectionSlot>,
     pub(super) window_revision: u64,
-    /// Canonical length the slots were last aligned with. #1657: thread roots
-    /// whose activity lies past the window end appear only at the live end.
+    /// Canonical length the slots were last aligned with.
     canonical_len: usize,
     /// The canonical run after the last slot (#1692, see [`GapEnds`]).
     gap_after: GapEnds,
@@ -151,22 +148,14 @@ impl DisplayProjectionState {
 
     /// #1783: Re-key published receipts by the row that represents each event.
     ///
-    /// Under `LatestReply` the projection draws a thread root at its latest
-    /// reply's position and hides that reply, so a receipt sitting on the reply
-    /// belongs to the root row: the renderer reads a row's readers under its
-    /// `content_event_id` and never looks a hidden row up. #2267 extends the
-    /// same rule to every row the visibility policy hides (a redacted message
-    /// with "Hide deleted messages" on, an ignored sender): its readers are
-    /// published under the nearest earlier row that is actually drawn. Thread
-    /// and focused projections draw no moved root, so their scoped receipts stay
-    /// keyed by their own event (#1255).
+    /// Hidden events are represented by their nearest preceding visible event.
     pub(super) fn receipts_by_representing_row(
         &self,
         receipts_by_event: Vec<LiveEventReceipts>,
     ) -> Vec<LiveEventReceipts> {
         let mut by_row = std::collections::BTreeMap::<String, Vec<_>>::new();
         for entry in receipts_by_event {
-            let (row_event_id, _) = self.receipt_row(&entry.event_id);
+            let row_event_id = self.receipt_row(&entry.event_id);
             extend_reader_set(
                 by_row.entry(row_event_id.to_owned()).or_default(),
                 entry.receipts,
@@ -178,66 +167,24 @@ impl DisplayProjectionState {
             .collect()
     }
 
-    /// #1783: The row that publishes `event_id`'s receipts: its content event
-    /// id, and the hidden reply a moved thread root row stands for.
-    ///
-    /// The event's own id is returned for every event that is its own drawn row.
-    /// #2267: an event whose row the visibility policy hides is represented by
-    /// the nearest earlier row that is drawn, because a hidden row draws nothing
-    /// and the renderer never looks it up. The event's own id is kept when that
-    /// row is not in the display window at all.
-    pub(super) fn receipt_row<'a>(&'a self, event_id: &'a str) -> (&'a str, Option<&'a str>) {
-        if let Some((row_event_id, activity_event_id)) = self.moved_thread_root_row(event_id) {
-            if self.hidden_row_index(row_event_id).is_some() {
-                // #2267: the root the row stands for is hidden, so that row
-                // draws nothing either.
-                return self
-                    .earlier_drawn_row(row_event_id)
-                    .unwrap_or((row_event_id, None));
-            }
-            return (row_event_id, Some(activity_event_id));
+    /// A policy-hidden event publishes its receipts on the preceding visible event.
+    /// Keep its own key if the window contains no such event.
+    pub(super) fn receipt_row<'a>(&'a self, event_id: &'a str) -> &'a str {
+        let Some(index) = self.row_index(event_id) else {
+            return event_id;
+        };
+        if !self.display_items[index].is_hidden {
+            return event_id;
         }
-        if self.hidden_row_index(event_id).is_some() {
-            return self.earlier_drawn_row(event_id).unwrap_or((event_id, None));
-        }
-        (event_id, None)
-    }
-
-    /// #2342: every moved thread root row's content event id with the hidden
-    /// reply it stands for. Compared before and after a projection commit, a
-    /// root whose reply changed has a reader set the receipt endpoints alone
-    /// do not republish.
-    pub(super) fn moved_thread_root_partners(&self) -> std::collections::HashMap<String, String> {
-        self.display_items
+        self.display_items[..index]
             .iter()
-            .filter_map(|item| {
-                let metadata = item.display_metadata.as_ref()?;
-                let content = metadata.content_event_id.as_deref()?;
-                let activity = metadata.activity_event_id.as_deref()?;
-                (content != activity).then(|| (content.to_owned(), activity.to_owned()))
-            })
-            .collect()
+            .rev()
+            .filter(|item| !item.is_hidden)
+            .find_map(timeline_item_event_id)
+            .unwrap_or(event_id)
     }
 
-    /// #1783: the event id a moved thread root row stands for, with its hidden
-    /// latest reply, when `event_id` is either half of that pair.
-    fn moved_thread_root_row<'a>(&'a self, event_id: &'a str) -> Option<(&'a str, &'a str)> {
-        self.display_items.iter().find_map(|item| {
-            let metadata = item.display_metadata.as_ref()?;
-            let content_event_id = metadata.content_event_id.as_deref()?;
-            let activity_event_id = metadata.activity_event_id.as_deref()?;
-            (content_event_id != activity_event_id
-                && (content_event_id == event_id || activity_event_id == event_id))
-                .then_some((content_event_id, activity_event_id))
-        })
-    }
-
-    /// #2267: every event whose receipts publish under `row_event_id`'s row,
-    /// that row itself included: the row's content event, a moved thread root's
-    /// hidden latest reply, and the policy-hidden rows that re-key onto it (the
-    /// run of hidden rows following it, up to the next drawn row). A drawn row
-    /// carries those readers, so a batch that touches only one of those
-    /// endpoints must still republish the row's whole reader set.
+    /// The visible event and any immediately following policy-hidden events.
     pub(super) fn receipt_row_sources(&self, row_event_id: &str) -> Vec<String> {
         let Some(index) = self.row_index(row_event_id) else {
             return Vec::new();
@@ -247,66 +194,18 @@ impl DisplayProjectionState {
         if self.display_items[index].is_hidden {
             return Vec::new();
         }
-        let mut sources = Vec::new();
-        for (offset, item) in self.display_items[index..].iter().enumerate() {
-            // The row itself, then the hidden rows it stands for, up to the next
-            // drawn row. A suppressed thread reply keeps its own receipts (#1255).
-            if offset > 0 && (!item.is_hidden || item.thread_root.is_some()) {
-                break;
-            }
-            let Some(metadata) = item.display_metadata.as_ref() else {
-                continue;
-            };
-            for candidate in [&metadata.content_event_id, &metadata.activity_event_id] {
-                let Some(event_id) = candidate.as_ref() else {
-                    continue;
-                };
-                if !sources.contains(event_id) {
-                    sources.push(event_id.clone());
-                }
-            }
-        }
-        sources
-    }
-
-    /// Position of the row that renders `event_id`: its content event id, or a
-    /// moved thread root's hidden latest reply.
-    fn row_index(&self, event_id: &str) -> Option<usize> {
-        self.display_items.iter().position(|item| {
-            let Some(metadata) = item.display_metadata.as_ref() else {
-                return false;
-            };
-            metadata.content_event_id.as_deref() == Some(event_id)
-                || metadata.activity_event_id.as_deref() == Some(event_id)
-        })
-    }
-
-    /// Position of the row that renders `event_id` when the display policy hides
-    /// it. A suppressed thread reply is not hidden by the policy and keeps its
-    /// own receipts (#1255).
-    fn hidden_row_index(&self, event_id: &str) -> Option<usize> {
-        self.row_index(event_id)
-            .filter(|index| self.display_items[*index].is_hidden)
-    }
-
-    /// #2267: the nearest row before `event_id`'s own row that is drawn, as
-    /// `(content event id, None)`. Rows that belong to no event (a pending send)
-    /// are skipped: a receipt cannot be published under them.
-    fn earlier_drawn_row<'a>(&'a self, event_id: &'a str) -> Option<(&'a str, Option<&'a str>)> {
-        let index = self.row_index(event_id)?;
-        self.display_items
-            .get(..index)?
+        self.display_items[index..]
             .iter()
-            .rev()
-            .filter(|item| item_occupies_display_row(item))
-            .find_map(|item| {
-                let content_event_id = item
-                    .display_metadata
-                    .as_ref()?
-                    .content_event_id
-                    .as_deref()?;
-                Some((content_event_id, None))
-            })
+            .enumerate()
+            .take_while(|(offset, item)| *offset == 0 || item.is_hidden)
+            .filter_map(|(_, item)| timeline_item_event_id(item).map(str::to_owned))
+            .collect()
+    }
+
+    fn row_index(&self, event_id: &str) -> Option<usize> {
+        self.display_items
+            .iter()
+            .position(|item| timeline_item_event_id(item) == Some(event_id))
     }
 
     pub(super) fn reproject(&mut self, context: &DisplayProjectionContext) -> Vec<TimelineDiff> {
@@ -344,43 +243,17 @@ impl DisplayProjectionState {
     ) -> Vec<TimelineDiff> {
         let before = self.display_items.clone();
         let range = self.canonical_window_range(canonical.len());
-        // Existing owners get capacity before previously unrepresented roots.
-        // Only indices are retained while scanning the sparse canonical span.
-        let mut replies = HashMap::<String, usize>::new();
-        let mut ordinary = std::collections::BTreeSet::new();
-        for slot in &self.slots {
-            if slot.canonical_index >= canonical.len() {
-                continue;
-            }
-            if let Some(root) = canonical[slot.canonical_index].thread_root.as_ref() {
-                replies.insert(root.clone(), slot.canonical_index);
-            } else {
-                ordinary.insert(slot.canonical_index);
-            }
-        }
         let cursor = range
             .end
             .checked_sub(1)
-            .filter(|index| canonical[*index].is_hidden || canonical[*index].thread_root.is_some());
-        for (index, item) in canonical
+            .filter(|index| canonical[*index].is_hidden);
+        let mut ordinary: std::collections::BTreeSet<_> = self
+            .slots
             .iter()
-            .enumerate()
-            .take(range.end)
-            .skip(range.start)
-        {
-            if let Some(root) = item.thread_root.as_ref()
-                && replies.contains_key(root)
-                && !item.is_hidden
-            {
-                replies.insert(root.clone(), index);
-            }
-        }
-        if let Some(index) = cursor {
-            ordinary.remove(&index);
-        }
-        let cursor_extra =
-            usize::from(cursor.is_some_and(|index| !replies.values().any(|owner| *owner == index)));
-        let row_budget = 240usize.saturating_sub(replies.len() + cursor_extra);
+            .map(|slot| slot.canonical_index)
+            .filter(|index| *index < canonical.len() && Some(*index) != cursor)
+            .collect();
+        let row_budget = 240 - usize::from(cursor.is_some());
         let mut new_rows = 0;
         for (index, item) in canonical
             .iter()
@@ -418,7 +291,6 @@ impl DisplayProjectionState {
             .skip(start)
             .take(row_budget)
             .collect::<std::collections::BTreeSet<_>>();
-        selected.extend(replies.into_values());
         if let Some(index) = cursor {
             selected.insert(index);
         }
@@ -531,8 +403,7 @@ fn flush_pending_canonical_push_fronts(
 enum DisplayMembershipCell {
     /// A trimmed canonical run: a front insertion next to it stays hidden.
     Gap(usize),
-    /// #1692: a hidden run that occupies no display row (a reply suppressed by
-    /// #873, a hidden technical event). It is not a trimmed prefix, so
+    /// A policy-hidden run occupies no display row. It is not a trimmed prefix, so
     /// adjacency looks through it to the nearest `Gap` or `Slot`.
     Suppressed(usize),
     Slot(TimelineItem),
@@ -568,10 +439,7 @@ impl DisplayMembershipCell {
         usize::from(matches!(self, Self::Slot(_)))
     }
 
-    /// #873 / #1110: a visible slot that becomes a displayed row. Thread
-    /// replies are suppressed by the projection and the authoritative
-    /// visibility policy hides bodyless technical events and ignored senders,
-    /// so none of them may consume display capacity.
+    /// A row hidden by the visibility policy consumes no display capacity.
     fn renderable_len(&self) -> usize {
         match self {
             Self::Gap(_) | Self::Suppressed(_) => 0,
@@ -659,35 +527,6 @@ fn display_membership_visible_len(link: &DisplayMembershipLink) -> usize {
 
 fn display_membership_renderable_len(link: &DisplayMembershipLink) -> usize {
     link.as_ref().map_or(0, |node| node.renderable_len)
-}
-
-/// In-order walk over visible reply slots, as `(canonical_index, thread_root)`.
-fn collect_reply_slots(
-    link: &DisplayMembershipLink,
-    canonical_index: &mut usize,
-    replies: &mut Vec<(usize, String)>,
-) {
-    let Some(node) = link else {
-        return;
-    };
-    // Hidden runs hold no reply slot; skip them by weight.
-    if node.visible_len == 0 {
-        *canonical_index = canonical_index.saturating_add(node.canonical_len);
-        return;
-    }
-    collect_reply_slots(&node.left, canonical_index, replies);
-    match &node.cell {
-        DisplayMembershipCell::Gap(len) | DisplayMembershipCell::Suppressed(len) => {
-            *canonical_index = canonical_index.saturating_add(*len)
-        }
-        DisplayMembershipCell::Slot(item) => {
-            if let Some(root_event_id) = item.thread_root.as_deref() {
-                replies.push((*canonical_index, root_event_id.to_owned()));
-            }
-            *canonical_index = canonical_index.saturating_add(1);
-        }
-    }
-    collect_reply_slots(&node.right, canonical_index, replies);
 }
 
 struct DisplayMembershipRope {
@@ -1089,58 +928,11 @@ impl DisplayMembershipRope {
         node.refresh();
     }
 
-    /// #873: keep only the newest visible reply of each thread root.
-    ///
-    /// `LatestReply` thread placement reads the latest reply's canonical index
-    /// from inside the window, so one reply slot per root has to stay. The older
-    /// ones render nothing and only consume the bounded window, which is how a
-    /// busy thread used to evict the room's ordinary history.
-    fn retain_newest_reply_per_root(&mut self) {
-        let mut replies = Vec::<(usize, String)>::new();
-        let mut canonical_index = 0_usize;
-        collect_reply_slots(&self.root, &mut canonical_index, &mut replies);
-        if replies.len() < 2 {
-            return;
-        }
-        let mut newest = HashMap::<String, usize>::new();
-        for (ordinal, (_, root_event_id)) in replies.iter().enumerate() {
-            newest.insert(root_event_id.clone(), ordinal);
-        }
-        let stale = replies
-            .iter()
-            .enumerate()
-            .filter(|(ordinal, (_, root_event_id))| {
-                newest.get(root_event_id.as_str()) != Some(ordinal)
-            })
-            .map(|(_, (canonical_index, _))| *canonical_index)
-            .collect::<Vec<_>>();
-        for canonical_index in stale {
-            self.hide_at(canonical_index);
-        }
-    }
-
-    fn hide_at(&mut self, index: usize) {
-        let Some((left, mut middle, right)) = self.split_one(index) else {
-            return;
-        };
-        if let DisplayMembershipCell::Slot(item) = &middle.cell {
-            let hidden = DisplayMembershipCell::hidden(item);
-            middle.cell = hidden;
-        }
-        middle.refresh();
-        let left = self.merge(left, Some(middle));
-        self.root = self.merge(left, right);
-    }
-
     fn trim_to_live_edge(&mut self, max_items: Option<usize>) {
         let Some(max_items) = max_items else {
             return;
         };
-        self.retain_newest_reply_per_root();
-        // #873: `max_items` bounds the displayed rows, not the canonical slots
-        // that carry them. A suppressed thread reply renders nothing, so a tail
-        // of replies must not evict the ordinary history beside it. The reply
-        // slots that stay (one per root) still get a bounded allowance.
+        // Bound drawn rows and also cap hidden cursor slots.
         let mut excess_rows = self.renderable_visible_len().saturating_sub(max_items);
         let mut excess_slots = self
             .visible_len()
@@ -1230,7 +1022,6 @@ pub(super) struct DisplayProjectionContext {
     max_live_edge_items: Option<usize>,
     pub(super) include_append: bool,
     project_thread_roots: bool,
-    pub(super) thread_root_order: TimelineThreadRootOrder,
     pub(super) thread_roots: Vec<ThreadRootDisplayData>,
     /// #1846: the room's send authority for this projection. Empty for
     /// timelines that never render an outbound row.
@@ -1254,7 +1045,6 @@ impl DisplayProjectionContext {
             max_live_edge_items: bounded_live_edge.then_some(ROOM_REPLAY_INITIAL_ITEMS_MAX),
             include_append: true,
             project_thread_roots: matches!(kind, TimelineKind::Room { .. }),
-            thread_root_order: TimelineThreadRootOrder::RootEvent,
             thread_roots: Vec::new(),
             send_states: SendStateAuthority::default(),
             own_avatar: None,
@@ -1285,12 +1075,7 @@ impl DisplayProjectionContext {
         self
     }
 
-    pub(super) fn with_thread_roots(
-        mut self,
-        order: TimelineThreadRootOrder,
-        thread_roots: Vec<ThreadRootDisplayData>,
-    ) -> Self {
-        self.thread_root_order = order;
+    pub(super) fn with_thread_roots(mut self, thread_roots: Vec<ThreadRootDisplayData>) -> Self {
         self.thread_roots = thread_roots;
         self
     }
@@ -1303,7 +1088,6 @@ impl DisplayProjectionContext {
             max_live_edge_items: Some(ROOM_REPLAY_INITIAL_ITEMS_MAX),
             include_append: true,
             project_thread_roots: true,
-            thread_root_order: TimelineThreadRootOrder::RootEvent,
             thread_roots: Vec::new(),
             send_states: SendStateAuthority::default(),
             own_avatar: None,
@@ -1491,8 +1275,7 @@ fn normalize_display_projection_slots(slots: &[DisplayProjectionSlot]) -> Vec<Ti
 }
 
 /// #2267: merge `receipts` into a row's reader set, keeping one entry per user
-/// with that user's newest receipt. Two rows re-keyed onto the same row (a moved
-/// thread root and a hidden reply, or a hidden row and the row above it) must
+/// with that user's newest receipt. A hidden row and the row above it must
 /// not draw a reader twice.
 fn extend_reader_set(target: &mut Vec<LiveReadReceipt>, receipts: Vec<LiveReadReceipt>) {
     for receipt in receipts {
@@ -1519,12 +1302,11 @@ fn extend_reader_set(target: &mut Vec<LiveReadReceipt>, receipts: Vec<LiveReadRe
 /// suppressed row would let a run of technical updates evict real messages from
 /// the bounded live-edge window.
 pub(super) fn item_occupies_display_row(item: &TimelineItem) -> bool {
-    item.thread_root.is_none() && !item.is_hidden
+    !item.is_hidden
 }
 
 /// #1981: whether `items` (a published display window) shows `event_id` as a
-/// row. A row is matched by the content event it renders, so a moved thread
-/// root matches its root event and never its latest-reply activity event.
+/// row. A row is matched by the content event it renders.
 pub(super) fn display_items_show_event(items: &[TimelineItem], event_id: &str) -> bool {
     items.iter().any(|item| {
         item_occupies_display_row(item)
@@ -1544,10 +1326,7 @@ pub(super) fn display_items_show_event(items: &[TimelineItem], event_id: &str) -
 
 /// #873: first canonical index of the live-edge window.
 ///
-/// The window is sized in *displayed rows*, so a run of suppressed thread
-/// replies at the live edge cannot push the ordinary history out of it. Replies
-/// keep a bounded allowance of their own because `LatestReply` thread placement
-/// reads the latest reply's canonical index from inside the window.
+/// Hidden technical rows do not consume the window budget.
 pub(super) fn live_edge_window_start(items: &[TimelineItem], max_items: usize) -> usize {
     let mut rows = 0_usize;
     for index in (0..items.len()).rev() {
@@ -1704,234 +1483,31 @@ fn assemble_display_items(
     state: &DisplayProjectionState,
     context: &DisplayProjectionContext,
 ) -> Vec<TimelineItem> {
-    let slots = &state.slots;
-    let pending_items = &state.pending_items;
-    let suppressed_transaction_ids = &state.suppressed_transaction_ids;
-    if !context.project_thread_roots {
-        let mut rendered = slots
-            .iter()
-            .filter(|slot| match &slot.item.id {
-                TimelineItemId::Transaction { transaction_id } => {
-                    !suppressed_transaction_ids.contains(transaction_id)
-                }
-                _ => true,
-            })
-            .filter_map(|slot| decorate_event_item(&slot.item))
-            .collect::<Vec<_>>();
-        let mut seen = rendered
-            .iter()
-            .map(timeline_item_render_id)
-            .collect::<HashSet<_>>();
-        for item in pending_items {
-            let id = timeline_item_render_id(item);
-            if seen.insert(id) {
-                rendered.push(decorate_event_item(item).expect("pending send is renderable"));
-            }
-        }
-        return rendered;
-    }
-
-    let roots = context
+    let roots: HashMap<_, _> = context
         .thread_roots
         .iter()
         .map(|root| (root.root_event_id.as_str(), root))
-        .collect::<HashMap<_, _>>();
-    let mut activity_slots = HashMap::<&str, (usize, &TimelineItem)>::new();
-    for slot in slots {
-        if let TimelineItemId::Event { event_id } = &slot.item.id
-            && let Some(root_event_id) = slot.item.thread_root.as_deref()
-        {
-            activity_slots
-                .entry(root_event_id)
-                .or_insert((slot.canonical_index, &slot.item));
-            if let Some(root) = roots.get(root_event_id)
-                && root.activity_event_id == *event_id
-            {
-                activity_slots.insert(root_event_id, (slot.canonical_index, &slot.item));
-            }
-        }
-    }
-
-    let mut root_at_index = HashMap::<usize, TimelineItem>::new();
-    let mut suppressed = HashSet::new();
-    let mut scheduled_roots = HashSet::new();
-    for slot in slots {
-        let event_id = match &slot.item.id {
-            TimelineItemId::Event { event_id } => event_id.as_str(),
-            TimelineItemId::Transaction { .. } | TimelineItemId::Synthetic { .. } => "",
-        };
-        if slot.item.thread_root.is_some() {
-            continue;
-        }
-        let Some(root) = roots.get(event_id) else {
-            root_at_index.insert(
-                slot.canonical_index,
-                decorate_event_item(&slot.item).unwrap(),
-            );
-            continue;
-        };
-
-        let (display_index, activity_event_id, display_timestamp_ms) =
-            match context.thread_root_order {
-                TimelineThreadRootOrder::RootEvent => (
-                    slot.canonical_index,
-                    event_id.to_owned(),
-                    slot.item.timestamp_ms,
-                ),
-                TimelineThreadRootOrder::LatestReply => {
-                    let activity = activity_slots.get(event_id);
-                    (
-                        activity
-                            .map(|(index, _)| *index)
-                            .unwrap_or(slot.canonical_index),
-                        root.activity_event_id.clone(),
-                        root.activity_timestamp_ms.or(slot.item.timestamp_ms),
-                    )
-                }
-            };
-        let item = root_display_item(root, &slot.item, activity_event_id, display_timestamp_ms);
-        root_at_index.insert(display_index, item);
-        scheduled_roots.insert(event_id.to_owned());
-        if display_index != slot.canonical_index {
-            suppressed.insert(slot.canonical_index);
-        }
-        if let Some((activity_index, _)) = activity_slots.get(event_id)
-            && context.thread_root_order == TimelineThreadRootOrder::LatestReply
-        {
-            suppressed.insert(*activity_index);
-        }
-    }
-
-    // Root lifecycle is owned by `context.thread_roots`, not by the bounded
-    // canonical window. Under LatestReply ordering the activity can remain in
-    // the window after the root event has been trimmed out. Materialize the
-    // retained root at that activity position before suppressing the reply.
-    for root in &context.thread_roots {
-        let root_id = root.root_event_id.as_str();
-        if scheduled_roots.contains(root_id)
-            || context.thread_root_order != TimelineThreadRootOrder::LatestReply
-        {
-            continue;
-        }
-        let Some((activity_index, _)) = activity_slots.get(root_id) else {
-            continue;
-        };
-        let item = root.item.as_ref().map_or_else(
-            || root_placeholder_item(root),
-            |item| {
-                root_display_item(
-                    root,
-                    item,
-                    root.activity_event_id.clone(),
-                    root.activity_timestamp_ms.or(item.timestamp_ms),
-                )
-            },
-        );
-        root_at_index.insert(*activity_index, item);
-        suppressed.insert(*activity_index);
-        scheduled_roots.insert(root.root_event_id.clone());
-    }
-
-    let mut projected = Vec::new();
+        .collect();
     let mut rendered_ids = HashSet::new();
-    for slot in slots {
-        if matches!(
-            &slot.item.id,
-            TimelineItemId::Transaction { transaction_id }
-                if suppressed_transaction_ids.contains(transaction_id)
-        ) {
-            continue;
-        }
-        if let Some(item) = root_at_index.remove(&slot.canonical_index) {
-            if rendered_ids.insert(timeline_item_render_id(&item)) {
-                projected.push(item);
-            }
-            continue;
-        }
-        if suppressed.contains(&slot.canonical_index) {
-            continue;
-        }
-        if slot.item.thread_root.is_none() {
-            let item = decorate_event_item(&slot.item).unwrap();
-            if rendered_ids.insert(timeline_item_render_id(&item)) {
-                projected.push(item);
-            }
-        }
-    }
-    // #1657: an off-window root belongs to this window only when its activity
-    // falls inside the window's time span, or past its end once the window
-    // reaches the live end. Untimed cursors (TimelineStart, ReadMarker) never
-    // order a root.
-    let reaches_live_end = state.window_reaches_live_end(state.canonical_len);
-    let timestamps = || slots.iter().filter_map(|slot| slot.item.timestamp_ms);
-    let timed_span = timestamps().min().zip(timestamps().max());
-    let belongs_to_window = |timestamp: Option<u64>| match (timestamp, timed_span) {
-        (Some(timestamp), Some((first, last))) => {
-            timestamp >= first && (timestamp <= last || reaches_live_end)
-        }
-        _ => reaches_live_end,
-    };
-    for root in &context.thread_roots {
-        let root_id = root.root_event_id.as_str();
-        if scheduled_roots.contains(root_id) {
-            continue;
-        }
-        let Some(item) = root.item.as_ref() else {
-            if belongs_to_window(root.activity_timestamp_ms) {
-                projected.push(root_placeholder_item(root));
-            }
-            continue;
-        };
-        // Membership follows the activity; placement follows the setting, as
-        // for a root with a visible slot (#1692).
-        let activity_timestamp_ms = root.activity_timestamp_ms.or(item.timestamp_ms);
-        if !belongs_to_window(activity_timestamp_ms) {
-            continue;
-        }
-        let (activity_event_id, display_timestamp_ms) = match context.thread_root_order {
-            TimelineThreadRootOrder::RootEvent => (
-                root.root_event_id.clone(),
-                item.timestamp_ms.or(activity_timestamp_ms),
-            ),
-            TimelineThreadRootOrder::LatestReply => {
-                (root.activity_event_id.clone(), activity_timestamp_ms)
-            }
-        };
-        let projected_item = root_display_item(root, item, activity_event_id, display_timestamp_ms);
-        if !rendered_ids.insert(timeline_item_render_id(&projected_item)) {
-            continue;
-        }
-        let insertion_index = display_timestamp_ms
-            .and_then(|timestamp| {
-                projected.iter().position(|current| {
-                    current
-                        .display_metadata
-                        .as_ref()
-                        .and_then(|metadata| metadata.display_timestamp_ms)
-                        .is_some_and(|current| current > timestamp)
-                })
-            })
-            .unwrap_or(projected.len());
-        projected.insert(insertion_index, projected_item);
-    }
-    let mut seen = projected
+    state
+        .slots
         .iter()
-        .map(timeline_item_render_id)
-        .collect::<HashSet<_>>();
-    for item in pending_items {
-        if matches!(
-            &item.id,
-            TimelineItemId::Transaction { transaction_id }
-                if suppressed_transaction_ids.contains(transaction_id)
-        ) {
-            continue;
-        }
-        let id = timeline_item_render_id(item);
-        if seen.insert(id) {
-            projected.push(decorate_event_item(item).expect("pending send is renderable"));
-        }
-    }
-    projected
+        .map(|slot| &slot.item)
+        .chain(&state.pending_items)
+        .filter(|item| {
+            !matches!(&item.id, TimelineItemId::Transaction { transaction_id }
+            if state.suppressed_transaction_ids.contains(transaction_id))
+        })
+        .filter(|item| rendered_ids.insert(timeline_item_render_id(item)))
+        .filter_map(|item| {
+            if context.project_thread_roots
+                && let Some(root) = timeline_item_event_id(item).and_then(|id| roots.get(id))
+            {
+                return Some(root_display_item(root, item));
+            }
+            decorate_event_item(item)
+        })
+        .collect()
 }
 
 fn decorate_event_item(item: &TimelineItem) -> Option<TimelineItem> {
@@ -1955,23 +1531,8 @@ fn decorate_event_item(item: &TimelineItem) -> Option<TimelineItem> {
     Some(item)
 }
 
-/// The thread-root row for `root`, rendering `content` with the projection's
-/// thread aggregate and row metadata on top.
-///
-/// `content` is the live canonical root item whenever the root is in the loaded
-/// window: the SDK has already applied its edits, reactions, redaction and
-/// late decryption. The projection's stored copy (`root.item`) stands in only
-/// for a root outside the window. It is seeded from the live item, and root
-/// hydration replaces it with an item built from a raw-event fetch that folds
-/// in the newest cached edit only (so it can trail the live item, which also
-/// carries late-decryption and aggregation the raw fetch never sees); reply
-/// quotes on both resolve from the actor's one quote ledger.
-fn root_display_item(
-    root: &ThreadRootDisplayData,
-    content: &TimelineItem,
-    activity_event_id: String,
-    display_timestamp_ms: Option<u64>,
-) -> TimelineItem {
+/// Overlay the thread aggregate on its actual canonical root.
+fn root_display_item(root: &ThreadRootDisplayData, content: &TimelineItem) -> TimelineItem {
     let mut item = content.clone();
     let summary = item
         .thread_summary
@@ -1994,77 +1555,16 @@ fn root_display_item(
     summary.latest_body_preview = root.aggregate.latest_body_preview.clone();
     summary.latest_timestamp_ms = root.aggregate.latest_timestamp_ms;
     item.display_metadata = Some(TimelineDisplayMetadata {
-        row_id: format!("thread-root:{}", root.root_event_id),
-        kind: if root.pending {
-            TimelineDisplayKind::ThreadRootPending
-        } else if let Some(failure_kind) = root.failure_kind {
-            TimelineDisplayKind::ThreadRootFailed { failure_kind }
-        } else {
-            TimelineDisplayKind::ThreadRoot
-        },
+        row_id: root.root_event_id.clone(),
+        kind: TimelineDisplayKind::ThreadRoot,
         content_event_id: Some(root.root_event_id.clone()),
-        activity_event_id: Some(activity_event_id),
-        display_timestamp_ms,
+        activity_event_id: Some(root.root_event_id.clone()),
+        display_timestamp_ms: content.timestamp_ms,
         group_count: 1,
         group_position: 0,
         group_id: None,
     });
     item
-}
-
-fn root_placeholder_item(root: &ThreadRootDisplayData) -> TimelineItem {
-    let mut item = TimelineItem {
-        id: TimelineItemId::Synthetic {
-            synthetic_id: format!("thread-root-slot:{}", root.root_event_id),
-        },
-        sender: None,
-        sender_label: None,
-        sender_avatar: None,
-        body: None,
-        notice_i18n: None,
-        notice_category: None,
-        message_kind: Default::default(),
-        spoiler_spans: Vec::new(),
-        timestamp_ms: None,
-        in_reply_to_event_id: None,
-        formatted: None,
-        reply_quote: None,
-        thread_root: None,
-        thread_summary: None,
-        media: None,
-        link_previews: None,
-        link_ranges: Vec::new(),
-        mentioned_user_ids: Vec::new(),
-        mentions_room: false,
-        reactions: Vec::new(),
-        can_react: false,
-        is_redacted: false,
-        is_hidden: false,
-        can_redact: false,
-        is_edited: false,
-        can_edit: false,
-        unable_to_decrypt: None,
-        request_state: None,
-        actions: Default::default(),
-        send_state: None,
-        display_metadata: None,
-    };
-    let summary = koushi_protocol::event::ThreadSummaryDto {
-        reply_count: root.aggregate.reply_count,
-        unread_count: 0,
-        latest_event_id: root.aggregate.latest_event_id.clone(),
-        latest_sender: root.aggregate.latest_sender.clone(),
-        latest_sender_label: root.aggregate.latest_sender_label.clone(),
-        latest_body_preview: root.aggregate.latest_body_preview.clone(),
-        latest_timestamp_ms: root.aggregate.latest_timestamp_ms,
-    };
-    item.thread_summary = Some(summary);
-    root_display_item(
-        root,
-        &item,
-        root.activity_event_id.clone(),
-        root.activity_timestamp_ms,
-    )
 }
 
 /// Diff program produced by the one projection builder. Keeping the wrapper's
@@ -2440,7 +1940,7 @@ pub(super) fn apply_timeline_diffs_to_items(items: &mut Vec<TimelineItem>, diffs
 /// Applies the same render-identity normalization used by the desktop
 /// TimelineStore. A bounded replay can overlap later scrollback diffs, so this
 /// mirror must not retain duplicate event, transaction, or synthetic rows that
-/// the webview collapses before it derives latest-reply placement.
+/// the display projection receives.
 #[cfg(test)]
 pub(super) fn apply_timeline_diffs_to_display_items(
     items: &mut Vec<TimelineItem>,

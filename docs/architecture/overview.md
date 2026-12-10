@@ -673,8 +673,8 @@ Each account remains an in-process actor system in `koushi-core`:
   their full feature implementation remains deferred. Tombstones retain a
   replacement-room link rather than being silently discarded.
   Room live timelines use
-  `TimelineFocus::Live { hide_threaded_events: true }` so threaded replies
-  are hidden from the main room timeline. Expanded threads use
+  `TimelineFocus::Live { hide_threaded_events: false }` so each reply remains
+  visible at its own canonical room position. Expanded threads use
   `TimelineKind::Thread`. On the sliding-sync backend, timeline admission
   submits its room ID to the manager-owned session residency coordinator, which
   reconciles the one live `RoomListService` through the standard Element
@@ -1127,19 +1127,18 @@ The current Room `TimelineActor` applies those records through its existing
 `DisplayProjectionState`. The manager's bounded latest-wins projection ingress
 carries generation-fenced Updated or Cleared wakes; an accepted clear rebuilds
 and emits the exact display removal instead of relying on a WebView cache scan.
-Rust chooses root-event versus latest-reply placement, suppresses standalone
-thread replies, assigns stable content/activity display identity, and emits
-validated display-relative InitialItems/diffs. Rust State
-mirrors explicit observed/ready/failed/cleared actions only; it does not prune
-from bounded-window absence. TypeScript caches and renders the Rust projection
-and retains DOM measurement, virtualization, date-divider presentation, scroll
-anchoring and layout settlement; it never infers projection death or thread
-placement from frontend timeline contents.
+Rust preserves canonical SDK order and emits a row for each visible root and
+reply, including replies whose root is outside the display window or withheld
+by history visibility. Each row carries its own event identity for content and
+activity. The reply's thread relation opens the existing Thread pane. Root
+summary updates refresh the canonical root in place. TypeScript renders the
+validated display-relative InitialItems/diffs and owns DOM measurement,
+virtualization, date-divider presentation and scroll anchoring.
 
 Editable documents and mention metadata use the latest SDK event revision's
 effective message content (`content.m.new_content` for replacements). Original
 event JSON remains the source for source/crypto diagnostics. This applies also
-to canonical thread roots and their relocated display projections; re-editing
+to canonical thread roots and replies; re-editing
 must preserve the last accepted edit.
 
 Opening an `ExistingThread` or `PinnedReply` whose first SDK Thread snapshot is

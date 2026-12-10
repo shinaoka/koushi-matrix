@@ -902,8 +902,6 @@ export type MessageId =
   | "settings.languageKorean"
   | "settings.accountSwitcher"
   | "settings.current"
-  | "settings.threadRootLatestReply"
-  | "settings.threadRootLatestReplyDescription"
   | "settings.checkLocalEncryption"
   | "settings.credentialStore"
   | "settings.credentialStoreLinux"
@@ -1886,7 +1884,6 @@ export type MessageId =
   | "timeline.notice.liveLocation"
   | "timeline.notice.call"
   | "timeline.editedMessage"
-  | "timeline.postedAt"
   | "timeline.latestReplyAt"
   | "timeline.timestampToday"
   | "timeline.timestampYesterday"
@@ -1906,8 +1903,6 @@ export type MessageId =
   | "timeline.loading"
   | "timeline.gapRepairing"
   | "timeline.gapRepairFailed"
-  | "timeline.threadRootLoading"
-  | "timeline.threadRootUnavailable"
   | "timeline.threadRootNotVisible"
   | "timeline.messagesTab"
   | "timeline.openingThread"
@@ -2104,6 +2099,8 @@ export type MessageId =
   | "timeline.threadNotificationCount"
   | "timeline.typingMany"
   | "timeline.typingOne"
+  | "timeline.threadReply"
+  | "timeline.replyToThreadAuthor"
   | "timeline.openThreadSummary"
   | "timeline.viewReplies"
   | "workspace.activity"
@@ -3355,8 +3352,6 @@ const en: Catalog = {
   "settings.languageKorean": "한국어",
   "settings.accountSwitcher": "Account switcher",
   "settings.current": "Current",
-  "settings.threadRootLatestReply": "Place threaded conversations at their latest reply",
-  "settings.threadRootLatestReplyDescription": "Move each root message and its reply summary to the time of its latest reply",
   "settings.checkLocalEncryption": "Check local encryption",
   "settings.credentialStore": "Credential store",
   "settings.credentialStoreLinux": "Secret Service",
@@ -4486,7 +4481,6 @@ const en: Catalog = {
   "timeline.notice.roomNameRemoved": "removed the room name",
   "timeline.notice.roomNameChangedGeneric": "changed the room name",
   "timeline.editedMessage": "Edited",
-  "timeline.postedAt": "Posted",
   "timeline.latestReplyAt": "Latest reply",
   "timeline.timestampToday": "Today",
   "timeline.timestampYesterday": "Yesterday",
@@ -4506,8 +4500,6 @@ const en: Catalog = {
   "timeline.loading": "Loading",
   "timeline.gapRepairing": "Repairing missing messages…",
   "timeline.gapRepairFailed": "Some messages are still missing.",
-  "timeline.threadRootLoading": "Loading thread message…",
-  "timeline.threadRootUnavailable": "Thread message is unavailable.",
   "timeline.threadRootNotVisible":
     "The original thread message isn't visible to you. It may have been sent before you joined.",
   "timeline.messagesTab": "Messages",
@@ -4709,6 +4701,8 @@ const en: Catalog = {
   "timeline.threadNotificationCount": "Thread unread · {count}",
   "timeline.typingMany": "{count} people are typing",
   "timeline.typingOne": "{user} is typing",
+  "timeline.threadReply": "Thread reply",
+  "timeline.replyToThreadAuthor": "Reply to {sender}’s post",
   "timeline.openThreadSummary": "Open thread, {summary}",
   "timeline.viewReplies": "View new replies · {count}",
   "workspace.activity": "Activity",
@@ -5851,8 +5845,6 @@ const ja: Catalog = {
   "settings.languageKorean": "한국어",
   "settings.accountSwitcher": "アカウント切り替え",
   "settings.current": "現在",
-  "settings.threadRootLatestReply": "スレッドを最新の返信位置に表示する",
-  "settings.threadRootLatestReplyDescription": "ルートメッセージと返信サマリーを最新の返信時刻の位置へ移動します",
   "settings.checkLocalEncryption": "ローカル暗号化を確認",
   "settings.credentialStore": "資格情報ストア",
   "settings.credentialStoreLinux": "Linux Secret Service",
@@ -6971,7 +6963,6 @@ const ja: Catalog = {
   "timeline.notice.roomNameRemoved": "ルーム名を削除しました",
   "timeline.notice.roomNameChangedGeneric": "ルーム名が変更されました",
   "timeline.editedMessage": "編集済み",
-  "timeline.postedAt": "投稿",
   "timeline.latestReplyAt": "最終返信",
   "timeline.timestampToday": "今日",
   "timeline.timestampYesterday": "昨日",
@@ -6991,8 +6982,6 @@ const ja: Catalog = {
   "timeline.loading": "読み込み中",
   "timeline.gapRepairing": "欠けているメッセージを修復中…",
   "timeline.gapRepairFailed": "一部のメッセージを取得できませんでした。",
-  "timeline.threadRootLoading": "スレッドのメッセージを読み込んでいます…",
-  "timeline.threadRootUnavailable": "スレッドのメッセージを利用できません。",
   "timeline.threadRootNotVisible":
     "スレッドの元のメッセージは表示できません。参加する前に送信された可能性があります。",
   "timeline.messagesTab": "メッセージ",
@@ -7189,6 +7178,8 @@ const ja: Catalog = {
   "timeline.threadNotificationCount": "スレッドの未読 · {count}",
   "timeline.typingMany": "{count} 人が入力中",
   "timeline.typingOne": "{user} が入力中",
+  "timeline.threadReply": "スレッドへの返信",
+  "timeline.replyToThreadAuthor": "{sender}の投稿への返信",
   "timeline.openThreadSummary": "スレッドを開く、{summary}",
   "timeline.viewReplies": "新しい返信を見る · {count}",
   "workspace.activity": "アクティビティ",

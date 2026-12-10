@@ -203,7 +203,10 @@ export function createTauriTimelineTransport(accountTabId?: string): TimelineTra
       atBottom: boolean,
       bottomArrival: TimelineBottomArrival,
       threadRootEventId: string | null,
-      displayWindowRevision?: number
+      displayWindowRevision?: number,
+      settledThreadReplyEventIds?: string[],
+      settledThreadReplyGeneration?: number,
+      settledThreadReplyActorGeneration?: number
     ) {
       await invokeAccount("observe_timeline_viewport", {
         roomId,
@@ -213,7 +216,10 @@ export function createTauriTimelineTransport(accountTabId?: string): TimelineTra
         atBottom,
         bottomArrival,
         threadRootEventId,
-        displayWindowRevision
+        displayWindowRevision,
+        settledThreadReplyEventIds,
+        settledThreadReplyGeneration,
+        settledThreadReplyActorGeneration
       });
     },
     async updateScrollAnchor(roomId: string, anchor: TimelineScrollAnchor) {

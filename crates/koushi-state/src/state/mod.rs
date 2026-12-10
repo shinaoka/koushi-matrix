@@ -136,8 +136,8 @@ pub use settings::{
     SettingsPersistenceState, SettingsState, SettingsValues, SidebarCategory,
     SidebarCollapsedSections, SidebarScopeSettings, SidebarSectionKind, SidebarSectionPatch,
     SidebarSectionReveal, SidebarSectionSettings, SidebarSettings, TextDirectionPreference,
-    ThemePreference, ThreadListOrder, TimelineSettings, TimelineThreadRootOrder,
-    TypographySettings, UpdatesSettings, WindowSettings, sidebar_scope_key,
+    ThemePreference, ThreadListOrder, TypographySettings, UpdatesSettings, WindowSettings,
+    sidebar_scope_key,
 };
 
 // ── Re-exports: notification delivery ───────────────────────────────────────

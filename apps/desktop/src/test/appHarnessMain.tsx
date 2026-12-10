@@ -417,12 +417,6 @@ function defaultSettingsState(): DesktopSnapshot["state"]["domain"]["settings"] 
           quality_percent: 82
         }
       },
-      timeline: {
-        // Deliberately NOT the product default (latestReply since #366):
-        // the thread-placement specs exercise the rootEvent -> latestReply
-        // opt-in transition from this seeded user choice.
-        thread_root_order: { kind: "rootEvent" }
-      },
       search_crawler: {
         speed: "standard",
         include_media_captions: true,
@@ -578,7 +572,6 @@ function applySettingsPatch(
     },
     agent_accounts: applyAgentAccountPatch(values.agent_accounts, patch.agent_account),
     media: patch.media ?? values.media,
-    timeline: patch.timeline ?? values.timeline,
     search_crawler: patch.search_crawler ?? values.search_crawler,
     thread_list_order: patch.thread_list_order ?? values.thread_list_order,
     room_list_sort: patch.room_list_sort ?? values.room_list_sort,
