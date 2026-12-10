@@ -71,6 +71,8 @@ jobs:
         run: npm run typecheck
       - name: Unit tests (vitest)
         run: npm test
+      - name: Shipped Linux desktop entry test
+        run: node --test ../../scripts/linux-desktop-entry.test.mjs
       - name: Build
         run: npm run build
       - name: Secret scan
