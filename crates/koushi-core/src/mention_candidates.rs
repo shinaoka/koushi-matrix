@@ -1,6 +1,7 @@
 use koushi_state::{
     AvatarImage, AvatarThumbnailState, MentionCandidate, MentionCandidateMembership,
-    RoomMemberMembership, RoomMentionPermission, cjk_display_sort_key, normalize_cjk_search_text,
+    RoomMemberMembership, RoomMentionPermission, cjk_display_sort_key, matrix_account_name,
+    normalize_cjk_search_text,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -33,19 +34,20 @@ pub(crate) fn project_candidates(
                 RoomMemberMembership::Invited => (MentionCandidateMembership::Invited, 1),
                 _ => return None,
             };
+            let account_name = matrix_account_name(&member.user_id);
             let original_display_label = friendly_value(member.room_display_name.as_deref())
                 .or_else(|| friendly_value(member.profile_display_name.as_deref()))
+                .or(account_name)
                 .map(str::to_owned);
             let display_label = friendly_value(member.local_alias.as_deref())
                 .map(str::to_owned)
                 .or_else(|| original_display_label.clone());
-            let localpart = matrix_localpart(&member.user_id);
             let terms = [
                 friendly_value(member.local_alias.as_deref()),
                 friendly_value(member.room_display_name.as_deref()),
                 friendly_value(member.profile_display_name.as_deref()),
                 Some(member.user_id.as_str()),
-                localpart,
+                account_name,
             ];
             let rank = match_rank(&normalized_query, terms.into_iter().flatten())?;
             let sort_label = display_label.as_deref().unwrap_or(member.user_id.as_str());
@@ -90,13 +92,6 @@ fn friendly_value(value: Option<&str>) -> Option<&str> {
 
 fn normalize_query(query: &str) -> String {
     normalize_cjk_search_text(query.trim().strip_prefix('@').unwrap_or(query.trim()))
-}
-
-fn matrix_localpart(user_id: &str) -> Option<&str> {
-    user_id
-        .strip_prefix('@')
-        .and_then(|value| value.split_once(':').map(|(localpart, _)| localpart))
-        .filter(|localpart| !localpart.is_empty())
 }
 
 fn match_rank<'a>(normalized_query: &str, terms: impl Iterator<Item = &'a str>) -> Option<u8> {

@@ -876,6 +876,26 @@ fn submission_failure_from_outcome_error(error: RequestOutcomeError) -> Submissi
     }
 }
 
+/// #2341: the composer draft as the timeline will draw it once sent.
+///
+/// A pure Core computation over the draft and this account's composer
+/// formatting settings (the ones its send would use); the renderer draws the
+/// answer with the message renderer and never parses Markdown itself.
+#[tauri::command]
+pub async fn render_composer_preview(
+    account_tab_id: Option<String>,
+    document: koushi_state::ComposerDocument,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<koushi_protocol::event::ComposerPreview, String> {
+    let snapshot = account_connection(state.inner(), account_tab_id.as_deref())
+        .await?
+        .snapshot();
+    Ok(koushi_core::timeline::render_composer_preview(
+        document,
+        snapshot.settings.values.composer.formatting_options(),
+    ))
+}
+
 #[tauri::command]
 pub async fn resolve_composer_key_action(
     account_tab_id: Option<String>,
@@ -2572,6 +2592,8 @@ pub(super) fn build_submit_thread_composer_command(
     }))
 }
 
+#[cfg(test)]
+mod composer_preview_wire_tests;
 #[cfg(test)]
 mod composer_wire_tests;
 #[cfg(test)]

@@ -3042,6 +3042,26 @@ mock.setCommandResponse(
       }
     )
 );
+// #2341: a fixed shape, not Core's Markdown rendering (that is pinned in Rust):
+// the draft's plain text, unformatted, so specs can drive the Preview surface.
+mock.setCommandResponse(
+  "render_composer_preview",
+  ({ document }: { document: Parameters<typeof plainBodyFromDocument>[0] }) => {
+    const body = plainBodyFromDocument(document);
+    return body.trim()
+      ? {
+          kind: "message",
+          body,
+          message_kind: "text",
+          spoiler_spans: [],
+          formatted: null,
+          link_ranges: [],
+          mentioned_user_ids: [],
+          mentions_room: false
+        }
+      : { kind: "empty" };
+  }
+);
 mock.setCommandResponse("create_room", () => setCurrentSnapshot(afterCreateRoomSnapshot()));
 mock.setCommandResponse("create_space", () => setCurrentSnapshot(afterCreateSpaceSnapshot()));
 mock.setCommandResponse("accept_invite", () => currentSnapshot);

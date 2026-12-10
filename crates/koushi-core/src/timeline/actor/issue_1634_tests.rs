@@ -95,7 +95,7 @@ async fn a_thread_receipt_learned_after_the_first_read_still_raises_the_chip_dot
         .activate_after_quiescence(&key)
         .await
         .generation;
-    let actor = TimelineActor::spawn(
+    let actor = TimelineActor::spawn_unclaimed(
         key.clone(),
         timeline,
         session,
@@ -241,7 +241,7 @@ async fn a_live_reply_to_an_off_window_root_is_displayed_on_arrival() {
         .activate_after_quiescence(&key)
         .await
         .generation;
-    let actor = TimelineActor::spawn(
+    let actor = TimelineActor::spawn_unclaimed(
         key.clone(),
         timeline,
         session,

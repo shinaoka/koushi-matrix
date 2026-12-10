@@ -171,7 +171,7 @@ async fn a_backward_page_that_reveals_only_sdk_skipped_items_promises_no_prepend
         .activate_after_quiescence(&key)
         .await
         .generation;
-    let actor = TimelineActor::spawn(
+    let actor = TimelineActor::spawn_unclaimed(
         key.clone(),
         timeline,
         session,

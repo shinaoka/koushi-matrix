@@ -135,6 +135,10 @@ import {
   MarkdownDocumentOpenerContext,
   type MarkdownDocument
 } from "./components/timeline/MarkdownDocumentContext";
+import {
+  ComposerPreviewRendererContext,
+  type RenderComposerPreview
+} from "./components/ComposerPreviewPane";
 import { writeClipboardText } from "./components/timeline/TimelineMessageBody";
 import { SenderDeviceAdvisoryDialog } from "./components/timeline/SenderDeviceAdvisoryDialog";
 import { StartDirectMessageDialog } from "./components/StartDirectMessageDialog";
@@ -4016,6 +4020,12 @@ function AccountContent({
     keyEvent,
     options
   ) => api.resolveComposerKeyAction(surface, keyEvent, options);
+  // #2341: one identity per API, so an open preview is not re-requested on
+  // every render.
+  const renderComposerPreview = useCallback<RenderComposerPreview>(
+    (draft) => api.renderComposerPreview(draft),
+    [api]
+  );
 
   function setHomeSelection(selection: HomeSelection) {
     settleCommandInBackground(
@@ -7743,6 +7753,7 @@ function AccountContent({
     <ActiveLocaleContext.Provider value={localeContextKey}>
     <TimelineStoreContext.Provider value={timelineStoreContextValue}>
     <MarkdownDocumentOpenerContext.Provider value={openMarkdownDocument}>
+    <ComposerPreviewRendererContext.Provider value={renderComposerPreview}>
       <div
         className="desktop"
         data-density={displayDensity}
@@ -8830,6 +8841,7 @@ function AccountContent({
         />
       ) : null}
       </div>
+    </ComposerPreviewRendererContext.Provider>
     </MarkdownDocumentOpenerContext.Provider>
     </TimelineStoreContext.Provider>
     </ActiveLocaleContext.Provider>

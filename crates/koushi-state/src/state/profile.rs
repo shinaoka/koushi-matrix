@@ -148,11 +148,13 @@ pub enum ProfileResolutionSource {
     Payload,
     GlobalCache,
     LocalHomeserver,
+    AccountName,
     Unresolved,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct ProfileResolutionInput<'a> {
+    pub user_id: Option<&'a str>,
     pub local_alias: Option<&'a str>,
     pub relevant_room_label: Option<&'a str>,
     pub space_room_label: Option<&'a str>,
@@ -165,6 +167,7 @@ impl fmt::Debug for ProfileResolutionInput<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ProfileResolutionInput")
+            .field("has_user_id", &self.user_id.is_some())
             .field("has_local_alias", &self.local_alias.is_some())
             .field(
                 "has_relevant_room_label",
@@ -199,8 +202,9 @@ impl fmt::Debug for ProfileResolution {
 
 /// Resolve a people-facing label in the same order for Space members and
 /// receipt/Seen fallbacks. Room observations are deliberately ahead of the
-/// account cache; aliases always win and an unresolved person gets a stable
-/// localized-surface fallback token rather than an MXID.
+/// account cache; aliases always win. A person without any display name falls
+/// back to their Matrix account name (#2347), and only an id without a usable
+/// account name gets the stable localized-surface fallback token.
 pub fn resolve_people_label(input: ProfileResolutionInput<'_>) -> ProfileResolution {
     [
         (ProfileResolutionSource::LocalAlias, input.local_alias),
@@ -214,6 +218,10 @@ pub fn resolve_people_label(input: ProfileResolutionInput<'_>) -> ProfileResolut
         (
             ProfileResolutionSource::LocalHomeserver,
             input.local_homeserver_label,
+        ),
+        (
+            ProfileResolutionSource::AccountName,
+            input.user_id.and_then(matrix_account_name),
         ),
     ]
     .into_iter()

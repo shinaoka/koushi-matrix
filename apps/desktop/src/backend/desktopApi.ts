@@ -1,6 +1,7 @@
 export type NavigationInput = "pointer" | "keyboard" | "programmatic" | "notification";
 export interface SessionAccessTokenReply { access_token: string; homeserver: string; user_id: string; device_id: string }
 import type {
+  ComposerPreview,
   ReceiptSourceRef,
   ReaderWindowRequest,
   ReaderAvatarObservation,
@@ -319,6 +320,8 @@ export interface DesktopApi {
     keyEvent: ComposerKeyEvent,
     options: ComposerResolverOptions
   ): Promise<ComposerResolvedAction>;
+  /** #2341: the draft as the timeline will draw it once sent (Core-rendered). */
+  renderComposerPreview(document: ComposerDocument): Promise<ComposerPreview>;
   selectSpace(spaceId: string | null, input?: NavigationInput): Promise<CommandAdmission>;
   reorderSpaces(spaceIds: string[]): Promise<CommandAdmission>;
   /**

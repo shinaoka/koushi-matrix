@@ -119,7 +119,9 @@ describe("DesktopApi command contract", () => {
         "setThreadComposerReplyTarget",
         "requestReplyQuoteThumbnail",
         "cancelThreadComposerReply",
-        "dismissAssistantDraftMarker"
+        "dismissAssistantDraftMarker",
+        // #2341: a pure read of Core's rendering of a draft; no state transport.
+        "renderComposerPreview"
       )
       .sort();
     expect(new Set(current).size).toBe(current.length);

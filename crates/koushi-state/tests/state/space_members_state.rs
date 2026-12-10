@@ -1558,3 +1558,39 @@ fn app_state_without_space_members_deserializes_with_default_projection() {
     let restored: AppState = serde_json::from_value(value).expect("legacy app state");
     assert_eq!(restored.space_members, Default::default());
 }
+
+#[test]
+fn space_member_without_display_name_is_named_by_account_name() {
+    let mut state = ready_state();
+    reduce(
+        &mut state,
+        AppAction::SpaceMembersLoadRequested {
+            request_id: 45,
+            space_id: SPACE_ID.to_owned(),
+            generation: 2,
+        },
+    );
+    let mut entry = child_only_entry();
+    entry.display_name = None;
+    entry.display_label = "Unknown user".to_owned();
+    entry.original_display_label = "Unknown user".to_owned();
+
+    reduce(
+        &mut state,
+        AppAction::SpaceMembersLoaded {
+            request_id: 45,
+            projection: projection(2, vec![entry]),
+        },
+    );
+
+    assert_eq!(
+        state.space_members.child_room_only[0].display_label,
+        "child"
+    );
+    assert_eq!(
+        state.space_members.child_room_only[0]
+            .original_display_label
+            .as_str(),
+        "child"
+    );
+}

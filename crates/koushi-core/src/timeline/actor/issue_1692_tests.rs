@@ -258,7 +258,7 @@ async fn back_paginated_pages_behind_a_superseded_reply_stay_visible_at_the_live
         .activate_after_quiescence(&key)
         .await
         .generation;
-    let actor = TimelineActor::spawn(
+    let actor = TimelineActor::spawn_unclaimed(
         key.clone(),
         timeline,
         session,

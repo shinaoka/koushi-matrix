@@ -24,7 +24,10 @@ the colon, so `@builder-bot:example.com` appears as `builder-bot` — never as a
 blank line or a raw `@user:server` ID. A name you set as an alias for that
 person takes precedence over the account name. Select the name to open the
 person's profile, which shows the full Matrix ID. The same rule names people in
-a reply quote, a thread summary, the Threads list, and a notification.
+a reply quote, a thread summary, the Threads list, a notification, a message's
+reader list, **Pinned messages**, **Room info → Files**, **Activity**, a Space's
+member list, and the @-mention suggestions: accepting a suggestion for such a
+person inserts and sends `@builder-bot`, never `@Unknown user`.
 
 ## Format a message
 
@@ -39,6 +42,17 @@ sent as a block quote that other Matrix clients render as a quote. Formatting
 shortcuts do nothing while an IME composition is in progress or while the
 composer is read-only. The full shortcut list is under
 **App Settings → Keyboard**.
+
+To check the result before sending, select **Preview** at the end of the
+formatting row. The draft is shown exactly as the timeline will draw it once
+sent — formatting, links, mentions, math and spoilers included — and follows the
+**Math** switch. The formatting, mention and emoji buttons are unavailable while
+the preview shows; **Send** still sends the draft. **Cmd + Shift + P**
+(**Ctrl** on Windows and Linux) switches between the draft and its preview. To
+return to the same draft, click anywhere in the preview's text, select
+**Preview** again, or press **Esc**. Sending also returns the composer to
+writing. Commands such as `/join` and `/invite` are not previewed, because they
+do not send a message. Message edits have no preview.
 
 ## Read older messages
 

@@ -748,8 +748,8 @@ fn live_signal_actions_update_rust_owned_state() {
                 LiveEventReceiptSummary {
                     readers: vec![LiveReadReceipt {
                         user_id: "@bob:example.invalid".to_owned(),
-                        display_name: Some("Unknown user".to_owned()),
-                        original_display_label: "Unknown user".to_owned(),
+                        display_name: Some("bob".to_owned()),
+                        original_display_label: "bob".to_owned(),
                         avatar: None,
                         timestamp_ms: Some(1_234),
                     }],

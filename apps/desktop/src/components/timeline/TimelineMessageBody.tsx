@@ -1,4 +1,13 @@
-import { Fragment, createElement, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  createElement,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode
+} from "react";
 import { Copy } from "lucide-react";
 import katex from "katex";
 
@@ -842,10 +851,110 @@ function renderFormattedNode(
   );
 }
 
-type SpoilerRevealState = {
+export type SpoilerRevealState = {
   revealed: ReadonlySet<string>;
   reveal: (spoilerKey: string) => void;
 };
+
+/** Which spoilers of one rendered body the reader has revealed. */
+export function useSpoilerReveal(): SpoilerRevealState {
+  const [revealed, setRevealed] = useState<ReadonlySet<string>>(() => new Set());
+  const reveal = useCallback((spoilerKey: string) => {
+    setRevealed((current) => {
+      if (current.has(spoilerKey)) return current;
+      const next = new Set(current);
+      next.add(spoilerKey);
+      return next;
+    });
+  }, []);
+  return useMemo(() => ({ revealed, reveal }), [revealed, reveal]);
+}
+
+/**
+ * The body-rendering facts a message carries, whether it is a timeline item or
+ * a composer draft previewed as the message it will become (#2341).
+ */
+export type MessageBodyFacts = Pick<
+  TimelineItem,
+  | "formatted"
+  | "link_ranges"
+  | "spoiler_spans"
+  | "message_kind"
+  | "mentioned_user_ids"
+  | "mentions_room"
+>;
+
+/** Attributes of the element that holds a message body. */
+export function messageBodyAttributes(facts: MessageBodyFacts, codeBlockWrap: boolean) {
+  const kind = facts.message_kind ?? "text";
+  return {
+    className: [
+      "message-body",
+      facts.formatted ? "message-formatted-body" : null,
+      kind === "emote" ? "message-emote" : null,
+      kind === "notice" ? "message-notice" : null
+    ]
+      .filter(Boolean)
+      .join(" "),
+    dir: "auto" as const,
+    "data-code-block-wrap": facts.formatted && codeBlockWrap ? ("true" as const) : undefined
+  };
+}
+
+/** The `* sender` lead of an emote; without a known sender, the bare marker. */
+export function renderEmotePrefix(senderLabel: string | null): ReactNode {
+  return (
+    <span className="message-emote-prefix" dir="auto">
+      {"* "}
+      {senderLabel !== null ? <span className="message-emote-sender">{senderLabel}</span> : null}
+    </span>
+  );
+}
+
+/**
+ * A message's body: the formatted HTML when it has one, the plain text
+ * otherwise. #874/#1123: the message's own `m.mentions` decides which text may
+ * render as a pill, the user ids it named and whether it flagged the room.
+ */
+export function renderMessageBody(
+  facts: MessageBodyFacts,
+  plainText: string,
+  options: {
+    codeBlockWrap: boolean;
+    onCopyText: TimelineRowActionHandlers["onCopyText"];
+    spoilerState: SpoilerRevealState;
+    highlightRanges?: TextRange[];
+    profileUsers?: Record<string, UserProfile>;
+    onOpenMatrixTarget?: OpenMatrixTargetHandler;
+  }
+): ReactNode {
+  const mentions = {
+    userIds: new Set(facts.mentioned_user_ids ?? []),
+    room: facts.mentions_room === true
+  };
+  const highlightRanges = options.highlightRanges ?? [];
+  return facts.formatted
+    ? renderFormattedBody(
+        facts.formatted,
+        facts.link_ranges ?? [],
+        options.codeBlockWrap,
+        options.onCopyText,
+        highlightRanges,
+        options.spoilerState,
+        options.onOpenMatrixTarget,
+        mentions
+      )
+    : renderPlainTextBody(
+        plainText,
+        facts.link_ranges ?? [],
+        facts.spoiler_spans,
+        highlightRanges,
+        options.profileUsers ?? {},
+        options.spoilerState,
+        options.onOpenMatrixTarget,
+        mentions
+      );
+}
 
 function renderSpoiler(
   key: string,

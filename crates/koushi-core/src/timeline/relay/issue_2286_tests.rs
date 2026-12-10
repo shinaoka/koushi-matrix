@@ -239,7 +239,7 @@ async fn a_member_rename_reaches_the_reader_list_and_the_row_tooltip() {
         .activate_after_quiescence(&key)
         .await
         .generation;
-    let actor = TimelineActor::spawn(
+    let actor = TimelineActor::spawn_unclaimed(
         key,
         timeline,
         session.clone(),

@@ -156,7 +156,7 @@ impl Fixture {
             .await
             .generation;
         let mutation_timeline = timeline.clone();
-        let handle = TimelineActor::spawn(
+        let handle = TimelineActor::spawn_unclaimed(
             key.clone(),
             timeline,
             session,

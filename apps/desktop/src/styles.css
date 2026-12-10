@@ -441,6 +441,7 @@ button:disabled {
 .timeline-send-bar-action:focus-visible,
 .settings-toggle-row:focus-visible,
 .composer-math-toggle:focus-visible,
+.composer-preview-toggle:focus-visible,
 .room-status-badge[tabindex]:focus-visible,
 .space-description-toggle:focus-visible,
 .media-viewer-stage:focus-visible {
@@ -6214,6 +6215,7 @@ mark {
   min-block-size: var(--composer-autocomplete-min-block-size, 56px);
 }
 
+.composer > .composer-preview,
 .composer > .composer-inline-editor {
   flex: 0 1 auto;
 }
@@ -6357,13 +6359,15 @@ mark {
   --composer-math-switch-travel: 11px;
 }
 
+/* #2341: Preview shares the math switch's chip; only its on-state attribute
+   differs (aria-pressed on a button, aria-checked on a switch). */
+.composer-preview-toggle,
 .composer-math-toggle {
   display: inline-flex;
   flex: none;
   align-items: center;
   gap: 6px;
   block-size: 28px;
-  margin-inline-start: auto;
   padding: 0 8px;
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
@@ -6374,18 +6378,26 @@ mark {
   line-height: 1;
 }
 
-/* Hover signals "actionable", never "on". Only aria-checked does that, so the
-   current state stays readable while the pointer is on the control. */
+.composer-math-toggle {
+  margin-inline-start: auto;
+}
+
+/* Hover signals "actionable", never "on". Only aria-checked (aria-pressed on
+   Preview) does that, so the current state stays readable while the pointer is
+   on the control. */
+.composer-preview-toggle:hover,
 .composer-math-toggle:hover {
   color: var(--text);
   border-color: color-mix(in srgb, var(--text) 28%, var(--line));
   background: var(--surface-hover);
 }
 
+.composer-preview-toggle:active,
 .composer-math-toggle:active {
   background: color-mix(in srgb, var(--text) 8%, var(--surface-hover));
 }
 
+.composer-preview-toggle[aria-pressed="true"],
 .composer-math-toggle[aria-checked="true"] {
   color: var(--brand);
   border-color: var(--brand);
@@ -6433,6 +6445,17 @@ mark {
   .composer-math-switch-thumb {
     transition: none;
   }
+}
+
+/* The editor stays mounted under the preview; its own display rule would
+   otherwise win over the hidden attribute. */
+.composer-inline-editor[hidden] {
+  display: none;
+}
+
+.composer-preview-note {
+  margin: 0;
+  color: var(--text-faint);
 }
 
 .composer-attachment-preview {
@@ -6792,6 +6815,9 @@ mark {
   font-size: 12px;
 }
 
+/* #2341: the preview takes the editor's box, so toggling never resizes the
+   composer; the editor alone keeps typed whitespace. */
+.composer-preview,
 .composer-inline-editor {
   display: block;
   box-sizing: border-box;
@@ -6805,10 +6831,14 @@ mark {
   color: var(--text);
   font-family: var(--font-message);
   line-height: 1.45;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
+.composer-inline-editor {
+  white-space: pre-wrap;
+}
+
+.composer-preview:focus-visible,
 .composer-inline-editor:focus-visible {
   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--brand) 45%, transparent);
 }
@@ -8143,6 +8173,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   padding: 10px;
 }
 
+.thread-composer .composer-preview,
 .thread-composer .composer-inline-editor {
   min-block-size: 78px;
   min-inline-size: 0;

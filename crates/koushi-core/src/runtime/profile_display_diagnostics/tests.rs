@@ -181,8 +181,12 @@ fn profile_resolution_diagnostic_counts_actual_resolution_sources() {
         Some(&koushi_diagnostics::DiagnosticValue::Count(1))
     );
     assert_eq!(
-        field("unresolved_count"),
+        field("account_name_count"),
         Some(&koushi_diagnostics::DiagnosticValue::Count(1))
+    );
+    assert_eq!(
+        field("unresolved_count"),
+        Some(&koushi_diagnostics::DiagnosticValue::Count(0))
     );
     assert_eq!(
         field("cache_stale_hit_status"),

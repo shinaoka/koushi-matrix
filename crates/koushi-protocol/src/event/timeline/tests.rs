@@ -282,3 +282,48 @@ fn unable_to_decrypt_debug_redacts_the_session_id() {
     assert!(debug.contains("can_request_keys: true"), "{debug}");
     assert!(!debug.contains("PRIVATE-MEGOLM-SESSION"), "{debug}");
 }
+
+/// #2341: the TypeScript mirror in `coreEvents.ts` reads exactly these keys.
+fn private_composer_preview() -> ComposerPreview {
+    ComposerPreview::Message {
+        body: Some("private body".to_owned()),
+        message_kind: TimelineMessageKind::Emote,
+        spoiler_spans: Vec::new(),
+        formatted: Some(TimelineFormattedBody {
+            html: "<em>private body</em>".to_owned(),
+            plain_text: "private body".to_owned(),
+            code_blocks: Vec::new(),
+        }),
+        link_ranges: Vec::new(),
+        mentioned_user_ids: vec![PRIVATE_SENDER.to_owned()],
+        mentions_room: true,
+    }
+}
+
+#[test]
+fn composer_preview_wire_shape_matches_the_renderer_mirror() {
+    let message = serde_json::to_value(private_composer_preview()).expect("serialize");
+    assert_eq!(message["kind"], "message");
+    assert_eq!(message["message_kind"], "emote");
+    assert_eq!(message["formatted"]["html"], "<em>private body</em>");
+    assert_eq!(message["mentioned_user_ids"][0], PRIVATE_SENDER);
+    assert_eq!(message["mentions_room"], true);
+    for key in ["body", "spoiler_spans", "link_ranges"] {
+        assert!(message.get(key).is_some(), "{key}");
+    }
+    assert_eq!(
+        serde_json::to_value(ComposerPreview::Empty).expect("serialize"),
+        serde_json::json!({ "kind": "empty" })
+    );
+    assert_eq!(
+        serde_json::to_value(ComposerPreview::NotPreviewable).expect("serialize"),
+        serde_json::json!({ "kind": "notPreviewable" })
+    );
+}
+
+#[test]
+fn composer_preview_debug_redacts_the_draft() {
+    let debug = format!("{:?}", private_composer_preview());
+    assert!(!debug.contains("private body"), "{debug}");
+    assert!(!debug.contains(PRIVATE_SENDER), "{debug}");
+}

@@ -563,8 +563,9 @@ pub(crate) fn handle_files_view_query_succeeded(
 
     let own_user_id = session_user_id(state);
     for item in &mut items {
-        item.sender_label = crate::state::resolve_optional_user_display_name(
+        item.sender_label = crate::state::resolve_timeline_user_display_label_in_room(
             &state.profile,
+            &item.room_id,
             &item.sender,
             item.sender_label.as_deref(),
             own_user_id,

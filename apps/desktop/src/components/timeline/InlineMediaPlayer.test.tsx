@@ -54,6 +54,22 @@ describe("InlineMediaPlayer (#2315)", () => {
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:koushi/video-1");
   });
 
+  it.each([
+    ["audio", "audio/ogg", "tone.ogg", "timeline.mediaAudioPlayer", "auto"],
+    ["video", "video/webm", "clip.webm", "timeline.mediaVideoPlayer", "metadata"]
+  ] as const)("preloads the %s blob as needed to know its duration at once", async (kind, mimeType, filename, label, preload) => {
+    // WebKitGTK reads only the head of a blob: source under preload="metadata". An
+    // Ogg duration lives in its last page, so audio needs "auto"; WebM and MP4
+    // report theirs from the head, and "auto" would buffer a whole video.
+    createObjectURL.mockReturnValue(`blob:koushi/${kind}`);
+    const readBytes = vi.fn(async () => new Uint8Array([1]));
+    render(
+      <InlineMediaPlayer kind={kind} sourceRef="download/a/b" mimeType={mimeType} filename={filename} readBytes={readBytes} />
+    );
+    const player = await screen.findByLabelText(t(label, { filename }));
+    expect(player.getAttribute("preload")).toBe(preload);
+  });
+
   it("revokes the previous URL when the source changes", async () => {
     createObjectURL.mockReturnValueOnce("blob:koushi/one").mockReturnValueOnce("blob:koushi/two");
     const readBytes = vi.fn(async () => new Uint8Array([1]));

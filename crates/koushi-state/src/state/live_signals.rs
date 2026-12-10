@@ -2,7 +2,9 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use super::profile::{AvatarImage, AvatarThumbnailState, ProfileState, UserProfile};
+use super::profile::{
+    AvatarImage, AvatarThumbnailState, ProfileState, UserProfile, matrix_account_name,
+};
 
 #[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LiveSignalsState {
@@ -356,12 +358,17 @@ pub fn resolve_live_receipt_profile(
     let relevant_room_profile =
         relevant_room_profiles.and_then(|room_profiles| room_profiles.get(&receipt.user_id));
     let user_profile = profiles.users.get(&receipt.user_id);
+    let account_name = matrix_account_name(&receipt.user_id);
     let receipt_display_name = receipt
         .display_name
         .as_deref()
-        .filter(|label| label.trim() != "Unknown user");
+        .filter(|label| label.trim() != "Unknown user")
+        // An account-name label is the #2347 fallback, not an observation of a
+        // name: treat it as absent so a display name observed later still wins.
+        .filter(|label| Some(label.trim()) != account_name);
 
     super::profile::resolve_people_label(super::profile::ProfileResolutionInput {
+        user_id: Some(receipt.user_id.as_str()),
         local_alias: profiles
             .local_aliases
             .get(&receipt.user_id)
@@ -525,13 +532,18 @@ pub fn enrich_live_receipt(
     let relevant_room_profile =
         relevant_room_profiles.and_then(|room_profiles| room_profiles.get(&receipt.user_id));
     let user_profile = profiles.users.get(&receipt.user_id);
+    let account_name = matrix_account_name(&receipt.user_id);
 
     let receipt_display_name = receipt
         .display_name
         .clone()
-        .filter(|label| label.trim() != "Unknown user");
+        .filter(|label| label.trim() != "Unknown user")
+        // An account-name label is the #2347 fallback, not an observation of a
+        // name: treat it as absent so a display name observed later still wins.
+        .filter(|label| Some(label.trim()) != account_name);
     let receipt_original_display_label =
-        (!receipt.original_display_label.trim().eq("Unknown user"))
+        (!receipt.original_display_label.trim().eq("Unknown user")
+            && Some(receipt.original_display_label.trim()) != account_name)
             .then(|| receipt.original_display_label.clone());
     let original_source = receipt_original_display_label
         .as_deref()
@@ -560,6 +572,7 @@ pub fn enrich_live_receipt(
                 .filter(|value| !value.is_empty())
                 .map(ToOwned::to_owned)
         })
+        .or_else(|| account_name.map(ToOwned::to_owned))
         .unwrap_or_else(|| "Unknown user".to_owned());
     receipt.display_name = Some(display_label);
     receipt.original_display_label = original_display_label;

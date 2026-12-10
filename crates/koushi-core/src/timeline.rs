@@ -50,6 +50,8 @@
 mod actor;
 mod cold_room;
 pub(crate) mod composer;
+mod composer_preview;
+pub use composer_preview::render_composer_preview;
 mod diagnostics;
 mod direct_attachment;
 mod direct_message;
@@ -80,6 +82,7 @@ mod relay;
 mod reply_quote_hydration;
 mod residency;
 mod room_key_recovery;
+mod room_spawn;
 mod sender_device_advisories;
 #[cfg(test)]
 mod test_support;

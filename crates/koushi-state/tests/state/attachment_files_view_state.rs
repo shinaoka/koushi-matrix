@@ -65,6 +65,15 @@ fn attachment(event_id: &str) -> AttachmentResult {
     }
 }
 
+/// The fixture sender is the signed-in account, which has no display name, so
+/// the Files projection names it by the account name (#2347).
+fn resolved_attachment(event_id: &str) -> AttachmentResult {
+    AttachmentResult {
+        sender_label: Some("user-a".to_owned()),
+        ..attachment(event_id)
+    }
+}
+
 #[test]
 fn default_files_view_is_closed() {
     let state = AppState::default();
@@ -137,7 +146,7 @@ fn files_view_query_succeeded_transitions_to_open_with_results() {
             scope: resolved_room_scope(),
             filter: filter(),
             sort: sort(),
-            items,
+            items: vec![resolved_attachment("$event-a:example.invalid")],
             selected_event_id: None,
         }
     );
@@ -458,7 +467,7 @@ fn selection_changes_update_selected_attachment_id() {
             scope: resolved_room_scope(),
             filter: filter(),
             sort: sort(),
-            items: vec![attachment("$event-a:example.invalid")],
+            items: vec![resolved_attachment("$event-a:example.invalid")],
             selected_event_id: Some("$event-a:example.invalid".to_owned()),
         }
     );
@@ -479,7 +488,7 @@ fn selection_changes_update_selected_attachment_id() {
             scope: resolved_room_scope(),
             filter: filter(),
             sort: sort(),
-            items: vec![attachment("$event-a:example.invalid")],
+            items: vec![resolved_attachment("$event-a:example.invalid")],
             selected_event_id: None,
         }
     );
@@ -571,4 +580,33 @@ fn logout_clears_files_view_and_emits_ui_event() {
         "expected FilesViewChanged after logout, got {:?}",
         effects
     );
+}
+
+#[test]
+fn files_sender_without_display_name_is_named_by_account_name() {
+    let mut state = ready_state();
+    reduce(
+        &mut state,
+        AppAction::FilesViewOpened {
+            request_id: 82,
+            scope: room_scope(),
+            filter: filter(),
+            sort: sort(),
+        },
+    );
+    let mut item = attachment("$account-name:example.invalid");
+    item.sender = "@frank:example.invalid".to_owned();
+
+    reduce(
+        &mut state,
+        AppAction::FilesViewQuerySucceeded {
+            request_id: 82,
+            items: vec![item],
+        },
+    );
+
+    let FilesViewState::Open { items, .. } = &state.files_view else {
+        panic!("files view should be open");
+    };
+    assert_eq!(items[0].sender_label.as_deref(), Some("frank"));
 }
