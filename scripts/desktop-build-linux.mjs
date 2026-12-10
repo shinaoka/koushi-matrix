@@ -81,7 +81,14 @@ for (const name of ["PKGBUILD", ".SRCINFO"]) {
 }
 
 console.log("desktop-build-linux: UNSIGNED trial artifacts (not code-signed)");
-for (const artifact of [appimages[0], debs[0], rpms[0], pacmanArchives[0]]) {
+for (const artifact of [
+  appimages[0],
+  debs[0],
+  rpms[0],
+  pacmanArchives[0],
+  join(pacmanDir, "PKGBUILD"),
+  join(pacmanDir, ".SRCINFO")
+]) {
   console.log("  artifact: " + artifact);
   console.log("  sha256:   " + sha256Of(artifact));
 }
@@ -143,6 +150,6 @@ function printStorageNotice() {
 
 function printUsage() {
   console.log("Usage: npm --prefix apps/desktop run build:linux [-- --print-command|--skip-preflight]");
-  console.log("Builds the unsigned Linux x86_64 AppImage, deb, and RPM trial artifacts via Tauri.");
+  console.log("Builds the unsigned Linux x86_64 AppImage, deb, RPM, and pacman trial artifacts via Tauri.");
   printStorageNotice();
 }
