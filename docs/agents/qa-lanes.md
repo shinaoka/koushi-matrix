@@ -426,6 +426,22 @@ Lane scope notes:
   run-directory file. Release builds compile the override out
   (`scripts/desktop-release-gate-check.mjs`).
 
+## Manual inspection sandbox
+
+For a person to look at or listen to something in a real window without a real
+account. It confirms; it is not evidence ([verification.md](verification.md)).
+`scripts/desktop-manual-qa.mjs` only prints a checklist.
+
+```bash
+node scripts/desktop-manual-sandbox.mjs serve
+```
+
+```bash
+node scripts/desktop-manual-sandbox.mjs launch --binary=target/debug/koushi-desktop
+```
+
+Build the binary as in [environment.md](environment.md#reusing-a-debug-build).
+
 ## Browser-headless (Playwright) lane
 
 ```bash
