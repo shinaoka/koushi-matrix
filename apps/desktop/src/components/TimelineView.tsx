@@ -3095,6 +3095,8 @@ export const TimelineView = memo(function TimelineView({
     const signature = [
       roomId,
       viewportThreadRootEventId ?? "",
+      generation,
+      actorGeneration ?? "",
       visible.firstVisibleEventId ?? "",
       visible.lastVisibleEventId ?? "",
       visible.visibleGapIds

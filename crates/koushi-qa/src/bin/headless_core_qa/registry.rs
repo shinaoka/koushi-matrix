@@ -1440,6 +1440,16 @@ pub(super) fn final_tokens_for_scenario(scenario: QaScenario) -> Vec<&'static st
             tokens.dedup();
             tokens
         }
+        QaScenario::ThreadRoomRead => {
+            let mut tokens = stages_for_scenario(scenario)
+                .into_iter()
+                .flat_map(|stage| tokens_for_stage(stage).iter().copied())
+                .collect::<Vec<_>>();
+            tokens.push("thread_room_read=ok");
+            tokens.push("restore_cleanup=ok");
+            tokens.dedup();
+            tokens
+        }
         QaScenario::TimelineReconnect
         | QaScenario::DeviceCleanup
         | QaScenario::GateRestore
