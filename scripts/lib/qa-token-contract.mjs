@@ -100,6 +100,7 @@ export const HEADLESS_LOCAL_QA_SCENARIO_TOKENS = Object.freeze({
     "account_notifications_keyword_remove=ok",
     "account_notifications=ok"
   ]),
+  thread_room_read: Object.freeze(["thread_room_read=ok", "thread_room_badge_cleared=ok"]),
   thread_late_joiner: Object.freeze([
     "thread_late_joiner_room_reply=ok",
     "thread_late_joiner_thread_panel=ok",

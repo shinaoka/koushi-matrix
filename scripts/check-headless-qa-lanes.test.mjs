@@ -132,6 +132,7 @@ test("the repository registry is fully covered", () => {
 // `docs/agents/qa-lanes.md` together.
 const SDK_SKIPPED_AT_D811E7E0E = [
   "timeline_stress",
+  "thread_room_read",
   "history_key_recovery_window",
   "scroll_back_cached_history",
   "notification_delivery",
@@ -141,6 +142,7 @@ const SDK_SKIPPED_AT_D811E7E0E = [
 ];
 const CORE_REQUIRED_AT_D811E7E0E = [
   "timeline_stress",
+  "thread_room_read",
   "redact_edit_convergence",
   "search_crawler_catchup",
   "read_state_convergence",

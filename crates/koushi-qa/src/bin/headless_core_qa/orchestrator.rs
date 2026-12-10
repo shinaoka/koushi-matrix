@@ -1451,7 +1451,11 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
 
         // In the focused thread lane the reader sees the end of the latest reply in
         // the room. Verify the receipt and the unread projection before opening a pane.
-        if scenario == QaScenario::Thread {
+        if scenario == QaScenario::ThreadRoomRead {
+            conn_a
+                .select_room_and_wait(room_id.clone(), EVENT_TIMEOUT)
+                .await
+                .map_err(|_| "select room before observing the latest reply".to_owned())?;
             let observation = super::viewport_observation::fresh_viewport_observation_for_qa(
                 &mut conn_a,
                 &key_a,
@@ -1482,6 +1486,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
                 |unread| unread == 0,
             )
             .await?;
+            println!("thread_room_read=ok");
         }
         let thread_key_a = TimelineKey {
             account_key: account_key_a.clone(),
@@ -1538,7 +1543,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
                 );
             }
         };
-        if scenario != QaScenario::Thread {
+        if scenario != QaScenario::ThreadRoomRead {
             let thread_read_id = conn_a.next_request_id();
             conn_a
                 .command(CoreCommand::Timeline(TimelineCommand::SendReadReceipt {

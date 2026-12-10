@@ -118,6 +118,7 @@ pub(super) enum QaScenario {
     Media,
     LiveSignals,
     Thread,
+    ThreadRoomRead,
     EditRedactSearch,
     RedactEditConvergence,
     SearchCrawler,
@@ -301,6 +302,7 @@ impl QaScenario {
             "media" => Ok(Self::Media),
             "live_signals" => Ok(Self::LiveSignals),
             "thread" => Ok(Self::Thread),
+            "thread_room_read" => Ok(Self::ThreadRoomRead),
             "edit_redact_search" => Ok(Self::EditRedactSearch),
             "redact_edit_convergence" => Ok(Self::RedactEditConvergence),
             "search_crawler" => Ok(Self::SearchCrawler),
@@ -363,6 +365,7 @@ impl QaScenario {
             Self::Media => QaCoverage::SdkSuite,
             Self::LiveSignals => QaCoverage::SdkSuite,
             Self::Thread => QaCoverage::SdkSuite,
+            Self::ThreadRoomRead => QaCoverage::CoreOnly,
             Self::EditRedactSearch => QaCoverage::SdkSuite,
             Self::RedactEditConvergence => QaCoverage::SdkSuiteRequiringCore,
             Self::SearchCrawler => QaCoverage::SdkSuite,
@@ -530,6 +533,14 @@ impl QaScenario {
                     | QaStage::RoomSpace
                     | QaStage::Timeline
                     | QaStage::LiveSignals
+            ),
+            Self::ThreadRoomRead => matches!(
+                stage,
+                QaStage::Safety
+                    | QaStage::LoginSync
+                    | QaStage::RoomSpace
+                    | QaStage::Timeline
+                    | QaStage::Thread
             ),
             Self::Thread => matches!(
                 stage,
@@ -918,7 +929,7 @@ pub(super) fn tokens_for_stage(stage: QaStage) -> &'static [&'static str] {
             "history_key_recovery_window=ok",
         ],
         QaStage::ThreadLateJoiner => &[
-            "thread_late_joiner_root_not_visible=ok",
+            "thread_late_joiner_room_reply=ok",
             "thread_late_joiner_thread_panel=ok",
             "thread_late_joiner_withheld_open_settled=ok",
             "thread_late_joiner_withheld_retry_close=ok",
@@ -1252,6 +1263,13 @@ pub(super) fn stages_for_scenario(scenario: QaScenario) -> Vec<QaStage> {
             QaStage::Timeline,
             QaStage::LiveSignals,
         ],
+        QaScenario::ThreadRoomRead => vec![
+            QaStage::Safety,
+            QaStage::LoginSync,
+            QaStage::RoomSpace,
+            QaStage::Timeline,
+            QaStage::Thread,
+        ],
         QaScenario::Thread => vec![
             QaStage::Safety,
             QaStage::LoginSync,
@@ -1405,6 +1423,7 @@ pub(super) fn final_tokens_for_scenario(scenario: QaScenario) -> Vec<&'static st
         | QaScenario::Media
         | QaScenario::LiveSignals
         | QaScenario::Thread
+        | QaScenario::ThreadRoomRead
         | QaScenario::EditRedactSearch
         | QaScenario::RedactEditConvergence
         | QaScenario::SearchCrawler
