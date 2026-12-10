@@ -3305,6 +3305,9 @@ impl TimelineActor {
                 );
             }
             TimelineActorMessage::ReadStatePolicyChanged { send_read_receipts } => {
+                self.viewport_observation
+                    .settled_thread_reply_event_ids
+                    .clear();
                 self.send_read_receipts = send_read_receipts;
                 if !send_read_receipts && matches!(self.key.kind, TimelineKind::Thread { .. }) {
                     self.read_state_sync = TimelineReadStateSync::NotRequested;

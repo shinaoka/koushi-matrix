@@ -336,6 +336,15 @@ async fn room_and_pane_preserve_newer_pending_receipt_across_different_rank_doma
         .handle_settled_room_replies(&room, 7, vec![("$root".into(), target("$a", &room_index))])
         .await;
     assert!(manager.read_workers.state.persistence_snapshot().is_empty());
+    manager
+        .handle_local_read_boundary_observed(thread.clone(), 3, target("$a", &thread_index))
+        .await;
+    manager.handle_read_state_policy_changed(1, false).await;
+    manager.handle_read_state_policy_changed(1, true).await;
+    assert!(
+        manager.read_workers.state.persistence_snapshot().is_empty(),
+        "re-enabling receipts must preserve the acknowledged B"
+    );
     // Conversely, the room has seen B, then a different-generation pane shows
     // only A. It must not supersede B, or drop the room-owned write on close.
     manager.read_workers.remove_local_read_correlation(&thread);

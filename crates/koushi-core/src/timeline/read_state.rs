@@ -2039,6 +2039,17 @@ impl TimelineManagerActor {
         if self.read_workers.state.session_generation() != session_generation {
             return;
         }
+        if self.read_workers.send_read_receipts != send_read_receipts {
+            // A room can observe a visible reply before its first main read
+            // correlation exists (for example while reading history).
+            for actor in self.timelines.values() {
+                let _ = actor
+                    .send_control(TimelineActorControl::ReadStatePolicyChanged {
+                        send_read_receipts,
+                    })
+                    .await;
+            }
+        }
         self.read_workers.send_read_receipts = send_read_receipts;
         if !send_read_receipts {
             let blocked_keys = self
@@ -2096,6 +2107,9 @@ impl TimelineManagerActor {
                     .get(key)
                     .map(|correlation| correlation.local_target.clone());
                 if let Some(target) = target {
+                    let covered = self.covered_thread_receipt(key, &toggle_key, target.event_id());
+                    let already_covered = covered.is_some();
+                    let (target, acknowledged) = covered.unwrap_or((target, false));
                     let mut should_admit = false;
                     if let Some(correlation) =
                         self.read_workers.local_read_correlations.get_mut(key)
@@ -2105,8 +2119,12 @@ impl TimelineManagerActor {
                             .insert(toggle_key.clone(), target.clone())
                             .is_none();
                         correlation.admission_failure = None;
+                        if acknowledged {
+                            correlation.server_confirmed_read_event_id =
+                                Some(target.event_id().to_owned());
+                        }
                     }
-                    if should_admit {
+                    if should_admit && !already_covered {
                         let admission = self.read_workers.state.admit_background(
                             session_generation,
                             toggle_key.clone(),
@@ -2130,13 +2148,6 @@ impl TimelineManagerActor {
                 correlation.admission_failure = None;
             }
             self.read_workers.publish_persistence();
-            if let Some(handle) = self.timelines.get(key) {
-                let _ = handle
-                    .send_control(TimelineActorControl::ReadStatePolicyChanged {
-                        send_read_receipts,
-                    })
-                    .await;
-            }
             self.project_local_read_correlation(key).await;
             if let Some(correlation) = self.read_workers.local_read_correlations.get(key) {
                 let required = correlation
