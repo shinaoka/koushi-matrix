@@ -95,6 +95,10 @@
   --media-image-max-block: 260px;
   --media-action-size: 30px;
   --media-action-inset: 6px;
+  /* #2371: the badge and hover controls draw on a dark pill over arbitrary
+     pictures, so they take this pair rather than --brand's --brand-contrast. */
+  --media-overlay-background: rgb(15 27 45 / 62%);
+  --media-overlay-foreground: #ffffff;
   --r-lg: 12px;
   --r-pill: 999px;
 
@@ -271,6 +275,10 @@
     --brand-hover: #79a2f8;
     --brand-weak: #1b2942;
     --brand-contrast: #0a111f;
+    /* #2371: the dark theme keeps the light foreground on a stronger pill so
+       a bright picture cannot wash the text out. */
+    --media-overlay-background: rgb(15 27 45 / 78%);
+    --media-overlay-foreground: #ffffff;
     --rail: #151719;
     --rail-item: #23262b;
     --sidebar: #191c20;
@@ -326,6 +334,10 @@
   --brand-hover: #79a2f8;
   --brand-weak: #1b2942;
   --brand-contrast: #0a111f;
+  /* #2371: the dark theme keeps the light foreground on a stronger pill so
+     a bright picture cannot wash the text out. */
+  --media-overlay-background: rgb(15 27 45 / 78%);
+  --media-overlay-foreground: #ffffff;
   --rail: #151719;
   --rail-item: #23262b;
   --sidebar: #191c20;
@@ -5906,13 +5918,14 @@ button.message-media-type-tile:focus-visible .message-media-type-overlay {
   block-size: var(--media-action-size);
   border: 0;
   border-radius: var(--r-md);
-  color: var(--brand-contrast);
-  background: rgb(15 27 45 / 62%);
+  color: var(--media-overlay-foreground);
+  background: var(--media-overlay-background);
   cursor: pointer;
 }
 
 .message-media-hover-action:hover,
 .message-media-hover-action:focus-visible {
+  color: var(--brand-contrast);
   background: var(--brand);
 }
 
@@ -5923,8 +5936,8 @@ button.message-media-type-tile:focus-visible .message-media-type-overlay {
   padding: 2px 6px;
   border-radius: var(--r-md);
   font-size: 11px;
-  color: var(--brand-contrast);
-  background: rgb(15 27 45 / 62%);
+  color: var(--media-overlay-foreground);
+  background: var(--media-overlay-background);
 }
 
 .message-media-details-popover {
@@ -5937,7 +5950,7 @@ button.message-media-type-tile:focus-visible .message-media-type-overlay {
   padding: 8px 34px 8px 9px;
   border: 1px solid rgb(255 255 255 / 24%);
   border-radius: var(--r-md);
-  color: var(--brand-contrast);
+  color: var(--media-overlay-foreground);
   background: rgb(15 27 45 / 82%);
   box-shadow: 0 12px 30px rgb(15 27 45 / 24%);
   font-size: 12px;
@@ -5967,7 +5980,7 @@ button.message-media-type-tile:focus-visible .message-media-type-overlay {
   block-size: 24px;
   border: 0;
   border-radius: var(--r-sm);
-  color: var(--brand-contrast);
+  color: var(--media-overlay-foreground);
   background: transparent;
   cursor: pointer;
 }
