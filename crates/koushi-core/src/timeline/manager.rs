@@ -685,6 +685,11 @@ pub struct TimelineManagerActor {
     pub(super) msg_rx: mpsc::Receiver<TimelineMessage>,
     pub(super) control_rx: Option<mpsc::Receiver<TimelineManagerControl>>,
     pub(super) deferred_ingress: DeferredManagerIngress,
+    /// Selection generation of the committed-room claim each installed room
+    /// actor owns (#2328). Unsubscribing a key clears only this exact
+    /// `(room_id, selection_generation)` claim, so tearing down an older
+    /// instance never clobbers a newer selection of the same room.
+    pub(super) installed_room_selection_claims: HashMap<TimelineKey, u64>,
     pub(super) navigation_projection_rx: Option<watch::Receiver<super::NavigationProjectionDemand>>,
     pub(super) last_navigation_projection_generation: u64,
     /// The room projection last applied from the retained demand, so a
@@ -793,6 +798,7 @@ impl TimelineManagerActor {
             msg_rx,
             control_rx: Some(control_rx),
             deferred_ingress: DeferredManagerIngress::default(),
+            installed_room_selection_claims: HashMap::new(),
             navigation_projection_rx,
             last_navigation_projection_generation: 0,
             applied_room_projection: None,
@@ -903,6 +909,7 @@ impl TimelineManagerActor {
             msg_rx,
             control_rx: Some(control_rx),
             deferred_ingress: DeferredManagerIngress::default(),
+            installed_room_selection_claims: HashMap::new(),
             navigation_projection_rx,
             last_navigation_projection_generation: 0,
             applied_room_projection: None,
@@ -2049,7 +2056,12 @@ impl TimelineManagerActor {
     /// intentionally independent and is never removed here.
     pub(super) async fn unsubscribe_timeline(&mut self, key: &TimelineKey) {
         if matches!(key.kind, TimelineKind::Room { .. }) {
-            self.account_work.clear_selected_room_if(key.room_id());
+            // Clear only the claim this key's installed actor owns; a newer
+            // selection of the same room keeps its own claim (#2328).
+            if let Some(selection_generation) = self.installed_room_selection_claims.remove(key) {
+                self.account_work
+                    .clear_selected_room_claim(key.room_id(), selection_generation);
+            }
             Box::pin(self.cold_rooms.finish_room_cleanup(key.room_id())).await;
         }
         self.cold_rooms.forget(key);
@@ -2251,6 +2263,12 @@ impl TimelineManagerActor {
         };
         match replay_result {
             Some(Ok(())) => {
+                // A re-selection that reuses the retained actor transfers the
+                // newer claim to it.
+                if let Some(selection_generation) = selected_room_claim {
+                    self.installed_room_selection_claims
+                        .insert(key.clone(), selection_generation);
+                }
                 // Re-emit the subscribed action so the reducer re-confirms
                 // `is_subscribed = true` (idempotent in the reducer).
                 self.emit_timeline_subscribed_action(&key).await;
@@ -2341,6 +2359,10 @@ impl TimelineManagerActor {
         {
             Ok(handle) => {
                 self.emit_timeline_subscribed_action(&key).await;
+                if let Some(selection_generation) = selected_room_claim {
+                    self.installed_room_selection_claims
+                        .insert(key.clone(), selection_generation);
+                }
                 if let Some(previous) = self.timelines.insert(key.clone(), handle) {
                     previous.stop().await;
                 }

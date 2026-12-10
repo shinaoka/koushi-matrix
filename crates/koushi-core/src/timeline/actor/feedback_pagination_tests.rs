@@ -29,7 +29,7 @@ use super::super::{
     gap_repair::{TestGapRepairAdmissionPause, TimelineGapRepairTrigger},
     manager::{TimelineManagerControl, TimelineMessage},
     relay::koushi_timeline_builder,
-    test_support::{fake_rid, live_tail_test_manager},
+    test_support::{fake_rid, live_tail_test_manager, test_timeline_actor_handle},
 };
 use crate::{account_work::AccountWorkKind, executor, link_preview::LinkPreviewContext};
 
@@ -809,4 +809,119 @@ async fn reselection_while_parked_on_same_room_repair_installs_no_superseded_act
     );
     assert_eq!(scheduler.waiting_count_for_testing(), 0);
     assert!(scheduler.active_kinds_for_testing().is_empty());
+}
+
+/// #2328 review at f3c44898: every stale exit is fenced by
+/// `(room_id, selection_generation)`. Room B is selected while B's offscreen
+/// repair holds its room-tagged permit, so the first selection parks; B is
+/// then selected again. The first selection installs no actor, and the
+/// unsubscribe of that superseded instance, and of an older installed actor of
+/// B, must not clear the newer claim. Only unsubscribing the actor that owns
+/// the current claim clears it.
+#[tokio::test]
+async fn unsubscribing_a_superseded_selection_of_the_same_room_keeps_the_newer_claim() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let alice = user_id!("@alice:example.invalid");
+    let room_b = room_id!("!unsubscribed-under-reselection:example.invalid");
+    server.sync_joined_room(&client, room_b).await;
+    server
+        .mock_room_messages()
+        .ok(RoomMessagesResponseTemplate::default())
+        .expect(0)
+        .named("no-initial-history-for-a-superseded-selection")
+        .mount()
+        .await;
+
+    let session = session_for(client, alice.as_str());
+    let key_b = TimelineKey::room(AccountKey(alice.to_string()), room_b.to_string());
+    let mut manager = live_tail_test_manager(Default::default());
+    manager.session = Some(session);
+    manager.test_session_available = false;
+    let scheduler = manager.account_work.clone();
+    let claim_is_current = |generation| {
+        scheduler
+            .for_selected_room_claim(room_b.as_str(), generation)
+            .is_selected_room_claim_current()
+    };
+
+    // Barrier 1: B's offscreen repair holds its room-tagged permit.
+    let repair = scheduler
+        .for_room_repair(room_b.as_str())
+        .acquire(AccountWorkKind::OffscreenGapRepair)
+        .await;
+
+    // Barrier 2: the first selection of B parks on the repair.
+    let mut selection = Box::pin(manager.handle_committed_room_selection(
+        fake_rid(23_288),
+        key_b.clone(),
+        false,
+        true,
+    ));
+    tokio::select! {
+        _ = &mut selection => {
+            panic!("#2328: selecting room B must park on its in-flight repair");
+        }
+        parked = tokio::time::timeout(TEST_BOUND, async {
+            while scheduler.active_room_repair_waiters_for_testing(room_b.as_str()) == 0 {
+                tokio::task::yield_now().await;
+            }
+        }) => parked.expect("the selected actor parks on B's repair"),
+    }
+
+    // Barrier 3: the repair settles and B is selected again before the parked
+    // selection is polled again.
+    drop(repair);
+    let reselection = scheduler.set_selected_room(Some(room_b.as_str()));
+    tokio::time::timeout(TEST_BOUND, selection)
+        .await
+        .expect("the superseded selection must return");
+    assert!(
+        manager.timelines.is_empty(),
+        "#2328: the superseded selection must not install its actor"
+    );
+    assert!(claim_is_current(reselection));
+
+    // Stale exit 1: the superseded instance of B is unsubscribed (it has no
+    // installed actor).
+    manager.unsubscribe_timeline(&key_b).await;
+    assert!(
+        claim_is_current(reselection),
+        "#2328: unsubscribing a superseded selection of B must not clear the newer claim"
+    );
+
+    // Stale exit 2: an older installed actor of B, owning an older claim, is
+    // unsubscribed after the newer selection took the claim.
+    let older = scheduler.set_selected_room(Some(room_b.as_str()));
+    manager
+        .timelines
+        .insert(key_b.clone(), test_timeline_actor_handle());
+    manager
+        .installed_room_selection_claims
+        .insert(key_b.clone(), older);
+    let newer = scheduler.set_selected_room(Some(room_b.as_str()));
+    manager.unsubscribe_timeline(&key_b).await;
+    assert!(
+        claim_is_current(newer),
+        "#2328: unsubscribing an older actor of B must not clear the newer claim"
+    );
+
+    // The actor that owns the current claim clears it when unsubscribed.
+    manager
+        .timelines
+        .insert(key_b.clone(), test_timeline_actor_handle());
+    manager
+        .installed_room_selection_claims
+        .insert(key_b.clone(), newer);
+    manager.unsubscribe_timeline(&key_b).await;
+    assert!(
+        !claim_is_current(newer),
+        "unsubscribing the actor that owns the current claim clears it"
+    );
+    assert!(manager.installed_room_selection_claims.is_empty());
+    assert_eq!(
+        scheduler.active_room_repair_waiters_for_testing(room_b.as_str()),
+        0
+    );
+    assert_eq!(scheduler.waiting_count_for_testing(), 0);
 }

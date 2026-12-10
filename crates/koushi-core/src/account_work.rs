@@ -508,27 +508,6 @@ impl AccountWorkScheduler {
         selection_generation
     }
 
-    /// Clear this account's selected-room claim if it still names `room_id`.
-    pub(crate) fn clear_selected_room_if(&self, room_id: &str) {
-        let changed = {
-            let mut state = lock_state(&self.inner);
-            if state
-                .selected_rooms
-                .get(&self.account_tab_id)
-                .is_some_and(|claim| claim.room_id == room_id)
-            {
-                state.selected_rooms.remove(&self.account_tab_id);
-                state.preempt_locked();
-                true
-            } else {
-                false
-            }
-        };
-        if changed {
-            self.inner.notify.notify_waiters();
-        }
-    }
-
     /// Clear this account's selected-room claim only if it still matches
     /// `(room_id, selection_generation)` so an obsolete build cannot clobber a
     /// newer selection of the same room (#2328).

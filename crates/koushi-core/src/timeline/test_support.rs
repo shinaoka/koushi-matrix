@@ -206,6 +206,7 @@ pub(super) fn live_tail_test_manager(
         msg_rx,
         control_rx: None,
         deferred_ingress: Default::default(),
+        installed_room_selection_claims: Default::default(),
         navigation_projection_rx: None,
         last_navigation_projection_generation: 0,
         applied_room_projection: None,
