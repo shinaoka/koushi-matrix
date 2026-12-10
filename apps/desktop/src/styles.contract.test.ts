@@ -552,11 +552,81 @@ describe("styles.css token system", () => {
     }
   });
 
-  // #2371: the badge and the resting hover controls draw on a dark pill over an
-  // arbitrary picture. `--brand-contrast` is the colour for `--brand`, not for
-  // that pill, so the pair is resolved per theme and composited over the same
-  // seven pictures the report measured.
-  test("the image card's badge and hover controls clear 4.5:1 in both themes (#2371)", () => {
+  // #2371: the badge, resting hover controls, details popover and its close
+  // control draw on a dark pill over an arbitrary picture, so they consume the
+  // dedicated overlay pair while hover/focus keeps the brand pair.
+  test("media overlay surfaces consume the overlay token pair and keep the hover brand pair (#2371)", () => {
+    const badgeBlock = selectorBlock(".message-media-image-badge");
+    expectBlockUses(badgeBlock, ["--media-overlay-foreground", "--media-overlay-background"]);
+    expect(badgeBlock).toContain("color: var(--media-overlay-foreground);");
+    expect(badgeBlock).toContain("background: var(--media-overlay-background);");
+
+    const restingActionBlock = selectorBlock(".message-media-hover-action");
+    expectBlockUses(restingActionBlock, ["--media-overlay-foreground", "--media-overlay-background"]);
+    expect(restingActionBlock).toContain("color: var(--media-overlay-foreground);");
+    expect(restingActionBlock).toContain("background: var(--media-overlay-background);");
+
+    const popoverBlock = selectorBlock(".message-media-details-popover");
+    expectBlockUses(popoverBlock, [
+      "--media-overlay-foreground",
+      "--media-overlay-background-strong"
+    ]);
+    expect(popoverBlock).toContain("color: var(--media-overlay-foreground);");
+    expect(popoverBlock).toContain("background: var(--media-overlay-background-strong);");
+
+    const closeBlock = selectorBlock(".message-media-details-close");
+    expectBlockUses(closeBlock, ["--media-overlay-foreground"]);
+    expect(closeBlock).toContain("color: var(--media-overlay-foreground);");
+    expect(closeBlock).toContain("background: transparent;");
+
+    const hoverActionBlock = groupedSelectorBlock(
+      /\.message-media-hover-action:hover,\s*\.message-media-hover-action:focus-visible/,
+      "media hover action hover/focus"
+    );
+    expectBlockUses(hoverActionBlock, ["--brand-contrast", "--brand"]);
+    expect(hoverActionBlock).toContain("color: var(--brand-contrast);");
+    expect(hoverActionBlock).toContain("background: var(--brand);");
+
+    expectTokens([
+      "--media-overlay-background",
+      "--media-overlay-background-strong",
+      "--media-overlay-foreground"
+    ]);
+
+    // Every rule reaching these selectors must keep the same foreground token.
+    const colorsOn = (selector: string) => {
+      const rules = [...css.matchAll(/(?<sel>[^{}]+)\{(?<body>[^}]*)\}/g)].filter((m) =>
+        (m.groups?.sel ?? "")
+          .split(",")
+          .some((part) => part.trim() === selector)
+      );
+      return rules.flatMap((m) =>
+        [...(m.groups?.body ?? "").matchAll(/(?:^|[;\s])color:\s*([^;]+);/g)].map((c) => c[1])
+      );
+    };
+    for (const selector of [
+      ".message-media-image-badge",
+      ".message-media-hover-action",
+      ".message-media-details-popover",
+      ".message-media-details-close"
+    ]) {
+      expect(new Set(colorsOn(selector)), selector).toEqual(
+        new Set(["var(--media-overlay-foreground)"])
+      );
+    }
+    for (const selector of [
+      ".message-media-hover-action:hover",
+      ".message-media-hover-action:focus-visible"
+    ]) {
+      expect(new Set(colorsOn(selector)), selector).toEqual(new Set(["var(--brand-contrast)"]));
+    }
+  });
+
+  // #2371: the badge, resting hover controls, details popover and its close
+  // control draw on a dark pill over an arbitrary picture. `--brand-contrast`
+  // is the colour for `--brand`, not for that pill, so each pair is resolved
+  // per theme and composited over the same seven pictures the report measured.
+  test("the image card's badge, hover controls and details popover clear 4.5:1 in both themes (#2371)", () => {
     const themeBlock = (selector: string) =>
       blockFor(
         new RegExp(`${escapeRegExp(selector)}\\s*\\{(?<body>[^}]*)\\}`),
@@ -581,6 +651,9 @@ describe("styles.css token system", () => {
     };
     type Rgba = readonly [number, number, number, number];
     const parseColor = (value: string): Rgba => {
+      if (value === "transparent") {
+        return [0, 0, 0, 0];
+      }
       const hex = /^#([0-9a-f]{6})$/i.exec(value);
       if (hex) {
         const digits = hex[1]!;
@@ -626,7 +699,7 @@ describe("styles.css token system", () => {
       new RegExp(`(?:^|[;\\s])${property}:\\s*([^;]+);`).exec(block)?.[1]?.trim();
     const colorOf = (block: string, property: "color" | "background") => {
       const declaration = declarationOf(block, property);
-      expect(declaration, `${property} in ${block}`).not.toBeNull();
+      expect(declaration, `${property} in ${block}`).toBeDefined();
       return declaration!;
     };
     const themes: ReadonlyArray<readonly [string, Map<string, string>]> = [
@@ -655,7 +728,8 @@ describe("styles.css token system", () => {
     for (const [theme, tokens] of themes) {
       for (const selector of [
         ".message-media-image-badge",
-        ".message-media-hover-action"
+        ".message-media-hover-action",
+        ".message-media-details-popover"
       ]) {
         const block = selectorBlock(selector);
         const foreground = parseColor(resolve(colorOf(block, "color"), tokens));
@@ -670,19 +744,32 @@ describe("styles.css token system", () => {
         }
       }
 
-      // The pointing/focused button keeps its own brand pair; the white
-      // overlay foreground must not leak onto the brand fill. A rule that only
-      // replaces the background inherits the resting foreground, so resolve
-      // the inherited value when the hover rule does not set one.
-      const hoverBlock = groupedSelectorBlock(
-        /\.message-media-hover-action:hover,\s*\.message-media-hover-action:focus-visible/,
-        "media hover action hover/focus"
-      );
-      const hoverForegroundValue =
-        declarationOf(hoverBlock, "color") ??
-        colorOf(selectorBlock(".message-media-hover-action"), "color");
-      const hoverForeground = parseColor(resolve(hoverForegroundValue, tokens));
-      const hoverBackground = parseColor(resolve(colorOf(hoverBlock, "background"), tokens));
+      const popoverBlock = selectorBlock(".message-media-details-popover");
+      const closeBlock = selectorBlock(".message-media-details-close");
+      const popoverPill = parseColor(resolve(colorOf(popoverBlock, "background"), tokens));
+      const closeForeground = parseColor(resolve(colorOf(closeBlock, "color"), tokens));
+      const closeBackground = parseColor(resolve(colorOf(closeBlock, "background"), tokens));
+      for (const picture of pictures) {
+        const background = over(closeBackground, over(popoverPill, parseColor(picture)));
+        const paintedClose = over(closeForeground, background);
+        expect(
+          contrast(paintedClose, background),
+          `${theme} .message-media-details-close over ${picture}`
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+
+    // The pointing/focused button declares its own brand pair explicitly; the
+    // light overlay foreground must not leak onto the brand fill.
+    const hoverBlock = groupedSelectorBlock(
+      /\.message-media-hover-action:hover,\s*\.message-media-hover-action:focus-visible/,
+      "media hover action hover/focus"
+    );
+    const hoverForegroundToken = colorOf(hoverBlock, "color");
+    const hoverBackgroundToken = colorOf(hoverBlock, "background");
+    for (const [theme, tokens] of themes) {
+      const hoverForeground = parseColor(resolve(hoverForegroundToken, tokens));
+      const hoverBackground = parseColor(resolve(hoverBackgroundToken, tokens));
       expect(contrast(hoverForeground, hoverBackground), `${theme} hover action`).toBeGreaterThanOrEqual(
         4.5
       );

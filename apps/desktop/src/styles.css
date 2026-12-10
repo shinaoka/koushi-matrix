@@ -95,9 +95,11 @@
   --media-image-max-block: 260px;
   --media-action-size: 30px;
   --media-action-inset: 6px;
-  /* #2371: the badge and hover controls draw on a dark pill over arbitrary
-     pictures, so they take this pair rather than --brand's --brand-contrast. */
+  /* #2371: the badge, hover controls and details popover draw on a dark pill
+     over arbitrary pictures, so they take this pair rather than --brand's
+     --brand-contrast. */
   --media-overlay-background: rgb(15 27 45 / 62%);
+  --media-overlay-background-strong: rgb(15 27 45 / 82%);
   --media-overlay-foreground: #ffffff;
   --r-lg: 12px;
   --r-pill: 999px;
@@ -278,6 +280,7 @@
     /* #2371: the dark theme keeps the light foreground on a stronger pill so
        a bright picture cannot wash the text out. */
     --media-overlay-background: rgb(15 27 45 / 78%);
+    --media-overlay-background-strong: rgb(15 27 45 / 82%);
     --media-overlay-foreground: #ffffff;
     --rail: #151719;
     --rail-item: #23262b;
@@ -337,6 +340,7 @@
   /* #2371: the dark theme keeps the light foreground on a stronger pill so
      a bright picture cannot wash the text out. */
   --media-overlay-background: rgb(15 27 45 / 78%);
+  --media-overlay-background-strong: rgb(15 27 45 / 82%);
   --media-overlay-foreground: #ffffff;
   --rail: #151719;
   --rail-item: #23262b;
@@ -5951,7 +5955,7 @@ button.message-media-type-tile:focus-visible .message-media-type-overlay {
   border: 1px solid rgb(255 255 255 / 24%);
   border-radius: var(--r-md);
   color: var(--media-overlay-foreground);
-  background: rgb(15 27 45 / 82%);
+  background: var(--media-overlay-background-strong);
   box-shadow: 0 12px 30px rgb(15 27 45 / 24%);
   font-size: 12px;
 }
