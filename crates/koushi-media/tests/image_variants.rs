@@ -4,8 +4,8 @@ use image::{DynamicImage, GenericImageView, ImageFormat, Rgba, RgbaImage};
 use koushi_media::{
     DecodeLimits, DecodedRgbaImage, ImageOutputFormat, ImageOutputRequest, ImagePreparationError,
     ImagePreparationPolicy, ImageResizeScale, PreparedImageFormat, detected_image_format_token,
-    prepare_decoded_image_output, prepare_image_output, prepare_image_output_fitted,
-    prepare_image_variants, probe_image_dimensions,
+    heif_mime_type, image_kind, prepare_decoded_image_output, prepare_image_output,
+    prepare_image_output_fitted, prepare_image_variants, probe_image_dimensions,
 };
 
 fn synthetic_png(width: u32, height: u32) -> Vec<u8> {
@@ -762,4 +762,40 @@ fn bmp_source_keeps_as_png_and_converts_to_other_outputs() {
     assert_eq!(jpeg.mime_type, "image/jpeg");
     assert_eq!(jpeg.dimensions, (15, 3));
     assert_eq!(probe_image_dimensions(&source), Some((30, 7)));
+}
+
+fn ftyp_box(major: &[u8; 4], compatible: &[&[u8; 4]]) -> Vec<u8> {
+    let size = 16 + compatible.len() * 4;
+    let mut bytes = Vec::with_capacity(size);
+    bytes.extend_from_slice(&(size as u32).to_be_bytes());
+    bytes.extend_from_slice(b"ftyp");
+    bytes.extend_from_slice(major);
+    bytes.extend_from_slice(&0u32.to_be_bytes());
+    for brand in compatible {
+        bytes.extend_from_slice(*brand);
+    }
+    bytes
+}
+
+/// #2369: AVIF files use the ISO BMFF / MIAF container and normally list `mif1`
+/// among their compatible brands. `heif_mime_type` must not claim them as HEIF.
+#[test]
+fn avif_ftyp_with_mif1_is_not_claimed_as_heif() {
+    for header in [
+        ftyp_box(b"avif", &[b"avif", b"mif1", b"miaf", b"MA1B"]),
+        ftyp_box(b"avis", &[b"avis", b"mif1", b"miaf", b"MA1B"]),
+        ftyp_box(b"mif1", &[b"mif1", b"miaf", b"avif", b"MA1B"]),
+        ftyp_box(b"mif1", &[b"mif1", b"miaf", b"avis", b"MA1B"]),
+    ] {
+        assert_eq!(heif_mime_type(&header), None);
+        assert_eq!(
+            image_kind(&header).map(|kind| kind.mime_type),
+            Some("image/avif")
+        );
+        assert_eq!(detected_image_format_token(&header), "avif");
+    }
+
+    assert_eq!(heif_mime_type(heif_fixture()), Some("image/heic"));
+    let generic_heif = ftyp_box(b"mif1", &[b"mif1", b"miaf"]);
+    assert_eq!(heif_mime_type(&generic_heif), Some("image/heif"));
 }

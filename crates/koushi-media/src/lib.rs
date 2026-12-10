@@ -843,6 +843,9 @@ pub fn detected_image_format_token(source: &[u8]) -> &'static str {
     if probe_heif(source).is_some() {
         return "heif";
     }
+    if image_kind(source).is_some_and(|kind| kind.mime_type == "image/avif") {
+        return "avif";
+    }
     match image::guess_format(source) {
         Ok(ImageFormat::Png) => "png",
         Ok(ImageFormat::Jpeg) => "jpeg",
@@ -868,10 +871,17 @@ fn probe_heif(source: &[u8]) -> Option<HeifProbe> {
     }
     let major = source.get(8..12)?;
     let compatible = source.get(16..size).unwrap_or_default();
+    let has_brand =
+        |brand: &[u8; 4]| major == brand || compatible.as_chunks::<4>().0.contains(brand);
+    // AVIF uses the same ISO BMFF / MIAF container and normally lists `mif1`
+    // among its compatible brands; keep it on the AVIF path instead of HEIF.
+    if [b"avif", b"avis"].iter().any(|brand| has_brand(brand)) {
+        return None;
+    }
     let is_heic = [b"heic", b"heix", b"hevc", b"hevx"]
         .iter()
-        .any(|brand| major == *brand || compatible.chunks_exact(4).any(|item| item == *brand));
-    let is_heif = major == b"mif1" || compatible.chunks_exact(4).any(|item| item == b"mif1");
+        .any(|brand| has_brand(brand));
+    let is_heif = has_brand(b"mif1");
     if !is_heic && !is_heif {
         return None;
     }
