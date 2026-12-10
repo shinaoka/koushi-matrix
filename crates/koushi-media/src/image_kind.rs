@@ -122,4 +122,94 @@ mod tests {
         );
         assert_eq!(image_kind(mif1_only), None);
     }
+
+    const AVIF_KIND: ImageKind = ImageKind {
+        extension: "avif",
+        mime_type: "image/avif",
+    };
+
+    fn malformed_ftyp(box_size: u32, major: &[u8; 4], tail: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(12 + tail.len());
+        bytes.extend_from_slice(&box_size.to_be_bytes());
+        bytes.extend_from_slice(b"ftyp");
+        bytes.extend_from_slice(major);
+        bytes.extend_from_slice(tail);
+        bytes
+    }
+
+    #[test]
+    fn image_kind_handles_truncated_ftyp_lengths_12_to_15() {
+        for len in 12..=15 {
+            let tail = vec![0u8; len - 12];
+            for box_size in [0, 12, 16, 32, u32::MAX] {
+                for (brand, expected) in [
+                    (b"avif", Some(AVIF_KIND)),
+                    (b"avis", Some(AVIF_KIND)),
+                    (b"mif1", None),
+                    (b"heic", None),
+                ] {
+                    let bytes = malformed_ftyp(box_size, brand, &tail);
+                    assert_eq!(bytes.len(), len);
+                    assert_eq!(image_kind(&bytes), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn image_kind_handles_ftyp_box_size_larger_than_buffer_and_non_multiple_of_4_tails() {
+        // Declared box_size exceeds buffer length (including u32::MAX):
+        // major avif/avis and compatible avif/avis within available bytes match;
+        // mif1/heic without avif/avis return None and never panic.
+        for declared_size in [64, u32::MAX] {
+            for (major, tail, expected) in [
+                (b"avif", &b"\0\0\0\0"[..], Some(AVIF_KIND)),
+                (b"avis", &b"\0\0\0\0"[..], Some(AVIF_KIND)),
+                (b"mif1", &b"\0\0\0\0"[..], None),
+                (b"heic", &b"\0\0\0\0"[..], None),
+                (b"mif1", &b"\0\0\0\0avif"[..], Some(AVIF_KIND)),
+                (b"mif1", &b"\0\0\0\0avis"[..], Some(AVIF_KIND)),
+                (b"mif1", &b"\0\0\0\0heic"[..], None),
+                (b"heic", &b"\0\0\0\0mif1"[..], None),
+                (b"heic", &b"\0\0\0\0avif"[..], Some(AVIF_KIND)),
+                // Oversized box_size combined with a non-multiple-of-4 tail.
+                (b"mif1", &b"\0\0\0\0avi"[..], None),
+                (b"mif1", &b"\0\0\0\0avif\x00"[..], Some(AVIF_KIND)),
+                (b"mif1", &b"\0\0\0\0avis\x00\x00"[..], Some(AVIF_KIND)),
+                (b"heic", &b"\0\0\0\0mif1\x00\x00\x00"[..], None),
+            ] {
+                let bytes = malformed_ftyp(declared_size, major, tail);
+                assert_eq!(image_kind(&bytes), expected);
+            }
+        }
+
+        // Declared box_size smaller than the 16-byte ftyp header ignores compatible brands.
+        for small_size in [0, 8, 12, 15] {
+            let mif1_with_avif = malformed_ftyp(small_size, b"mif1", b"\0\0\0\0avif");
+            assert_eq!(image_kind(&mif1_with_avif), None);
+        }
+
+        // Exact-length boxes with non-multiple-of-4 tails drop trailing 1..=3 bytes cleanly.
+        for extra in [&b"a"[..], &b"av"[..], &b"avi"[..]] {
+            for (major, prefix, expected) in [
+                (b"avif", &b"\0\0\0\0"[..], Some(AVIF_KIND)),
+                (b"avis", &b"\0\0\0\0"[..], Some(AVIF_KIND)),
+                (b"mif1", &b"\0\0\0\0"[..], None),
+                (b"heic", &b"\0\0\0\0"[..], None),
+                (b"mif1", &b"\0\0\0\0avif"[..], Some(AVIF_KIND)),
+                (b"mif1", &b"\0\0\0\0avis"[..], Some(AVIF_KIND)),
+                (b"mif1", &b"\0\0\0\0heic"[..], None),
+            ] {
+                let mut tail = prefix.to_vec();
+                tail.extend_from_slice(extra);
+                let size = (12 + tail.len()) as u32;
+                let bytes = malformed_ftyp(size, major, &tail);
+                assert_eq!(image_kind(&bytes), expected);
+            }
+        }
+
+        // box_size cutting mid-brand inside a longer buffer does not read past box_size.
+        let cut_mid_brand = malformed_ftyp(19, b"mif1", b"\0\0\0\0avif");
+        assert_eq!(image_kind(&cut_mid_brand), None);
+    }
 }
