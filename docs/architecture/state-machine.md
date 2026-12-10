@@ -8014,6 +8014,24 @@ Guards: the hold is read under the broker's writer lock, which the hold's write
 also takes, so a `create` that starts after the revoke sees it. A revoke whose
 hold cannot be written still revokes (the emergency action) and reports.
 
+## Owner-surface label tombstone (D17, #2191)
+
+A canonical delegate profile label, for `profile/create`, is `clear` or
+`tombstoned`; the state is `scope.json.tombstones`.
+
+| From | Event | To |
+| --- | --- | --- |
+| clear | the dispatcher revokes a delegate profile (`profile/revoke`); the tombstone (`revoked_by: "delegate"`) is written before the revoke | tombstoned |
+| clear | the owner revokes a `created_by: "delegate"` profile (`ConsentBroker::revoke_profile`); the tombstone (`revoked_by: "owner"`) is written with the slot hold before the revoke | tombstoned |
+| tombstoned | the dispatcher's `profile/create` with the same canonical label (on any unheld slot) | tombstoned (`label_revoked`, nothing written) |
+| tombstoned | `release_owner_slot` or re-enable of the owner surface | tombstoned |
+| tombstoned | `ConsentBroker::clear_owner_tombstone` (owner-only host API, audited as `owner/clear_tombstone`) | clear |
+
+Guards: tombstones are read and written under the broker's writer lock. A
+dispatcher cannot clear a tombstone over `owner.sock` (`not_in_owner_surface`),
+and tombstones do not expire silently. A revoke whose tombstone cannot be
+written still revokes (the emergency action) and reports.
+
 ## Wake-feed row and subscription lifecycle (#2125)
 
 Canon for #2118 as shipped and for the #2124 target; stages are named per item.
