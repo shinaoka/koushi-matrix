@@ -171,6 +171,9 @@ pub(super) fn build_observe_timeline_viewport_command(
     bottom_arrival: TimelineBottomArrival,
     thread_root_event_id: Option<String>,
     display_window_revision: Option<u64>,
+    settled_thread_reply_event_ids: Vec<String>,
+    settled_thread_reply_generation: Option<u64>,
+    settled_thread_reply_actor_generation: Option<u64>,
 ) -> CoreCommand {
     let key = match thread_root_event_id {
         Some(root_event_id) => TimelineKey {
@@ -186,6 +189,9 @@ pub(super) fn build_observe_timeline_viewport_command(
         request_id,
         key,
         observation: TimelineViewportObservation {
+            settled_thread_reply_event_ids,
+            settled_thread_reply_generation,
+            settled_thread_reply_actor_generation,
             first_visible_event_id,
             last_visible_event_id,
             visible_gap_ids,

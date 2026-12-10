@@ -11,7 +11,6 @@ use koushi_protocol::event::{
     TimelineDiff, TimelineItem, TimelineItemId, TimelineViewportObservation,
 };
 use koushi_protocol::ids::TimelineKind;
-use koushi_state::TimelineThreadRootOrder;
 
 use super::super::test_support::timeline_item;
 use super::{DisplayProjectionContext, DisplayProjectionState, project_sdk_batch};
@@ -34,8 +33,8 @@ fn date_divider() -> TimelineItem {
     item
 }
 
-/// Setting off; `$t` is a tracked root posted at 8 whose latest reply is at 16.
-fn context(root_t: &TimelineItem) -> DisplayProjectionContext {
+/// `$t` is a tracked root posted at 8 whose latest reply is at 16.
+fn context() -> DisplayProjectionContext {
     let observation = TimelineViewportObservation {
         at_bottom: true,
         ..Default::default()
@@ -43,14 +42,11 @@ fn context(root_t: &TimelineItem) -> DisplayProjectionContext {
     let kind = TimelineKind::Room {
         room_id: "!room:test".to_owned(),
     };
-    DisplayProjectionContext::for_timeline(&kind, &observation).with_thread_roots(
-        TimelineThreadRootOrder::RootEvent,
-        vec![ThreadRootDisplayData {
+    DisplayProjectionContext::for_timeline(&kind, &observation).with_thread_roots(vec![
+        ThreadRootDisplayData {
             root_event_id: "$t".to_owned(),
             unread: 0,
-            activity_event_id: "$t2".to_owned(),
-            activity_timestamp_ms: Some(16),
-            item: Some(root_t.clone()),
+
             aggregate: AuthoritativeThreadAggregate {
                 reply_count: 2,
                 latest_event_id: Some("$t2".to_owned()),
@@ -59,10 +55,8 @@ fn context(root_t: &TimelineItem) -> DisplayProjectionContext {
                 latest_body_preview: None,
                 latest_timestamp_ms: Some(16),
             },
-            pending: false,
-            failure_kind: None,
-        }],
-    )
+        },
+    ])
 }
 
 /// A room at the bottom with no tracked thread roots.
@@ -106,7 +100,7 @@ fn rows(state: &DisplayProjectionState) -> Vec<String> {
 #[test]
 fn cached_pages_behind_a_superseded_reply_match_a_one_shot_rebuild() {
     let root_t = event("t", 8, None);
-    let context = context(&root_t);
+    let context = context();
     // Live window: its oldest event is an ordinary message.
     let mut canonical = vec![
         date_divider(),
@@ -147,7 +141,7 @@ fn cached_pages_behind_a_superseded_reply_match_a_one_shot_rebuild() {
 #[test]
 fn control_page_with_an_ordinary_oldest_event_matches_a_one_shot_rebuild() {
     let root_t = event("t", 8, None);
-    let context = context(&root_t);
+    let context = context();
     let mut canonical = vec![
         date_divider(),
         event("m6", 14, None),
@@ -207,7 +201,7 @@ fn a_reply_hidden_at_canonical_zero_does_not_hide_the_next_batch() {
         event("r", 2, None),
         event("m0", 1, None),
     ];
-    let expected = ids(&["m0", "r", "m1", "a", "b"]);
+    let expected = ids(&["m0", "r", "m1", "reply-old", "a", "reply-new", "b"]);
     let context = DisplayProjectionContext::bounded_live_edge();
     for one_batch in [true, false] {
         for push_front in [true, false] {
@@ -283,7 +277,10 @@ fn a_page_behind_a_page_that_ends_on_a_superseded_reply_stays_visible() {
         },
     ];
     project_sdk_batch(&mut canonical, &mut state, &page_2, &context);
-    assert_eq!(shown(&state), ids(&["m0", "r", "m1", "p1", "a", "b"]));
+    assert_eq!(
+        shown(&state),
+        ids(&["m0", "r", "m1", "reply-old", "p1", "a", "reply-new", "b"])
+    );
 }
 
 /// The same diffs give the same display however they are split into batches,
@@ -325,7 +322,10 @@ fn a_mixed_trimmed_and_suppressed_run_survives_a_batch_boundary() {
             &context,
         );
     }
-    assert_eq!(shown(&together), ids(&["m", "a", "b"]));
+    assert_eq!(
+        shown(&together),
+        ids(&["m", "reply-old", "a", "b", "reply-new"])
+    );
     assert_eq!(shown(&split), shown(&together));
 }
 
@@ -346,7 +346,7 @@ fn rehydration_keeps_a_suppressed_prefix_transparent() {
         item: event("m0", 1, None),
     }];
     project_sdk_batch(&mut canonical, &mut state, &diffs, &context);
-    assert_eq!(shown(&state), ids(&["m0", "a"]));
+    assert_eq!(shown(&state), ids(&["m0", "reply-old", "a", "reply-new"]));
 }
 
 /// A replacement snapshot that turns the suppressed prefix into an ordinary
@@ -381,51 +381,6 @@ fn a_reset_that_adds_a_row_to_a_transparent_prefix_makes_it_trimmed() {
     assert!(
         !rows.contains(&"$y".to_owned()) || rows.contains(&"$x".to_owned()),
         "a front page above a hidden ordinary row: {rows:?}"
-    );
-}
-
-/// Fix 2: a tracked root whose own event is not a visible slot keeps its own
-/// time under `RootEvent`, and its latest reply's time under `LatestReply`.
-#[test]
-fn an_off_window_root_follows_the_thread_root_order() {
-    let root_t = event("t", 8, None);
-    let mut canonical = vec![
-        date_divider(),
-        event("m2", 7, None),
-        root_t.clone(),
-        event("m3", 9, None),
-        event("t2", 16, Some("t")),
-        event("m7", 17, None),
-    ];
-    let place = |order: TimelineThreadRootOrder, canonical: &mut Vec<TimelineItem>| {
-        let mut context = context(&root_t);
-        context.thread_root_order = order;
-        let mut state = DisplayProjectionState::default();
-        state.return_to_live_window(canonical, &context);
-        // The root's own event leaves the represented slots.
-        state.slots.retain(|slot| slot.item.id != root_t.id);
-        state.reproject(&context);
-        rows(&state)
-    };
-    assert_eq!(
-        place(TimelineThreadRootOrder::RootEvent, &mut canonical),
-        [
-            "syn:date-divider@-",
-            "$m2@7",
-            "thread-root:$t@8",
-            "$m3@9",
-            "$m7@17"
-        ]
-    );
-    assert_eq!(
-        place(TimelineThreadRootOrder::LatestReply, &mut canonical),
-        [
-            "syn:date-divider@-",
-            "$m2@7",
-            "$m3@9",
-            "thread-root:$t@16",
-            "$m7@17"
-        ]
     );
 }
 

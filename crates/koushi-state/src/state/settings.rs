@@ -41,12 +41,6 @@ fn default_thread_list_order() -> ThreadListOrder {
     ThreadListOrder::LatestReply
 }
 
-fn default_timeline_thread_root_order() -> TimelineThreadRootOrder {
-    // Product default since #366: threaded conversations surface at their
-    // latest reply. A persisted "rootEvent" value keeps the user's choice.
-    TimelineThreadRootOrder::LatestReply
-}
-
 /// #542: the sidebar's product default is true recent-conversation order.
 /// Attention stays visible through badges, highlighting, and the Activity
 /// surface, but no longer moves a room; `Activity` remains deserializable for
@@ -149,8 +143,6 @@ pub struct SettingsValues {
     pub display: DisplaySettings,
     #[serde(default)]
     pub media: MediaSettings,
-    #[serde(default)]
-    pub timeline: TimelineSettings,
     #[serde(default = "default_thread_list_order")]
     pub thread_list_order: ThreadListOrder,
     #[serde(default = "default_room_list_sort")]
@@ -181,7 +173,6 @@ pub struct AppSettingsValues {
     pub composer_math_mode: bool,
     pub display: AppDisplaySettings,
     pub media: MediaSettings,
-    pub timeline: TimelineSettings,
     pub thread_list_order: ThreadListOrder,
     pub search_crawler_speed: super::search_crawler::SearchCrawlerSpeed,
     pub window: WindowSettings,
@@ -255,7 +246,6 @@ impl SettingsValues {
                 show_room_and_member_changes: self.display.show_room_and_member_changes,
             },
             media: self.media.clone(),
-            timeline: self.timeline.clone(),
             thread_list_order: self.thread_list_order,
             search_crawler_speed: self.search_crawler.speed,
             window: self.window,
@@ -300,7 +290,6 @@ impl SettingsValues {
         self.display.code_block_wrap = app.display.code_block_wrap;
         self.display.hide_redacted = app.display.hide_redacted;
         self.media = app.media.clone();
-        self.timeline = app.timeline.clone();
         self.thread_list_order = app.thread_list_order;
         self.search_crawler.speed = app.search_crawler_speed;
         self.window = app.window;
@@ -348,9 +337,6 @@ impl SettingsValues {
             }
             if let Some(media) = patch.media {
                 self.media = media;
-            }
-            if let Some(timeline) = patch.timeline {
-                self.timeline = timeline;
             }
             if let Some(thread_list_order) = patch.thread_list_order {
                 self.thread_list_order = thread_list_order;
@@ -455,9 +441,6 @@ impl AppSettingsValues {
         }
         if let Some(value) = &patch.media {
             self.media = value.clone();
-        }
-        if let Some(value) = &patch.timeline {
-            self.timeline = value.clone();
         }
         if let Some(value) = patch.thread_list_order {
             self.thread_list_order = value;
@@ -1177,27 +1160,6 @@ impl Default for ImageUploadCompressionPolicy {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct TimelineSettings {
-    #[serde(default = "default_timeline_thread_root_order")]
-    pub thread_root_order: TimelineThreadRootOrder,
-}
-
-impl Default for TimelineSettings {
-    fn default() -> Self {
-        Self {
-            thread_root_order: default_timeline_thread_root_order(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum TimelineThreadRootOrder {
-    RootEvent,
-    LatestReply,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 #[derive(Default)]
@@ -1257,7 +1219,6 @@ pub struct SettingsPatch {
     pub delivery_bindings_from_core: bool,
     pub display: Option<DisplaySettings>,
     pub media: Option<MediaSettings>,
-    pub timeline: Option<TimelineSettings>,
     pub thread_list_order: Option<ThreadListOrder>,
     pub room_list_sort: Option<RoomListSort>,
     pub search_crawler: Option<SearchCrawlerSettings>,

@@ -393,12 +393,6 @@ export function defaultSnapshotResponse() {
               quality_percent: 82
             }
           },
-          timeline: {
-            // Deliberately NOT the product default (latestReply since #366):
-            // settings-toggle tests drive the rootEvent -> latestReply
-            // transition from this seeded user choice.
-            thread_root_order: { kind: "rootEvent" }
-          },
           search_crawler: {
             speed: "standard",
             include_media_captions: true,

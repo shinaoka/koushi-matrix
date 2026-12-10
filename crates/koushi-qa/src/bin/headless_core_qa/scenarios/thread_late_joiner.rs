@@ -1,7 +1,6 @@
 //! `thread_late_joiner`: a member who joins after a thread root was sent, in a
-//! room whose history is visible to joined members only, sees a permanent
-//! "root not visible" state instead of a retryable network failure, and can
-//! still open the thread and read the replies visible to them.
+//! room whose history is visible to joined members only, can see a later reply
+//! in the room and open its thread without access to the original message.
 //!
 //! #1473: a fresh device of that member, whose sync window no longer holds the
 //! visible reply, opens the thread through the Rust-owned pane. The pane must
@@ -28,7 +27,6 @@ use super::{
     RoomCommand, RoomEvent, RoomSettingChange, TimelineCommand, TimelineEvent, TimelineItem,
     TimelineKey, TimelineKind,
 };
-use koushi_protocol::event::TimelineDisplayKind;
 use koushi_state::RoomHistoryVisibility;
 
 const ROOT_BODY: &str = "Synthetic late-joiner thread root";
@@ -179,8 +177,6 @@ async fn run_thread_late_joiner_flow(
     )
     .await?;
 
-    // Room timeline: the reply B can see must project a terminal, permanent
-    // "not visible" root row, never a retryable network failure.
     let room_key_b = TimelineKey {
         account_key: account_key_b.clone(),
         kind: TimelineKind::Room {
@@ -190,33 +186,16 @@ async fn run_thread_late_joiner_flow(
     let initial =
         subscribe_timeline_for_qa(conn_b, &room_key_b, "thread late joiner subscribe B room")
             .await?;
-    let (root_kind, root_hidden) = wait_for_terminal_root_row(
+    wait_for_visible_thread_reply(
         conn_b,
         &room_key_b,
         &initial,
         &root_event_id,
         &late_reply_event_id,
+        "thread late joiner B room",
     )
     .await?;
-    match root_kind {
-        TimelineDisplayKind::ThreadRootFailed {
-            failure_kind: OperationFailureKind::NotFound | OperationFailureKind::Forbidden,
-        } => {}
-        other => {
-            return Err(format!(
-                "thread_late_joiner failed: root row for a pre-join root was {other:?}, expected a not-visible failure"
-            ));
-        }
-    }
-    // #1141: the not-visible row is the only entry point to the replies B may
-    // read, so the exported row must not be content-suppressed.
-    if root_hidden {
-        return Err(
-            "thread_late_joiner failed: the not-visible root row was exported with is_hidden=true"
-                .to_owned(),
-        );
-    }
-    println!("thread_late_joiner_root_not_visible=ok");
+    println!("thread_late_joiner_room_reply=ok");
 
     // Thread panel: opening the thread must still show the reply B can see.
     let thread_key_b = TimelineKey {
@@ -232,10 +211,11 @@ async fn run_thread_late_joiner_flow(
         "thread late joiner subscribe B thread",
     )
     .await?;
-    wait_for_event_in_timeline(
+    wait_for_visible_thread_reply(
         conn_b,
         &thread_key_b,
         &thread_initial,
+        &root_event_id,
         &late_reply_event_id,
         "thread late joiner B thread panel",
     )
@@ -520,83 +500,21 @@ async fn send_thread_reply(
     Ok(event_id)
 }
 
-/// Observes the Room display row whose content is the thread root until it
-/// leaves the pending state, and returns its terminal display kind and the
-/// exported `is_hidden` of that row.
-async fn wait_for_terminal_root_row(
+async fn wait_for_visible_thread_reply(
     conn: &mut CoreConnection,
     key: &TimelineKey,
     initial: &[TimelineItem],
     root_event_id: &str,
-    activity_event_id: &str,
-) -> Result<(TimelineDisplayKind, bool), String> {
-    let terminal_kind = |item: &TimelineItem| {
-        let metadata = item.display_metadata.as_ref()?;
-        (metadata.content_event_id.as_deref() == Some(root_event_id)
-            && !matches!(
-                metadata.kind,
-                TimelineDisplayKind::Event | TimelineDisplayKind::ThreadRootPending
-            ))
-        .then_some((metadata.kind, item.is_hidden))
-    };
-    if let Some(kind) = initial.iter().find_map(terminal_kind) {
-        return Ok(kind);
-    }
-    let mut saw_activity = initial
-        .iter()
-        .any(|item| timeline_item_event_id(item) == Some(activity_event_id));
-    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
-    loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let event = tokio::time::timeout(remaining, conn.recv_event())
-            .await
-            .map_err(|_| {
-                format!(
-                    "thread_late_joiner failed: root row never became terminal (saw_activity={saw_activity})"
-                )
-            })?
-            .map_err(|lag| format!("thread late joiner: event stream lagged ({})", lag.skipped))?;
-        let mut found = None;
-        match event {
-            CoreEvent::Timeline(TimelineEvent::InitialItems {
-                key: ref ev_key,
-                items,
-                ..
-            }) if ev_key == key => {
-                found = items.iter().find_map(terminal_kind);
-            }
-            CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
-                key: ref ev_key,
-                diffs,
-                ..
-            }) if ev_key == key => {
-                visit_timeline_diff_items(&diffs, |item| {
-                    saw_activity |= timeline_item_event_id(item) == Some(activity_event_id);
-                    if found.is_none() {
-                        found = terminal_kind(item);
-                    }
-                    Ok(())
-                })?;
-            }
-            _ => {}
-        }
-        if let Some(kind) = found {
-            return Ok(kind);
-        }
-    }
-}
-
-async fn wait_for_event_in_timeline(
-    conn: &mut CoreConnection,
-    key: &TimelineKey,
-    initial: &[TimelineItem],
     event_id: &str,
     label: &str,
 ) -> Result<(), String> {
-    if initial
-        .iter()
-        .any(|item| timeline_item_event_id(item) == Some(event_id))
-    {
+    let visible_reply = |item: &TimelineItem| {
+        timeline_item_event_id(item) == Some(event_id)
+            && item.thread_root.as_deref() == Some(root_event_id)
+            && item.body.as_deref() == Some(LATE_REPLY_BODY)
+            && !item.is_hidden
+    };
+    if initial.iter().any(visible_reply) {
         return Ok(());
     }
     let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
@@ -604,7 +522,7 @@ async fn wait_for_event_in_timeline(
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         let event = tokio::time::timeout(remaining, conn.recv_event())
             .await
-            .map_err(|_| format!("{label}: visible reply never appeared in the thread"))?
+            .map_err(|_| format!("{label}: visible reply never appeared"))?
             .map_err(|lag| format!("{label}: event stream lagged ({})", lag.skipped))?;
         let mut found = false;
         match event {
@@ -613,9 +531,7 @@ async fn wait_for_event_in_timeline(
                 items,
                 ..
             }) if ev_key == key => {
-                found = items
-                    .iter()
-                    .any(|item| timeline_item_event_id(item) == Some(event_id));
+                found = items.iter().any(visible_reply);
             }
             CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
                 key: ref ev_key,
@@ -623,7 +539,7 @@ async fn wait_for_event_in_timeline(
                 ..
             }) if ev_key == key => {
                 visit_timeline_diff_items(&diffs, |item| {
-                    found |= timeline_item_event_id(item) == Some(event_id);
+                    found |= visible_reply(item);
                     Ok(())
                 })?;
             }

@@ -253,7 +253,6 @@ async fn a_member_rename_reaches_the_reader_list_and_the_row_tooltip() {
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         manager.thread_root_projection_service.clone(),
-        manager.thread_root_order,
         false,
         true,
         manager.timeline_actor_generations.clone(),

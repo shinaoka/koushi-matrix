@@ -125,7 +125,6 @@ async fn spawn_room_with_own_message(
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         manager.thread_root_projection_service.clone(),
-        manager.thread_root_order,
         false,
         true,
         manager.timeline_actor_generations.clone(),

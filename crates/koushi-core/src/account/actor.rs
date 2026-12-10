@@ -291,7 +291,6 @@ pub(crate) enum AccountMessage {
         send_read_receipts: bool,
     },
     DisplayPolicyChanged {
-        thread_root_order: koushi_state::TimelineThreadRootOrder,
         /// #1110: applied inside Rust so the renderer never recomputes
         /// visibility from a display preference.
         hide_redacted: bool,
@@ -2149,15 +2148,13 @@ impl AccountActor {
                     .await;
                 }
                 AccountMessage::DisplayPolicyChanged {
-                    thread_root_order,
                     hide_redacted,
                     show_room_and_member_changes,
                 } => {
-                    let _ = Box::pin(self.timeline_manager.set_display_policy(
-                        thread_root_order,
-                        hide_redacted,
-                        show_room_and_member_changes,
-                    ))
+                    let _ = Box::pin(
+                        self.timeline_manager
+                            .set_display_policy(hide_redacted, show_room_and_member_changes),
+                    )
                     .await;
                 }
                 AccountMessage::TimelineCommandWithComposerFormatting {

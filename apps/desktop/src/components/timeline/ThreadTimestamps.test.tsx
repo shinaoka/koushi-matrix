@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { message } from "../timelineViewTestSupport";
-import { setActiveLocaleProfile, t, type Locale } from "../../i18n/messages";
+import { setActiveLocaleProfile, t } from "../../i18n/messages";
 import { TimelineItemRow } from "./TimelineItemRow";
 
 const rootId = "$root:example.invalid";
@@ -25,7 +25,6 @@ afterEach(() => {
 function renderRoot(options: {
   timestamp?: number | null;
   latestTimestamp?: number | null;
-  moved?: boolean;
   context?: "room" | "thread" | "focused";
   summary?: boolean;
   unread?: number;
@@ -48,7 +47,7 @@ function renderRoot(options: {
   const result = render(<TimelineItemRow
     item={item}
     contentEventId={rootId}
-    activityEventId={options.moved === false ? rootId : replyId}
+    activityEventId={rootId}
     contentTimestampMs={timestamp}
     roomId="!room:example.invalid"
     presentationContext={options.context ?? "room"}
@@ -64,34 +63,19 @@ function renderRoot(options: {
 }
 
 describe("thread posting and reply dates", () => {
-  it("separates the original date from latest activity and keeps actions on the root", () => {
+  it("shows the root's own time in its heading and the latest reply time in its summary", () => {
     const { container, onOpenThread } = renderRoot();
-    expect(container.querySelector(".message-heading time")).toBeNull();
-    const posting = container.querySelector(".message-posted-at")!;
-    expect(posting?.textContent).toContain("Posted");
-    expect(posting?.textContent).toContain("Oct 19");
-    expect(posting?.textContent).not.toContain("Monday");
-    const latest = container.querySelector(".thread-latest-reply")!;
-    expect(latest?.textContent).toContain("Latest reply");
-    expect(latest?.textContent).toContain("Today");
-    expect(latest.querySelector("time")?.dateTime).toBe(new Date(replied).toISOString());
-    const chip = container.querySelector<HTMLButtonElement>(".thread-summary-chip")!;
-    expect(chip.querySelector("time")).toBeNull();
-    fireEvent.click(chip);
+    const posting = container.querySelector("time")!;
+    const latest = container.querySelector(".thread-latest-reply time")!;
+    expect(posting.dateTime).toBe(new Date(posted).toISOString());
+    expect(latest.getAttribute("datetime")).toBe(new Date(replied).toISOString());
+    fireEvent.click(container.querySelector(".thread-summary-chip")!);
     expect(onOpenThread).toHaveBeenCalledWith("!room:example.invalid", rootId, "existingThread");
-    for (const time of [posting.querySelector("time")!, latest.querySelector("time")!]) {
+    for (const time of [posting, latest]) {
       fireEvent.focus(time);
       expect(screen.getByRole("tooltip").textContent).toContain("2026");
       fireEvent.blur(time);
     }
-  });
-
-  it("also labels same-day moved roots and includes the year across New Year", () => {
-    const { container, unmount } = renderRoot({ timestamp: new Date(2026, 9, 22, 8, 49).getTime() });
-    expect(container.querySelector(".message-posted-at")?.textContent).toContain("Oct 22");
-    unmount();
-    const old = renderRoot({ timestamp: new Date(2025, 11, 31, 8, 49).getTime() });
-    expect(old.container.querySelector(".message-posted-at")?.textContent).toContain("2025");
   });
 
   it.each(["thread", "focused"] as const)("keeps the usual heading in the %s surface", (context) => {
@@ -101,7 +85,7 @@ describe("thread posting and reply dates", () => {
   });
 
   it("keeps ordinary messages and roots at their original position compact", () => {
-    const { container } = renderRoot({ moved: false, summary: false });
+    const { container } = renderRoot({ summary: false });
     expect(container.querySelector(".message-posted-at")).toBeNull();
     expect(container.querySelector(".message-heading time")).not.toBeNull();
     expect(container.querySelector(".thread-latest-reply")).toBeNull();
@@ -114,21 +98,11 @@ describe("thread posting and reply dates", () => {
     expect(container.querySelector(".thread-latest-reply")).toBeNull();
   });
 
-  it("localizes both labels and dates in Japanese", () => {
+  it("localizes the latest activity timestamp in Japanese", () => {
     setActiveLocaleProfile("ja");
     const { container } = renderRoot();
-    expect(container.querySelector(".message-posted-at")?.textContent).toContain("投稿");
-    expect(container.querySelector(".message-posted-at")?.textContent).toContain("10月19日");
     expect(container.querySelector(".thread-latest-reply")?.textContent).toContain("最終返信");
     expect(container.querySelector(".thread-latest-reply")?.textContent).toContain("今日");
-  });
-
-  it.each<Locale>(["en", "ja", "zh-Hans", "zh-Hant", "ko", "pseudo"])("uses the active %s catalog for both timestamps", (locale) => {
-    setActiveLocaleProfile(locale);
-    const { container } = renderRoot();
-    expect(container.querySelector(".message-posted-at")?.textContent).toContain(t("timeline.postedAt"));
-    expect(container.querySelector(".thread-latest-reply")?.textContent).toContain(t("timeline.latestReplyAt"));
-    expect(container.querySelector(".thread-latest-reply time")?.textContent).toContain(t("timeline.timestampToday"));
   });
 });
 

@@ -416,7 +416,6 @@ impl TimelineManagerActor {
             data_dir: None,
             link_preview_policy: LinkPreviewContext::default(),
             composer_formatting_options: ComposerFormattingOptions::default(),
-            thread_root_order: koushi_state::TimelineThreadRootOrder::LatestReply,
             hide_redacted: false,
             show_room_and_member_changes: true,
             account_work: AccountWorkScheduler::default(),

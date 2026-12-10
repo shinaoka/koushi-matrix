@@ -324,7 +324,7 @@ fn thread_late_joiner_is_registered_with_private_safe_final_tokens() {
         final_tokens_for_scenario(scenario),
         [
             "safety=ok",
-            "thread_late_joiner_root_not_visible=ok",
+            "thread_late_joiner_room_reply=ok",
             "thread_late_joiner_thread_panel=ok",
             "thread_late_joiner_withheld_open_settled=ok",
             "thread_late_joiner_withheld_retry_close=ok",

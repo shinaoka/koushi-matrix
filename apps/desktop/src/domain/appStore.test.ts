@@ -1485,9 +1485,6 @@ function makeSnapshot(): DesktopSnapshot {
                 quality_percent: 82
               }
             },
-            timeline: {
-              thread_root_order: { kind: "rootEvent" }
-            },
             search_crawler: {
               speed: "standard",
               include_media_captions: true,

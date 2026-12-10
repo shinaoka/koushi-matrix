@@ -122,7 +122,10 @@ export interface TimelineTransport {
      */
     bottomArrival: TimelineBottomArrival,
     threadRootEventId: string | null,
-    displayWindowRevision?: number
+    displayWindowRevision?: number,
+    settledThreadReplyEventIds?: string[],
+    settledThreadReplyGeneration?: number,
+    settledThreadReplyActorGeneration?: number
   ): Promise<void>;
   /** Persist the current room-local read/scroll anchor. */
   updateScrollAnchor?(roomId: string, anchor: TimelineScrollAnchor): Promise<void>;

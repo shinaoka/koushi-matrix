@@ -28,7 +28,6 @@ async fn authoritative_recovery_preserves_historical_window_anchor() {
         (None, None),
         &events,
         &service,
-        koushi_state::TimelineThreadRootOrder::RootEvent,
         &TimelineViewportObservation {
             first_visible_event_id: Some("$recovery300:example.invalid".into()),
             last_visible_event_id: Some("$recovery310:example.invalid".into()),
@@ -107,7 +106,6 @@ async fn reset_recovery_rederives_not_sent_instead_of_copying_the_snapshot() {
         (None, None),
         &events,
         &service,
-        koushi_state::TimelineThreadRootOrder::RootEvent,
         &TimelineViewportObservation {
             at_bottom: true,
             ..Default::default()

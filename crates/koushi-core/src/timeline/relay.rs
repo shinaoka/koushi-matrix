@@ -185,7 +185,7 @@ fn receipt_row_rekeys_for_visibility_change(
             continue;
         }
         rekeys.insert(event_id.to_owned());
-        rekeys.insert(before.receipt_row(event_id).0.to_owned());
+        rekeys.insert(before.receipt_row(event_id).to_owned());
     }
     rekeys.into_iter().collect()
 }
@@ -667,14 +667,11 @@ impl TimelineActor {
         // committed their readers are re-keyed exactly as a policy pass does it.
         // `self.display_projection` is still the pre-batch projection here, so
         // it names the row a reader is being moved off.
-        let mut receipt_row_rekeys = receipt_row_rekeys_for_visibility_change(
+        let receipt_row_rekeys = receipt_row_rekeys_for_visibility_change(
             &previous_navigation_items,
             &raw_navigation_items,
             &self.display_projection,
         );
-        // #2342: a newer thread reply changes which reply a moved root stands
-        // for without changing any receipt endpoint.
-        let partners_before = self.display_projection.moved_thread_root_partners();
         let mut thread_summary_affected_roots = thread_summary_affected_root_event_ids(
             &self.key,
             &previous_navigation_items,
@@ -719,7 +716,6 @@ impl TimelineActor {
                     self.own_avatar_mxc_uri.as_deref(),
                 )
                 .with_thread_roots(
-                    self.thread_root_order,
                     self.thread_root_projection_service
                         .lock()
                         .expect("thread-root projection service lock must not be poisoned")
@@ -917,18 +913,6 @@ impl TimelineActor {
             return;
         }
 
-        let partners_after = self.display_projection.moved_thread_root_partners();
-        for (root, partner) in &partners_after {
-            if let Some(before) = partners_before.get(root)
-                && before != partner
-            {
-                // The root's row, and the reply it no longer stands for.
-                receipt_row_rekeys.push(root.clone());
-                receipt_row_rekeys.push(before.clone());
-            }
-        }
-        receipt_row_rekeys.sort();
-        receipt_row_rekeys.dedup();
         if !receipt_row_rekeys.is_empty()
             && !self.republish_row_receipts_for(&receipt_row_rekeys).await
         {
@@ -1352,7 +1336,6 @@ impl TimelineActor {
             ),
             &self.event_tx,
             &self.thread_root_projection_service,
-            self.thread_root_order,
             &self.viewport_observation,
             &self.timeline_actor_generations,
             &self.key,
@@ -1720,7 +1703,6 @@ pub(super) fn commit_authoritative_recovery_window<F>(
     own_avatar: (Option<&str>, Option<&str>),
     event_tx: &broadcast::Sender<CoreEvent>,
     thread_root_projection_service: &Arc<Mutex<ThreadRootProjectionService>>,
-    thread_root_order: koushi_state::TimelineThreadRootOrder,
     viewport: &TimelineViewportObservation,
     timeline_actor_generations: &Arc<TimelineActorGenerationGate>,
     key: &TimelineKey,
@@ -1758,7 +1740,6 @@ where
         .with_send_states(send_statuses)
         .with_own_avatar(own_avatar.0, own_avatar.1)
         .with_thread_roots(
-            thread_root_order,
             thread_root_projection_service
                 .lock()
                 .expect("thread-root projection service lock must not be poisoned")

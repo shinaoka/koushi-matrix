@@ -902,13 +902,13 @@
             "can_react": true,
             "can_redact": true,
             "display_metadata": {
-              "activity_event_id": "$thread-reply:example.test",
+              "activity_event_id": "$e1",
               "content_event_id": "$e1",
-              "display_timestamp_ms": 124,
+              "display_timestamp_ms": 123,
               "kind": {
                 "kind": "threadRoot"
               },
-              "row_id": "thread-root:$e1"
+              "row_id": "$e1"
             },
             "formatted": {
               "code_blocks": [
@@ -1006,13 +1006,13 @@
             "can_react": true,
             "can_redact": true,
             "display_metadata": {
-              "activity_event_id": "$thread-reply:example.test",
+              "activity_event_id": "$e1",
               "content_event_id": "$e1",
-              "display_timestamp_ms": 124,
+              "display_timestamp_ms": 123,
               "kind": {
                 "kind": "threadRoot"
               },
-              "row_id": "thread-root:$e1"
+              "row_id": "$e1"
             },
             "formatted": {
               "code_blocks": [
@@ -1115,13 +1115,13 @@
             "can_react": true,
             "can_redact": true,
             "display_metadata": {
-              "activity_event_id": "$thread-reply:example.test",
+              "activity_event_id": "$e1",
               "content_event_id": "$e1",
-              "display_timestamp_ms": 124,
+              "display_timestamp_ms": 123,
               "kind": {
                 "kind": "threadRoot"
               },
-              "row_id": "thread-root:$e1"
+              "row_id": "$e1"
             },
             "formatted": {
               "code_blocks": [
@@ -1222,13 +1222,13 @@
             "can_react": true,
             "can_redact": true,
             "display_metadata": {
-              "activity_event_id": "$thread-reply:example.test",
+              "activity_event_id": "$e1",
               "content_event_id": "$e1",
-              "display_timestamp_ms": 124,
+              "display_timestamp_ms": 123,
               "kind": {
                 "kind": "threadRoot"
               },
-              "row_id": "thread-root:$e1"
+              "row_id": "$e1"
             },
             "formatted": {
               "code_blocks": [
@@ -1329,13 +1329,13 @@
             "can_react": true,
             "can_redact": true,
             "display_metadata": {
-              "activity_event_id": "$thread-reply:example.test",
+              "activity_event_id": "$e1",
               "content_event_id": "$e1",
-              "display_timestamp_ms": 124,
+              "display_timestamp_ms": 123,
               "kind": {
                 "kind": "threadRoot"
               },
-              "row_id": "thread-root:$e1"
+              "row_id": "$e1"
             },
             "formatted": {
               "code_blocks": [
@@ -1436,13 +1436,13 @@
             "can_react": true,
             "can_redact": true,
             "display_metadata": {
-              "activity_event_id": "$thread-reply:example.test",
+              "activity_event_id": "$e1",
               "content_event_id": "$e1",
-              "display_timestamp_ms": 124,
+              "display_timestamp_ms": 123,
               "kind": {
                 "kind": "threadRoot"
               },
-              "row_id": "thread-root:$e1"
+              "row_id": "$e1"
             },
             "formatted": {
               "code_blocks": [
@@ -1567,13 +1567,13 @@
                 "can_react": true,
                 "can_redact": true,
                 "display_metadata": {
-                  "activity_event_id": "$thread-reply:example.test",
+                  "activity_event_id": "$e1",
                   "content_event_id": "$e1",
-                  "display_timestamp_ms": 124,
+                  "display_timestamp_ms": 123,
                   "kind": {
                     "kind": "threadRoot"
                   },
-                  "row_id": "thread-root:$e1"
+                  "row_id": "$e1"
                 },
                 "formatted": {
                   "code_blocks": [

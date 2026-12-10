@@ -59,10 +59,11 @@ async fn observation_from_replay<S: QaEventSource + ?Sized>(
                 key: event_key,
                 cause_request_id: Some(request),
                 generation,
+                actor_generation,
                 items,
                 ..
             }) if event_key == *key && request == cause => {
-                represented = Some((generation, items));
+                represented = Some((generation, actor_generation, items));
             }
             CoreEvent::Timeline(TimelineEvent::InitialItems { key: event_key, .. })
             | CoreEvent::Timeline(TimelineEvent::ResyncRequired { key: event_key, .. })
@@ -76,7 +77,7 @@ async fn observation_from_replay<S: QaEventSource + ?Sized>(
                 diffs,
                 ..
             }) if event_key == *key => {
-                if let Some((current_generation, items)) = represented.as_mut() {
+                if let Some((current_generation, _, items)) = represented.as_mut() {
                     if *current_generation != generation {
                         represented = None;
                         continue;
@@ -90,7 +91,7 @@ async fn observation_from_replay<S: QaEventSource + ?Sized>(
                 key: event_key,
                 snapshot,
             }) if event_key == *key => {
-                let (Some((_, items)), Some(window)) =
+                let (Some((generation, actor_generation, items)), Some(window)) =
                     (represented.as_ref(), snapshot.display_window.as_ref())
                 else {
                     continue;
@@ -111,6 +112,10 @@ async fn observation_from_replay<S: QaEventSource + ?Sized>(
                     return Err(
                         "QA viewport target is outside the replayed display window".to_owned()
                     );
+                }
+                if !observation.settled_thread_reply_event_ids.is_empty() {
+                    observation.settled_thread_reply_generation = Some(generation.0);
+                    observation.settled_thread_reply_actor_generation = Some(*actor_generation);
                 }
                 observation.display_window_revision = Some(window.revision);
                 observation.at_bottom &= window.reaches_live_end;

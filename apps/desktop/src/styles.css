@@ -3845,7 +3845,6 @@ button:disabled {
   line-height: 1;
 }
 
-.message-posted-at,
 .thread-latest-reply {
   display: flex;
   align-items: baseline;
@@ -3855,8 +3854,53 @@ button:disabled {
   font-size: 12px;
 }
 
-.message-posted-at {
-  margin-block: 2px 6px;
+.thread-reply-end {
+  display: block;
+  block-size: 1px;
+  inline-size: 1px;
+  pointer-events: none;
+}
+
+.thread-reply-origin {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  margin-block-end: 3px;
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.thread-reply-origin svg {
+  flex-shrink: 0;
+  align-self: center;
+}
+
+.thread-reply-open {
+  margin-block-start: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--brand);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.thread-reply-open:hover,
+.thread-reply-open:focus-visible {
+  text-decoration: underline;
+}
+
+.message[data-thread-reply]:not(.pinned-target) {
+  background: color-mix(in srgb, var(--brand-weak) 35%, var(--surface));
+  box-shadow: inset 0 0 0 1px var(--brand-weak);
+  border-radius: var(--r-md);
+}
+
+.message[data-thread-reply] .message-body {
+  cursor: pointer;
 }
 
 .thread-latest-reply {
@@ -4634,13 +4678,6 @@ button:disabled {
 
 .message-body.message-notice {
   color: var(--text-muted);
-}
-
-.timeline-thread-root-projection-status {
-  margin: 0;
-  color: var(--text-muted);
-  font-style: italic;
-  overflow-wrap: anywhere;
 }
 
 .message-emote-prefix {

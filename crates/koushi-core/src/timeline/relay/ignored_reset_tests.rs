@@ -173,7 +173,6 @@ async fn exercise_ignored_reset(case: ResetCase) {
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         manager.thread_root_projection_service.clone(),
-        manager.thread_root_order,
         false,
         true,
         manager.timeline_actor_generations.clone(),

@@ -2111,11 +2111,9 @@ async fn check_reopening_edit(with_reply: bool) {
         if with_reply {
             assert_eq!(projected.thread_summary.as_ref().unwrap().reply_count, 1);
             roots.seed_canonical_root(room_id.as_str(), &projected);
-            let data = roots.display_data_for_room(room_id.as_str());
             assert_eq!(
-                data[0]
-                    .item
-                    .as_ref()
+                roots
+                    .root_item(room_id.as_str(), original_id.as_str())
                     .unwrap()
                     .actions
                     .editable_document

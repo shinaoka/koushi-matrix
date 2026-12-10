@@ -59,7 +59,9 @@ const LIVE_PAGE: &[(&str, Option<&str>)] = &[
     ("m7", None),
 ];
 
-const ORDINARY: &[&str] = &["m0", "x", "m1", "m2", "t", "m3", "m4", "m5", "m6", "m7"];
+const ROWS: &[&str] = &[
+    "m0", "x", "m1", "x1", "x2", "m2", "t", "m3", "x3", "m4", "t1", "m5", "m6", "x4", "t2", "m7",
+];
 
 fn shown_event_ids(items: &[TimelineItem]) -> Vec<String> {
     items
@@ -270,8 +272,6 @@ async fn back_paginated_pages_behind_a_superseded_reply_stay_visible_at_the_live
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         manager.thread_root_projection_service.clone(),
-        // "Place threaded conversations at their latest reply" off.
-        koushi_state::TimelineThreadRootOrder::RootEvent,
         false,
         true,
         manager.timeline_actor_generations.clone(),
@@ -359,7 +359,7 @@ async fn back_paginated_pages_behind_a_superseded_reply_stay_visible_at_the_live
         );
     }
     let incremental = shown_event_ids(&observed.items);
-    assert_eq!(incremental, ORDINARY, "#1692: every ordinary row in order");
+    assert_eq!(incremental, ROWS, "#1692: every ordinary row in order");
 
     // A room switch replays the retained actor's projection.
     actor

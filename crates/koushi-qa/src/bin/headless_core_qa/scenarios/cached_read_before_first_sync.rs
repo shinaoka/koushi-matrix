@@ -226,6 +226,9 @@ pub(super) async fn run_cached_read_before_first_sync_scenario(
         &mut restored,
         &key,
         koushi_protocol::event::TimelineViewportObservation {
+            settled_thread_reply_event_ids: Vec::new(),
+            settled_thread_reply_generation: None,
+            settled_thread_reply_actor_generation: None,
             display_window_revision: None,
             first_visible_event_id: Some(cached_event_id.clone()),
             last_visible_event_id: Some(cached_event_id),

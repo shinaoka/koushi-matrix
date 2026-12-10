@@ -233,6 +233,9 @@ fn thread_summary_dto_debug_redacts_latest_event_sender_and_preview() {
 #[test]
 fn timeline_viewport_observation_debug_redacts_visible_event_ids() {
     let observation = TimelineViewportObservation {
+        settled_thread_reply_event_ids: vec!["$private-visible-reply".into()],
+        settled_thread_reply_generation: None,
+        settled_thread_reply_actor_generation: None,
         display_window_revision: Some(7),
         first_visible_event_id: Some(PRIVATE_EVENT_ID.to_owned()),
         last_visible_event_id: Some(PRIVATE_REACTION_EVENT_ID.to_owned()),
@@ -244,6 +247,8 @@ fn timeline_viewport_observation_debug_redacts_visible_event_ids() {
     let debug = format!("{observation:?}");
     assert!(debug.contains("at_bottom: true"), "{debug}");
     assert!(debug.contains("visible_gap_count: 0"), "{debug}");
+    assert!(debug.contains("settled_thread_reply_count: 1"), "{debug}");
+    assert!(!debug.contains("$private-visible-reply"), "{debug}");
     assert!(
         debug.contains(r#"first_visible_event_id: Some("EventId(..)")"#),
         "{debug}"

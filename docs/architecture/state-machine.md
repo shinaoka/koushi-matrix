@@ -1409,8 +1409,7 @@ When the internal room selection found the room already active
 (`AlreadyActive`) and the main pane shows that room's live timeline (no
 `main_timeline_anchor`), Core first asks the live `Room` timeline actor whether
 its current display window holds a row whose content event is the original
-(`item_occupies_display_row`, matched by `content_event_id`, so a moved thread
-root matches its root and never its latest-reply activity). A yes settles
+(`item_occupies_display_row`, matched by its own `content_event_id`). A yes settles
 `InPlace { generation, source, event_id }` with `Committed`: no network lookup,
 no focused build, no anchor, and the main pane stays live. Opening a focused
 context there would swap the pane away and, because that focused window starts
@@ -1599,8 +1598,15 @@ it in view while opening the pane; arrival method is not a substitute for
 viewport evidence. A reply outside the viewport, or behind a visible gap,
 remains unread.
 Room observations require the atomic fully-read/private-unthreaded key and, when
-receipt privacy permits, the room-wide public key. Resolving a displayed root's
-activity identity must not promote either receipt to an unseen thread reply.
+receipt privacy permits, the room-wide public key. Neither receipt targets a reply. Separately, a foreground
+Room viewport may report the exact replies whose body ends stayed visible for
+500 ms after scrolling settled. This does not require the room's live edge.
+The Room actor checks the window revision, actor and timeline generations,
+visible range and thread relation. Core admits a thread-scoped read only for
+a verified latest reply. The receipt targets the reported event, including
+when another reply arrives during dispatch. It respects the public receipt
+preference. Room display alone never sends this intent for another thread,
+an off-screen reply, or a reply from a discarded viewport.
 Hidden-edit notification repair uses the same SDK-local notification counter as
 the room list; server notification counters are not interchangeable with it.
 Thread observations require
@@ -2716,13 +2722,12 @@ stateDiagram-v2
 - Root hydration failures are classified by Matrix error code. `NotFound` and
   `Forbidden` mean the server withholds the root from this account (for
   example a root sent before joining under joined-only history visibility);
-  they are terminal for the record and render an explicit not-visible
-  placeholder. Every other failure is transient: the record stays `Failed`
+  they are terminal for the record. Every other failure is transient: the record stays `Failed`
   without a retry loop, and the next newer accepted activity for the root
   returns it to `Pending` and rehydrates once.
 - A retained root body stays renderable during aggregate refresh and after an
-  aggregate failure. Pending/failed display placeholders apply only when no
-  root body has been accepted; operation status remains on the service record.
+  aggregate failure. Operation status remains on the service record while the room continues
+  to display the replies the account can read.
 - A hydrated root is the root's current content, not its first revision:
   hydration folds the newest valid `m.replace` from the cached relation events
   into the root's content, using the same selection `get_message` uses, keeps
@@ -2733,27 +2738,14 @@ stateDiagram-v2
 - Rust State mirrors only explicit Observed/Ready/Failed/Cleared/RoomCleared
   actions. It does not keep an active-window set, roll activity backward, or
   reject a terminal because the current window omitted a reply.
-- The current Room actor's `DisplayProjectionState` is the only placement owner.
-  It applies Rust `TimelineThreadRootOrder`, suppresses standalone replies,
-  projects one root block with stable content/activity identity, validates the
-  emitted display-relative diff, and removes it only after an explicit service
-  clear. The existing bounded latest-wins ingress carries per-root Updated or
-  Cleared wakes; a Clear is accepted only for the current generation and absent
-  service record, then emits one validated display removal. InitialItems uses the
-  same projected sequence as later ItemsUpdated.
-- A root with neither its root event nor its activity in the bounded window is
-  materialized only when its activity timestamp falls inside the window's
-  timed span, or past the window end only when the window reaches the live
-  end; otherwise it stays dormant until the window covers its activity. It is
-  ordered among timestamped rows only: untimed cursors (`TimelineStart`,
-  `ReadMarker`) never place a root before them (#1657). Membership follows the
-  activity, but placement follows `TimelineThreadRootOrder`: under `RootEvent`
-  any root whose own event is not a displayed slot is ordered and dated by the
-  root event's own timestamp, as a root with a visible slot is; only
-  `LatestReply` orders and dates it by its activity (#1692).
-- TypeScript applies Rust display items/diffs and may add renderer-local date
-  dividers, but it never prunes projection state, chooses a root/reply slot,
-  synthesizes a pending/failed root, or interprets empty/reset/replay as deletion.
+- The Room actor projects each visible event at its canonical SDK slot. A
+  reply carries its own content, timestamp and activity identity, and its thread
+  relation identifies the root for opening the Thread pane. A thread summary
+  updates an in-window root in place. Replies remain visible when the root is
+  outside the window, pending or unavailable. Hydration never inserts a
+  replacement row at the reply's position. InitialItems and subsequent display
+  diffs follow the same rule.
+
 - Room unsubscribe explicitly clears service, reducer mirror and emitted display
   storage before actor retirement; session teardown drops the complete manager
   owner and all retained workers.
@@ -3113,23 +3105,15 @@ that tolerance; the observation consumer treats the edges as +-1 row.
   `can_jump_to_bottom` from Rust-owned item order. Local echoes, synthetic
   rows, hidden rows, and the current user's own events do not create unread
   counts. Room navigation also excludes thread replies: their unread state belongs
-  to their Thread timeline. Canonical positions are retained, including hidden
+  to their Thread timeline. Canonical positions are retained, including thread
   replies, so an existing unthreaded read marker can still define the boundary.
   Room own-message divider advancement likewise excludes thread replies.
 - With no unread main-conversation event, the Room `read_marker_display_event_id`
   names a displayed row by its activity identity: the last row whose content is
-  at or before the boundary. A read thread root that latest-reply ordering moved
-  below the boundary row therefore stays above the "Read up to here" divider.
-  Rows changed only by reprojection re-derive navigation after `ItemsUpdated`.
+  at or before the boundary. Thread replies use their own activity identity.
 - `first_unread_event_id` stays the canonical first unread main-conversation
-  event; unread counts, position, and diagnostics use it. The "New messages"
-  divider instead renders at `first_unread_display_event_id`: in a Room, the
-  activity identity of the first displayed row, in display order, whose
-  content is an unread main-conversation event. An unread thread root shown at
-  its newest reply's position is keyed by that reply's id, and a root displaced
-  past other unread rows does not move the divider below them. The field is
-  set exactly when `first_unread_event_id` is, and falls back to it when no
-  displayed row qualifies.
+  event. The Room divider uses the corresponding displayed main event.
+  Thread-scoped unread counts and receipt dispatch keep their own scope.
 - `NavigationUpdated` is emitted only when the projection changes. Diff-driven
   updates are emitted after the corresponding `ItemsUpdated` event so the GUI
   has the referenced rows before it renders or scrolls to an anchor.
@@ -3235,11 +3219,8 @@ stateDiagram-v2
   row reaches the canonical start: Core carries the hidden timeline-start row
   only when a front insertion is boundary-adjacent, so the marker cannot sit
   above a trimmed prefix (#1443). Adjacency looks through hidden items that
-  occupy no display row: the older replies suppressed by the one-reply-per-root
-  rule (#873) and other #1110 non-row items. They are not a trimmed prefix, so
-  an insertion next to them takes the visibility of the nearest displayed or
-  trimmed row beyond them, and a cached page whose oldest event is a superseded
-  reply stays visible (#1692). The projection keeps, for each unrepresented
+  occupy no display row. A visible thread reply occupies its own canonical
+  slot and participates in the same bounded-window rules as a main message. The projection keeps, for each unrepresented
   run, how far such items reach from either end, so that transparency survives
   a batch boundary; such items buried between two trimmed rows are kept as
   trimmed, which can only hide, never show, a row. A `Set` reclassifies a

@@ -482,6 +482,13 @@ pub struct TimelineViewportObservation {
     pub last_visible_event_id: Option<String>,
     #[serde(default)]
     pub visible_gap_ids: Vec<TimelineGapId>,
+    /// Exact room replies whose content ends remained on screen after scrolling settled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settled_thread_reply_event_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_thread_reply_generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_thread_reply_actor_generation: Option<u64>,
     pub at_bottom: bool,
     /// How the viewport arrived at its current position (#872). The renderer
     /// reports the fact; the read-state machine decides whether it counts as
@@ -507,6 +514,10 @@ impl fmt::Debug for TimelineViewportObservation {
                 &self.last_visible_event_id.as_ref().map(|_| "EventId(..)"),
             )
             .field("visible_gap_count", &self.visible_gap_ids.len())
+            .field(
+                "settled_thread_reply_count",
+                &self.settled_thread_reply_event_ids.len(),
+            )
             .field("at_bottom", &self.at_bottom)
             .field("bottom_arrival", &self.bottom_arrival)
             .finish()
@@ -1421,8 +1432,6 @@ impl fmt::Debug for ThreadSummaryDto {
 pub enum TimelineDisplayKind {
     Event,
     ThreadRoot,
-    ThreadRootPending,
-    ThreadRootFailed { failure_kind: OperationFailureKind },
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]

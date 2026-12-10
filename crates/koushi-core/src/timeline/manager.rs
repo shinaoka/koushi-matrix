@@ -6,9 +6,7 @@ use koushi_sdk::{
     MatrixClientSession, MatrixCommittedRoomTimelineCheckpoint as MatrixRoomSubscriptionCheckpoint,
     MatrixLiveTailRefreshOutcome,
 };
-use koushi_state::{
-    AppAction, ComposerFormattingOptions, OperationFailureKind, TimelineThreadRootOrder,
-};
+use koushi_state::{AppAction, ComposerFormattingOptions, OperationFailureKind};
 
 use matrix_sdk::ruma::OwnedRoomId;
 use matrix_sdk_ui::timeline::TimelineFocus;
@@ -432,6 +430,11 @@ pub(crate) enum TimelineMessage {
         read_key: ReadStateKey,
         event_id: Option<String>,
     },
+    SettledRoomRepliesObserved {
+        key: TimelineKey,
+        actor_generation: u64,
+        targets: Vec<(String, crate::read_state::ReadTarget)>,
+    },
     LocalReadBoundaryObserved {
         key: TimelineKey,
         actor_generation: u64,
@@ -459,7 +462,6 @@ pub(super) enum TimelineManagerControl {
         acknowledged: oneshot::Sender<()>,
     },
     DisplayPolicyChanged {
-        thread_root_order: TimelineThreadRootOrder,
         hide_redacted: bool,
         show_room_and_member_changes: bool,
         acknowledged: oneshot::Sender<()>,
@@ -583,7 +585,6 @@ impl TimelineManagerHandle {
 
     pub(crate) async fn set_display_policy(
         &self,
-        thread_root_order: TimelineThreadRootOrder,
         hide_redacted: bool,
         show_room_and_member_changes: bool,
     ) -> bool {
@@ -591,7 +592,6 @@ impl TimelineManagerHandle {
         if self
             .control_tx
             .send(TimelineManagerControl::DisplayPolicyChanged {
-                thread_root_order,
                 hide_redacted,
                 show_room_and_member_changes,
                 acknowledged,
@@ -715,7 +715,6 @@ pub struct TimelineManagerActor {
     /// URL preview policy broadcast from AppState.
     pub(super) link_preview_policy: LinkPreviewContext,
     pub(super) composer_formatting_options: ComposerFormattingOptions,
-    pub(super) thread_root_order: TimelineThreadRootOrder,
     /// #1110: the redaction display preference, part of the row-visibility
     /// policy the TimelineActors own.
     pub(super) hide_redacted: bool,
@@ -789,7 +788,6 @@ impl TimelineManagerActor {
             read_workers: ReadWorkerSupervisor::unavailable(),
             typing_lane: TypingLane::unavailable(),
             mutation_lane: Default::default(),
-            thread_root_order: TimelineThreadRootOrder::LatestReply,
             hide_redacted: false,
             show_room_and_member_changes: true,
             action_tx,
@@ -900,7 +898,6 @@ impl TimelineManagerActor {
             ),
             typing_lane,
             mutation_lane: Default::default(),
-            thread_root_order: TimelineThreadRootOrder::LatestReply,
             hide_redacted: false,
             show_room_and_member_changes: true,
             action_tx,
@@ -982,18 +979,15 @@ impl TimelineManagerActor {
                             continue;
                         }
                         Some(TimelineManagerControl::DisplayPolicyChanged {
-                            thread_root_order,
                             hide_redacted,
                             show_room_and_member_changes,
                             acknowledged,
                         }) => {
-                            self.thread_root_order = thread_root_order;
                             self.hide_redacted = hide_redacted;
                             self.show_room_and_member_changes = show_room_and_member_changes;
                             for actor in self.timelines.values() {
                                 let _ = actor
                                     .send_control(TimelineActorControl::DisplayPolicyChanged {
-                                        thread_root_order,
                                         hide_redacted,
                                         show_room_and_member_changes,
                                     })
@@ -1331,6 +1325,14 @@ impl TimelineManagerActor {
                         event_id,
                     ))
                     .await;
+                }
+                TimelineMessage::SettledRoomRepliesObserved {
+                    key,
+                    actor_generation,
+                    targets,
+                } => {
+                    Box::pin(self.handle_settled_room_replies(&key, actor_generation, targets))
+                        .await;
                 }
                 TimelineMessage::LocalReadBoundaryObserved {
                     key,
@@ -2998,7 +3000,6 @@ impl TimelineManagerActor {
             self.link_preview_policy.for_room(key.room_id()),
             account_work,
             Arc::clone(&self.thread_root_projection_service),
-            self.thread_root_order,
             self.hide_redacted,
             self.show_room_and_member_changes,
             Arc::clone(&self.timeline_actor_generations),

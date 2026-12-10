@@ -168,8 +168,8 @@ async fn replay_boundary_skips_metadata_row_without_activity_identity() {
     let mut pending =
         withheld_projection_test_item("$pending-root:example.invalid", "Synthetic pending root");
     pending.display_metadata = Some(koushi_protocol::event::TimelineDisplayMetadata {
-        row_id: "synthetic-pending-root".into(),
-        kind: koushi_protocol::event::TimelineDisplayKind::ThreadRootPending,
+        row_id: "synthetic-pending-send".into(),
+        kind: koushi_protocol::event::TimelineDisplayKind::Event,
         content_event_id: Some("$pending-root:example.invalid".into()),
         activity_event_id: None,
         display_timestamp_ms: None,

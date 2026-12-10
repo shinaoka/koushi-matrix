@@ -1,11 +1,8 @@
-//! The room timeline's thread-root row renders the live SDK root item while the
-//! root is in the loaded window. The projection's stored root copy is only a
-//! stand-in for a root outside the window, so it must never hide what the SDK
-//! already applied to the live item (an edit, a reaction, a redaction).
+//! A thread aggregate annotates a live root; each reply keeps its own event and slot.
 
 use koushi_protocol::event::{TimelineItem, TimelineItemId, TimelineViewportObservation};
 use koushi_protocol::ids::TimelineKind;
-use koushi_state::{ReplyQuoteState, TimelineThreadRootOrder};
+use koushi_state::ReplyQuoteState;
 
 use super::super::reply_quote_hydration::placeholder_quote;
 use super::super::test_support::timeline_item;
@@ -29,8 +26,8 @@ fn date_divider() -> TimelineItem {
     item
 }
 
-/// `$t` is a tracked root whose stored copy is `stored`, with one reply `$t1`.
-fn context(order: TimelineThreadRootOrder, stored: &TimelineItem) -> DisplayProjectionContext {
+/// `$t` is a tracked root with one reply `$t1`.
+fn context() -> DisplayProjectionContext {
     let observation = TimelineViewportObservation {
         at_bottom: true,
         ..Default::default()
@@ -38,14 +35,11 @@ fn context(order: TimelineThreadRootOrder, stored: &TimelineItem) -> DisplayProj
     let kind = TimelineKind::Room {
         room_id: "!room:test".to_owned(),
     };
-    DisplayProjectionContext::for_timeline(&kind, &observation).with_thread_roots(
-        order,
-        vec![ThreadRootDisplayData {
+    DisplayProjectionContext::for_timeline(&kind, &observation).with_thread_roots(vec![
+        ThreadRootDisplayData {
             root_event_id: "$t".to_owned(),
             unread: 0,
-            activity_event_id: "$t1".to_owned(),
-            activity_timestamp_ms: Some(12),
-            item: Some(stored.clone()),
+
             aggregate: AuthoritativeThreadAggregate {
                 reply_count: 1,
                 latest_event_id: Some("$t1".to_owned()),
@@ -54,10 +48,8 @@ fn context(order: TimelineThreadRootOrder, stored: &TimelineItem) -> DisplayProj
                 latest_body_preview: Some("a reply".to_owned()),
                 latest_timestamp_ms: Some(12),
             },
-            pending: false,
-            failure_kind: None,
-        }],
-    )
+        },
+    ])
 }
 
 fn root_row(state: &DisplayProjectionState) -> &TimelineItem {
@@ -67,23 +59,13 @@ fn root_row(state: &DisplayProjectionState) -> &TimelineItem {
         .find(|item| {
             item.display_metadata
                 .as_ref()
-                .is_some_and(|metadata| metadata.row_id == "thread-root:$t")
+                .is_some_and(|metadata| metadata.row_id == "$t")
         })
         .expect("the thread root has a row")
 }
 
-const ORDERS: [TimelineThreadRootOrder; 2] = [
-    TimelineThreadRootOrder::RootEvent,
-    TimelineThreadRootOrder::LatestReply,
-];
-
-/// The root row when the live root `$t` is in the loaded window next to its
-/// reply, and the projection holds `stored` for it.
-fn root_row_in_window(
-    order: TimelineThreadRootOrder,
-    live: TimelineItem,
-    stored: &TimelineItem,
-) -> TimelineItem {
+/// The root row when the live root `$t` is in the loaded window next to its reply.
+fn root_row_in_window(live: TimelineItem) -> TimelineItem {
     let canonical = vec![
         date_divider(),
         live,
@@ -91,34 +73,25 @@ fn root_row_in_window(
         event("t1", "a reply", 12, Some("t")),
     ];
     let mut state = DisplayProjectionState::default();
-    state.return_to_live_window(&canonical, &context(order, stored));
+    state.return_to_live_window(&canonical, &context());
     root_row(&state).clone()
 }
 
 #[test]
 fn a_thread_root_in_the_window_renders_the_live_edited_item() {
-    for order in ORDERS {
-        // The stored copy was hydrated from the raw root event before the edit.
-        let stored = event("t", "the first draft i", 10, None);
-        let mut live = event("t", "the first draft is done", 10, None);
-        live.is_edited = true;
+    let mut live = event("t", "the first draft is done", 10, None);
+    live.is_edited = true;
 
-        let row = root_row_in_window(order, live, &stored);
-        assert_eq!(
-            row.body.as_deref(),
-            Some("the first draft is done"),
-            "{order:?}"
-        );
-        assert!(row.is_edited, "{order:?}");
-        let summary = row.thread_summary.as_ref().expect("thread summary");
-        assert_eq!(summary.reply_count, 1, "{order:?}");
-        assert_eq!(summary.latest_event_id.as_deref(), Some("$t1"), "{order:?}");
-    }
+    let row = root_row_in_window(live);
+    assert_eq!(row.body.as_deref(), Some("the first draft is done"));
+    assert!(row.is_edited);
+    let summary = row.thread_summary.as_ref().expect("thread summary");
+    assert_eq!(summary.reply_count, 1);
+    assert_eq!(summary.latest_event_id.as_deref(), Some("$t1"));
 }
 
 #[test]
-fn a_thread_root_outside_the_window_renders_the_stored_copy() {
-    let stored = event("t", "the stored root", 10, None);
+fn a_reply_without_a_loaded_root_keeps_its_own_row() {
     let canonical = vec![
         date_divider(),
         event("m", "unrelated", 11, None),
@@ -126,58 +99,71 @@ fn a_thread_root_outside_the_window_renders_the_stored_copy() {
     ];
 
     let mut state = DisplayProjectionState::default();
-    state.return_to_live_window(
-        &canonical,
-        &context(TimelineThreadRootOrder::LatestReply, &stored),
-    );
+    state.return_to_live_window(&canonical, &context());
 
-    assert_eq!(root_row(&state).body.as_deref(), Some("the stored root"));
+    assert_eq!(state.display_items().len(), canonical.len());
+    assert_eq!(
+        state.display_items().last().unwrap().id,
+        canonical.last().unwrap().id
+    );
 }
 
 #[test]
 fn a_thread_root_in_the_window_renders_the_live_redaction() {
-    for order in ORDERS {
-        // The stored copy predates the redaction.
-        let stored = event("t", "the root", 10, None);
-        let mut live = event("t", "the root", 10, None);
-        live.body = None;
-        live.is_redacted = true;
+    let mut live = event("t", "the root", 10, None);
+    live.body = None;
+    live.is_redacted = true;
 
-        let row = root_row_in_window(order, live, &stored);
-        assert!(row.is_redacted, "{order:?}");
-        assert_eq!(row.body, None, "{order:?}");
-        // The thread itself is still drawn on the redacted root's row.
-        let summary = row.thread_summary.as_ref().expect("thread summary");
-        assert_eq!(summary.reply_count, 1, "{order:?}");
-    }
+    let row = root_row_in_window(live);
+    assert!(row.is_redacted);
+    assert_eq!(row.body, None);
+    // The thread itself is still drawn on the redacted root's row.
+    let summary = row.thread_summary.as_ref().expect("thread summary");
+    assert_eq!(summary.reply_count, 1);
 }
 
 /// A root that is itself a reply: the row's quote comes from the live item.
 #[test]
 fn a_thread_root_in_the_window_renders_the_live_reply_quote() {
-    for order in ORDERS {
-        let quoted = |state| {
-            let mut item = event("t", "the root", 10, None);
-            item.in_reply_to_event_id = Some("$earlier".to_owned());
-            let mut quote = placeholder_quote("$earlier", state);
-            if state == ReplyQuoteState::Ready {
-                quote.sender = Some("@other:test".to_owned());
-                quote.body_preview = Some("the earlier message".to_owned());
-                quote.can_open = true;
-            }
-            item.reply_quote = Some(quote);
-            item
-        };
-        let stored = quoted(ReplyQuoteState::Loading);
-        let live = quoted(ReplyQuoteState::Ready);
+    let quoted = |state| {
+        let mut item = event("t", "the root", 10, None);
+        item.in_reply_to_event_id = Some("$earlier".to_owned());
+        let mut quote = placeholder_quote("$earlier", state);
+        if state == ReplyQuoteState::Ready {
+            quote.sender = Some("@other:test".to_owned());
+            quote.body_preview = Some("the earlier message".to_owned());
+            quote.can_open = true;
+        }
+        item.reply_quote = Some(quote);
+        item
+    };
+    let live = quoted(ReplyQuoteState::Ready);
 
-        let row = root_row_in_window(order, live, &stored);
-        let quote = row.reply_quote.as_ref().expect("reply quote");
-        assert_eq!(quote.state, ReplyQuoteState::Ready, "{order:?}");
-        assert_eq!(
-            quote.body_preview.as_deref(),
-            Some("the earlier message"),
-            "{order:?}"
-        );
+    let row = root_row_in_window(live);
+    let quote = row.reply_quote.as_ref().expect("reply quote");
+    assert_eq!(quote.state, ReplyQuoteState::Ready);
+    assert_eq!(quote.body_preview.as_deref(), Some("the earlier message"));
+}
+
+#[test]
+fn room_rows_show_every_reply_in_its_canonical_slot() {
+    let root = event("t", "root", 10, None);
+    let canonical = vec![
+        root.clone(),
+        event("t0", "first", 11, Some("t")),
+        event("m", "ordinary", 12, None),
+        event("t1", "second", 13, Some("t")),
+    ];
+    let mut state = DisplayProjectionState::default();
+    state.return_to_live_window(&canonical, &context());
+    let rows = state.display_items();
+    assert_eq!(rows.len(), canonical.len());
+    for (row, source) in rows.iter().zip(&canonical) {
+        assert_eq!(row.id, source.id);
+        assert_eq!(row.body, source.body);
+        assert_eq!(row.thread_root, source.thread_root);
+        let metadata = row.display_metadata.as_ref().unwrap();
+        assert_eq!(metadata.content_event_id, metadata.activity_event_id);
+        assert_eq!(metadata.display_timestamp_ms, source.timestamp_ms);
     }
 }

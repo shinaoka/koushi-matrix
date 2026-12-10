@@ -234,7 +234,6 @@ export interface SettingsValues {
   /** Accounts the owner marked as agent accounts, by user id (#2110). */
   agent_accounts: AgentAccounts;
   media: MediaSettings;
-  timeline: TimelineSettings;
   sidebar: SidebarSettings;
   search_crawler: SearchCrawlerSettings;
   thread_list_order: ThreadListOrder;
@@ -260,7 +259,6 @@ export interface SettingsPatch {
   /** Marks (a role) or unmarks (`null`) one account as an agent account; app scope. */
   agent_account?: AgentAccountPatch;
   media?: MediaSettings;
-  timeline?: TimelineSettings;
   sidebar?: SidebarSettings;
   sidebar_section?: SidebarSectionPatch;
   search_crawler?: SearchCrawlerSettings;
@@ -270,9 +268,6 @@ export interface SettingsPatch {
 
 // Rust ThreadListOrder is #[serde(tag = "kind", rename_all = "camelCase")].
 export type ThreadListOrder = { kind: "latestReply" } | { kind: "rootChronology" };
-
-// Rust TimelineThreadRootOrder is #[serde(tag = "kind", rename_all = "camelCase")].
-export type TimelineThreadRootOrder = { kind: "rootEvent" } | { kind: "latestReply" };
 
 // Rust RoomListSort is #[serde(tag = "kind", rename_all = "camelCase")].
 export type RoomListSort =
@@ -699,10 +694,6 @@ export type DesktopUpdateState =
 
 export interface MediaSettings {
   image_upload_compression_policy: ImageUploadCompressionPolicy;
-}
-
-export interface TimelineSettings {
-  thread_root_order: TimelineThreadRootOrder;
 }
 
 export type ImageUploadCompressionMode = "always" | "ask" | "never";

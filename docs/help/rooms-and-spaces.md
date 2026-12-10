@@ -223,7 +223,7 @@ even when you had collapsed it, until you collapse that section yourself
 
 A conversation's own unread badge counts unread replies in its threads as well as
 messages in the main timeline, so a room can show unread while the main timeline
-has nothing new; reading the thread clears its share. Read markers, the
+has nothing new; reading the thread, or its latest reply in the room with read receipts enabled, clears its share. Read markers, the
 first-unread position and event navigation stay on the main timeline and ignore
 thread replies.
 

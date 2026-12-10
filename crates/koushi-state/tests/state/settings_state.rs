@@ -3,7 +3,7 @@ use koushi_state::{
     DisplaySettings, EmojiPreference, FontPreference, KeyboardSettings, LocaleSettings,
     MediaSettings, NotificationSettings, RoomListSort, RoomSummary, SettingsPatch,
     SettingsPersistenceState, SettingsValues, TextDirectionPreference, ThemePreference,
-    ThreadListOrder, TimelineSettings, TimelineThreadRootOrder, UiEvent, WindowSettings, reduce,
+    ThreadListOrder, UiEvent, WindowSettings, reduce,
 };
 
 fn dark_theme_patch() -> SettingsPatch {
@@ -61,12 +61,6 @@ fn app_state_carries_default_non_secret_settings() {
             ..MediaSettings::default()
         }
     );
-    assert_eq!(
-        state.settings.values.timeline,
-        TimelineSettings {
-            thread_root_order: TimelineThreadRootOrder::LatestReply,
-        }
-    );
     assert_eq!(state.settings.persistence, SettingsPersistenceState::Idle);
 }
 
@@ -108,9 +102,6 @@ fn settings_loaded_replaces_values_without_requiring_a_session() {
         delivery: Box::default(),
         media: MediaSettings {
             ..MediaSettings::default()
-        },
-        timeline: TimelineSettings {
-            thread_root_order: TimelineThreadRootOrder::RootEvent,
         },
         thread_list_order: ThreadListOrder::LatestReply,
         room_list_sort: RoomListSort::Activity,
@@ -287,30 +278,6 @@ fn settings_values_deserialize_legacy_without_media_as_default_ask() {
 }
 
 #[test]
-fn settings_values_deserialize_legacy_without_timeline_as_default() {
-    let values = serde_json::from_str::<SettingsValues>(
-        r#"{
-  "locale": { "language_tag": null, "text_direction": "auto" },
-  "appearance": { "theme": "system" },
-  "typography": { "font": "system", "emoji": "system" },
-  "keyboard": { "composer_send_shortcut": "enter" },
-  "notifications": { "desktop_notifications": true, "sound": true, "badges": true },
-  "display": { "code_block_wrap": true, "hide_redacted": true },
-  "media": {}
-}
-"#,
-    )
-    .expect("legacy settings without timeline should deserialize");
-
-    assert_eq!(
-        values.timeline,
-        TimelineSettings {
-            thread_root_order: TimelineThreadRootOrder::LatestReply,
-        }
-    );
-}
-
-#[test]
 fn settings_values_deserialize_legacy_without_composer_as_default_math_on() {
     let values = serde_json::from_str::<SettingsValues>(
         r#"{
@@ -334,80 +301,6 @@ fn settings_values_deserialize_legacy_without_composer_as_default_math_on() {
             ..ComposerSettings::default()
         }
     );
-}
-
-#[test]
-fn timeline_thread_root_order_defaults_to_latest_reply() {
-    assert_eq!(
-        TimelineSettings::default().thread_root_order,
-        TimelineThreadRootOrder::LatestReply
-    );
-}
-
-#[test]
-fn timeline_thread_root_order_patch_accepts_root_event_and_legacy_settings_default_to_latest_reply()
-{
-    let mut state = AppState::default();
-    reduce(
-        &mut state,
-        AppAction::SettingsUpdateRequested {
-            request_id: 89,
-            patch: SettingsPatch {
-                timeline: Some(TimelineSettings {
-                    thread_root_order: TimelineThreadRootOrder::RootEvent,
-                }),
-                ..SettingsPatch::default()
-            },
-        },
-    );
-
-    assert_eq!(
-        state.settings.values.timeline.thread_root_order,
-        TimelineThreadRootOrder::RootEvent
-    );
-
-    // A store written before the key existed carries no persisted value; it
-    // picks up the product default (latest-reply placement). An explicitly
-    // persisted "rootEvent" keeps the user's choice via the serde round-trip
-    // fixture above.
-    let legacy_timeline =
-        serde_json::from_str::<TimelineSettings>(r#"{ "auto_load_older_messages": true }"#)
-            .expect("legacy timeline settings should deserialize");
-    assert_eq!(
-        legacy_timeline.thread_root_order,
-        TimelineThreadRootOrder::LatestReply
-    );
-}
-
-#[test]
-fn missing_timeline_settings_use_default_thread_order() {
-    let json = r#"{
-      "locale": {"language_tag": null, "text_direction": "auto"},
-      "appearance": {"theme": "system"},
-      "typography": {"font": "system", "emoji": "system"},
-      "keyboard": {"composer_send_shortcut": "enter"},
-      "notifications": {"desktop_notifications": true, "sound": true, "badges": true},
-      "display": {"code_block_wrap": true, "hide_redacted": true},
-      "media": {}
-    }"#;
-    let values: koushi_state::SettingsValues = serde_json::from_str(json).unwrap();
-    assert_eq!(values.timeline, TimelineSettings::default());
-}
-
-#[test]
-fn legacy_false_auto_load_setting_is_ignored() {
-    let json = r#"{
-      "locale": {"language_tag": null, "text_direction": "auto"},
-      "appearance": {"theme": "system"},
-      "typography": {"font": "system", "emoji": "system"},
-      "keyboard": {"composer_send_shortcut": "enter"},
-      "notifications": {"desktop_notifications": true, "sound": true, "badges": true},
-      "display": {"code_block_wrap": true, "hide_redacted": true},
-      "media": {},
-      "timeline": {"auto_load_older_messages": false}
-    }"#;
-    let values: koushi_state::SettingsValues = serde_json::from_str(json).unwrap();
-    assert_eq!(values.timeline, TimelineSettings::default());
 }
 
 #[test]
@@ -611,45 +504,6 @@ fn image_upload_compression_patch_is_rust_owned_and_persisted() {
                 values: state.settings.values.clone(),
                 patch: Box::new(SettingsPatch {
                     media: Some(media_settings.clone()),
-                    ..SettingsPatch::default()
-                }),
-            },
-            AppEffect::EmitUiEvent(UiEvent::SettingsChanged),
-        ]
-    );
-}
-
-#[test]
-fn timeline_thread_root_order_patch_is_rust_owned_and_persisted() {
-    let mut state = AppState::default();
-    let timeline_settings = TimelineSettings {
-        thread_root_order: TimelineThreadRootOrder::LatestReply,
-    };
-
-    let effects = reduce(
-        &mut state,
-        AppAction::SettingsUpdateRequested {
-            request_id: 88,
-            patch: SettingsPatch {
-                timeline: Some(timeline_settings.clone()),
-                ..SettingsPatch::default()
-            },
-        },
-    );
-
-    assert_eq!(state.settings.values.timeline, timeline_settings);
-    assert_eq!(
-        state.settings.persistence,
-        SettingsPersistenceState::Saving { request_id: 88 }
-    );
-    assert_eq!(
-        effects,
-        vec![
-            AppEffect::PersistSettings {
-                request_id: 88,
-                values: state.settings.values.clone(),
-                patch: Box::new(SettingsPatch {
-                    timeline: Some(timeline_settings.clone()),
                     ..SettingsPatch::default()
                 }),
             },
@@ -1181,21 +1035,17 @@ fn sign_out_preserves_app_level_settings_for_the_next_save() {
 }
 
 #[test]
-fn retired_auto_load_setting_is_discarded_on_round_trip() {
-    let timeline: TimelineSettings = serde_json::from_str(
-        r#"{"auto_load_older_messages":false,"thread_root_order":{"kind":"rootEvent"}}"#,
-    )
-    .unwrap();
-    assert_eq!(
-        timeline.thread_root_order,
-        TimelineThreadRootOrder::RootEvent
-    );
-    assert!(
-        serde_json::to_value(timeline)
-            .unwrap()
-            .get("auto_load_older_messages")
-            .is_none()
-    );
+fn retired_thread_placement_is_ignored_when_loading_and_saving_settings() {
+    for order in ["latestReply", "rootEvent"] {
+        let mut stored = serde_json::to_value(koushi_state::AppSettingsValues::default()).unwrap();
+        stored["timeline"] = serde_json::json!({
+            "thread_root_order": {"kind": order},
+            "auto_load_older_messages": false
+        });
+        let restored: koushi_state::AppSettingsValues = serde_json::from_value(stored).unwrap();
+        let saved = serde_json::to_value(restored).unwrap();
+        assert!(saved.get("timeline").is_none());
+    }
 }
 
 /// #2166: hiding deleted messages is opt-in. A fresh install and a file with no

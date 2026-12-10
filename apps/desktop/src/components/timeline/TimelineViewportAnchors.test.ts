@@ -4,8 +4,6 @@ import type { TimelineItem } from "../../domain/coreEvents";
 import type { TimelineDisplayRow } from "../../domain/timelineDisplayProjection";
 import {
   captureAnchor,
-  captureFreeScrollAnchor,
-  capturePrependAnchor,
   partitionHeightChangesByAnchor,
   timelineRowFullyInsideViewport,
   wholePixelScrollTop
@@ -89,15 +87,6 @@ function view(options: {
   };
 }
 
-function threadRootRows(count: number): TimelineDisplayRow[] {
-  return Array.from({ length: count }, (_, index) =>
-    row(index, {
-      content_event_id: `$root-${index}`,
-      activity_event_id: `$activity-${index}`
-    })
-  );
-}
-
 describe("viewport anchor capture (#1890 item 5)", () => {
   it("captures nothing when the model holds no rows", () => {
     const empty = view({ heights: [], rows: [] });
@@ -173,29 +162,10 @@ describe("viewport anchor capture (#1890 item 5)", () => {
   });
 });
 
-function threadRootViewport(scrollTop: number) {
-  const rows = threadRootRows(2);
-  return view({ rows, heights: [72, 72], scrollTop });
-}
-
 describe("whole-pixel anchor writes (#1507)", () => {
   it("rounds to the nearest pixel instead of leaving truncation to the engine", () => {
     expect(wholePixelScrollTop(20553.71875)).toBe(20554);
     expect(wholePixelScrollTop(20724.40625)).toBe(20724);
-  });
-});
-
-describe("pure prepend anchor (#1604)", () => {
-  it("keeps latest-reply thread roots out of long-lived free-scroll memory", () => {
-    const mounted = threadRootViewport(30);
-    expect(captureFreeScrollAnchor(mounted.container, mounted.view)).toBeNull();
-  });
-  it("falls back to an intersecting thread root for prepend compensation", () => {
-    const mounted = threadRootViewport(30);
-    expect(capturePrependAnchor(mounted.container, mounted.view)).toEqual({
-      itemId: "row-0",
-      offsetTop: -30
-    });
   });
 });
 

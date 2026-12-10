@@ -101,7 +101,6 @@ async fn cancelling_while_the_send_queue_is_closed_removes_only_that_request() {
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         manager.thread_root_projection_service.clone(),
-        koushi_state::TimelineThreadRootOrder::RootEvent,
         false,
         true,
         manager.timeline_actor_generations.clone(),

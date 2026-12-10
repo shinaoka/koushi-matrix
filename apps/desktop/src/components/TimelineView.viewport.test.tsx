@@ -175,7 +175,7 @@ function installResizeObserverMock() {
 }
 
 describe("TimelineView", () => {
-  it.each(["read", "unread"] as const)("places the %s divider on a moved thread root's content identity", async (state) => {
+  it.each(["read", "unread"] as const)("places the %s divider at a chronological reply", async (state) => {
     let emit: (payload: CoreEventPayload) => void = () => undefined;
     const transport = baseTransport({
       listenCoreEvents(listener) {
@@ -191,7 +191,7 @@ describe("TimelineView", () => {
         onReply={vi.fn()}
       />
     );
-    const boundary = state === "read" ? "$root:example.invalid" : "$before:example.invalid";
+    const boundary = state === "read" ? "$reply:example.invalid" : "$before:example.invalid";
     act(() => {
       emit({
         kind: "Timeline",
@@ -201,14 +201,8 @@ describe("TimelineView", () => {
             key: KEY,
             generation: 1,
             items: [{
-              ...message("$root:example.invalid", "Moved thread root"),
-              display_metadata: {
-                row_id: "thread-root:$root:example.invalid",
-                kind: { kind: "threadRoot" },
-                content_event_id: "$root:example.invalid",
-                activity_event_id: "$reply:example.invalid",
-                display_timestamp_ms: null
-              }
+              ...message("$reply:example.invalid", "Thread reply"),
+              thread_root: "$root:example.invalid"
             }]
           }
         }
@@ -221,7 +215,7 @@ describe("TimelineView", () => {
             snapshot: {
               read_marker_event_id: boundary,
               read_marker_display_event_id: boundary,
-              first_unread_event_id: state === "unread" ? "$root:example.invalid" : null,
+              first_unread_event_id: state === "unread" ? "$reply:example.invalid" : null,
               first_unread_display_event_id: state === "unread" ? "$reply:example.invalid" : null,
               unread_event_count: state === "unread" ? 1 : 0,
               unread_position: state === "unread" ? "insideViewport" : "none",
@@ -239,11 +233,11 @@ describe("TimelineView", () => {
       name: state === "read" ? "Read up to here" : "Unread messages"
     });
     const row = state === "read" ? marker.previousElementSibling : marker.nextElementSibling;
-    expect(row?.getAttribute("data-content-event-id")).toBe("$root:example.invalid");
+    expect(row?.getAttribute("data-content-event-id")).toBe("$reply:example.invalid");
     expect(row?.getAttribute("data-activity-event-id")).toBe("$reply:example.invalid");
   });
 
-  it("reports the visible latest thread root as the live edge using its activity identity", async () => {
+  it("reports the visible final thread reply as the live edge using its own identity", async () => {
     let emit: (payload: CoreEventPayload) => void = () => undefined;
     const observeViewport = vi.fn(async () => undefined);
     const transport = baseTransport({
@@ -253,15 +247,9 @@ describe("TimelineView", () => {
       },
       observeViewport
     });
-    const root = {
-      ...message("$root:example.invalid", "Thread root"),
-      display_metadata: {
-        row_id: "thread-root:$root:example.invalid",
-        kind: { kind: "threadRoot" as const },
-        content_event_id: "$root:example.invalid",
-        activity_event_id: "$reply:example.invalid",
-        display_timestamp_ms: null
-      }
+    const reply = {
+      ...message("$reply:example.invalid", "Final reply body"),
+      thread_root: "$root:example.invalid"
     };
     const rects = { "$reply:example.invalid": { top: 900, height: 100 } };
     const rectSpy = mockTimelineRects(
@@ -285,14 +273,14 @@ describe("TimelineView", () => {
         emit({
           kind: "Timeline",
           event: {
-            InitialItems: { request_id: null, key: KEY, generation: 1, items: [root] }
+            InitialItems: { request_id: null, key: KEY, generation: 1, items: [reply] }
           }
         });
       });
-      await screen.findByText("Thread root");
+      await screen.findByText("Final reply body");
       // All material content is visible even while trailing layout space is
       // outside the viewport. Rust must receive the same bottom fact as for an
-      // ordinary message, then resolve the root without reading its hidden reply.
+      // ordinary room message.
       //
       // #2089: this range is reported as soon as the timeline has its rows, and it
       // is read from the height model rather than from those rects, so scrolling

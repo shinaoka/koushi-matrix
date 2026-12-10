@@ -8,7 +8,6 @@ import {
   Edit3,
   EyeOff,
   ExternalLink,
-  History,
   Image,
   Link,
   LogOut,
@@ -86,7 +85,6 @@ import type {
   SecureBackupSetupIntent,
   SpaceSummary,
   ProfileState,
-  TimelineSettings,
   WindowSettings
 } from "../domain/types";
 
@@ -294,7 +292,6 @@ export function UserSettingsPanel({
   const selectedLocale = settings.values.locale;
   const selectedFont = settings.values.typography.font;
   const selectedEmoji = settings.values.typography.emoji;
-  const selectedTimeline = settings.values.timeline;
   const selectedNotifications = settings.values.notifications;
   const selectedDisplay = settings.values.display;
   const selectedWindow = settings.values.window;
@@ -925,12 +922,6 @@ export function UserSettingsPanel({
                 current={selectedDisplay}
                 onSelect={onUpdateSettings}
               />
-              <TimelineThreadRootOrderToggle
-                label={t("settings.threadRootLatestReply")}
-                description={t("settings.threadRootLatestReplyDescription")}
-                current={selectedTimeline}
-                onSelect={onUpdateSettings}
-              />
             </div>
           </section>
         </div>
@@ -1370,48 +1361,6 @@ function NotificationOsPermissionNotice({
         </button>
       </div>
     </div>
-  );
-}
-
-function TimelineThreadRootOrderToggle({
-  label,
-  description,
-  current,
-  onSelect
-}: {
-  label: string;
-  description: string;
-  current: TimelineSettings;
-  onSelect: (patch: SettingsPatch) => void;
-}) {
-  const checked = current.thread_root_order.kind === "latestReply";
-  return (
-    <button
-      className="settings-toggle-row"
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={() => {
-        onSelect({
-          timeline: {
-            ...current,
-            thread_root_order: { kind: checked ? "rootEvent" : "latestReply" }
-          }
-        });
-      }}
-    >
-      <span className="settings-toggle-copy">
-        <span className="settings-toggle-label">
-          <History size={15} aria-hidden="true" />
-          <span>{label}</span>
-        </span>
-        <span className="settings-toggle-description">{description}</span>
-      </span>
-      <span className="settings-switch-track" aria-hidden="true">
-        <span className="settings-switch-thumb" />
-      </span>
-    </button>
   );
 }
 

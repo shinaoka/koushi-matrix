@@ -311,11 +311,16 @@ older messages (yesterday, weekday within the past week, month/day this year,
 year for earlier years). Hover or focus a timestamp to read the full date and
 time. Date labels update at local midnight and when the window resumes.
 
-When a thread root moves to its latest reply position in the room timeline,
-its original date and time appear on a separate **Posted** line above the
-message, including the weekday and the year for earlier years. The reply
-summary shows **Latest reply** with its own date and time below the reply
-button. Hover or focus either timestamp for the full date and time.
+Thread replies appear in the room at the time they were sent. The original
+message stays at its posting time. Select a reply to open its thread pane and
+read the original message and the conversation together. You can also open
+the thread from the reply summary below the original message. A reply at the
+bottom of the room does not advance the room read marker past the last main
+message. When the end of a thread’s latest reply stays on screen after
+scrolling stops, Koushi advances that thread’s read receipt to the reply you
+saw, if read receipts are enabled. This works from the room, even with newer
+room messages below it. A reply that arrives off-screen stays unread until
+you read it or a later receipt covers it.
 
 Undo/Redo uses the focused message editor's history in room, thread and message
 editing composers. Use Cmd+Z / Shift+Cmd+Z on macOS; Ctrl+Z / Ctrl+Y or

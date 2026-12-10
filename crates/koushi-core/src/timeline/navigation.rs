@@ -1881,12 +1881,7 @@ pub(super) fn derive_timeline_navigation_snapshot_with_read_state(
 
 /// Key the Room "Read up to here" divider to a displayed row.
 ///
-/// Latest-reply ordering shows a thread root at its newest reply's position, so
-/// a root the canonical boundary already covers can render below the boundary
-/// row. The divider follows the last displayed row whose content is at or
-/// before the boundary, named by that row's activity identity — the identity
-/// React matches. Thread replies stay out of Room unread state; while main
-/// conversation content is unread, the unread divider owns placement.
+/// Select the last displayed main event at or before the read boundary.
 pub(super) fn align_read_marker_display_to_display_rows(
     kind: &TimelineKind,
     navigation_items: &[TimelineItem],
@@ -1903,23 +1898,20 @@ pub(super) fn align_read_marker_display_to_display_rows(
     else {
         return;
     };
-    let canonical_positions = navigation_items
-        .iter()
-        .enumerate()
-        .filter_map(|(index, item)| timeline_item_event_id(item).map(|event_id| (event_id, index)))
-        .collect::<HashMap<_, _>>();
-    let Some(&boundary_index) = canonical_positions.get(boundary) else {
+    let Some(boundary_index) = item_index_for_event_id(navigation_items, boundary) else {
         return;
     };
-    let anchor = display_items.iter().rev().find_map(|row| {
-        let metadata = row.display_metadata.as_ref()?;
-        let content_index = canonical_positions.get(metadata.content_event_id.as_deref()?)?;
-        (*content_index <= boundary_index)
-            .then_some(metadata.activity_event_id.as_deref())
-            .flatten()
-    });
-    if let Some(anchor) = anchor
-        && anchor != boundary
+    let displayed: HashSet<_> = display_items
+        .iter()
+        .filter(|item| !item.is_hidden && navigation_item_in_scope(kind, item))
+        .filter_map(timeline_item_event_id)
+        .collect();
+    if let Some(anchor) = navigation_items[..=boundary_index]
+        .iter()
+        .rev()
+        .filter(|item| !item.is_hidden && navigation_item_in_scope(kind, item))
+        .filter_map(timeline_item_event_id)
+        .find(|id| displayed.contains(id))
     {
         snapshot.read_marker_display_event_id = Some(anchor.to_owned());
     }
@@ -1927,11 +1919,8 @@ pub(super) fn align_read_marker_display_to_display_rows(
 
 /// Key the Room "New messages" divider to a displayed row.
 ///
-/// `first_unread_event_id` stays canonical for counts and diagnostics. Latest-
-/// reply ordering shows an unread thread root at its newest reply's position,
-/// possibly after other unread rows, so the divider precedes the first
-/// displayed row whose content is unread, named by that row's activity
-/// identity — the identity React matches.
+/// Preserve the canonical first unread for counts while placing the divider
+/// on the earliest unread main event in the current display window.
 pub(super) fn align_first_unread_display_to_display_rows(
     kind: &TimelineKind,
     navigation_items: &[TimelineItem],
@@ -1957,13 +1946,11 @@ pub(super) fn align_first_unread_display_to_display_rows(
         })
         .filter_map(timeline_item_event_id)
         .collect::<HashSet<_>>();
-    let anchor = display_items.iter().find_map(|row| {
-        let metadata = row.display_metadata.as_ref()?;
-        unread_content
-            .contains(metadata.content_event_id.as_deref()?)
-            .then_some(metadata.activity_event_id.as_deref())
-            .flatten()
-    });
+    let anchor = display_items
+        .iter()
+        .filter(|item| !item.is_hidden && navigation_item_in_scope(kind, item))
+        .filter_map(timeline_item_event_id)
+        .find(|id| unread_content.contains(id));
     if let Some(anchor) = anchor {
         snapshot.first_unread_display_event_id = Some(anchor.to_owned());
     }
@@ -1980,7 +1967,7 @@ fn timeline_unread_position_token(position: TimelineUnreadPosition) -> &'static 
 }
 
 /// Correlate the Room fully-read marker, canonical unread projection, Thread
-/// receipt, and latest-reply display projection without logging private IDs.
+/// receipt, and displayed thread activity without logging private IDs.
 /// Equality and position booleans preserve the useful causal relationships
 /// while keeping room, event, and user identifiers out of diagnostics.
 fn timeline_unread_consistency_diagnostic_event(

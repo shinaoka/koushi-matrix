@@ -1649,3 +1649,80 @@ fn an_off_window_hydrated_root_is_in_the_unread_root_set() {
         expected
     );
 }
+
+/// A stale bundled root or an older/empty aggregate refresh must not regress
+/// the SDK's latest reply below the accepted aggregate, or the room timeline
+/// could never acknowledge the real latest reply.
+#[test]
+fn stale_summaries_and_refreshes_keep_the_sdk_latest_reply() {
+    let room = "!room:example.invalid";
+    let root = "$root:example.invalid";
+    let summary = |id: &str, reply_count: u32, ts: u64| ThreadSummaryDto {
+        reply_count,
+        unread_count: 0,
+        latest_event_id: Some(id.to_owned()),
+        latest_sender: None,
+        latest_sender_label: None,
+        latest_body_preview: None,
+        latest_timestamp_ms: Some(ts),
+    };
+    let latest = "$reply-b:example.invalid";
+    let older = "$reply-a:example.invalid";
+    let mut service = ThreadRootProjectionService::default();
+    service.seed_canonical_root(
+        room,
+        &canonical_timeline_item(root, summary(latest, 2, 200)),
+    );
+    assert!(service.can_observe_latest_reply(room, root, latest));
+
+    // Older bundled roots, with the same count or a provisional lower count.
+    for reply_count in [2, 1] {
+        service.seed_canonical_root(
+            room,
+            &canonical_timeline_item(root, summary(older, reply_count, 100)),
+        );
+        assert!(
+            service.can_observe_latest_reply(room, root, latest),
+            "an older bundled root (count {reply_count}) regressed the latest reply"
+        );
+    }
+
+    // A refresh whose aggregate is older, or names no latest event.
+    let activity = ThreadRootProjectionActivity {
+        room_id: room.to_owned(),
+        root_event_id: root.to_owned(),
+        activity_event_id: latest.to_owned(),
+        activity_timestamp_ms: Some(200),
+        activity_sender: None,
+        activity_sender_label: None,
+        activity_body_preview: None,
+    };
+    for latest_event_id in [Some(older.to_owned()), None] {
+        let refresh = service
+            .schedule_aggregate_refresh_with_canonical_root(
+                &activity,
+                AggregateRefreshCause::CanonicalBatch,
+                true,
+                true,
+                false,
+            )
+            .expect("aggregate refresh");
+        service.complete_refresh(
+            &refresh,
+            Ok(ThreadRootProjectionRefreshResult::Aggregate(
+                AuthoritativeThreadAggregate {
+                    reply_count: 2,
+                    latest_timestamp_ms: latest_event_id.as_ref().map(|_| 100),
+                    latest_event_id,
+                    latest_sender: None,
+                    latest_sender_label: None,
+                    latest_body_preview: None,
+                },
+            )),
+        );
+        assert!(
+            service.can_observe_latest_reply(room, root, latest),
+            "a stale aggregate refresh regressed the latest reply"
+        );
+    }
+}

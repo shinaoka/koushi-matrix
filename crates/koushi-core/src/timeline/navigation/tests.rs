@@ -375,6 +375,9 @@ fn resubscribe_replay_keeps_scrolled_room_context_complete() {
         &key.kind,
         &items,
         &TimelineViewportObservation {
+            settled_thread_reply_event_ids: Vec::new(),
+            settled_thread_reply_generation: None,
+            settled_thread_reply_actor_generation: None,
             display_window_revision: None,
             bottom_arrival: TimelineBottomArrival::User,
             at_bottom: false,
@@ -1560,7 +1563,6 @@ async fn room_actor_hydrates_a_historical_sender_without_a_live_event() {
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         Arc::clone(&manager.thread_root_projection_service),
-        manager.thread_root_order,
         false,
         true,
         Arc::clone(&manager.timeline_actor_generations),
@@ -1687,7 +1689,6 @@ async fn timeline_actor_spawn_returns_before_authoritative_publish_waits_for_man
             LinkPreviewContext::default(),
             AccountWorkScheduler::default(),
             Arc::new(Mutex::new(ThreadRootProjectionService::default())),
-            koushi_state::TimelineThreadRootOrder::LatestReply,
             false,
             true,
             generations,
@@ -1900,6 +1901,9 @@ fn timeline_navigation_marks_first_unread_inside_viewport() {
         &items,
         Some("$read:test"),
         &TimelineViewportObservation {
+            settled_thread_reply_event_ids: Vec::new(),
+            settled_thread_reply_generation: None,
+            settled_thread_reply_actor_generation: None,
             display_window_revision: None,
             first_visible_event_id: Some("$unread:test".to_owned()),
             last_visible_event_id: Some("$newer:test".to_owned()),
@@ -1937,6 +1941,9 @@ fn timeline_navigation_separates_local_viewed_and_server_confirmed_boundaries() 
         Some("$local:test"),
         TimelineReadStateSync::Pending,
         &TimelineViewportObservation {
+            settled_thread_reply_event_ids: Vec::new(),
+            settled_thread_reply_generation: None,
+            settled_thread_reply_actor_generation: None,
             display_window_revision: None,
             first_visible_event_id: Some("$local:test".to_owned()),
             last_visible_event_id: Some("$local:test".to_owned()),
@@ -1980,6 +1987,9 @@ fn timeline_navigation_reports_unread_below_viewport_and_newer_count() {
         &items,
         Some("$visible:test"),
         &TimelineViewportObservation {
+            settled_thread_reply_event_ids: Vec::new(),
+            settled_thread_reply_generation: None,
+            settled_thread_reply_actor_generation: None,
             display_window_revision: None,
             first_visible_event_id: Some("$read:test".to_owned()),
             last_visible_event_id: Some("$visible:test".to_owned()),
@@ -2021,6 +2031,9 @@ fn timeline_navigation_does_not_count_read_history_below_viewport_as_newer() {
         &items,
         Some("$read-marker:test"),
         &TimelineViewportObservation {
+            settled_thread_reply_event_ids: Vec::new(),
+            settled_thread_reply_generation: None,
+            settled_thread_reply_actor_generation: None,
             display_window_revision: None,
             first_visible_event_id: Some("$visible:test".to_owned()),
             last_visible_event_id: Some("$visible:test".to_owned()),
@@ -2049,6 +2062,9 @@ fn timeline_navigation_does_not_count_newer_events_without_read_marker() {
         &items,
         None,
         &TimelineViewportObservation {
+            settled_thread_reply_event_ids: Vec::new(),
+            settled_thread_reply_generation: None,
+            settled_thread_reply_actor_generation: None,
             display_window_revision: None,
             first_visible_event_id: Some("$visible:test".to_owned()),
             last_visible_event_id: Some("$visible:test".to_owned()),
@@ -2092,6 +2108,9 @@ fn timeline_navigation_ignores_own_local_and_synthetic_items_for_unread_counts()
         &items,
         Some("$read:test"),
         &TimelineViewportObservation {
+            settled_thread_reply_event_ids: Vec::new(),
+            settled_thread_reply_generation: None,
+            settled_thread_reply_actor_generation: None,
             display_window_revision: None,
             first_visible_event_id: Some("$read:test".to_owned()),
             last_visible_event_id: Some("$remote:test".to_owned()),
@@ -2722,210 +2741,63 @@ fn confirmed_hidden_thread_boundary_uses_a_visible_divider() {
     );
 }
 
-/// Project `canonical` the way a Room timeline does under latest-reply root
-/// ordering, with one thread rooted at `$root:test` whose newest reply is
-/// `$reply:test`.
-fn latest_reply_display_rows(
-    canonical: &[koushi_protocol::event::TimelineItem],
-) -> Vec<koushi_protocol::event::TimelineItem> {
-    use super::super::display_projection::{DisplayProjectionContext, DisplayProjectionState};
-    let root = canonical
-        .iter()
-        .find(|item| timeline_item_event_id(item) == Some("$root:test"))
-        .cloned();
-    let mut state = DisplayProjectionState::from_canonical_window(canonical, 0..canonical.len());
-    let context = DisplayProjectionContext::for_timeline(
-        &room_key().kind,
-        &TimelineViewportObservation::default(),
-    )
-    .with_thread_roots(
-        koushi_state::TimelineThreadRootOrder::LatestReply,
-        vec![crate::threads_list::ThreadRootDisplayData {
-            root_event_id: "$root:test".to_owned(),
-            activity_event_id: "$reply:test".to_owned(),
-            activity_timestamp_ms: Some(400),
-            item: root,
-            aggregate: crate::threads_list::AuthoritativeThreadAggregate {
-                reply_count: 1,
-                latest_event_id: Some("$reply:test".to_owned()),
-                latest_sender: Some("@other:test".to_owned()),
-                latest_sender_label: Some("Other".to_owned()),
-                latest_body_preview: Some("reply".to_owned()),
-                latest_timestamp_ms: Some(400),
-            },
-            pending: false,
-            failure_kind: None,
-            unread: 0,
-        }],
-    );
-    state.reproject(&context);
-    state.display_items().to_vec()
-}
-
 #[test]
-fn read_divider_follows_a_read_root_reordered_by_a_newer_reply() {
-    let before = timeline_item("$before:test", Some("before"), "@other:test", false);
-    let root = timeline_item("$root:test", Some("root"), "@other:test", false);
-    let between = timeline_item("$between:test", Some("between"), "@other:test", false);
+fn main_read_divider_uses_the_last_visible_main_row_within_the_read_boundary() {
+    let visible = timeline_item("$visible:test", Some("main"), "@other:test", false);
     let mut reply = timeline_item("$reply:test", Some("reply"), "@other:test", false);
     reply.thread_root = Some("$root:test".to_owned());
-
-    // The root was read before the boundary; its newer reply moved the root row
-    // below the boundary row. The divider must not claim the root is unread.
-    // Then a root posted after the boundary row and already read: the divider
-    // must still render, after the row that shows that root.
-    for (canonical, boundary) in [
-        (
-            vec![before.clone(), root.clone(), between.clone(), reply.clone()],
-            "$between:test",
-        ),
-        (
-            vec![before.clone(), between.clone(), root.clone(), reply.clone()],
-            "$root:test",
-        ),
-    ] {
-        let display = latest_reply_display_rows(&canonical);
-        let display_activity = display
-            .iter()
-            .filter_map(|item| item.display_metadata.as_ref())
-            .filter_map(|metadata| metadata.activity_event_id.as_deref())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            display_activity,
-            ["$before:test", "$between:test", "$reply:test"],
-            "latest-reply ordering shows the root row last"
-        );
-        let mut snapshot = derive_timeline_navigation_snapshot_with_read_state(
-            &room_key().kind,
-            &canonical,
-            Some(boundary),
-            Some(boundary),
-            Some(boundary),
-            TimelineReadStateSync::Synced,
-            &TimelineViewportObservation::default(),
-            Some("@me:test"),
-        );
-        assert_eq!(snapshot.first_unread_event_id, None);
-        align_read_marker_display_to_display_rows(
-            &room_key().kind,
-            &canonical,
-            &display,
-            &mut snapshot,
-        );
-        assert_eq!(
-            snapshot.read_marker_display_event_id.as_deref(),
-            Some("$reply:test"),
-            "the divider renders after the root row, keyed by its activity identity"
-        );
-        assert_eq!(snapshot.read_marker_event_id.as_deref(), Some(boundary));
-    }
-}
-
-#[test]
-fn read_divider_stays_above_an_unread_root_reordered_by_a_newer_reply() {
-    let before = timeline_item("$before:test", Some("before"), "@other:test", false);
-    let root = timeline_item("$root:test", Some("root"), "@other:test", false);
-    let mut reply = timeline_item("$reply:test", Some("reply"), "@other:test", false);
-    reply.thread_root = Some("$root:test".to_owned());
-    let canonical = vec![before, root, reply];
-    let display = latest_reply_display_rows(&canonical);
-    let mut snapshot = derive_timeline_navigation_snapshot_with_read_state(
-        &room_key().kind,
+    let hidden = timeline_item("$hidden:test", Some("hidden"), "@other:test", true);
+    let boundary = timeline_item("$boundary:test", Some("read"), "@other:test", false);
+    let canonical = vec![visible, reply, hidden, boundary];
+    let kind = room_key().kind;
+    let mut snapshot = derive_timeline_navigation_snapshot(
+        &kind,
         &canonical,
-        Some("$before:test"),
-        Some("$before:test"),
-        Some("$before:test"),
-        TimelineReadStateSync::Synced,
+        Some("$boundary:test"),
+        &TimelineViewportObservation::default(),
+        None,
+    );
+    align_read_marker_display_to_display_rows(&kind, &canonical, &canonical[..3], &mut snapshot);
+    assert_eq!(
+        snapshot.read_marker_display_event_id.as_deref(),
+        Some("$visible:test")
+    );
+    assert_eq!(
+        snapshot.read_marker_event_id.as_deref(),
+        Some("$boundary:test")
+    );
+}
+
+#[test]
+fn first_unread_main_row_in_the_window_is_the_display_anchor() {
+    let boundary = timeline_item("$boundary:test", Some("read"), "@me:test", false);
+    let old = timeline_item("$old:test", Some("unread"), "@other:test", false);
+    let mut reply = timeline_item("$reply:test", Some("reply"), "@other:test", false);
+    reply.thread_root = Some("$root:test".to_owned());
+    let hidden = timeline_item("$hidden:test", Some("hidden"), "@other:test", true);
+    let own = timeline_item("$own:test", Some("own"), "@me:test", false);
+    let visible = timeline_item("$visible:test", Some("unread here"), "@other:test", false);
+    let canonical = vec![boundary, old, reply, hidden, own, visible];
+    let kind = room_key().kind;
+    let mut snapshot = derive_timeline_navigation_snapshot(
+        &kind,
+        &canonical,
+        Some("$boundary:test"),
         &TimelineViewportObservation::default(),
         Some("@me:test"),
     );
-    let unaligned = snapshot.clone();
-    align_read_marker_display_to_display_rows(
-        &room_key().kind,
+    align_first_unread_display_to_display_rows(
+        &kind,
         &canonical,
-        &display,
+        &canonical[2..],
+        Some("@me:test"),
         &mut snapshot,
     );
     assert_eq!(
-        snapshot, unaligned,
-        "an unread root keeps its unread divider"
+        snapshot.first_unread_display_event_id.as_deref(),
+        Some("$visible:test")
     );
-}
-
-#[test]
-fn unread_divider_follows_an_unread_root_reordered_by_a_newer_reply() {
-    let before = timeline_item("$before:test", Some("before"), "@other:test", false);
-    let root = timeline_item("$root:test", Some("root"), "@other:test", false);
-    let between = timeline_item("$between:test", Some("between"), "@other:test", false);
-    let mine = timeline_item("$mine:test", Some("mine"), "@me:test", false);
-    let mut reply = timeline_item("$reply:test", Some("reply"), "@other:test", false);
-    reply.thread_root = Some("$root:test".to_owned());
-
-    // The unread root is shown at its newest reply's position, so the divider
-    // keys to that row's activity identity. When the root is displaced past
-    // other unread rows, the divider precedes the first unread row in display
-    // order; the current user's own rows are never that row.
-    for (canonical, expected_display, case) in [
-        (
-            vec![before.clone(), root.clone(), reply.clone()],
-            "$reply:test",
-            "only the reordered root is unread",
-        ),
-        (
-            vec![before.clone(), root.clone(), between.clone(), reply.clone()],
-            "$between:test",
-            "an unread row is displayed before the reordered root",
-        ),
-        (
-            vec![before.clone(), root.clone(), mine.clone(), reply.clone()],
-            "$reply:test",
-            "an own row displayed before the reordered root is not unread",
-        ),
-    ] {
-        let display = latest_reply_display_rows(&canonical);
-        let mut snapshot = derive_timeline_navigation_snapshot_with_read_state(
-            &room_key().kind,
-            &canonical,
-            Some("$before:test"),
-            Some("$before:test"),
-            Some("$before:test"),
-            TimelineReadStateSync::Synced,
-            &TimelineViewportObservation::default(),
-            Some("@me:test"),
-        );
-        assert_eq!(
-            snapshot.first_unread_display_event_id, snapshot.first_unread_event_id,
-            "{case}: before alignment the divider names the canonical row"
-        );
-        align_first_unread_display_to_display_rows(
-            &room_key().kind,
-            &canonical,
-            &display,
-            Some("@me:test"),
-            &mut snapshot,
-        );
-        assert_eq!(
-            snapshot.first_unread_event_id.as_deref(),
-            Some("$root:test"),
-            "{case}: the canonical first unread stays the root"
-        );
-        assert_eq!(
-            snapshot.first_unread_display_event_id.as_deref(),
-            Some(expected_display),
-            "{case}"
-        );
-        let unaligned_read = snapshot.clone();
-        align_read_marker_display_to_display_rows(
-            &room_key().kind,
-            &canonical,
-            &display,
-            &mut snapshot,
-        );
-        assert_eq!(
-            snapshot, unaligned_read,
-            "{case}: the read divider stays suppressed"
-        );
-    }
+    assert_eq!(snapshot.first_unread_event_id.as_deref(), Some("$old:test"));
 }
 
 #[test]
@@ -3019,7 +2891,6 @@ async fn replay_initial_items_republishes_unchanged_read_navigation() {
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         Arc::clone(&manager.thread_root_projection_service),
-        manager.thread_root_order,
         false,
         true,
         Arc::clone(&manager.timeline_actor_generations),
@@ -3163,7 +3034,6 @@ async fn an_acknowledged_read_advances_a_boundary_the_window_cannot_place() {
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         Arc::clone(&manager.thread_root_projection_service),
-        manager.thread_root_order,
         false,
         true,
         Arc::clone(&manager.timeline_actor_generations),
@@ -3288,7 +3158,6 @@ async fn a_queued_read_projection_cannot_roll_back_a_confirmed_boundary() {
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         Arc::clone(&manager.thread_root_projection_service),
-        manager.thread_root_order,
         false,
         true,
         Arc::clone(&manager.timeline_actor_generations),

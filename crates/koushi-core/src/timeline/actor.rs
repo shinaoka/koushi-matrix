@@ -10,7 +10,7 @@ use koushi_sdk::{
     MatrixLiveTailRefreshCancellation, MatrixLiveTailRefreshResult, MatrixTimelineGapError,
     MatrixTimelineGapInspection, MatrixTimelineGapRepairResult,
 };
-use koushi_state::{AppAction, TimelineMediaGalleryItem, TimelineThreadRootOrder};
+use koushi_state::{AppAction, TimelineMediaGalleryItem};
 
 use matrix_sdk::send_queue::{RoomSendQueueUpdate, SendHandle};
 use matrix_sdk_ui::timeline::Timeline;
@@ -385,7 +385,6 @@ pub(super) enum TimelineActorMessage {
         send_read_receipts: bool,
     },
     DisplayPolicyChanged {
-        thread_root_order: TimelineThreadRootOrder,
         /// #1110: the redaction display preference, applied by Rust so the
         /// renderer never owns a second visibility policy.
         hide_redacted: bool,
@@ -486,7 +485,6 @@ pub(super) enum TimelineActorControl {
         send_read_receipts: bool,
     },
     DisplayPolicyChanged {
-        thread_root_order: TimelineThreadRootOrder,
         hide_redacted: bool,
         show_room_and_member_changes: bool,
     },
@@ -610,11 +608,9 @@ impl From<TimelineActorControl> for TimelineActorMessage {
                 Self::ReadStatePolicyChanged { send_read_receipts }
             }
             TimelineActorControl::DisplayPolicyChanged {
-                thread_root_order,
                 hide_redacted,
                 show_room_and_member_changes,
             } => Self::DisplayPolicyChanged {
-                thread_root_order,
                 hide_redacted,
                 show_room_and_member_changes,
             },
@@ -1070,7 +1066,6 @@ pub(super) struct TimelineActor {
     pub(super) thread_root_projection_service: Arc<Mutex<ThreadRootProjectionService>>,
     pub(super) thread_summary_projection: ThreadSummaryProjectionIngress,
     thread_summary_projection_rx: watch::Receiver<BTreeMap<String, ThreadSummaryProjectionWake>>,
-    pub(super) thread_root_order: TimelineThreadRootOrder,
     /// #1110: the redaction display preference. It participates in the one
     /// authoritative row-visibility policy, so a change re-emits item diffs.
     pub(super) hide_redacted: bool,
@@ -1261,7 +1256,6 @@ impl TimelineActor {
                     .window_reaches_live_end(self.navigation_items.len());
         }
         context.with_thread_roots(
-            self.thread_root_order,
             self.thread_root_projection_service
                 .lock()
                 .expect("thread-root projection service lock must not be poisoned")
@@ -1499,8 +1493,8 @@ impl TimelineActor {
         if !core_diffs.is_empty() {
             let _ = self.emit_non_sdk_item_sets(core_diffs);
         }
-        // #1634: an off-window root has no navigation row; its ThreadRoot display
-        // item is projected from the service, so reproject to carry the new unread.
+        // A visible root can have an actor-projected summary before its SDK
+        // item has one. Refresh that overlay from the current unread count.
         let display_diffs = self.reproject_display_items();
         if !display_diffs.is_empty() {
             self.emit_items_updated(display_diffs);
@@ -1538,10 +1532,6 @@ impl TimelineActor {
             return;
         }
         let mut woke = false;
-        // #2342: a wake can change which reply a moved thread root stands for,
-        // which changes no receipt endpoint, so nothing else republishes the
-        // row's reader summary.
-        let partners_before = self.display_projection.moved_thread_root_partners();
         for wake in self
             .thread_summary_projection
             .drain(&mut self.thread_summary_projection_rx)
@@ -1563,14 +1553,14 @@ impl TimelineActor {
                 .thread_root_projection_service
                 .lock()
                 .expect("thread-root projection service lock must not be poisoned");
-            let current = service.display_data_at_revision(
+            let current = service.has_display_revision(
                 self.key.room_id(),
                 &root_event_id,
                 activity_revision,
                 summary_revision,
             );
             drop(service);
-            if cleared && current.is_some() || !cleared && current.is_none() {
+            if cleared == current {
                 continue;
             }
 
@@ -1630,26 +1620,14 @@ impl TimelineActor {
             .accepted
             {
                 self.next_batch_id = TimelineBatchId(batch_id.0 + 1);
-                // A reprojected root can move the read divider's display row.
                 self.emit_navigation_if_changed();
             }
-        }
-        let mut rekeys = Vec::new();
-        for (root, partner) in self.display_projection.moved_thread_root_partners() {
-            if let Some(before) = partners_before.get(&root)
-                && *before != partner
-            {
-                rekeys.push(root);
-                rekeys.push(before.clone());
-            }
-        }
-        if !rekeys.is_empty() && !self.republish_row_receipts_for(&rekeys).await {
-            return;
         }
         // A fetched root can display a quote whose original no batch brings.
         self.maybe_hydrate_reply_quotes();
         // #1634: a hydrated off-window root is tracked only now; read its unread.
         if woke {
+            Box::pin(self.observe_settled_room_replies(&self.viewport_observation)).await;
             self.refresh_thread_unread_counts(false).await;
         }
     }
@@ -1740,7 +1718,6 @@ impl TimelineActor {
         link_preview_policy: LinkPreviewContext,
         account_work: AccountWorkScheduler,
         thread_root_projection_service: Arc<Mutex<ThreadRootProjectionService>>,
-        thread_root_order: TimelineThreadRootOrder,
         hide_redacted: bool,
         show_room_and_member_changes: bool,
         timeline_actor_generations: Arc<TimelineActorGenerationGate>,
@@ -1766,7 +1743,6 @@ impl TimelineActor {
             link_preview_policy,
             account_work,
             thread_root_projection_service,
-            thread_root_order,
             hide_redacted,
             show_room_and_member_changes,
             timeline_actor_generations,
@@ -1805,7 +1781,6 @@ impl TimelineActor {
         link_preview_policy: LinkPreviewContext,
         account_work: AccountWorkScheduler,
         thread_root_projection_service: Arc<Mutex<ThreadRootProjectionService>>,
-        thread_root_order: TimelineThreadRootOrder,
         hide_redacted: bool,
         show_room_and_member_changes: bool,
         timeline_actor_generations: Arc<TimelineActorGenerationGate>,
@@ -2159,7 +2134,6 @@ impl TimelineActor {
             own_avatar_mxc_uri.as_deref(),
         )
         .with_thread_roots(
-            thread_root_order,
             thread_root_projection_service
                 .lock()
                 .expect("thread-root projection service lock must not be poisoned")
@@ -2578,7 +2552,6 @@ impl TimelineActor {
             thread_root_projection_service,
             thread_summary_projection: thread_summary_projection.clone(),
             thread_summary_projection_rx,
-            thread_root_order,
             hide_redacted,
             show_room_and_member_changes,
             timeline_actor_generations,
@@ -3071,12 +3044,8 @@ impl TimelineActor {
                     projection_request_id: self.projection_request_id,
                     generation: self.generation,
                 };
-                // #2123/#2267: the row is the identity, not the event. A drawn
-                // row stands for a moved thread root's hidden latest reply and
-                // for the policy-hidden rows re-keyed onto it, so its readers
-                // are the union of every one of those endpoints, exactly as its
-                // icons publish.
-                let (row_event_id, _) = self.display_projection.receipt_row(&source.event_id);
+                // Include readers from policy-hidden events represented by this row.
+                let row_event_id = self.display_projection.receipt_row(&source.event_id);
                 let row_partners: Vec<String> = self
                     .display_projection
                     .receipt_row_sources(row_event_id)
@@ -3157,6 +3126,9 @@ impl TimelineActor {
             }
             TimelineActorMessage::ObserveViewport { mut observation } => {
                 if matches!(self.key.kind, TimelineKind::Room { .. }) {
+                    // A surviving prepend can re-anchor a room observation,
+                    // but a thread receipt needs the exact reported revision.
+                    Box::pin(self.observe_settled_room_replies(&observation)).await;
                     if observation.display_window_revision
                         != Some(self.display_projection.window_revision)
                     {
@@ -3168,6 +3140,7 @@ impl TimelineActor {
                         if !self.display_projection.supersedes_observation(&observation) {
                             return;
                         }
+                        observation.settled_thread_reply_event_ids.clear();
                         observation.display_window_revision =
                             Some(self.display_projection.window_revision);
                     }
@@ -3484,6 +3457,9 @@ impl TimelineActor {
                 );
             }
             TimelineActorMessage::ReadStatePolicyChanged { send_read_receipts } => {
+                self.viewport_observation
+                    .settled_thread_reply_event_ids
+                    .clear();
                 self.send_read_receipts = send_read_receipts;
                 if !send_read_receipts && matches!(self.key.kind, TimelineKind::Thread { .. }) {
                     self.read_state_sync = TimelineReadStateSync::NotRequested;
@@ -3501,7 +3477,6 @@ impl TimelineActor {
                 let _ = acknowledged.send(accepted);
             }
             TimelineActorMessage::DisplayPolicyChanged {
-                thread_root_order,
                 hide_redacted,
                 show_room_and_member_changes,
             } => {
@@ -3517,27 +3492,6 @@ impl TimelineActor {
                     self.show_room_and_member_changes = show_room_and_member_changes;
                     let ignored_user_ids = self.ignored_user_ids.clone();
                     Box::pin(self.reapply_item_visibility(ignored_user_ids)).await;
-                }
-                if self.thread_root_order != thread_root_order {
-                    self.thread_root_order = thread_root_order;
-                    let diffs = self.reproject_display_items();
-                    if !diffs.is_empty() {
-                        let batch_id = self.next_batch_id;
-                        if super::navigation::emit_items_updated_for_generation(
-                            &self.event_tx,
-                            &self.timeline_actor_generations,
-                            &self.key,
-                            self.actor_generation,
-                            self.generation,
-                            batch_id,
-                            diffs,
-                        )
-                        .accepted
-                        {
-                            self.next_batch_id = TimelineBatchId(batch_id.0 + 1);
-                            self.emit_navigation_if_changed();
-                        }
-                    }
                 }
             }
             TimelineActorMessage::TypingUsersUpdated(user_ids) => {

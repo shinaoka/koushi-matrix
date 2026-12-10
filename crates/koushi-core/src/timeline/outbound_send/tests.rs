@@ -701,7 +701,6 @@ async fn full_actor_mailbox_defers_pending_refresh_without_blocking_manager() {
     let key = room_key();
     let (tx, mut rx) = mpsc::channel(1);
     tx.try_send(TimelineActorMessage::DisplayPolicyChanged {
-        thread_root_order: koushi_state::TimelineThreadRootOrder::RootEvent,
         hide_redacted: false,
         show_room_and_member_changes: true,
     })
@@ -918,7 +917,6 @@ async fn duplicate_submission_routes_one_manager_enqueue_worker() {
             Mutex::new(ThreadRootProjectionService::default()),
         ),
         thread_root_projection_fetches: ThreadRootProjectionFetchRegistry::default(),
-        thread_root_order: koushi_state::TimelineThreadRootOrder::LatestReply,
         hide_redacted: false,
         show_room_and_member_changes: true,
         timeline_actor_generations: Arc::new(TimelineActorGenerationGate::default()),
@@ -1405,7 +1403,6 @@ async fn shutdown_cleans_captured_room_keys_before_acknowledging() {
             Mutex::new(ThreadRootProjectionService::default()),
         ),
         thread_root_projection_fetches: ThreadRootProjectionFetchRegistry::default(),
-        thread_root_order: koushi_state::TimelineThreadRootOrder::LatestReply,
         hide_redacted: false,
         show_room_and_member_changes: true,
         timeline_actor_generations: generations.clone(),
@@ -1507,7 +1504,6 @@ async fn manager_enqueue_worker_waits_for_reducer_acceptance_delivery() {
             Mutex::new(ThreadRootProjectionService::default()),
         ),
         thread_root_projection_fetches: ThreadRootProjectionFetchRegistry::default(),
-        thread_root_order: koushi_state::TimelineThreadRootOrder::LatestReply,
         hide_redacted: false,
         show_room_and_member_changes: true,
         timeline_actor_generations: Arc::new(TimelineActorGenerationGate::default()),

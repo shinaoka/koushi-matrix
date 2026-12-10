@@ -515,6 +515,9 @@ pub async fn observe_timeline_viewport(
     bottom_arrival: TimelineBottomArrival,
     thread_root_event_id: Option<String>,
     display_window_revision: Option<u64>,
+    settled_thread_reply_event_ids: Option<Vec<String>>,
+    settled_thread_reply_generation: Option<u64>,
+    settled_thread_reply_actor_generation: Option<u64>,
     app: AppHandle,
     state: State<'_, CoreRuntimeState>,
 ) -> Result<(), String> {
@@ -533,6 +536,9 @@ pub async fn observe_timeline_viewport(
             bottom_arrival,
             thread_root_event_id,
             display_window_revision,
+            settled_thread_reply_event_ids.unwrap_or_default(),
+            settled_thread_reply_generation,
+            settled_thread_reply_actor_generation,
         ),
     )
     .await?;
