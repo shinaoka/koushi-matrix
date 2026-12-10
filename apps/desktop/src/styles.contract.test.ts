@@ -622,10 +622,12 @@ describe("styles.css token system", () => {
       const [high, low] = [luminance(left), luminance(right)].sort((a, b) => b - a);
       return (high! + 0.05) / (low! + 0.05);
     };
+    const declarationOf = (block: string, property: "color" | "background") =>
+      new RegExp(`(?:^|[;\\s])${property}:\\s*([^;]+);`).exec(block)?.[1]?.trim();
     const colorOf = (block: string, property: "color" | "background") => {
-      const declaration = new RegExp(`(?:^|[;\\s])${property}:\\s*([^;]+);`).exec(block);
+      const declaration = declarationOf(block, property);
       expect(declaration, `${property} in ${block}`).not.toBeNull();
-      return declaration![1]!.trim();
+      return declaration!;
     };
     const themes: ReadonlyArray<readonly [string, Map<string, string>]> = [
       ["light", rootTokens],
@@ -669,12 +671,17 @@ describe("styles.css token system", () => {
       }
 
       // The pointing/focused button keeps its own brand pair; the white
-      // overlay foreground must not leak onto the brand fill.
+      // overlay foreground must not leak onto the brand fill. A rule that only
+      // replaces the background inherits the resting foreground, so resolve
+      // the inherited value when the hover rule does not set one.
       const hoverBlock = groupedSelectorBlock(
         /\.message-media-hover-action:hover,\s*\.message-media-hover-action:focus-visible/,
         "media hover action hover/focus"
       );
-      const hoverForeground = parseColor(resolve(colorOf(hoverBlock, "color"), tokens));
+      const hoverForegroundValue =
+        declarationOf(hoverBlock, "color") ??
+        colorOf(selectorBlock(".message-media-hover-action"), "color");
+      const hoverForeground = parseColor(resolve(hoverForegroundValue, tokens));
       const hoverBackground = parseColor(resolve(colorOf(hoverBlock, "background"), tokens));
       expect(contrast(hoverForeground, hoverBackground), `${theme} hover action`).toBeGreaterThanOrEqual(
         4.5
