@@ -771,8 +771,13 @@ impl ReadWorkerSupervisor {
             // Closing a thread pane must not cancel a receipt the room actor
             // owns for the same Matrix thread key.
             if matches!(read_key, ReadStateKey::ThreadRead { .. })
-                && self.state.desired_target(read_key).and_then(ReadTarget::position)
-                    .is_some_and(|position| (position.generation >> 64) != u128::from(correlation.actor_generation))
+                && self
+                    .state
+                    .desired_target(read_key)
+                    .and_then(ReadTarget::position)
+                    .is_some_and(|position| {
+                        (position.generation >> 64) != u128::from(correlation.actor_generation)
+                    })
             {
                 continue;
             }
@@ -1965,8 +1970,13 @@ impl TimelineManagerActor {
                 room_id,
                 root_event_id,
             } if self.read_workers.send_read_receipts => {
-                let read_key = ReadStateKey::ThreadRead { room_id: room_id.clone(), root_event_id: root_event_id.clone() };
-                if let Some((known, acknowledged)) = self.covered_thread_receipt(&key, &read_key, target.event_id()) {
+                let read_key = ReadStateKey::ThreadRead {
+                    room_id: room_id.clone(),
+                    root_event_id: root_event_id.clone(),
+                };
+                if let Some((known, acknowledged)) =
+                    self.covered_thread_receipt(&key, &read_key, target.event_id())
+                {
                     if acknowledged {
                         previous_server_confirmed_read_event_id = Some(known.event_id().to_owned());
                     }
@@ -1987,7 +1997,9 @@ impl TimelineManagerActor {
             .map(|(read_key, read_target)| (read_key.clone(), read_target.clone()))
             .collect::<Vec<_>>();
         for (read_key, read_target) in &required {
-            if thread_receipt_covered { continue; }
+            if thread_receipt_covered {
+                continue;
+            }
             let admission = self.read_workers.state.admit_background(
                 session_generation,
                 read_key.clone(),

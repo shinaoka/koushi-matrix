@@ -5,7 +5,7 @@
 //! state transitions are delivered as typed `AppAction`s (and mirrored as
 //! `CoreEvent::ThreadsList` events) so the reducer owns the UI snapshot.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -154,7 +154,7 @@ pub(crate) struct ThreadRootProjectionRecord {
     /// The latest identity actually supplied by the SDK, before the display
     /// aggregate merges provisional activity from a bounded room window.
     sdk_latest_reply: Option<String>,
-    acknowledged_room_reply: Option<String>,
+    acknowledged_thread_receipt: Option<String>,
     invalidated_activity: Option<(String, Option<u64>)>,
     /// #2239: the newest cached `m.replace` for this root at the time
     /// `root_item` was built (`None` when the cache held none). A later refresh
@@ -239,6 +239,9 @@ pub(crate) struct ThreadRootProjectionService {
     /// #1259/#1238: the SDK's per-root thread attention, read from the thread
     /// cache's own threaded receipts, keyed by `(room_id, root_event_id)`.
     thread_unread: HashMap<(String, String), ThreadRootAttention>,
+    /// A thread pane can confirm a receipt before the room has a summary
+    /// record. Retain bounded recent confirmations until that record exists.
+    untracked_receipts: VecDeque<((String, String), String)>,
     /// The room-side summary identity the unread value was read against, so an
     /// unchanged summary never re-reads the thread cache.
     thread_unread_signatures: HashMap<(String, String), String>,
@@ -321,6 +324,8 @@ impl ThreadRootProjectionService {
     /// A confirmed leave ends the lifetime of cached threaded read state.
     /// Ordinary timeline unsubscribe deliberately retains it.
     pub(crate) fn forget_room_attention(&mut self, room_id: &str) {
+        self.untracked_receipts
+            .retain(|((room, _), _)| room != room_id);
         self.thread_unread
             .retain(|(entry_room_id, _), _| entry_room_id != room_id);
         self.thread_unread_signatures
@@ -539,11 +544,17 @@ impl ThreadRootProjectionService {
         {
             return;
         }
+        let acknowledged_thread_receipt = self
+            .untracked_receipts
+            .iter()
+            .position(|(scope, _)| scope == &key)
+            .and_then(|index| self.untracked_receipts.remove(index))
+            .map(|(_, event)| event);
         self.attempts.insert(
             key,
             ThreadRootProjectionRecord {
                 sdk_latest_reply: aggregate.latest_event_id.clone(),
-                acknowledged_room_reply: None,
+                acknowledged_thread_receipt,
                 activity,
                 aggregate,
                 activity_revision: 1,
@@ -620,11 +631,17 @@ impl ThreadRootProjectionService {
             // root beyond it has no bounded canonical presentation slot.
             return ThreadRootProjectionDecision::Retired;
         }
+        let acknowledged_thread_receipt = self
+            .untracked_receipts
+            .iter()
+            .position(|(scope, _)| scope == &key)
+            .and_then(|index| self.untracked_receipts.remove(index))
+            .map(|(_, event)| event);
         self.attempts.insert(
             key,
             ThreadRootProjectionRecord {
                 sdk_latest_reply: None,
-                acknowledged_room_reply: None,
+                acknowledged_thread_receipt,
                 activity: activity.clone(),
                 aggregate: AuthoritativeThreadAggregate::default(),
                 activity_revision: 1,
@@ -999,7 +1016,7 @@ impl ThreadRootProjectionService {
             .is_some_and(|record| {
                 !record.retired
                     && record.sdk_latest_reply.as_deref() == Some(event)
-                    && record.acknowledged_room_reply.as_deref() != Some(event)
+                    && record.acknowledged_thread_receipt.as_deref() != Some(event)
                     && record
                         .invalidated_activity
                         .as_ref()
@@ -1015,17 +1032,31 @@ impl ThreadRootProjectionService {
     }
 
     pub(crate) fn acknowledged_thread_reply(&self, room: &str, root: &str) -> Option<&str> {
-        self.attempts.get(&(room.to_owned(), root.to_owned()))
-            .and_then(|record| record.acknowledged_room_reply.as_deref())
+        self.attempts
+            .get(&(room.to_owned(), root.to_owned()))
+            .and_then(|record| record.acknowledged_thread_receipt.as_deref())
+            .or_else(|| {
+                self.untracked_receipts
+                    .iter()
+                    .find(|((r, t), _)| r == room && t == root)
+                    .map(|(_, id)| id.as_str())
+            })
     }
 
     pub(crate) fn acknowledge_thread_reply(&mut self, room_id: &str, root: &str, event: &str) {
         if let Some(record) = self
             .attempts
             .get_mut(&(room_id.to_owned(), root.to_owned()))
-            && record.sdk_latest_reply.as_deref() == Some(event)
         {
-            record.acknowledged_room_reply = Some(event.to_owned());
+            record.acknowledged_thread_receipt = Some(event.to_owned());
+        } else {
+            self.untracked_receipts
+                .retain(|((r, t), _)| r != room_id || t != root);
+            if self.untracked_receipts.len() == THREAD_SUMMARY_PROJECTION_MAX_ROOTS {
+                self.untracked_receipts.pop_front();
+            }
+            self.untracked_receipts
+                .push_back(((room_id.to_owned(), root.to_owned()), event.to_owned()));
         }
     }
 

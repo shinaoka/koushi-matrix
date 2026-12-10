@@ -1024,7 +1024,8 @@ impl ReadStateEngine {
     }
 
     pub(crate) fn has_candidate(&self, key: &ReadStateKey, event_id: &str) -> bool {
-        self.desired_target(key).is_some_and(|target| target.event_id == event_id)
+        self.desired_target(key)
+            .is_some_and(|target| target.event_id == event_id)
     }
 
     pub(crate) fn last_failure(&self, key: &ReadStateKey) -> Option<ReadNetworkFailure> {

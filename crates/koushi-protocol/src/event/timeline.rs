@@ -514,7 +514,10 @@ impl fmt::Debug for TimelineViewportObservation {
                 &self.last_visible_event_id.as_ref().map(|_| "EventId(..)"),
             )
             .field("visible_gap_count", &self.visible_gap_ids.len())
-            .field("settled_thread_reply_count", &self.settled_thread_reply_event_ids.len())
+            .field(
+                "settled_thread_reply_count",
+                &self.settled_thread_reply_event_ids.len(),
+            )
             .field("at_bottom", &self.at_bottom)
             .field("bottom_arrival", &self.bottom_arrival)
             .finish()

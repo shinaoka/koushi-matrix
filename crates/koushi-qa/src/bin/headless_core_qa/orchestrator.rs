@@ -1453,20 +1453,35 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         // the room. Verify the receipt and the unread projection before opening a pane.
         if scenario == QaScenario::Thread {
             let observation = super::viewport_observation::fresh_viewport_observation_for_qa(
-                &mut conn_a, &key_a, TimelineViewportObservation {
+                &mut conn_a,
+                &key_a,
+                TimelineViewportObservation {
                     first_visible_event_id: Some(thread_b_reply_event_id.clone()),
                     last_visible_event_id: Some(thread_b_reply_event_id.clone()),
                     settled_thread_reply_event_ids: vec![thread_b_reply_event_id.clone()],
                     at_bottom: false,
                     ..Default::default()
                 },
-            ).await?;
+            )
+            .await?;
             let request_id = conn_a.next_request_id();
-            conn_a.command(CoreCommand::Timeline(TimelineCommand::ObserveViewport {
-                request_id, key: key_a.clone(), observation,
-            })).await.map_err(|_| "submit settled room reply observation".to_owned())?;
-            wait_for_root_thread_unread(&mut conn_a, &key_a, &[], &event1_id,
-                "chip dot after reading the reply in the room", |unread| unread == 0).await?;
+            conn_a
+                .command(CoreCommand::Timeline(TimelineCommand::ObserveViewport {
+                    request_id,
+                    key: key_a.clone(),
+                    observation,
+                }))
+                .await
+                .map_err(|_| "submit settled room reply observation".to_owned())?;
+            wait_for_root_thread_unread(
+                &mut conn_a,
+                &key_a,
+                &[],
+                &event1_id,
+                "chip dot after reading the reply in the room",
+                |unread| unread == 0,
+            )
+            .await?;
         }
         let thread_key_a = TimelineKey {
             account_key: account_key_a.clone(),
@@ -1524,27 +1539,27 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             }
         };
         if scenario != QaScenario::Thread {
-        let thread_read_id = conn_a.next_request_id();
-        conn_a
-            .command(CoreCommand::Timeline(TimelineCommand::SendReadReceipt {
-                request_id: thread_read_id,
-                key: thread_key_a.clone(),
-                event_id: reply_event_id,
-            }))
+            let thread_read_id = conn_a.next_request_id();
+            conn_a
+                .command(CoreCommand::Timeline(TimelineCommand::SendReadReceipt {
+                    request_id: thread_read_id,
+                    key: thread_key_a.clone(),
+                    event_id: reply_event_id,
+                }))
+                .await
+                .map_err(|e| format!("submit threaded read receipt: {e}"))?;
+            // An empty window: only a diff that actually carries the root can satisfy this,
+            // so a stale window cannot make the clear assertion pass vacuously.
+            wait_for_root_thread_unread(
+                &mut conn_a,
+                &key_a,
+                &[],
+                &event1_id,
+                "chip dot after threaded read",
+                |unread| unread == 0,
+            )
             .await
-            .map_err(|e| format!("submit threaded read receipt: {e}"))?;
-        // An empty window: only a diff that actually carries the root can satisfy this,
-        // so a stale window cannot make the clear assertion pass vacuously.
-        wait_for_root_thread_unread(
-            &mut conn_a,
-            &key_a,
-            &[],
-            &event1_id,
-            "chip dot after threaded read",
-            |unread| unread == 0,
-        )
-        .await
-        .map_err(|error| format!("thread_chip_dot failed: {error}"))?;
+            .map_err(|error| format!("thread_chip_dot failed: {error}"))?;
         }
         println!("thread_chip_dot_cleared=ok");
 

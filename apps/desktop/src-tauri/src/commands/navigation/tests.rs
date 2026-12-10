@@ -51,12 +51,13 @@ fn observe_timeline_viewport_command_routes_viewport_facts_only() {
         TimelineBottomArrival::User,
         None,
         None,
-        Vec::new(),
-        None,
-        None,
+        vec!["$settled-reply".into()],
+        Some(12),
+        Some(7),
     );
     let debug = format!("{command:?}");
     assert!(!debug.contains("!room:example.org"), "{debug}");
+    assert!(!debug.contains("$settled-reply"), "{debug}");
     assert!(!debug.contains("$first"), "{debug}");
     assert!(!debug.contains("$last"), "{debug}");
 
@@ -66,6 +67,12 @@ fn observe_timeline_viewport_command_routes_viewport_facts_only() {
             key,
             observation,
         }) => {
+            assert_eq!(
+                observation.settled_thread_reply_event_ids,
+                ["$settled-reply"]
+            );
+            assert_eq!(observation.settled_thread_reply_generation, Some(12));
+            assert_eq!(observation.settled_thread_reply_actor_generation, Some(7));
             assert_eq!(request_id, fake_request_id(41));
             assert_eq!(key.account_key, account_key);
             assert_eq!(

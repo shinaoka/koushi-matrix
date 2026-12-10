@@ -414,9 +414,18 @@ async fn a_fetched_thread_root_does_not_replace_the_visible_reply() {
             .thread_root_projection_service
             .lock()
             .expect("thread-root projection service lock");
-        let activity = service
-            .activity_for_root(room_id.as_str(), ROOT)
-            .expect("the actor observed the root's activity");
+        // This fixture holds the manager's receiver without driving its loop.
+        // Supply the observation that normally precedes its hydration completion.
+        let activity = crate::threads_list::ThreadRootProjectionActivity {
+            room_id: room_id.to_string(),
+            root_event_id: ROOT.to_owned(),
+            activity_event_id: "$thread-reply:example.invalid".to_owned(),
+            activity_timestamp_ms: Some(2_000),
+            activity_sender: Some(alice.to_string()),
+            activity_sender_label: None,
+            activity_body_preview: Some("Synthetic thread reply".to_owned()),
+        };
+        service.observe(activity.clone());
         let record = service
             .mark_ready(&activity, fetched, None)
             .expect("the fetched root is accepted");

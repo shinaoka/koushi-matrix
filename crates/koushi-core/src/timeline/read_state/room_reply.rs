@@ -48,7 +48,11 @@ pub(super) fn settled_room_reply_targets(
         .filter_map(|row| {
             let root = row.thread_root.as_ref()?;
             let id = timeline_item_event_id(row)?;
-            if !requested.contains(id) || root == id || row.unable_to_decrypt.is_some() || !is_attention_eligible_event(row) {
+            if !requested.contains(id)
+                || root == id
+                || row.unable_to_decrypt.is_some()
+                || !is_attention_eligible_event(row)
+            {
                 return None;
             }
             Some((
@@ -93,35 +97,48 @@ impl TimelineActor {
 impl TimelineManagerActor {
     /// A room row and an open thread share a receipt key, but their rank
     /// spaces differ. Place both ids in one current index before comparing.
-    /// When neither window spans both, only the confirmed latest can advance
-    /// an existing boundary.
+    /// Without a shared ordering proof the existing boundary wins.
     pub(super) fn covered_thread_receipt(
         &self,
         key: &TimelineKey,
         read_key: &ReadStateKey,
         candidate: &str,
     ) -> Option<(ReadTarget, bool)> {
-        let ReadStateKey::ThreadRead {room_id, root_event_id} = read_key else { return None; };
-        let service = self.thread_root_projection_service.lock().expect("thread-root projection lock");
+        let ReadStateKey::ThreadRead {
+            room_id,
+            root_event_id,
+        } = read_key
+        else {
+            return None;
+        };
+        let service = self
+            .thread_root_projection_service
+            .lock()
+            .expect("thread-root projection lock");
         let receipt = service.acknowledged_thread_reply(room_id, root_event_id);
+        let index = self
+            .timelines
+            .get(key)
+            .and_then(|actor| actor.read_position_index());
         let covers = |known: &str| {
-            if known == candidate { return true; }
-            for lookup in [
-                TimelineKey::thread(key.account_key.clone(), room_id.clone(), root_event_id.clone()),
-                TimelineKey::room(key.account_key.clone(), room_id.clone()),
-            ] {
-                if let Some(index) = self.timelines.get(&lookup).and_then(|actor| actor.read_position_index())
-                    && let (Some(old), Some(new)) = (index.evidence(known), index.evidence(candidate)) {
-                    return old.rank >= new.rank;
-                }
+            if known == candidate {
+                return true;
             }
-            !service.can_observe_latest_reply(room_id, root_event_id, candidate)
+            if let Some(index) = &index
+                && let (Some(old), Some(new)) = (index.evidence(known), index.evidence(candidate))
+            {
+                return old.rank >= new.rank;
+            }
+            true
         };
         if let Some(pending) = self.read_workers.state.desired_target(read_key)
-            && covers(pending.event_id()) {
+            && covers(pending.event_id())
+        {
             return Some((pending.clone(), false));
         }
-        receipt.filter(|id| covers(id)).map(|id| (ReadTarget::new(id.to_owned()), true))
+        receipt
+            .filter(|id| covers(id))
+            .map(|id| (ReadTarget::new(id.to_owned()), true))
     }
 
     pub(in crate::timeline) async fn handle_settled_room_replies(
@@ -163,7 +180,10 @@ impl TimelineManagerActor {
                 room_id: room_id.clone(),
                 root_event_id,
             };
-            if self.covered_thread_receipt(key, &read_key, event_id).is_some() {
+            if self
+                .covered_thread_receipt(key, &read_key, event_id)
+                .is_some()
+            {
                 continue;
             }
             let admission = self.read_workers.state.admit_background(

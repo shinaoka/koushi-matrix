@@ -50,8 +50,11 @@ fn settled_rows_require_current_visible_event_backed_thread_replies() {
     redacted.is_redacted = true;
     let mut encrypted = reply("$encrypted", "$a");
     encrypted.unable_to_decrypt = Some(koushi_protocol::event::TimelineUnableToDecrypt {
-        session_id: None, reason: koushi_protocol::event::TimelineUnableToDecryptReason::MissingRoomKey,
-        can_request_keys: false, recovery_stage: None, recovery_guidance: None,
+        session_id: None,
+        reason: koushi_protocol::event::TimelineUnableToDecryptReason::MissingRoomKey,
+        can_request_keys: false,
+        recovery_stage: None,
+        recovery_guidance: None,
     });
     let rows = vec![
         reply("$outside", "$a"),
@@ -88,7 +91,13 @@ fn settled_rows_require_current_visible_event_backed_thread_replies() {
     assert_eq!(eligible[0].0, "$b");
     assert_eq!(eligible[0].1.event_id(), "$visible");
     for stale in [
-        TimelineViewportObservation { visible_gap_ids: vec![koushi_protocol::event::TimelineGapId {topology_revision: 1, ordinal: 0}], ..observation.clone() },
+        TimelineViewportObservation {
+            visible_gap_ids: vec![koushi_protocol::event::TimelineGapId {
+                topology_revision: 1,
+                ordinal: 0,
+            }],
+            ..observation.clone()
+        },
         TimelineViewportObservation {
             display_window_revision: Some(4),
             ..observation.clone()
@@ -237,4 +246,118 @@ fn provisional_thread_activity_alone_cannot_acknowledge_the_latest_reply() {
         Some(reply_id)
     );
     assert!(!service.can_observe_latest_reply(room, root, reply_id));
+}
+
+#[tokio::test]
+async fn room_and_pane_preserve_newer_pending_receipt_across_different_rank_domains() {
+    use crate::timeline::test_support::{room_key, test_timeline_actor_handle};
+    use koushi_protocol::event::ThreadSummaryDto;
+    let room = room_key();
+    let thread = TimelineKey {
+        account_key: room.account_key.clone(),
+        kind: TimelineKind::Thread {
+            room_id: room.room_id().into(),
+            root_event_id: "$root".into(),
+        },
+    };
+    let read_key = ReadStateKey::ThreadRead {
+        room_id: room.room_id().into(),
+        root_event_id: "$root".into(),
+    };
+    let a = reply("$a", "$root");
+    let b = reply("$b", "$root");
+    let mut manager = live_tail_test_manager(HashMap::new());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    manager.read_workers = ReadWorkerSupervisor::synthetic(tx, Duration::from_secs(30));
+    let install = |manager: &mut TimelineManagerActor,
+                   key: &TimelineKey,
+                   actor_generation: u64,
+                   rows: &[TimelineItem]| {
+        let index = Arc::new(TimelinePositionIndex::from_items(
+            actor_generation,
+            TimelineGeneration(0),
+            rows,
+        ));
+        let mut actor = test_timeline_actor_handle();
+        actor.position_rx = Some(watch::channel(index.clone()).1);
+        manager.timelines.insert(key.clone(), actor);
+        index
+    };
+    let thread_index = install(&mut manager, &thread, 3, &[a.clone(), b.clone()]);
+    let room_index = install(&mut manager, &room, 7, std::slice::from_ref(&a));
+    let mut root = reply("$root", "$unused");
+    root.thread_root = None;
+    root.thread_summary = Some(ThreadSummaryDto {
+        latest_event_id: Some("$a".into()),
+        latest_timestamp_ms: Some(1),
+        reply_count: 1,
+        latest_sender: None,
+        latest_sender_label: None,
+        latest_body_preview: None,
+        unread_count: 0,
+    });
+    manager
+        .thread_root_projection_service
+        .lock()
+        .unwrap()
+        .seed_canonical_root(room.room_id(), &root);
+
+    // The pane already reached B while the room's summary still names A and its
+    // index has never seen B. The room's timestamp/position cannot regress it.
+    let target = |event: &str, index: &TimelinePositionIndex| {
+        ReadTarget::with_position(event.into(), index.evidence(event).unwrap())
+    };
+    manager
+        .handle_local_read_boundary_observed(thread.clone(), 3, target("$b", &thread_index))
+        .await;
+    manager
+        .handle_settled_room_replies(&room, 7, vec![("$root".into(), target("$a", &room_index))])
+        .await;
+    assert!(manager.read_workers.state.has_candidate(&read_key, "$b"));
+    // Even after B has finished, the stale room summary is not proof that A
+    // follows B. The room index still contains only A.
+    manager.read_workers.remove_local_read_correlation(&thread);
+    manager
+        .thread_root_projection_service
+        .lock()
+        .unwrap()
+        .clear_room(room.room_id());
+    manager
+        .thread_root_projection_service
+        .lock()
+        .unwrap()
+        .acknowledge_thread_reply(room.room_id(), "$root", "$b");
+    manager
+        .thread_root_projection_service
+        .lock()
+        .unwrap()
+        .seed_canonical_root(room.room_id(), &root);
+    manager
+        .handle_settled_room_replies(&room, 7, vec![("$root".into(), target("$a", &room_index))])
+        .await;
+    assert!(manager.read_workers.state.persistence_snapshot().is_empty());
+    // Conversely, the room has seen B, then a different-generation pane shows
+    // only A. It must not supersede B, or drop the room-owned write on close.
+    manager.read_workers.remove_local_read_correlation(&thread);
+    let room_index = install(&mut manager, &room, 8, &[a.clone(), b]);
+    manager
+        .thread_root_projection_service
+        .lock()
+        .unwrap()
+        .clear_room(room.room_id());
+    root.thread_summary.as_mut().unwrap().latest_event_id = Some("$b".into());
+    manager
+        .thread_root_projection_service
+        .lock()
+        .unwrap()
+        .seed_canonical_root(room.room_id(), &root);
+    manager
+        .handle_settled_room_replies(&room, 8, vec![("$root".into(), target("$b", &room_index))])
+        .await;
+    let stale_pane = install(&mut manager, &thread, 9, &[a]);
+    manager
+        .handle_local_read_boundary_observed(thread.clone(), 9, target("$a", &stale_pane))
+        .await;
+    manager.read_workers.remove_local_read_correlation(&thread);
+    assert!(manager.read_workers.state.has_candidate(&read_key, "$b"));
 }
