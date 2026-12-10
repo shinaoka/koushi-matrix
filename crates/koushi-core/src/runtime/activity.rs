@@ -804,7 +804,13 @@ impl ActivityProjection {
     }
 
     /// Whether the global inputs of the last emission still hold: the cached
-    /// rows, the session user, and every shown sender avatar.
+    /// rows, the session user, and every shown sender avatar and sender label.
+    ///
+    /// The label clause is what lets a profile or alias change reach
+    /// already-published rows (#2367): such a change touches neither a room
+    /// profile nor the cached rows, so without it the gate returns early and
+    /// the stale label stays. Like the avatar clause it costs a few borrowed
+    /// map lookups per emitted row and allocates nothing.
     fn emitted_inputs_current(&self, state: &AppState) -> bool {
         let Some(emitted) = &self.emitted else {
             return false;

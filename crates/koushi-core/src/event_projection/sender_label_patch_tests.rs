@@ -10,7 +10,7 @@ use koushi_protocol::event::{
 use koushi_protocol::ids::{AccountKey, TimelineGeneration, TimelineKey};
 use koushi_protocol::state_update::VersionedAppStateSnapshot;
 use koushi_state::{ReplyQuote, ReplyQuoteState, SessionInfo, SessionState, UserProfile};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const PEER: &str = "@peer:example.invalid";
 const ROOM_A: &str = "!room-a:example.invalid";
@@ -255,4 +255,114 @@ async fn profile_patch_uses_the_room_member_name_like_the_initial_projection() {
     assert_eq!(labels.len(), 1);
     assert_eq!(labels[0].room_id, None);
     assert_eq!(labels[0].display_label, "stranger");
+}
+
+fn room_member(room_id: &str, display_name: &str) -> (String, BTreeMap<String, UserProfile>) {
+    (
+        room_id.to_owned(),
+        [(
+            PEER.to_owned(),
+            UserProfile {
+                user_id: PEER.to_owned(),
+                display_name: Some(display_name.to_owned()),
+                display_label: display_name.to_owned(),
+                original_display_label: display_name.to_owned(),
+                mention_search_terms: Vec::new(),
+                avatar: None,
+            },
+        )]
+        .into(),
+    )
+}
+
+/// A row whose every sender position (message, reply quote, thread summary,
+/// reaction) carries the sender's own id as its "hint" records the sender with
+/// no hint. Across a published alias set and a separate clear, the patch for
+/// that room still resolves through the room member name, never the account
+/// name, and the initial projection of each position agrees with it.
+#[tokio::test]
+async fn id_equal_hints_in_every_position_keep_the_room_member_name_across_alias_round_trip() {
+    let (mut connection, control) = crate::CoreConnection::new_for_testing(16);
+    let mut state = ready_state();
+    state
+        .profile
+        .room_users
+        .extend([room_member(ROOM_A, "Room A Member")]);
+    let publish = |state: &AppState, generation: u64| {
+        control.send_snapshot(VersionedAppStateSnapshot {
+            generation,
+            state: state.clone(),
+        });
+    };
+    publish(&state, 1);
+
+    let mut item = peer_item("$a", PEER);
+    item.reply_quote = Some(ReplyQuote {
+        event_id: "$quoted:example.invalid".to_owned(),
+        sender: Some(PEER.to_owned()),
+        sender_label: Some(PEER.to_owned()),
+        body_preview: Some("quoted".to_owned()),
+        formatted: None,
+        mentioned_user_ids: Vec::new(),
+        media: None,
+        permalink: None,
+        can_open: true,
+        state: ReplyQuoteState::Ready,
+    });
+    item.thread_summary = Some(ThreadSummaryDto {
+        reply_count: 1,
+        latest_event_id: Some("$reply:example.invalid".to_owned()),
+        latest_sender: Some(PEER.to_owned()),
+        latest_sender_label: Some(PEER.to_owned()),
+        latest_body_preview: Some("reply".to_owned()),
+        latest_timestamp_ms: Some(2),
+        unread_count: 0,
+    });
+    control.send_event(initial_items(ROOM_A, vec![item]));
+    let CoreEvent::Timeline(TimelineEvent::InitialItems { items, .. }) =
+        connection.recv_event().await.expect("initial items")
+    else {
+        panic!("expected InitialItems");
+    };
+    let item = &items[0];
+    assert_eq!(item.sender_label.as_deref(), Some("Room A Member"));
+    assert_eq!(
+        item.reply_quote
+            .as_ref()
+            .and_then(|quote| quote.sender_label.as_deref()),
+        Some("Room A Member"),
+        "reply quote with an id-equal hint"
+    );
+    assert_eq!(
+        item.thread_summary
+            .as_ref()
+            .and_then(|summary| summary.latest_sender_label.as_deref()),
+        Some("Room A Member"),
+        "thread summary with an id-equal hint"
+    );
+    assert_eq!(
+        item.reactions[0].sender_preview[0].display_label.as_deref(),
+        Some("Room A Member")
+    );
+
+    state
+        .profile
+        .local_aliases
+        .insert(PEER.to_owned(), "Local Alias".to_owned());
+    publish(&state, 2);
+    control.send_event(profile_change(&state));
+    assert_eq!(
+        received_labels(&mut connection).await,
+        scoped(&[(ROOM_A, "Local Alias")]),
+        "alias set"
+    );
+
+    state.profile.local_aliases.remove(PEER);
+    publish(&state, 3);
+    control.send_event(profile_change(&state));
+    assert_eq!(
+        received_labels(&mut connection).await,
+        scoped(&[(ROOM_A, "Room A Member")]),
+        "alias cleared: the room member name comes back, not the account name"
+    );
 }

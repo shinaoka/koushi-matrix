@@ -847,8 +847,9 @@ function applyDisplayLabelsUpdated(
   }
   let changed = false;
   const next = new Map<string, TimelineKeyState>();
+  const mergedByRoom = new Map<string, DisplayLabelPatch>();
   for (const [key, state] of store.keys) {
-    const labels = displayLabelsForKey(key, unscoped, scoped);
+    const labels = displayLabelsForKey(key, unscoped, scoped, mergedByRoom);
     if (labels.size === 0) {
       next.set(key, state);
       continue;
@@ -868,17 +869,34 @@ function applyDisplayLabelsUpdated(
 function displayLabelsForKey(
   key: string,
   unscoped: DisplayLabelPatch,
-  scoped: Map<string, DisplayLabelPatch>
+  scoped: Map<string, DisplayLabelPatch>,
+  mergedByRoom: Map<string, DisplayLabelPatch>
 ): DisplayLabelPatch {
-  const roomLabels = scoped.size === 0 ? undefined : scoped.get(timelineKeyIdentityRoomId(key));
+  if (scoped.size === 0) return unscoped;
+  const roomId = timelineKeyIdentityRoomId(key);
+  const roomLabels = scoped.get(roomId);
   if (!roomLabels) return unscoped;
   if (unscoped.size === 0) return roomLabels;
-  return new Map([...unscoped, ...roomLabels]);
+  let merged = mergedByRoom.get(roomId);
+  if (!merged) {
+    merged = new Map([...unscoped, ...roomLabels]);
+    mergedByRoom.set(roomId, merged);
+  }
+  return merged;
 }
 
-/** The room id of a `timelineKeyIdentity` string (`[account, kind, room_id, ...]`). */
+/**
+ * The room id of a `timelineKeyIdentity` string (`[account, kind, room_id, ...]`),
+ * or `""` for a key that does not parse, so a malformed key gets only the
+ * unscoped labels instead of aborting the whole patch.
+ */
 function timelineKeyIdentityRoomId(key: string): string {
-  const parts: unknown = JSON.parse(key);
+  let parts: unknown;
+  try {
+    parts = JSON.parse(key);
+  } catch {
+    return "";
+  }
   return Array.isArray(parts) && typeof parts[2] === "string" ? parts[2] : "";
 }
 
