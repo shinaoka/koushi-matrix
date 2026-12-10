@@ -96,8 +96,13 @@ impl TimelineActor {
 
 impl TimelineManagerActor {
     /// A room row and an open thread share a receipt key, but their rank
-    /// spaces differ. Place both ids in one current index before comparing.
-    /// Without a shared ordering proof the existing boundary wins.
+    /// spaces differ. Compare two ids only inside one open index (this
+    /// timeline's, or the sibling room/thread of the same root) that places
+    /// both. If some open index places the known boundary but none orders it
+    /// against the candidate, the existing boundary wins. A known boundary no
+    /// open index places has aged out of every loaded window; a placed candidate
+    /// then advances instead of wedging behind it. An unplaced candidate never
+    /// displaces anything.
     pub(super) fn covered_thread_receipt(
         &self,
         key: &TimelineKey,
@@ -116,20 +121,36 @@ impl TimelineManagerActor {
             .lock()
             .expect("thread-root projection lock");
         let receipt = service.acknowledged_thread_reply(room_id, root_event_id);
-        let index = self
-            .timelines
-            .get(key)
-            .and_then(|actor| actor.read_position_index());
+        let sibling = TimelineKey {
+            account_key: key.account_key.clone(),
+            kind: match &key.kind {
+                TimelineKind::Room { .. } => TimelineKind::Thread {
+                    room_id: room_id.clone(),
+                    root_event_id: root_event_id.clone(),
+                },
+                _ => TimelineKind::Room {
+                    room_id: room_id.clone(),
+                },
+            },
+        };
+        let indices = [key, &sibling]
+            .into_iter()
+            .filter_map(|key| self.timelines.get(key)?.read_position_index())
+            .collect::<Vec<_>>();
         let covers = |known: &str| {
-            if known == candidate {
+            if known == candidate
+                || indices
+                    .iter()
+                    .all(|index| index.evidence(candidate).is_none())
+            {
                 return true;
             }
-            if let Some(index) = &index
-                && let (Some(old), Some(new)) = (index.evidence(known), index.evidence(candidate))
-            {
-                return old.rank >= new.rank;
+            for index in &indices {
+                if let (Some(old), Some(new)) = (index.evidence(known), index.evidence(candidate)) {
+                    return old.rank >= new.rank;
+                }
             }
-            true
+            indices.iter().any(|index| index.evidence(known).is_some())
         };
         if let Some(pending) = self.read_workers.state.desired_target(read_key)
             && covers(pending.event_id())

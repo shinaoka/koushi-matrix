@@ -375,3 +375,73 @@ async fn room_and_pane_preserve_newer_pending_receipt_across_different_rank_doma
     manager.read_workers.remove_local_read_correlation(&thread);
     assert!(manager.read_workers.state.has_candidate(&read_key, "$b"));
 }
+
+/// A receipt acknowledged earlier ($r1) that no open window places any more
+/// must not wedge the thread receipt: the newer reply ($r2) seen after a
+/// limited sync in the room, or on a later page of the thread pane, advances.
+#[tokio::test]
+async fn an_acknowledged_reply_outside_every_open_window_does_not_wedge_a_newer_receipt() {
+    use crate::timeline::test_support::{room_key, test_timeline_actor_handle};
+    use koushi_protocol::event::ThreadSummaryDto;
+    let room = room_key();
+    let thread = TimelineKey {
+        account_key: room.account_key.clone(),
+        kind: TimelineKind::Thread {
+            room_id: room.room_id().into(),
+            root_event_id: "$root".into(),
+        },
+    };
+    let read_key = ReadStateKey::ThreadRead {
+        room_id: room.room_id().into(),
+        root_event_id: "$root".into(),
+    };
+    let mut root = reply("$root", "$unused");
+    root.thread_root = None;
+    root.thread_summary = Some(ThreadSummaryDto {
+        latest_event_id: Some("$r2".into()),
+        latest_timestamp_ms: Some(2),
+        reply_count: 2,
+        latest_sender: None,
+        latest_sender_label: None,
+        latest_body_preview: None,
+        unread_count: 1,
+    });
+    let target = |event: &str, index: &TimelinePositionIndex| {
+        ReadTarget::with_position(event.into(), index.evidence(event).unwrap())
+    };
+    for open in [&room, &thread] {
+        let mut manager = live_tail_test_manager(HashMap::new());
+        let (tx, _rx) = mpsc::unbounded_channel();
+        manager.read_workers = ReadWorkerSupervisor::synthetic(tx, Duration::from_secs(30));
+        let index = Arc::new(TimelinePositionIndex::from_items(
+            7,
+            TimelineGeneration(0),
+            &[reply("$r2", "$root")],
+        ));
+        let mut actor = test_timeline_actor_handle();
+        actor.position_rx = Some(watch::channel(index.clone()).1);
+        manager.timelines.insert(open.clone(), actor);
+        {
+            let mut service = manager.thread_root_projection_service.lock().unwrap();
+            service.acknowledge_thread_reply(room.room_id(), "$root", "$r1");
+            service.seed_canonical_root(room.room_id(), &root);
+        }
+        if open == &room {
+            manager
+                .handle_settled_room_replies(
+                    &room,
+                    7,
+                    vec![("$root".into(), target("$r2", &index))],
+                )
+                .await;
+        } else {
+            manager
+                .handle_local_read_boundary_observed(thread.clone(), 7, target("$r2", &index))
+                .await;
+        }
+        assert!(
+            manager.read_workers.state.has_candidate(&read_key, "$r2"),
+            "an unplaced older receipt wedged the newer reply"
+        );
+    }
+}
