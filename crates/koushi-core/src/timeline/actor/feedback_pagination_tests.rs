@@ -209,7 +209,6 @@ async fn selected_room_publishes_from_in_flight_same_room_repair_without_second_
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         manager.thread_root_projection_service.clone(),
-        manager.thread_root_order,
         false,
         true,
         manager.timeline_actor_generations.clone(),
@@ -604,7 +603,6 @@ async fn control_items_read_during_a_cancelled_room_spawn_are_all_kept_in_order(
     // Production capacity: one control item in flight at a time.
     let (control_tx, control_rx) = mpsc::channel(1);
     manager.control_rx = Some(control_rx);
-    let thread_root_order = manager.thread_root_order;
     let scheduler = manager.account_work.clone();
     let mailbox_tx = manager.msg_tx.clone();
 
@@ -630,7 +628,6 @@ async fn control_items_read_during_a_cancelled_room_spawn_are_all_kept_in_order(
         // the first one.
         control_tx
             .send(TimelineManagerControl::DisplayPolicyChanged {
-                thread_root_order,
                 hide_redacted: true,
                 show_room_and_member_changes: false,
                 acknowledged: display_ack_tx,
