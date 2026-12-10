@@ -4,9 +4,18 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MediaViewer, mediaViewerEntryFromGallery } from "./mediaViewer";
+import {
+  probeAvifDecodeSupport,
+  resetImageDecodeSupportForTests
+} from "../backend/imageDecodeSupport";
 import type { TimelineMediaDownloadState, TimelineMediaGalleryItem } from "../domain/types";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetImageDecodeSupportForTests();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 /** Three images in the room sequence, each with a ready download. */
 const IMAGES = [
@@ -88,6 +97,135 @@ describe("media viewer image surface", () => {
     const notCancelled = fireEvent.contextMenu(image);
 
     expect(notCancelled).toBe(true);
+  });
+
+  // #2357: an image the webview cannot decode must not remain a broken <img>.
+  it("falls back to the shared image placeholder with Save when <img> fires error", () => {
+    const onSaveMediaFile = vi.fn(async () => undefined);
+    renderViewer(0, { onSaveMediaFile });
+
+    const image = screen.getByRole("img", { name: "nav-1.png" });
+    fireEvent.error(image);
+
+    expect(document.querySelector("img")).toBeNull();
+    const placeholder = document.querySelector(".message-media-image-placeholder");
+    expect(placeholder).not.toBeNull();
+    expect(placeholder?.textContent).toContain("nav-1.png");
+    expect(placeholder?.textContent).toContain("image/png");
+    expect(placeholder?.textContent).toContain("2 KB");
+
+    const saveButton = screen.getByRole("button", { name: "Download nav-1.png" });
+    fireEvent.click(saveButton);
+    expect(onSaveMediaFile).toHaveBeenCalledWith(
+      "data:image/png;base64,320",
+      "nav-1.png",
+      items[0].saveName
+    );
+  });
+
+  it("resets the image error state when switching to another attachment", () => {
+    const { rerender } = renderViewer(0);
+
+    fireEvent.error(screen.getByRole("img", { name: "nav-1.png" }));
+    expect(document.querySelector("img")).toBeNull();
+
+    rerender(
+      <MediaViewer
+        index={1}
+        items={items}
+        mediaDownloads={mediaDownloads}
+        onClose={vi.fn()}
+        onSelectIndex={vi.fn()}
+      />
+    );
+
+    const nextImage = screen.getByRole("img", { name: "nav-2.png" });
+    expect(nextImage.getAttribute("src")).toContain("480");
+  });
+
+  it("shows the placeholder card and Save when the AVIF probe says cannot decode", async () => {
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => {
+        throw new DOMException("AVIF unsupported", "InvalidStateError");
+      })
+    );
+    await probeAvifDecodeSupport();
+
+    const downloadRef = "download/1234567890123456/6543210987654321";
+    const avifItem = {
+      ...items[0],
+      eventId: "$avif-1:example.invalid",
+      filename: "pic-labelled-avif.avif",
+      mimetype: "image/avif",
+      size: 12 * 1024
+    };
+    const onSaveMediaFile = vi.fn(async () => undefined);
+
+    renderViewer(0, {
+      items: [avifItem],
+      mediaDownloads: {
+        [avifItem.eventId]: {
+          kind: "ready",
+          source_ref: downloadRef,
+          width: 320,
+          height: 200,
+          mime_type: "image/avif"
+        }
+      },
+      actionsFor: () => null,
+      onSaveMediaFile
+    });
+
+    expect(document.querySelector("img")).toBeNull();
+    const placeholder = document.querySelector(".message-media-image-placeholder");
+    expect(placeholder).not.toBeNull();
+    expect(placeholder?.textContent).toContain("pic-labelled-avif.avif");
+    expect(placeholder?.textContent).toContain("image/avif");
+    expect(placeholder?.textContent).toContain("12 KB");
+    expect(placeholder?.textContent).not.toContain("Downloading");
+
+    const saveButton = screen.getByRole("button", { name: "Download pic-labelled-avif.avif" });
+    fireEvent.click(saveButton);
+    expect(onSaveMediaFile).toHaveBeenCalledWith(
+      downloadRef,
+      "pic-labelled-avif.avif",
+      avifItem.saveName
+    );
+  });
+
+  it("keeps the <img> in the viewer when the AVIF probe says can decode", async () => {
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({ width: 1, height: 1, close: vi.fn() }) as unknown as ImageBitmap)
+    );
+    await probeAvifDecodeSupport();
+
+    const downloadRef = "download/1234567890123456/6543210987654321";
+    const avifItem = {
+      ...items[0],
+      eventId: "$avif-ok:example.invalid",
+      filename: "pic-labelled-avif.avif",
+      mimetype: "image/avif"
+    };
+
+    renderViewer(0, {
+      items: [avifItem],
+      mediaDownloads: {
+        [avifItem.eventId]: {
+          kind: "ready",
+          source_ref: downloadRef,
+          width: 320,
+          height: 200,
+          mime_type: "image/avif"
+        }
+      }
+    });
+
+    const image = screen.getByRole("img", { name: "pic-labelled-avif.avif" });
+    expect(image.getAttribute("src")).toBe(
+      "koushi-media://localhost/download/avif/1234567890123456/6543210987654321"
+    );
   });
 });
 

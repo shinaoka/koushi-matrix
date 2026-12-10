@@ -1,4 +1,5 @@
 import type { TimelineItem } from "../domain/coreEvents";
+import { canDecodeImageMime } from "./imageDecodeSupport";
 
 /**
  * Facts the save-name policy needs beyond the attachment's own filename (#1135).
@@ -64,6 +65,9 @@ export function renderableMediaDownloadSourceUrl(
 ): string | null {
   const match = DOWNLOAD_SOURCE_REF.exec(sourceRef);
   if (!match) {
+    return null;
+  }
+  if (!canDecodeImageMime(mimeType)) {
     return null;
   }
   const token = mediaDownloadMimeToken(mimeType);

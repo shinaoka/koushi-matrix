@@ -10,7 +10,6 @@ import {
   FileText,
   FileVideo,
   Presentation,
-  ImageIcon,
   Info,
   RefreshCw,
   XCircle
@@ -23,6 +22,7 @@ import { Tooltip } from "../Tooltip";
 import { useOutsidePressDismissal } from "../popupDismissal";
 import type { MediaTransferProgress, TimelineItem } from "../../domain/coreEvents";
 import type { TimelineMediaDownloadState } from "../../domain/types";
+import { useImageDecodeSupport } from "../../backend/imageDecodeSupport";
 import { mediaSourceUrl, readDownloadedMarkdown, readDownloadedMediaBytes, readDownloadedPdf, readDownloadedText } from "../../backend/linkMediaRuntime";
 import { mediaDownloadMimeToken, type MediaSaveNameFacts } from "../../backend/linkMediaPort";
 import type { TimelineTransport } from "./TimelineTransport";
@@ -41,6 +41,7 @@ import { type MarkdownDocument, useMarkdownDocumentOpener } from "./MarkdownDocu
 import { parseMarkdownDocument, renderMarkdownDocument } from "./TimelineMessageBody";
 import { MediaPdfViewerDialog } from "./MediaPdfViewerDialog";
 import { runPdfThumbnailJob } from "./pdfThumbnailQueue";
+import { ImageAttachmentPlaceholder, formatMediaBytes } from "./ImageAttachmentPlaceholder";
 import { InlineMediaPlayer } from "./InlineMediaPlayer";
 import { MediaTextPreviewDialog } from "./MediaTextPreviewDialog";
 import { formatDimensions } from "../../app/uiShared";
@@ -102,40 +103,65 @@ export function TimelineMediaAttachment({
    */
   launch?: { onSettled: () => void };
 }) {
+  useImageDecodeSupport();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsTrigger = useRef<HTMLButtonElement>(null);
+  const readyImageDownload =
+    downloadState?.kind === "ready" && media.kind === "Image" ? downloadState : null;
+  const readyImageMimeType = readyImageDownload?.mime_type ?? media.mimetype;
   const metadata = [
-    media.mimetype,
-    formatBytes(media.size),
+    media.kind === "Image" ? readyImageMimeType : media.mimetype,
+    formatMediaBytes(media.size),
     formatDimensions(media.width, media.height)
   ].filter((value): value is string => Boolean(value));
   const uploadProgressPercentValue = uploadProgressPercent(progress);
   const downloadProgress =
     downloadState?.kind === "pending" ? downloadState.progress : null;
   const downloadProgressPercent = uploadProgressPercent(downloadProgress);
-  const Icon = media.kind === "Image" ? ImageIcon : FileText;
   const displayBox = timelineMediaDisplayBox(media.width, media.height);
   const mediaFrameStyle = {
     "--media-frame-inline-size": `${displayBox.inlineSize}px`,
     "--media-frame-aspect-ratio": `${displayBox.inlineSize} / ${displayBox.blockSize}`
   } as CSSProperties;
-  const readyImageDownload =
-    downloadState?.kind === "ready" && media.kind === "Image" ? downloadState : null;
-  const readyImageMimeType = readyImageDownload?.mime_type ?? media.mimetype;
-  // An unknown image type has no protocol token; fall back to the plain
-  // download card instead of an <img> with an empty src.
+  // An unknown image type (or image/avif when the runtime probe says no) has no
+  // renderable URL; fall back to the placeholder card instead of an <img> with
+  // an empty or broken src.
   const readyImageSourceUrl =
     readyImageDownload === null
       ? null
       : mediaSourceUrl(readyImageDownload.source_ref, readyImageMimeType) || null;
+  const imageAttemptKey =
+    readyImageSourceUrl === null
+      ? null
+      : `${media.source.mxc_uri}\0${readyImageSourceUrl}`;
+  const [failedImageAttemptKey, setFailedImageAttemptKey] = useState<string | null>(null);
+  const imageDecodeFailed =
+    imageAttemptKey !== null && failedImageAttemptKey === imageAttemptKey;
+  useEffect(() => {
+    setFailedImageAttemptKey(null);
+  }, [imageAttemptKey]);
   const readyImagePreview =
-    readyImageDownload === null || readyImageSourceUrl === null
+    readyImageDownload === null || readyImageSourceUrl === null || imageDecodeFailed
       ? null
       : {
           sourceUrl: readyImageSourceUrl,
           width: readyImageDownload.width,
           height: readyImageDownload.height
         };
+  const saveReadyImage = () => {
+    if (!readyImageDownload) {
+      return;
+    }
+    void saveMediaSource(
+      readyImageDownload.source_ref,
+      readyImageSourceUrl ?? "",
+      media.filename,
+      saveName,
+      onSaveMediaFile
+    );
+  };
+  const showPlaceholderSave =
+    canDownload && readyImageDownload !== null && readyImagePreview === null;
   const progressPercent =
     uploadProgressPercentValue ?? downloadProgressPercent;
   // #2096: what this attachment can preview, decided from the category the card
@@ -486,37 +512,26 @@ export function TimelineMediaAttachment({
                     width={readyImagePreview.width ?? undefined}
                     height={readyImagePreview.height ?? undefined}
                     loading="lazy"
+                    onError={() => {
+                      if (imageAttemptKey !== null) {
+                        setFailedImageAttemptKey(imageAttemptKey);
+                      }
+                    }}
                   />
                 </button>
               )}
             </Tooltip>
           ) : (
-            <div className="message-media-image-placeholder" aria-hidden="true">
-              <Icon className="message-media-icon" size={28} />
-              <span className="message-media-placeholder-title" dir="auto">
-                {media.filename}
-              </span>
-              {metadata.length > 0 ? (
-                <span className="message-media-placeholder-meta">
-                  {metadata.join(" · ")}
-                </span>
-              ) : null}
-              {downloadState?.kind === "pending" ? (
-                <span className="message-media-placeholder-meta">
-                  {t("timeline.mediaDownloadPending")}
-                </span>
-              ) : null}
-              {downloadState?.kind === "failed" ? (
-                <span className="message-media-error">
-                  {t("timeline.mediaDownloadFailed")}
-                </span>
-              ) : null}
-              {progressPercent !== null ? (
-                <span className="message-media-placeholder-meta">
-                  {t("timeline.mediaUploadProgress", { percent: progressPercent })}
-                </span>
-              ) : null}
-            </div>
+            <ImageAttachmentPlaceholder
+              filename={media.filename}
+              mimetype={readyImageMimeType}
+              size={media.size}
+              width={media.width}
+              height={media.height}
+              downloadKind={downloadState?.kind}
+              progressPercent={progressPercent}
+              onSave={showPlaceholderSave ? saveReadyImage : undefined}
+            />
           )}
           {media.source.encrypted ? (
             <span className="message-media-image-badge">{t("timeline.encryptedMedia")}</span>
@@ -544,7 +559,7 @@ export function TimelineMediaAttachment({
                 </button>
               )}
             </Tooltip>
-            {canDownload && downloadState?.kind === "failed" ? (
+            {showPlaceholderSave ? null : canDownload && downloadState?.kind === "failed" ? (
               <Tooltip label={t("timeline.mediaDownloadRetry")} placement="above">
                 {(tooltipProps) => (
                   <button
@@ -561,7 +576,7 @@ export function TimelineMediaAttachment({
                   </button>
                 )}
               </Tooltip>
-            ) : canDownload && readyImageDownload && readyImagePreview ? (
+            ) : canDownload && readyImageDownload ? (
               <Tooltip
                 label={t("timeline.downloadMedia", { filename: media.filename })}
                 placement="above"
@@ -573,13 +588,7 @@ export function TimelineMediaAttachment({
                     aria-label={t("timeline.downloadMedia", { filename: media.filename })}
                     onClick={(event) => {
                       event.stopPropagation();
-                      void saveMediaSource(
-                        readyImageDownload.source_ref,
-                        readyImagePreview.sourceUrl,
-                        media.filename,
-                        saveName,
-                        onSaveMediaFile
-                      );
+                      saveReadyImage();
                     }}
                     {...tooltipProps}
                   >
@@ -667,7 +676,7 @@ export function TimelineMediaAttachment({
               : t("timeline.mediaUploadProgress", { percent: downloadProgressPercent })
           ]
         : [
-            formatBytes(media.size),
+            formatMediaBytes(media.size),
             uploadProgressPercentValue === null
               ? null
               : t("timeline.mediaUploadProgress", { percent: uploadProgressPercentValue })
@@ -998,19 +1007,6 @@ function MediaDetailsPopup({ anchor, onClose, children }: {
         event.preventDefault(); event.stopPropagation(); onClose(); anchor.current?.focus();
       }
     }}>{children}</div></FloatingLayer>;
-}
-
-function formatBytes(size: number | null): string | null {
-  if (size === null || !Number.isFinite(size) || size < 0) {
-    return null;
-  }
-  if (size < 1024) {
-    return `${size} B`;
-  }
-  if (size < 1024 * 1024) {
-    return `${Math.round(size / 1024)} KB`;
-  }
-  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 const TIMELINE_MEDIA_MAX_INLINE_PX = 420;

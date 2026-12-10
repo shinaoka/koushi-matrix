@@ -2088,6 +2088,7 @@ export const zhHans: Catalog = {
   "timeline.mediaPdfPreviewOpen": "打开 {filename}",
   "timeline.mediaPdfTooLarge": "文件过大，无法预览",
   "timeline.mediaPlayerTooLarge": "文件过大，无法在此播放。请保存后打开。",
+  "timeline.mediaPlayerUnsupportedFormat": "无法在此播放此格式。请保存后打开。",
   "timeline.mediaPdfPreviewFailed": "无法预览此 PDF。",
   "timeline.pdfViewerPage": "第 {page} 页，共 {count} 页",
   "timeline.pdfViewerPrevious": "上一页",

@@ -266,6 +266,88 @@ fn editable_document_uses_formatted_links_for_duplicate_mention_identity() {
     );
 }
 
+const ELEMENT_X_BODY: &str =
+    "候補 @bob:example.test\n[@bob:example.test](https://matrix.to/#/@bob:example.test) **確認**";
+const ELEMENT_X_HTML: &str = "候補 @bob:example.test<br><a href=\"https://matrix.to/#/@bob:example.test\">@bob:example.test</a> <strong>確認</strong>";
+
+#[test]
+fn element_x_edit_replaces_the_entire_mention_link_in_place() {
+    let document = composer_document_from_event_json(&serde_json::json!({
+        "content": {
+            "msgtype": "m.text", "body": ELEMENT_X_BODY,
+            "format": "org.matrix.custom.html", "formatted_body": ELEMENT_X_HTML,
+            "m.mentions": { "user_ids": ["@bob:example.test"] }
+        }
+    }))
+    .expect("editable mention");
+
+    assert!(matches!(document.inlines.as_slice(), [
+        ComposerInline::Text { text: before },
+        ComposerInline::Mention { display_label, target: MentionTarget::User { user_id, .. } },
+        ComposerInline::Text { text: after }
+    ] if before == "候補 @bob:example.test\n" && display_label == "bob:example.test"
+        && user_id == "@bob:example.test" && after == " **確認**"));
+    let EditedContent::RoomMessage(saved) = edited_document_content_for_edit_target(
+        None,
+        &document,
+        ComposerFormattingOptions::default(),
+    ) else {
+        panic!("expected a message edit")
+    };
+    let MessageType::Text(text) = saved.msgtype else {
+        panic!("expected a text edit")
+    };
+    assert_eq!(
+        text.body,
+        "候補 @bob:example.test\n@bob:example.test **確認**"
+    );
+    assert_eq!(text.formatted.unwrap().body.matches("matrix.to").count(), 1);
+    assert_eq!(
+        saved.mentions.unwrap().user_ids,
+        BTreeSet::from([OwnedUserId::try_from("@bob:example.test").unwrap()])
+    );
+}
+
+#[test]
+fn element_x_preview_consumes_the_mention_permalink() {
+    let msgtype = MessageType::Text(TextMessageEventContent::html(
+        ELEMENT_X_BODY,
+        ELEMENT_X_HTML,
+    ));
+    let mentions = Mentions::with_user_ids([OwnedUserId::try_from("@bob:example.test").unwrap()]);
+    assert_eq!(
+        mention_marked_message_preview(&msgtype, ELEMENT_X_BODY, Some(&mentions)),
+        "候補 @bob:example.test\n@bob:example.test **確認**"
+    );
+}
+
+#[test]
+fn element_x_reopens_an_edit_with_the_old_nested_mention_link() {
+    // Older edits could put the emitted mention anchor inside the fallback
+    // Markdown link. HTML parsing leaves an empty outer anchor beside the pill.
+    let href = "https://matrix.to/#/@bob:example.test";
+    let raw = serde_json::json!({"content": {
+        "body": format!("[@Bob]({href}) message"),
+        "format": "org.matrix.custom.html",
+        "formatted_body": format!(r#"<a href="{href}"><a href="{href}">@Bob</a></a> message"#),
+        "m.mentions": { "user_ids": ["@bob:example.test"] }
+    }});
+    let document = composer_document_from_event_json(&raw).expect("recover a single mention");
+    assert_eq!(document.plain_body(), "@Bob message");
+    assert_eq!(document.inlines.len(), 2);
+}
+
+#[test]
+fn element_x_link_without_mention_metadata_stays_an_ordinary_link() {
+    let mut raw = serde_json::json!({"content": {
+        "body": ELEMENT_X_BODY, "format": "org.matrix.custom.html",
+        "formatted_body": ELEMENT_X_HTML,
+    }});
+    assert!(composer_document_from_event_json(&raw).is_none());
+    raw["content"]["m.mentions"] = serde_json::json!({"user_ids": ["@other:example.test"]});
+    assert!(composer_document_from_event_json(&raw).is_none());
+}
+
 const ELEMENT_MENTION_HTML: &str =
     "<a href=\"https://matrix.to/#/@bob:example.test\">Bob Example</a>: please take a look";
 

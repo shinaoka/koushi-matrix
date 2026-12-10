@@ -2,9 +2,11 @@ use koushi_protocol::event::{
     RoomEvent, TimelineDiff, TimelineDisplayLabelUpdate, TimelineEvent, TimelineItem,
     TimelineItemId, TimelineMessageActions, TimelineMessageSource,
 };
+use std::collections::{BTreeMap, VecDeque};
+
 use koushi_state::{
-    AppState, ProfileState, SessionState, resolve_timeline_user_display_label,
-    resolve_timeline_user_display_label_in_room,
+    AppState, ProfileState, SessionState, genuine_sender_name_hint, resolve_sender_label,
+    resolve_timeline_user_display_label,
 };
 
 pub(crate) fn timeline_projection_own_user_id(state: &AppState) -> Option<&str> {
@@ -60,7 +62,7 @@ fn project_timeline_item_display_labels_in_room(
         item.sender.as_deref(),
         item.sender_label.as_deref(),
         state,
-        None,
+        room_id,
     );
     // #1110: the consumer export re-derives the full authoritative policy. It
     // must never assign `is_hidden` from only one reason: that dropped the
@@ -84,7 +86,7 @@ fn project_timeline_item_display_labels_in_room(
             reply_quote.sender.as_deref(),
             reply_quote.sender_label.as_deref(),
             state,
-            None,
+            room_id,
         );
     }
     if let Some(thread_summary) = item.thread_summary.as_mut() {
@@ -92,7 +94,7 @@ fn project_timeline_item_display_labels_in_room(
             thread_summary.latest_sender.as_deref(),
             thread_summary.latest_sender_label.as_deref(),
             state,
-            None,
+            room_id,
         );
     }
     for reaction in &mut item.reactions {
@@ -128,6 +130,9 @@ fn project_timeline_diff_display_labels(
     }
 }
 
+/// The timeline's sender label: the one Rust policy (#2367) shared with the
+/// profile-change patch and Activity rows. `upstream_display_label` is the SDK
+/// hint; a hint equal to the sender id (a pending send) is not a name.
 fn timeline_sender_label(
     sender: Option<&str>,
     upstream_display_label: Option<&str>,
@@ -135,20 +140,169 @@ fn timeline_sender_label(
     room_id: Option<&str>,
 ) -> Option<String> {
     let sender = sender?;
-    match room_id {
-        Some(room_id) => resolve_timeline_user_display_label_in_room(
-            &state.profile,
+    resolve_sender_label(
+        &state.profile,
+        room_id,
+        Some(sender),
+        upstream_display_label,
+        timeline_projection_own_user_id(state),
+    )
+}
+
+/// Per-consumer record of the genuine SDK sender-name hints this consumer's
+/// timeline rows were projected from, by room and sender (#2367).
+///
+/// A profile or alias change reaches already-published rows as a
+/// `DisplayLabelsUpdated` patch. One label per user cannot be right in every
+/// room: a sender can carry a different genuine room name in each, and an
+/// account-wide name must not replace it. The consumer connection therefore
+/// re-projects each patch entry per room it has shown the sender in, through
+/// the same policy and with the same hint as the initial projection.
+#[derive(Default)]
+pub(crate) struct TimelineSenderHints {
+    rooms: BTreeMap<String, BTreeMap<String, Option<String>>>,
+    room_order: VecDeque<String>,
+}
+
+const MAX_SENDER_HINT_ROOMS: usize = 512;
+const MAX_SENDER_HINT_USERS_PER_ROOM: usize = 2_048;
+
+impl TimelineSenderHints {
+    /// Record the raw (pre-projection) sender hints of a timeline event.
+    pub(crate) fn observe(&mut self, event: &TimelineEvent) {
+        match event {
+            TimelineEvent::InitialItems { key, items, .. } => {
+                for item in items {
+                    self.observe_item(key.room_id(), item);
+                }
+            }
+            TimelineEvent::ItemsUpdated { key, diffs, .. } => {
+                for diff in diffs {
+                    match diff {
+                        TimelineDiff::PushFront { item }
+                        | TimelineDiff::PushBack { item }
+                        | TimelineDiff::Insert { item, .. }
+                        | TimelineDiff::Set { item, .. } => self.observe_item(key.room_id(), item),
+                        TimelineDiff::Reset { items } => {
+                            for item in items {
+                                self.observe_item(key.room_id(), item);
+                            }
+                        }
+                        TimelineDiff::Remove { .. }
+                        | TimelineDiff::Truncate { .. }
+                        | TimelineDiff::Clear => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn observe_item(&mut self, room_id: &str, item: &TimelineItem) {
+        self.record(
             room_id,
-            sender,
-            upstream_display_label,
-            timeline_projection_own_user_id(state),
-        ),
-        None => resolve_timeline_user_display_label(
-            &state.profile,
-            sender,
-            upstream_display_label,
-            timeline_projection_own_user_id(state),
-        ),
+            item.sender.as_deref(),
+            item.sender_label.as_deref(),
+        );
+        if let Some(quote) = &item.reply_quote {
+            self.record(
+                room_id,
+                quote.sender.as_deref(),
+                quote.sender_label.as_deref(),
+            );
+        }
+        if let Some(summary) = &item.thread_summary {
+            self.record(
+                room_id,
+                summary.latest_sender.as_deref(),
+                summary.latest_sender_label.as_deref(),
+            );
+        }
+        for reaction in &item.reactions {
+            for sender in &reaction.sender_preview {
+                self.record(
+                    room_id,
+                    Some(sender.user_id.as_str()),
+                    sender.display_label.as_deref(),
+                );
+            }
+        }
+    }
+
+    /// A genuine hint replaces the recorded one; an observation without a hint
+    /// only records that the sender appears in the room, keeping an earlier
+    /// genuine hint (a pending profile does not erase a known name).
+    fn record(&mut self, room_id: &str, sender: Option<&str>, hint: Option<&str>) {
+        let Some(sender) = sender.map(str::trim).filter(|sender| !sender.is_empty()) else {
+            return;
+        };
+        if room_id.trim().is_empty() {
+            return;
+        }
+        let hint = genuine_sender_name_hint(sender, hint);
+        if !self.rooms.contains_key(room_id) {
+            if self.rooms.len() >= MAX_SENDER_HINT_ROOMS
+                && let Some(oldest) = self.room_order.pop_front()
+            {
+                self.rooms.remove(&oldest);
+            }
+            self.rooms.insert(room_id.to_owned(), BTreeMap::new());
+            self.room_order.push_back(room_id.to_owned());
+        }
+        let senders = self
+            .rooms
+            .get_mut(room_id)
+            .expect("room entry inserted above");
+        if let Some(recorded) = senders.get_mut(sender) {
+            if let Some(hint) = hint {
+                *recorded = Some(hint.to_owned());
+            }
+        } else if senders.len() < MAX_SENDER_HINT_USERS_PER_ROOM {
+            senders.insert(sender.to_owned(), hint.map(str::to_owned));
+        }
+    }
+
+    /// Re-project a profile-change patch per room this consumer has shown each
+    /// user in. A user shown in no recorded room keeps the account-wide entry.
+    pub(crate) fn project_label_updates(
+        &self,
+        labels: &mut Vec<TimelineDisplayLabelUpdate>,
+        state: &AppState,
+    ) {
+        let own_user_id = timeline_projection_own_user_id(state);
+        let mut projected = Vec::with_capacity(labels.len());
+        for label in labels.drain(..) {
+            if label.room_id.is_some() {
+                projected.push(label);
+                continue;
+            }
+            let mut scoped = self
+                .rooms
+                .iter()
+                .filter_map(|(room_id, senders)| {
+                    senders
+                        .get(&label.user_id)
+                        .map(|hint| TimelineDisplayLabelUpdate {
+                            user_id: label.user_id.clone(),
+                            room_id: Some(room_id.clone()),
+                            display_label: resolve_sender_label(
+                                &state.profile,
+                                Some(room_id),
+                                Some(&label.user_id),
+                                hint.as_deref(),
+                                own_user_id,
+                            )
+                            .unwrap_or_default(),
+                        })
+                })
+                .peekable();
+            if scoped.peek().is_some() {
+                projected.extend(scoped);
+            } else {
+                projected.push(label);
+            }
+        }
+        *labels = projected;
     }
 }
 
@@ -165,6 +319,7 @@ pub(crate) fn derive_display_label_updates_for_user_ids<'a>(
         }
         updates.push(TimelineDisplayLabelUpdate {
             user_id: user_id.to_owned(),
+            room_id: None,
             display_label: resolve_timeline_user_display_label(profile, user_id, None, own_user_id)
                 .unwrap_or_default(),
         });
@@ -260,5 +415,7 @@ pub(crate) fn message_source_for_timeline_item(
 
 #[cfg(test)]
 mod issue_1110_tests;
+#[cfg(test)]
+mod sender_label_patch_tests;
 #[cfg(test)]
 mod tests;

@@ -1126,6 +1126,7 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
         serialize_core_event(&CoreEvent::Timeline(TimelineEvent::DisplayLabelsUpdated {
             labels: vec![TimelineDisplayLabelUpdate {
                 user_id: "@u:example.test".to_owned(),
+                room_id: None,
                 display_label: "User Alias".to_owned(),
             }],
         }))

@@ -896,6 +896,37 @@ function readyPreviewState(mimeType: string): unknown {
   };
 }
 
+type SeenVideoPlayer = { src: string | null; label: string | null; controls: boolean };
+
+/**
+ * #2350: a playable source for the inline player, so the media stack does not
+ * report the format as unsupported. 0.1 s of 8 kHz mono 8-bit unsigned PCM.
+ */
+function silentWavBytes(): number[] {
+  const sampleCount = 800;
+  const bytes = new Uint8Array(44 + sampleCount);
+  const view = new DataView(bytes.buffer);
+  const ascii = (offset: number, text: string) => {
+    for (let index = 0; index < text.length; index += 1) {
+      bytes[offset + index] = text.charCodeAt(index);
+    }
+  };
+  ascii(0, "RIFF");
+  view.setUint32(4, 36 + sampleCount, true);
+  ascii(8, "WAVEfmt ");
+  view.setUint32(16, 16, true); // fmt chunk size
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, 8000, true); // sample rate
+  view.setUint32(28, 8000, true); // byte rate
+  view.setUint16(32, 1, true); // block align
+  view.setUint16(34, 8, true); // bits per sample
+  ascii(36, "data");
+  view.setUint32(40, sampleCount, true);
+  bytes.fill(128, 44); // unsigned 8-bit silence
+  return Array.from(bytes);
+}
+
 test("a small text attachment previews its first lines without writing to Downloads", async ({
   page
 }) => {
@@ -1144,17 +1175,20 @@ test("a PDF above the byte cap is neither fetched nor previewed", async ({ page 
 test("a downloaded audio attachment plays inline from the media cache", async ({ page }) => {
   await gotoReadyShell(page);
   const eventId = "$media-audio:example.invalid";
-  await page.evaluate(() => {
-    window.__harness.setCommandResponse("read_downloaded_media_bytes", () => [0, 1, 2, 3]);
-  });
+  // #2350: the element must be able to decode these bytes, otherwise the
+  // media stack's error legitimately replaces the player with the format note.
+  const bytes = silentWavBytes();
+  await page.evaluate((wav) => {
+    window.__harness.setCommandResponse("read_downloaded_media_bytes", () => wav);
+  }, bytes);
   await seedTimelineItems(page, [
-    makeAttachmentItem(eventId, { filename: "voice.mp3", mimetype: "audio/mpeg", size: 64000 })
+    makeAttachmentItem(eventId, { filename: "voice.wav", mimetype: "audio/wav", size: bytes.length })
   ]);
   const mediaCard = page.locator(`[data-event-id="${eventId}"]`).locator(".message-media");
   await expect(mediaCard).toBeVisible();
   await expect(mediaCard.locator("audio")).toHaveCount(0);
 
-  await pushMediaDownloadState(page, eventId, readyPreviewState("audio/mpeg"));
+  await pushMediaDownloadState(page, eventId, readyPreviewState("audio/wav"));
 
   const player = mediaCard.locator("audio");
   await expect(player).toBeVisible();
@@ -1166,8 +1200,15 @@ test("a downloaded audio attachment plays inline from the media cache", async ({
   ).toBe(1);
   await expect(player).toHaveAttribute(
     "aria-label",
-    t("timeline.mediaAudioPlayer", { filename: "voice.mp3" })
+    t("timeline.mediaAudioPlayer", { filename: "voice.wav" })
   );
+  // #2350: a supported source keeps the player and shows no format note;
+  // readyState > 0 (HAVE_METADATA) under preload="metadata" proves the media
+  // stack accepted the container and metadata without erroring.
+  await expect
+    .poll(() => player.evaluate((element) => (element as HTMLMediaElement).readyState))
+    .toBeGreaterThan(0);
+  await expect(mediaCard).not.toContainText(t("timeline.mediaPlayerUnsupportedFormat"));
   // An audio attachment never fetches itself, and nothing was saved.
   expect(await page.evaluate(() => window.__harness.invocationsOf("download_media").length)).toBe(0);
   expect(
@@ -1178,11 +1219,13 @@ test("a downloaded audio attachment plays inline from the media cache", async ({
   ).toBe(0);
   // The tile is still the save control.
   await expect(
-    mediaCard.getByRole("button", { name: t("timeline.downloadMedia", { filename: "voice.mp3" }) })
+    mediaCard.getByRole("button", { name: t("timeline.downloadMedia", { filename: "voice.wav" }) })
   ).toBeVisible();
 });
 
-test("a downloaded video attachment plays inline from the media cache", async ({ page }) => {
+test("a downloaded video attachment the decoder cannot play says so and keeps the save action (#2350)", async ({
+  page
+}) => {
   await gotoReadyShell(page);
   const eventId = "$media-video:example.invalid";
   await page.evaluate(() => {
@@ -1191,27 +1234,45 @@ test("a downloaded video attachment plays inline from the media cache", async ({
   await seedTimelineItems(page, [
     makeAttachmentItem(eventId, { filename: "clip.mp4", mimetype: "video/mp4", size: 900000 })
   ]);
+  const mediaCard = page.locator(`[data-event-id="${eventId}"]`).locator(".message-media");
+  await expect(mediaCard.locator("video")).toHaveCount(0);
+  // #2315: the player mounts from the IPC bytes over a `blob:` URL. These four
+  // bytes decode to nothing, so #2350 then replaces it; record the element as
+  // it appears, before the media stack reports the error.
+  await page.evaluate(() => {
+    const seen: SeenVideoPlayer = { src: null, label: null, controls: false };
+    (window as Window & { __seenVideoPlayer?: SeenVideoPlayer }).__seenVideoPlayer = seen;
+    const observer = new MutationObserver(() => {
+      const video = document.querySelector<HTMLVideoElement>(".message-media video");
+      if (video === null) {
+        return;
+      }
+      seen.src = video.getAttribute("src");
+      seen.label = video.getAttribute("aria-label");
+      seen.controls = video.hasAttribute("controls");
+      observer.disconnect();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
   await pushMediaDownloadState(page, eventId, readyPreviewState("video/mp4"));
 
-  const mediaCard = page.locator(`[data-event-id="${eventId}"]`).locator(".message-media");
-  const player = mediaCard.locator("video");
-  await expect(player).toBeVisible();
-  await expect(player).toHaveAttribute("controls", "");
-  // #2315: the player plays a `blob:` URL built from IPC bytes, not the custom scheme.
-  await expect(player).toHaveAttribute("src", /^blob:/);
+  await expect(mediaCard).toContainText(t("timeline.mediaPlayerUnsupportedFormat"));
+  await expect(mediaCard.locator("video, audio")).toHaveCount(0);
+  const seen = await page.evaluate(
+    () => (window as Window & { __seenVideoPlayer?: SeenVideoPlayer }).__seenVideoPlayer ?? null
+  );
+  expect(seen).not.toBeNull();
+  expect(seen?.src).toMatch(/^blob:/);
+  expect(seen?.controls).toBe(true);
+  expect(seen?.label).toBe(t("timeline.mediaVideoPlayer", { filename: "clip.mp4" }));
   expect(
     await page.evaluate(() => window.__harness.invocationsOf("read_downloaded_media_bytes").length)
   ).toBe(1);
-  await expect(player).toHaveAttribute(
-    "aria-label",
-    t("timeline.mediaVideoPlayer", { filename: "clip.mp4" })
-  );
-  expect(
-    await page.evaluate(() => window.__harness.invocationsOf("save_downloaded_media").length)
-  ).toBe(0);
-  expect(
-    await page.evaluate(() => window.__harness.invocationsOf("default_media_save_path").length)
-  ).toBe(0);
+  expect(await saveCallCount(page)).toBe(0);
+  // The card's save action stays available next to the note.
+  await expect(
+    mediaCard.getByRole("button", { name: t("timeline.downloadMedia", { filename: "clip.mp4" }) })
+  ).toBeVisible();
 });
 
 test("a media file above the player cap shows the too-large note and no player (#2315)", async ({ page }) => {
@@ -1422,4 +1483,145 @@ test("a .txt attachment keeps the plain-text preview (#2097)", async ({ page }) 
   expect(
     await page.evaluate(() => window.__harness.invocationsOf("read_downloaded_media_markdown").length)
   ).toBe(0);
+});
+
+// ---------------------------------------------------------------------------
+// #2357: undecodable images fall back to the placeholder card, and the startup
+// AVIF probe gates image/avif inline rendering when the webview lacks a decoder.
+// ---------------------------------------------------------------------------
+
+const VALID_1X1_AVIF_DATA_URL =
+  "data:image/avif;base64,AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAEcbWV0YQAAAAAAAABIaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAGNhdmlmIC0gaHR0cHM6Ly9naXRodWIuY29tL2xpbmstdS9jYXZpZgAAAAAeaWxvYwAAAAAEQAABAAEAAAAAAUQAAQAAABcAAAAqaWluZgEAAAAAAAABAAAAGmluZmUCAAAAAAEAAGF2MDFJbWFnZQAAAAAOcGl0bQAAAAAAAQAAAHJpcHJwAAAAUmlwY28AAAAQcGFzcAAAAAEAAAABAAAAFGlzcGUAAAAAAAAAAQAAAAEAAAAQcGl4aQAAAAADCAgIAAAAFmF2MUOBAAwACggYAAYICGgIIAAAABhpcG1hAAAAAAAAAAEAAQUBAoMDhAAAAB9tZGF0CggYAAYICGgIIBoFHiAAAEQiBACwDoA=";
+
+test("undecodable image falls back to the placeholder card with Save (#2357)", async ({
+  page
+}) => {
+  await gotoReadyShell(page);
+  const eventId = "$media-broken-img:example.invalid";
+  await seedTimelineItems(page, [makeImageItem(eventId)]);
+
+  // Malformed bytes trigger a real browser <img> error event.
+  await pushMediaDownloadState(page, eventId, {
+    kind: "ready",
+    source_ref: "data:image/jpeg;base64,AAAA",
+    width: 800,
+    height: 600,
+    mime_type: "image/jpeg"
+  });
+
+  const article = page.locator(`[data-event-id="${eventId}"]`);
+  const placeholder = article.locator(".message-media-image-placeholder");
+  await expect(placeholder).toBeVisible();
+  await expect(article.locator("img")).toHaveCount(0);
+  await expect(placeholder).toContainText("photo.jpg");
+  await expect(placeholder).toContainText("image/jpeg");
+  await expect(placeholder).toContainText("100 KB");
+  await expect(
+    placeholder.getByRole("button", { name: t("timeline.downloadMedia", { filename: "photo.jpg" }) })
+  ).toBeVisible();
+});
+
+test("startup AVIF probe renders AVIF inline when supported and falls back when AVIF decoding is unavailable (#2357)", async ({
+  page,
+  context,
+  browserName
+}) => {
+  await gotoReadyShell(page);
+  // Chromium always decodes AVIF; WebKit builds may or may not ship libavif, so
+  // check the engine's real createImageBitmap capability before asserting inline
+  // rendering on non-Chromium engines.
+  const nativeAvifSupported =
+    browserName === "chromium"
+      ? true
+      : await page.evaluate(async (dataUrl) => {
+          try {
+            const response = await fetch(dataUrl);
+            const blob = await response.blob();
+            const bitmap = await createImageBitmap(blob);
+            const ok = bitmap.width > 0 && bitmap.height > 0;
+            bitmap.close?.();
+            return ok;
+          } catch {
+            return false;
+          }
+        }, VALID_1X1_AVIF_DATA_URL);
+
+  const okEventId = "$media-avif-ok:example.invalid";
+  const okItem = makeImageItem(okEventId);
+  okItem.media = {
+    ...(okItem.media as Record<string, unknown>),
+    filename: "pic-labelled-avif.avif",
+    mimetype: "image/avif",
+    size: 12 * 1024,
+    width: 320,
+    height: 200
+  };
+  await seedTimelineItems(page, [okItem]);
+  await pushMediaDownloadState(page, okEventId, {
+    kind: "ready",
+    source_ref: VALID_1X1_AVIF_DATA_URL,
+    width: 320,
+    height: 200,
+    mime_type: "image/avif"
+  });
+
+  const okArticle = page.locator(`[data-event-id="${okEventId}"]`);
+  if (nativeAvifSupported) {
+    const okImg = okArticle.locator("img.message-media-image");
+    await expect(okImg).toBeVisible();
+    await expect
+      .poll(() => okImg.evaluate((el) => (el as HTMLImageElement).naturalWidth))
+      .toBe(1);
+  } else {
+    await expect(okArticle.locator(".message-media-image-placeholder")).toBeVisible();
+    await expect(okArticle.locator("img")).toHaveCount(0);
+  }
+
+  // Second page with createImageBitmap rejecting AVIF (simulating WebKitGTK without libavif).
+  const noAvifPage = await context.newPage();
+  await noAvifPage.addInitScript(() => {
+    const original = globalThis.createImageBitmap;
+    globalThis.createImageBitmap = ((source: ImageBitmapSource, ...rest: unknown[]) => {
+      if (source instanceof Blob && source.type === "image/avif") {
+        return Promise.reject(new DOMException("AVIF unsupported", "InvalidStateError"));
+      }
+      return (original as (...args: unknown[]) => Promise<ImageBitmap>)(source, ...rest);
+    }) as typeof createImageBitmap;
+  });
+  try {
+    await gotoReadyShell(noAvifPage);
+    const blockedEventId = "$media-avif-blocked:example.invalid";
+    const blockedItem = makeImageItem(blockedEventId);
+    blockedItem.media = {
+      ...(blockedItem.media as Record<string, unknown>),
+      filename: "pic-labelled-avif.avif",
+      mimetype: "image/avif",
+      size: 12 * 1024,
+      width: 320,
+      height: 200
+    };
+    await seedTimelineItems(noAvifPage, [blockedItem]);
+    await pushMediaDownloadState(noAvifPage, blockedEventId, {
+      kind: "ready",
+      source_ref: "download/1234567890123456/6543210987654321",
+      width: 320,
+      height: 200,
+      mime_type: "image/avif"
+    });
+
+    const blockedArticle = noAvifPage.locator(`[data-event-id="${blockedEventId}"]`);
+    const placeholder = blockedArticle.locator(".message-media-image-placeholder");
+    await expect(placeholder).toBeVisible();
+    await expect(blockedArticle.locator("img")).toHaveCount(0);
+    await expect(placeholder).toContainText("pic-labelled-avif.avif");
+    await expect(placeholder).toContainText("image/avif");
+    await expect(placeholder).toContainText("12 KB");
+    await expect(
+      placeholder.getByRole("button", {
+        name: t("timeline.downloadMedia", { filename: "pic-labelled-avif.avif" })
+      })
+    ).toBeVisible();
+  } finally {
+    await noAvifPage.close();
+  }
 });

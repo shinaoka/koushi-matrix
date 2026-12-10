@@ -33,8 +33,10 @@ import {
 import { ViewerIconButton, arrowPagingStep } from "./viewerControls";
 import { onMenuKeyDown } from "./ContextMenuSurface";
 import { t } from "../i18n/messages";
+import { useImageDecodeSupport } from "../backend/imageDecodeSupport";
 import { mediaSourceUrl } from "../backend/linkMediaRuntime";
 import type { MediaSaveNameFacts } from "../backend/linkMediaPort";
+import { ImageAttachmentPlaceholder } from "./timeline/ImageAttachmentPlaceholder";
 import {
   createTrackedObjectURL,
   revokeTrackedObjectURL
@@ -137,7 +139,7 @@ export function mediaViewerEntryFromMedia(
 }
 
 async function downloadMediaSource(sourceUrl: string, filename: string): Promise<void> {
-  if (typeof document === "undefined") {
+  if (!sourceUrl || typeof document === "undefined") {
     return;
   }
 
@@ -263,6 +265,7 @@ export function MediaViewer({
   actionsFor?: (eventId: string) => MediaViewerActions | null;
   onSaveMediaFile?: TimelineTransport["saveMediaFile"];
 }) {
+  useImageDecodeSupport();
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<ViewerPan>({ x: 0, y: 0 });
   const [isPanning, setPanning] = useState(false);
@@ -305,12 +308,27 @@ export function MediaViewer({
     dimensions
   ].filter((value): value is string => Boolean(value));
   const download = item ? mediaDownloads[item.eventId] : undefined;
+  const readyMimeType =
+    download?.kind === "ready"
+      ? (download.mime_type ?? item?.mimetype ?? null)
+      : (item?.mimetype ?? null);
   // The protocol mints one URL per ready download, whatever the kind.
   const readyUrl =
     download?.kind === "ready"
-      ? mediaSourceUrl(download.source_ref, download.mime_type ?? item?.mimetype ?? null)
+      ? mediaSourceUrl(download.source_ref, readyMimeType)
       : null;
   const sourceUrl = item && item.kind === "Image" ? readyUrl : null;
+  const imageAttemptKey =
+    item && sourceUrl ? `${item.eventId}\0${sourceUrl}` : null;
+  const [failedImageAttemptKey, setFailedImageAttemptKey] = useState<string | null>(null);
+  const imageDecodeFailed =
+    imageAttemptKey !== null && failedImageAttemptKey === imageAttemptKey;
+  useEffect(() => {
+    setFailedImageAttemptKey(null);
+  }, [imageAttemptKey]);
+  const canShowImage = Boolean(sourceUrl) && !imageDecodeFailed;
+  const showImageFallback =
+    item?.kind === "Image" && download?.kind === "ready" && !canShowImage;
   const actions = item ? (actionsFor?.(item.eventId) ?? null) : null;
   const timelineFooter = actionsFor !== undefined;
   const canForward = Boolean(actions?.canForward && actions.forwardDestinations.length > 0);
@@ -605,8 +623,8 @@ export function MediaViewer({
             if (event.button !== 0) {
               return;
             }
-            // A video's own controls must keep the pointer (#1810).
-            if (event.target instanceof HTMLElement && event.target.closest("video")) {
+            // A video's or placeholder button's own controls must keep the pointer (#1810).
+            if (event.target instanceof Element && event.target.closest("video, button")) {
               return;
             }
             // A stale burst from an earlier swipe must not join this gesture.
@@ -703,15 +721,38 @@ export function MediaViewer({
               controls
               playsInline
             />
-          ) : sourceUrl ? (
+          ) : canShowImage && sourceUrl ? (
             <img
               ref={imageRef}
               className="media-viewer-image"
               src={sourceUrl}
               alt={label}
               draggable={false}
+              onError={() => {
+                if (imageAttemptKey !== null) {
+                  setFailedImageAttemptKey(imageAttemptKey);
+                }
+              }}
               style={{
                 transform: `translate(${pan.x + swipeX}px, ${pan.y}px) scale(${zoom})`
+              }}
+            />
+          ) : showImageFallback && download?.kind === "ready" ? (
+            <ImageAttachmentPlaceholder
+              className="media-viewer-image-placeholder"
+              filename={label}
+              mimetype={readyMimeType}
+              size={item.size}
+              width={item.width}
+              height={item.height}
+              onSave={() => {
+                void saveMediaSource(
+                  download.source_ref,
+                  readyUrl ?? "",
+                  item.filename,
+                  item.saveName,
+                  onSaveMediaFile
+                );
               }}
             />
           ) : item.kind === "Image" ? (
@@ -766,7 +807,7 @@ export function MediaViewer({
               <ChevronRight size={ICON_SIZE.control} />
             </ViewerIconButton>
           ) : null}
-          {timelineFooter ? (
+          {timelineFooter && !showImageFallback ? (
             <ViewerIconButton
               label={t("timeline.downloadMedia", { filename: label })}
               placement="above"

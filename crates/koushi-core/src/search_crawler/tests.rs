@@ -1075,3 +1075,5 @@ async fn shutdown_drain_completes_within_bounded_time_when_channel_was_full() {
         "task must have signalled completion after drain unblocked it"
     );
 }
+
+mod index_replay;

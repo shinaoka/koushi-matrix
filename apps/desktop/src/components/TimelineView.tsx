@@ -2900,6 +2900,13 @@ export const TimelineView = memo(function TimelineView({
     ) {
       return;
     }
+    // #1676: viewportAtBottom is the last observation's answer and can be a
+    // frame old. Only a reader whose pane is scrolled to the live end right now
+    // returns to live.
+    const container = containerRef.current;
+    if (!container || !windowReachesLiveEndRef.current || !isScrolledToBottom(container)) {
+      return;
+    }
 
     const key = [identityKey, liveTailEventId].join("\u0000");
     if (autoReturnToLiveKeyRef.current === key) {
@@ -3079,9 +3086,10 @@ export const TimelineView = memo(function TimelineView({
       latestViewportEventId !== null &&
       visible.lastVisibleEventId === latestViewportEventId;
     const effectiveAtBottom = windowReachesLiveEndRef.current && (atBottom || latestVisible);
-    setViewportAtBottom((current) =>
-      current === effectiveAtBottom ? current : effectiveAtBottom
-    );
+    // #1676: the state only drives the auto return to live, which needs the
+    // scrolled position. Holding effectiveAtBottom here kept it true for a
+    // reader above the bottom, so reaching the bottom later changed nothing.
+    setViewportAtBottom((current) => (current === atBottom ? current : atBottom));
     if (!canObserveTimelineViewport || !observeViewport) {
       return;
     }

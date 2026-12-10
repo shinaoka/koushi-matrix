@@ -1,6 +1,7 @@
 import { Image as ImageIcon, Play } from "lucide-react";
 import type { CSSProperties } from "react";
 
+import { useImageDecodeSupport } from "../../backend/imageDecodeSupport";
 import { mediaSourceUrl } from "../../backend/linkMediaRuntime";
 import type { ReplyQuote, ReplyQuoteMedia } from "../../domain/coreEvents";
 import type { TimelineMediaDownloadState } from "../../domain/types";
@@ -109,6 +110,7 @@ export function ReplyQuoteThumbnail({
   surface?: "timeline" | "composer";
   onOpen?: (quote: ReplyQuote) => void;
 }) {
+  useImageDecodeSupport();
   if (!replyQuoteHasThumbnail(quote)) {
     return null;
   }

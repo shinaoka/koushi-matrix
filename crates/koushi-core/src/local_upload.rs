@@ -210,17 +210,8 @@ fn read_within_limit(path: &Path) -> Result<Vec<u8>, LocalUploadFailure> {
 /// The file's type from its leading bytes, then its extension. HEIF is
 /// detected by media preparation itself.
 fn sniff_mime_type(bytes: &[u8], filename: &str) -> &'static str {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return "image/png";
-    }
-    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-        return "image/jpeg";
-    }
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return "image/gif";
-    }
-    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return "image/webp";
+    if let Some(kind) = koushi_media::image_kind(bytes) {
+        return kind.mime_type;
     }
     if bytes.starts_with(b"%PDF-") {
         return "application/pdf";
@@ -253,5 +244,36 @@ fn sniff_mime_type(bytes: &[u8], filename: &str) -> &'static str {
         "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sniff_mime_type;
+
+    #[test]
+    fn sniff_mime_type_returns_image_avif_for_avif_ftyp_headers() {
+        let avif_major = b"\x00\x00\x00\x20ftypavif\x00\x00\x00\x00avifmif1miafMA1B";
+        let avis_major = b"\x00\x00\x00\x20ftypavis\x00\x00\x00\x00avismif1miafMA1B";
+        let mif1_with_avif = b"\x00\x00\x00\x1cftypmif1\x00\x00\x00\x00mif1miafavif";
+        let mif1_with_avis = b"\x00\x00\x00\x1cftypmif1\x00\x00\x00\x00mif1miafavis";
+        let generic_mif1 = b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1miaf";
+
+        for header in [
+            &avif_major[..],
+            &avis_major[..],
+            &mif1_with_avif[..],
+            &mif1_with_avis[..],
+        ] {
+            assert_eq!(sniff_mime_type(header, "attachment.bin"), "image/avif");
+            assert_eq!(sniff_mime_type(header, "photo.heic"), "image/avif");
+        }
+
+        // Generic `mif1` without AVIF brands is not claimed as AVIF here;
+        // HEIF detection happens in media preparation.
+        assert_eq!(
+            sniff_mime_type(generic_mif1, "attachment.bin"),
+            "application/octet-stream"
+        );
     }
 }

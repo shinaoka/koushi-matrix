@@ -25,9 +25,7 @@ futures-util = "0.3"
 getrandom = "0.3"
 sha2 = "0.10"
 regex = "1"
-# #2097: renders a shared `.md` attachment for the document view. CommonMark reference
-# implementation (MIT); used only by `timeline::markdown_document`, whose output is then
-# sanitized by the same ruma allow-list as an incoming message.
+# CommonMark source ranges for mention links and HTML rendering for Markdown attachments.
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 matrix-sdk = { workspace = true }
 matrix-sdk-base = { workspace = true }

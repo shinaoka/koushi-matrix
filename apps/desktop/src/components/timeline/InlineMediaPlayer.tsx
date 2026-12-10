@@ -1,7 +1,20 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type SyntheticEvent } from "react";
 
 import { MediaPlayerTooLargeError } from "../../backend/linkMediaPort";
 import { t } from "../../i18n/messages";
+
+/** `MediaError` codes for a source the media stack cannot decode. */
+const MEDIA_ERR_DECODE = 3;
+const MEDIA_ERR_SRC_NOT_SUPPORTED = 4;
+
+/** Revoke and clear a tracked object URL at most once. */
+function revokeTrackedObjectUrl(ref: { current: string | null }): void {
+  const url = ref.current;
+  if (url !== null) {
+    ref.current = null;
+    URL.revokeObjectURL(url);
+  }
+}
 
 /**
  * #2315: an inline `<audio>`/`<video>` fed from a `blob:` URL.
@@ -18,6 +31,12 @@ import { t } from "../../i18n/messages";
  * end. Video keeps `preload="metadata"`: WebM and MP4 (moov first or last)
  * report their duration from it, and `auto` would buffer up to the 64 MiB cap
  * per mounted video.
+ *
+ * #2350: WebKitGTK plays only the codecs its GStreamer plugins provide, so an
+ * H.264 MP4 can fail on Linux while the same room plays a WebM file. A decode
+ * or unsupported-source failure replaces the player with a catalog message
+ * instead of leaving the native controls in their silent error state; the
+ * card's save/open action stays available. Other failures keep the player
  */
 export function InlineMediaPlayer({
   kind,
@@ -33,21 +52,34 @@ export function InlineMediaPlayer({
   readBytes: (sourceRef: string) => Promise<Uint8Array>;
 }) {
   const [state, setState] = useState<
-    { kind: "loading" } | { kind: "ready"; url: string } | { kind: "tooLarge" } | { kind: "failed" }
+    | { kind: "loading" }
+    | { kind: "ready"; url: string }
+    | { kind: "tooLarge" }
+    | { kind: "unsupportedFormat" }
+    | { kind: "failed" }
   >({ kind: "loading" });
+  const objectUrlRef = useRef<string | null>(null);
+  /** The media stack cannot decode this source (#2350); do not guess why. */
+  const onMediaError = (event: SyntheticEvent<HTMLMediaElement>) => {
+    const code = event.currentTarget.error?.code;
+    if (code === MEDIA_ERR_DECODE || code === MEDIA_ERR_SRC_NOT_SUPPORTED) {
+      revokeTrackedObjectUrl(objectUrlRef);
+      setState({ kind: "unsupportedFormat" });
+    }
+  };
   // A parent re-render may hand a new function identity; it must not re-read.
   const readBytesRef = useRef(readBytes);
   readBytesRef.current = readBytes;
   useEffect(() => {
     let cancelled = false;
-    let objectUrl: string | null = null;
     setState({ kind: "loading" });
     readBytesRef.current(sourceRef).then(
       (bytes) => {
         if (cancelled) {
           return;
         }
-        objectUrl = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeType ?? "" }));
+        const objectUrl = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeType ?? "" }));
+        objectUrlRef.current = objectUrl;
         setState({ kind: "ready", url: objectUrl });
       },
       (error: unknown) => {
@@ -58,9 +90,7 @@ export function InlineMediaPlayer({
     );
     return () => {
       cancelled = true;
-      if (objectUrl !== null) {
-        URL.revokeObjectURL(objectUrl);
-      }
+      revokeTrackedObjectUrl(objectUrlRef);
     };
   }, [sourceRef, mimeType]);
 
@@ -68,6 +98,13 @@ export function InlineMediaPlayer({
     return (
       <p className="message-media-preview-note" title={t("timeline.mediaPlayerTooLarge")}>
         {t("timeline.mediaPlayerTooLarge")}
+      </p>
+    );
+  }
+  if (state.kind === "unsupportedFormat") {
+    return (
+      <p className="message-media-preview-note" title={t("timeline.mediaPlayerUnsupportedFormat")}>
+        {t("timeline.mediaPlayerUnsupportedFormat")}
       </p>
     );
   }
@@ -81,6 +118,7 @@ export function InlineMediaPlayer({
       controls
       preload="auto"
       aria-label={t("timeline.mediaAudioPlayer", { filename })}
+      onError={onMediaError}
     />
   ) : (
     <video
@@ -89,6 +127,7 @@ export function InlineMediaPlayer({
       controls
       preload="metadata"
       aria-label={t("timeline.mediaVideoPlayer", { filename })}
+      onError={onMediaError}
     />
   );
 }

@@ -456,6 +456,12 @@ impl fmt::Debug for TimelineEvent {
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TimelineDisplayLabelUpdate {
     pub user_id: String,
+    /// #2367: the room this label was resolved for. One sender can carry a
+    /// different genuine room name in each room, so a consumer applies a
+    /// scoped entry only to that room's timelines. `None` is an account-wide
+    /// entry for every room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_id: Option<String>,
     pub display_label: String,
 }
 impl fmt::Debug for TimelineDisplayLabelUpdate {
@@ -463,6 +469,7 @@ impl fmt::Debug for TimelineDisplayLabelUpdate {
         formatter
             .debug_struct("TimelineDisplayLabelUpdate")
             .field("user_id", &"UserId(..)")
+            .field("room_id", &self.room_id.as_ref().map(|_| "RoomId(..)"))
             .field("display_label", &"DisplayLabel(..)")
             .finish()
     }

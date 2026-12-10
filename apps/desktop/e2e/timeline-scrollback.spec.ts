@@ -30,6 +30,8 @@ const DESKTOP_STYLES_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../src/styles.css"
 );
+const SYNTHETIC_PNG_DATA_URL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
 /**
  * Resolve once the next frame has painted. The timeline compensates a chrome
@@ -1126,7 +1128,7 @@ test("known-dimension media keeps row height stable across download completion",
   const beforeHeight = await frame.evaluate((node) => node.getBoundingClientRect().height);
 
   await page.evaluate(
-    ({ key }) => {
+    ({ key, sourceRef }) => {
       window.__harness.pushCoreEvent({
         kind: "Timeline",
         event: {
@@ -1134,7 +1136,7 @@ test("known-dimension media keeps row height stable across download completion",
             request_id: "media-request",
             key,
             event_id: "$image95",
-            source_ref: "appmedia://synthetic-image",
+            source_ref: sourceRef,
             byte_count: 12345,
             mimetype: "image/png",
             width: 2048,
@@ -1144,17 +1146,19 @@ test("known-dimension media keeps row height stable across download completion",
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       } as any);
     },
-    { key: timelineKey() }
+    { key: timelineKey(), sourceRef: SYNTHETIC_PNG_DATA_URL }
   );
 
-  await page.evaluate(() =>
-    window.__harness.setMediaDownloadState("$image95", {
-      kind: "ready",
-      source_ref: "appmedia://synthetic-image",
-      width: 2048,
-      height: 1188,
-      mime_type: "image/png"
-    })
+  await page.evaluate(
+    (sourceRef) =>
+      window.__harness.setMediaDownloadState("$image95", {
+        kind: "ready",
+        source_ref: sourceRef,
+        width: 2048,
+        height: 1188,
+        mime_type: "image/png"
+      }),
+    SYNTHETIC_PNG_DATA_URL
   );
 
   await waitAnimationFrames(page, 3);
@@ -1211,7 +1215,7 @@ test("missing-dimension media keeps row height stable across download completion
   const beforeHeight = await frame.evaluate((node) => node.getBoundingClientRect().height);
 
   await page.evaluate(
-    ({ key }) => {
+    ({ key, sourceRef }) => {
       window.__harness.pushCoreEvent({
         kind: "Timeline",
         event: {
@@ -1219,7 +1223,7 @@ test("missing-dimension media keeps row height stable across download completion
             request_id: "media-missing-request",
             key,
             event_id: "$image-missing95",
-            source_ref: "appmedia://synthetic-image-missing",
+            source_ref: sourceRef,
             byte_count: 12345,
             mimetype: "image/png",
             width: 2048,
@@ -1229,20 +1233,23 @@ test("missing-dimension media keeps row height stable across download completion
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       } as any);
     },
-    { key: timelineKey() }
+    { key: timelineKey(), sourceRef: SYNTHETIC_PNG_DATA_URL }
   );
-  await page.evaluate(() =>
-    window.__harness.setMediaDownloadState("$image-missing95", {
-      kind: "ready",
-      source_ref: "appmedia://synthetic-image-missing",
-      width: 2048,
-      height: 1188,
-      mime_type: "image/png"
-    })
+  await page.evaluate(
+    (sourceRef) =>
+      window.__harness.setMediaDownloadState("$image-missing95", {
+        kind: "ready",
+        source_ref: sourceRef,
+        width: 2048,
+        height: 1188,
+        mime_type: "image/png"
+      }),
+    SYNTHETIC_PNG_DATA_URL
   );
 
   await waitAnimationFrames(page, 3);
   await expect(frame.locator(".message-media")).toHaveAttribute("data-download-state", "ready");
+  await expect(frame.locator(".message-media .message-media-open")).toBeVisible();
   const afterHeight = await frame.evaluate((node) => node.getBoundingClientRect().height);
   expect(Math.abs(afterHeight - beforeHeight)).toBeLessThanOrEqual(
     ANCHOR_PIXEL_TOLERANCE

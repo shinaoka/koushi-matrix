@@ -2,10 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use super::profile::{
-    AvatarImage, AvatarThumbnailState, ProfileState, UserProfile,
-    resolve_optional_user_display_name,
-};
+use super::profile::{AvatarImage, AvatarThumbnailState, ProfileState, UserProfile};
 
 #[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LiveSignalsState {
@@ -287,21 +284,27 @@ impl LiveEventReceiptSummaryUpdate {
 }
 
 impl LiveRoomSignalUpdate {
+    /// Signals for a room whose profiles this caller does not hold.
     pub fn into_room_signals(self) -> RoomLiveSignals {
-        self.into_room_signals_with_profiles(&ProfileState::default(), None)
+        self.into_room_signals_with_room_profiles(&ProfileState::default(), "", None, None)
     }
 
     pub fn into_room_signals_with_profiles(
         self,
         profiles: &ProfileState,
+        room_id: &str,
         own_user_id: Option<&str>,
     ) -> RoomLiveSignals {
-        self.into_room_signals_with_room_profiles(profiles, None, own_user_id)
+        self.into_room_signals_with_room_profiles(profiles, room_id, None, own_user_id)
     }
 
+    /// `room_id` is the room these signals belong to: it is what the typing
+    /// labels are resolved in, so a typer the timeline names is named here too
+    /// (#2345).
     pub fn into_room_signals_with_room_profiles(
         self,
         profiles: &ProfileState,
+        room_id: &str,
         relevant_room_profiles: Option<&BTreeMap<String, UserProfile>>,
         own_user_id: Option<&str>,
     ) -> RoomLiveSignals {
@@ -324,12 +327,7 @@ impl LiveRoomSignalUpdate {
             .iter()
             .map(|user_id| LiveTypingUser {
                 user_id: user_id.clone(),
-                display_label: resolve_optional_user_display_name(
-                    profiles,
-                    user_id,
-                    None,
-                    own_user_id,
-                ),
+                display_label: resolve_live_typing_label(profiles, room_id, user_id, own_user_id),
             })
             .collect();
         RoomLiveSignals {

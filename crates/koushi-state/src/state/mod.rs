@@ -161,12 +161,12 @@ pub use profile::{
     AvatarImage, AvatarThumbnailFailureKind, AvatarThumbnailState, IgnoredUserUpdateState,
     LocalUserAliasUpdateState, OwnProfile, ProfileResolution, ProfileResolutionInput,
     ProfileResolutionSource, ProfileState, ProfileUpdateRequest, ProfileUpdateState, UserProfile,
-    is_ignored_user, matrix_account_name, normalize_local_user_alias,
+    genuine_sender_name_hint, is_ignored_user, matrix_account_name, normalize_local_user_alias,
     refresh_profile_user_display_projection, refresh_room_settings_member_display_projection,
     refresh_room_summary_display_projection, resolve_optional_user_display_name,
-    resolve_optional_user_display_name_in_room, resolve_people_label,
-    resolve_timeline_user_display_label, resolve_timeline_user_display_label_in_room,
-    resolve_user_display_name,
+    resolve_optional_user_display_name_in_room, resolve_people_label, resolve_sender_label,
+    resolve_sender_label_ref, resolve_timeline_user_display_label,
+    resolve_timeline_user_display_label_in_room, resolve_user_display_name,
 };
 
 // ── Re-exports: space children ────────────────────────────────────────────
@@ -348,7 +348,6 @@ pub use live_signals::{
     LiveRoomSignalUpdate, LiveSignalsState, LiveTypingUser, PresenceKind, ReceiptScope,
     RoomLiveSignals, enrich_live_receipt, refresh_live_receipt_display_projection,
     refresh_live_typing_user_display_projection, resolve_live_receipt_profile,
-    resolve_live_typing_label,
 };
 
 // ── Re-exports: mention candidates ──────────────────────────────────────────
