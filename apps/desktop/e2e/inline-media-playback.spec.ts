@@ -11,10 +11,15 @@
  *   b) it reaches HAVE_METADATA and `currentTime` advances after `play()`;
  *   c) the object URL is revoked when the player unmounts.
  *
- * (b) is required on both Chromium and headless WebKit, not skipped: the CI job
- * installs gstreamer1.0-plugins-{base,good,bad} and gstreamer1.0-libav, which is
- * what lets WebKit decode the VP8/Opus fixture. Decode is never faked, and the
- * probe result is attached to every assertion message as the CI diagnostic.
+ * (b) is required on both Chromium and headless WebKit, not skipped. The workflow
+ * itself does not install GStreamer packages directly: `.github/workflows/ci.yml`
+ * (`browser-headless`, `runs-on: ubuntu-24.04`) runs only
+ * `npx playwright install --with-deps chromium webkit` (lines 216-217). On
+ * Ubuntu 24.04, Playwright's `--with-deps` (`install-deps` for `webkit` in
+ * Playwright 1.60.0) installs `gstreamer1.0-plugins-{base,good,bad}` and
+ * `gstreamer1.0-libav`, which lets headless WebKit decode the VP8/Opus fixtures.
+ * Decode is never faked, and the probe result is attached to every assertion
+ * message as the CI diagnostic.
  */
 
 import { readFileSync } from "node:fs";
