@@ -4127,13 +4127,32 @@ stateDiagram-v2
   not display raw sender ids except as explicit identity/debug/source data, and
   they must not synthesize the account-name fallback themselves.
 - When `ProfileChanged` follows a profile or local-alias transition, the core
-  runtime emits a keyless `TimelineEvent::DisplayLabelsUpdated` containing
-  Rust-resolved `user_id -> display_label` patches. Timeline stores may apply
-  those patches to already-loaded rows by matching raw identity fields
-  (`sender`, reply quote `sender`, thread `latest_sender`), but must not derive
-  the label values in React. `SetLocalUserAlias` includes its target user id in
-  that emission so clearing an alias also relabels rows for users that are not
-  present in the profile cache.
+  runtime emits `TimelineEvent::DisplayLabelsUpdated` containing Rust-resolved
+  `user_id -> display_label` patches. `SetLocalUserAlias` includes its target
+  user id in that emission so clearing an alias also relabels rows for users
+  that are not present in the profile cache. One sender can carry a different
+  genuine room name in each room (#2367), so `CoreConnection` records the raw
+  SDK sender-name hint of every timeline row it projects, per room and sender
+  (message sender, reply quote, thread latest sender, reaction senders), and
+  re-projects each patch entry into one room-scoped entry (`room_id`) per room
+  it has shown that sender in. Each scoped label comes from the same policy and
+  hint as the initial projection (`resolve_sender_label`: local alias, genuine
+  SDK hint, room member name, account-wide name, own profile, account-name
+  fallback); a sender shown in no recorded room keeps the unscoped entry.
+  Timeline stores apply a scoped entry only to that room's timelines (it wins
+  over an unscoped entry for the same user) and an unscoped entry to every
+  room, by matching raw identity fields (`sender`, reply quote `sender`, thread
+  `latest_sender`, reaction `sender_preview[].user_id`); they must not derive
+  the label values in React. A sender-name hint equal to the sender's own
+  Matrix ID (a pending send or local-echo summary) is not a name.
+- Activity Recent rows (#2367) keep each source's genuine upstream name hint
+  (resolver rows: none; canonical window rows: the SDK sender profile name;
+  latest-event rows: the summary's member name) and resolve the published
+  `sender_label` at publication through the same `resolve_sender_label` policy
+  for the row's room. A resolver copy inherits the canonical window's hint for
+  the same event, so releasing the window cannot regress the name. The open
+  Activity incremental gate treats a changed resolved label like a changed
+  avatar: it rebuilds only when an emitted row's label differs.
 - `LocalUserAliasUpdateRequested` is accepted only for a Ready session and only
   while `local_alias_update` is idle. It trims non-empty aliases, treats empty
   aliases as clear, records `Saving { request_id }`, and emits

@@ -390,6 +390,23 @@ fn resolve_optional_user_display_name_with_room(
     upstream_display_name: Option<&str>,
     own_user_id: Option<&str>,
 ) -> Option<String> {
+    resolve_optional_user_display_name_with_room_ref(
+        profiles,
+        room_display_name,
+        user_id,
+        upstream_display_name,
+        own_user_id,
+    )
+    .map(str::to_owned)
+}
+
+fn resolve_optional_user_display_name_with_room_ref<'a>(
+    profiles: &'a ProfileState,
+    room_display_name: Option<&'a str>,
+    user_id: &str,
+    upstream_display_name: Option<&'a str>,
+    own_user_id: Option<&str>,
+) -> Option<&'a str> {
     profiles
         .local_aliases
         .get(user_id)
@@ -422,7 +439,6 @@ fn resolve_optional_user_display_name_with_room(
                 .map(str::trim)
                 .filter(|display_name| !display_name.is_empty())
         })
-        .map(str::to_owned)
 }
 
 /// The single producer of the timeline sender label (#2215).
@@ -472,6 +488,64 @@ pub fn resolve_timeline_user_display_label_in_room(
         own_user_id,
     )
     .or_else(|| matrix_account_name(user_id).map(str::to_owned))
+}
+
+/// The genuine upstream display-name hint a producer supplied for a sender, or
+/// `None` when it had none (#2367).
+///
+/// Some producers (local-echo latest events, pending sends) place the sender's
+/// own Matrix ID in their name field. That is a placeholder, not a name: passed
+/// to the resolver as an upstream hint it would outrank the room member's real
+/// name. An empty, whitespace-only, or id-equal value is therefore no hint.
+pub fn genuine_sender_name_hint<'a>(user_id: &str, hint: Option<&'a str>) -> Option<&'a str> {
+    let user_id = user_id.trim();
+    hint.map(str::trim)
+        .filter(|hint| !hint.is_empty() && *hint != user_id)
+}
+
+/// The single sender-label policy for already-published timeline-derived rows
+/// (#2367): Activity Recent rows and the timeline's profile-change patches.
+///
+/// `hint` is the producer's raw upstream display-name hint; a missing hint is
+/// `None`, never a synthesized id. The label then resolves through
+/// [`resolve_timeline_user_display_label_in_room`] (local alias, genuine hint,
+/// room member name, account-wide name, own profile, account-name fallback).
+/// Without a sender id, only a genuine hint can label the row.
+pub fn resolve_sender_label(
+    profiles: &ProfileState,
+    room_id: Option<&str>,
+    sender_id: Option<&str>,
+    hint: Option<&str>,
+    own_user_id: Option<&str>,
+) -> Option<String> {
+    resolve_sender_label_ref(profiles, room_id, sender_id, hint, own_user_id).map(str::to_owned)
+}
+
+/// Borrowing form of [`resolve_sender_label`], for callers that only compare
+/// a published label with the policy's current answer.
+pub fn resolve_sender_label_ref<'a>(
+    profiles: &'a ProfileState,
+    room_id: Option<&str>,
+    sender_id: Option<&'a str>,
+    hint: Option<&'a str>,
+    own_user_id: Option<&str>,
+) -> Option<&'a str> {
+    let Some(sender_id) = sender_id.map(str::trim).filter(|id| !id.is_empty()) else {
+        return hint.map(str::trim).filter(|hint| !hint.is_empty());
+    };
+    let hint = genuine_sender_name_hint(sender_id, hint);
+    let room_display_name = room_id
+        .and_then(|room_id| profiles.room_users.get(room_id))
+        .and_then(|users| users.get(sender_id))
+        .and_then(|profile| profile.display_name.as_deref());
+    resolve_optional_user_display_name_with_room_ref(
+        profiles,
+        room_display_name,
+        sender_id,
+        hint,
+        own_user_id,
+    )
+    .or_else(|| matrix_account_name(sender_id))
 }
 
 /// The Matrix account name for a user id: its localpart.

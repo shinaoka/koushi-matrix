@@ -149,13 +149,17 @@ fn select_unread_items<'a>(
     Some(Vec::new())
 }
 
-fn activity_row(item: &MatrixTimelineItem) -> ActivityRow {
+/// A resolver row from the compact SDK history item. That item carries no
+/// sender profile, so the row has no upstream name hint: `sender_label` is
+/// `None`, and Activity resolves the name at publication (#2367). Copying the
+/// sender id here would publish the raw id and outrank the room member name.
+pub(crate) fn activity_row(item: &MatrixTimelineItem) -> ActivityRow {
     let mut row = ActivityRow::event(
         item.room_id.clone(),
         item.event_id.clone(),
         Some(item.sender.clone()),
         String::new(),
-        Some(item.sender.clone()),
+        None,
         Some(crate::timeline::message_preview_from_mention_facts(
             &item.body,
             item.formatted_mentions.as_ref(),
