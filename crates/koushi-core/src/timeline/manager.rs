@@ -67,6 +67,7 @@ use super::residency::{
     MembershipOperationGate, RoomLeaveState, RoomMembershipTransition, RoomRemovalCause,
     SubscriptionReconcileTrigger, TimelineSubscriptionResidencyHandle, VisibleRoomObservation,
 };
+pub(super) use super::room_spawn::DeferredManagerIngress;
 use super::thread_projection::{
     ThreadRootProjectionFetchRegistry, ThreadSummaryActivityObservation,
 };
@@ -635,6 +636,11 @@ impl TimelineManagerHandle {
     }
 }
 
+pub(super) enum BuildActorError {
+    Failed(TimelineFailureKind),
+    Superseded,
+}
+
 /// Manages the `HashMap<TimelineKey, TimelineActorHandle>`.
 /// Colocated as a child task under `AccountActor` (spec: "actor deployment
 /// is flexible; boundaries define ownership not one task per actor").
@@ -678,6 +684,12 @@ pub struct TimelineManagerActor {
     pub(super) msg_tx: mpsc::Sender<TimelineMessage>,
     pub(super) msg_rx: mpsc::Receiver<TimelineMessage>,
     pub(super) control_rx: Option<mpsc::Receiver<TimelineManagerControl>>,
+    pub(super) deferred_ingress: DeferredManagerIngress,
+    /// Selection generation of the committed-room claim each installed room
+    /// actor owns (#2328). Unsubscribing a key clears only this exact
+    /// `(room_id, selection_generation)` claim, so tearing down an older
+    /// instance never clobbers a newer selection of the same room.
+    pub(super) installed_room_selection_claims: HashMap<TimelineKey, u64>,
     pub(super) navigation_projection_rx: Option<watch::Receiver<super::NavigationProjectionDemand>>,
     pub(super) last_navigation_projection_generation: u64,
     /// The room projection last applied from the retained demand, so a
@@ -785,6 +797,8 @@ impl TimelineManagerActor {
             msg_tx: tx.clone(),
             msg_rx,
             control_rx: Some(control_rx),
+            deferred_ingress: DeferredManagerIngress::default(),
+            installed_room_selection_claims: HashMap::new(),
             navigation_projection_rx,
             last_navigation_projection_generation: 0,
             applied_room_projection: None,
@@ -894,6 +908,8 @@ impl TimelineManagerActor {
             msg_tx: tx.clone(),
             msg_rx,
             control_rx: Some(control_rx),
+            deferred_ingress: DeferredManagerIngress::default(),
+            installed_room_selection_claims: HashMap::new(),
             navigation_projection_rx,
             last_navigation_projection_generation: 0,
             applied_room_projection: None,
@@ -943,6 +959,9 @@ impl TimelineManagerActor {
             let msg = tokio::select! {
                 biased;
                 control = async {
+                    if let Some(control) = self.deferred_ingress.control.pop_front() {
+                        return Some(control);
+                    }
                     match self.control_rx.as_mut() {
                         Some(receiver) => receiver.recv().await,
                         None => futures_util::future::pending().await,
@@ -1060,6 +1079,10 @@ impl TimelineManagerActor {
                     Box::pin(self.release_cold_room(key)).await;
                     continue;
                 }
+                // #2328: messages deferred during a cancellable room spawn are
+                // replayed, in arrival order, before any new mailbox item.
+                deferred = async { self.deferred_ingress.messages.pop_front() },
+                    if !self.deferred_ingress.messages.is_empty() => deferred,
                 msg = self.msg_rx.recv() => msg,
             };
             let Some(msg) = msg else { break };
@@ -2033,6 +2056,12 @@ impl TimelineManagerActor {
     /// intentionally independent and is never removed here.
     pub(super) async fn unsubscribe_timeline(&mut self, key: &TimelineKey) {
         if matches!(key.kind, TimelineKind::Room { .. }) {
+            // Clear only the claim this key's installed actor owns; a newer
+            // selection of the same room keeps its own claim (#2328).
+            if let Some(selection_generation) = self.installed_room_selection_claims.remove(key) {
+                self.account_work
+                    .clear_selected_room_claim(key.room_id(), selection_generation);
+            }
             Box::pin(self.cold_rooms.finish_room_cleanup(key.room_id())).await;
         }
         self.cold_rooms.forget(key);
@@ -2106,13 +2135,14 @@ impl TimelineManagerActor {
         }
     }
 
-    pub(super) async fn handle_subscribe(
+    pub(super) async fn handle_subscribe_with_selection_claim(
         &mut self,
         request_id: RequestId,
         key: TimelineKey,
         replay_existing: bool,
         emit_failure_terminal: bool,
         initial_backfill: InitialBackfillPolicy,
+        selected_room_claim: Option<u64>,
     ) {
         if matches!(key.kind, TimelineKind::Room { .. }) {
             Box::pin(self.cold_rooms.finish_room_cleanup(key.room_id())).await;
@@ -2233,6 +2263,12 @@ impl TimelineManagerActor {
         };
         match replay_result {
             Some(Ok(())) => {
+                // A re-selection that reuses the retained actor transfers the
+                // newer claim to it.
+                if let Some(selection_generation) = selected_room_claim {
+                    self.installed_room_selection_claims
+                        .insert(key.clone(), selection_generation);
+                }
                 // Re-emit the subscribed action so the reducer re-confirms
                 // `is_subscribed = true` (idempotent in the reducer).
                 self.emit_timeline_subscribed_action(&key).await;
@@ -2317,11 +2353,16 @@ impl TimelineManagerActor {
             activation.generation,
             subscription_generation,
             initial_backfill,
+            selected_room_claim,
         ))
         .await
         {
             Ok(handle) => {
                 self.emit_timeline_subscribed_action(&key).await;
+                if let Some(selection_generation) = selected_room_claim {
+                    self.installed_room_selection_claims
+                        .insert(key.clone(), selection_generation);
+                }
                 if let Some(previous) = self.timelines.insert(key.clone(), handle) {
                     previous.stop().await;
                 }
@@ -2330,7 +2371,20 @@ impl TimelineManagerActor {
                 self.retry_pending_send_hydrations(&key);
                 trace("subscribed_done");
             }
-            Err(kind) => {
+            Err(BuildActorError::Superseded) => {
+                if let Some(selection_generation) = selected_room_claim {
+                    self.account_work
+                        .clear_selected_room_claim(key.room_id(), selection_generation);
+                }
+                if lease_added && let Some(room_id) = &lease_room_id {
+                    self.release_room_lease(room_id);
+                }
+                self.reconcile_subscriptions(reconcile_trigger).await;
+                self.timeline_actor_generations
+                    .restore_failed_activation(&key, activation);
+                trace("subscribed_superseded");
+            }
+            Err(BuildActorError::Failed(kind)) => {
                 if lease_added && let Some(room_id) = &lease_room_id {
                     self.release_room_lease(room_id);
                 }
@@ -2343,6 +2397,25 @@ impl TimelineManagerActor {
                     .await;
             }
         }
+    }
+
+    pub(super) async fn handle_subscribe(
+        &mut self,
+        request_id: RequestId,
+        key: TimelineKey,
+        replay_existing: bool,
+        emit_failure_terminal: bool,
+        initial_backfill: InitialBackfillPolicy,
+    ) {
+        Box::pin(self.handle_subscribe_with_selection_claim(
+            request_id,
+            key,
+            replay_existing,
+            emit_failure_terminal,
+            initial_backfill,
+            None,
+        ))
+        .await;
     }
 
     /// #1394: content-free snapshot of the resident timeline set, sampled by
@@ -2562,15 +2635,19 @@ impl TimelineManagerActor {
                             root.to_string(),
                         );
                     }
-                    let handle = Box::pin(self.spawn_timeline_actor(
+                    let Ok(handle) = Box::pin(self.spawn_timeline_actor(
                         session,
                         pending.request_id,
                         &key,
                         timeline,
                         pending.activation.generation,
                         subscription_generation,
+                        None,
                     ))
-                    .await;
+                    .await
+                    else {
+                        unreachable!("focused actor spawn is not room-selection cancellable")
+                    };
                     if let Some(cache) = focused_cache {
                         let _ = handle
                             .tx
@@ -2755,7 +2832,8 @@ impl TimelineManagerActor {
         actor_generation: u64,
         subscription_generation: Option<u64>,
         initial_backfill: InitialBackfillPolicy,
-    ) -> Result<TimelineActorHandle, TimelineFailureKind> {
+        selected_room_claim: Option<u64>,
+    ) -> Result<TimelineActorHandle, BuildActorError> {
         let trace = |stage: &str| {
             record_subscribe_stage(stage, None);
         };
@@ -2767,7 +2845,7 @@ impl TimelineManagerActor {
 
         let room_id = match matrix_sdk::ruma::RoomId::parse(&room_id_str) {
             Ok(id) => id,
-            Err(_) => return Err(TimelineFailureKind::Sdk),
+            Err(_) => return Err(BuildActorError::Failed(TimelineFailureKind::Sdk)),
         };
 
         // Issue #518: building a Timeline actor must NOT mutate the live
@@ -2784,10 +2862,14 @@ impl TimelineManagerActor {
                     Ok(event_id) => TimelineFocus::Thread {
                         thread_id: event_id,
                     },
-                    Err(_) => return Err(TimelineFailureKind::Sdk),
+                    Err(_) => return Err(BuildActorError::Failed(TimelineFailureKind::Sdk)),
                 }
             }
-            TimelineKind::Focused { .. } => focused_timeline_focus(key)?.1,
+            TimelineKind::Focused { .. } => {
+                focused_timeline_focus(key)
+                    .map_err(BuildActorError::Failed)?
+                    .1
+            }
         };
 
         #[cfg(any(test, feature = "test-hooks"))]
@@ -2796,26 +2878,37 @@ impl TimelineManagerActor {
         }
 
         let Some(session) = self.session.clone() else {
-            return Err(TimelineFailureKind::NotSubscribed);
+            return Err(BuildActorError::Failed(TimelineFailureKind::NotSubscribed));
         };
         let client = session.client();
         let room = match client.get_room(&room_id) {
             Some(room) => room,
-            None => return Err(TimelineFailureKind::Sdk),
+            None => return Err(BuildActorError::Failed(TimelineFailureKind::Sdk)),
         };
 
         trace("build_begin");
         let build_started = Some(startup_trace::now());
-        let timeline_result = Box::pin(
-            self.await_driving_manager_workers(koushi_timeline_builder(&room, focus).build()),
-        )
-        .await;
+        let timeline_result =
+            if selected_room_claim.is_some() && matches!(key.kind, TimelineKind::Room { .. }) {
+                Box::pin(self.await_room_spawn_cancellable(
+                    key,
+                    koushi_timeline_builder(&room, focus).build(),
+                ))
+                .await?
+            } else {
+                Box::pin(
+                    self.await_driving_manager_workers(
+                        koushi_timeline_builder(&room, focus).build(),
+                    ),
+                )
+                .await
+            };
         startup_trace::trace_phase(StartupPhase::TimelineBuild, build_started);
         trace("build_done");
 
         let timeline = match timeline_result {
             Ok(t) => Arc::new(t),
-            Err(_) => return Err(TimelineFailureKind::Sdk),
+            Err(_) => return Err(BuildActorError::Failed(TimelineFailureKind::Sdk)),
         };
 
         if matches!(
@@ -2835,31 +2928,37 @@ impl TimelineManagerActor {
                     unreachable!()
                 };
                 let root_event_id = matrix_sdk::ruma::EventId::parse(root_event_id)
-                    .map_err(|_| TimelineFailureKind::Sdk)?;
+                    .map_err(|_| BuildActorError::Failed(TimelineFailureKind::Sdk))?;
                 if !Box::pin(self.await_driving_manager_workers(hydrate_initial_thread(
                     &timeline,
                     &client,
                     &room_id,
                     &root_event_id,
                 )))
-                .await?
+                .await
+                .map_err(BuildActorError::Failed)?
                 {
-                    return Err(TimelineFailureKind::Sdk);
+                    return Err(BuildActorError::Failed(TimelineFailureKind::Sdk));
                 }
             }
         }
 
-        Ok(Box::pin(self.spawn_timeline_actor(
+        Box::pin(self.spawn_timeline_actor(
             session,
             request_id,
             key,
             timeline,
             actor_generation,
             subscription_generation,
+            selected_room_claim,
         ))
-        .await)
+        .await
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "actor wiring: independent owned handles moved into one task"
+    )]
     async fn spawn_timeline_actor(
         &mut self,
         session: Arc<MatrixClientSession>,
@@ -2868,15 +2967,19 @@ impl TimelineManagerActor {
         timeline: Arc<matrix_sdk_ui::timeline::Timeline>,
         actor_generation: u64,
         subscription_generation: Option<u64>,
-    ) -> TimelineActorHandle {
+        selected_room_claim: Option<u64>,
+    ) -> Result<TimelineActorHandle, BuildActorError> {
         record_subscribe_stage("spawn_begin", None);
-        // #2323: only the committed main-room selection may take the
-        // foreground initial-history slot; residents, sync rebuilds, threads and
-        // focused views keep ordinary pagination admission.
+        // #2323 / #2328: only the committed main-room selection may take the
+        // foreground initial-history slot, bound to its room + selection
+        // generation; residents, sync rebuilds, threads and focused views keep
+        // ordinary pagination admission.
         let account_work = if matches!(key.kind, TimelineKind::Room { .. })
             && self.live_tail_refreshes.active_key() == Some(key)
+            && let Some(selection_generation) = selected_room_claim
         {
-            self.account_work.for_selected_room_initial_history()
+            self.account_work
+                .for_selected_room_claim(key.room_id(), selection_generation)
         } else {
             self.account_work.clone()
         };
@@ -2907,7 +3010,18 @@ impl TimelineManagerActor {
             self.own_avatar_mxc_uri.clone(),
             self.cold_rooms.read_boundary(key),
         );
-        let handle = Box::pin(self.await_driving_manager_workers(spawn)).await;
+        let spawned =
+            if selected_room_claim.is_some() && matches!(key.kind, TimelineKind::Room { .. }) {
+                Box::pin(self.await_room_spawn_cancellable(key, spawn)).await?
+            } else {
+                Box::pin(self.await_driving_manager_workers(spawn)).await
+            };
+        // #2328: the actor returns no handle when its selection claim went
+        // stale during hydration; that selection is superseded, not failed.
+        let Some(handle) = spawned else {
+            record_subscribe_stage("spawn_withdrawn", None);
+            return Err(BuildActorError::Superseded);
+        };
         if let Some(tx) = &self.history_recovery {
             let _ = handle
                 .tx
@@ -2915,7 +3029,7 @@ impl TimelineManagerActor {
                 .await;
         }
         record_subscribe_stage("spawn_done", None);
-        handle
+        Ok(handle)
     }
     /// Admit a room-scoped typing notice into the session-owned lane (#1481).
     /// Typing never enters a `TimelineActor` mailbox, so a slow typing request

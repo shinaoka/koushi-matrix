@@ -2519,7 +2519,9 @@ impl TimelineActor {
         let timeline = self.timeline.clone();
         let actor_tx = self.msg_tx.clone();
         let work_kind = gap_repair_work_kind(trigger, self.gap_repair.last_projected_candidate);
-        let account_work = self.account_work.clone();
+        // #2328: tag the permit with this room so a concurrent selection of the
+        // same room can observe and reuse the in-flight repair.
+        let account_work = self.account_work.for_room_repair(&room_id);
         let budget = timeline_gap_repair_budget(trigger, work_kind);
         let actor_generation = self.actor_generation;
         let timeline_generation = self.generation;

@@ -144,7 +144,7 @@ async fn redaction_preference_toggle_is_published_as_row_diffs() {
         .activate_after_quiescence(&key)
         .await
         .generation;
-    let actor = TimelineActor::spawn(
+    let actor = TimelineActor::spawn_unclaimed(
         key,
         timeline,
         session,
@@ -335,7 +335,7 @@ async fn room_and_member_change_preference_hides_only_profile_and_membership_row
         .activate_after_quiescence(&key)
         .await
         .generation;
-    let actor = TimelineActor::spawn(
+    let actor = TimelineActor::spawn_unclaimed(
         key,
         timeline,
         session,
@@ -535,7 +535,7 @@ async fn readers_on_a_hidden_row_are_published_on_the_earlier_drawn_row() {
         .activate_after_quiescence(&key)
         .await
         .generation;
-    let actor = TimelineActor::spawn(
+    let actor = TimelineActor::spawn_unclaimed(
         key,
         timeline,
         session,
@@ -725,7 +725,7 @@ async fn spawn_live_receipt_actor(
         .activate_after_quiescence(&key)
         .await
         .generation;
-    let actor = TimelineActor::spawn(
+    let actor = TimelineActor::spawn_unclaimed(
         key,
         timeline,
         session,

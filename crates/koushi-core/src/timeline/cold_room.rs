@@ -314,6 +314,9 @@ impl TimelineManagerActor {
             };
             (actor_generation, boundary, handle)
         };
+        // Retiring a cold actor leaves the selection claim as it was; only
+        // the record of the claim this actor owned goes with it (#2328).
+        self.installed_room_selection_claims.remove(&key);
         self.read_workers.remove_local_read_correlation(&key);
         if boundary.confirmed.is_some() || boundary.viewed.is_some() {
             let stored = self

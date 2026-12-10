@@ -18,7 +18,7 @@ use matrix_sdk_ui::timeline::Timeline;
 use matrix_sdk_ui::timeline::TimelineItem as SdkTimelineItem;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
-use crate::account_work::{AccountWorkKind, AccountWorkScheduler};
+use crate::account_work::{AccountWorkKind, AccountWorkScheduler, RoomRepairWaitOutcome};
 #[cfg(test)]
 use crate::causal_projection::CausalProjectionId;
 use crate::executor;
@@ -1719,7 +1719,74 @@ impl TimelineActor {
         drop(commit_lease);
     }
 
+    /// Spawn an actor whose handle has no selection claim (tests only): such an
+    /// actor is never withdrawn, so it always returns a handle.
+    #[cfg(test)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "actor wiring: independent owned handles moved into one task"
+    )]
+    pub(super) async fn spawn_unclaimed(
+        key: TimelineKey,
+        timeline: Arc<Timeline>,
+        session: Arc<MatrixClientSession>,
+        subscribe_request_id: RequestId,
+        send_read_receipts: bool,
+        action_tx: mpsc::Sender<Vec<AppAction>>,
+        event_tx: broadcast::Sender<CoreEvent>,
+        search_index_tx: Option<mpsc::Sender<crate::search::SearchIndexMessage>>,
+        ignored_user_ids: std::collections::BTreeSet<String>,
+        data_dir: Option<std::path::PathBuf>,
+        link_preview_policy: LinkPreviewContext,
+        account_work: AccountWorkScheduler,
+        thread_root_projection_service: Arc<Mutex<ThreadRootProjectionService>>,
+        thread_root_order: TimelineThreadRootOrder,
+        hide_redacted: bool,
+        show_room_and_member_changes: bool,
+        timeline_actor_generations: Arc<TimelineActorGenerationGate>,
+        actor_generation: u64,
+        subscription_generation: Option<u64>,
+        send_completion: SharedSendCompletionCoordinator,
+        terminal_ingress: TimelineSendTerminalIngress,
+        manager_tx: mpsc::Sender<TimelineMessage>,
+        own_avatar_mxc_uri: Option<String>,
+        cold_room_read_boundary: super::cold_room::ColdRoomReadBoundary,
+    ) -> TimelineActorHandle {
+        Self::spawn(
+            key,
+            timeline,
+            session,
+            subscribe_request_id,
+            send_read_receipts,
+            action_tx,
+            event_tx,
+            search_index_tx,
+            ignored_user_ids,
+            data_dir,
+            link_preview_policy,
+            account_work,
+            thread_root_projection_service,
+            thread_root_order,
+            hide_redacted,
+            show_room_and_member_changes,
+            timeline_actor_generations,
+            actor_generation,
+            subscription_generation,
+            send_completion,
+            terminal_ingress,
+            manager_tx,
+            own_avatar_mxc_uri,
+            cold_room_read_boundary,
+        )
+        .await
+        .expect("an actor whose handle holds no selection claim is never withdrawn")
+    }
+
     /// Spawn the actor, emit InitialItems, and return the handle.
+    ///
+    /// Returns `None` when `account_work` is bound to a room-selection claim
+    /// that went stale during the empty-room hydration (#2328): the superseded
+    /// selection installs no actor and starts no subscription.
     #[expect(
         clippy::too_many_arguments,
         reason = "actor wiring: independent owned handles moved into one task"
@@ -1749,8 +1816,24 @@ impl TimelineActor {
         manager_tx: mpsc::Sender<TimelineMessage>,
         own_avatar_mxc_uri: Option<String>,
         cold_room_read_boundary: super::cold_room::ColdRoomReadBoundary,
-    ) -> TimelineActorHandle {
-        let mut auxiliary_tasks: Vec<executor::JoinHandle<()>> = Vec::new();
+    ) -> Option<TimelineActorHandle> {
+        struct AbortTasksOnDrop(Vec<executor::JoinHandle<()>>);
+        impl AbortTasksOnDrop {
+            fn push(&mut self, task: executor::JoinHandle<()>) {
+                self.0.push(task);
+            }
+            fn into_vec(mut self) -> Vec<executor::JoinHandle<()>> {
+                std::mem::take(&mut self.0)
+            }
+        }
+        impl Drop for AbortTasksOnDrop {
+            fn drop(&mut self) {
+                for task in &self.0 {
+                    task.abort();
+                }
+            }
+        }
+        let mut auxiliary_tasks = AbortTasksOnDrop(Vec::new());
 
         // Subscribe the event cache BEFORE the timeline load so the initial
         // load's provenance (store=cache vs network) is observed. The helper
@@ -1824,26 +1907,85 @@ impl TimelineActor {
             // pagination call returns, so a "the edges did not move" check could
             // stop one pass too early.
             let mut hydrate_rounds = 0_u8;
-            // #2323: keep the selected room's demand registered between rounds
-            // so the next offscreen batch cannot take the shared slot in the
-            // gap; released on the first displayable row, history start, the
+            // #2323 / #2328: keep the selected room's demand registered while
+            // this handle still owns the foreground initial-history claim, and
+            // release it immediately if the user switches rooms or accounts
+            // between rounds, on the first displayable row, history start, the
             // round cap, an error, or teardown of this future.
-            let _foreground_demand = (account_work.initial_room_history_kind()
+            let mut foreground_demand = (account_work.initial_room_history_kind()
                 == AccountWorkKind::InitialRoomHistory)
                 .then(|| account_work.hold_foreground_demand());
-            while should_hydrate_empty_initial_room_timeline(&key.kind, &projected_initial_items)
+            // #2328: if a gap repair for this same room is already in flight,
+            // wait for it to settle and re-evaluate projected rows before
+            // issuing a redundant backward `/messages` fetch.
+            let mut selection_withdrawn = false;
+            match account_work
+                .wait_for_active_room_repair(key.room_id())
+                .await
+            {
+                RoomRepairWaitOutcome::NoActiveRepair => {}
+                RoomRepairWaitOutcome::Withdrawn => {
+                    selection_withdrawn = true;
+                }
+                RoomRepairWaitOutcome::Settled => {
+                    // The repair ran on another actor's timeline; its permit
+                    // drops only after the repaired rows are committed to the
+                    // shared event cache, so the resubscription below reads
+                    // them.
+                    if account_work.is_selected_room_claim_current() {
+                        let resubscribe_started = Some(startup_trace::now());
+                        let (hydrated_items, hydrated_stream) =
+                            koushi_timeline_subscribe(timeline.clone()).await;
+                        startup_trace::trace_phase_items(
+                            StartupPhase::TimelineSubscribe,
+                            resubscribe_started,
+                            hydrated_items.len(),
+                        );
+                        initial_sdk_items = hydrated_items;
+                        diff_stream = hydrated_stream;
+                        projected_initial_items = project_initial_items(
+                            &key,
+                            &initial_sdk_items,
+                            own_user_id.as_deref(),
+                            hide_redacted,
+                            &ignored_user_ids,
+                            show_room_and_member_changes,
+                        );
+                    } else {
+                        selection_withdrawn = true;
+                    }
+                }
+            }
+            while !selection_withdrawn
+                && should_hydrate_empty_initial_room_timeline(&key.kind, &projected_initial_items)
                 && hydrate_rounds < INITIAL_EMPTY_ROOM_HYDRATION_MAX_ROUNDS
             {
+                if !account_work.is_selected_room_claim_current() {
+                    selection_withdrawn = true;
+                    break;
+                }
                 hydrate_rounds += 1;
                 let gate_started = Some(std::time::Instant::now());
-                // #2323: the committed selection of the shown account admits
-                // through the foreground slot, so it does not serialize behind
-                // an offscreen repair holding the shared slot. Rechecked each
-                // round; same-room ordering stays with the SDK's per-room
-                // pagination lock.
+                // #2323 / #2328: the committed selection of the shown account
+                // admits through the foreground slot, rechecked per round
+                // against both the shown account and this room's selection
+                // generation.
                 let hydrate_work_kind = account_work.initial_room_history_kind();
+                if hydrate_work_kind == AccountWorkKind::InitialRoomHistory {
+                    if foreground_demand.is_none() {
+                        foreground_demand = Some(account_work.hold_foreground_demand());
+                    }
+                } else {
+                    foreground_demand = None;
+                }
                 let hydrate_result = {
-                    let _permit = account_work.acquire(hydrate_work_kind).await;
+                    let Some(_permit) = account_work
+                        .acquire_if_claim_current(hydrate_work_kind)
+                        .await
+                    else {
+                        selection_withdrawn = true;
+                        break;
+                    };
                     let gate_wait = gate_started.map(|started| started.elapsed());
                     trace_timeline_paginate(
                         "initial_hydrate_gate_acquired",
@@ -1883,6 +2025,10 @@ impl TimelineActor {
                     outcome
                 };
                 let reached_start = matches!(&hydrate_result, Ok(true));
+                if !account_work.is_selected_room_claim_current() {
+                    selection_withdrawn = true;
+                    break;
+                }
                 if hydrate_result.is_err() {
                     break;
                 }
@@ -1907,6 +2053,14 @@ impl TimelineActor {
                 if reached_start {
                     break;
                 }
+            }
+            drop(foreground_demand);
+            // #2328: a superseded selection must not install an actor or start
+            // a subscription. Returning here drops this build's timeline
+            // subscription and aborts its auxiliary tasks; the manager rolls
+            // the activation back as a superseded spawn.
+            if selection_withdrawn {
+                return None;
             }
         }
         // #2080: the thread pane's root row reads the room timeline's reaction
@@ -2507,16 +2661,16 @@ impl TimelineActor {
         }
         let task = executor::spawn(actor.run());
 
-        TimelineActorHandle {
+        Some(TimelineActorHandle {
             tx: actor_tx,
             control_tx: Some(actor_control_tx),
             thread_summary_projection,
             position_rx: Some(position_rx),
             task: Some(task),
-            auxiliary_tasks,
+            auxiliary_tasks: auxiliary_tasks.into_vec(),
             subscription_generation,
             enqueue_context: Some(enqueue_context),
-        }
+        })
     }
     async fn run(mut self) {
         let mut stop = self.cleanup_rx.clone();
@@ -3574,6 +3728,9 @@ impl TimelineActor {
     }
 }
 
+#[cfg(test)]
+#[path = "actor/feedback_pagination_tests.rs"]
+mod feedback_pagination_tests;
 #[cfg(test)]
 #[path = "actor/fresh_room_hydration_tests.rs"]
 mod fresh_room_hydration_tests;
