@@ -345,6 +345,11 @@ async fn room_and_pane_preserve_newer_pending_receipt_across_different_rank_doma
         .lock()
         .unwrap()
         .clear_room(room.room_id());
+    manager
+        .thread_root_projection_service
+        .lock()
+        .unwrap()
+        .forget_room_attention(room.room_id());
     root.thread_summary.as_mut().unwrap().latest_event_id = Some("$b".into());
     manager
         .thread_root_projection_service

@@ -214,6 +214,7 @@ impl ThreadRootProjectionRecord {
         matches!(self.attempt, ThreadRootProjectionAttempt::Pending)
     }
 
+    #[cfg(test)]
     pub(crate) fn is_pending(&self) -> bool {
         self.is_hydration_pending() || self.aggregate_refresh.is_some()
     }
@@ -239,9 +240,9 @@ pub(crate) struct ThreadRootProjectionService {
     /// #1259/#1238: the SDK's per-root thread attention, read from the thread
     /// cache's own threaded receipts, keyed by `(room_id, root_event_id)`.
     thread_unread: HashMap<(String, String), ThreadRootAttention>,
-    /// A thread pane can confirm a receipt before the room has a summary
-    /// record. Retain bounded recent confirmations until that record exists.
-    untracked_receipts: VecDeque<((String, String), String)>,
+    /// Bounded recent confirmations span gaps in the room's summary-record
+    /// lifetime, including thread-only reads before a room actor subscribes.
+    recent_thread_receipts: VecDeque<((String, String), String)>,
     /// The room-side summary identity the unread value was read against, so an
     /// unchanged summary never re-reads the thread cache.
     thread_unread_signatures: HashMap<(String, String), String>,
@@ -324,8 +325,13 @@ impl ThreadRootProjectionService {
     /// A confirmed leave ends the lifetime of cached threaded read state.
     /// Ordinary timeline unsubscribe deliberately retains it.
     pub(crate) fn forget_room_attention(&mut self, room_id: &str) {
-        self.untracked_receipts
+        self.recent_thread_receipts
             .retain(|((room, _), _)| room != room_id);
+        for ((room, _), record) in &mut self.attempts {
+            if room == room_id {
+                record.acknowledged_thread_receipt = None;
+            }
+        }
         self.thread_unread
             .retain(|(entry_room_id, _), _| entry_room_id != room_id);
         self.thread_unread_signatures
@@ -545,11 +551,8 @@ impl ThreadRootProjectionService {
             return;
         }
         let acknowledged_thread_receipt = self
-            .untracked_receipts
-            .iter()
-            .position(|(scope, _)| scope == &key)
-            .and_then(|index| self.untracked_receipts.remove(index))
-            .map(|(_, event)| event);
+            .acknowledged_thread_reply(&key.0, &key.1)
+            .map(str::to_owned);
         self.attempts.insert(
             key,
             ThreadRootProjectionRecord {
@@ -632,11 +635,8 @@ impl ThreadRootProjectionService {
             return ThreadRootProjectionDecision::Retired;
         }
         let acknowledged_thread_receipt = self
-            .untracked_receipts
-            .iter()
-            .position(|(scope, _)| scope == &key)
-            .and_then(|index| self.untracked_receipts.remove(index))
-            .map(|(_, event)| event);
+            .acknowledged_thread_reply(&key.0, &key.1)
+            .map(str::to_owned);
         self.attempts.insert(
             key,
             ThreadRootProjectionRecord {
@@ -1036,7 +1036,7 @@ impl ThreadRootProjectionService {
             .get(&(room.to_owned(), root.to_owned()))
             .and_then(|record| record.acknowledged_thread_receipt.as_deref())
             .or_else(|| {
-                self.untracked_receipts
+                self.recent_thread_receipts
                     .iter()
                     .find(|((r, t), _)| r == room && t == root)
                     .map(|(_, id)| id.as_str())
@@ -1049,15 +1049,14 @@ impl ThreadRootProjectionService {
             .get_mut(&(room_id.to_owned(), root.to_owned()))
         {
             record.acknowledged_thread_receipt = Some(event.to_owned());
-        } else {
-            self.untracked_receipts
-                .retain(|((r, t), _)| r != room_id || t != root);
-            if self.untracked_receipts.len() == THREAD_SUMMARY_PROJECTION_MAX_ROOTS {
-                self.untracked_receipts.pop_front();
-            }
-            self.untracked_receipts
-                .push_back(((room_id.to_owned(), root.to_owned()), event.to_owned()));
         }
+        self.recent_thread_receipts
+            .retain(|((r, t), _)| r != room_id || t != root);
+        if self.recent_thread_receipts.len() == THREAD_SUMMARY_PROJECTION_MAX_ROOTS {
+            self.recent_thread_receipts.pop_front();
+        }
+        self.recent_thread_receipts
+            .push_back(((room_id.to_owned(), root.to_owned()), event.to_owned()));
     }
 
     pub(crate) fn current_aggregate(
