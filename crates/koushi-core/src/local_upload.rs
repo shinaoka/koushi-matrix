@@ -210,17 +210,8 @@ fn read_within_limit(path: &Path) -> Result<Vec<u8>, LocalUploadFailure> {
 /// The file's type from its leading bytes, then its extension. HEIF is
 /// detected by media preparation itself.
 fn sniff_mime_type(bytes: &[u8], filename: &str) -> &'static str {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return "image/png";
-    }
-    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-        return "image/jpeg";
-    }
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return "image/gif";
-    }
-    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return "image/webp";
+    if let Some(kind) = koushi_media::image_kind(bytes) {
+        return kind.mime_type;
     }
     if bytes.starts_with(b"%PDF-") {
         return "application/pdf";

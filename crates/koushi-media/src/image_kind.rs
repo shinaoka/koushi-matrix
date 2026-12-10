@@ -29,14 +29,30 @@ pub fn image_kind(bytes: &[u8]) -> Option<ImageKind> {
             mime_type: "image/webp",
         });
     }
-    if bytes.len() >= 12
-        && &bytes[4..8] == b"ftyp"
-        && (&bytes[8..12] == b"avif" || &bytes[8..12] == b"avis")
-    {
-        return Some(ImageKind {
-            extension: "avif",
-            mime_type: "image/avif",
-        });
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let major = &bytes[8..12];
+        if major == b"avif" || major == b"avis" {
+            return Some(ImageKind {
+                extension: "avif",
+                mime_type: "image/avif",
+            });
+        }
+        let box_size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+        if box_size >= 16 {
+            let end = box_size.min(bytes.len());
+            if bytes.get(16..end).is_some_and(|compatible| {
+                compatible
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|brand| brand == b"avif" || brand == b"avis")
+            }) {
+                return Some(ImageKind {
+                    extension: "avif",
+                    mime_type: "image/avif",
+                });
+            }
+        }
     }
     None
 }
@@ -83,5 +99,27 @@ mod tests {
         assert_eq!(image_kind(b"\xff\xd8"), None);
         assert_eq!(image_kind(b"RIFFWEBP"), None);
         assert_eq!(image_kind(b"ftypavif"), None);
+    }
+
+    #[test]
+    fn image_kind_detects_avif_from_compatible_brands_without_claiming_heif() {
+        let mif1_with_avif = b"\x00\x00\x00\x1cftypmif1\x00\x00\x00\x00mif1miafavif";
+        let mif1_with_avis = b"\x00\x00\x00\x1cftypmif1\x00\x00\x00\x00mif1miafavis";
+        let mif1_only = b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1miaf";
+        assert_eq!(
+            image_kind(mif1_with_avif),
+            Some(ImageKind {
+                extension: "avif",
+                mime_type: "image/avif",
+            })
+        );
+        assert_eq!(
+            image_kind(mif1_with_avis),
+            Some(ImageKind {
+                extension: "avif",
+                mime_type: "image/avif",
+            })
+        );
+        assert_eq!(image_kind(mif1_only), None);
     }
 }
