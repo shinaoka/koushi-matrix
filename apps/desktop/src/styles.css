@@ -198,7 +198,7 @@
   --receipt-avatar-size: 18px;
   --receipt-avatar-overlap: -5px;
   --receipt-avatar-border-width: 2px;
-  --receipt-avatar-font-size: 10px;
+  --receipt-avatar-font-size: max(var(--avatar-initial-min), calc(var(--receipt-avatar-size) * var(--avatar-initial-scale)));
   --receipt-overflow-min-inline-size: 22px;
   --receipt-overflow-padding-inline: 4px;
   --receipt-tooltip-z-index: 20;
@@ -1657,7 +1657,7 @@ button:disabled {
   -webkit-line-clamp: 4;
   color: var(--avatar-contrast);
   font-size: clamp(5px, calc(52px / var(--avatar-label-length)), 10px);
-  font-weight: 850;
+  font-weight: var(--avatar-initial-weight);
   line-height: 0.9;
   overflow-wrap: anywhere;
   text-align: center;
@@ -1769,7 +1769,7 @@ button:disabled {
   overflow: hidden;
   border-radius: 50%;
   color: var(--avatar-contrast);
-  font-size: 15px;
+  font-size: max(var(--avatar-initial-min), calc((var(--workspace-control-size) - 8px) * var(--avatar-initial-scale)));
   font-weight: var(--avatar-initial-weight);
 }
 
@@ -5178,7 +5178,7 @@ button.reply-quote-thumbnail:focus-visible {
   color: var(--brand-contrast);
   background: var(--brand);
   font-size: var(--receipt-avatar-font-size);
-  font-weight: 800;
+  font-weight: var(--avatar-initial-weight);
   line-height: 1;
 }
 
@@ -6223,6 +6223,9 @@ mark {
   height: 8px;
   flex: 0 0 auto;
   border-radius: 50%;
+  /* .avatar-cN binds --avatar-contrast to a high-contrast hue on --surface,
+     whereas --avatar-N itself is a pale/near-black avatar fill. */
+  background: var(--avatar-contrast);
 }
 
 .composer-notice {
@@ -10270,6 +10273,8 @@ kbd {
   block-size: 36px;
   overflow: hidden;
   border-radius: 8px;
+  font-size: max(var(--avatar-initial-min), calc(36px * var(--avatar-initial-scale)));
+  font-weight: var(--avatar-initial-weight);
 }
 
 .settings-property-avatar img,
@@ -11114,7 +11119,7 @@ kbd {
   }
 
   .rail-account-avatar {
-    font-size: 13px;
+    font-size: max(var(--avatar-initial-min), calc((var(--workspace-control-size-compact) - 8px) * var(--avatar-initial-scale)));
   }
 
   .workspace-rail-separator {
@@ -11745,7 +11750,7 @@ kbd {
   overflow-wrap: anywhere;
 }
 .settings-account-owner { display: flex; align-items: center; gap: 7px; color: var(--text-muted); font-size: 11px; }
-.settings-account-owner-avatar { display: grid; flex: 0 0 24px; place-items: center; inline-size: 24px; block-size: 24px; overflow: hidden; border-radius: 50%; font-weight: 700; }
+.settings-account-owner-avatar { display: grid; flex: 0 0 24px; place-items: center; inline-size: 24px; block-size: 24px; overflow: hidden; border-radius: 50%; font-size: max(var(--avatar-initial-min), calc(24px * var(--avatar-initial-scale))); font-weight: var(--avatar-initial-weight); }
 .settings-account-owner-avatar img { inline-size: 100%; block-size: 100%; object-fit: cover; }
 .settings-category-list button[aria-selected="true"] { background: var(--brand-weak); color: var(--brand); font-weight: 700; }
 .settings-category-list button:hover { background: var(--surface-hover); }

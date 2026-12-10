@@ -162,6 +162,9 @@ describe("styles.css token system", () => {
       // on a pale tint.
       expect(block).toContain(`--avatar-contrast: var(--avatar-${index}-text);`);
     }
+    const dotBlock = selectorBlock(".composer-sending-as-dot");
+    expect(dotBlock).toContain("background: var(--avatar-contrast);");
+    expect(css.indexOf(".composer-sending-as-dot {")).toBeGreaterThan(css.indexOf(".avatar-c8 {"));
   });
 
   test("sizes every avatar initial as one fraction of its circle", () => {
@@ -171,6 +174,7 @@ describe("styles.css token system", () => {
     for (const selector of [
       ".account-tab-avatar",
       ".workspace-button-avatar",
+      ".rail-account-avatar",
       ".room-avatar",
       ".channel-avatar",
       ".activity-row-avatar",
@@ -181,20 +185,40 @@ describe("styles.css token system", () => {
       ".space-members-avatar",
       ".profile-large-avatar",
       ".profile-settings-avatar",
+      ".settings-account-owner-avatar",
+      ".settings-property-avatar",
       ".account-switcher-avatar",
       ".mention-option-avatar"
     ]) {
-      const block = selectorBlock(selector);
-      expect(block, selector).not.toMatch(/font-size:\s*\d+px;/);
-      expect(block, selector).not.toMatch(/font-weight:\s*\d+;/);
-      expect(block, selector).toContain("font-weight: var(--avatar-initial-weight);");
+      const blocks = [...css.matchAll(new RegExp(`${escapeRegExp(selector)}\\s*\\{(?<body>[^}]*)\\}`, "g"))];
+      expect(blocks.length, selector).toBeGreaterThan(0);
+      for (const match of blocks) {
+        const block = match.groups?.body ?? "";
+        expect(block, selector).not.toMatch(/font-size:\s*\d+px;/);
+        expect(block, selector).not.toMatch(/font-weight:\s*\d+;/);
+      }
+      expect(blocks[0].groups?.body ?? "", selector).toMatch(/font-size:\s*(?:max|calc|var)\(/);
+      expect(blocks[0].groups?.body ?? "", selector).toContain("font-weight: var(--avatar-initial-weight);");
     }
+    for (const [pattern, label] of [
+      [/\.invite-row-icon,\s*\.invite-preview-icon/, "invite avatars"],
+      [/\.receipt-reader-avatar,\s*\.receipt-overflow/, "receipt avatars"]
+    ] as const) {
+      const block = groupedSelectorBlock(pattern, label);
+      expect(block, label).not.toMatch(/font-size:\s*\d+px;/);
+      expect(block, label).not.toMatch(/font-weight:\s*\d+;/);
+      expect(block, label).toContain("font-weight: var(--avatar-initial-weight);");
+    }
+    const compactLabelBlock = selectorBlock(".avatar-fallback.compact-label");
+    expect(compactLabelBlock).not.toMatch(/font-weight:\s*\d+;/);
+    expect(compactLabelBlock).toContain("font-weight: var(--avatar-initial-weight);");
     for (const token of [
       "--room-avatar-font-size",
       "--message-avatar-font-size",
       "--avatar-compact-font-size",
       "--directory-avatar-font-size",
-      "--directory-avatar-compact-font-size"
+      "--directory-avatar-compact-font-size",
+      "--receipt-avatar-font-size"
     ]) {
       expect(css, token).toMatch(
         new RegExp(`${escapeRegExp(token)}:[^;]*var\\(--avatar-initial-scale\\)`)
@@ -591,10 +615,13 @@ describe("styles.css token system", () => {
       };
       expect(ratio(token("--brand-contrast"), token("--unread"))).toBeGreaterThanOrEqual(4.5);
       // Each tinted letter avatar pairs its pale fill with its own dark initial.
+      // The composer's sending-as dot uses --avatar-contrast directly against --surface.
       for (let i = 1; i <= 8; i += 1) {
         expect(ratio(token(`--avatar-${i}-text`), token(`--avatar-${i}`)), `--avatar-${i}`).toBeGreaterThanOrEqual(4.5);
+        expect(ratio(token(`--avatar-${i}-text`), token("--surface")), `dot --avatar-${i}-text`).toBeGreaterThanOrEqual(4.5);
       }
       expect(ratio(token("--avatar-contrast"), token("--avatar-8"))).toBeGreaterThanOrEqual(4.5);
+      expect(ratio(token("--avatar-contrast"), token("--surface"))).toBeGreaterThanOrEqual(4.5);
     }
   });
 
