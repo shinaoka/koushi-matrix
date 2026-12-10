@@ -2412,7 +2412,9 @@ export function checkCoreTimelineSyncStartedRebuild() {
   if (!run?.includes("self.handle_sync_started(room_list_service, core_generation)")) failures.push(sourceContractFailure(rule, "SyncStarted is not routed by the manager"));
   for (const marker of ["self.room_list_service = Some(room_list_service.clone());", "self.subscribe_existing_timeline_rooms(&room_list_service)", "rebuild_existing_room_timelines_after_sync_started"]) if (!started?.includes(marker)) failures.push(sourceContractFailure(rule, `SyncStarted handler lacks ${marker}`));
   for (const marker of ["session_subscribed_rooms", "reconcile_room_subscriptions_with_generation"]) if (!timelineSource("residency.rs").includes(marker)) failures.push(sourceContractFailure(rule, `residency lacks ${marker}`));
-  if (!rebuild?.includes("matches!(key.kind, TimelineKind::Room { .. })")) failures.push(sourceContractFailure(rule, "SyncStarted rebuild is not room-only"));
+  // #2376: open threads are rebuilt with their rooms, so a reply decryptable
+  // after the handoff refreshes in the open thread as in the room preview.
+  if (!rebuild?.includes("TimelineKind::Room { .. } | TimelineKind::Thread { .. }")) failures.push(sourceContractFailure(rule, "SyncStarted rebuild is not limited to open rooms and threads"));
   if (rebuild?.includes("self.timelines.remove(&key);")) failures.push(sourceContractFailure(rule, "SyncStarted rebuild drops the existing actor before replacement"));
   if (!rebuild?.includes("replace_existing_room_timeline_after_sync_started")) failures.push(sourceContractFailure(rule, "SyncStarted rebuild lacks replacement swap"));
   if (!manager.includes("handle_sync_started")) failures.push(sourceContractFailure(rule, "manager source lacks SyncStarted handling"));
