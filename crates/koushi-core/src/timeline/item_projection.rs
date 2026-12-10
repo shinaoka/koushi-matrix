@@ -10,8 +10,9 @@ use koushi_state::UserProfile;
 use koushi_state::{
     AppAction, AttachmentKind, AvatarImage, AvatarThumbnailState, ComposerDocument,
     ComposerFormattingOptions, ComposerInline, LiveEventReceiptSummaryUpdate, LiveEventReceipts,
-    LiveReadReceipt, MentionIntent, MentionTarget, ReceiptScope, ReplyQuote, ReplyQuoteCodeBlock,
-    ReplyQuoteFormattedBody, ReplyQuoteMedia, ReplyQuoteMediaKind, ReplyQuoteState,
+    LiveReadReceipt, MentionIntent, MentionTarget, ProfileResolutionInput, ReceiptScope,
+    ReplyQuote, ReplyQuoteCodeBlock, ReplyQuoteFormattedBody, ReplyQuoteMedia, ReplyQuoteMediaKind,
+    ReplyQuoteState, resolve_people_label,
 };
 
 use matrix_sdk::attachment::{
@@ -1727,13 +1728,16 @@ fn profile_actions(profiles: Vec<MatrixUserProfile>) -> Vec<UserProfile> {
     profiles
         .into_iter()
         .map(|profile| {
-            let display_label = profile
-                .display_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|label| !label.is_empty())
-                .unwrap_or("Unknown user")
-                .to_owned();
+            let display_label = resolve_people_label(ProfileResolutionInput {
+                user_id: Some(profile.user_id.as_str()),
+                local_alias: None,
+                relevant_room_label: None,
+                space_room_label: None,
+                payload_label: profile.display_name.as_deref(),
+                cached_label: None,
+                local_homeserver_label: None,
+            })
+            .label;
             UserProfile {
                 user_id: profile.user_id,
                 display_name: profile.display_name,

@@ -23,6 +23,7 @@ fn ready_state() -> AppState {
 #[test]
 fn relevant_room_profile_precedes_global_profile_cache() {
     let resolved = resolve_people_label(ProfileResolutionInput {
+        user_id: None,
         local_alias: None,
         relevant_room_label: Some("Relevant room"),
         space_room_label: Some("Space room"),
@@ -37,6 +38,7 @@ fn relevant_room_profile_precedes_global_profile_cache() {
 #[test]
 fn global_profile_cache_prevents_unknown_when_payload_label_is_missing() {
     let resolved = resolve_people_label(ProfileResolutionInput {
+        user_id: None,
         local_alias: None,
         relevant_room_label: None,
         space_room_label: None,
@@ -51,6 +53,7 @@ fn global_profile_cache_prevents_unknown_when_payload_label_is_missing() {
 #[test]
 fn local_alias_precedes_relevant_room_and_payload_labels() {
     let resolved = resolve_people_label(ProfileResolutionInput {
+        user_id: None,
         local_alias: Some("Private alias"),
         relevant_room_label: Some("Room name"),
         space_room_label: Some("Space name"),
@@ -63,8 +66,51 @@ fn local_alias_precedes_relevant_room_and_payload_labels() {
 }
 
 #[test]
+fn account_name_labels_a_person_without_any_display_name() {
+    let resolved = resolve_people_label(ProfileResolutionInput {
+        user_id: Some("@frank:example.invalid"),
+        local_alias: None,
+        relevant_room_label: None,
+        space_room_label: None,
+        payload_label: None,
+        cached_label: None,
+        local_homeserver_label: None,
+    });
+    assert_eq!(resolved.label, "frank");
+    assert_eq!(resolved.source, ProfileResolutionSource::AccountName);
+}
+
+#[test]
+fn account_name_fallback_keeps_the_alias_rule_and_the_unresolved_token() {
+    let aliased = resolve_people_label(ProfileResolutionInput {
+        user_id: Some("@frank:example.invalid"),
+        local_alias: Some("Private alias"),
+        relevant_room_label: None,
+        space_room_label: None,
+        payload_label: None,
+        cached_label: None,
+        local_homeserver_label: None,
+    });
+    assert_eq!(aliased.label, "Private alias");
+    assert_eq!(aliased.source, ProfileResolutionSource::LocalAlias);
+
+    let unusable_id = resolve_people_label(ProfileResolutionInput {
+        user_id: Some("@frank"),
+        local_alias: None,
+        relevant_room_label: None,
+        space_room_label: None,
+        payload_label: None,
+        cached_label: None,
+        local_homeserver_label: None,
+    });
+    assert_eq!(unusable_id.label, "Unknown user");
+    assert_eq!(unusable_id.source, ProfileResolutionSource::Unresolved);
+}
+
+#[test]
 fn profile_resolution_debug_redacts_inputs_and_results() {
     let input = ProfileResolutionInput {
+        user_id: None,
         local_alias: Some("Private alias"),
         relevant_room_label: Some("Room label"),
         space_room_label: Some("Space label"),
@@ -1050,7 +1096,7 @@ fn profile_cache_updates_existing_receipt_after_space_child_observation() {
             [0]
         .display_name
         .as_deref(),
-        Some("Unknown user")
+        Some("child")
     );
 
     reduce(

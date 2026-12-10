@@ -4,9 +4,11 @@ use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
 use tokio::sync::{broadcast, mpsc};
 
-use koushi_state::RoomMentionPermission;
+use koushi_state::{ComposerDocument, ComposerInline, MentionTarget, RoomMentionPermission};
+use matrix_sdk::ruma::events::room::message::MessageType;
 
 use super::{MentionMemberInput, project_candidates};
+use crate::timeline::composer::build_room_message_content_from_composer_document;
 use crate::{
     RequestId, RuntimeConnectionId,
     room::{RoomActor, RoomMessage},
@@ -112,15 +114,15 @@ fn alias_changes_the_label_and_terms_without_changing_eligibility() {
 }
 
 #[test]
-fn missing_friendly_label_remains_none_and_user_id_stays_identity_only() {
+fn missing_friendly_label_falls_back_to_the_account_name() {
     let projection = project_candidates(
         "unknown",
         vec![member("@unknown:test", None, None, None)],
         RoomMentionPermission::Denied,
     );
     let candidate = &projection.candidates[0];
-    assert_eq!(candidate.display_label, None);
-    assert_eq!(candidate.original_display_label, None);
+    assert_eq!(candidate.display_label.as_deref(), Some("unknown"));
+    assert_eq!(candidate.original_display_label.as_deref(), Some("unknown"));
     assert_eq!(candidate.user_id, "@unknown:test");
 }
 
@@ -529,5 +531,41 @@ fn membership_priority_applies_within_match_tiers_and_preserves_collation() {
     assert_eq!(
         projection.candidates[1].membership,
         MentionCandidateMembership::Joined
+    );
+}
+
+#[test]
+fn account_name_survives_from_candidate_to_sent_mention_text() {
+    let projection = project_candidates(
+        "frank",
+        vec![member("@frank:example.invalid", None, None, None)],
+        RoomMentionPermission::Denied,
+    );
+    let candidate = &projection.candidates[0];
+    let label = candidate
+        .display_label
+        .clone()
+        .unwrap_or_else(|| "Unknown user".to_owned());
+    assert_eq!(label, "frank", "autocomplete must show the account name");
+
+    let content = build_room_message_content_from_composer_document(ComposerDocument::new(vec![
+        ComposerInline::Mention {
+            target: MentionTarget::User {
+                user_id: candidate.user_id.clone(),
+                display_label: label.clone(),
+            },
+            display_label: label,
+        },
+    ]))
+    .expect("content");
+    let MessageType::Text(text) = &content.msgtype else {
+        panic!("expected text content")
+    };
+    assert_eq!(text.body, "@frank");
+    assert_eq!(
+        text.formatted
+            .as_ref()
+            .map(|formatted| formatted.body.as_str()),
+        Some("<a href=\"https://matrix.to/#/%40frank%3Aexample.invalid\">@frank</a>")
     );
 }

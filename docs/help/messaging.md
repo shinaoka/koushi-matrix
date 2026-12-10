@@ -24,7 +24,10 @@ the colon, so `@builder-bot:example.com` appears as `builder-bot` — never as a
 blank line or a raw `@user:server` ID. A name you set as an alias for that
 person takes precedence over the account name. Select the name to open the
 person's profile, which shows the full Matrix ID. The same rule names people in
-a reply quote, a thread summary, the Threads list, and a notification.
+a reply quote, a thread summary, the Threads list, a notification, a message's
+reader list, **Pinned messages**, **Room info → Files**, **Activity**, a Space's
+member list, and the @-mention suggestions: accepting a suggestion for such a
+person inserts and sends `@builder-bot`, never `@Unknown user`.
 
 ## Format a message
 

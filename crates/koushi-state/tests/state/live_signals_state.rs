@@ -231,3 +231,28 @@ fn room_member_profile(user_id: &str, display_name: Option<&str>) -> koushi_stat
         avatar: None,
     }
 }
+
+// ---------------------------------------------------------------------------
+// 7. A reader without any display name is named by their account name.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn reader_without_display_name_is_named_by_account_name() {
+    let summary = signals_for(
+        vec![LiveReadReceipt {
+            user_id: "@frank:localhost".to_owned(),
+            display_name: None,
+            original_display_label: String::new(),
+            avatar: None,
+            timestamp_ms: Some(100),
+        }],
+        None,
+    );
+
+    assert_eq!(summary.readers.len(), 1);
+    assert_eq!(
+        summary.readers[0].display_name.as_deref(),
+        Some("frank"),
+        "a reader with no display name must be named by their Matrix account name"
+    );
+}
