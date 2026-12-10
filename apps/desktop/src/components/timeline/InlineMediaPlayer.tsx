@@ -21,15 +21,22 @@ function revokeTrackedObjectUrl(ref: { current: string | null }): void {
  *
  * Linux WebKitGTK's media stack refuses custom URI schemes such as
  * `koushi-media:`, so the bytes come over IPC and are wrapped in a Blob. The
- * object URL is revoked when the source changes, when decoding fails, or when
- * the player unmounts. A file above the backend's cap loads no player and says
- * so; the card's save tile stays available.
+ * object URL is revoked when the source changes or the player unmounts. A file
+ * above the backend's cap loads no player and says so; the card's save tile
+ * stays available.
+ *
+ * Audio preloads the whole blob (`preload="auto"`): under `preload="metadata"`
+ * WebKitGTK reads only the head of a `blob:` source, so an Ogg file (duration in
+ * its last page) reports 0 and the native controls spin until playback nears the
+ * end. Video keeps `preload="metadata"`: WebM and MP4 (moov first or last)
+ * report their duration from it, and `auto` would buffer up to the 64 MiB cap
+ * per mounted video.
  *
  * #2350: WebKitGTK plays only the codecs its GStreamer plugins provide, so an
  * H.264 MP4 can fail on Linux while the same room plays a WebM file. A decode
  * or unsupported-source failure replaces the player with a catalog message
  * instead of leaving the native controls in their silent error state; the
- * card's save/open action stays available. Other failures keep the player.
+ * card's save/open action stays available. Other failures keep the player
  */
 export function InlineMediaPlayer({
   kind,
@@ -109,7 +116,7 @@ export function InlineMediaPlayer({
       className="message-media-audio-player"
       src={state.url}
       controls
-      preload="metadata"
+      preload="auto"
       aria-label={t("timeline.mediaAudioPlayer", { filename })}
       onError={onMediaError}
     />
