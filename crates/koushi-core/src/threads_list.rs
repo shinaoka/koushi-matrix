@@ -527,7 +527,6 @@ impl ThreadRootProjectionService {
             if record.retired {
                 return;
             }
-            record.sdk_latest_reply = aggregate.latest_event_id.clone();
             record.root_item = Some(item.clone());
             if aggregate.reply_count < effective_aggregate(record).reply_count {
                 // Bundled roots are provisional: an edit can expose its
@@ -535,6 +534,12 @@ impl ThreadRootProjectionService {
                 // independently matching event-cache aggregate may roll the
                 // accepted projection backward.
                 record.pending_rollback = Some(aggregate);
+            } else if merge_sdk_aggregate(&record.aggregate, &aggregate).latest_event_id
+                == aggregate.latest_event_id
+            {
+                // An older bundled summary must not regress the SDK's latest
+                // reply below the accepted aggregate.
+                record.sdk_latest_reply = aggregate.latest_event_id;
             }
             if matches!(record.attempt, ThreadRootProjectionAttempt::Pending) {
                 record.attempt = ThreadRootProjectionAttempt::Canonical;
@@ -1294,9 +1299,7 @@ fn merge_aggregate(
     candidate: AuthoritativeThreadAggregate,
     force_disappearance: bool,
 ) -> &'static str {
-    record
-        .sdk_latest_reply
-        .clone_from(&candidate.latest_event_id);
+    let candidate_latest_event_id = candidate.latest_event_id.clone();
     let rollback_confirmed = record.pending_rollback.take().is_some_and(|pending| {
         pending.reply_count == candidate.reply_count
             && pending.latest_event_id == candidate.latest_event_id
@@ -1356,6 +1359,11 @@ fn merge_aggregate(
     } else {
         merge_sdk_aggregate(&record.aggregate, &candidate)
     };
+    // The SDK's latest reply follows the merged SDK aggregate, before any live
+    // floor. A stale or empty refresh that the merge rejected keeps it.
+    if force || aggregate.latest_event_id == candidate_latest_event_id {
+        record.sdk_latest_reply = candidate_latest_event_id;
+    }
     if let Some(floor) = floor {
         if force {
             // An explicit redaction/removal restores the exact SDK aggregate,
