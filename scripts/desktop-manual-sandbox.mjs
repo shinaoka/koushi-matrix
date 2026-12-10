@@ -12,7 +12,7 @@
 // files under the ignored root directory.
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -22,6 +22,7 @@ import {
   freePort,
   inviteUser,
   joinRoom,
+  minimalEnvironment,
   registerUser,
   sendRoomMessage,
   startHomeserver,
@@ -95,11 +96,19 @@ export function parseArgs(argv) {
   const options = { command, root: defaultRoot, media: true, binary: null };
   for (const arg of rest) {
     if (arg.startsWith("--root=")) {
-      options.root = resolve(arg.slice("--root=".length));
+      const value = arg.slice("--root=".length);
+      if (!value) {
+        throw new Error(`--root requires a path\n${usage}`);
+      }
+      options.root = resolve(value);
     } else if (command === "serve" && arg === "--no-media") {
       options.media = false;
     } else if (command === "launch" && arg.startsWith("--binary=")) {
-      options.binary = resolve(arg.slice("--binary=".length));
+      const value = arg.slice("--binary=".length);
+      if (!value) {
+        throw new Error(`--binary requires a path\n${usage}`);
+      }
+      options.binary = resolve(value);
     } else {
       throw new Error(`unknown argument for ${command}\n${usage}`);
     }
@@ -110,15 +119,17 @@ export function parseArgs(argv) {
   return options;
 }
 
+const secretEnvPattern = /(?:TOKEN|PASSWORD|SECRET|PRIVATE|CREDENTIAL|API[_-]?KEY|DSN|_KEY$)/i;
+
 /**
- * The app inherits the caller's desktop session (display, audio, D-Bus) but no
- * inherited KOUSHI_* switch: the profile, keychain, and login all come from the
- * sandbox so the user's own saved sessions are never read or written.
+ * The app inherits the caller's desktop session (display, audio, D-Bus) without
+ * inherited KOUSHI_* switches or secret-like environment variables: profile,
+ * keychain, and login all come from the sandbox.
  */
 export function launchEnvironment(baseEnv, profileDir, loginPipe) {
   const env = {};
   for (const [key, value] of Object.entries(baseEnv)) {
-    if (!key.startsWith("KOUSHI_") && !key.startsWith("VITE_KOUSHI_")) {
+    if (!key.startsWith("KOUSHI_") && !key.startsWith("VITE_KOUSHI_") && !secretEnvPattern.test(key)) {
       env[key] = value;
     }
   }
@@ -133,8 +144,9 @@ export function launchEnvironment(baseEnv, profileDir, loginPipe) {
   };
 }
 
-function writePrivateJson(path, value) {
+export function writePrivateJson(path, value) {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  chmodSync(path, 0o600);
 }
 
 function randomSecret() {
@@ -142,7 +154,7 @@ function randomSecret() {
 }
 
 function generateMedia(mediaDir) {
-  if (spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status !== 0) {
+  if (spawnSync("ffmpeg", ["-version"], { env: minimalEnvironment(), stdio: "ignore" }).status !== 0) {
     console.log("manual_sandbox_media=skipped reason=ffmpeg_missing");
     return [];
   }
@@ -151,6 +163,7 @@ function generateMedia(mediaDir) {
   for (const item of mediaPlan) {
     const path = join(mediaDir, item.file);
     const result = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", ...item.args, path], {
+      env: minimalEnvironment(),
       stdio: "ignore"
     });
     if (result.status === 0 && existsSync(path)) {
@@ -194,10 +207,59 @@ async function uploadAndSend(homeserver, accessToken, roomId, item, transactionI
   }
 }
 
+export async function runWithChildGuards({
+  root,
+  child,
+  setup,
+  stopChild = stopProcess,
+  exit = process.exit,
+  signals = process
+}) {
+  const statePath = join(root, "state.json");
+  let stopping = false;
+  const onChildExit = () => {
+    if (stopping) {
+      return;
+    }
+    console.log("manual_sandbox_server=exited");
+    rmSync(statePath, { force: true });
+    exit(1);
+  };
+  const stop = async (code) => {
+    if (stopping) {
+      return;
+    }
+    stopping = true;
+    child.off("exit", onChildExit);
+    rmSync(statePath, { force: true });
+    await stopChild(child);
+    exit(code);
+  };
+  const onSigint = () => void stop(0);
+  const onSigterm = () => void stop(0);
+  signals.once("SIGINT", onSigint);
+  signals.once("SIGTERM", onSigterm);
+  child.once("exit", onChildExit);
+  try {
+    await setup();
+  } catch (error) {
+    stopping = true;
+    signals.off("SIGINT", onSigint);
+    signals.off("SIGTERM", onSigterm);
+    child.off("exit", onChildExit);
+    rmSync(statePath, { force: true });
+    await stopChild(child);
+    throw error;
+  }
+  return { stop };
+}
+
 async function serve({ root, media }) {
   checkInstalledHomeserver("tuwunel");
+  rmSync(join(root, "state.json"), { force: true });
   rmSync(join(root, "server"), { recursive: true, force: true });
   rmSync(join(root, "profiles"), { recursive: true, force: true });
+  rmSync(join(root, "media"), { recursive: true, force: true });
   const serverDir = join(root, "server");
   mkdirSync(serverDir, { recursive: true });
 
@@ -207,34 +269,29 @@ async function serve({ root, media }) {
   const logPath = join(serverDir, "tuwunel.log");
   writeFileSync(configPath, tuwunelConfig({ serverName: "localhost", port, dataDir: join(serverDir, "db") }));
   const child = startHomeserver("tuwunel", configPath, logPath);
-  const stop = async (code) => {
-    rmSync(join(root, "state.json"), { force: true });
-    await stopProcess(child);
-    process.exit(code);
-  };
-  process.once("SIGINT", () => void stop(0));
-  process.once("SIGTERM", () => void stop(0));
-  child.once("exit", () => {
-    console.log("manual_sandbox_server=exited");
-    rmSync(join(root, "state.json"), { force: true });
-    process.exit(1);
-  });
-  await waitForHomeserver(homeserver, child, 30000, logPath);
+  let items = [];
+  await runWithChildGuards({
+    root,
+    child,
+    setup: async () => {
+      await waitForHomeserver(homeserver, child, 30000, logPath);
 
-  const sender = await registerUser(homeserver, `sender-${randomBytes(3).toString("hex")}`, randomSecret());
-  const room = await createRoom(homeserver, sender.access_token, { name: roomName, preset: "private_chat" });
-  await sendRoomMessage(homeserver, sender.access_token, room.room_id, "Synthetic sandbox message.", "sandbox-text-1");
-  const items = media ? generateMedia(join(root, "media")) : [];
-  let transaction = 0;
-  for (const item of items) {
-    transaction += 1;
-    await uploadAndSend(homeserver, sender.access_token, room.room_id, item, `sandbox-media-${transaction}`);
-  }
+      const sender = await registerUser(homeserver, `sender-${randomBytes(3).toString("hex")}`, randomSecret());
+      const room = await createRoom(homeserver, sender.access_token, { name: roomName, preset: "private_chat" });
+      await sendRoomMessage(homeserver, sender.access_token, room.room_id, "Synthetic sandbox message.", "sandbox-text-1");
+      items = media ? generateMedia(join(root, "media")) : [];
+      let transaction = 0;
+      for (const item of items) {
+        transaction += 1;
+        await uploadAndSend(homeserver, sender.access_token, room.room_id, item, `sandbox-media-${transaction}`);
+      }
 
-  writePrivateJson(join(root, "state.json"), {
-    homeserver,
-    senderAccessToken: sender.access_token,
-    roomIds: [room.room_id]
+      writePrivateJson(join(root, "state.json"), {
+        homeserver,
+        senderAccessToken: sender.access_token,
+        roomIds: [room.room_id]
+      });
+    }
   });
   console.log(`manual_sandbox_ready homeserver=${homeserver} rooms=1 media=${items.length}`);
   console.log("manual_sandbox_hint=run launch --binary=PATH in another shell; Ctrl-C stops the server");
@@ -274,7 +331,13 @@ async function launch({ root, binary }) {
   // A release build ignores the login pipe; sign in by hand from this file.
   writePrivateJson(join(profileDir, "login.json"), credentials);
   const loginPipe = join(profileDir, "qa-login.pipe");
-  spawnSync("mkfifo", [loginPipe], { stdio: "ignore" });
+  const fifo = spawnSync("mkfifo", ["-m", "600", loginPipe], {
+    env: minimalEnvironment(),
+    stdio: "ignore"
+  });
+  if (fifo.status !== 0) {
+    throw new Error("failed to create sandbox login FIFO");
+  }
 
   const logFd = openSync(join(profileDir, "app.log"), "a");
   const app = spawn(binary, [], {
