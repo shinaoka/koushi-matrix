@@ -2167,9 +2167,10 @@ impl TimelineManagerActor {
 /// The newest canonical item a settled viewport can claim the user
 /// read, together with its navigation index.
 ///
-/// A room receipt acknowledges visible main content. When the live edge is a
-/// reply, the latest main event must itself be in the reported viewport.
-/// A thread pane acknowledges its own latest visible event.
+/// A room receipt acknowledges visible main content: the latest displayed main
+/// conversation event must itself be in the reported viewport. Thread replies
+/// after it may extend below the viewport, so they cannot stall main read
+/// progress. A thread pane acknowledges its own latest visible event.
 fn viewed_boundary_target<'a>(
     kind: &TimelineKind,
     navigation_items: &'a [TimelineItem],
@@ -2178,22 +2179,23 @@ fn viewed_boundary_target<'a>(
     first_visible_event_id: Option<&str>,
 ) -> Option<(usize, &'a TimelineItem)> {
     if matches!(kind, TimelineKind::Room { .. }) {
-        let last = display_items
+        let main = display_items
             .iter()
-            .rposition(is_attention_eligible_event)?;
-        if timeline_item_event_id(&display_items[last]) != Some(last_visible_event_id) {
-            return None;
-        }
-        let first = match first_visible_event_id {
-            Some(id) => display_items[..=last]
+            .rposition(|row| row.thread_root.is_none() && is_attention_eligible_event(row))?;
+        let row_index = |id: &str| {
+            display_items
                 .iter()
-                .position(|row| timeline_item_event_id(row) == Some(id))?,
+                .position(|row| timeline_item_event_id(row) == Some(id))
+        };
+        let last = row_index(last_visible_event_id)?;
+        let first = match first_visible_event_id {
+            Some(id) => row_index(id)?,
             None => last,
         };
-        let row = display_items[first..=last]
-            .iter()
-            .rfind(|row| row.thread_root.is_none() && is_attention_eligible_event(row))?;
-        let id = timeline_item_event_id(row)?;
+        if !(first..=last).contains(&main) {
+            return None;
+        }
+        let id = timeline_item_event_id(&display_items[main])?;
         return navigation_items.iter().enumerate().rfind(|(_, item)| {
             timeline_item_event_id(item) == Some(id)
                 && item.thread_root.is_none()
@@ -2213,11 +2215,17 @@ fn viewed_boundary_target<'a>(
 
 impl TimelineActor {
     pub(super) fn observe_local_viewed_boundary(&mut self) -> Option<ReadTarget> {
-        if !matches!(
-            self.key.kind,
-            TimelineKind::Room { .. } | TimelineKind::Thread { .. }
-        ) || !self.viewport_observation.at_bottom
-        {
+        // A room's latest main event can sit above a viewport-filling tail of
+        // thread replies, so a room needs only a window that reaches the live
+        // end; a thread pane reads its own last event at the bottom.
+        let settled = match &self.key.kind {
+            TimelineKind::Room { .. } => self
+                .display_projection
+                .window_reaches_live_end(self.navigation_items.len()),
+            TimelineKind::Thread { .. } => self.viewport_observation.at_bottom,
+            _ => false,
+        };
+        if !settled {
             return None;
         }
         let last_visible_event_id = self.viewport_observation.last_visible_event_id.as_deref()?;

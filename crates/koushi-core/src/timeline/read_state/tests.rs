@@ -3253,8 +3253,34 @@ fn room_viewport_at_a_reply_tail_reads_only_visible_main_content() {
     assert_eq!(target(Some("$main:test"), "$reply:test"), Some(0));
     assert_eq!(target(Some("$reply:test"), "$reply:test"), None);
     assert_eq!(target(None, "$reply:test"), None);
-    assert_eq!(target(Some("$main:test"), "$main:test"), None);
+    // The latest main event is in view; the reply below it may be off-screen.
+    assert_eq!(target(Some("$main:test"), "$main:test"), Some(0));
     assert_eq!(target(Some("$stale:test"), "$reply:test"), None);
+}
+
+/// A viewport-filling tail of thread replies after an unread main message must
+/// not stall the room's main read progress: at the bottom only replies are in
+/// view, and scrolled up the main message is in view above the tail.
+#[test]
+fn room_main_read_advances_above_a_viewport_filling_reply_tail() {
+    let older = timeline_item("$older:test", Some("older"), "@other:test", false);
+    let main = timeline_item("$main:test", Some("main"), "@other:test", false);
+    let mut rows = vec![older, main];
+    for n in 0..15 {
+        let mut reply = timeline_item(&format!("$r{n}:test"), Some("reply"), "@other:test", false);
+        reply.thread_root = Some("$main:test".to_owned());
+        rows.push(reply);
+    }
+    let target = |first, last| {
+        viewed_boundary_target(&room_key().kind, &rows, &rows, last, first).map(|(index, _)| index)
+    };
+    // At the bottom only replies are visible: nothing main to read yet.
+    assert_eq!(target(Some("$r5:test"), "$r14:test"), None);
+    // Scrolled up, the latest main message is in view above the reply tail.
+    assert_eq!(target(Some("$older:test"), "$r3:test"), Some(1));
+    assert_eq!(target(Some("$main:test"), "$r9:test"), Some(1));
+    // An older main message alone never names the boundary.
+    assert_eq!(target(Some("$older:test"), "$older:test"), None);
 }
 
 #[test]

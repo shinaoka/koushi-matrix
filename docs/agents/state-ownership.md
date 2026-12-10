@@ -291,9 +291,10 @@ carry tokens and counts only. The full prohibited list is in
 ## Local viewed and server-confirmed read state
 
 `TimelineActor` owns the verified local viewed boundary for Room and Thread
-windows. It accepts only an at-bottom viewport observation of the final eligible
-visible row. In Room timelines each displayed event has its own identity; the boundary
-is the latest eligible displayed main conversation event. Thread replies after that event
+windows. A Thread window accepts only an at-bottom viewport observation of the final
+eligible visible row. In Room timelines each displayed event has its own identity; the
+boundary is the latest eligible displayed main conversation event, accepted once it is in
+a viewport of a window that reaches the live end. Thread replies after that event
 must not stall the main conversation's read progress. Thread timelines retain
 per-thread reading. In a Room, a separate settled-visibility observation can
 advance the receipt for the exact latest visible reply in its own thread.
