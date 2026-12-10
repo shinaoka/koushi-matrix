@@ -165,14 +165,16 @@ fn an_intent_without_an_outcome_is_described_once_and_never_hidden() {
 }
 
 #[test]
-fn rotation_gives_a_new_id_and_secret_and_the_old_ones_stop_working() {
+fn rotation_keeps_the_previous_secret_for_sixty_seconds_then_expires_it() {
     let dir = tempfile::tempdir().expect("dir");
     let first = store::ensure_credential(dir.path()).expect("credential");
     let old_secret = std::fs::read_to_string(store::secret_path(dir.path()))
         .expect("secret")
         .trim()
         .to_owned();
-    let (old, new) = store::rotate_credential(dir.path()).expect("rotate");
+    let t0 = 1_000_000;
+    let (old, new) =
+        store::rotate_credential_at(dir.path(), t0, store::ROTATION_OVERLAP_MS).expect("rotate");
     assert_eq!(old.as_deref(), Some(first.as_str()));
     assert_ne!(new, first);
     let new_secret = std::fs::read_to_string(store::secret_path(dir.path()))
@@ -180,12 +182,78 @@ fn rotation_gives_a_new_id_and_secret_and_the_old_ones_stop_working() {
         .trim()
         .to_owned();
     assert_ne!(new_secret, old_secret);
-    assert_eq!(store::authenticate(dir.path(), &first, &old_secret), None);
+    assert_eq!(store::current_id(dir.path()), Some(new.clone()));
+
+    // Inside the 60 s overlap window (inclusive up to t0 + 59_999 ms): both credentials work.
     assert_eq!(
-        store::authenticate(dir.path(), &new, &new_secret),
+        store::authenticate_at(dir.path(), &first, &old_secret, t0 + 59_999),
+        Some(first.clone())
+    );
+    assert!(store::is_credential_valid_at(
+        dir.path(),
+        &first,
+        t0 + 59_999
+    ));
+    assert_eq!(
+        store::authenticate_at(dir.path(), &new, &new_secret, t0 + 59_999),
         Some(new.clone())
     );
-    assert_eq!(store::current_id(dir.path()), Some(new));
+    assert!(!store::prune_expired_previous(dir.path(), t0 + 59_999).expect("prune"));
+
+    // At t0 + 60_000 ms the previous credential expires while the new one stays valid.
+    assert_eq!(
+        store::authenticate_at(dir.path(), &first, &old_secret, t0 + 60_000),
+        None
+    );
+    assert!(!store::is_credential_valid_at(
+        dir.path(),
+        &first,
+        t0 + 60_000
+    ));
+    assert_eq!(
+        store::authenticate_at(dir.path(), &new, &new_secret, t0 + 60_000),
+        Some(new.clone())
+    );
+    assert!(store::prune_expired_previous(dir.path(), t0 + 60_000).expect("prune"));
+}
+
+#[test]
+fn rate_limiter_keys_budget_per_credential_and_coalesces_refusals() {
+    use std::time::{Duration, Instant};
+
+    let limiter = serve::RateLimiter::new();
+    let t0 = Instant::now();
+    for _ in 0..60 {
+        assert_eq!(
+            limiter.check("dlg_a", t0),
+            serve::RateOutcome::Admitted {
+                coalesced_refusals: 0
+            }
+        );
+    }
+    // 61st and 62nd on the same credential are refused; only the first is audited immediately.
+    assert_eq!(
+        limiter.check("dlg_a", t0),
+        serve::RateOutcome::Refused { audit_now: true }
+    );
+    assert_eq!(
+        limiter.check("dlg_a", t0),
+        serve::RateOutcome::Refused { audit_now: false }
+    );
+    // A distinct credential has its own budget.
+    assert_eq!(
+        limiter.check("dlg_b", t0),
+        serve::RateOutcome::Admitted {
+            coalesced_refusals: 0
+        }
+    );
+    // Once the 60 s window expires, dlg_a is admitted again and reports the coalesced run.
+    assert_eq!(
+        limiter.check("dlg_a", t0 + Duration::from_secs(60)),
+        serve::RateOutcome::Admitted {
+            coalesced_refusals: 2
+        }
+    );
 }
 
 // ---- Stage 4: the view and the owner-only actions the settings page offers ----

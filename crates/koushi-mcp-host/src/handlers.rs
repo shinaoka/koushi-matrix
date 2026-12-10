@@ -451,16 +451,19 @@ async fn list_rooms(
     // The rooms of this very snapshot: a sign-out or lock while the approval
     // waited must not read as an account with no rooms (#1580).
     ready_account_key(&snapshot.session)?;
+    // D16 (#2191): a delegate profile lists only rooms its gate admits.
+    let gate = read_gate(shared, client, &account_id)?;
     let mut rooms: Vec<Value> = snapshot
         .rooms
         .iter()
         .filter(|room| {
-            (!unread_only
-                || room.unread_count > 0
-                || room.notification_count > 0
-                || room.highlight_count > 0
-                || room.thread_unread_count > 0
-                || room.marked_unread)
+            gate.as_ref().is_none_or(|gate| gate.permits(&room.room_id))
+                && (!unread_only
+                    || room.unread_count > 0
+                    || room.notification_count > 0
+                    || room.highlight_count > 0
+                    || room.thread_unread_count > 0
+                    || room.marked_unread)
                 && in_space.is_none_or(|space_id| {
                     room.parent_space_ids
                         .iter()
@@ -2378,7 +2381,7 @@ async fn wait_for_mentions(
         ));
     }
 
-    let page = feed.wait(cursor, timeout, limit).await.map_err(|rejection| {
+    let map_rejection = |rejection: koushi_core::mention_feed::CursorRejection| {
         WireError::with_reason(
             ErrorCode::ResyncRequired,
             rejection.reason(),
@@ -2388,7 +2391,52 @@ async fn wait_for_mentions(
                 rejection.explanation()
             ),
         )
-    })?;
+    };
+
+    // D16 (#2191): a delegate profile never surfaces mentions from rooms outside
+    // `owner ∩ delegate`, and keeps waiting over skipped rows until an admitted
+    // mention arrives or the timeout elapses. Non-delegate profiles are unchanged.
+    let gated = read_gate(shared, client, &account_id)?.is_some();
+    let page = if !gated {
+        feed.wait(cursor, timeout, limit)
+            .await
+            .map_err(map_rejection)?
+    } else {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut next_cursor: Option<String> = cursor.map(str::to_owned);
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let page = feed
+                .wait(next_cursor.as_deref(), left, limit)
+                .await
+                .map_err(map_rejection)?;
+            if page.entries.is_empty() {
+                break page;
+            }
+            let gate = read_gate(shared, client, &account_id)?;
+            let entries: Vec<_> = match gate {
+                Some(gate) => page
+                    .entries
+                    .into_iter()
+                    .filter(|entry| gate.permits(&entry.room_id))
+                    .collect(),
+                None => page.entries,
+            };
+            if !entries.is_empty() {
+                break koushi_core::mention_feed::MentionPage {
+                    entries,
+                    cursor: page.cursor,
+                };
+            }
+            if !feed.is_healthy() {
+                return Err(WireError::new(
+                    ErrorCode::AccountUnavailable,
+                    "the mention log could not be saved; mentions may have been missed",
+                ));
+            }
+            next_cursor = Some(page.cursor);
+        }
+    };
     // The wait can last a minute: the account can be signed out or locked, the
     // grant revoked, or the feed fail to save while it ran.
     account_connection(&shared.accounts, &account_id)?;

@@ -61,6 +61,8 @@ fn the_request_path_never_calls_a_profile_or_grant_writer() {
         "create_controller(",
         "revoke_controller(",
         "controller::create(",
+        // #2191: clearing a revocation tombstone is owner-only.
+        "clear_owner_tombstone(",
     ];
     // Read at run time: a compile-time path would record the checkout.
     let root = std::path::PathBuf::from(

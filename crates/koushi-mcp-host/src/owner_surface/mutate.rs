@@ -39,7 +39,7 @@ use crate::profiles::{self, DelegateSpec, ProfileError};
 use crate::subject::ProfileId;
 
 const MAX_LIST: usize = 64;
-const LABEL_CHARS: usize = 80;
+pub(super) const LABEL_CHARS: usize = 80;
 
 /// What a request does once the writer lock is released.
 enum After {
@@ -287,7 +287,7 @@ impl Ops {
     async fn enabled_scope(&self) -> Result<Scope, Refuse> {
         let data_dir = self.data_dir.clone();
         match tokio::task::spawn_blocking(move || store::load_scope(&data_dir)).await {
-            Ok(ScopeLoad::Ok(scope)) if scope.enabled => Ok(scope),
+            Ok(ScopeLoad::Ok(scope)) if scope.enabled => Ok(*scope),
             _ => Err(Refuse::policy(
                 "surface_off",
                 "the owner surface is not switched on",
@@ -531,6 +531,14 @@ impl Ops {
         let label = crate::consent::sanitize(p.label.trim(), LABEL_CHARS);
         if label.trim().is_empty() {
             return Err(Refuse::invalid("invalid_label", "the label is empty"));
+        }
+        // D17 (#2191): a label revoked by `profile/revoke` or the owner stays
+        // blocked until the owner explicitly clears its tombstone.
+        if scope.tombstones.contains_key(&label) {
+            return Err(Refuse::policy(
+                "label_revoked",
+                "a profile with this label was revoked; it stays blocked until the owner clears its tombstone",
+            ));
         }
         let loaded = self.load_profiles().await?;
         let senders = self.check_senders(
@@ -820,6 +828,24 @@ impl Ops {
         // Revoke is the emergency action: a line that cannot be written is
         // reported loudly, and the revoke still happens.
         journal.intent(false).await?;
+        // D17 (#2191): write the label tombstone before removing the profile
+        // row so the same label cannot be recreated afterwards; an unwritable
+        // scope is reported loudly and never stops the emergency revoke.
+        let tombstone = store::RevocationTombstone {
+            label: crate::consent::sanitize(row.label.trim(), LABEL_CHARS),
+            slot_account: row.account_id.clone(),
+            profile_id: row.id.as_str().to_owned(),
+            revoked_by: "delegate".to_owned(),
+            revoked_at_ms: self.broker.owner_now_ms(),
+        };
+        let data_dir = self.data_dir.clone();
+        let wrote_tombstone =
+            tokio::task::spawn_blocking(move || store::record_tombstone(&data_dir, tombstone))
+                .await
+                .is_ok_and(|result| result.is_ok());
+        if !wrote_tombstone {
+            super::record("tombstone_unwritable");
+        }
         let removed = self
             .broker
             .revoke_delegate_unlocked(&row.id)

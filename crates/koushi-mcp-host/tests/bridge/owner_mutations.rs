@@ -699,7 +699,11 @@ async fn an_owner_revoke_holds_the_slot_until_the_owner_releases_it() {
             .await
             .expect("release")
     );
-    let reply = conn.request("profile/create", create_params("job-1")).await;
+    // The slot is free, but the revoked label remains blocked by its tombstone (D17/#2191).
+    let blocked = conn.request("profile/create", create_params("job-1")).await;
+    assert_eq!(reason(&blocked), "label_revoked", "{blocked}");
+    // A fresh label succeeds on the released slot.
+    let reply = conn.request("profile/create", create_params("job-2")).await;
     assert!(reply.get("result").is_some(), "{reply}");
     let methods: Vec<_> = world
         .mutation_audit()
@@ -971,6 +975,7 @@ async fn a_mutation_that_cannot_be_audited_does_not_happen_but_revoke_does() {
 #[tokio::test(flavor = "multi_thread")]
 async fn rotation_replaces_the_secret_closes_a_live_connection_and_is_audited() {
     let world = World::standard().await;
+    world.broker.set_owner_clock_ms(1_000_000);
     let created = world.enable().await;
     let old_secret = secret_of(&created);
     let mut live = dispatcher(&created).await;
@@ -984,7 +989,10 @@ async fn rotation_replaces_the_secret_closes_a_live_connection_and_is_audited() 
     assert_ne!(rotated.credential_id, created.credential_id);
     assert_ne!(secret_of(&rotated), old_secret);
 
-    // The old secret stops working; the new one works.
+    // Advance the fake clock past the 60 s overlap window: now the old secret
+    // stops working and the old live connection is closed on its next request.
+    world.broker.set_owner_clock_ms(1_060_000);
+
     let mut stale = Conn::open(&created.socket_path).await;
     let reply = stale.hello(&created.credential_id, &old_secret).await;
     assert_eq!(reply["code"], "unauthorized", "{reply}");
@@ -1084,7 +1092,9 @@ async fn a_delegate_profile_gates_list_rooms_and_wait_for_mentions_to_owner_and_
     let created = world.enable().await;
     let mut conn = dispatcher(&created).await;
     // Delegate profile for AGENT_A (joined to ROOM and ROOM2), gated to ROOM only.
-    let reply = conn.request("profile/create", create_params("job-gate")).await;
+    let reply = conn
+        .request("profile/create", create_params("job-gate"))
+        .await;
     assert!(reply.get("result").is_some(), "{reply}");
     let mut delegate_agent = Conn::agent(&socket_of(&reply)).await;
 
@@ -1119,6 +1129,60 @@ async fn a_delegate_profile_gates_list_rooms_and_wait_for_mentions_to_owner_and_
     assert_eq!(rows.len(), 1, "delegate wait_for_mentions: {mentions}");
     assert_eq!(rows[0]["room_id"], ROOM);
     assert_eq!(rows[0]["event_id"], "$inside-a");
+    let after_inside = mentions["result"]["structuredContent"]["cursor"]
+        .as_str()
+        .expect("cursor")
+        .to_owned();
+
+    // Another outside-gate mention never surfaces when polling from that cursor.
+    feed_a.record(mention_in(ROOM2, "$outside-a-2")).await;
+    let empty = delegate_agent
+        .call(
+            "wait_for_mentions",
+            json!({"account_id": AGENT_A, "cursor": after_inside, "timeout_ms": 0, "limit": 10}),
+        )
+        .await;
+    assert_eq!(
+        empty["result"]["structuredContent"]["mentions"],
+        json!([]),
+        "outside-gate mention hidden: {empty}"
+    );
+
+    // Owner ∩ delegate intersection: widen delegate_rooms to [ROOM, ROOM2], then
+    // narrow owner's allowed_rooms to [ROOM2] — now only ROOM2 is visible.
+    let id = profile_id(&reply);
+    let widened = conn
+        .request(
+            "profile/set_rooms",
+            json!({"profile_id": id.as_str(), "rooms": [ROOM, ROOM2]}),
+        )
+        .await;
+    assert!(widened.get("result").is_some(), "{widened}");
+    world
+        .broker
+        .set_allowed_rooms(
+            &id,
+            koushi_mcp_host::AllowedRooms {
+                rooms: vec![ROOM2.to_owned()],
+                spaces: Vec::new(),
+            },
+        )
+        .await
+        .expect("owner narrows allowed_rooms");
+    let intersected = delegate_agent
+        .call("list_rooms", json!({"account_id": AGENT_A}))
+        .await;
+    let intersected_ids: Vec<&str> = intersected["result"]["structuredContent"]["rooms"]
+        .as_array()
+        .expect("rooms array")
+        .iter()
+        .filter_map(|r| r["room_id"].as_str())
+        .collect();
+    assert_eq!(
+        intersected_ids,
+        vec![ROOM2],
+        "owner ∩ delegate list_rooms: {intersected}"
+    );
 
     // Non-delegate (owner-created) profile sees every joined room and every mention.
     support::apply_actions(
@@ -1214,6 +1278,7 @@ async fn the_rate_limit_is_shared_across_connections_for_one_credential() {
 #[tokio::test(flavor = "multi_thread")]
 async fn rotation_keeps_the_previous_secret_valid_during_the_overlap_window() {
     let world = World::standard().await;
+    world.broker.set_owner_clock_ms(2_000_000);
     let created = world.enable().await;
     let old_secret = secret_of(&created);
     let mut live = dispatcher(&created).await;
@@ -1225,8 +1290,10 @@ async fn rotation_keeps_the_previous_secret_valid_during_the_overlap_window() {
         .expect("rotate");
     assert_ne!(rotated.credential_id, created.credential_id);
 
-    // During the 60 s overlap, an existing connection on the previous credential
-    // is not cut off mid-request, and a new connection with the old secret still authenticates.
+    // At +59.999 s (still inside the 60 s overlap), an existing connection on
+    // the previous credential is not cut off, and a new connection with the old
+    // secret still authenticates alongside the new secret.
+    world.broker.set_owner_clock_ms(2_059_999);
     let reply = live.request("status", json!({})).await;
     assert!(
         reply.get("result").is_some(),
@@ -1238,6 +1305,32 @@ async fn rotation_keeps_the_previous_secret_valid_during_the_overlap_window() {
         hello["type"], "hello_ok",
         "old secret stays valid during 60s overlap: {hello}"
     );
+    let mut fresh = dispatcher(&rotated).await;
+    assert!(
+        fresh
+            .request("status", json!({}))
+            .await
+            .get("result")
+            .is_some()
+    );
+
+    // At +60.000 s the overlap has expired: old secret is refused on hello and
+    // existing connections on it end with `credential_rotated`, while the new
+    // credential keeps working.
+    world.broker.set_owner_clock_ms(2_060_000);
+    let mut expired = Conn::open(&created.socket_path).await;
+    let refused = expired.hello(&created.credential_id, &old_secret).await;
+    assert_eq!(refused["code"], "unauthorized", "{refused}");
+    let closed = live.request("status", json!({})).await;
+    assert_eq!(closed["reason"], "credential_rotated", "{closed}");
+    assert!(live.read_json().await.is_none());
+    assert!(
+        fresh
+            .request("status", json!({}))
+            .await
+            .get("result")
+            .is_some()
+    );
     world.shutdown().await;
 }
 
@@ -1246,7 +1339,9 @@ async fn profile_revoke_writes_a_tombstone_blocking_recreation_of_the_same_label
     let world = World::standard().await;
     let created = world.enable().await;
     let mut conn = dispatcher(&created).await;
-    let made = conn.request("profile/create", create_params("job-tomb")).await;
+    let made = conn
+        .request("profile/create", create_params("job-tomb"))
+        .await;
     assert!(made.get("result").is_some(), "{made}");
     let id = profile_id(&made);
 
@@ -1255,12 +1350,73 @@ async fn profile_revoke_writes_a_tombstone_blocking_recreation_of_the_same_label
         .await;
     assert_eq!(revoked["result"]["revoked"], true, "{revoked}");
 
-    // Recreating with the same label is refused by the revocation tombstone.
-    let retry = conn.request("profile/create", create_params("job-tomb")).await;
+    // profile/list exposes the tombstone.
+    let listed = conn.request("profile/list", json!({})).await;
+    let tombstones = listed["result"]["tombstones"]
+        .as_array()
+        .expect("tombstones array");
+    assert_eq!(tombstones.len(), 1, "{listed}");
+    assert_eq!(tombstones[0]["label"], "job-tomb");
+    assert_eq!(tombstones[0]["revoked_by"], "delegate");
+
+    // Recreating with the same label is refused by the revocation tombstone,
+    // even after re-enabling the surface.
+    let retry = conn
+        .request("profile/create", create_params("job-tomb"))
+        .await;
     assert_eq!(reason(&retry), "label_revoked", "{retry}");
+    world.enable().await;
+    let retry_after_reenable = conn
+        .request("profile/create", create_params("job-tomb"))
+        .await;
+    assert_eq!(
+        reason(&retry_after_reenable),
+        "label_revoked",
+        "{retry_after_reenable}"
+    );
+
+    // The dispatcher has no socket method to clear a tombstone.
+    let denied = conn
+        .request("profile/clear_tombstone", json!({"label": "job-tomb"}))
+        .await;
+    assert_eq!(reason(&denied), "not_in_owner_surface", "{denied}");
 
     // A fresh label on the same slot still succeeds.
-    let fresh = conn.request("profile/create", create_params("job-fresh")).await;
+    let fresh = conn
+        .request("profile/create", create_params("job-fresh"))
+        .await;
     assert!(fresh.get("result").is_some(), "{fresh}");
+    let fresh_id = profile_id(&fresh);
+    conn.request("profile/revoke", json!({"profile_id": fresh_id.as_str()}))
+        .await;
+
+    // Only the owner path clears a tombstone, audited as `owner/clear_tombstone`.
+    assert!(
+        world
+            .broker
+            .clear_owner_tombstone("job-tomb")
+            .await
+            .expect("clear tombstone")
+    );
+    assert!(
+        !world
+            .broker
+            .clear_owner_tombstone("job-tomb")
+            .await
+            .expect("idempotent clear")
+    );
+    let recreated = conn
+        .request("profile/create", create_params("job-tomb"))
+        .await;
+    assert!(recreated.get("result").is_some(), "{recreated}");
+    let methods: Vec<_> = world
+        .mutation_audit()
+        .iter()
+        .map(|l| l["method"].clone())
+        .collect();
+    assert!(
+        methods.contains(&json!("owner/clear_tombstone")),
+        "{methods:?}"
+    );
     world.shutdown().await;
 }

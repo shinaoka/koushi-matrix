@@ -32,6 +32,17 @@ impl ConsentBroker {
         // Before anything is created: a path that cannot be bound is refused
         // here, not at the first connection.
         super::check_socket_path(&owner_dir, SUN_PATH_LIMIT)?;
+        let previous_scope = {
+            let data_dir = data_dir.clone();
+            tokio::task::spawn_blocking(move || store::load_scope(&data_dir))
+                .await
+                .map_err(|_| OwnerSurfaceError::Io)?
+        };
+        let (held, tombstones) = match previous_scope {
+            ScopeLoad::Ok(previous) => (previous.held, previous.tombstones),
+            ScopeLoad::Missing => (Default::default(), Default::default()),
+            ScopeLoad::Unusable => return Err(OwnerSurfaceError::ScopeUnusable),
+        };
         let scope = Scope {
             enabled: true,
             pool: config.pool.clone(),
@@ -43,12 +54,10 @@ impl ConsentBroker {
             owner_dir: owner_dir.clone(),
             allowed_peer_uids: config.allowed_peer_uids.clone(),
             sender_ceiling: config.sender_ceiling.clone(),
-            // Enabling again keeps the owner's holds: a hold is the owner's
-            // decision, and a re-enable must not quietly lift it.
-            held: match store::load_scope(&data_dir) {
-                ScopeLoad::Ok(previous) => previous.held,
-                _ => Default::default(),
-            },
+            // Enabling again keeps the owner's holds and revocation tombstones:
+            // both are durable decisions that a re-enable must not quietly lift.
+            held,
+            tombstones,
             socket_root: config.socket_root.clone(),
             socket_group: config.socket_group,
         };
@@ -160,16 +169,18 @@ impl ConsentBroker {
         Ok(true)
     }
 
-    /// Replaces the delegate credential (owner path): a new id and secret in the
-    /// same `0600` file, the old verifier gone. The dispatcher's open
-    /// connections are closed at their next request with `credential_rotated`,
-    /// and the old secret authenticates nothing. There is no overlap window:
-    /// the dispatcher is refused until it re-reads the file. The profiles it
-    /// created stay (ownership is `created_by`, not a credential id). Audited
-    /// before and after.
+    /// Replaces the delegate credential (owner path) with a 60 s overlap window
+    /// (#2191): a new id and secret are written atomically to the `0600` file,
+    /// while the previous verifier stays valid for 60 s so a dispatcher
+    /// mid-request or re-reading the secret file is not cut off. Once the 60 s
+    /// overlap elapses, new hellos on the old secret are refused and live
+    /// connections on it close at their next request with `credential_rotated`.
+    /// The profiles it created stay (ownership is `created_by`, not a
+    /// credential id). Audited before and after.
     pub async fn rotate_owner_credential(&self) -> Result<CreatedOwnerSurface, OwnerSurfaceError> {
         let _writer = self.owner_writer().await;
         let data_dir = self.data_dir().to_owned();
+        let now_ms = self.owner_now_ms();
         let scope = {
             let data_dir = data_dir.clone();
             tokio::task::spawn_blocking(move || store::load_scope(&data_dir))
@@ -189,7 +200,7 @@ impl ConsentBroker {
                 audit
                     .record(&mutation("owner/rotate", Outcome::Intent, "intent"))
                     .map_err(|_| OwnerSurfaceError::AuditUnavailable)?;
-                match store::rotate_credential(&dir) {
+                match store::rotate_credential_at(&dir, now_ms, store::ROTATION_OVERLAP_MS) {
                     Ok((old, new)) => {
                         let mut line =
                             mutation("owner/rotate", Outcome::Granted, "credential_rotated");
@@ -238,6 +249,47 @@ impl ConsentBroker {
                 }
             }
             Ok(released)
+        })
+        .await
+        .map_err(|_| OwnerSurfaceError::Io)?
+    }
+
+    /// Clears a revocation tombstone for `label` (owner-only path, D17/#2191),
+    /// allowing the dispatcher to `create` a profile with that label again.
+    /// Host API only: never exposed on `owner.sock` or agent IPC. Audited to
+    /// `audit-mutations.jsonl` as `owner/clear_tombstone` before and after.
+    /// Returns whether a tombstone existed for `label`.
+    pub async fn clear_owner_tombstone(&self, label: &str) -> Result<bool, OwnerSurfaceError> {
+        let _writer = self.owner_writer().await;
+        let data_dir = self.data_dir().to_owned();
+        let canonical = crate::consent::sanitize(label.trim(), super::mutate::LABEL_CHARS);
+        tokio::task::spawn_blocking(move || -> Result<bool, OwnerSurfaceError> {
+            let ScopeLoad::Ok(scope) = store::load_scope(&data_dir) else {
+                return Err(OwnerSurfaceError::ScopeUnusable);
+            };
+            if !scope.tombstones.contains_key(&canonical) {
+                return Ok(false);
+            }
+            let audit = Audit::new(&scope.owner_dir);
+            let mut intent = mutation("owner/clear_tombstone", Outcome::Intent, "intent");
+            intent.detail = Some(serde_json::json!({"label": canonical}));
+            audit
+                .record(&intent)
+                .map_err(|_| OwnerSurfaceError::AuditUnavailable)?;
+            match store::clear_tombstone(&data_dir, &canonical) {
+                Ok(cleared) => {
+                    let mut line = mutation("owner/clear_tombstone", Outcome::Granted, "ok");
+                    line.detail = Some(serde_json::json!({"label": canonical}));
+                    if audit.record(&line).is_err() {
+                        crate::owner_surface::record("audit_unavailable");
+                    }
+                    Ok(cleared)
+                }
+                Err(_) => {
+                    let _ = audit.record(&mutation("owner/clear_tombstone", Outcome::Failed, "io"));
+                    Err(OwnerSurfaceError::Io)
+                }
+            }
         })
         .await
         .map_err(|_| OwnerSurfaceError::Io)?

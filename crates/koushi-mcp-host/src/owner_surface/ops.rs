@@ -44,7 +44,7 @@ impl Ops {
     /// credential, no path, no message.
     pub(crate) fn status(&self) -> Value {
         let scope = match store::load_scope(&self.data_dir) {
-            ScopeLoad::Ok(scope) => scope,
+            ScopeLoad::Ok(scope) => *scope,
             ScopeLoad::Missing | ScopeLoad::Unusable => Scope::default(),
         };
         let accounts = self.accounts.accounts();
@@ -158,10 +158,26 @@ impl Ops {
                 })
             })
             .collect();
-        let held: Vec<String> = match store::load_scope(&self.data_dir) {
-            ScopeLoad::Ok(scope) => scope.held.into_iter().collect(),
-            _ => Vec::new(),
+        let (held, tombstones): (Vec<String>, Vec<Value>) = match store::load_scope(&self.data_dir)
+        {
+            ScopeLoad::Ok(scope) => (
+                scope.held.into_iter().collect(),
+                scope
+                    .tombstones
+                    .into_values()
+                    .map(|t| {
+                        json!({
+                            "label": t.label,
+                            "slot_account": t.slot_account,
+                            "profile_id": t.profile_id,
+                            "revoked_by": t.revoked_by,
+                            "revoked_at_ms": t.revoked_at_ms,
+                        })
+                    })
+                    .collect(),
+            ),
+            _ => (Vec::new(), Vec::new()),
         };
-        Ok(json!({"profiles": rows, "held_slots": held}))
+        Ok(json!({"profiles": rows, "held_slots": held, "tombstones": tombstones}))
     }
 }

@@ -8,9 +8,10 @@
 //! types and refuse unknown fields, so an agent hello or a `tools/call` does
 //! not parse into them.
 
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use koushi_mcp::wire::{ErrorCode, PROTOCOL_VERSION, ServerMessage, WireError, encode_line};
 use serde::Deserialize;
@@ -43,6 +44,7 @@ pub(super) struct Context {
     pub(super) allowed_uids: Vec<u32>,
     authenticated: Arc<Semaphore>,
     preauth: Arc<Semaphore>,
+    rates: Arc<RateLimiter>,
 }
 
 impl Context {
@@ -51,6 +53,7 @@ impl Context {
         audit: Arc<Audit>,
         owner_dir: PathBuf,
         allowed_uids: Vec<u32>,
+        rates: Arc<RateLimiter>,
     ) -> Self {
         Self {
             ops,
@@ -59,6 +62,7 @@ impl Context {
             allowed_uids,
             authenticated: Arc::new(Semaphore::new(AUTHENTICATED_SLOTS)),
             preauth: Arc::new(Semaphore::new(PREAUTH_SLOTS)),
+            rates,
         }
     }
 }
@@ -100,15 +104,16 @@ struct RequestFrame {
     params: Value,
 }
 
-/// Requests one connection may make in any sliding minute. Counted per
-/// connection, apart from the audit: a refusal costs no audit line past the
-/// first, so a flood cannot push history out of either file.
+/// Requests one credential may make in any sliding minute (#2191). Keyed on
+/// `credential_id` across all connections so extra connections do not multiply
+/// the budget. A refusal costs no audit line past the first in a run, so a
+/// flood cannot push history out of either file.
 const REQUESTS_PER_MINUTE: usize = 60;
 const RATE_WINDOW: Duration = Duration::from_secs(60);
 
-/// The sliding window of one connection.
+/// The sliding window of one credential.
 struct Rate {
-    stamps: std::collections::VecDeque<std::time::Instant>,
+    stamps: VecDeque<Instant>,
     /// Refusals in the current run of refusals, coalesced into one audit line.
     refused: u32,
 }
@@ -116,25 +121,68 @@ struct Rate {
 impl Rate {
     fn new() -> Self {
         Self {
-            stamps: std::collections::VecDeque::new(),
+            stamps: VecDeque::new(),
             refused: 0,
         }
     }
 
-    /// Counts a request; `false` when it is over the limit.
-    fn admit(&mut self, now: std::time::Instant) -> bool {
+    fn evict(&mut self, now: Instant) {
         while self
             .stamps
             .front()
-            .is_some_and(|first| now.duration_since(*first) >= RATE_WINDOW)
+            .is_some_and(|first| now.saturating_duration_since(*first) >= RATE_WINDOW)
         {
             self.stamps.pop_front();
         }
+    }
+
+    fn check(&mut self, now: Instant) -> RateOutcome {
+        self.evict(now);
         if self.stamps.len() >= REQUESTS_PER_MINUTE {
-            return false;
+            self.refused = self.refused.saturating_add(1);
+            return RateOutcome::Refused {
+                audit_now: self.refused == 1,
+            };
         }
         self.stamps.push_back(now);
-        true
+        let coalesced_refusals = std::mem::replace(&mut self.refused, 0);
+        RateOutcome::Admitted { coalesced_refusals }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum RateOutcome {
+    Admitted { coalesced_refusals: u32 },
+    Refused { audit_now: bool },
+}
+
+/// Per-credential sliding-window rate limiter shared across all owner-socket
+/// connections (#2191).
+pub(super) struct RateLimiter {
+    buckets: Mutex<HashMap<String, Rate>>,
+}
+
+impl RateLimiter {
+    pub(super) fn new() -> Self {
+        Self {
+            buckets: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub(super) fn check(&self, credential_id: &str, now: Instant) -> RateOutcome {
+        let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        // Drop idle expired buckets from rotated credentials so memory stays bounded.
+        buckets.retain(|id, rate| {
+            if id == credential_id {
+                return true;
+            }
+            rate.evict(now);
+            !rate.stamps.is_empty() || rate.refused > 0
+        });
+        buckets
+            .entry(credential_id.to_owned())
+            .or_insert_with(Rate::new)
+            .check(now)
     }
 }
 
@@ -281,11 +329,13 @@ async fn connection(
         hello.proof.secret.clone(),
         hello.r#type == "hello" && hello.proof.kind == "secret",
     );
-    let authenticated =
-        tokio::task::spawn_blocking(move || store::authenticate(&owner_dir, &id, &secret))
-            .await
-            .ok()
-            .flatten();
+    let now_ms = ctx.ops.broker.owner_now_ms();
+    let authenticated = tokio::task::spawn_blocking(move || {
+        store::authenticate_at(&owner_dir, &id, &secret, now_ms)
+    })
+    .await
+    .ok()
+    .flatten();
     let Some(credential_id) = authenticated.filter(|_| kind_ok) else {
         audit(&ctx, refused(&caller, "hello", "bad_credential")).await;
         send(&mut writer, &rejected).await;
@@ -332,7 +382,6 @@ async fn connection(
         return;
     }
 
-    let mut rate = Rate::new();
     loop {
         let line = tokio::select! {
             _ = stop.changed() => {
@@ -346,17 +395,22 @@ async fn connection(
                 _ => return,
             },
         };
-        // A rotated credential ends the connection: its next request is refused
-        // once, and then it is closed. A request already running when the
-        // owner rotated has completed; none starts after it.
-        let current = {
+        // A rotated credential stays valid for its 60 s overlap window (#2191),
+        // then ends the connection: the first request after expiry is refused
+        // once with `credential_rotated`, and the connection closes.
+        let now_ms = ctx.ops.broker.owner_now_ms();
+        let still_valid = {
             let owner_dir = ctx.owner_dir.clone();
-            tokio::task::spawn_blocking(move || store::current_id(&owner_dir))
-                .await
-                .ok()
-                .flatten()
+            let credential_id = caller.credential_id.clone();
+            tokio::task::spawn_blocking(move || {
+                credential_id
+                    .as_deref()
+                    .is_some_and(|id| store::is_credential_valid_at(&owner_dir, id, now_ms))
+            })
+            .await
+            .unwrap_or(false)
         };
-        if current != caller.credential_id {
+        if !still_valid {
             audit(&ctx, refused(&caller, "request", "credential_rotated")).await;
             send(
                 &mut writer,
@@ -369,31 +423,34 @@ async fn connection(
             .await;
             return;
         }
-        if !rate.admit(std::time::Instant::now()) {
-            rate.refused += 1;
-            // One line for the run, not one per refused request.
-            if rate.refused == 1 {
-                audit(&ctx, refused(&caller, "request", "rate_limited")).await;
+        let cred_id = caller.credential_id.as_deref().unwrap_or_default();
+        match ctx.rates.check(cred_id, Instant::now()) {
+            RateOutcome::Refused { audit_now } => {
+                // One line for the run, not one per refused request.
+                if audit_now {
+                    audit(&ctx, refused(&caller, "request", "rate_limited")).await;
+                }
+                let reply = ServerMessage::failure(
+                    request_id(&line),
+                    WireError::with_reason(
+                        ErrorCode::Busy,
+                        "rate_limited",
+                        "too many requests; at most 60 a minute",
+                    ),
+                );
+                if !send(&mut writer, &reply).await {
+                    return;
+                }
+                continue;
             }
-            let reply = ServerMessage::failure(
-                request_id(&line),
-                WireError::with_reason(
-                    ErrorCode::Busy,
-                    "rate_limited",
-                    "too many requests; at most 60 a minute",
-                ),
-            );
-            if !send(&mut writer, &reply).await {
-                return;
+            RateOutcome::Admitted { coalesced_refusals } => {
+                if coalesced_refusals > 1 {
+                    let mut summary = refused(&caller, "request", "rate_limited");
+                    summary.detail = Some(serde_json::json!({"coalesced": coalesced_refusals}));
+                    audit(&ctx, summary).await;
+                }
             }
-            continue;
         }
-        if rate.refused > 1 {
-            let mut summary = refused(&caller, "request", "rate_limited");
-            summary.detail = Some(serde_json::json!({"coalesced": rate.refused}));
-            audit(&ctx, summary).await;
-        }
-        rate.refused = 0;
         let reply = respond(&ctx, &caller, &line).await;
         if !send(&mut writer, &reply).await {
             return;
