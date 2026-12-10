@@ -712,6 +712,8 @@ describe("styles.css token system", () => {
       "--directory-avatar-font-size"
     ]);
     expectBlockUses(selectorBlock(".thread-reply"), ["--thread-reply-avatar-column-inline-size"]);
+    expect(css).toContain("--thread-reply-avatar-column-inline-size: var(--avatar-compact-size);");
+    expect(selectorBlock(".invite-row")).toContain("grid-template-columns: 32px minmax(0, 1fr);");
     expectBlockUses(selectorBlock(".thread-reply .avatar"), [
       "--avatar-compact-size",
       "--avatar-compact-radius",

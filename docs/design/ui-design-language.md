@@ -83,15 +83,23 @@ Tokens live in `apps/desktop/src/styles.css` as CSS custom properties on
 | `--mention` / `--danger` | mention dot / destructive | `#E5484D` | `#F2575C` |
 | `--success` | presence online / success | `#1A9E6C` | `#34B988` |
 | `--warning` | warning | `#C98A1B` | `#E0A53A` |
-| `--avatar-1` | avatar blue | `#2D6FEF` | `#5C8DF6` |
-| `--avatar-2` | avatar teal | `#0C7D72` | `#35B1A2` |
-| `--avatar-3` | avatar violet | `#7C5CD6` | `#A08AEC` |
-| `--avatar-4` | avatar magenta | `#B34482` | `#D678AD` |
-| `--avatar-5` | avatar coral | `#B34D28` | `#D97E57` |
-| `--avatar-6` | avatar green | `#2F7D50` | `#58B183` |
-| `--avatar-7` | avatar amber | `#96690F` | `#D0A13C` |
-| `--avatar-8` | avatar slate | `#64748B` | `#8B9BB4` |
-| `--avatar-contrast` | fallback avatar text | `#FFFFFF` | `#101214` |
+| `--avatar-1` | avatar blue tint | `#E5EEFF` | `#0B2350` |
+| `--avatar-1-text` | avatar blue initial | `#1F4FBF` | `#8DB3FF` |
+| `--avatar-2` | avatar teal tint | `#D9F3EE` | `#00302B` |
+| `--avatar-2-text` | avatar teal initial | `#0A6158` | `#4FC7B6` |
+| `--avatar-3` | avatar violet tint | `#F1EFFF` | `#22006A` |
+| `--avatar-3-text` | avatar violet initial | `#5D26CD` | `#AD9CFE` |
+| `--avatar-4` | avatar magenta tint | `#FFECF0` | `#450018` |
+| `--avatar-4-text` | avatar magenta initial | `#9F0850` | `#FE84A2` |
+| `--avatar-5` | avatar coral tint | `#FFEFE4` | `#470000` |
+| `--avatar-5-text` | avatar coral initial | `#9B2200` | `#F6913D` |
+| `--avatar-6` | avatar green tint | `#E0F8D9` | `#002600` |
+| `--avatar-6-text` | avatar green initial | `#005F00` | `#56C02C` |
+| `--avatar-7` | avatar amber tint | `#FBF0D6` | `#3A2800` |
+| `--avatar-7-text` | avatar amber initial | `#7A5200` | `#E0B45A` |
+| `--avatar-8` | avatar slate tint | `#E3E7ED` | `#262C36` |
+| `--avatar-8-text` | avatar slate initial | `#46505E` | `#A7B2C2` |
+| `--avatar-contrast` | fallback avatar initial | `#46505E` | `#A7B2C2` |
 
 Non-color tokens (theme-independent):
 - Radii: `--r-sm 6px`, `--r-md 8px`, `--r-lg 12px`, `--r-pill 999px`.
@@ -181,10 +189,10 @@ Search results / Settings as modes (Rust-owned `thread` + right-panel mode).
   `--r-md`. Focus: 2px `--brand` outline offset 2px.
 - **Inputs / search**: `--surface`, 1px `--line`, focus border `--brand`;
   placeholder `--text-faint`; logical padding.
-- **Room-list item**: hash-colored avatar (28) · name (`650`) + optional preview/time
+- **Room-list item**: hash-colored avatar (22) · name (`650`) + optional preview/time
   (`--text-muted`) · trailing badge/dot. States: default / hover / selected /
   muted (low-priority = `--text-muted`, no count, mention still shows).
-- **Message row**: hash-colored avatar (36) · sender (`800`) + time (`--text-muted`) · body
+- **Message row**: hash-colored avatar (32) · sender (`800`) + time (`--text-muted`) · body
   (`--text`); hover reveals action bar (reply/react/edit/redact/more) and
   `--surface-hover`; reactions = pill chips (`--brand-weak`, count); edited tag
   muted; pending/failed send states use `--text-muted` / `--danger`.

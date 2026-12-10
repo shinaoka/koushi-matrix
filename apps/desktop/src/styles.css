@@ -171,7 +171,7 @@
   --avatar-compact-size: 28px;
   --avatar-compact-radius: 50%;
   --avatar-compact-font-size: calc(var(--avatar-compact-size) * var(--avatar-initial-scale));
-  --thread-reply-avatar-column-inline-size: 36px;
+  --thread-reply-avatar-column-inline-size: var(--avatar-compact-size);
   --directory-avatar-size: 40px;
   --directory-avatar-font-size: calc(var(--directory-avatar-size) * var(--avatar-initial-scale));
   --directory-avatar-compact-size: 32px;
@@ -3349,7 +3349,7 @@ button:disabled {
 
 .invite-row {
   display: grid;
-  grid-template-columns: 34px minmax(0, 1fr);
+  grid-template-columns: 32px minmax(0, 1fr);
   gap: 10px;
   align-items: center;
   width: 100%;
