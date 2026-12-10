@@ -902,6 +902,11 @@ describe("styles.css token system", () => {
           value === "inherit";
         if (!ok) offScale.push(`${selector}: font-size ${value}`);
       }
+      for (const [, value] of body.matchAll(/(?:^|[\s;])font:\s*([^;]+);/g)) {
+        if (value !== "inherit") {
+          offScale.push(`${selector}: font ${value}`);
+        }
+      }
       for (const [, value] of body.matchAll(/(?:^|[\s;])font-weight:\s*([^;]+);/g)) {
         if (!/^var\(--font-weight-[a-z]+\)$/.test(value) && value !== "inherit") {
           offScale.push(`${selector}: font-weight ${value}`);

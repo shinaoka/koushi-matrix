@@ -4206,7 +4206,9 @@ button:disabled {
   border-radius: 6px;
   background: var(--surface-hover);
   color: var(--text);
-  font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: var(--font-size-xs);
+  line-height: 1.6;
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -5702,7 +5704,9 @@ button.reply-quote-thumbnail:focus-visible {
   margin: 6px 0 0;
   overflow: hidden;
   color: var(--text-muted);
-  font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--font-size-2xs);
+  line-height: 1.45;
   white-space: pre;
 }
 
@@ -5735,7 +5739,9 @@ button.reply-quote-thumbnail:focus-visible {
   margin: 0;
   padding: 16px 20px;
   overflow: auto;
-  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
   tab-size: 4;
   white-space: pre;
 }
@@ -6003,7 +6009,7 @@ button.message-media-type-tile:focus-visible .message-media-type-overlay {
   block-size: 30px;
   padding-block: 0;
   padding-inline: 12px;
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   cursor: pointer;
 }
 
@@ -7689,7 +7695,9 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   border-radius: 6px;
   background: var(--surface-hover);
   color: var(--text);
-  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -9881,7 +9889,9 @@ kbd {
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--surface-hover);
-  font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
   letter-spacing: 0.04em;
   overflow-wrap: anywhere;
   user-select: all;

@@ -196,10 +196,10 @@ Search results / Settings as modes (Rust-owned `thread` + right-panel mode).
   `--r-md`. Focus: 2px `--brand` outline offset 2px.
 - **Inputs / search**: `--surface`, 1px `--line`, focus border `--brand`;
   placeholder `--text-faint`; logical padding.
-- **Room-list item**: hash-colored avatar (22) · name (`650`) + optional preview/time
+- **Room-list item**: hash-colored avatar (22) · name (`600`) + optional preview/time
   (`--text-muted`) · trailing badge/dot. States: default / hover / selected /
   muted (low-priority = `--text-muted`, no count, mention still shows).
-- **Message row**: hash-colored avatar (32) · sender (`800`) + time (`--text-muted`) · body
+- **Message row**: hash-colored avatar (32) · sender (`600`) + time (`--text-muted`) · body
   (`--text`); hover reveals action bar (reply/react/edit/redact/more) and
   `--surface-hover`; reactions = pill chips (`--brand-weak`, count); edited tag
   muted; pending/failed send states use `--text-muted` / `--danger`.
