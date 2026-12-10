@@ -1423,7 +1423,6 @@ pub(super) fn final_tokens_for_scenario(scenario: QaScenario) -> Vec<&'static st
         | QaScenario::Media
         | QaScenario::LiveSignals
         | QaScenario::Thread
-        | QaScenario::ThreadRoomRead
         | QaScenario::EditRedactSearch
         | QaScenario::RedactEditConvergence
         | QaScenario::SearchCrawler
