@@ -73,6 +73,30 @@ Credential Manager after uninstall. Users who want a local-state reset should
 use Koushi's documented reset flow rather than deleting files while the app is
 running.
 
+## Tauri updater signing (distinct from Authenticode)
+
+Tauri updater artifact signing (minisign) is separate from Windows Authenticode
+code signing (#1332 / SignPath) and does not replace OS-level code signing.
+
+- **Shared key continuity (#1335):** macOS and Windows share the same existing
+  Tauri updater signing keypair. Rotating or replacing this shared key requires
+  a separately approved migration plan to preserve update compatibility for
+  installed macOS and Windows clients.
+- **Least-privilege storage and preflight:** Private key material
+  (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) lives only
+  in protected GitHub Environments (`release-macos` and `release-windows`) with
+  required maintainer approval and release-branch restrictions, and never
+  appears in the repository, logs, PRs, release notes, or uploaded artifacts.
+  Both platforms embed `KOUSHI_UPDATER_PUBLIC_KEY` through one shared build
+  helper and fail closed if the public key is missing, diverges from the
+  expected SHA-256 fingerprint (`KOUSHI_UPDATER_PUBLIC_KEY_SHA256`), or lacks
+  signing credentials. See the [desktop release
+  runbook](../releases/desktop-release.md#shared-tauri-updater-signing-key-macos-and-windows).
+- **Backup ownership and revocation:** Offline encrypted keypair backups are
+  held by the project maintainers listed under [Roles](#roles). Suspected
+  compromise follows [Incident response](#incident-response) and stops
+  publishing until an approved key-migration plan is completed.
+
 ## Incident response
 
 If a signing account, release workflow, source revision, or published artifact

@@ -1,4 +1,5 @@
 import { execFileSync,spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -188,6 +189,10 @@ describe("desktop release scripts", () => {
           join(root, "scripts/desktop-release-preflight.mjs"),
           readFileSync(join(repoRoot, "scripts/desktop-release-preflight.mjs"))
         );
+        writeFileSync(
+          join(root, "scripts/desktop-updater-config.mjs"),
+          readFileSync(join(repoRoot, "scripts/desktop-updater-config.mjs"))
+        );
         for (const file of [
           "apps/desktop/package.json",
           "apps/desktop/src-tauri/tauri.macos.conf.json"
@@ -226,12 +231,16 @@ describe("desktop release scripts", () => {
     expect(packageJson.scripts["release:preflight:macos-signing"]).toBe(
       "node ../../scripts/desktop-release-preflight.mjs --macos-signing"
     );
+    expect(packageJson.scripts["release:preflight:windows-updater"]).toBe(
+      "node ../../scripts/desktop-release-preflight.mjs --windows-updater"
+    );
     const missingEnvironment = { ...process.env };
     delete missingEnvironment.APPLE_SIGNING_IDENTITY;
     delete missingEnvironment.APPLE_ID;
     delete missingEnvironment.APPLE_PASSWORD;
     delete missingEnvironment.APPLE_TEAM_ID;
     delete missingEnvironment.KOUSHI_UPDATER_PUBLIC_KEY;
+    delete missingEnvironment.KOUSHI_UPDATER_PUBLIC_KEY_SHA256;
     delete missingEnvironment.TAURI_SIGNING_PRIVATE_KEY;
     delete missingEnvironment.TAURI_SIGNING_PRIVATE_KEY_PASSWORD;
     delete missingEnvironment.WINDOWS_CERTIFICATE_THUMBPRINT;
@@ -247,7 +256,11 @@ describe("desktop release scripts", () => {
     expect(missing.stderr).toContain("env.appleNotarization");
     expect(missing.stderr).toContain("env.KOUSHI_UPDATER_PUBLIC_KEY");
     expect(missing.stderr).toContain("env.TAURI_SIGNING_PRIVATE_KEY");
+    expect(missing.stderr).toContain("updater.pubkey.fingerprint");
 
+    const syntheticPubkeyFingerprint = createHash("sha256")
+      .update("synthetic-public-key", "utf8")
+      .digest("hex");
     const configured = spawnSync(process.execPath, [script, "--macos-signing"], {
       cwd: repoRoot,
       encoding: "utf8",
@@ -258,6 +271,7 @@ describe("desktop release scripts", () => {
         APPLE_PASSWORD: "synthetic-app-password",
         APPLE_TEAM_ID: "SYNTHETIC",
         KOUSHI_UPDATER_PUBLIC_KEY: "synthetic-public-key",
+        KOUSHI_UPDATER_PUBLIC_KEY_SHA256: syntheticPubkeyFingerprint,
         TAURI_SIGNING_PRIVATE_KEY: "synthetic-private-key",
         TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "synthetic-password",
       },
@@ -265,6 +279,7 @@ describe("desktop release scripts", () => {
     expect(configured.status).toBe(0);
     expect(configured.stdout).toContain("ok env.APPLE_SIGNING_IDENTITY");
     expect(configured.stdout).toContain("ok env.appleNotarization");
+    expect(configured.stdout).toContain("ok updater.pubkey.fingerprint");
     expect(configured.stderr).not.toContain("env.windowsSigning");
   });
 
@@ -286,6 +301,9 @@ describe("desktop release scripts", () => {
             APPLE_API_KEY: "SYNTHETIC",
             APPLE_API_KEY_PATH: apiKeyPath,
             KOUSHI_UPDATER_PUBLIC_KEY: "synthetic-public-key",
+            KOUSHI_UPDATER_PUBLIC_KEY_SHA256: createHash("sha256")
+              .update("synthetic-public-key", "utf8")
+              .digest("hex"),
             TAURI_SIGNING_PRIVATE_KEY: "synthetic-private-key",
             TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "synthetic-password",
           },
@@ -430,6 +448,7 @@ describe("desktop release scripts", () => {
       "paths:",
       "scripts/desktop-release-version.mjs",
       "environment: release-macos",
+      "environment: release-windows",
       "APPLE_API_PRIVATE_KEY",
       "npm --prefix apps/desktop audit --package-lock-only --omit=dev --audit-level=high",
       "codesign --verify --deep --strict",
@@ -440,7 +459,11 @@ describe("desktop release scripts", () => {
       "spctl --assess",
       "Koushi-macos-arm64.dmg",
       "KOUSHI_UPDATER_PUBLIC_KEY",
+      "KOUSHI_UPDATER_PUBLIC_KEY_SHA256",
       "TAURI_SIGNING_PRIVATE_KEY",
+      "TAURI_SIGNING_PRIVATE_KEY_PASSWORD",
+      "--windows-updater --github-output",
+      "--verify-matching-fingerprints",
       "Koushi-macos-arm64.app.tar.gz.sig",
       "scripts/desktop-updater-manifest.mjs",
       "latest.json",
@@ -468,6 +491,7 @@ describe("desktop release scripts", () => {
       expect(workflow).not.toContain(retiredIntelToken);
     }
     expect(workflow).not.toContain('Set-Content -Path "release-assets/$asset.sha256"');
+    expect(workflow).not.toContain("--disposable-updater-key");
     expect(workflow).toMatch(
       /publish-release:[\s\S]*needs:\s*\[prepare, build-macos, build-windows, build-linux\]/
     );
