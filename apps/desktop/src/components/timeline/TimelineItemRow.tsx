@@ -2068,17 +2068,17 @@ function TimelineItemRowView({
                   const customEmojiMeta = isCustomEmojiReaction
                     ? findCustomEmojiByMxc(imagePacks, reaction.key, roomId)
                     : null;
-                  const reactionDisplayLabel = customEmojiMeta
+                  const reactionAccessibleKey = customEmojiMeta
                     ? `:${customEmojiMeta.shortcode}:`
-                    : reactionKeyDisplayText(reaction.key);
+                    : reaction.key;
                   const ariaLabel = t("timeline.reactionSummary", {
-                    key: reactionDisplayLabel,
+                    key: reactionAccessibleKey,
                     count: reaction.count
                   });
                   const reactionKeyVisual = isCustomEmojiReaction ? (
                     <CustomEmojiImage
                       mxcUri={reaction.key}
-                      alt={reactionDisplayLabel}
+                      alt={reactionAccessibleKey}
                       title={customEmojiMeta ? `:${customEmojiMeta.shortcode}:` : reaction.key}
                       className="reaction-custom-emoji"
                       dataCustomEmojiMxc

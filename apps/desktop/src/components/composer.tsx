@@ -1149,7 +1149,6 @@ export const Composer = memo(function Composer({
         )}
       </Tooltip>
       {emojiControl}
-      {stickerControl}
       {onScheduleSend ? (
         <Tooltip label={scheduleLaterLabel} placement="above">
           {(tooltipProps) => (
@@ -1172,6 +1171,7 @@ export const Composer = memo(function Composer({
           )}
         </Tooltip>
       ) : null}
+      {stickerControl}
     </div>
   );
   const sendControl = (

@@ -4086,7 +4086,10 @@ function AccountContent({
       return;
     }
     loadedRoomImagePacksRef.current.add(activeNavRoomId);
-    void settleCommand(api.loadRoomImagePacks(activeNavRoomId)).catch(() => {
+    // LoadRoomPacks has no synchronous admission action; results arrive on the
+    // state-update stream. Avoid settleCommand here so room open does not pay
+    // an extra snapshot reconciliation commit.
+    void api.loadRoomImagePacks(activeNavRoomId).catch(() => {
       loadedRoomImagePacksRef.current.delete(activeNavRoomId);
     });
   }, [activeNavRoomId, api, imagePacksSessionKind]);

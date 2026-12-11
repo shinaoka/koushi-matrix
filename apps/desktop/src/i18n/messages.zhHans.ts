@@ -1595,7 +1595,7 @@ export const zhHans: Catalog = {
   "imagePacks.shortcodePlaceholder": "例如: wave",
   "imagePacks.bodyLabel": "描述",
   "imagePacks.bodyPlaceholder": "可选描述",
-  "imagePacks.imageFileLabel": "上传图片文件",
+  "imagePacks.imageFileLabel": "图片文件",
   "imagePacks.imageMxcLabel": "或 MXC URI",
   "imagePacks.imageMxcPlaceholder": "例如: mxc://server/media-id",
   "imagePacks.addImageButton": "添加图片",

@@ -1595,7 +1595,7 @@ export const ko: Catalog = {
   "imagePacks.shortcodePlaceholder": "예: wave",
   "imagePacks.bodyLabel": "설명",
   "imagePacks.bodyPlaceholder": "선택적 설명",
-  "imagePacks.imageFileLabel": "이미지 파일 업로드",
+  "imagePacks.imageFileLabel": "이미지 파일",
   "imagePacks.imageMxcLabel": "또는 MXC URI",
   "imagePacks.imageMxcPlaceholder": "예: mxc://server/media-id",
   "imagePacks.addImageButton": "이미지 추가",
