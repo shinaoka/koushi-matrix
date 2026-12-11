@@ -5611,6 +5611,25 @@ function AccountContent({
     }
   }, [snapshot]);
 
+  async function startPoll(payload: import("./components/PollCreatorDialog").StartPollPayload) {
+    const roomId = snapshot?.state.ui.timeline.room_id;
+    if (!roomId) {
+      return;
+    }
+    try {
+      const admission = await api.startPoll(
+        roomId,
+        payload.question,
+        payload.options,
+        payload.kind,
+        payload.maxSelections
+      );
+      await applyCommandReceipt(admission);
+    } catch {
+      // Command failures are surfaced through the Rust-owned error/event path.
+    }
+  }
+
   async function scheduleSend(sendAtMs: number, documentOverride?: ComposerDocument) {
     const roomId = snapshot?.state.ui.timeline.room_id;
     const body = plainBodyFromDocument(documentOverride ?? composerDocument);
@@ -8135,6 +8154,7 @@ function AccountContent({
             onScheduleSend={(sendAtMs, body) => {
               runInBackground(scheduleSend(sendAtMs, body));
             }}
+            onStartPoll={startPoll}
             onSendText={sendText}
             onOpenContextMenu={openContextMenu}
             onRedactMessage={redactMessage}

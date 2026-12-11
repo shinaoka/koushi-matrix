@@ -125,7 +125,11 @@ describe("DesktopApi command contract", () => {
         // #60: personal saved messages / bookmarks.
         "listSavedMessages",
         "saveMessage",
-        "unsaveMessage"
+        "unsaveMessage",
+        // #50: MSC3381 polls.
+        "startPoll",
+        "castPollVote",
+        "endPoll"
       )
       .sort();
     expect(new Set(current).size).toBe(current.length);

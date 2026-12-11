@@ -137,6 +137,9 @@ export type TimelineFailureKind =
   | "NotSubscribed"
   | "InvalidReactionTarget"
   | "InvalidReactionState"
+  | "InvalidPollInput"
+  | "InvalidPollTarget"
+  | "PollAlreadyEnded"
   | "InvalidSendTarget"
   | "InvalidSendState"
   | "SecureBackupRequired"
@@ -356,6 +359,31 @@ export interface TimelineNoticeI18n {
   new_name?: string | null;
 }
 
+export type PollKind = "disclosed" | "undisclosed";
+
+export interface PollOptionProjection {
+  id: string;
+  text: string;
+  voteCount?: number | null;
+  votedByMe: boolean;
+  isWinner: boolean;
+}
+
+export interface TimelinePoll {
+  question: string;
+  kind: PollKind;
+  maxSelections: number;
+  options: PollOptionProjection[];
+  ownVoteOptionIds: string[];
+  totalVotes?: number | null;
+  resultsVisible: boolean;
+  isEnded: boolean;
+  endedAtMs?: number | null;
+  hasBeenEdited: boolean;
+  canVote: boolean;
+  canEnd: boolean;
+}
+
 export interface TimelineItem {
   id: TimelineItemId;
   sender: string | null;
@@ -372,6 +400,7 @@ export interface TimelineItem {
   thread_root: string | null;
   thread_summary: ThreadSummaryDto | null;
   media?: TimelineMedia | null;
+  poll?: TimelinePoll | null;
   link_previews?: LinkPreview[];
   link_ranges?: TimelineLinkRange[];
   /** User ids this message's `m.mentions` named (#874). Absent when none. */
@@ -715,6 +744,29 @@ export type TimelineEvent =
   | {
       DisplayLabelsUpdated: {
         labels: TimelineDisplayLabelUpdate[];
+      };
+    }
+  | {
+      PollStarted: {
+        request_id: RequestId;
+        key: TimelineKey;
+        event_id: string;
+      };
+    }
+  | {
+      PollVoteCast: {
+        request_id: RequestId;
+        key: TimelineKey;
+        poll_event_id: string;
+        event_id: string;
+      };
+    }
+  | {
+      PollEnded: {
+        request_id: RequestId;
+        key: TimelineKey;
+        poll_event_id: string;
+        event_id: string;
       };
     };
 

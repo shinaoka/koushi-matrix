@@ -1974,7 +1974,13 @@ export const TimelineView = memo(function TimelineView({
                                       ? event.GapRepairReleased.key
                                       : "FocusedLiveTailReached" in event
                                         ? event.FocusedLiveTailReached.key
-                                        : event.ResyncRequired.key;
+                                        : "PollStarted" in event
+                                          ? event.PollStarted.key
+                                          : "PollVoteCast" in event
+                                            ? event.PollVoteCast.key
+                                            : "PollEnded" in event
+                                              ? event.PollEnded.key
+                                              : event.ResyncRequired.key;
       if (!timelineKeyEquals(eventKey, timelineKeyRef.current)) {
         const currentKey = timelineKeyRef.current;
         const currentKind = timelineKindDiagnosticLabel(currentKey);

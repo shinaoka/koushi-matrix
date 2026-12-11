@@ -2,6 +2,7 @@ export type NavigationInput = "pointer" | "keyboard" | "programmatic" | "notific
 export interface SessionAccessTokenReply { access_token: string; homeserver: string; user_id: string; device_id: string }
 import type {
   ComposerPreview,
+  PollKind,
   ReceiptSourceRef,
   ReaderWindowRequest,
   ReaderAvatarObservation,
@@ -427,6 +428,19 @@ export interface DesktopApi {
     reactionKey: string,
     reactionEventId: string
   ): Promise<CommandAdmission>;
+  startPoll(
+    roomId: string,
+    question: string,
+    options: string[],
+    kind: PollKind,
+    maxSelections?: number
+  ): Promise<CommandAdmission>;
+  castPollVote(
+    roomId: string,
+    pollEventId: string,
+    optionIds: string[]
+  ): Promise<CommandAdmission>;
+  endPoll(roomId: string, pollEventId: string): Promise<CommandAdmission>;
   sendReadReceipt(roomId: string, eventId: string, threadRootEventId?: string | null): Promise<void>;
   setFullyRead(roomId: string, eventId: string): Promise<void>;
   setTyping(roomId: string, isTyping: boolean): Promise<void>;

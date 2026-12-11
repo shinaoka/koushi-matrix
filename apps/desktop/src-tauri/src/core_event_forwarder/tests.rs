@@ -1154,6 +1154,112 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
         json!(true)
     );
 
+    let poll_item = TimelineItem {
+        id: TimelineItemId::Event {
+            event_id: "$poll-start:example.test".to_owned(),
+        },
+        sender: Some("@u:example.test".to_owned()),
+        sender_label: Some("User".to_owned()),
+        sender_avatar: None,
+        body: Some("Synthetic poll question?".to_owned()),
+        notice_i18n: None,
+        notice_category: None,
+        message_kind: TimelineMessageKind::Text,
+        spoiler_spans: Vec::new(),
+        timestamp_ms: Some(1_760_000_000_000),
+        in_reply_to_event_id: None,
+        formatted: None,
+        reply_quote: None,
+        thread_root: None,
+        thread_summary: None,
+        media: None,
+        poll: Some(koushi_state::TimelinePoll {
+            question: "Synthetic poll question?".to_owned(),
+            kind: koushi_state::PollKind::Disclosed,
+            max_selections: 1,
+            options: vec![
+                koushi_state::PollOptionProjection {
+                    id: "opt-a".to_owned(),
+                    text: "Option A".to_owned(),
+                    vote_count: Some(2),
+                    voted_by_me: true,
+                    is_winner: false,
+                },
+                koushi_state::PollOptionProjection {
+                    id: "opt-b".to_owned(),
+                    text: "Option B".to_owned(),
+                    vote_count: Some(1),
+                    voted_by_me: false,
+                    is_winner: false,
+                },
+            ],
+            own_vote_option_ids: vec!["opt-a".to_owned()],
+            total_votes: Some(3),
+            results_visible: true,
+            is_ended: false,
+            ended_at_ms: None,
+            has_been_edited: false,
+            can_vote: true,
+            can_end: true,
+        }),
+        link_previews: None,
+        link_ranges: Vec::new(),
+        mentioned_user_ids: Vec::new(),
+        mentions_room: false,
+        reactions: Vec::new(),
+        can_react: true,
+        is_redacted: false,
+        is_hidden: false,
+        can_redact: true,
+        is_edited: false,
+        can_edit: false,
+        unable_to_decrypt: None,
+        request_state: None,
+        actions: TimelineMessageActions::default(),
+        send_state: None,
+        display_metadata: None,
+    };
+    let timeline_initial_poll =
+        serialize_core_event(&CoreEvent::Timeline(TimelineEvent::InitialItems {
+            request_id: Some(request_id),
+            cause_request_id: Some(request_id),
+            key: key.clone(),
+            actor_generation: 1,
+            generation: TimelineGeneration(1),
+            items: vec![poll_item],
+        }))
+        .expect("serialize poll initial items");
+    let timeline_poll_started =
+        serialize_core_event(&CoreEvent::Timeline(TimelineEvent::PollStarted {
+            request_id,
+            key: key.clone(),
+            event_id: "$poll-start:example.test".to_owned(),
+        }))
+        .expect("serialize poll started");
+    let timeline_poll_vote_cast =
+        serialize_core_event(&CoreEvent::Timeline(TimelineEvent::PollVoteCast {
+            request_id,
+            key: key.clone(),
+            poll_event_id: "$poll-start:example.test".to_owned(),
+            event_id: "$poll-vote:example.test".to_owned(),
+        }))
+        .expect("serialize poll vote cast");
+    let timeline_poll_ended =
+        serialize_core_event(&CoreEvent::Timeline(TimelineEvent::PollEnded {
+            request_id,
+            key: key.clone(),
+            poll_event_id: "$poll-start:example.test".to_owned(),
+            event_id: "$poll-end:example.test".to_owned(),
+        }))
+        .expect("serialize poll ended");
+    let operation_failed_poll_already_ended = serialize_core_event(&CoreEvent::OperationFailed {
+        request_id,
+        failure: CoreFailure::TimelineOperationFailed {
+            kind: TimelineFailureKind::PollAlreadyEnded,
+        },
+    })
+    .expect("serialize poll already ended failure");
+
     // Account events are externally tagged under the Account envelope
     let listed = serialize_core_event(&CoreEvent::Account(AccountEvent::SavedSessionsListed {
         request_id,
@@ -1836,6 +1942,7 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
             "localEncryptionEventCacheStatus": local_encryption_event_cache_failed,
             "liveSignalsPresenceSet": live_presence,
             "nativeAttentionSummaryUpdated": native_attention,
+            "operationFailedPollAlreadyEnded": operation_failed_poll_already_ended,
             "operationFailedSavedMessages": operation_failed_saved_messages,
             "operationFailedSessionNotFound": failed,
             "searchAttachmentsFailed": search_attachments_failed,
@@ -1868,6 +1975,10 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
             "timelineDisplayLabelsUpdated": display_labels_updated,
             "timelineDisplayPolicyUpdated": display_policy_updated,
             "timelineInitialItems": initial,
+            "timelineInitialPoll": timeline_initial_poll,
+            "timelinePollStarted": timeline_poll_started,
+            "timelinePollVoteCast": timeline_poll_vote_cast,
+            "timelinePollEnded": timeline_poll_ended,
             "timelineItemsUpdated": updated,
             "timelineLinkPreviewInitialItems": link_preview_initial,
             "timelineMediaDownloadCompleted": media_download_completed,
@@ -2002,6 +2113,7 @@ fn core_event_contract_artifact_key_set_does_not_shrink() {
         "localEncryptionHealthChanged",
         "localEncryptionEventCacheStatus",
         "nativeAttentionSummaryUpdated",
+        "operationFailedPollAlreadyEnded",
         "operationFailedSavedMessages",
         "operationFailedSessionNotFound",
         "roomDirectMessageMissing",
@@ -2035,6 +2147,7 @@ fn core_event_contract_artifact_key_set_does_not_shrink() {
         "timelineDisplayLabelsUpdated",
         "timelineDisplayPolicyUpdated",
         "timelineInitialItems",
+        "timelineInitialPoll",
         "timelineItemsUpdated",
         "timelineLinkPreviewInitialItems",
         "timelineMediaDownloadCompleted",
@@ -2049,6 +2162,9 @@ fn core_event_contract_artifact_key_set_does_not_shrink() {
         "timelineGapPositionsUpdated",
         "timelineGapRepairReleased",
         "timelinePaginationEndReached",
+        "timelinePollEnded",
+        "timelinePollStarted",
+        "timelinePollVoteCast",
         "timelineReplyQuoteInitialItems",
         "timelineResyncRequired",
         "timelineSendStateInitialItems",
