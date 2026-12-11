@@ -1,6 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::pin::Pin;
 use std::time::{Duration, Instant};
 
+use futures_util::stream::FuturesUnordered;
 use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel};
 use koushi_sdk::{
     MatrixCommittedRoomTimelineCheckpoint as MatrixRoomSubscriptionCheckpoint,
@@ -12,6 +15,7 @@ use koushi_sdk::{
 use koushi_state::{AppAction, TimelineContinuityInspection, TimelineGapRepairFailureKind};
 
 use matrix_sdk_ui::timeline::GapRepairProjectionId;
+use tokio::sync::mpsc;
 #[cfg(test)]
 use tokio::sync::oneshot;
 
@@ -31,7 +35,9 @@ use koushi_protocol::event::{
 use koushi_protocol::ids::{TimelineBatchId, TimelineGeneration, TimelineKey, TimelineKind};
 
 // BEGIN GENERATED SIBLING IMPORTS
-use super::actor::{TimelineActor, TimelineActorControl, TimelineActorMessage};
+use super::actor::{
+    TimelineActor, TimelineActorControl, TimelineActorHandle, TimelineActorMessage,
+};
 use super::diagnostics::{
     TimelineGapSelectionDiagnostic, record_live_catchup_gate, record_live_tail_cancellation,
     record_live_tail_commit, record_live_tail_queue, record_live_tail_reconciliation,
@@ -49,7 +55,253 @@ use super::read_state::ReadRetrySource;
 /// actor completion is stale and room navigation may continue.
 pub(super) const LIVE_TAIL_CANCELLATION_DEADLINE: Duration = Duration::from_millis(100);
 
+/// Sync-delivery update routed from `TimelineManagerActor` to a room
+/// `TimelineActor` without ever awaiting that actor's ordinary mailbox.
+pub(super) enum SyncActorDelivery {
+    UpdateSubscriptionGeneration(u64),
+    RoomSubscriptionCheckpoint(MatrixRoomSubscriptionCheckpoint),
+    GlobalResponseCommitted(GlobalResponseCommit),
+}
+
+impl SyncActorDelivery {
+    fn into_actor_message(self) -> TimelineActorMessage {
+        match self {
+            Self::UpdateSubscriptionGeneration(generation) => {
+                TimelineActorMessage::UpdateSubscriptionGeneration(generation)
+            }
+            Self::RoomSubscriptionCheckpoint(checkpoint) => {
+                TimelineActorMessage::RoomSubscriptionCheckpoint(checkpoint)
+            }
+            Self::GlobalResponseCommitted(commit) => {
+                TimelineActorMessage::GlobalResponseCommitted(commit)
+            }
+        }
+    }
+}
+
+pub(super) struct SyncDeliveryPermitCompletion {
+    key: TimelineKey,
+    epoch: u64,
+    permit: Option<mpsc::OwnedPermit<TimelineActorMessage>>,
+}
+
+type SyncDeliveryPermitFuture =
+    Pin<Box<dyn Future<Output = SyncDeliveryPermitCompletion> + Send + 'static>>;
+
+struct PendingActorSyncDelivery {
+    epoch: u64,
+    subscription_generation: Option<u64>,
+    current_checkpoint: Option<MatrixRoomSubscriptionCheckpoint>,
+    deferred_checkpoint: Option<MatrixRoomSubscriptionCheckpoint>,
+    global_commit: Option<GlobalResponseCommit>,
+}
+
+impl PendingActorSyncDelivery {
+    fn new(epoch: u64) -> Self {
+        Self {
+            epoch,
+            subscription_generation: None,
+            current_checkpoint: None,
+            deferred_checkpoint: None,
+            global_commit: None,
+        }
+    }
+
+    fn coalesce(&mut self, delivery: SyncActorDelivery) {
+        match delivery {
+            SyncActorDelivery::UpdateSubscriptionGeneration(generation) => {
+                self.subscription_generation = Some(
+                    self.subscription_generation
+                        .map_or(generation, |current| current.max(generation)),
+                );
+            }
+            SyncActorDelivery::RoomSubscriptionCheckpoint(checkpoint) => {
+                let _ = retain_room_subscription_checkpoint(
+                    &mut self.current_checkpoint,
+                    &mut self.deferred_checkpoint,
+                    checkpoint,
+                );
+            }
+            SyncActorDelivery::GlobalResponseCommitted(commit) => {
+                if self.global_commit.is_none_or(|current| commit > current) {
+                    self.global_commit = Some(commit);
+                }
+            }
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.subscription_generation.is_none()
+            && self.current_checkpoint.is_none()
+            && self.deferred_checkpoint.is_none()
+            && self.global_commit.is_none()
+    }
+
+    /// Pop the next coalesced message in causal order:
+    /// 1. Any checkpoint from before a pending generation advance (so the actor
+    ///    still accepts it under its previous expected generation).
+    /// 2. The generation advance itself.
+    /// 3. Retained checkpoints (`current`, promoting `deferred` if present).
+    /// 4. The latest global response commit (after checkpoints, so an updated
+    ///    room suppresses omission-only live-edge probes).
+    fn pop_next(&mut self) -> Option<TimelineActorMessage> {
+        if let Some(current) = self.current_checkpoint.as_ref()
+            && self
+                .subscription_generation
+                .is_none_or(|generation| current.generation() < generation)
+        {
+            let checkpoint = self.current_checkpoint.take()?;
+            if let Some(deferred) = self.deferred_checkpoint.take() {
+                self.current_checkpoint = Some(deferred);
+            }
+            return Some(TimelineActorMessage::RoomSubscriptionCheckpoint(checkpoint));
+        }
+        if let Some(generation) = self.subscription_generation.take() {
+            return Some(TimelineActorMessage::UpdateSubscriptionGeneration(
+                generation,
+            ));
+        }
+        if let Some(checkpoint) = self.current_checkpoint.take() {
+            if let Some(deferred) = self.deferred_checkpoint.take() {
+                self.current_checkpoint = Some(deferred);
+            }
+            return Some(TimelineActorMessage::RoomSubscriptionCheckpoint(checkpoint));
+        }
+        self.global_commit
+            .take()
+            .map(TimelineActorMessage::GlobalResponseCommitted)
+    }
+}
+
+/// Manager-owned bounded coalescing queue for sync checkpoints, global commits,
+/// and subscription-generation updates when a `TimelineActor` mailbox is full
+/// (#2393 / #1634).
+#[derive(Default)]
+pub(super) struct SyncDeliverySupervisor {
+    next_epoch: u64,
+    pending: HashMap<TimelineKey, PendingActorSyncDelivery>,
+    pub(super) tasks: FuturesUnordered<SyncDeliveryPermitFuture>,
+}
+
+impl SyncDeliverySupervisor {
+    pub(super) fn clear_key(&mut self, key: &TimelineKey) {
+        self.pending.remove(key);
+    }
+
+    pub(super) fn cancel_all(&mut self) {
+        self.pending.clear();
+        self.tasks = FuturesUnordered::new();
+    }
+
+    fn spawn_reservation(
+        &mut self,
+        key: TimelineKey,
+        epoch: u64,
+        tx: mpsc::Sender<TimelineActorMessage>,
+    ) {
+        self.tasks.push(Box::pin(async move {
+            let permit = tx.reserve_owned().await.ok();
+            SyncDeliveryPermitCompletion { key, epoch, permit }
+        }));
+    }
+
+    fn deliver_or_defer(
+        &mut self,
+        key: &TimelineKey,
+        handle: &TimelineActorHandle,
+        delivery: SyncActorDelivery,
+    ) {
+        if !self.pending.contains_key(key) {
+            match handle.try_reserve() {
+                Ok(permit) => {
+                    handle.note_cold_room_activity();
+                    permit.send(delivery.into_actor_message());
+                    return;
+                }
+                Err(mpsc::error::TrySendError::Closed(())) => return,
+                Err(mpsc::error::TrySendError::Full(())) => {}
+            }
+        }
+        let spawn_epoch = if let Some(entry) = self.pending.get_mut(key) {
+            entry.coalesce(delivery);
+            None
+        } else {
+            self.next_epoch = self.next_epoch.wrapping_add(1).max(1);
+            let epoch = self.next_epoch;
+            let mut entry = PendingActorSyncDelivery::new(epoch);
+            entry.coalesce(delivery);
+            self.pending.insert(key.clone(), entry);
+            Some(epoch)
+        };
+        if let Some(epoch) = spawn_epoch {
+            self.spawn_reservation(key.clone(), epoch, handle.tx.clone());
+        }
+    }
+
+    fn complete_reservation(
+        &mut self,
+        completion: SyncDeliveryPermitCompletion,
+        timelines: &HashMap<TimelineKey, TimelineActorHandle>,
+    ) {
+        let SyncDeliveryPermitCompletion { key, epoch, permit } = completion;
+        if self
+            .pending
+            .get(&key)
+            .is_none_or(|entry| entry.epoch != epoch)
+        {
+            return;
+        }
+        let (Some(handle), Some(permit)) = (timelines.get(&key), permit) else {
+            self.pending.remove(&key);
+            return;
+        };
+        let Some(entry) = self.pending.get_mut(&key) else {
+            return;
+        };
+        if let Some(message) = entry.pop_next() {
+            handle.note_cold_room_activity();
+            permit.send(message);
+        }
+        while !entry.is_empty() {
+            match handle.try_reserve() {
+                Ok(next_permit) => {
+                    if let Some(message) = entry.pop_next() {
+                        handle.note_cold_room_activity();
+                        next_permit.send(message);
+                    }
+                }
+                Err(mpsc::error::TrySendError::Full(())) => {
+                    let tx = handle.tx.clone();
+                    self.spawn_reservation(key, epoch, tx);
+                    return;
+                }
+                Err(mpsc::error::TrySendError::Closed(())) => {
+                    self.pending.remove(&key);
+                    return;
+                }
+            }
+        }
+        self.pending.remove(&key);
+    }
+}
+
 impl TimelineManagerActor {
+    pub(super) fn deliver_sync_update_to_actor(
+        &mut self,
+        key: &TimelineKey,
+        delivery: SyncActorDelivery,
+    ) {
+        let Some(handle) = self.timelines.get(key) else {
+            return;
+        };
+        self.sync_deliveries.deliver_or_defer(key, handle, delivery);
+    }
+
+    pub(super) fn handle_sync_delivery_permit(&mut self, completion: SyncDeliveryPermitCompletion) {
+        self.sync_deliveries
+            .complete_reservation(completion, &self.timelines);
+    }
+
     pub(super) async fn invalidate_live_tail_epoch_for_existing_rooms(
         &mut self,
         service_epoch: u64,
@@ -163,13 +415,10 @@ impl TimelineManagerActor {
             );
             record_live_tail_queue("foreground", &actions);
             self.apply_live_tail_scheduler_actions(actions).await;
-            if let Some(handle) = self.timelines.get(&key) {
-                let _ = handle
-                    .send(TimelineActorMessage::RoomSubscriptionCheckpoint(
-                        checkpoint.clone(),
-                    ))
-                    .await;
-            }
+            self.deliver_sync_update_to_actor(
+                &key,
+                SyncActorDelivery::RoomSubscriptionCheckpoint(checkpoint.clone()),
+            );
         }
     }
     pub(super) async fn handle_all_rooms_response_committed(
@@ -215,11 +464,10 @@ impl TimelineManagerActor {
             .map(|(key, _)| key.clone())
             .collect::<Vec<_>>();
         for key in targets {
-            if let Some(handle) = self.timelines.get(&key) {
-                let _ = handle
-                    .send(TimelineActorMessage::GlobalResponseCommitted(commit))
-                    .await;
-            }
+            self.deliver_sync_update_to_actor(
+                &key,
+                SyncActorDelivery::GlobalResponseCommitted(commit),
+            );
         }
     }
     pub(super) async fn apply_live_tail_scheduler_actions(

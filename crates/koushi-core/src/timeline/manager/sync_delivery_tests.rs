@@ -27,7 +27,7 @@ use crate::executor;
 use super::super::actor::{
     ThreadSummaryProjectionIngress, TimelineActorHandle, TimelineActorMessage,
 };
-use super::super::gap_repair::GlobalResponseCommit;
+use super::super::gap_repair::{GlobalResponseCommit, SyncActorDelivery};
 use super::super::outbound_send::{
     GlobalSendCompletionObserverFuture, SendCompletionRegistration,
     run_global_send_completion_observer,
@@ -214,7 +214,7 @@ async fn held_actor_mailbox_does_not_stall_checkpoint_commit_or_send_terminal() 
         })
         .await
         .expect("enqueue global commit");
-    let send_rid = fake_rid(2393_01);
+    let send_rid = fake_rid(239_301);
     msg_tx
         .send(TimelineMessage::Command(TimelineCommand::SendText {
             request_id: send_rid,
@@ -327,7 +327,7 @@ async fn terminal_rx_drains_before_msg_rx_after_global_observer_admits_terminal(
             None,
         )) as GlobalSendCompletionObserverFuture);
 
-    let send_rid = fake_rid(2393_10);
+    let send_rid = fake_rid(239_310);
     let mut registration = SendCompletionRegistration::begin(
         Arc::clone(&manager.send_completion),
         manager.terminal_ingress.clone(),
@@ -352,7 +352,7 @@ async fn terminal_rx_drains_before_msg_rx_after_global_observer_admits_terminal(
             },
         })
         .expect("buffer SentEvent before manager poll");
-    let probe_rid = fake_rid(2393_11);
+    let probe_rid = fake_rid(239_311);
     msg_tx
         .try_send(TimelineMessage::Command(TimelineCommand::SendText {
             request_id: probe_rid,
@@ -392,6 +392,143 @@ async fn terminal_rx_drains_before_msg_rx_after_global_observer_admits_terminal(
         ),
         "msg_rx probe should follow SendCompleted; got second={second:?}"
     );
+
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    msg_tx
+        .send(TimelineMessage::Shutdown {
+            acknowledged: Some(shutdown_tx),
+        })
+        .await
+        .expect("enqueue shutdown");
+    tokio::time::timeout_at(deadline, shutdown_rx)
+        .await
+        .expect("manager shutdown completes")
+        .expect("shutdown acknowledged");
+    let _ = manager_task.await;
+}
+
+#[tokio::test]
+async fn deferred_sync_deliveries_coalesce_and_preserve_causal_order() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!coalesce-sync:example.invalid");
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        SessionInfo {
+            homeserver: server.server().uri(),
+            user_id: client.user_id().expect("mock user id").to_string(),
+            device_id: client.device_id().expect("mock device id").to_string(),
+            authentication_method: SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let cp_gen1 = seed_gap_checkpoint(&server, &client, &session, room_id, 1, 1).await;
+    let cp_gen2_older = MatrixRoomSubscriptionCheckpoint::from_gap_for_testing(
+        2,
+        2,
+        2,
+        &cp_gen1.inserted_gap_handle().expect("gap handle"),
+    );
+    let cp_gen2_newer = MatrixRoomSubscriptionCheckpoint::from_gap_for_testing(
+        2,
+        3,
+        3,
+        &cp_gen1.inserted_gap_handle().expect("gap handle"),
+    );
+
+    let key = TimelineKey::room(AccountKey(session.info.user_id.clone()), room_id.as_str());
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.try_send(TimelineActorMessage::OwnReadReceiptChanged)
+        .expect("prefill actor mailbox");
+    let handle = TimelineActorHandle {
+        tx,
+        control_tx: None,
+        thread_summary_projection: ThreadSummaryProjectionIngress::channel().0,
+        position_rx: None,
+        task: None,
+        auxiliary_tasks: Vec::new(),
+        subscription_generation: Some(1),
+        enqueue_context: None,
+    };
+
+    let mut manager = live_tail_test_manager(HashMap::from([(key.clone(), handle)]));
+    manager.deliver_sync_update_to_actor(
+        &key,
+        SyncActorDelivery::RoomSubscriptionCheckpoint(cp_gen1.clone()),
+    );
+    manager.deliver_sync_update_to_actor(&key, SyncActorDelivery::UpdateSubscriptionGeneration(2));
+    manager.deliver_sync_update_to_actor(
+        &key,
+        SyncActorDelivery::RoomSubscriptionCheckpoint(cp_gen2_older),
+    );
+    manager.deliver_sync_update_to_actor(
+        &key,
+        SyncActorDelivery::RoomSubscriptionCheckpoint(cp_gen2_newer.clone()),
+    );
+    manager.deliver_sync_update_to_actor(
+        &key,
+        SyncActorDelivery::GlobalResponseCommitted(GlobalResponseCommit::new(1, 2)),
+    );
+    manager.deliver_sync_update_to_actor(
+        &key,
+        SyncActorDelivery::GlobalResponseCommitted(GlobalResponseCommit::new(1, 3)),
+    );
+
+    assert_eq!(
+        manager.sync_deliveries.tasks.len(),
+        1,
+        "repeated deferred sync updates for one actor coalesce onto a single permit waiter"
+    );
+
+    let (msg_tx, msg_rx) = mpsc::channel(8);
+    manager.msg_tx = msg_tx.clone();
+    manager.msg_rx = msg_rx;
+    let manager_task = executor::spawn(manager.run());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+
+    // Drain the prefill message so the deferred reservations can flush.
+    assert!(matches!(
+        tokio::time::timeout_at(deadline, rx.recv())
+            .await
+            .expect("prefill drain"),
+        Some(TimelineActorMessage::OwnReadReceiptChanged)
+    ));
+
+    let first = tokio::time::timeout_at(deadline, rx.recv())
+        .await
+        .expect("pre-generation checkpoint delivered")
+        .expect("mailbox open");
+    assert!(matches!(
+        first,
+        TimelineActorMessage::RoomSubscriptionCheckpoint(cp) if cp.same_response_as(&cp_gen1)
+    ));
+
+    let second = tokio::time::timeout_at(deadline, rx.recv())
+        .await
+        .expect("generation advance delivered")
+        .expect("mailbox open");
+    assert!(matches!(
+        second,
+        TimelineActorMessage::UpdateSubscriptionGeneration(2)
+    ));
+
+    let third = tokio::time::timeout_at(deadline, rx.recv())
+        .await
+        .expect("latest post-generation checkpoint delivered")
+        .expect("mailbox open");
+    assert!(matches!(
+        third,
+        TimelineActorMessage::RoomSubscriptionCheckpoint(cp) if cp.same_response_as(&cp_gen2_newer)
+    ));
+
+    let fourth = tokio::time::timeout_at(deadline, rx.recv())
+        .await
+        .expect("latest global commit delivered")
+        .expect("mailbox open");
+    assert!(matches!(
+        fourth,
+        TimelineActorMessage::GlobalResponseCommitted(commit)
+            if commit == GlobalResponseCommit::new(1, 3)
+    ));
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     msg_tx
