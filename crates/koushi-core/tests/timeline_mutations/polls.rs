@@ -221,11 +221,16 @@ async fn poll_projection_vote_and_creator_only_end_flow() {
         })
         .await;
 
-    // CastVote sends org.matrix.msc3381.poll.response and emits PollVoteCast.
+    // CastVote sends org.matrix.msc3381.poll.response with deduped answers and emits PollVoteCast.
     Mock::given(method("PUT"))
         .and(path_regex(
             r"/_matrix/client/v3/rooms/.+/send/org\.matrix\.msc3381\.poll\.response/",
         ))
+        .and(body_partial_json(json!({
+            "org.matrix.msc3381.poll.response": {
+                "answers": ["ans-1"]
+            }
+        })))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "event_id": "$vote-1:example.invalid"
         })))
@@ -407,6 +412,27 @@ async fn poll_projection_vote_and_creator_only_end_flow() {
                         kind: TimelineFailureKind::PollAlreadyEnded
                     }
                 } if *request_id == fake_rid(814)
+            )
+        })
+        .await;
+
+    fixture
+        .command(TimelineCommand::EndPoll {
+            request_id: fake_rid(815),
+            key: fixture.key.clone(),
+            poll_event_id: POLL_EVENT_ID.to_owned(),
+        })
+        .await;
+    fixture
+        .wait_for(|event| {
+            matches!(
+                event,
+                CoreEvent::OperationFailed {
+                    request_id,
+                    failure: CoreFailure::TimelineOperationFailed {
+                        kind: TimelineFailureKind::PollAlreadyEnded
+                    }
+                } if *request_id == fake_rid(815)
             )
         })
         .await;
