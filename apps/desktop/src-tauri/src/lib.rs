@@ -1232,8 +1232,6 @@ pub(crate) fn begin_windows_update_shutdown(
     install: impl FnOnce() -> Result<(), ()> + Send + 'static,
 ) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
-        #[cfg(target_os = "macos")]
-        webkit_memory_cache::shutdown(&app).await;
         let core_state = app.state::<CoreRuntimeState>();
         let result =
             prepare_windows_update_install(updater, stop_core_state_for_exit(&core_state), || {
@@ -1411,8 +1409,6 @@ fn submit_oidc_callback_url(app: tauri::AppHandle, callback_url: String) {
         return;
     };
     tauri::async_runtime::spawn(async move {
-        #[cfg(target_os = "macos")]
-        webkit_memory_cache::shutdown(&app).await;
         let core_state = app.state::<CoreRuntimeState>();
         let Some(tab_id) = core_state.runtime.take_oidc_attempt(correlation) else {
             return;
