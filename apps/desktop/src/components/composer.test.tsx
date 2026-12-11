@@ -2662,7 +2662,8 @@ describe("read-only composer lock (#1941)", () => {
     expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("moves focus into the More actions menu on open and restores trigger focus on Escape", () => {
+  it("moves focus into the More actions menu on open and restores trigger focus on menu and PollCreatorDialog close", async () => {
+    const onStartPoll = vi.fn(async () => undefined);
     render(
       <Composer
         composerMode={{ kind: "plain" }}
@@ -2672,7 +2673,7 @@ describe("read-only composer lock (#1941)", () => {
         onCancelReply={() => undefined}
         onSend={textSend(() => undefined)}
         onDocumentChange={textChange(() => undefined)}
-        onStartPoll={async () => undefined}
+        onStartPoll={onStartPoll}
       />
     );
 
@@ -2688,6 +2689,52 @@ describe("read-only composer lock (#1941)", () => {
     fireEvent.keyDown(createPollItem, { key: "Escape" });
 
     expect(screen.queryByRole("menu", { name: "More actions" })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    const openPollDialog = () => {
+      fireEvent.click(trigger);
+      fireEvent.click(screen.getByTestId("composer-create-poll-item"));
+      const dialog = screen.getByTestId("poll-creator-dialog");
+      expect(dialog).toBeTruthy();
+      return dialog;
+    };
+
+    // 1. Escape closes the dialog and returns focus to the "+" trigger.
+    openPollDialog();
+    const questionInput = screen.getByTestId("poll-question-input");
+    questionInput.focus();
+    fireEvent.keyDown(questionInput, { key: "Escape" });
+    expect(screen.queryByTestId("poll-creator-dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    // 2. Backdrop mousedown closes the dialog and returns focus to the "+" trigger.
+    const dialogForBackdrop = openPollDialog();
+    fireEvent.mouseDown(dialogForBackdrop.parentElement as HTMLElement);
+    expect(screen.queryByTestId("poll-creator-dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    // 3. Cancel button closes the dialog and returns focus to the "+" trigger.
+    openPollDialog();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByTestId("poll-creator-dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    // 4. Submit closes the dialog and returns focus to the "+" trigger.
+    openPollDialog();
+    fireEvent.change(screen.getByTestId("poll-question-input"), {
+      target: { value: "Lunch?" }
+    });
+    fireEvent.change(screen.getByTestId("poll-option-input-0"), {
+      target: { value: "Ramen" }
+    });
+    fireEvent.change(screen.getByTestId("poll-option-input-1"), {
+      target: { value: "Sushi" }
+    });
+    fireEvent.click(screen.getByTestId("poll-create-submit"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("poll-creator-dialog")).toBeNull();
+    });
+    expect(onStartPoll).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(trigger);
   });
 });

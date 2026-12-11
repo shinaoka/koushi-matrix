@@ -252,6 +252,9 @@ export const Composer = memo(function Composer({
   onMentionQueryChangeRef.current = onMentionQueryChange;
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [pollCreatorOpen, setPollCreatorOpen] = useState(false);
+  const closePollCreator = useCallback(() => {
+    setPollCreatorOpen(false);
+  }, []);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   useOutsidePressDismissal({
@@ -1527,7 +1530,8 @@ export const Composer = memo(function Composer({
       {onStartPoll ? (
         <PollCreatorDialog
           open={pollCreatorOpen}
-          onClose={() => setPollCreatorOpen(false)}
+          returnFocusRef={plusMenuTriggerRef}
+          onClose={closePollCreator}
           onSubmit={onStartPoll}
         />
       ) : null}
