@@ -317,6 +317,10 @@ impl TimelineManagerActor {
         // Retiring a cold actor leaves the selection claim as it was; only
         // the record of the claim this actor owned goes with it (#2328).
         self.installed_room_selection_claims.remove(&key);
+        // Cancel any parked sync delivery immediately, as every other site that
+        // drops an actor handle does: the retired actor must not receive a
+        // deferred checkpoint or generation advance.
+        self.sync_deliveries.clear_key(&key);
         self.read_workers.remove_local_read_correlation(&key);
         if boundary.confirmed.is_some() || boundary.viewed.is_some() {
             let stored = self
@@ -366,5 +370,111 @@ impl TimelineManagerActor {
             }),
         });
         self.apply_live_tail_scheduler_actions(actions).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use matrix_sdk::ruma::room_id;
+    use tokio::sync::mpsc;
+
+    use futures_util::{FutureExt, StreamExt};
+
+    use super::super::actor::{
+        ThreadSummaryProjectionIngress, TimelineActorCleanupIngress, TimelineActorHandle,
+        TimelineActorMessage,
+    };
+    use super::super::gap_repair::{GlobalResponseCommit, SyncActorDelivery};
+    use super::super::outbound_send::TimelineSendEnqueueContext;
+    use super::super::test_support::live_tail_test_manager;
+    use super::*;
+
+    /// #2398: retiring a cold room must cancel its parked sync delivery, exactly
+    /// like every other site that drops an actor handle.
+    #[tokio::test]
+    async fn retiring_a_cold_room_cancels_its_parked_sync_delivery() {
+        let room_id = room_id!("!cold-room-parked-sync:example.invalid");
+        let key = TimelineKey::room(
+            AccountKey("@alice:example.invalid".to_owned()),
+            room_id.as_str(),
+        );
+
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.try_send(TimelineActorMessage::OwnReadReceiptChanged)
+            .expect("prefill capacity-1 mailbox");
+        let (cleanup, _cleanup_rx) = TimelineActorCleanupIngress::channel();
+        let handle = TimelineActorHandle {
+            tx,
+            control_tx: None,
+            thread_summary_projection: ThreadSummaryProjectionIngress::channel().0,
+            position_rx: None,
+            task: None,
+            auxiliary_tasks: Vec::new(),
+            subscription_generation: Some(1),
+            enqueue_context: Some(TimelineSendEnqueueContext::CleanupProbe { cleanup }),
+        };
+        handle.note_cold_room_activity();
+        let activity = handle
+            .cold_room_activity()
+            .expect("cleanup probe reports actor activity");
+
+        let mut manager = live_tail_test_manager(HashMap::from([(key.clone(), handle)]));
+        let activation = manager
+            .timeline_actor_generations
+            .activate_after_quiescence(&key)
+            .await;
+        manager.cold_rooms.candidates.insert(
+            key.clone(),
+            Candidate {
+                selection: 1,
+                probed: None,
+                ready: Some((
+                    activation.generation,
+                    ColdRoomFence {
+                        selection: 1,
+                        actor_generation: activation.generation,
+                        activity,
+                    },
+                    ColdRoomReadBoundary::default(),
+                )),
+            },
+        );
+
+        manager.deliver_sync_update_to_actor(
+            &key,
+            SyncActorDelivery::GlobalResponseCommitted(GlobalResponseCommit::new(1, 1)),
+        );
+        assert!(
+            manager.sync_deliveries.has_pending(&key),
+            "a full mailbox parks the sync delivery on the supervisor"
+        );
+        assert_eq!(manager.sync_deliveries.tasks.len(), 1);
+
+        manager.release_cold_room(key.clone()).await;
+
+        assert!(!manager.timelines.contains_key(&key));
+        assert!(
+            !manager.sync_deliveries.has_pending(&key),
+            "cold-room retirement must drop the parked coalesced delivery"
+        );
+        let cancelled = manager
+            .sync_deliveries
+            .tasks
+            .next()
+            .now_or_never()
+            .flatten()
+            .expect("cold-room retirement must cancel the parked permit waiter immediately");
+        manager.handle_sync_delivery_permit(cancelled);
+        assert!(manager.sync_deliveries.tasks.is_empty());
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(TimelineActorMessage::OwnReadReceiptChanged)
+        ));
+        assert!(
+            rx.try_recv().is_err(),
+            "the retired actor must not receive the deferred delivery"
+        );
     }
 }
