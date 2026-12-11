@@ -643,7 +643,9 @@ fn operation_completion_preserves_in_flight_load_and_invalid_supersedes_working(
     );
     assert_eq!(state.saved_messages.list(), &[item(ROOM_B, EVENT_2, 2_000)]);
 
-    // Invalid request while Working transitions Working -> Failed and drops stale completion.
+    // Invalid request while Working transitions Working -> Failed; the superseded
+    // Save #5 already wrote to the homeserver, so its completion still reconciles
+    // `items` without touching the newer `operation`.
     reduce(
         &mut state,
         AppAction::SavedMessageSaveRequested {
@@ -668,15 +670,209 @@ fn operation_completion_preserves_in_flight_load_and_invalid_supersedes_working(
             failure_kind: SavedMessagesFailureKind::InvalidRoomId,
         }
     );
+    assert_eq!(
+        reduce(
+            &mut state,
+            AppAction::SavedMessageOperationSucceeded {
+                request_id: 5,
+                operation: SavedMessagesOperation::Save,
+                items: vec![item(ROOM_A, EVENT_1, 3_000), item(ROOM_B, EVENT_2, 2_000)],
+            }
+        ),
+        vec![AppEffect::EmitUiEvent(UiEvent::SavedMessagesChanged)]
+    );
+    assert_eq!(
+        state.saved_messages.list(),
+        &[item(ROOM_A, EVENT_1, 3_000), item(ROOM_B, EVENT_2, 2_000)]
+    );
+    assert_eq!(
+        state.saved_messages.operation,
+        SavedMessagesOperationState::Failed {
+            request_id: 6,
+            operation: SavedMessagesOperation::Save,
+            failure_kind: SavedMessagesFailureKind::InvalidRoomId,
+        }
+    );
+    // An in-flight List is still preserved by a superseded reconcile.
+    assert_eq!(
+        state.saved_messages.load,
+        SavedMessagesLoadState::Loading { request_id: 4 }
+    );
+
+    // A duplicate of the already-settled superseded completion is ignored.
     assert!(
         reduce(
             &mut state,
             AppAction::SavedMessageOperationSucceeded {
                 request_id: 5,
                 operation: SavedMessagesOperation::Save,
-                items: vec![item(ROOM_A, EVENT_1, 3_000)],
+                items: Vec::new(),
             }
         )
         .is_empty()
+    );
+    assert_eq!(state.saved_messages.list().len(), 2);
+}
+
+#[test]
+fn superseded_completion_reconciles_when_newer_mutation_fails_without_items() {
+    let mut state = ready_state();
+    reduce(
+        &mut state,
+        AppAction::SavedMessagesHydrated {
+            items: vec![item(ROOM_B, EVENT_2, 2_000)],
+        },
+    );
+
+    // Save #1 is superseded by Save #2 before #1 settles.
+    reduce(
+        &mut state,
+        AppAction::SavedMessageSaveRequested {
+            request_id: 1,
+            room_id: ROOM_A.to_owned(),
+            event_id: EVENT_1.to_owned(),
+        },
+    );
+    reduce(
+        &mut state,
+        AppAction::SavedMessageSaveRequested {
+            request_id: 2,
+            room_id: ROOM_A.to_owned(),
+            event_id: EVENT_3.to_owned(),
+        },
+    );
+
+    // #1 wrote to the homeserver: its completion reconciles items but the
+    // active operation stays Working { 2 }.
+    assert_eq!(
+        reduce(
+            &mut state,
+            AppAction::SavedMessageOperationSucceeded {
+                request_id: 1,
+                operation: SavedMessagesOperation::Save,
+                items: vec![item(ROOM_A, EVENT_1, 3_000), item(ROOM_B, EVENT_2, 2_000)],
+            }
+        ),
+        vec![AppEffect::EmitUiEvent(UiEvent::SavedMessagesChanged)]
+    );
+    assert_eq!(
+        state.saved_messages.operation,
+        SavedMessagesOperationState::Working {
+            request_id: 2,
+            operation: SavedMessagesOperation::Save,
+        }
+    );
+    assert_eq!(state.saved_messages.load, SavedMessagesLoadState::Loaded);
+
+    // The newer Save #2 fails with no server list: the reconciled #1 write stays.
+    reduce(
+        &mut state,
+        AppAction::SavedMessageOperationFailed {
+            request_id: 2,
+            operation: SavedMessagesOperation::Save,
+            failure_kind: SavedMessagesFailureKind::Network,
+            items: None,
+        },
+    );
+    assert_eq!(
+        state.saved_messages.operation,
+        SavedMessagesOperationState::Failed {
+            request_id: 2,
+            operation: SavedMessagesOperation::Save,
+            failure_kind: SavedMessagesFailureKind::Network,
+        }
+    );
+    assert_eq!(
+        state.saved_messages.list(),
+        &[item(ROOM_A, EVENT_1, 3_000), item(ROOM_B, EVENT_2, 2_000)]
+    );
+
+    // A superseded failure that carries the authoritative list reconciles too.
+    reduce(
+        &mut state,
+        AppAction::SavedMessageUnsaveRequested {
+            request_id: 3,
+            room_id: ROOM_B.to_owned(),
+            event_id: EVENT_3.to_owned(),
+        },
+    );
+    reduce(
+        &mut state,
+        AppAction::SavedMessageSaveRequested {
+            request_id: 4,
+            room_id: "invalid-room".to_owned(),
+            event_id: EVENT_1.to_owned(),
+        },
+    );
+    assert_eq!(
+        reduce(
+            &mut state,
+            AppAction::SavedMessageOperationFailed {
+                request_id: 3,
+                operation: SavedMessagesOperation::Unsave,
+                failure_kind: SavedMessagesFailureKind::NotSaved,
+                items: Some(vec![item(ROOM_A, EVENT_1, 3_000)]),
+            }
+        ),
+        vec![AppEffect::EmitUiEvent(UiEvent::SavedMessagesChanged)]
+    );
+    assert_eq!(state.saved_messages.list(), &[item(ROOM_A, EVENT_1, 3_000)]);
+    assert_eq!(
+        state.saved_messages.operation,
+        SavedMessagesOperationState::Failed {
+            request_id: 4,
+            operation: SavedMessagesOperation::Save,
+            failure_kind: SavedMessagesFailureKind::InvalidRoomId,
+        }
+    );
+}
+
+#[test]
+fn superseded_completion_never_regresses_a_newer_settled_list() {
+    let mut state = ready_state();
+    reduce(
+        &mut state,
+        AppAction::SavedMessageSaveRequested {
+            request_id: 1,
+            room_id: ROOM_A.to_owned(),
+            event_id: EVENT_1.to_owned(),
+        },
+    );
+    reduce(
+        &mut state,
+        AppAction::SavedMessageSaveRequested {
+            request_id: 2,
+            room_id: ROOM_B.to_owned(),
+            event_id: EVENT_2.to_owned(),
+        },
+    );
+    // Newer #2 settles first with the fresher authoritative list.
+    reduce(
+        &mut state,
+        AppAction::SavedMessageOperationSucceeded {
+            request_id: 2,
+            operation: SavedMessagesOperation::Save,
+            items: vec![item(ROOM_B, EVENT_2, 2_000), item(ROOM_A, EVENT_1, 1_000)],
+        },
+    );
+    // A late #1 completion carries an older snapshot and must not regress items.
+    assert!(
+        reduce(
+            &mut state,
+            AppAction::SavedMessageOperationSucceeded {
+                request_id: 1,
+                operation: SavedMessagesOperation::Save,
+                items: vec![item(ROOM_A, EVENT_1, 1_000)],
+            }
+        )
+        .is_empty()
+    );
+    assert_eq!(state.saved_messages.list().len(), 2);
+    assert_eq!(
+        state.saved_messages.operation,
+        SavedMessagesOperationState::Succeeded {
+            request_id: 2,
+            operation: SavedMessagesOperation::Save,
+        }
     );
 }
