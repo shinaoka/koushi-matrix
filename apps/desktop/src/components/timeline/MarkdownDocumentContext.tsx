@@ -1,11 +1,28 @@
 import { createContext, useContext } from "react";
 
+import type { MarkdownDocumentBlockDto } from "../../backend/linkMediaPort";
 import type { TimelineItem } from "../../domain/coreEvents";
+
+/** Message identity of the `.md` attachment handed to the right panel (#2097). */
+export interface MarkdownDocumentSource {
+  roomId: string;
+  eventId: string;
+  /** Set when the file attachment itself was posted inside an existing thread. */
+  threadRootEventId?: string | null;
+  /** Canonical matrix.to permalink for the file's message, when known. */
+  permalink?: string | null;
+  /** Whether the file's message already has a thread. */
+  hasThread?: boolean;
+}
 
 /** A rendered Markdown attachment handed to the right panel (#2097). */
 export interface MarkdownDocument {
   filename: string;
   formatted: NonNullable<TimelineItem["formatted"]>;
+  /** Quotable rendered blocks extracted by Core (absent only on legacy fixtures). */
+  blocks?: MarkdownDocumentBlockDto[];
+  /** Message that carried this file attachment, enabling block quote replies. */
+  source?: MarkdownDocumentSource;
 }
 
 /**

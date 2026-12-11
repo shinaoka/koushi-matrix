@@ -414,6 +414,7 @@ function defaultSettingsState(): DesktopSnapshot["state"]["domain"]["settings"] 
         encrypted_url_previews_enabled: false
       },
       window: { close_to_tray: true },
+      webview: { clear_memory_cache_hourly: true },
           updates: { auto_check: true, include_prereleases: false },
           mcp: { enabled: true, allowed_senders: { added: [], removed: [] } },
           agent_accounts: { accounts: {} },
@@ -572,6 +573,7 @@ function applySettingsPatch(
     delivery: patch.delivery ?? values.delivery,
     display: patch.display ?? values.display,
     window: patch.window ?? values.window,
+    webview: patch.webview ?? values.webview,
     updates: patch.updates ?? values.updates,
     // `mcp` in a patch carries only the switch; the allow-list has its own field (#2110).
     mcp: {

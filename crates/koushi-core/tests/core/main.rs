@@ -6,3 +6,4 @@ mod native_artifact_boundary;
 mod quick_reactions;
 mod runtime_stack;
 mod sliding_sync_diagnostics;
+mod webview_memory_cache;

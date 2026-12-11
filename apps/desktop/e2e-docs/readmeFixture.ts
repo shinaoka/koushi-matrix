@@ -1,7 +1,6 @@
 import { roomTimelineKey, type CoreEventPayload, type TimelineItem } from "../src/domain/coreEvents";
 import type { AccountTabsSnapshot } from "../src/backend/desktopApi";
 import type { DesktopSnapshot, RoomListItem, RoomSummary } from "../src/domain/types";
-import type { StateUpdateEnvelope } from "../src/domain/coreEvents";
 
 const LATTICE_SPACE_ID = "!lattice-lab:example.invalid";
 const PHOTON_SPACE_ID = "!photon-reading:example.invalid";
@@ -47,7 +46,6 @@ export const ENGLISH_FIXTURE_TEXT: FixtureText = {
 export interface ReadmeFixture {
   accountTabs: AccountTabsSnapshot;
   snapshot: DesktopSnapshot;
-  stateUpdate: StateUpdateEnvelope;
   initialItems: CoreEventPayload;
 }
 
@@ -346,13 +344,6 @@ export function createReadmeFixture(
     message(session.user_id, 8, "@aki:example.invalid", text.people.aki, text.messages[8])
   ];
   const key = roomTimelineKey(session.user_id, GENERAL_ROOM_ID);
-  const stateUpdate: StateUpdateEnvelope = {
-    protocol_version: 1,
-    kind: "snapshot",
-    generation,
-    snapshot,
-    reason: "settlement"
-  };
   const initialItemsEvent: CoreEventPayload = {
     kind: "Timeline",
     event: {
@@ -400,5 +391,5 @@ export function createReadmeFixture(
     ],
     badgeCount: 16
   };
-  return { accountTabs, snapshot, stateUpdate, initialItems: initialItemsEvent };
+  return { accountTabs, snapshot, initialItems: initialItemsEvent };
 }

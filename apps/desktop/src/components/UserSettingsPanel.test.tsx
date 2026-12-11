@@ -49,6 +49,7 @@ describe("UserSettingsPanel", () => {
         encrypted_url_previews_enabled: false
       },
       window: { close_to_tray: true },
+      webview: { clear_memory_cache_hourly: true },
       updates: { auto_check: true, include_prereleases: false },
       mcp: { enabled: true, allowed_senders: { added: [], removed: [] } },
       agent_accounts: { accounts: {} },
@@ -2540,5 +2541,54 @@ describe("UserSettingsPanel", () => {
     );
 
     expect(onSettingsScopeChange).toHaveBeenCalledWith("account");
+  });
+
+  test("shows hourly WebKit memory cache clear switch on macOS only and dispatches settings patch (#2394)", () => {
+    const onUpdateSettings = vi.fn();
+    const macSnapshot = readyDesktopSnapshotFixture();
+    macSnapshot.state.domain.locale_profile.platform = "macos";
+    macSnapshot.state.domain.settings.values.webview = { clear_memory_cache_hourly: true };
+
+    render(
+      <AppSettingsDialog
+        snapshot={macSnapshot}
+        onUpdateSettings={onUpdateSettings}
+        onClose={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: t("settings.categoryPreferences") }));
+    const toggle = screen.getByRole("switch", {
+      name: t("settings.clearWebKitMemoryCacheHourly")
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(
+      screen.getByText(t("settings.clearWebKitMemoryCacheHourlyDescription"))
+    ).toBeTruthy();
+
+    fireEvent.click(toggle);
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      webview: { clear_memory_cache_hourly: false }
+    });
+    cleanup();
+
+    for (const nonMacPlatform of ["linux", "windows"] as const) {
+      const snapshot = readyDesktopSnapshotFixture();
+      snapshot.state.domain.locale_profile.platform = nonMacPlatform;
+      render(
+        <AppSettingsDialog
+          snapshot={snapshot}
+          onUpdateSettings={vi.fn()}
+          onClose={vi.fn()}
+        />
+      );
+      fireEvent.click(screen.getByRole("tab", { name: t("settings.categoryPreferences") }));
+      expect(
+        screen.queryByRole("switch", {
+          name: t("settings.clearWebKitMemoryCacheHourly")
+        })
+      ).toBeNull();
+      cleanup();
+    }
   });
 });

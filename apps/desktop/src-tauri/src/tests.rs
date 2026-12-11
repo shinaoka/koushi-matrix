@@ -1070,3 +1070,22 @@ async fn application_shutdown_releases_cached_account_connections() {
             .close_to_tray
     );
 }
+
+#[test]
+fn webkit_memory_cache_clear_is_compiled_for_macos_only() {
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(
+            super::webkit_memory_cache::CLEAR_INTERVAL,
+            std::time::Duration::from_secs(3600)
+        );
+        assert_eq!(
+            super::webkit_memory_cache::WK_WEBSITE_DATA_TYPE_MEMORY_CACHE,
+            "WKWebsiteDataTypeMemoryCache"
+        );
+    }
+    assert_eq!(
+        cfg!(target_os = "macos"),
+        super::dto::frontend_display_platform() == koushi_state::DisplayPlatform::Macos
+    );
+}

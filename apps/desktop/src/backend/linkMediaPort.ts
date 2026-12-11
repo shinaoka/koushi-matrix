@@ -123,8 +123,17 @@ export interface LinkMediaPort {
   readDownloadedMediaBytes(sourceRef: string, accountTabId?: string): Promise<Uint8Array>;
 }
 
+/** One quotable rendered block extracted by Core from a Markdown document (#2097). */
+export interface MarkdownDocumentBlockDto {
+  index: number;
+  heading_path: string[];
+  quote_text: string;
+}
+
 /** The formatted body Core renders for a Markdown document (#2097). */
-export type TimelineFormattedBodyDto = NonNullable<TimelineItem["formatted"]>;
+export type TimelineFormattedBodyDto = NonNullable<TimelineItem["formatted"]> & {
+  blocks?: MarkdownDocumentBlockDto[];
+};
 
 /** The backend's stable error strings for the inline-player read (#2315). */
 export const MEDIA_PLAYER_TOO_LARGE_ERROR = "media-player:too-large";

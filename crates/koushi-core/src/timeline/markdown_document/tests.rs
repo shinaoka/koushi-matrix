@@ -1,4 +1,7 @@
-use super::render_markdown_document;
+use super::{
+    MARKDOWN_QUOTE_MAX_CHARS, format_markdown_block_quote, render_markdown_document,
+    render_markdown_document_model,
+};
 
 #[test]
 fn headings_get_stable_ids_and_no_raw_markers_remain() {
@@ -151,4 +154,183 @@ fn message_path_keeps_its_image_handling() {
     // Unlike the document sanitizer, the message sanitizer does not remove `img`.
     assert!(out.contains("<img"), "{out}");
     assert!(!super::super::html_sanitize::sanitize_markdown_document_html(body).contains("<img"));
+}
+
+#[test]
+fn extracts_quotable_blocks_with_enclosing_heading_paths() {
+    let markdown = concat!(
+        "# Release plan\n\n",
+        "Intro with *emphasis* and `code`.\n\n",
+        "## Details\n\n",
+        "Detail paragraph.\n\n",
+        "### Deep\n\n",
+        "Deep paragraph.\n\n",
+        "# Appendix\n\n",
+        "Appendix note.\n",
+    );
+    let doc = render_markdown_document_model(markdown);
+    let summary: Vec<(&[String], &str)> = doc
+        .blocks
+        .iter()
+        .map(|block| (block.heading_path.as_slice(), block.quote_text.as_str()))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (&[][..], "Release plan"),
+            (
+                &["Release plan".to_owned()][..],
+                "Intro with emphasis and code."
+            ),
+            (&["Release plan".to_owned()][..], "Details"),
+            (
+                &["Release plan".to_owned(), "Details".to_owned()][..],
+                "Detail paragraph."
+            ),
+            (
+                &["Release plan".to_owned(), "Details".to_owned()][..],
+                "Deep"
+            ),
+            (
+                &[
+                    "Release plan".to_owned(),
+                    "Details".to_owned(),
+                    "Deep".to_owned()
+                ][..],
+                "Deep paragraph."
+            ),
+            (&[][..], "Appendix"),
+            (&["Appendix".to_owned()][..], "Appendix note."),
+        ]
+    );
+}
+
+#[test]
+fn collapses_whitespace_trims_and_caps_quotes_at_400_chars_with_ellipsis() {
+    let exact_400 = "a".repeat(MARKDOWN_QUOTE_MAX_CHARS);
+    let over_400 = "あ".repeat(MARKDOWN_QUOTE_MAX_CHARS + 25);
+    let markdown = format!("   first   line\n\tsecond   line   \n\n{exact_400}\n\n{over_400}\n");
+    let doc = render_markdown_document_model(&markdown);
+    assert_eq!(doc.blocks.len(), 3);
+    assert_eq!(doc.blocks[0].quote_text, "first line second line");
+    assert_eq!(doc.blocks[1].quote_text, exact_400);
+    assert_eq!(
+        doc.blocks[1].quote_text.chars().count(),
+        MARKDOWN_QUOTE_MAX_CHARS
+    );
+    assert!(doc.blocks[2].quote_text.ends_with('…'));
+    assert_eq!(
+        doc.blocks[2].quote_text.chars().count(),
+        MARKDOWN_QUOTE_MAX_CHARS
+    );
+}
+
+#[test]
+fn quotes_code_blocks_table_cells_math_and_raw_html_as_plain_text() {
+    let markdown = concat!(
+        "# Spec\n\n",
+        "```rust\nfn main() {\n    println!(\"hi\");\n}\n```\n\n",
+        "| Step | Owner |\n|---|---|\n| Build | Ana |\n\n",
+        "Formula $E=mc^2$ here.\n\n",
+        "<script>alert(1)</script>\n",
+    );
+    let doc = render_markdown_document_model(markdown);
+    let texts: Vec<&str> = doc
+        .blocks
+        .iter()
+        .map(|block| block.quote_text.as_str())
+        .collect();
+    assert_eq!(
+        texts,
+        vec![
+            "Spec",
+            "fn main() { println!(\"hi\"); }",
+            "Step",
+            "Owner",
+            "Build",
+            "Ana",
+            "Formula E=mc^2 here.",
+            "<script>alert(1)</script>",
+        ]
+    );
+    for block in &doc.blocks {
+        assert!(!block.quote_text.contains("<pre"));
+        assert!(!block.quote_text.contains("<code"));
+        assert!(!block.quote_text.contains("<td"));
+    }
+}
+
+#[test]
+fn formats_block_quote_header_for_title_nested_sections_and_headingless_docs() {
+    assert_eq!(
+        format_markdown_block_quote("plan.md", &[], "Release plan").as_deref(),
+        Some("> plan.md\n> Release plan\n\n")
+    );
+    assert_eq!(
+        format_markdown_block_quote(
+            "plan.md",
+            &["Release plan".to_owned(), "Details".to_owned()],
+            "Build"
+        )
+        .as_deref(),
+        Some("> plan.md — Release plan › Details\n> Build\n\n")
+    );
+    assert_eq!(
+        format_markdown_block_quote("plan.md", &[], "   \n\t  "),
+        None
+    );
+}
+
+#[test]
+fn markdown_document_block_debug_redacts_document_content() {
+    let doc = render_markdown_document_model("# Secret heading\n\nConfidential paragraph.\n");
+    let debug = format!("{doc:?}");
+    assert!(!debug.contains("Secret heading"), "{debug}");
+    assert!(!debug.contains("Confidential paragraph"), "{debug}");
+}
+
+#[test]
+fn extracts_nested_and_loose_lists_and_scopes_blockquote_headings() {
+    let markdown = concat!(
+        "# Plan\n\n",
+        "- Parent\n",
+        "  - Child A\n",
+        "  - Child B\n\n",
+        "- Loose first\n\n",
+        "  Loose second\n\n",
+        "> ## Quoted heading\n",
+        ">\n",
+        "> Quoted body\n\n",
+        "After quote.\n",
+    );
+    let doc = render_markdown_document_model(markdown);
+    let summary: Vec<(usize, &[String], &str)> = doc
+        .blocks
+        .iter()
+        .map(|block| {
+            (
+                block.index,
+                block.heading_path.as_slice(),
+                block.quote_text.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (0, &[][..], "Plan"),
+            (1, &["Plan".to_owned()][..], "Parent"),
+            (2, &["Plan".to_owned()][..], "Child A"),
+            (3, &["Plan".to_owned()][..], "Child B"),
+            (4, &["Plan".to_owned()][..], "Loose first"),
+            (5, &["Plan".to_owned()][..], "Loose second"),
+            (6, &["Plan".to_owned()][..], "Quoted heading"),
+            (
+                7,
+                &["Plan".to_owned(), "Quoted heading".to_owned()][..],
+                "Quoted body"
+            ),
+            (8, &["Plan".to_owned()][..], "After quote."),
+        ]
+    );
 }

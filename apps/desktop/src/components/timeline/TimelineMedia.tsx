@@ -37,7 +37,11 @@ import {
   isMarkdownAttachment,
   textPreviewLines
 } from "./filePreview";
-import { type MarkdownDocument, useMarkdownDocumentOpener } from "./MarkdownDocumentContext";
+import {
+  type MarkdownDocument,
+  type MarkdownDocumentSource,
+  useMarkdownDocumentOpener
+} from "./MarkdownDocumentContext";
 import { parseMarkdownDocument, renderMarkdownDocument } from "./TimelineMessageBody";
 import { MediaPdfViewerDialog } from "./MediaPdfViewerDialog";
 import { runPdfThumbnailJob } from "./pdfThumbnailQueue";
@@ -77,6 +81,7 @@ export function TimelineMediaAttachment({
   onReadMediaBytes,
   saveName,
   viewerEntry,
+  documentSource,
   launch
 }: {
   media: NonNullable<TimelineItem["media"]>;
@@ -94,6 +99,8 @@ export function TimelineMediaAttachment({
   saveName: MediaSaveNameFacts | null;
   /** The same image as the shared viewer displays it (#1810). */
   viewerEntry: MediaViewerEntry | null;
+  /** #2097: message identity for quoting blocks of a `.md` document into its thread. */
+  documentSource?: MarkdownDocumentSource;
   /**
    * #2317: the Images panel opens a non-image attachment through this same
    * card instead of a second dispatcher. The card, mounted in a modal, runs the
@@ -277,11 +284,19 @@ export function TimelineMediaAttachment({
     let cancelled = false;
     setPreviewDocument({ kind: "loading" });
     readMarkdown(readyDownloadRef).then(
-      (formatted) => {
+      (rendered) => {
         if (!cancelled) {
           setPreviewDocument({
             kind: "ready",
-            document: { filename: media.filename, formatted }
+            document: {
+              filename: media.filename,
+              formatted: {
+                html: rendered.html,
+                plain_text: rendered.plain_text,
+                code_blocks: rendered.code_blocks
+              },
+              blocks: rendered.blocks
+            }
           });
         }
       },
@@ -420,7 +435,9 @@ export function TimelineMediaAttachment({
     } else if (launchMode === "markdown") {
       if (previewDocument?.kind === "ready" && openMarkdownDocument) {
         done();
-        openMarkdownDocument(previewDocument.document);
+        openMarkdownDocument(
+          documentSource ? { ...previewDocument.document, source: documentSource } : previewDocument.document
+        );
         settleLaunch();
       } else if (previewDocument?.kind === "failed") {
         saveNow();
@@ -437,6 +454,7 @@ export function TimelineMediaAttachment({
     }
   }, [
     canDownload,
+    documentSource,
     downloadState?.kind,
     launchMode,
     launchSettled,
@@ -718,7 +736,10 @@ export function TimelineMediaAttachment({
     [readyDocument]
   );
   const openDocument = readyDocument && openMarkdownDocument
-    ? () => openMarkdownDocument(readyDocument)
+    ? () =>
+        openMarkdownDocument(
+          documentSource ? { ...readyDocument, source: documentSource } : readyDocument
+        )
     : null;
   const pdfReady = pdfPreviewAllowed && pdfPreview?.kind === "ready";
   const pdfLoading = pdfPreviewAllowed && (pdfPreview === null || pdfPreview.kind === "loading");

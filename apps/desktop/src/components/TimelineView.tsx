@@ -799,6 +799,13 @@ export const TimelineView = memo(function TimelineView({
     : 0;
   const [launchedGalleryItem, setLaunchedGalleryItem] =
     useState<TimelineMediaGalleryItem | null>(null);
+  const launchedGalleryDocumentSource = useMemo(
+    () =>
+      launchedGalleryItem
+        ? { roomId, eventId: launchedGalleryItem.event_id }
+        : undefined,
+    [launchedGalleryItem, roomId]
+  );
   const openGalleryItem = useCallback(
     (item: TimelineMediaGalleryItem) => {
       if (item.media.kind === "Image") {
@@ -5112,6 +5119,7 @@ export const TimelineView = memo(function TimelineView({
           onReadMediaBytes={transport.readMediaBytes}
           saveName={{ kind: "file", timestampMs: launchedGalleryItem.timestamp_ms }}
           viewerEntry={null}
+          documentSource={launchedGalleryDocumentSource}
           launch={{ onSettled: () => setLaunchedGalleryItem(null) }}
         />
       ) : null}
