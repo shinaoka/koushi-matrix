@@ -1546,6 +1546,67 @@ export type MessageId =
   | "savedMessages.errorNotSaved"
   | "savedMessages.errorForbidden"
   | "savedMessages.errorNetwork"
+  | "composer.sticker"
+  | "composer.stickerPicker"
+  | "composer.stickerSearch"
+  | "composer.stickerEmpty"
+  | "composer.stickerNoResults"
+  | "composer.stickerSend"
+  | "composer.customEmojiResolved"
+  | "emoji.customPacks"
+  | "emoji.customPackPersonal"
+  | "emoji.customPackRoom"
+  | "imagePacks.title"
+  | "imagePacks.description"
+  | "imagePacks.refresh"
+  | "imagePacks.loading"
+  | "imagePacks.scopeLabel"
+  | "imagePacks.scopeAccount"
+  | "imagePacks.scopeRoom"
+  | "imagePacks.roomSelectLabel"
+  | "imagePacks.stateKeyLabel"
+  | "imagePacks.stateKeyPlaceholder"
+  | "imagePacks.createTitle"
+  | "imagePacks.displayNameLabel"
+  | "imagePacks.displayNamePlaceholder"
+  | "imagePacks.usageEmoticon"
+  | "imagePacks.usageSticker"
+  | "imagePacks.createButton"
+  | "imagePacks.deletePack"
+  | "imagePacks.exportPack"
+  | "imagePacks.exportedTitle"
+  | "imagePacks.copyExported"
+  | "imagePacks.importTitle"
+  | "imagePacks.importJsonLabel"
+  | "imagePacks.importJsonPlaceholder"
+  | "imagePacks.importReplace"
+  | "imagePacks.importButton"
+  | "imagePacks.addImageTitle"
+  | "imagePacks.shortcodeLabel"
+  | "imagePacks.shortcodePlaceholder"
+  | "imagePacks.bodyLabel"
+  | "imagePacks.bodyPlaceholder"
+  | "imagePacks.imageFileLabel"
+  | "imagePacks.imageMxcLabel"
+  | "imagePacks.imageMxcPlaceholder"
+  | "imagePacks.addImageButton"
+  | "imagePacks.renameShortcodeLabel"
+  | "imagePacks.renameShortcodeButton"
+  | "imagePacks.removeImage"
+  | "imagePacks.empty"
+  | "imagePacks.packEmpty"
+  | "imagePacks.working"
+  | "imagePacks.saved"
+  | "imagePacks.loadFailed"
+  | "imagePacks.errorInvalidShortcode"
+  | "imagePacks.errorDuplicateShortcode"
+  | "imagePacks.errorInvalidMxc"
+  | "imagePacks.errorInvalidJson"
+  | "imagePacks.errorInvalidImage"
+  | "imagePacks.errorNotFound"
+  | "imagePacks.errorForbidden"
+  | "imagePacks.errorNetwork"
+  | "imagePacks.errorGeneric"
   | "scheduled.persistenceFailed"
   | "scheduled.save"
   | "scheduled.schedule"
@@ -4185,6 +4246,67 @@ const en: Catalog = {
   "savedMessages.errorNotSaved": "That message is no longer saved.",
   "savedMessages.errorForbidden": "Your homeserver did not allow updating saved messages.",
   "savedMessages.errorNetwork": "Network error while updating saved messages.",
+  "composer.sticker": "Send sticker",
+  "composer.stickerPicker": "Sticker picker",
+  "composer.stickerSearch": "Search stickers",
+  "composer.stickerEmpty": "No sticker packs yet. Create or import a pack in Settings.",
+  "composer.stickerNoResults": "No matching stickers found.",
+  "composer.stickerSend": "Send sticker {name}",
+  "composer.customEmojiResolved": "Custom emoji in draft",
+  "emoji.customPacks": "Custom emoji",
+  "emoji.customPackPersonal": "Personal pack",
+  "emoji.customPackRoom": "Room pack",
+  "imagePacks.title": "Custom emoji & sticker packs",
+  "imagePacks.description": "Manage your personal pack (im.ponies.user_emotes) and room image packs (m.image_pack).",
+  "imagePacks.refresh": "Refresh packs",
+  "imagePacks.loading": "Loading image packs...",
+  "imagePacks.scopeLabel": "Pack scope",
+  "imagePacks.scopeAccount": "Personal account pack",
+  "imagePacks.scopeRoom": "Room pack",
+  "imagePacks.roomSelectLabel": "Room",
+  "imagePacks.stateKeyLabel": "Pack state key",
+  "imagePacks.stateKeyPlaceholder": "Optional state key (default empty)",
+  "imagePacks.createTitle": "Create pack",
+  "imagePacks.displayNameLabel": "Pack name",
+  "imagePacks.displayNamePlaceholder": "My stickers & emoji",
+  "imagePacks.usageEmoticon": "Emoji",
+  "imagePacks.usageSticker": "Sticker",
+  "imagePacks.createButton": "Create pack",
+  "imagePacks.deletePack": "Delete pack",
+  "imagePacks.exportPack": "Export JSON",
+  "imagePacks.exportedTitle": "Exported MSC2545 JSON",
+  "imagePacks.copyExported": "Copy JSON",
+  "imagePacks.importTitle": "Import MSC2545 JSON",
+  "imagePacks.importJsonLabel": "Pack JSON",
+  "imagePacks.importJsonPlaceholder": "{\"pack\":{\"display_name\":\"...\"},\"images\":{...}}",
+  "imagePacks.importReplace": "Replace existing pack entries",
+  "imagePacks.importButton": "Import pack",
+  "imagePacks.addImageTitle": "Add image",
+  "imagePacks.shortcodeLabel": "Shortcode",
+  "imagePacks.shortcodePlaceholder": "wave",
+  "imagePacks.bodyLabel": "Description",
+  "imagePacks.bodyPlaceholder": "Optional description",
+  "imagePacks.imageFileLabel": "Upload image file",
+  "imagePacks.imageMxcLabel": "Or MXC URI",
+  "imagePacks.imageMxcPlaceholder": "mxc://server/media-id",
+  "imagePacks.addImageButton": "Add image",
+  "imagePacks.renameShortcodeLabel": "New shortcode",
+  "imagePacks.renameShortcodeButton": "Rename",
+  "imagePacks.removeImage": "Remove image",
+  "imagePacks.empty": "No custom emoji or sticker packs configured yet.",
+  "imagePacks.packEmpty": "This pack has no images yet.",
+  "imagePacks.working": "Updating image pack...",
+  "imagePacks.saved": "Image pack updated.",
+  "imagePacks.loadFailed": "Could not load image packs.",
+  "imagePacks.errorInvalidShortcode": "Shortcode must be 1–64 characters without colons or whitespace.",
+  "imagePacks.errorDuplicateShortcode": "That shortcode already exists in this pack.",
+  "imagePacks.errorInvalidMxc": "Image URI must be a valid mxc:// URI.",
+  "imagePacks.errorInvalidJson": "Invalid MSC2545 pack JSON.",
+  "imagePacks.errorInvalidImage": "Unsupported or invalid image data.",
+  "imagePacks.errorNotFound": "Pack or image not found.",
+  "imagePacks.errorForbidden": "You do not have permission to edit this pack.",
+  "imagePacks.errorNetwork": "Network error while updating image pack.",
+  "imagePacks.errorGeneric": "Could not update image pack.",
   "scheduled.save": "Save scheduled send",
   "scheduled.schedule": "Schedule send",
   "scheduled.sendLater": "Send later",
@@ -6713,6 +6835,67 @@ const ja: Catalog = {
   "savedMessages.errorNotSaved": "このメッセージはすでに保存されていません。",
   "savedMessages.errorForbidden": "ホームサーバーで保存済みメッセージの更新が許可されませんでした。",
   "savedMessages.errorNetwork": "保存済みメッセージの更新中にネットワークエラーが発生しました。",
+  "composer.sticker": "スタンプを送信",
+  "composer.stickerPicker": "スタンプピッカー",
+  "composer.stickerSearch": "スタンプを検索",
+  "composer.stickerEmpty": "スタンプパックがまだありません。設定から作成またはインポートできます。",
+  "composer.stickerNoResults": "一致するスタンプが見つかりません。",
+  "composer.stickerSend": "スタンプ {name} を送信",
+  "composer.customEmojiResolved": "下書き内のカスタム絵文字",
+  "emoji.customPacks": "カスタム絵文字",
+  "emoji.customPackPersonal": "個人パック",
+  "emoji.customPackRoom": "ルームパック",
+  "imagePacks.title": "カスタム絵文字・スタンプパック",
+  "imagePacks.description": "個人パック（im.ponies.user_emotes）とルーム画像パック（m.image_pack）を管理します。",
+  "imagePacks.refresh": "パックを更新",
+  "imagePacks.loading": "画像パックを読み込み中...",
+  "imagePacks.scopeLabel": "パックの保存先",
+  "imagePacks.scopeAccount": "個人アカウントパック",
+  "imagePacks.scopeRoom": "ルームパック",
+  "imagePacks.roomSelectLabel": "ルーム",
+  "imagePacks.stateKeyLabel": "ステートキー",
+  "imagePacks.stateKeyPlaceholder": "任意（既定は空）",
+  "imagePacks.createTitle": "パックを作成",
+  "imagePacks.displayNameLabel": "パック名",
+  "imagePacks.displayNamePlaceholder": "マイスタンプ・絵文字",
+  "imagePacks.usageEmoticon": "絵文字",
+  "imagePacks.usageSticker": "スタンプ",
+  "imagePacks.createButton": "パックを作成",
+  "imagePacks.deletePack": "パックを削除",
+  "imagePacks.exportPack": "JSONをエクスポート",
+  "imagePacks.exportedTitle": "エクスポートされたMSC2545 JSON",
+  "imagePacks.copyExported": "JSONをコピー",
+  "imagePacks.importTitle": "MSC2545 JSONをインポート",
+  "imagePacks.importJsonLabel": "パックJSON",
+  "imagePacks.importJsonPlaceholder": "例: {\"pack\":{\"display_name\":\"...\"},\"images\":{...}}",
+  "imagePacks.importReplace": "既存のパック内容を置き換える",
+  "imagePacks.importButton": "パックをインポート",
+  "imagePacks.addImageTitle": "画像を追加",
+  "imagePacks.shortcodeLabel": "ショートコード",
+  "imagePacks.shortcodePlaceholder": "例: wave",
+  "imagePacks.bodyLabel": "説明",
+  "imagePacks.bodyPlaceholder": "任意の説明",
+  "imagePacks.imageFileLabel": "画像ファイルをアップロード",
+  "imagePacks.imageMxcLabel": "またはMXC URI",
+  "imagePacks.imageMxcPlaceholder": "例: mxc://server/media-id",
+  "imagePacks.addImageButton": "画像を追加",
+  "imagePacks.renameShortcodeLabel": "新しいショートコード",
+  "imagePacks.renameShortcodeButton": "変更",
+  "imagePacks.removeImage": "画像を削除",
+  "imagePacks.empty": "カスタム絵文字・スタンプパックはまだありません。",
+  "imagePacks.packEmpty": "このパックにはまだ画像がありません。",
+  "imagePacks.working": "画像パックを更新中...",
+  "imagePacks.saved": "画像パックを更新しました。",
+  "imagePacks.loadFailed": "画像パックを読み込めませんでした。",
+  "imagePacks.errorInvalidShortcode": "ショートコードはコロンや空白を含まない1〜64文字で指定してください。",
+  "imagePacks.errorDuplicateShortcode": "そのショートコードはこのパックに既に存在します。",
+  "imagePacks.errorInvalidMxc": "有効な mxc:// URI を指定してください。",
+  "imagePacks.errorInvalidJson": "MSC2545パックJSONの形式が正しくありません。",
+  "imagePacks.errorInvalidImage": "未対応または不正な画像データです。",
+  "imagePacks.errorNotFound": "パックまたは画像が見つかりません。",
+  "imagePacks.errorForbidden": "このパックを編集する権限がありません。",
+  "imagePacks.errorNetwork": "画像パックの更新中にネットワークエラーが発生しました。",
+  "imagePacks.errorGeneric": "画像パックを更新できませんでした。",
   "scheduled.persistenceFailed":
     "予約送信の変更をこの端末に保存できませんでした。アプリを再起動すると失われる可能性があります。",
   "scheduled.save": "予約送信を保存",

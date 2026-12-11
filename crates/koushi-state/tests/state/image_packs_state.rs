@@ -21,14 +21,15 @@ const MXC_ROOM_B: &str = "mxc://example.invalid/room_b_wave";
 const MXC_STICKER_ONLY: &str = "mxc://example.invalid/sticker_only";
 
 fn ready_state() -> AppState {
-    let mut state = AppState::default();
-    state.session = SessionState::Ready(SessionInfo {
-        homeserver: "https://example.invalid".to_owned(),
-        user_id: USER_ID.to_owned(),
-        device_id: "DEVICE1".to_owned(),
-        authentication_method: SessionAuthenticationMethod::Password,
-    });
-    state
+    AppState {
+        session: SessionState::Ready(SessionInfo {
+            homeserver: "https://example.invalid".to_owned(),
+            user_id: USER_ID.to_owned(),
+            device_id: "DEVICE1".to_owned(),
+            authentication_method: SessionAuthenticationMethod::Password,
+        }),
+        ..AppState::default()
+    }
 }
 
 fn sample_image(url: &str, body: &str, usage: Vec<ImagePackUsage>) -> ImagePackImage {
@@ -163,26 +164,28 @@ fn pack_crud_and_import_export_round_trip() {
 
 #[test]
 fn effective_usage_and_shortcode_resolution_follow_msc2545_precedence() {
-    let mut state = ImagePacksState::default();
-    state.account_pack = Some(sample_pack(
-        ImagePackScope::Account,
-        "User Emotes",
-        vec![ImagePackUsage::Emoticon, ImagePackUsage::Sticker],
-        vec![
-            (
-                "party",
-                sample_image(MXC_ACCOUNT, "Account party", Vec::new()),
-            ),
-            (
-                "big_sticker",
-                sample_image(
-                    MXC_STICKER_ONLY,
-                    "Big sticker",
-                    vec![ImagePackUsage::Sticker],
+    let mut state = ImagePacksState {
+        account_pack: Some(sample_pack(
+            ImagePackScope::Account,
+            "User Emotes",
+            vec![ImagePackUsage::Emoticon, ImagePackUsage::Sticker],
+            vec![
+                (
+                    "party",
+                    sample_image(MXC_ACCOUNT, "Account party", Vec::new()),
                 ),
-            ),
-        ],
-    ));
+                (
+                    "big_sticker",
+                    sample_image(
+                        MXC_STICKER_ONLY,
+                        "Big sticker",
+                        vec![ImagePackUsage::Sticker],
+                    ),
+                ),
+            ],
+        )),
+        ..ImagePacksState::default()
+    };
     state.room_packs.insert(
         ROOM_A.to_owned(),
         vec![sample_pack(
@@ -259,13 +262,15 @@ fn effective_usage_and_shortcode_resolution_follow_msc2545_precedence() {
 
 #[test]
 fn composer_shortcode_resolution_rewrites_text_and_skips_code_blocks() {
-    let mut state = ImagePacksState::default();
-    state.account_pack = Some(sample_pack(
-        ImagePackScope::Account,
-        "User Emotes",
-        vec![ImagePackUsage::Emoticon],
-        vec![("party", sample_image(MXC_ACCOUNT, "Party", Vec::new()))],
-    ));
+    let state = ImagePacksState {
+        account_pack: Some(sample_pack(
+            ImagePackScope::Account,
+            "User Emotes",
+            vec![ImagePackUsage::Emoticon],
+            vec![("party", sample_image(MXC_ACCOUNT, "Party", Vec::new()))],
+        )),
+        ..ImagePacksState::default()
+    };
 
     let (html, resolved) =
         resolve_composer_document_custom_emojis("Hello :party: and :unknown:", None, &state, None);

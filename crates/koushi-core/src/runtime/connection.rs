@@ -1236,7 +1236,7 @@ impl CoreConnection {
         target: koushi_state::ComposerTarget,
     ) -> Result<u64, crate::media_staging::MediaStagingError> {
         let service = Arc::clone(&self.media_staging);
-        service.clear(self, target).await
+        Box::pin(service.clear(self, target)).await
     }
 
     pub async fn prepared_upload_preview(

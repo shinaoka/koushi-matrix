@@ -1,5 +1,5 @@
 //! `image_packs`: Rust-owned custom emoji & sticker packs (`im.ponies.user_emotes`
-//! + `m.image_pack`), `m.sticker` send, and composer/reaction shortcode resolution
+//! and `m.image_pack`), `m.sticker` send, and composer/reaction shortcode resolution
 //! (#52) against a disposable local homeserver.
 //!
 //! Every printed token and failure message is strictly private-data-free.

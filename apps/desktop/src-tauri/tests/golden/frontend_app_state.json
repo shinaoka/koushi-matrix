@@ -610,6 +610,84 @@
           "kind": "idle"
         }
       },
+      "image_packs": {
+        "account_pack": {
+          "images": {
+            "wave": {
+              "body": "Friendly wave",
+              "info": {
+                "h": 128,
+                "mimetype": "image/png",
+                "size": 2048,
+                "w": 128
+              },
+              "url": "mxc://example.invalid/wave",
+              "usage": [
+                "emoticon",
+                "sticker"
+              ]
+            }
+          },
+          "pack": {
+            "attribution": "Fixture Attribution",
+            "avatar_url": "mxc://example.invalid/pack-avatar",
+            "display_name": "Fixture Personal Pack",
+            "usage": [
+              "emoticon",
+              "sticker"
+            ]
+          },
+          "scope": {
+            "kind": "account"
+          }
+        },
+        "load": {
+          "kind": "loaded"
+        },
+        "operation": {
+          "kind": "working",
+          "operation": "addImage",
+          "request_id": 95
+        },
+        "pending_mutations": [
+          {
+            "operation": "addImage",
+            "request_id": 95
+          }
+        ],
+        "room_packs": {
+          "!room:example.invalid": [
+            {
+              "images": {
+                "party": {
+                  "body": "Party icon",
+                  "url": "mxc://example.invalid/party"
+                }
+              },
+              "pack": {
+                "display_name": "Fixture Room Pack",
+                "usage": [
+                  "emoticon"
+                ]
+              },
+              "scope": {
+                "kind": "room",
+                "room_id": "!room:example.invalid",
+                "state_key": "fixture-pack"
+              }
+            }
+          ]
+        },
+        "thumbnails": {
+          "mxc://example.invalid/wave": {
+            "height": 128,
+            "kind": "ready",
+            "mime_type": "image/png",
+            "source_ref": "image-pack/0123456789abcdef",
+            "width": 128
+          }
+        }
+      },
       "invite_workflow": {
         "history_policy": null,
         "operation": {
@@ -1491,7 +1569,7 @@
         "platform": "linux"
       }
     },
-    "schema_version": 15,
+    "schema_version": 16,
     "ui": {
       "basic_operation": {
         "kind": "creatingRoom",

@@ -119,8 +119,10 @@ export type ComposerDraftAccountOwner = SavedSessionInfo;
  * the bound (#1939).
  * Version 15 adds `domain.saved_messages`, the Rust-owned personal saved
  * messages slice (#60).
+ * Version 16 adds `domain.image_packs`, the Rust-owned custom emoji and
+ * sticker image-packs slice (#52).
  */
-export const SNAPSHOT_SCHEMA_VERSION = 15;
+export const SNAPSHOT_SCHEMA_VERSION = 16;
 
 /**
  * Snapshot state. #87 Phase 4 sectioned this into domain (Matrix/product, Rust-owned,
@@ -153,6 +155,8 @@ export interface AppDomainState {
   account_notifications: AccountNotificationsState;
   /** Personal saved messages / bookmarks (#60). */
   saved_messages: SavedMessagesState;
+  /** Custom emoji and sticker image packs (`im.ponies.user_emotes` / `m.image_pack`, #52). */
+  image_packs: ImagePacksState;
   /**
    * #1427: the account-scoped runtime half of this device's own notification delivery. The
    * settings half is `settings.values.delivery`; a sink's credential is never here, only
@@ -1136,6 +1140,119 @@ export interface SavedMessagesState {
   items: SavedMessageItem[];
   operation: SavedMessagesOperationState;
   pending_mutations: SavedMessagesPendingMutation[];
+}
+
+// Mirrors koushi_state::state::image_packs (#52). Account-level
+// `im.ponies.user_emotes` and per-room `m.image_pack` state packs.
+export type ImagePackUsage = "emoticon" | "sticker";
+
+export type ImagePackScope =
+  | { kind: "account" }
+  | { kind: "room"; room_id: string; state_key: string };
+
+export interface ImagePackInfo {
+  display_name?: string;
+  avatar_url?: string;
+  attribution?: string;
+  usage?: ImagePackUsage[];
+}
+
+export interface ImagePackImageInfo {
+  mimetype?: string;
+  w?: number;
+  h?: number;
+  size?: number;
+}
+
+export interface ImagePackImage {
+  url: string;
+  body?: string;
+  info?: ImagePackImageInfo;
+  usage?: ImagePackUsage[];
+}
+
+export interface ImagePack {
+  scope: ImagePackScope;
+  pack: ImagePackInfo;
+  images: Record<string, ImagePackImage>;
+}
+
+export interface ResolvedCustomEmoji {
+  shortcode: string;
+  url: string;
+  body: string;
+  info?: ImagePackImageInfo;
+  scope: ImagePackScope;
+}
+
+export type ImagePackImageSource =
+  | {
+      kind: "mxc";
+      url: string;
+      info?: ImagePackImageInfo;
+    }
+  | {
+      kind: "upload";
+      filename: string;
+      mime_type: string;
+      bytes: number[];
+      width?: number;
+      height?: number;
+    };
+
+export type ImagePacksFailureKind =
+  | "sessionRequired"
+  | "invalidRoomId"
+  | "invalidShortcode"
+  | "invalidMxcUri"
+  | "invalidPackJson"
+  | "packNotFound"
+  | "imageNotFound"
+  | "duplicateShortcode"
+  | "invalidImage"
+  | "forbidden"
+  | "network"
+  | "server"
+  | "sdk";
+
+export type ImagePacksLoadState =
+  | { kind: "idle" }
+  | { kind: "loading"; request_id: number }
+  | { kind: "loaded" }
+  | { kind: "failed"; request_id: number; failure_kind: ImagePacksFailureKind };
+
+export type ImagePacksOperation =
+  | "createPack"
+  | "deletePack"
+  | "addImage"
+  | "removeImage"
+  | "setShortcode"
+  | "importPack"
+  | "exportPack";
+
+export type ImagePacksOperationState =
+  | { kind: "idle" }
+  | { kind: "working"; request_id: number; operation: ImagePacksOperation }
+  | { kind: "succeeded"; request_id: number; operation: ImagePacksOperation }
+  | {
+      kind: "failed";
+      request_id: number;
+      operation: ImagePacksOperation;
+      failure_kind: ImagePacksFailureKind;
+    };
+
+export interface ImagePacksPendingMutation {
+  request_id: number;
+  operation: ImagePacksOperation;
+}
+
+export interface ImagePacksState {
+  load: ImagePacksLoadState;
+  account_pack?: ImagePack | null;
+  room_packs: Record<string, ImagePack[]>;
+  thumbnails: Record<string, AvatarThumbnailState>;
+  operation: ImagePacksOperationState;
+  pending_mutations: ImagePacksPendingMutation[];
 }
 
 // Mirrors koushi_state::state::sender_device_advisories (#1494): per open room,
@@ -2756,7 +2873,7 @@ export interface StageUploadBytesRequestItem {
   bytes: number[];
 }
 
-export type TimelineMediaKind = "Image" | "File" | "Audio" | "Video";
+export type TimelineMediaKind = "Image" | "Sticker" | "File" | "Audio" | "Video";
 
 export interface TimelineMediaGallerySource {
   mxc_uri: string;

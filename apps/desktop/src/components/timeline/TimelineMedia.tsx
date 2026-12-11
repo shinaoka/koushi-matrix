@@ -106,11 +106,12 @@ export function TimelineMediaAttachment({
   useImageDecodeSupport();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsTrigger = useRef<HTMLButtonElement>(null);
+  const isImageLike = media.kind === "Image" || media.kind === "Sticker";
   const readyImageDownload =
-    downloadState?.kind === "ready" && media.kind === "Image" ? downloadState : null;
+    downloadState?.kind === "ready" && isImageLike ? downloadState : null;
   const readyImageMimeType = readyImageDownload?.mime_type ?? media.mimetype;
   const metadata = [
-    media.kind === "Image" ? readyImageMimeType : media.mimetype,
+    isImageLike ? readyImageMimeType : media.mimetype,
     formatMediaBytes(media.size),
     formatDimensions(media.width, media.height)
   ].filter((value): value is string => Boolean(value));
@@ -169,7 +170,7 @@ export function TimelineMediaAttachment({
   // type keeps the plain card until a later stage (PDF needs a renderer). An
   // image decides its own branch from the media kind, so it never previews here.
   const fileType = fileTypeCategory(media.filename, media.mimetype, media.kind);
-  const previewKind = media.kind === "Image" ? "none" : filePreviewKind(fileType);
+  const previewKind = isImageLike ? "none" : filePreviewKind(fileType);
   const textPreviewAllowed =
     previewKind === "text" &&
     (media.size === null || media.size <= TEXT_PREVIEW_MAX_BYTES);
@@ -474,6 +475,45 @@ export function TimelineMediaAttachment({
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [detailsOpen]);
+
+  if (media.kind === "Sticker") {
+    return (
+      <div
+        className="message-media message-media-sticker"
+        data-media-kind="Sticker"
+        data-media-encrypted={media.source.encrypted || undefined}
+        data-download-state={downloadState?.kind ?? "notRequested"}
+      >
+        {readyImagePreview && readyImageDownload ? (
+          <img
+            className="message-media-sticker-image"
+            src={readyImagePreview.sourceUrl}
+            alt={media.filename}
+            title={media.filename}
+            width={readyImagePreview.width ?? media.width ?? undefined}
+            height={readyImagePreview.height ?? media.height ?? undefined}
+            loading="lazy"
+            onError={() => {
+              if (imageAttemptKey !== null) {
+                setFailedImageAttemptKey(imageAttemptKey);
+              }
+            }}
+          />
+        ) : (
+          <ImageAttachmentPlaceholder
+            filename={media.filename}
+            mimetype={readyImageMimeType}
+            size={media.size}
+            width={media.width}
+            height={media.height}
+            downloadKind={downloadState?.kind}
+            progressPercent={progressPercent}
+            onSave={showPlaceholderSave ? saveReadyImage : undefined}
+          />
+        )}
+      </div>
+    );
+  }
 
   // #277: every image state owns the same figure box. Event metadata (or the
   // fixed fallback) determines its size before download starts; ready-state

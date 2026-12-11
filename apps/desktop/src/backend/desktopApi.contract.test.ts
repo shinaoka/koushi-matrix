@@ -125,7 +125,20 @@ describe("DesktopApi command contract", () => {
         // #60: personal saved messages / bookmarks.
         "listSavedMessages",
         "saveMessage",
-        "unsaveMessage"
+        "unsaveMessage",
+        // #52: custom emoji / sticker image packs and m.sticker send.
+        "listImagePacks",
+        "loadRoomImagePacks",
+        "createImagePack",
+        "deleteImagePack",
+        "addImagePackImage",
+        "removeImagePackImage",
+        "setImagePackShortcode",
+        "importImagePack",
+        "exportImagePack",
+        "downloadImagePackThumbnail",
+        "resolveComposerShortcodes",
+        "sendSticker"
       )
       .sort();
     expect(new Set(current).size).toBe(current.length);

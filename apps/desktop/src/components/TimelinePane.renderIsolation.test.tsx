@@ -644,6 +644,13 @@ function makeSnapshot(): DesktopSnapshot {
           operation: { kind: "idle" },
           pending_mutations: []
         },
+        image_packs: {
+          load: { kind: "idle" },
+          room_packs: {},
+          thumbnails: {},
+          operation: { kind: "idle" },
+          pending_mutations: []
+        },
         notification_delivery: { sinks: [], presets: [] },
         contact_security: { user_id: null, load: { kind: "idle" }, summary: null, verification_busy: false },
         sender_device_advisories: { rooms: {} },

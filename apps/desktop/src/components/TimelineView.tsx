@@ -801,7 +801,7 @@ export const TimelineView = memo(function TimelineView({
     useState<TimelineMediaGalleryItem | null>(null);
   const openGalleryItem = useCallback(
     (item: TimelineMediaGalleryItem) => {
-      if (item.media.kind === "Image") {
+      if (item.media.kind === "Image" || item.media.kind === "Sticker") {
         openMediaViewer(mediaViewerEntryFromGallery(item));
       } else {
         setLaunchedGalleryItem(item);
@@ -2802,6 +2802,7 @@ export const TimelineView = memo(function TimelineView({
       const media = item.media;
       const wantsPreview =
         media.kind === "Image" ||
+        media.kind === "Sticker" ||
         canAutoFetchPreview(
           filePreviewKind(fileTypeCategory(media.filename, media.mimetype, media.kind)),
           media.size

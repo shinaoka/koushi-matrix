@@ -24,6 +24,7 @@ import {
 import { t } from "../i18n/messages";
 import { ImeTextField } from "./ImeTextControl";
 import { Tooltip } from "./Tooltip";
+import { CustomEmojiImage, type CustomPackSection } from "./CustomEmojiImage";
 import { useEmojiPickerSize } from "./useEmojiPickerSize";
 import {
   EMOJI_BY_CATEGORY,
@@ -198,6 +199,8 @@ interface EmojiPickerProps {
   onSizeChange?: (size: [number, number]) => void;
   recentEmojis?: string[];
   onRecentEmojisChange?: (emojis: string[]) => void;
+  /** Rust-owned custom emoji packs to surface alongside Unicode emoji (#52). */
+  customEmojiPacks?: CustomPackSection[];
   /** Element that triggered the picker; excluded from outside-click detection
    * so the trigger button can handle its own toggle without the picker
    * re-opening after the outside-click handler fires. It is also the anchor
@@ -215,6 +218,7 @@ export function EmojiPicker({
   onSizeChange,
   recentEmojis = [],
   onRecentEmojisChange,
+  customEmojiPacks = [],
   anchorRef,
   placement = "above",
   align = "start",
@@ -286,6 +290,22 @@ export function EmojiPicker({
     }
     return results;
   }, [searching, trimmedQuery]);
+
+  const filteredCustomPacks = useMemo(() => {
+    if (!searching) {
+      return customEmojiPacks;
+    }
+    return customEmojiPacks
+      .map((pack) => ({
+        ...pack,
+        items: pack.items.filter(
+          (item) =>
+            item.shortcode.toLowerCase().includes(trimmedQuery) ||
+            item.body.toLowerCase().includes(trimmedQuery)
+        ),
+      }))
+      .filter((pack) => pack.items.length > 0);
+  }, [customEmojiPacks, searching, trimmedQuery]);
 
   const recentEntries = useMemo(() => {
     const all = new Map<string, EmojiEntry>();
@@ -367,6 +387,14 @@ export function EmojiPicker({
       onClose();
     },
     [onSelect, onClose, onRecentEmojisChange, recentEmojis],
+  );
+
+  const handleSelectCustom = useCallback(
+    (shortcode: string) => {
+      onSelect(`:${shortcode}:`);
+      onClose();
+    },
+    [onSelect, onClose],
   );
 
   const scrollToCategory = useCallback((category: EmojiCategory | "recent") => {
@@ -692,13 +720,37 @@ export function EmojiPicker({
       >
         {savedSize.failed && <p role="alert">{t("composer.emojiSizeSaveFailed")}</p>}
         {searching ? (
-          filtered && filtered.length > 0 ? (
-            <EmojiGrid entries={filtered} columns={gridColumns} onSelect={handleSelect} />
+          (filtered && filtered.length > 0) || filteredCustomPacks.length > 0 ? (
+            <>
+              {filteredCustomPacks.map((pack) => (
+                <div key={pack.id} className="emoji-picker-section emoji-picker-custom-section">
+                  <h3>{pack.label}</h3>
+                  <CustomEmojiGrid
+                    items={pack.items}
+                    columns={gridColumns}
+                    onSelect={handleSelectCustom}
+                  />
+                </div>
+              ))}
+              {filtered && filtered.length > 0 ? (
+                <EmojiGrid entries={filtered} columns={gridColumns} onSelect={handleSelect} />
+              ) : null}
+            </>
           ) : (
             <div className="emoji-picker-empty">{t("emoji.noResults")}</div>
           )
         ) : (
           <>
+            {customEmojiPacks.map((pack) => (
+              <div key={pack.id} className="emoji-picker-section emoji-picker-custom-section">
+                <h3>{pack.label}</h3>
+                <CustomEmojiGrid
+                  items={pack.items}
+                  columns={gridColumns}
+                  onSelect={handleSelectCustom}
+                />
+              </div>
+            ))}
             {recentEntries.length > 0 && (
               <div
                 ref={(node) => {
@@ -733,6 +785,49 @@ export function EmojiPicker({
   );
 
   return <FloatingLayer>{panel}</FloatingLayer>;
+}
+
+function CustomEmojiGrid({
+  items,
+  columns,
+  onSelect,
+}: {
+  items: CustomPackSection["items"];
+  columns: number;
+  onSelect: (shortcode: string) => void;
+}) {
+  return (
+    <div
+      className="emoji-picker-grid emoji-picker-custom-grid"
+      role="grid"
+      style={
+        {
+          "--emoji-picker-columns": columns,
+          "--emoji-picker-cell-size": `${EMOJI_PICKER_CELL_SIZE_PX}px`,
+          "--emoji-picker-cell-gap": `${EMOJI_PICKER_CELL_GAP_PX}px`,
+        } as CSSProperties
+      }
+    >
+      {items.map((item) => (
+        <button
+          key={item.shortcode}
+          className="emoji-picker-item emoji-picker-custom-item"
+          type="button"
+          data-custom-shortcode={item.shortcode}
+          title={`:${item.shortcode}:`}
+          aria-label={`:${item.shortcode}:`}
+          onClick={() => onSelect(item.shortcode)}
+        >
+          <CustomEmojiImage
+            mxcUri={item.url}
+            alt={`:${item.shortcode}:`}
+            title={`:${item.shortcode}:`}
+            className="emoji-picker-custom-img"
+          />
+        </button>
+      ))}
+    </div>
+  );
 }
 
 function EmojiGrid({

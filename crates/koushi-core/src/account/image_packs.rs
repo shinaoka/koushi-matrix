@@ -228,7 +228,7 @@ impl AccountActor {
                     request_id,
                     ImagePacksOperation::CreatePack,
                     failure_kind,
-                    reconciled.map(|p| (scope, p)),
+                    reconciled.map(|p| (scope, p.map(|boxed| *boxed))),
                 )
                 .await;
             }
@@ -263,7 +263,7 @@ impl AccountActor {
                     request_id,
                     ImagePacksOperation::DeletePack,
                     failure_kind,
-                    reconciled.map(|p| (scope, p)),
+                    reconciled.map(|p| (scope, p.map(|boxed| *boxed))),
                 )
                 .await;
             }
@@ -374,7 +374,7 @@ impl AccountActor {
                     request_id,
                     ImagePacksOperation::AddImage,
                     failure_kind,
-                    reconciled.map(|p| (scope, p)),
+                    reconciled.map(|p| (scope, p.map(|boxed| *boxed))),
                 )
                 .await;
             }
@@ -414,7 +414,7 @@ impl AccountActor {
                     request_id,
                     ImagePacksOperation::RemoveImage,
                     failure_kind,
-                    reconciled.map(|p| (scope, p)),
+                    reconciled.map(|p| (scope, p.map(|boxed| *boxed))),
                 )
                 .await;
             }
@@ -457,7 +457,7 @@ impl AccountActor {
                     request_id,
                     ImagePacksOperation::SetShortcode,
                     failure_kind,
-                    reconciled.map(|p| (scope, p)),
+                    reconciled.map(|p| (scope, p.map(|boxed| *boxed))),
                 )
                 .await;
             }
@@ -498,7 +498,7 @@ impl AccountActor {
                     request_id,
                     ImagePacksOperation::ImportPack,
                     failure_kind,
-                    reconciled.map(|p| (scope, p)),
+                    reconciled.map(|p| (scope, p.map(|boxed| *boxed))),
                 )
                 .await;
             }

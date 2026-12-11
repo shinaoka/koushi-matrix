@@ -146,17 +146,19 @@ fn custom_emoji_shortcodes_survive_html_sanitizer_in_composer_preview() {
             usage: vec![ImagePackUsage::Emoticon],
         },
     );
-    let mut packs = ImagePacksState::default();
-    packs.account_pack = Some(ImagePack {
-        scope: ImagePackScope::Account,
-        pack: ImagePackInfo {
-            display_name: Some("User Emotes".to_owned()),
-            avatar_url: None,
-            attribution: None,
-            usage: vec![ImagePackUsage::Emoticon],
-        },
-        images,
-    });
+    let packs = ImagePacksState {
+        account_pack: Some(ImagePack {
+            scope: ImagePackScope::Account,
+            pack: ImagePackInfo {
+                display_name: Some("User Emotes".to_owned()),
+                avatar_url: None,
+                attribution: None,
+                usage: vec![ImagePackUsage::Emoticon],
+            },
+            images,
+        }),
+        ..ImagePacksState::default()
+    };
     let preview = message(super::render_composer_preview_with_packs(
         ComposerDocument::from_plain_text("hello :party_blob:!"),
         MATH_ON,

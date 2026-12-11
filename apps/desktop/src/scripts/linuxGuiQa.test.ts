@@ -51,6 +51,11 @@ describe("desktop release scripts", () => {
     expect(source).toContain("gui_local_history_export_all=ok");
     expect(source).toContain("gui_local_history_export_period=ok");
     expect(source).toContain("gui_local_room_history_export=ok");
+    expect(source).toContain("gui_local_stickers_pack_crud=ok");
+    expect(source).toContain("gui_local_stickers_send=ok");
+    expect(source).toContain("gui_local_stickers_composer_shortcode=ok");
+    expect(source).toContain("gui_local_stickers_reaction_shortcode=ok");
+    expect(source).toContain("gui_local_stickers=ok");
     expect(source).toContain("KOUSHI_QA_HISTORY_EXPORT_DIR");
     // Room-key export/import answer the adapter dialogs through the
     // debug-only override instead of typing into removed path fields.

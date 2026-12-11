@@ -392,6 +392,10 @@ pub async fn write_image_pack(
     }
 }
 
+/// Error returned by image-pack mutations, optionally carrying the latest
+/// boxed server pack snapshot for state reconciliation.
+pub type ImagePackMutationError = (ImagePacksFailureKind, Option<Option<Box<ImagePack>>>);
+
 /// Create a pack at `scope`. Fails with `PackAlreadyExists` if one already exists.
 pub async fn create_image_pack(
     session: &MatrixClientSession,
@@ -399,7 +403,7 @@ pub async fn create_image_pack(
     display_name: String,
     attribution: Option<String>,
     usage: Vec<ImagePackUsage>,
-) -> Result<ImagePack, (ImagePacksFailureKind, Option<Option<ImagePack>>)> {
+) -> Result<ImagePack, ImagePackMutationError> {
     if let Err(kind) = validate_image_pack_scope(scope) {
         return Err((kind, None));
     }
@@ -409,7 +413,7 @@ pub async fn create_image_pack(
     if let Some(existing) = existing {
         return Err((
             ImagePacksFailureKind::PackAlreadyExists,
-            Some(Some(existing)),
+            Some(Some(Box::new(existing))),
         ));
     }
     let effective_usage = if usage.is_empty() {
@@ -437,7 +441,7 @@ pub async fn create_image_pack(
 pub async fn delete_image_pack(
     session: &MatrixClientSession,
     scope: &ImagePackScope,
-) -> Result<(), (ImagePacksFailureKind, Option<Option<ImagePack>>)> {
+) -> Result<(), ImagePackMutationError> {
     if let Err(kind) = validate_image_pack_scope(scope) {
         return Err((kind, None));
     }
@@ -449,7 +453,7 @@ pub async fn delete_image_pack(
     }
     write_image_pack(session, scope, None)
         .await
-        .map_err(|kind| (kind, Some(existing)))?;
+        .map_err(|kind| (kind, Some(existing.map(Box::new))))?;
     Ok(())
 }
 
@@ -459,7 +463,7 @@ pub async fn add_image_to_pack(
     scope: &ImagePackScope,
     shortcode: &str,
     image: ImagePackImage,
-) -> Result<ImagePack, (ImagePacksFailureKind, Option<Option<ImagePack>>)> {
+) -> Result<ImagePack, ImagePackMutationError> {
     if let Err(kind) = validate_image_pack_scope(scope) {
         return Err((kind, None));
     }
@@ -476,11 +480,11 @@ pub async fn add_image_to_pack(
         return Err((ImagePacksFailureKind::PackNotFound, Some(None)));
     };
     if let Err(kind) = apply_add_image_to_pack(&mut pack, shortcode, image) {
-        return Err((kind, Some(existing)));
+        return Err((kind, Some(existing.map(Box::new))));
     }
     let written = write_image_pack(session, scope, Some(&pack))
         .await
-        .map_err(|kind| (kind, Some(existing)))?;
+        .map_err(|kind| (kind, Some(existing.map(Box::new))))?;
     Ok(written.unwrap_or(pack))
 }
 
@@ -489,7 +493,7 @@ pub async fn remove_image_from_pack(
     session: &MatrixClientSession,
     scope: &ImagePackScope,
     shortcode: &str,
-) -> Result<ImagePack, (ImagePacksFailureKind, Option<Option<ImagePack>>)> {
+) -> Result<ImagePack, ImagePackMutationError> {
     if let Err(kind) = validate_image_pack_scope(scope) {
         return Err((kind, None));
     }
@@ -503,11 +507,11 @@ pub async fn remove_image_from_pack(
         return Err((ImagePacksFailureKind::PackNotFound, Some(None)));
     };
     if let Err(kind) = apply_remove_image_from_pack(&mut pack, shortcode) {
-        return Err((kind, Some(existing)));
+        return Err((kind, Some(existing.map(Box::new))));
     }
     let written = write_image_pack(session, scope, Some(&pack))
         .await
-        .map_err(|kind| (kind, Some(existing)))?;
+        .map_err(|kind| (kind, Some(existing.map(Box::new))))?;
     Ok(written.unwrap_or(pack))
 }
 
@@ -517,7 +521,7 @@ pub async fn set_shortcode_in_pack(
     scope: &ImagePackScope,
     old_shortcode: &str,
     new_shortcode: &str,
-) -> Result<ImagePack, (ImagePacksFailureKind, Option<Option<ImagePack>>)> {
+) -> Result<ImagePack, ImagePackMutationError> {
     if let Err(kind) = validate_image_pack_scope(scope) {
         return Err((kind, None));
     }
@@ -534,11 +538,11 @@ pub async fn set_shortcode_in_pack(
         return Err((ImagePacksFailureKind::PackNotFound, Some(None)));
     };
     if let Err(kind) = apply_set_shortcode_in_pack(&mut pack, old_shortcode, new_shortcode) {
-        return Err((kind, Some(existing)));
+        return Err((kind, Some(existing.map(Box::new))));
     }
     let written = write_image_pack(session, scope, Some(&pack))
         .await
-        .map_err(|kind| (kind, Some(existing)))?;
+        .map_err(|kind| (kind, Some(existing.map(Box::new))))?;
     Ok(written.unwrap_or(pack))
 }
 
@@ -548,7 +552,7 @@ pub async fn import_image_pack(
     scope: &ImagePackScope,
     json: &str,
     replace: bool,
-) -> Result<ImagePack, (ImagePacksFailureKind, Option<Option<ImagePack>>)> {
+) -> Result<ImagePack, ImagePackMutationError> {
     if let Err(kind) = validate_image_pack_scope(scope) {
         return Err((kind, None));
     }
@@ -581,7 +585,7 @@ pub async fn import_image_pack(
     target = normalize_image_pack(target);
     let written = write_image_pack(session, scope, Some(&target))
         .await
-        .map_err(|kind| (kind, Some(existing)))?;
+        .map_err(|kind| (kind, Some(existing.map(Box::new))))?;
     Ok(written.unwrap_or(target))
 }
 

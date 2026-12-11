@@ -876,24 +876,49 @@ fn submission_failure_from_outcome_error(error: RequestOutcomeError) -> Submissi
     }
 }
 
-/// #2341: the composer draft as the timeline will draw it once sent.
+/// #2341 / #52: the composer draft as the timeline will draw it once sent.
 ///
-/// A pure Core computation over the draft and this account's composer
-/// formatting settings (the ones its send would use); the renderer draws the
-/// answer with the message renderer and never parses Markdown itself.
+/// A pure Core computation over the draft, this account's composer formatting
+/// settings, and the Rust-owned image packs (for custom-emoji shortcodes); the
+/// renderer draws the answer with the message renderer and never parses
+/// Markdown or resolves shortcodes itself.
 #[tauri::command]
 pub async fn render_composer_preview(
     account_tab_id: Option<String>,
+    room_id: Option<String>,
     document: koushi_state::ComposerDocument,
     state: State<'_, CoreRuntimeState>,
 ) -> Result<koushi_protocol::event::ComposerPreview, String> {
     let snapshot = account_connection(state.inner(), account_tab_id.as_deref())
         .await?
         .snapshot();
-    Ok(koushi_core::timeline::render_composer_preview(
+    Ok(koushi_core::timeline::render_composer_preview_with_packs(
         document,
         snapshot.settings.values.composer.formatting_options(),
+        Some(&snapshot.image_packs),
+        room_id.as_deref(),
     ))
+}
+
+/// #52: resolve custom-emoji shortcodes present in a composer draft using the
+/// Rust-owned image-pack precedence rules (room packs first, then account pack).
+#[tauri::command]
+pub async fn resolve_composer_shortcodes(
+    account_tab_id: Option<String>,
+    room_id: Option<String>,
+    text: String,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<Vec<koushi_state::ResolvedCustomEmoji>, String> {
+    let snapshot = account_connection(state.inner(), account_tab_id.as_deref())
+        .await?
+        .snapshot();
+    let (_, resolved) = koushi_state::resolve_composer_document_custom_emojis(
+        &text,
+        None,
+        &snapshot.image_packs,
+        room_id.as_deref(),
+    );
+    Ok(resolved)
 }
 
 #[tauri::command]
@@ -1905,6 +1930,85 @@ pub async fn redact_message(
     )
     .await?;
     update_qa_window_title_from_state(&app, state.inner()).await;
+    Ok(admission)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the Tauri command IPC arguments one-to-one"
+)]
+pub(super) fn build_send_sticker_command(
+    request_id: koushi_protocol::RequestId,
+    account_key: AccountKey,
+    room_id: String,
+    thread_root_event_id: Option<String>,
+    body: String,
+    url: String,
+    info: Option<koushi_state::ImagePackImageInfo>,
+) -> Option<CoreCommand> {
+    if body.trim().is_empty() || url.trim().is_empty() {
+        return None;
+    }
+    let key = match thread_root_event_id {
+        Some(root_event_id) => TimelineKey {
+            account_key,
+            kind: TimelineKind::Thread {
+                room_id,
+                root_event_id,
+            },
+        },
+        None => build_timeline_key(account_key, room_id),
+    };
+    Some(CoreCommand::Timeline(TimelineCommand::SendSticker {
+        request_id,
+        key,
+        body,
+        url,
+        info,
+    }))
+}
+
+/// #52: send a Matrix `m.sticker` event to a room or thread timeline.
+#[tauri::command]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri command: each parameter is a named IPC argument of the renderer contract"
+)]
+pub async fn send_sticker(
+    account_tab_id: Option<String>,
+    room_id: String,
+    thread_root_event_id: Option<String>,
+    body: String,
+    url: String,
+    info: Option<koushi_state::ImagePackImageInfo>,
+    app: AppHandle,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    let account_key = account_key_from_snapshot(state.inner(), account_tab_id.as_deref()).await?;
+    let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
+    let trace_started = std::time::Instant::now();
+    trace_tauri_timeline_command("submit", "send_sticker", request_id);
+    let admission = submit_required_admission(
+        state.inner(),
+        build_send_sticker_command(
+            request_id,
+            account_key,
+            room_id,
+            thread_root_event_id,
+            body,
+            url,
+            info,
+        ),
+        "sticker body and url must not be blank",
+    )
+    .await?;
+    update_qa_window_title_from_state(&app, state.inner()).await;
+    trace_tauri_timeline_command_elapsed(
+        "done",
+        "send_sticker",
+        request_id,
+        trace_started.elapsed().as_millis(),
+    );
     Ok(admission)
 }
 

@@ -654,6 +654,7 @@ npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-explore --server=
 npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-message-actions --server=conduit --artifact-dir=artifacts/linux-gui-local-message-actions --timeout-ms=180000
 npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-pins --server=conduit --artifact-dir=artifacts/linux-gui-local-pins --timeout-ms=180000
 npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-saved-messages --server=tuwunel --artifact-dir=artifacts/linux-gui-local-saved-messages --timeout-ms=180000
+npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-stickers --server=tuwunel --artifact-dir=artifacts/linux-gui-local-stickers --timeout-ms=180000
 npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-composer --server=conduit --artifact-dir=artifacts/linux-gui-local-composer --timeout-ms=180000
 npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-scheduled-send --server=conduit --artifact-dir=artifacts/linux-gui-local-scheduled-send --timeout-ms=180000
 npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-rich-formatting --server=conduit --artifact-dir=artifacts/linux-gui-local-rich-formatting --timeout-ms=180000
@@ -776,6 +777,18 @@ panel, and clicks Unsave until the row clears. The lane prints only
 `gui_local_saved_message_unsave=ok`; it must not monkeypatch Tauri IPC,
 maintain a React-local saved-messages list, or print Matrix room IDs, event IDs,
 message bodies, or raw SDK errors.
+
+`local-stickers` opens Account Settings in the Linux Tauri WebView, creates a
+personal `im.ponies.user_emotes` pack, uploads a synthetic PNG image, renames
+its shortcode, and exports canonical MSC2545 JSON; it then returns to the room,
+picks the sticker from the Sticker Picker and waits for the `m.sticker` event to
+render in the Rust-projected timeline, types `:shortcode:` in the composer and
+verifies custom-emoji resolution to its pack image in both the composer and the
+sent timeline item, and picks the custom emoji from the reaction picker to
+verify the custom-emoji reaction image renders on the message. The lane prints
+only `gui_local_stickers_pack_crud=ok`, `gui_local_stickers_send=ok`,
+`gui_local_stickers_composer_shortcode=ok`,
+`gui_local_stickers_reaction_shortcode=ok`, and `gui_local_stickers=ok`.
 
 `local-composer` registers a synthetic helper account, gives it a synthetic
 display name, joins it to the seeded local room, and sends one helper seed

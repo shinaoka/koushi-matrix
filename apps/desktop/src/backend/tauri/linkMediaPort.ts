@@ -82,7 +82,7 @@ export const tauriLinkMediaPort: LinkMediaPort = {
     if (sourceRef.startsWith("data:") || sourceRef.startsWith("blob:")) {
       return sourceRef;
     }
-    if (!/^(?:avatar|link-preview)\/[0-9a-f]{16}$/.test(sourceRef)) {
+    if (!/^(?:avatar|link-preview|image-pack)\/[0-9a-f]{16}$/.test(sourceRef)) {
       return null;
     }
     return `${renderableThumbnailProtocolBase()}${sourceRef}`;

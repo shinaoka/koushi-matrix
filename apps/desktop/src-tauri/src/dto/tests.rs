@@ -100,6 +100,16 @@ fn frontend_snapshot_serializes_to_the_typescript_contract() {
             "pending_mutations": []
         })
     );
+    assert_eq!(
+        value["state"]["domain"]["image_packs"],
+        json!({
+            "load": { "kind": "idle" },
+            "room_packs": {},
+            "thumbnails": {},
+            "operation": { "kind": "idle" },
+            "pending_mutations": []
+        })
+    );
     // Phase 7: timeline is always [] (items flow as diffs)
     assert_eq!(value["timeline"], json!([]));
     // Phase 7: the legacy top-level thread is always null...
@@ -2104,6 +2114,82 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
         }],
     };
 
+    // image_packs (#52) — populated account pack, per-room pack, cached thumbnail,
+    // active operation, and pending queue.
+    state.image_packs = koushi_state::ImagePacksState {
+        load: koushi_state::ImagePacksLoadState::Loaded,
+        account_pack: Some(koushi_state::ImagePack {
+            scope: koushi_state::ImagePackScope::Account,
+            pack: koushi_state::ImagePackInfo {
+                display_name: Some("Fixture Personal Pack".to_owned()),
+                avatar_url: Some("mxc://example.invalid/pack-avatar".to_owned()),
+                attribution: Some("Fixture Attribution".to_owned()),
+                usage: vec![
+                    koushi_state::ImagePackUsage::Emoticon,
+                    koushi_state::ImagePackUsage::Sticker,
+                ],
+            },
+            images: BTreeMap::from([(
+                "wave".to_owned(),
+                koushi_state::ImagePackImage {
+                    url: "mxc://example.invalid/wave".to_owned(),
+                    body: Some("Friendly wave".to_owned()),
+                    info: Some(koushi_state::ImagePackImageInfo {
+                        mimetype: Some("image/png".to_owned()),
+                        w: Some(128),
+                        h: Some(128),
+                        size: Some(2048),
+                    }),
+                    usage: vec![
+                        koushi_state::ImagePackUsage::Emoticon,
+                        koushi_state::ImagePackUsage::Sticker,
+                    ],
+                },
+            )]),
+        }),
+        room_packs: BTreeMap::from([(
+            "!room:example.invalid".to_owned(),
+            vec![koushi_state::ImagePack {
+                scope: koushi_state::ImagePackScope::Room {
+                    room_id: "!room:example.invalid".to_owned(),
+                    state_key: "fixture-pack".to_owned(),
+                },
+                pack: koushi_state::ImagePackInfo {
+                    display_name: Some("Fixture Room Pack".to_owned()),
+                    avatar_url: None,
+                    attribution: None,
+                    usage: vec![koushi_state::ImagePackUsage::Emoticon],
+                },
+                images: BTreeMap::from([(
+                    "party".to_owned(),
+                    koushi_state::ImagePackImage {
+                        url: "mxc://example.invalid/party".to_owned(),
+                        body: Some("Party icon".to_owned()),
+                        info: None,
+                        usage: Vec::new(),
+                    },
+                )]),
+            }],
+        )]),
+        thumbnails: BTreeMap::from([(
+            "mxc://example.invalid/wave".to_owned(),
+            AvatarThumbnailState::Ready {
+                source_ref: "image-pack/0123456789abcdef".to_owned(),
+                width: Some(128),
+                height: Some(128),
+                mime_type: Some("image/png".to_owned()),
+            },
+        )]),
+        operation: koushi_state::ImagePacksOperationState::Working {
+            request_id: 95,
+            operation: koushi_state::ImagePacksOperation::AddImage,
+        },
+        pending_mutations: vec![koushi_state::ImagePacksPendingMutation {
+            request_id: 95,
+            operation: koushi_state::ImagePacksOperation::AddImage,
+        }],
+    };
+
     // contact_security (#1024) — a verified contact who added an unconfirmed
     // device and has one device signature that does not validate.
     state.contact_security = koushi_state::ContactSecurityState {
@@ -2923,5 +3009,33 @@ fn scheduled_sends_list_full_snapshot_is_explicitly_closed() {
     assert_eq!(
         value["ui"]["scheduled_sends_list"],
         json!({ "kind": "closed" })
+    );
+}
+
+#[test]
+fn unrelated_delta_omits_image_packs_slice_and_changed_delta_includes_it() {
+    let previous = booted_app_state();
+    let mut unrelated = previous.clone();
+    unrelated.navigation.active_room_id = Some("!room:example.invalid".to_owned());
+    let unrelated_delta = koushi_core::build_state_delta(1, &previous, &unrelated)
+        .expect("navigation change produces a delta");
+    let unrelated_json = serde_json::to_value(FrontendDesktopSnapshotDelta::from(unrelated_delta))
+        .expect("delta serializes");
+    assert!(
+        unrelated_json["changed"]["state"]["domain"]
+            .get("image_packs")
+            .is_none(),
+        "unrelated delta must omit image_packs"
+    );
+
+    let mut changed = previous.clone();
+    changed.image_packs.load = koushi_state::ImagePacksLoadState::Loaded;
+    let changed_delta = koushi_core::build_state_delta(2, &previous, &changed)
+        .expect("image_packs change produces a delta");
+    let changed_json = serde_json::to_value(FrontendDesktopSnapshotDelta::from(changed_delta))
+        .expect("delta serializes");
+    assert_eq!(
+        changed_json["changed"]["state"]["domain"]["image_packs"]["load"]["kind"],
+        json!("loaded")
     );
 }

@@ -1,0 +1,121 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, test, vi } from "vitest";
+
+import type { ImagePacksState } from "../../domain/types";
+import { ImagePacksSection } from "./ImagePacksSection";
+
+afterEach(cleanup);
+
+function populatedState(): ImagePacksState {
+  return {
+    load: { kind: "loaded" },
+    account_pack: {
+      scope: { kind: "account" },
+      pack: {
+        display_name: "My Pack",
+        usage: ["emoticon", "sticker"]
+      },
+      images: {
+        wave: {
+          url: "mxc://example.invalid/wave",
+          body: "Friendly wave",
+          usage: ["emoticon", "sticker"]
+        }
+      }
+    },
+    room_packs: {},
+    thumbnails: {},
+    operation: { kind: "idle" },
+    pending_mutations: []
+  };
+}
+
+describe("ImagePacksSection (#52)", () => {
+  test("dispatches create, add image, rename shortcode, export, import, and delete commands", () => {
+    const onRefresh = vi.fn();
+    const onLoadRoomPacks = vi.fn();
+    const onCreatePack = vi.fn();
+    const onDeletePack = vi.fn();
+    const onAddImage = vi.fn();
+    const onRemoveImage = vi.fn();
+    const onSetShortcode = vi.fn();
+    const onImportPack = vi.fn();
+    const onExportPack = vi.fn();
+
+    render(
+      <ImagePacksSection
+        imagePacks={populatedState()}
+        rooms={[]}
+        exportedPack={{
+          scope: { kind: "account" },
+          json: '{"pack":{"display_name":"My Pack"},"images":{}}'
+        }}
+        onRefresh={onRefresh}
+        onLoadRoomPacks={onLoadRoomPacks}
+        onCreatePack={onCreatePack}
+        onDeletePack={onDeletePack}
+        onAddImage={onAddImage}
+        onRemoveImage={onRemoveImage}
+        onSetShortcode={onSetShortcode}
+        onImportPack={onImportPack}
+        onExportPack={onExportPack}
+      />
+    );
+
+    // Create pack
+    fireEvent.change(screen.getByLabelText("Pack name"), {
+      target: { value: "New Pack" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create pack" }));
+    expect(onCreatePack).toHaveBeenCalledWith(
+      { kind: "account" },
+      "New Pack",
+      null,
+      ["emoticon", "sticker"]
+    );
+
+    // Add image via MXC URI
+    fireEvent.change(screen.getByLabelText("Shortcode"), {
+      target: { value: "spark" }
+    });
+    fireEvent.change(screen.getByLabelText("Or MXC URI"), {
+      target: { value: "mxc://example.invalid/spark" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add image" }));
+    expect(onAddImage).toHaveBeenCalledWith(
+      { kind: "account" },
+      "spark",
+      null,
+      ["emoticon", "sticker"],
+      { kind: "mxc", url: "mxc://example.invalid/spark" }
+    );
+
+    // Rename shortcode
+    fireEvent.change(screen.getByLabelText("New shortcode (wave)"), {
+      target: { value: "hello" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+    expect(onSetShortcode).toHaveBeenCalledWith({ kind: "account" }, "wave", "hello");
+
+    // Export pack + verify exported JSON is shown
+    fireEvent.click(screen.getByRole("button", { name: "Export JSON" }));
+    expect(onExportPack).toHaveBeenCalledWith({ kind: "account" });
+    expect(screen.getByText('{"pack":{"display_name":"My Pack"},"images":{}}')).toBeTruthy();
+
+    // Import pack
+    fireEvent.change(screen.getByLabelText("Pack JSON"), {
+      target: { value: '{"pack":{},"images":{}}' }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Import pack" }));
+    expect(onImportPack).toHaveBeenCalledWith(
+      { kind: "account" },
+      '{"pack":{},"images":{}}',
+      false
+    );
+
+    // Delete pack
+    fireEvent.click(screen.getByRole("button", { name: "Delete pack" }));
+    expect(onDeletePack).toHaveBeenCalledWith({ kind: "account" });
+  });
+});

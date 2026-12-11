@@ -48,11 +48,16 @@ import type {
   DirectoryQuery,
   DisplayPlatform,
   FilesViewScope,
+  ImagePackImageInfo,
+  ImagePackImageSource,
+  ImagePackScope,
+  ImagePackUsage,
   InviteScopeSelection,
   MentionSurface,
   NavigationPreferenceUpdate,
   OidcBrowserLaunchResponse,
   PresenceKind,
+  ResolvedCustomEmoji,
   RoomListFilter,
   RoomModerationAction,
   RoomNotificationMode,
@@ -220,6 +225,36 @@ export interface DesktopApi {
   listSavedMessages(): Promise<CommandAdmission>;
   saveMessage(roomId: string, eventId: string): Promise<CommandAdmission>;
   unsaveMessage(roomId: string, eventId: string): Promise<CommandAdmission>;
+  /** Custom emoji and sticker image packs (`im.ponies.user_emotes` / `m.image_pack`, #52). */
+  listImagePacks(roomId?: string | null): Promise<CommandAdmission>;
+  loadRoomImagePacks(roomId: string): Promise<CommandAdmission>;
+  createImagePack(
+    scope: ImagePackScope,
+    displayName: string,
+    attribution: string | null,
+    usage: ImagePackUsage[]
+  ): Promise<CommandAdmission>;
+  deleteImagePack(scope: ImagePackScope): Promise<CommandAdmission>;
+  addImagePackImage(
+    scope: ImagePackScope,
+    shortcode: string,
+    body: string | null,
+    usage: ImagePackUsage[],
+    source: ImagePackImageSource
+  ): Promise<CommandAdmission>;
+  removeImagePackImage(scope: ImagePackScope, shortcode: string): Promise<CommandAdmission>;
+  setImagePackShortcode(
+    scope: ImagePackScope,
+    oldShortcode: string,
+    newShortcode: string
+  ): Promise<CommandAdmission>;
+  importImagePack(
+    scope: ImagePackScope,
+    json: string,
+    replace: boolean
+  ): Promise<CommandAdmission>;
+  exportImagePack(scope: ImagePackScope): Promise<CommandAdmission>;
+  downloadImagePackThumbnail(mxcUri: string): Promise<CommandAdmission>;
   /** Contact security details (#1024); read-only. */
   loadContactSecurity(userId: string): Promise<CommandAdmission>;
   closeContactSecurity(): Promise<CommandAdmission>;
@@ -325,8 +360,24 @@ export interface DesktopApi {
     keyEvent: ComposerKeyEvent,
     options: ComposerResolverOptions
   ): Promise<ComposerResolvedAction>;
-  /** #2341: the draft as the timeline will draw it once sent (Core-rendered). */
-  renderComposerPreview(document: ComposerDocument): Promise<ComposerPreview>;
+  /** #2341 / #52: the draft as the timeline will draw it once sent (Core-rendered). */
+  renderComposerPreview(
+    document: ComposerDocument,
+    roomId?: string | null
+  ): Promise<ComposerPreview>;
+  /** #52: resolve custom-emoji shortcodes in a composer draft via Rust image-pack rules. */
+  resolveComposerShortcodes(
+    text: string,
+    roomId?: string | null
+  ): Promise<ResolvedCustomEmoji[]>;
+  /** #52: send a Matrix `m.sticker` event to a room or thread timeline. */
+  sendSticker(
+    roomId: string,
+    body: string,
+    url: string,
+    info?: ImagePackImageInfo | null,
+    threadRootEventId?: string | null
+  ): Promise<CommandAdmission>;
   selectSpace(spaceId: string | null, input?: NavigationInput): Promise<CommandAdmission>;
   reorderSpaces(spaceIds: string[]): Promise<CommandAdmission>;
   /**

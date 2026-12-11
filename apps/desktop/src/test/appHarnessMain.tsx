@@ -339,6 +339,13 @@ function readySnapshot(
             operation: { kind: "idle" },
             pending_mutations: []
           },
+          image_packs: {
+            load: { kind: "idle" },
+            room_packs: {},
+            thumbnails: {},
+            operation: { kind: "idle" },
+            pending_mutations: []
+          },
           notification_delivery: { sinks: [], presets: defaultNotificationDeliveryPresets() },
           contact_security: { user_id: null, load: { kind: "idle" }, summary: null, verification_busy: false },
           sender_device_advisories: { rooms: {} },
@@ -4023,6 +4030,18 @@ mock.setCommandResponse("unpin_event", () => currentSnapshot);
 mock.setCommandResponse("list_saved_messages", () => currentSnapshot);
 mock.setCommandResponse("save_message", () => currentSnapshot);
 mock.setCommandResponse("unsave_message", () => currentSnapshot);
+mock.setCommandResponse("list_image_packs", () => currentSnapshot);
+mock.setCommandResponse("load_room_image_packs", () => currentSnapshot);
+mock.setCommandResponse("create_image_pack", () => currentSnapshot);
+mock.setCommandResponse("delete_image_pack", () => currentSnapshot);
+mock.setCommandResponse("add_image_pack_image", () => currentSnapshot);
+mock.setCommandResponse("remove_image_pack_image", () => currentSnapshot);
+mock.setCommandResponse("set_image_pack_shortcode", () => currentSnapshot);
+mock.setCommandResponse("import_image_pack", () => currentSnapshot);
+mock.setCommandResponse("export_image_pack", () => currentSnapshot);
+mock.setCommandResponse("download_image_pack_thumbnail", () => currentSnapshot);
+mock.setCommandResponse("resolve_composer_shortcodes", () => []);
+mock.setCommandResponse("send_sticker", () => currentSnapshot);
 mock.setCommandResponse("stage_upload_bytes", ({ target, items }: {
   target: ComposerTarget;
   items: StageUploadBytesRequestItem[];
