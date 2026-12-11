@@ -987,3 +987,51 @@ pub fn resolve_composer_document_custom_emojis(
         }
     }
 }
+
+/// Resolve custom emoji shortcodes in raw composer text using the same
+/// Markdown and slash-command formatting pipeline as the send path so
+/// `:shortcode:` inside inline code or fenced code blocks is never advertised
+/// as a resolved chip (#52).
+pub fn resolve_composer_text_custom_emojis(
+    text: &str,
+    formatting_options: crate::ComposerFormattingOptions,
+    state: &ImagePacksState,
+    room_id: Option<&str>,
+) -> Vec<ResolvedCustomEmoji> {
+    if !text.contains(':') {
+        return Vec::new();
+    }
+    match crate::resolve_composer_send_intent_with_options(
+        text,
+        crate::MentionIntent::default(),
+        formatting_options,
+    ) {
+        crate::ComposerSendIntent::Message { draft } => {
+            resolve_composer_document_custom_emojis(
+                &draft.plain_body,
+                draft.formatted_body,
+                state,
+                room_id,
+            )
+            .1
+        }
+        crate::ComposerSendIntent::SlashCommand {
+            command: crate::SlashCommandIntent::Me { body },
+        } => {
+            let draft = crate::build_formatted_message_draft_with_options(
+                body,
+                crate::MentionIntent::default(),
+                formatting_options,
+            );
+            resolve_composer_document_custom_emojis(
+                &draft.plain_body,
+                draft.formatted_body,
+                state,
+                room_id,
+            )
+            .1
+        }
+        crate::ComposerSendIntent::SlashCommand { .. }
+        | crate::ComposerSendIntent::LocalFailure { .. } => Vec::new(),
+    }
+}

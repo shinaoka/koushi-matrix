@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 
 use koushi_state::{
-    AppAction, AppEffect, AppState, AvatarThumbnailState, ImagePack, ImagePackExportPayload,
-    ImagePackImage, ImagePackImageInfo, ImagePackInfo, ImagePackScope, ImagePackUsage,
-    ImagePacksFailureKind, ImagePacksLoadState, ImagePacksOperation, ImagePacksOperationState,
-    ImagePacksState, SessionAuthenticationMethod, SessionInfo, SessionState, UiEvent,
-    apply_add_image_to_pack, apply_remove_image_from_pack, apply_set_shortcode_in_pack,
-    effective_image_usage, image_pack_to_export_payload, normalize_image_pack_export_payload,
-    normalize_shortcode, reduce, resolve_composer_document_custom_emojis,
+    AppAction, AppEffect, AppState, AvatarThumbnailState, ComposerFormattingOptions, ImagePack,
+    ImagePackExportPayload, ImagePackImage, ImagePackImageInfo, ImagePackInfo, ImagePackScope,
+    ImagePackUsage, ImagePacksFailureKind, ImagePacksLoadState, ImagePacksOperation,
+    ImagePacksOperationState, ImagePacksState, SessionAuthenticationMethod, SessionInfo,
+    SessionState, UiEvent, apply_add_image_to_pack, apply_remove_image_from_pack,
+    apply_set_shortcode_in_pack, effective_image_usage, image_pack_to_export_payload,
+    normalize_image_pack_export_payload, normalize_shortcode, reduce,
+    resolve_composer_document_custom_emojis, resolve_composer_text_custom_emojis,
     resolve_custom_emoji_by_mxc, resolve_custom_emoji_shortcode, resolve_image_packs_view,
     resolve_reaction_key_for_send, validate_mxc_uri,
 };
@@ -295,6 +296,28 @@ fn composer_shortcode_resolution_rewrites_text_and_skips_code_blocks() {
         "code_html={code_html}"
     );
     assert_eq!(code_resolved.len(), 1);
+
+    // Raw composer text resolution (used for live chips) runs the same Markdown
+    // pipeline as the send path so `:party:` inside inline code is not advertised.
+    let opts = ComposerFormattingOptions::default();
+    assert!(
+        resolve_composer_text_custom_emojis("`:party:`", opts, &state, None).is_empty(),
+        "inline code shortcode must not produce a chip"
+    );
+    let mixed = resolve_composer_text_custom_emojis("`:party:` and :party:", opts, &state, None);
+    assert_eq!(mixed.len(), 1);
+    assert_eq!(mixed[0].shortcode, "party");
+    let bold = resolve_composer_text_custom_emojis("**:party:**", opts, &state, None);
+    assert_eq!(bold.len(), 1);
+    assert_eq!(bold[0].shortcode, "party");
+    assert!(
+        resolve_composer_text_custom_emojis("/me `:party:`", opts, &state, None).is_empty(),
+        "/me inline code shortcode must not produce a chip"
+    );
+    assert_eq!(
+        resolve_composer_text_custom_emojis("/me waves :party:", opts, &state, None).len(),
+        1
+    );
 }
 
 #[test]

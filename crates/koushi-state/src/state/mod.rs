@@ -86,8 +86,9 @@ pub use image_packs::{
     effective_image_usage, image_pack_from_export_payload, image_pack_to_export_payload,
     normalize_image_pack, normalize_image_pack_export_payload, normalize_shortcode,
     normalize_usage, resolve_composer_document_custom_emojis, resolve_composer_shortcodes_in_html,
-    resolve_custom_emoji_by_mxc, resolve_custom_emoji_shortcode, resolve_image_packs_view,
-    resolve_reaction_key_for_send, validate_image_pack_scope, validate_mxc_uri,
+    resolve_composer_text_custom_emojis, resolve_custom_emoji_by_mxc,
+    resolve_custom_emoji_shortcode, resolve_image_packs_view, resolve_reaction_key_for_send,
+    validate_image_pack_scope, validate_mxc_uri,
 };
 
 // ── Re-exports: saved_messages (#60) ────────────────────────────────────────

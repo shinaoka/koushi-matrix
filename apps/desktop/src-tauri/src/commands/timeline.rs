@@ -912,13 +912,12 @@ pub async fn resolve_composer_shortcodes(
     let snapshot = account_connection(state.inner(), account_tab_id.as_deref())
         .await?
         .snapshot();
-    let (_, resolved) = koushi_state::resolve_composer_document_custom_emojis(
+    Ok(koushi_state::resolve_composer_text_custom_emojis(
         &text,
-        None,
+        snapshot.settings.values.composer.formatting_options(),
         &snapshot.image_packs,
         room_id.as_deref(),
-    );
-    Ok(resolved)
+    ))
 }
 
 #[tauri::command]
