@@ -4068,7 +4068,7 @@ function AccountContent({
     scope: import("./domain/types").ImagePackScope;
     json: string;
   } | null>(null);
-  const requestedImagePackThumbnailsRef = useRef<Set<string>>(new Set());
+  const requestedImagePackThumbnailsRef = useRef<Map<string, Promise<void>>>(new Map());
   const loadedRoomImagePacksRef = useRef<Set<string>>(new Set());
 
   const imagePacksSessionKind = snapshot?.state.domain.session.kind;
@@ -4111,9 +4111,21 @@ function AccountContent({
         if (!mxcUri.startsWith("mxc://") || requestedImagePackThumbnailsRef.current.has(mxcUri)) {
           return;
         }
-        requestedImagePackThumbnailsRef.current.add(mxcUri);
-        void settleCommand(api.downloadImagePackThumbnail(mxcUri)).catch(() => {
-          requestedImagePackThumbnailsRef.current.delete(mxcUri);
+        const existing = snapshotRef.current?.state.domain.image_packs?.thumbnails?.[mxcUri];
+        if (
+          existing &&
+          (existing.kind === "ready" || existing.kind === "loading" || existing.kind === "failed")
+        ) {
+          return;
+        }
+        const request = settleCommand(api.downloadImagePackThumbnail(mxcUri))
+          .then(() => undefined)
+          .catch(() => undefined);
+        requestedImagePackThumbnailsRef.current.set(mxcUri, request);
+        void request.finally(() => {
+          if (requestedImagePackThumbnailsRef.current.get(mxcUri) === request) {
+            requestedImagePackThumbnailsRef.current.delete(mxcUri);
+          }
         });
       },
       resolveComposerShortcodes(text, roomId) {
