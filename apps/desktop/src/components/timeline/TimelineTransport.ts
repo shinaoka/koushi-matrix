@@ -4,7 +4,11 @@ import type {
   TimelineGapId,
   TimelineKey
 } from "../../domain/coreEvents";
-import type { MediaSaveNameFacts, TimelineFormattedBodyDto } from "../../backend/linkMediaPort";
+import type {
+  MarkdownDocumentDiffDto,
+  MediaSaveNameFacts,
+  TimelineFormattedBodyDto
+} from "../../backend/linkMediaPort";
 import type { ComposerDocument, TimelineScrollAnchor } from "../../domain/types";
 
 // ---------------------------------------------------------------------------
@@ -90,6 +94,11 @@ export interface TimelineTransport {
   readMediaText?(sourceRef: string): Promise<string>;
   /** #2097: read a downloaded Markdown attachment, rendered by Core. */
   readMediaMarkdown?(sourceRef: string): Promise<TimelineFormattedBodyDto>;
+  /** #2097: compute a line-level diff between two downloaded Markdown versions in Core. */
+  readMediaMarkdownDiff?(
+    previousSourceRef: string,
+    currentSourceRef: string
+  ): Promise<MarkdownDocumentDiffDto>;
   /** #2096: the bytes of a downloaded PDF, routed to the same tab as `readMediaText`. */
   readMediaPdf?(sourceRef: string): Promise<Uint8Array>;
   readMediaBytes?(sourceRef: string): Promise<Uint8Array>;

@@ -3,7 +3,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { isRendererSelectedAccountTabId } from "./client";
 import { desktopEventPort } from "./desktopEventRuntime";
 import type { MediaSaveNameFacts } from "./linkMediaPort";
-import { readDownloadedMarkdown, readDownloadedMediaBytes, readDownloadedPdf, readDownloadedText, saveReadyMediaFile } from "./linkMediaRuntime";
+import {
+  readDownloadedMarkdown,
+  readDownloadedMarkdownDiff,
+  readDownloadedMediaBytes,
+  readDownloadedPdf,
+  readDownloadedText,
+  saveReadyMediaFile
+} from "./linkMediaRuntime";
 import { isTauriRuntime } from "./runtimeEnvironment";
 import type { TimelineTransport } from "../components/timeline/TimelineTransport";
 import type {
@@ -170,6 +177,9 @@ export function createTauriTimelineTransport(accountTabId?: string): TimelineTra
     },
     async readMediaMarkdown(sourceRef: string) {
       return readDownloadedMarkdown(sourceRef, accountTabId);
+    },
+    async readMediaMarkdownDiff(previousSourceRef: string, currentSourceRef: string) {
+      return readDownloadedMarkdownDiff(previousSourceRef, currentSourceRef, accountTabId);
     },
     async readMediaPdf(sourceRef: string) {
       return readDownloadedPdf(sourceRef, accountTabId);

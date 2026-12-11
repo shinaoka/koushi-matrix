@@ -1971,6 +1971,7 @@ pub fn run() {
             commands::timeline::save_downloaded_media,
             commands::timeline::read_downloaded_media_text,
             commands::timeline::read_downloaded_media_markdown,
+            commands::timeline::read_downloaded_media_markdown_diff,
             commands::timeline::read_downloaded_media_pdf,
             commands::timeline::read_downloaded_media_bytes,
             commands::timeline::load_message_source,

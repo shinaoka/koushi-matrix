@@ -309,6 +309,45 @@ fn renders_a_managed_markdown_file_and_enforces_the_same_cap() {
 }
 
 #[test]
+fn diffs_two_managed_markdown_files_and_enforces_cap_and_confinement() {
+    let (temp, root) = cache_with_file("1111111111111111.bin", b"# Plan\n\nOld line\n");
+    std::fs::write(
+        root.join("1234567890123456").join("2222222222222222.bin"),
+        b"# Plan\n\nNew line\nAdded line\n",
+    )
+    .expect("write v2");
+
+    let prev = "download/1234567890123456/1111111111111111";
+    let curr = "download/1234567890123456/2222222222222222";
+    let diff = read_managed_markdown_diff(
+        std::slice::from_ref(&root),
+        prev,
+        curr,
+        MAX_TEXT_PREVIEW_BYTES,
+    )
+    .expect("diff");
+    assert_eq!(diff.added_lines, 2);
+    assert_eq!(diff.removed_lines, 1);
+    assert_eq!(diff.hunks.len(), 1);
+
+    assert_eq!(
+        read_managed_markdown_diff(std::slice::from_ref(&root), prev, curr, 8).map(|_| ()),
+        Err(TextPreviewError::TooLarge)
+    );
+    assert_eq!(
+        read_managed_markdown_diff(
+            std::slice::from_ref(&root),
+            "download/../../etc/passwd",
+            curr,
+            MAX_TEXT_PREVIEW_BYTES,
+        )
+        .map(|_| ()),
+        Err(TextPreviewError::Unavailable)
+    );
+    drop(temp);
+}
+
+#[test]
 fn serves_the_audio_tokens_the_inline_player_needs() {
     for (token, mime) in [
         ("mp3", "audio/mpeg"),

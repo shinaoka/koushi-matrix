@@ -2143,6 +2143,14 @@ export type MessageId =
   | "timeline.mediaDocumentContents"
   | "timeline.mediaDocumentReply"
   | "timeline.mediaDocumentReplyBlock"
+  | "timeline.mediaDocumentVersion"
+  | "timeline.mediaDocumentDiffWithPrevious"
+  | "timeline.mediaDocumentDiffRegion"
+  | "timeline.mediaDocumentDiffVersions"
+  | "timeline.mediaDocumentDiffStats"
+  | "timeline.mediaDocumentDiffLoading"
+  | "timeline.mediaDocumentDiffEmpty"
+  | "timeline.mediaDocumentDiffFailed"
   | "timeline.mediaPdfPreviewOpen"
   | "timeline.mediaPdfTooLarge"
   | "timeline.mediaPlayerTooLarge"
@@ -4819,6 +4827,14 @@ const en: Catalog = {
   "timeline.mediaDocumentContents": "Contents",
   "timeline.mediaDocumentReply": "Reply",
   "timeline.mediaDocumentReplyBlock": "Reply quoting selected section",
+  "timeline.mediaDocumentVersion": "v{version}",
+  "timeline.mediaDocumentDiffWithPrevious": "Diff with v{version}",
+  "timeline.mediaDocumentDiffRegion": "Document diff",
+  "timeline.mediaDocumentDiffVersions": "Changes from v{previousVersion} to v{currentVersion}",
+  "timeline.mediaDocumentDiffStats": "{added} added, {removed} removed",
+  "timeline.mediaDocumentDiffLoading": "Loading diff…",
+  "timeline.mediaDocumentDiffEmpty": "No differences between these versions.",
+  "timeline.mediaDocumentDiffFailed": "Could not compare these versions.",
   "timeline.mediaPdfPreviewOpen": "Open {filename}",
   "timeline.mediaPdfTooLarge": "Too large to preview",
   "timeline.mediaPlayerTooLarge": "Too large to play here. Save the file to open it.",
@@ -7370,6 +7386,14 @@ const ja: Catalog = {
   "timeline.mediaDocumentContents": "目次",
   "timeline.mediaDocumentReply": "返信",
   "timeline.mediaDocumentReplyBlock": "選択した箇所を引用して返信",
+  "timeline.mediaDocumentVersion": "v{version}",
+  "timeline.mediaDocumentDiffWithPrevious": "v{version} との差分",
+  "timeline.mediaDocumentDiffRegion": "ドキュメントの差分",
+  "timeline.mediaDocumentDiffVersions": "v{previousVersion} から v{currentVersion} への変更",
+  "timeline.mediaDocumentDiffStats": "{added} 行追加、{removed} 行削除",
+  "timeline.mediaDocumentDiffLoading": "差分を読み込み中…",
+  "timeline.mediaDocumentDiffEmpty": "これらのバージョン間に差分はありません。",
+  "timeline.mediaDocumentDiffFailed": "これらのバージョンを比較できませんでした。",
   "timeline.mediaPdfPreviewOpen": "{filename} を開く",
   "timeline.mediaPdfTooLarge": "プレビューするには大きすぎます",
   "timeline.mediaPlayerTooLarge": "大きすぎるためここでは再生できません。保存して開いてください。",

@@ -1327,6 +1327,28 @@ impl fmt::Debug for TimelineItem {
             .finish()
     }
 }
+/// #2097: Rust-owned version metadata for a `.md` attachment that belongs to a
+/// multi-version chain within the same thread.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct MarkdownDocumentVersion {
+    /// 1-based version number in timeline order (`1, 2, ...`).
+    pub version: u32,
+    /// Event id of the immediately preceding version (`None` for v1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_event_id: Option<String>,
+}
+impl fmt::Debug for MarkdownDocumentVersion {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("MarkdownDocumentVersion")
+            .field("version", &self.version)
+            .field(
+                "previous_event_id",
+                &self.previous_event_id.as_ref().map(|_| "EventId(..)"),
+            )
+            .finish()
+    }
+}
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TimelineMedia {
     pub kind: TimelineMediaKind,
@@ -1337,6 +1359,10 @@ pub struct TimelineMedia {
     pub width: Option<u64>,
     pub height: Option<u64>,
     pub thumbnail: Option<TimelineMediaThumbnail>,
+    /// #2097: present when two or more `.md` attachments share the same exact
+    /// filename in the same thread (root included).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_version: Option<MarkdownDocumentVersion>,
 }
 impl fmt::Debug for TimelineMedia {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1350,6 +1376,7 @@ impl fmt::Debug for TimelineMedia {
             .field("width", &self.width)
             .field("height", &self.height)
             .field("thumbnail", &self.thumbnail)
+            .field("document_version", &self.document_version)
             .finish()
     }
 }

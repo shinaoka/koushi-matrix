@@ -22,9 +22,9 @@ pub use room::{RoomEvent, RoomMessageItem, RoomMessageKind, RoomMessagesPage};
 pub use search::{SearchEvent, SearchResultItem};
 pub use timeline::{
     CjkTextPolicyEvent, ComposerPreview, LinkPreview, LinkPreviewImage, LinkPreviewState,
-    PaginationDirection, PaginationState, ReactionGroup, ReactionSender, RoomKeyRequestStage,
-    RoomKeyRequestStateDto, RoomKeyRequestWithheldCode, ThreadSummaryDto, ThreadsListEvent,
-    TimelineBottomArrival, TimelineCodeBlock, TimelineDiff, TimelineDisplayKind,
+    MarkdownDocumentVersion, PaginationDirection, PaginationState, ReactionGroup, ReactionSender,
+    RoomKeyRequestStage, RoomKeyRequestStateDto, RoomKeyRequestWithheldCode, ThreadSummaryDto,
+    ThreadsListEvent, TimelineBottomArrival, TimelineCodeBlock, TimelineDiff, TimelineDisplayKind,
     TimelineDisplayLabelUpdate, TimelineDisplayMetadata, TimelineDisplayWindow, TimelineEvent,
     TimelineFormattedBody, TimelineGapId, TimelineGapPosition, TimelineItem, TimelineItemId,
     TimelineLinkRange, TimelineMedia, TimelineMediaKind, TimelineMediaSource,

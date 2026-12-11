@@ -209,6 +209,11 @@ export interface TimelineMediaThumbnail {
   height: number | null;
 }
 
+export interface MarkdownDocumentVersion {
+  version: number;
+  previous_event_id?: string | null;
+}
+
 export interface TimelineMedia {
   kind: TimelineMediaKind;
   filename: string;
@@ -218,6 +223,7 @@ export interface TimelineMedia {
   width: number | null;
   height: number | null;
   thumbnail: TimelineMediaThumbnail | null;
+  document_version?: MarkdownDocumentVersion | null;
 }
 
 export type { LinkPreview, LinkPreviewImage, LinkPreviewState } from "./linkPreview";

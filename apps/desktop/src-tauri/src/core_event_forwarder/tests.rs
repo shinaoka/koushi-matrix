@@ -265,17 +265,17 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
             AccountEvent, ActivityEvent, CjkTextPolicyEvent, E2eeTrustEvent,
             EventCacheFailureReasonClass, EventCacheSubscribeStatus, IntentNoOpReason,
             IntentOutcome, LinkPreview, LinkPreviewImage, LinkPreviewState, LiveSignalsEvent,
-            LocalEncryptionEvent, NativeAttentionEvent, PaginationDirection, PaginationState,
-            ReactionGroup, RoomEvent, RoomKeyRequestStage, RoomKeyRequestStateDto,
-            RoomKeyRequestWithheldCode, SearchEvent, SyncEvent, ThreadSummaryDto, ThreadsListEvent,
-            TimelineCodeBlock, TimelineDisplayKind, TimelineDisplayLabelUpdate,
-            TimelineDisplayMetadata, TimelineEvent, TimelineFormattedBody, TimelineGapId,
-            TimelineGapPosition, TimelineItem, TimelineItemId, TimelineMedia, TimelineMediaKind,
-            TimelineMediaSource, TimelineMediaThumbnail, TimelineMegolmSessionReason,
-            TimelineMessageActions, TimelineMessageKind, TimelineMessageSource,
-            TimelineNavigationSnapshot, TimelinePendingSendTransaction, TimelineResyncReason,
-            TimelineSendFailureReason, TimelineSendState, TimelineSpoilerSpan,
-            TimelineUnreadPosition,
+            LocalEncryptionEvent, MarkdownDocumentVersion, NativeAttentionEvent,
+            PaginationDirection, PaginationState, ReactionGroup, RoomEvent, RoomKeyRequestStage,
+            RoomKeyRequestStateDto, RoomKeyRequestWithheldCode, SearchEvent, SyncEvent,
+            ThreadSummaryDto, ThreadsListEvent, TimelineCodeBlock, TimelineDisplayKind,
+            TimelineDisplayLabelUpdate, TimelineDisplayMetadata, TimelineEvent,
+            TimelineFormattedBody, TimelineGapId, TimelineGapPosition, TimelineItem,
+            TimelineItemId, TimelineMedia, TimelineMediaKind, TimelineMediaSource,
+            TimelineMediaThumbnail, TimelineMegolmSessionReason, TimelineMessageActions,
+            TimelineMessageKind, TimelineMessageSource, TimelineNavigationSnapshot,
+            TimelinePendingSendTransaction, TimelineResyncReason, TimelineSendFailureReason,
+            TimelineSendState, TimelineSpoilerSpan, TimelineUnreadPosition,
         },
         failure::{CoreFailure, TimelineFailureKind},
         ids::{RequestId, RuntimeConnectionId, TimelineBatchId, TimelineGeneration},
@@ -443,6 +443,7 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
                 width: Some(1),
                 height: Some(1),
             }),
+            document_version: None,
         }),
         poll: None,
         link_previews: None,
@@ -466,6 +467,60 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
             permalink: Some("https://matrix.to/#/!r%3Aexample.test/%24media1".to_owned()),
             editable_document: None,
         },
+        send_state: None,
+        unable_to_decrypt: None,
+        display_metadata: None,
+    };
+    let versioned_markdown_item = TimelineItem {
+        request_state: None,
+        id: TimelineItemId::Event {
+            event_id: "$md2".to_owned(),
+        },
+        sender: Some("@u:example.test".to_owned()),
+        sender_label: None,
+        sender_avatar: None,
+        body: Some("plan.md".to_owned()),
+        notice_i18n: None,
+        notice_category: None,
+        message_kind: Default::default(),
+        spoiler_spans: Vec::new(),
+        timestamp_ms: Some(457),
+        in_reply_to_event_id: Some("$md1".to_owned()),
+        formatted: None,
+        reply_quote: None,
+        thread_root: Some("$md1".to_owned()),
+        thread_summary: None,
+        media: Some(TimelineMedia {
+            kind: TimelineMediaKind::File,
+            filename: "plan.md".to_owned(),
+            source: TimelineMediaSource {
+                mxc_uri: "mxc://example.test/plan-v2".to_owned(),
+                encrypted: false,
+                encryption_version: None,
+            },
+            mimetype: Some("text/markdown".to_owned()),
+            size: Some(128),
+            width: None,
+            height: None,
+            thumbnail: None,
+            document_version: Some(MarkdownDocumentVersion {
+                version: 2,
+                previous_event_id: Some("$md1".to_owned()),
+            }),
+        }),
+        poll: None,
+        link_previews: None,
+        link_ranges: Vec::new(),
+        mentioned_user_ids: Vec::new(),
+        mentions_room: false,
+        reactions: Vec::new(),
+        can_react: true,
+        is_redacted: false,
+        is_hidden: false,
+        can_redact: true,
+        is_edited: false,
+        can_edit: false,
+        actions: TimelineMessageActions::default(),
         send_state: None,
         unable_to_decrypt: None,
         display_metadata: None,
@@ -826,7 +881,7 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
         key: key.clone(),
         actor_generation: 2,
         generation: TimelineGeneration(2),
-        items: vec![media_item],
+        items: vec![media_item, versioned_markdown_item],
     }))
     .expect("serialize media initial items");
     assert_eq!(
@@ -854,6 +909,13 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
                     "width": 1,
                     "height": 1
             }
+        })
+    );
+    assert_eq!(
+        media_initial["event"]["InitialItems"]["items"][1]["media"]["document_version"],
+        json!({
+            "version": 2,
+            "previous_event_id": "$md1"
         })
     );
 

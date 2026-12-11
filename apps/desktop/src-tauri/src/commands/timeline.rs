@@ -1683,6 +1683,37 @@ pub async fn read_downloaded_media_markdown(
     .map_err(|error| format!("media markdown read failed: {error}"))?
 }
 
+/// #2097: line-level diff between two downloaded `.md` attachment versions.
+///
+/// Both refs are resolved inside the active account's managed media cache and
+/// bounded by `MAX_TEXT_PREVIEW_BYTES`; the diff itself is computed in Core.
+#[tauri::command]
+pub async fn read_downloaded_media_markdown_diff(
+    account_tab_id: Option<String>,
+    previous_source_ref: String,
+    current_source_ref: String,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<koushi_core::timeline::MarkdownDocumentDiff, String> {
+    let tab_id = account_tab_id
+        .map(koushi_core::account_runtime_manager::AccountTabId::from_string)
+        .unwrap_or_else(|| state.runtime.selected_tab_id());
+    let cache_root = state
+        .runtime
+        .media_cache_dir_for_tab(&tab_id)
+        .ok_or_else(|| "media cache is unavailable".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::media_download::read_managed_markdown_diff(
+            &[cache_root],
+            &previous_source_ref,
+            &current_source_ref,
+            crate::media_download::MAX_TEXT_PREVIEW_BYTES,
+        )
+        .map_err(|error| error.message().to_owned())
+    })
+    .await
+    .map_err(|error| format!("media markdown diff failed: {error}"))?
+}
+
 /// #2096 stage 2: the bytes of a downloaded PDF, for the in-app viewer.
 ///
 /// Same transport and account-tab routing as [`read_downloaded_media_text`]; no

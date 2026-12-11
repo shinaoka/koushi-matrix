@@ -229,6 +229,7 @@ pub(super) fn live_tail_test_manager(
         thread_root_projection_fetches: ThreadRootProjectionFetchRegistry::default(),
         timeline_actor_generations: Arc::new(TimelineActorGenerationGate::default()),
         live_tail_refreshes: LiveTailRefreshCoordinator::new(),
+        sync_deliveries: Default::default(),
         focused_builds: Default::default(),
         test_session_available: true,
     }
@@ -268,6 +269,7 @@ pub(super) fn timeline_media_item(
             width: Some(160),
             height: Some(120),
         }),
+        document_version: None,
     });
     item
 }

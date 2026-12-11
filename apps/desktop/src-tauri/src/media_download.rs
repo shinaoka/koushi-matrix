@@ -255,6 +255,23 @@ pub(crate) fn read_managed_markdown(
         .map(|text| koushi_core::timeline::render_markdown_document_model(&text))
 }
 
+/// Read two downloaded Markdown attachments and compute a line-level diff (#2097).
+///
+/// Both refs go through [`read_managed_text`], so the 256 KB cap, the UTF-8
+/// check, and managed-cache confinement apply equally to both versions.
+pub(crate) fn read_managed_markdown_diff(
+    cache_roots: &[PathBuf],
+    previous_source_ref: &str,
+    current_source_ref: &str,
+    max_bytes: u64,
+) -> Result<koushi_core::timeline::MarkdownDocumentDiff, TextPreviewError> {
+    let previous = read_managed_text(cache_roots, previous_source_ref, max_bytes)?;
+    let current = read_managed_text(cache_roots, current_source_ref, max_bytes)?;
+    Ok(koushi_core::timeline::diff_markdown_documents(
+        &previous, &current,
+    ))
+}
+
 /// Why a text attachment cannot be previewed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TextPreviewError {

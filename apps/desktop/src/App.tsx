@@ -132,8 +132,10 @@ import {
 } from "./domain/timelineStore";
 import { TimelineStoreContext } from "./components/timelineStoreContext";
 import {
+  MarkdownDocumentDiffOpenerContext,
   MarkdownDocumentOpenerContext,
   type MarkdownDocument,
+  type MarkdownDocumentDiffRequest,
   type MarkdownDocumentSource
 } from "./components/timeline/MarkdownDocumentContext";
 import { mergeDocumentQuoteIntoDraft } from "./components/timeline/markdownDocumentQuote";
@@ -447,7 +449,8 @@ const ROOM_BOUND_RIGHT_PANEL_MODES = new Set<RightPanelMode>([
   "people",
   "profile",
   "roomInfo",
-  "document"
+  "document",
+  "documentDiff"
 ]);
 
 const DEFAULT_CREATE_ROOM_OPTIONS: CreateRoomDialogOptions = {
@@ -1515,6 +1518,8 @@ function AccountContent({
   // #2097: the Markdown attachment the right panel shows. Renderer-only view
   // state: the rendered body is Core's DTO and nothing here reaches Rust.
   const [markdownDocument, setMarkdownDocument] = useState<MarkdownDocument | null>(null);
+  const [markdownDocumentDiff, setMarkdownDocumentDiff] =
+    useState<MarkdownDocumentDiffRequest | null>(null);
   const [pendingDocumentQuote, setPendingDocumentQuote] = useState<{
     roomId: string;
     rootEventId: string;
@@ -6817,6 +6822,17 @@ function AccountContent({
     (document: MarkdownDocument) => showMarkdownDocumentRef.current(document),
     []
   );
+  const showMarkdownDocumentDiffRef = useRef<(request: MarkdownDocumentDiffRequest) => void>(
+    () => undefined
+  );
+  showMarkdownDocumentDiffRef.current = (request) => {
+    setMarkdownDocumentDiff(request);
+    runInBackground(setRightPanelModeClosingFocusedContext("documentDiff"));
+  };
+  const openMarkdownDocumentDiff = useCallback(
+    (request: MarkdownDocumentDiffRequest) => showMarkdownDocumentDiffRef.current(request),
+    []
+  );
 
   // #2097: fall back to a plain rich reply in the main room composer when a
   // room's version or homeserver cannot open a thread for the file's message.
@@ -8019,6 +8035,7 @@ function AccountContent({
     <ActiveLocaleContext.Provider value={localeContextKey}>
     <TimelineStoreContext.Provider value={timelineStoreContextValue}>
     <MarkdownDocumentOpenerContext.Provider value={openMarkdownDocument}>
+    <MarkdownDocumentDiffOpenerContext.Provider value={openMarkdownDocumentDiff}>
     <ComposerPreviewRendererContext.Provider value={renderComposerPreview}>
       <div
         className="desktop"
@@ -8446,6 +8463,7 @@ function AccountContent({
           isRecoveryBusy={isBusy}
           mode={effectiveRightPanelMode}
           markdownDocument={markdownDocument}
+          markdownDocumentDiff={markdownDocumentDiff}
           onReplyToMarkdownDocumentBlock={(source, block, formattedQuote) => {
             runInBackground(replyToMarkdownDocumentBlock(source, block, formattedQuote));
           }}
@@ -9125,6 +9143,7 @@ function AccountContent({
       ) : null}
       </div>
     </ComposerPreviewRendererContext.Provider>
+    </MarkdownDocumentDiffOpenerContext.Provider>
     </MarkdownDocumentOpenerContext.Provider>
     </TimelineStoreContext.Provider>
     </ActiveLocaleContext.Provider>
