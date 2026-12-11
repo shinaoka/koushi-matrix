@@ -1675,6 +1675,76 @@ test("falls back to a plain room reply when opening a thread for a .md document 
   await expect(roomComposer).toContainText("> Intro with bold and code.");
 });
 
+test("falls back once to a plain room reply when open_thread settles in the failed thread state (#2097)", async ({
+  page
+}) => {
+  const eventId = "$md-quote-failed-state:example.invalid";
+  const card = await openMarkdownCard(page, eventId, QUOTABLE_MARKDOWN_DOCUMENT_DTO, {
+    filename: "plan.md",
+    mimetype: "text/markdown",
+    size: 2048
+  });
+
+  await page.evaluate((rootEventId) => {
+    window.__harness.setCommandResponse("open_thread", () => {
+      const snapshot = window.__harness.currentSnapshot();
+      const next = {
+        ...snapshot,
+        state: {
+          ...snapshot.state,
+          ui: {
+            ...snapshot.state.ui,
+            thread: {
+              kind: "failed",
+              room_id: "!harness-room:example.invalid",
+              root_event_id: rootEventId,
+              intent: "newThreadDraft",
+              error_kind: "sdk"
+            }
+          }
+        }
+      };
+      window.__harness.setSnapshot(next);
+      return next;
+    });
+  }, eventId);
+
+  await card.locator(".message-media-doc-preview").click();
+  const doc = page.getByTestId("markdown-document");
+  await expect(doc).toBeVisible();
+
+  await page.evaluate(() => {
+    const paragraph = document.querySelector('[data-testid="markdown-document"] p');
+    const selection = window.getSelection();
+    if (!paragraph?.firstChild || !selection) throw new Error("missing paragraph");
+    const range = document.createRange();
+    range.setStart(paragraph.firstChild, 0);
+    range.setEnd(paragraph.firstChild, 5);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+
+  await doc.getByRole("button", { name: t("timeline.mediaDocumentReplyBlock") }).click();
+
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.__harness.invocationsOf("set_composer_reply_target").at(-1)?.args
+      )
+    )
+    .toMatchObject({
+      roomId: "!harness-room:example.invalid",
+      eventId
+    });
+
+  const roomComposer = page.getByRole("textbox", { name: t("composer.messageComposer") });
+  await expect(roomComposer).toContainText("> plan.md — Release plan");
+  await expect(roomComposer).toContainText("> Intro with bold and code.");
+  const composerText = await roomComposer.innerText();
+  expect(composerText.match(/> plan\.md — Release plan/g)).toHaveLength(1);
+});
+
 // ---------------------------------------------------------------------------
 // #2357: undecodable images fall back to the placeholder card, and the startup
 // AVIF probe gates image/avif inline rendering when the webview lacks a decoder.

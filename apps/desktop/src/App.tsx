@@ -6846,21 +6846,22 @@ function AccountContent({
     const rootEventId = source.threadRootEventId ?? source.eventId;
     const intent: ThreadOpenIntent =
       source.threadRootEventId || source.hasThread ? "existingThread" : "newThreadDraft";
+    setPendingDocumentQuote(null);
+    const opened = await openThreadInRoom(source.roomId, rootEventId, intent);
+    const currentThread = getAppStoreSnapshot()?.state.ui.thread;
+    if (!opened || currentThread?.kind === "failed") {
+      if (currentThread?.kind === "failed") {
+        await closeThread();
+      }
+      await applyMainComposerQuoteFallback(source.roomId, source.eventId, formattedQuote);
+      return;
+    }
     setPendingDocumentQuote({
       roomId: source.roomId,
       rootEventId,
       replyToEventId: source.eventId,
       quoteText: formattedQuote
     });
-    const opened = await openThreadInRoom(source.roomId, rootEventId, intent);
-    const currentThread = getAppStoreSnapshot()?.state.ui.thread;
-    if (!opened || currentThread?.kind === "failed") {
-      setPendingDocumentQuote(null);
-      if (currentThread?.kind === "failed") {
-        await closeThread();
-      }
-      await applyMainComposerQuoteFallback(source.roomId, source.eventId, formattedQuote);
-    }
   }
 
   useEffect(() => {
@@ -6920,6 +6921,14 @@ function AccountContent({
           )
         )
       );
+      return;
+    }
+    if (
+      thread.kind === "closed" ||
+      thread.room_id !== pendingDocumentQuote.roomId ||
+      thread.root_event_id !== pendingDocumentQuote.rootEventId
+    ) {
+      setPendingDocumentQuote(null);
     }
   }, [pendingDocumentQuote, snapshot?.state.ui.thread]);
 

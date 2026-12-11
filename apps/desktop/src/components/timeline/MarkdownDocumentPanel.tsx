@@ -49,6 +49,7 @@ export function MarkdownDocumentPanel({
   const nodes = useMemo(() => parseMarkdownDocument(doc.formatted), [doc.formatted]);
   const containerRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const replyButtonRef = useRef<HTMLButtonElement>(null);
   const [toc, setToc] = useState<TocEntry[]>([]);
   const [selected, setSelected] = useState<SelectedDocumentBlock | null>(null);
   const canReply = Boolean(doc.source && onReplyToBlock && doc.blocks?.length);
@@ -73,6 +74,11 @@ export function MarkdownDocumentPanel({
     const selection = window.getSelection();
     const match = resolveSelectedMarkdownBlock(bodyRef.current, selection, doc.blocks);
     if (!match) {
+      // Keep the Reply button mounted while keyboard focus sits on it, even if
+      // moving focus collapsed the browser's text selection.
+      if (replyButtonRef.current && document.activeElement === replyButtonRef.current) {
+        return;
+      }
       setSelected(null);
       return;
     }
@@ -97,6 +103,16 @@ export function MarkdownDocumentPanel({
       return;
     }
     const onSelectionChange = () => refreshSelection();
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => {
+      document.removeEventListener("selectionchange", onSelectionChange);
+    };
+  }, [canReply, refreshSelection]);
+
+  useEffect(() => {
+    if (!selected) {
+      return;
+    }
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         event.key === "Escape" &&
@@ -108,13 +124,11 @@ export function MarkdownDocumentPanel({
         window.getSelection()?.removeAllRanges();
       }
     };
-    document.addEventListener("selectionchange", onSelectionChange);
     document.addEventListener("keydown", onKeyDown);
     return () => {
-      document.removeEventListener("selectionchange", onSelectionChange);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [canReply, refreshSelection]);
+  }, [selected]);
 
   const handleReplyClick = () => {
     if (!selected || !doc.source || !onReplyToBlock) {
@@ -155,26 +169,6 @@ export function MarkdownDocumentPanel({
           </ul>
         </nav>
       ) : null}
-      {selected && canReply ? (
-        <div
-          className="markdown-document-reply-bar"
-          style={selected.topOffset !== null ? { top: `${selected.topOffset}px` } : undefined}
-        >
-          <button
-            type="button"
-            className="markdown-document-reply-button"
-            aria-label={t("timeline.mediaDocumentReplyBlock")}
-            onMouseDown={(event) => {
-              // Keep the browser selection alive until click fires.
-              event.preventDefault();
-            }}
-            onClick={handleReplyClick}
-          >
-            <Reply size={14} aria-hidden="true" />
-            <span>{t("timeline.mediaDocumentReply")}</span>
-          </button>
-        </div>
-      ) : null}
       <div
         className="markdown-document-body message-body"
         ref={bodyRef}
@@ -186,6 +180,33 @@ export function MarkdownDocumentPanel({
           markQuotableBlocks: true
         })}
       </div>
+      {selected && canReply ? (
+        <div
+          className="markdown-document-reply-bar"
+          style={selected.topOffset !== null ? { top: `${selected.topOffset}px` } : undefined}
+        >
+          <button
+            ref={replyButtonRef}
+            type="button"
+            className="markdown-document-reply-button"
+            aria-label={t("timeline.mediaDocumentReplyBlock")}
+            onMouseDown={(event) => {
+              // Keep the browser selection alive until click fires.
+              event.preventDefault();
+            }}
+            onBlur={() => {
+              const selection = window.getSelection();
+              if (!resolveSelectedMarkdownBlock(bodyRef.current, selection, doc.blocks)) {
+                setSelected(null);
+              }
+            }}
+            onClick={handleReplyClick}
+          >
+            <Reply size={14} aria-hidden="true" />
+            <span>{t("timeline.mediaDocumentReply")}</span>
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

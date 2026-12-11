@@ -214,4 +214,43 @@ describe("MarkdownDocumentPanel quote-reply (#2097)", () => {
       screen.queryByRole("button", { name: t("timeline.mediaDocumentReplyBlock") })
     ).toBeNull();
   });
+
+  it("keeps the Reply button mounted while keyboard-focused even if selection collapses, and preserves external selection on Escape when idle", () => {
+    const onReplyToBlock = vi.fn();
+    render(
+      <div>
+        <p data-testid="external-note">Outside document</p>
+        <MarkdownDocumentPanel
+          document={FIXTURE_DOCUMENT}
+          onCopyText={vi.fn()}
+          onReplyToBlock={onReplyToBlock}
+        />
+      </div>
+    );
+
+    // Pressing Escape when no document block is selected must not wipe unrelated selections.
+    const externalText = screen.getByTestId("external-note").firstChild!;
+    selectNodes(externalText, 0, externalText, 7);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(window.getSelection()?.toString()).toBe("Outside");
+
+    // Moving keyboard focus to the Reply button keeps it alive even if the browser collapses selection.
+    const paragraph = screen.getByText(/Intro with/);
+    selectNodes(paragraph.firstChild!, 0, paragraph.firstChild!, 5);
+    const replyButton = screen.getByRole("button", {
+      name: t("timeline.mediaDocumentReplyBlock")
+    });
+    replyButton.focus();
+    window.getSelection()?.removeAllRanges();
+    fireEvent(document, new Event("selectionchange"));
+    expect(
+      screen.getByRole("button", { name: t("timeline.mediaDocumentReplyBlock") })
+    ).toBe(replyButton);
+
+    // Blurring the button with no active block selection dismisses the affordance.
+    fireEvent.blur(replyButton);
+    expect(
+      screen.queryByRole("button", { name: t("timeline.mediaDocumentReplyBlock") })
+    ).toBeNull();
+  });
 });
