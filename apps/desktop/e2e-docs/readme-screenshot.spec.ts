@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { expect, test } from "@playwright/test";
 
+import { pushSnapshot } from "../e2e/support/stateUpdates";
 import { createReadmeFixture } from "./readmeFixture";
 
 const require = createRequire(import.meta.url);
@@ -30,12 +31,17 @@ test("generates the deterministic README application composition", async ({ page
 
   const sourceSnapshot = await page.evaluate(() => window.__harness.currentSnapshot());
   const fixture = createReadmeFixture(sourceSnapshot);
-  await page.evaluate(async ({ accountTabs, stateUpdate, initialItems }) => {
-    await window.__harness.pushAccountTabs(accountTabs);
-    window.__harness.pushStateUpdate(stateUpdate);
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    await window.__harness.pushCoreEvent(initialItems);
-  }, fixture);
+  await page.evaluate((accountTabs) => window.__harness.pushAccountTabs(accountTabs), fixture.accountTabs);
+  await pushSnapshot(page, fixture.snapshot);
+  await expect
+    .poll(
+      async () => {
+        await page.evaluate((initialItems) => window.__harness.pushCoreEvent(initialItems), fixture.initialItems);
+        return page.locator('[data-event-id="$readme-message-00:example.invalid"]').count();
+      },
+      { timeout: 10_000, intervals: [25, 50, 100, 250] }
+    )
+    .toBe(1);
 
   await expect(page.locator("article.message[data-event-id] .message-body").filter({ hasText: "Welcome to the planning room." })).toHaveCount(1);
   const workspaces = page.getByRole("navigation", { name: "Workspaces" });
