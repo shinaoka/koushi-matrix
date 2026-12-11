@@ -610,6 +610,7 @@ async fn subscribe_replay_path_records_subscribed_done_stage() {
         show_room_and_member_changes: true,
         timeline_actor_generations: Arc::new(TimelineActorGenerationGate::default()),
         live_tail_refreshes: LiveTailRefreshCoordinator::new(),
+        sync_deliveries: Default::default(),
         focused_builds: Default::default(),
         test_session_available: true,
     };
@@ -833,6 +834,7 @@ async fn diagnostics_producer_paths_run_without_trace_environment() {
         show_room_and_member_changes: true,
         timeline_actor_generations: Arc::new(TimelineActorGenerationGate::default()),
         live_tail_refreshes: LiveTailRefreshCoordinator::new(),
+        sync_deliveries: Default::default(),
         focused_builds: Default::default(),
         test_session_available: true,
     };

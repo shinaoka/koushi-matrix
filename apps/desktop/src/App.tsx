@@ -132,9 +132,14 @@ import {
 } from "./domain/timelineStore";
 import { TimelineStoreContext } from "./components/timelineStoreContext";
 import {
+  MarkdownDocumentDiffOpenerContext,
   MarkdownDocumentOpenerContext,
-  type MarkdownDocument
+  type MarkdownDocument,
+  type MarkdownDocumentDiffRequest,
+  type MarkdownDocumentSource
 } from "./components/timeline/MarkdownDocumentContext";
+import { mergeDocumentQuoteIntoDraft } from "./components/timeline/markdownDocumentQuote";
+import type { MarkdownDocumentBlockDto } from "./backend/linkMediaPort";
 import {
   ComposerPreviewRendererContext,
   type RenderComposerPreview
@@ -448,7 +453,8 @@ const ROOM_BOUND_RIGHT_PANEL_MODES = new Set<RightPanelMode>([
   "people",
   "profile",
   "roomInfo",
-  "document"
+  "document",
+  "documentDiff"
 ]);
 
 const DEFAULT_CREATE_ROOM_OPTIONS: CreateRoomDialogOptions = {
@@ -1516,6 +1522,17 @@ function AccountContent({
   // #2097: the Markdown attachment the right panel shows. Renderer-only view
   // state: the rendered body is Core's DTO and nothing here reaches Rust.
   const [markdownDocument, setMarkdownDocument] = useState<MarkdownDocument | null>(null);
+  const [markdownDocumentDiff, setMarkdownDocumentDiff] =
+    useState<MarkdownDocumentDiffRequest | null>(null);
+  const [pendingDocumentQuote, setPendingDocumentQuote] = useState<{
+    roomId: string;
+    rootEventId: string;
+    replyToEventId: string;
+    quoteText: string;
+    navigationEpoch: number;
+    rightPanelEpoch: number;
+  } | null>(null);
+  const [, setComposerPrefillEpoch] = useState(0);
   const rightPanelModeRef = useRef<RightPanelMode>(rightPanelMode);
   rightPanelModeRef.current = rightPanelMode;
   // Renderer-only right-panel transition intent. Every explicit mode change,
@@ -1541,6 +1558,9 @@ function AccountContent({
       nextMode !== "scheduledMessages"
     ) {
       settleCommandInBackground(api.closeScheduledSendsList());
+    }
+    if (nextMode !== "thread") {
+      setPendingDocumentQuote(null);
     }
     rightPanelModeRef.current = nextMode;
     setRightPanelModeState(nextMode);
@@ -6906,6 +6926,209 @@ function AccountContent({
     (document: MarkdownDocument) => showMarkdownDocumentRef.current(document),
     []
   );
+  const showMarkdownDocumentDiffRef = useRef<(request: MarkdownDocumentDiffRequest) => void>(
+    () => undefined
+  );
+  showMarkdownDocumentDiffRef.current = (request) => {
+    setMarkdownDocumentDiff(request);
+    runInBackground(setRightPanelModeClosingFocusedContext("documentDiff"));
+  };
+  const openMarkdownDocumentDiff = useCallback(
+    (request: MarkdownDocumentDiffRequest) => showMarkdownDocumentDiffRef.current(request),
+    []
+  );
+
+  // #2097: fall back to a plain rich reply in the main room composer when a
+  // room's version or homeserver cannot open a thread for the file's message.
+  async function applyMainComposerQuoteFallback(
+    roomId: string,
+    eventId: string,
+    quoteText: string,
+    expectedNavigationEpoch: number,
+    expectedRightPanelEpoch: number
+  ) {
+    const currentSnapshot = getAppStoreSnapshot();
+    if (
+      roomNavigationIntentEpochRef.current !== expectedNavigationEpoch ||
+      rightPanelIntentEpochRef.current !== expectedRightPanelEpoch ||
+      currentSnapshot?.state.ui.navigation.active_room_id !== roomId
+    ) {
+      return;
+    }
+    const account = readyComposerDraftAccountOwner(currentSnapshot);
+    let existing: ComposerDocument | undefined;
+    if (account) {
+      const scope = composerDraftScope(account, { kind: "main", room_id: roomId });
+      const overlay = mainComposerOverlayRef.current;
+      if (overlay && composerDraftScopesEqual(scope, overlay.scope)) {
+        existing = overlay.document;
+      } else if (currentSnapshot?.state.ui.timeline.room_id === roomId) {
+        existing = currentSnapshot.state.ui.timeline.composer.document;
+      }
+    }
+    const nextText = mergeDocumentQuoteIntoDraft(
+      existing ? plainBodyFromDocument(existing) : "",
+      quoteText
+    );
+    const nextDocument = documentFromText(nextText);
+    if (account) {
+      const scope = composerDraftScope(account, { kind: "main", room_id: roomId });
+      const lease = composerDraftLifecycleRegistryRef.current!.snapshot(scope);
+      const revision = lease?.leaseId
+        ? composerDraftLifecycleRegistryRef.current!.nextDraft(scope)
+        : null;
+      mainComposerOverlayRef.current = { scope, document: nextDocument, revision };
+      composerDraftLifecycleRegistryRef.current!.setActiveOverlay(scope, nextDocument, revision);
+      if (revision) queueComposerDraftPersist(scope, nextDocument, revision);
+    }
+    setComposerPrefillEpoch((epoch) => epoch + 1);
+    setPrimaryView("timeline");
+    await setComposerReplyTarget(roomId, eventId);
+  }
+
+  // #2097: selecting a rendered block in the document panel opens the thread
+  // on the file's message (or its enclosing thread if the file itself lives in
+  // one) and prefills a rich reply through Koushi's existing reply-composition
+  // path (`m.relates_to` -> `m.thread` + `m.in_reply_to`, with the quoted block
+  // as a Markdown blockquote; Koushi follows Matrix v1.13 / Element X and does
+  // not emit raw `<mx-reply>` HTML, which `remove_reply_fallback()` strips).
+  // If the room's version has no threads (thread open fails), this falls back
+  // to a plain rich reply on the file's message in the main room composer.
+  async function replyToMarkdownDocumentBlock(
+    source: MarkdownDocumentSource,
+    _block: MarkdownDocumentBlockDto,
+    formattedQuote: string
+  ) {
+    const rootEventId = source.threadRootEventId ?? source.eventId;
+    const intent: ThreadOpenIntent =
+      source.threadRootEventId || source.hasThread ? "existingThread" : "newThreadDraft";
+    setPendingDocumentQuote(null);
+    if (
+      getAppStoreSnapshot()?.state.ui.navigation.active_room_id !== source.roomId &&
+      !(await selectRoom(source.roomId))
+    ) {
+      return;
+    }
+    const navigationEpoch = roomNavigationIntentEpochRef.current;
+    const rightPanelEpochBeforeOpen = rightPanelIntentEpochRef.current;
+    const opened = await openThreadInRoom(source.roomId, rootEventId, intent);
+    const rightPanelEpochAfterOpen = rightPanelIntentEpochRef.current;
+    if (
+      roomNavigationIntentEpochRef.current !== navigationEpoch ||
+      getAppStoreSnapshot()?.state.ui.navigation.active_room_id !== source.roomId ||
+      (opened
+        ? rightPanelModeRef.current !== "thread"
+        : rightPanelEpochAfterOpen !== rightPanelEpochBeforeOpen)
+    ) {
+      return;
+    }
+    const currentThread = getAppStoreSnapshot()?.state.ui.thread;
+    const currentThreadFailedForTarget =
+      currentThread?.kind === "failed" &&
+      currentThread.room_id === source.roomId &&
+      currentThread.root_event_id === rootEventId;
+    if (!opened || currentThreadFailedForTarget) {
+      if (currentThreadFailedForTarget) {
+        await closeThread();
+      }
+      await applyMainComposerQuoteFallback(
+        source.roomId,
+        source.eventId,
+        formattedQuote,
+        navigationEpoch,
+        currentThreadFailedForTarget
+          ? rightPanelEpochAfterOpen + 1
+          : rightPanelEpochBeforeOpen
+      );
+      return;
+    }
+    setPendingDocumentQuote({
+      roomId: source.roomId,
+      rootEventId,
+      replyToEventId: source.eventId,
+      quoteText: formattedQuote,
+      navigationEpoch,
+      rightPanelEpoch: rightPanelEpochAfterOpen
+    });
+  }
+
+  useEffect(() => {
+    if (!pendingDocumentQuote) {
+      return;
+    }
+    if (
+      roomNavigationIntentEpochRef.current !== pendingDocumentQuote.navigationEpoch ||
+      rightPanelIntentEpochRef.current !== pendingDocumentQuote.rightPanelEpoch ||
+      rightPanelMode !== "thread"
+    ) {
+      setPendingDocumentQuote(null);
+      return;
+    }
+    const thread = snapshot?.state.ui.thread;
+    if (!thread) {
+      return;
+    }
+    if (
+      thread.kind === "open" &&
+      thread.room_id === pendingDocumentQuote.roomId &&
+      thread.root_event_id === pendingDocumentQuote.rootEventId
+    ) {
+      const pending = pendingDocumentQuote;
+      setPendingDocumentQuote(null);
+      const existing = capturedComposerDocument({
+        kind: "thread",
+        room_id: pending.roomId,
+        root_event_id: pending.rootEventId
+      });
+      const nextText = mergeDocumentQuoteIntoDraft(
+        existing ? plainBodyFromDocument(existing) : "",
+        pending.quoteText
+      );
+      updateThreadComposerDraft(
+        pending.roomId,
+        pending.rootEventId,
+        documentFromText(nextText)
+      );
+      setComposerPrefillEpoch((epoch) => epoch + 1);
+      runInBackground(
+        setThreadComposerReplyTarget(
+          pending.roomId,
+          pending.rootEventId,
+          pending.replyToEventId
+        )
+      );
+      return;
+    }
+    if (
+      thread.kind === "failed" &&
+      thread.room_id === pendingDocumentQuote.roomId &&
+      thread.root_event_id === pendingDocumentQuote.rootEventId
+    ) {
+      // #2097: async thread-open failure (e.g. room version without threads)
+      // falls back to a plain rich reply in the main room composer.
+      const pending = pendingDocumentQuote;
+      setPendingDocumentQuote(null);
+      runInBackground(
+        closeThread().then(() =>
+          applyMainComposerQuoteFallback(
+            pending.roomId,
+            pending.replyToEventId,
+            pending.quoteText,
+            pending.navigationEpoch,
+            pending.rightPanelEpoch + 1
+          )
+        )
+      );
+      return;
+    }
+    if (
+      thread.kind === "closed" ||
+      thread.room_id !== pendingDocumentQuote.roomId ||
+      thread.root_event_id !== pendingDocumentQuote.rootEventId
+    ) {
+      setPendingDocumentQuote(null);
+    }
+  }, [pendingDocumentQuote, rightPanelMode, snapshot?.state.ui.thread]);
 
   function spaceMemberRequestStillCurrent(
     requestId: number,
@@ -7916,6 +8139,7 @@ function AccountContent({
     <ActiveLocaleContext.Provider value={localeContextKey}>
     <TimelineStoreContext.Provider value={timelineStoreContextValue}>
     <MarkdownDocumentOpenerContext.Provider value={openMarkdownDocument}>
+    <MarkdownDocumentDiffOpenerContext.Provider value={openMarkdownDocumentDiff}>
     <ComposerPreviewRendererContext.Provider value={renderComposerPreview}>
     <ImagePacksRuntimeContext.Provider value={imagePacksRuntime}>
       <div
@@ -8343,6 +8567,10 @@ function AccountContent({
           isRecoveryBusy={isBusy}
           mode={effectiveRightPanelMode}
           markdownDocument={markdownDocument}
+          markdownDocumentDiff={markdownDocumentDiff}
+          onReplyToMarkdownDocumentBlock={(source, block, formattedQuote) => {
+            runInBackground(replyToMarkdownDocumentBlock(source, block, formattedQuote));
+          }}
           threadsListScope={openThreadsListScope}
           peoplePanelScope={peoplePanelScope}
           selectedProfileUserId={selectedProfileUserId}
@@ -9020,6 +9248,7 @@ function AccountContent({
       </div>
     </ImagePacksRuntimeContext.Provider>
     </ComposerPreviewRendererContext.Provider>
+    </MarkdownDocumentDiffOpenerContext.Provider>
     </MarkdownDocumentOpenerContext.Provider>
     </TimelineStoreContext.Provider>
     </ActiveLocaleContext.Provider>

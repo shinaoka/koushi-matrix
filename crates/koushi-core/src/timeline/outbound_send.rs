@@ -384,7 +384,7 @@ pub(super) struct SendEnqueueSuccess {
 
 impl SendEnqueueSuccess {
     #[cfg(test)]
-    fn terminal_only(sdk_transaction_id: String) -> Self {
+    pub(super) fn terminal_only(sdk_transaction_id: String) -> Self {
         Self {
             sdk_transaction_id,
             handle: None,
@@ -1250,8 +1250,11 @@ impl TimelineManagerActor {
     }
 
     #[cfg(test)]
-    fn spawn_send_enqueue_future<F>(&mut self, registration: SendCompletionRegistration, enqueue: F)
-    where
+    pub(super) fn spawn_send_enqueue_future<F>(
+        &mut self,
+        registration: SendCompletionRegistration,
+        enqueue: F,
+    ) where
         F: Future<Output = Result<SendEnqueueSuccess, TimelineFailureKind>> + Send + 'static,
     {
         let event_tx = self.event_tx.clone();

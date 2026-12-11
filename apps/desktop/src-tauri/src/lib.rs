@@ -20,6 +20,8 @@ mod relaunch;
 mod spell_checking;
 mod tray;
 mod viewport_sync;
+#[cfg(target_os = "macos")]
+mod webkit_memory_cache;
 mod window_state;
 
 use std::{
@@ -1269,6 +1271,8 @@ fn begin_graceful_shutdown(app: tauri::AppHandle) {
             .field(DiagnosticField::token("action", "graceful_shutdown")),
     );
     tauri::async_runtime::spawn(async move {
+        #[cfg(target_os = "macos")]
+        webkit_memory_cache::shutdown(&app).await;
         let core_state = app.state::<CoreRuntimeState>();
         finish_application_shutdown(
             &core_state.quit_stage,
@@ -1578,6 +1582,15 @@ pub fn run() {
             app.manage(app_updates::DesktopUpdateManager::new());
             app.manage(commands::dropped_files::DroppedFileLedger::default());
             app_updates::spawn_auto_update_loop(app.handle().clone(), update_settings);
+            #[cfg(target_os = "macos")]
+            {
+                let webkit_cache_settings = runtime.subscribe_app_settings_updates();
+                app.manage(webkit_memory_cache::WebKitMemoryCacheManager::new());
+                webkit_memory_cache::spawn_hourly_clear_loop(
+                    app.handle().clone(),
+                    webkit_cache_settings,
+                );
+            }
             install_oidc_deep_link_handler(app)?;
 
             let app_handle = app.handle().clone();
@@ -1969,6 +1982,7 @@ pub fn run() {
             commands::timeline::save_downloaded_media,
             commands::timeline::read_downloaded_media_text,
             commands::timeline::read_downloaded_media_markdown,
+            commands::timeline::read_downloaded_media_markdown_diff,
             commands::timeline::read_downloaded_media_pdf,
             commands::timeline::read_downloaded_media_bytes,
             commands::timeline::load_message_source,

@@ -386,6 +386,7 @@ export function defaultSnapshotResponse() {
             encrypted_url_previews_enabled: false
           },
           window: { close_to_tray: true },
+          webview: { clear_memory_cache_hourly: true },
           updates: { auto_check: true, include_prereleases: false },
           mcp: { enabled: true, allowed_senders: { added: [], removed: [] } },
           agent_accounts: { accounts: {} },

@@ -46,7 +46,8 @@ use super::focused_build::{
     record_focused_build, record_focused_build_settled,
 };
 use super::gap_repair::{
-    GlobalResponseCommit, LIVE_TAIL_CANCELLATION_DEADLINE, TimelineGapRepairTrigger,
+    GlobalResponseCommit, LIVE_TAIL_CANCELLATION_DEADLINE, SyncDeliverySupervisor,
+    TimelineGapRepairTrigger,
 };
 use super::navigation::{
     INITIAL_EMPTY_ROOM_BACKFILL_EVENT_COUNT, TimelineActorGenerationGate,
@@ -730,6 +731,7 @@ pub struct TimelineManagerActor {
     pub(super) thread_root_projection_fetches: ThreadRootProjectionFetchRegistry,
     pub(super) timeline_actor_generations: Arc<TimelineActorGenerationGate>,
     pub(super) live_tail_refreshes: LiveTailRefreshCoordinator<TimelineKey>,
+    pub(super) sync_deliveries: SyncDeliverySupervisor,
     /// #1146: focused SDK builds in flight, polled by the manager loop.
     pub(super) focused_builds: FocusedBuildSupervisor,
     #[cfg(any(test, feature = "test-hooks"))]
@@ -745,6 +747,7 @@ impl Drop for TimelineManagerActor {
         self.read_workers.cancel_all();
         self.settle_typing_lane();
         self.send_enqueue_workers.cancel_all();
+        self.sync_deliveries.cancel_all();
         self.focused_builds.abort_all();
         self.global_send_completion_observer_future.take();
     }
@@ -821,6 +824,7 @@ impl TimelineManagerActor {
                 TimelineActorGenerationGate::with_focused_projection_commits(focused_projection_tx),
             ),
             live_tail_refreshes: LiveTailRefreshCoordinator::new(),
+            sync_deliveries: SyncDeliverySupervisor::default(),
             focused_builds: Default::default(),
             #[cfg(any(test, feature = "test-hooks"))]
             test_session_available: false,
@@ -932,6 +936,7 @@ impl TimelineManagerActor {
                 TimelineActorGenerationGate::with_focused_projection_commits(focused_projection_tx),
             ),
             live_tail_refreshes: LiveTailRefreshCoordinator::new(),
+            sync_deliveries: SyncDeliverySupervisor::default(),
             focused_builds: Default::default(),
             #[cfg(any(test, feature = "test-hooks"))]
             test_session_available: false,
@@ -1052,6 +1057,14 @@ impl TimelineManagerActor {
                     }
                     continue;
                 }
+                // #2393 / #1634: poll the global send-completion observer
+                // before `terminal_rx` so any terminal it admits during this
+                // select poll is drained immediately before falling through to
+                // `msg_rx`.
+                _ = poll_global_send_completion_observer(&mut self.global_send_completion_observer_future) => {
+                    self.global_send_completion_observer_future = None;
+                    continue;
+                }
                 terminal = self.terminal_rx.recv() => {
                     let Some(terminal) = terminal else { break };
                     self.handle_send_terminal_handoff(terminal).await;
@@ -1063,8 +1076,11 @@ impl TimelineManagerActor {
                     }
                     continue;
                 }
-                _ = poll_global_send_completion_observer(&mut self.global_send_completion_observer_future) => {
-                    self.global_send_completion_observer_future = None;
+                sync_permit = self.sync_deliveries.tasks.next(),
+                    if !self.sync_deliveries.tasks.is_empty() => {
+                    if let Some(completion) = sync_permit {
+                        self.handle_sync_delivery_permit(completion);
+                    }
                     continue;
                 }
                 _ = mutation_settled.notified() => continue,
@@ -1441,6 +1457,7 @@ impl TimelineManagerActor {
         // presentation producers. Every remaining bound request then receives
         // one explicit observation-loss settlement before ingress closes.
         self.global_send_completion_observer_future.take();
+        self.sync_deliveries.cancel_all();
         let timeline_actors = self
             .timelines
             .drain()
@@ -2142,6 +2159,7 @@ impl TimelineManagerActor {
                 .invalidate_and_quiesce(key)
                 .await;
         }
+        self.sync_deliveries.clear_key(key);
         let removed_actor = self.timelines.remove(key);
         if removed_actor.is_some() {
             self.read_workers.remove_local_read_correlation(key);
@@ -2413,6 +2431,7 @@ impl TimelineManagerActor {
                     self.installed_room_selection_claims
                         .insert(key.clone(), selection_generation);
                 }
+                self.sync_deliveries.clear_key(&key);
                 if let Some(previous) = self.timelines.insert(key.clone(), handle) {
                     previous.stop().await;
                 }
@@ -2502,6 +2521,7 @@ impl TimelineManagerActor {
     /// The focused-build counterpart of `handle_subscribe`'s success arm.
     async fn install_subscribed_actor(&mut self, key: &TimelineKey, handle: TimelineActorHandle) {
         self.emit_timeline_subscribed_action(key).await;
+        self.sync_deliveries.clear_key(key);
         if let Some(previous) = self.timelines.insert(key.clone(), handle) {
             previous.stop().await;
         }
@@ -3274,3 +3294,6 @@ mod thread_root_reaction_tests;
 
 #[cfg(test)]
 mod thread_key_refresh_tests;
+
+#[cfg(test)]
+mod sync_delivery_tests;

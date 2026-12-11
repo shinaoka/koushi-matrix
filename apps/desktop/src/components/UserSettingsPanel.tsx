@@ -89,6 +89,7 @@ import type {
   SecureBackupSetupIntent,
   SpaceSummary,
   ProfileState,
+  WebViewSettings,
   WindowSettings
 } from "../domain/types";
 
@@ -312,9 +313,13 @@ export function UserSettingsPanel({
   const selectedNotifications = settings.values.notifications;
   const selectedDisplay = settings.values.display;
   const selectedWindow = settings.values.window;
+  const selectedWebView = settings.values.webview;
   // macOS hides on close unconditionally (overview.md, "Desktop Window
   // Lifecycle And Tray"), so the setting has nothing to control there.
   const closeToTrayIsConfigurable = platform !== "macos";
+  // Hourly WKWebsiteDataTypeMemoryCache clearing is a macOS WKWebView
+  // mitigation (#2394) and is not exposed on Windows or Linux.
+  const webKitMemoryCacheClearIsConfigurable = platform === "macos";
   const isSaving = settings.persistence.kind === "saving";
   const [displayNameDraft, setDisplayNameDraft] = useState(profile.own.display_name ?? "");
   const visibleCategories = settingsCategories.filter((category) =>
@@ -948,6 +953,15 @@ export function UserSettingsPanel({
                   onSelect={onUpdateSettings}
                 />
               ) : null}
+              {webKitMemoryCacheClearIsConfigurable ? (
+                <WebViewToggle
+                  label={t("settings.clearWebKitMemoryCacheHourly")}
+                  description={t("settings.clearWebKitMemoryCacheHourlyDescription")}
+                  settingKey="clear_memory_cache_hourly"
+                  current={selectedWebView}
+                  onSelect={onUpdateSettings}
+                />
+              ) : null}
             </div>
             <EmojiPickerSizeRow />
           </section>
@@ -1492,6 +1506,52 @@ function WindowToggle({
       onClick={() => {
         onSelect({
           window: {
+            ...current,
+            [settingKey]: !checked
+          }
+        });
+      }}
+    >
+      <span className="settings-toggle-copy">
+        <span className="settings-toggle-label">
+          <Monitor size={15} aria-hidden="true" />
+          <span>{label}</span>
+        </span>
+        {description ? (
+          <span className="settings-toggle-description">{description}</span>
+        ) : null}
+      </span>
+      <span className="settings-switch-track" aria-hidden="true">
+        <span className="settings-switch-thumb" />
+      </span>
+    </button>
+  );
+}
+
+function WebViewToggle({
+  label,
+  description,
+  settingKey,
+  current,
+  onSelect
+}: {
+  label: string;
+  description?: string;
+  settingKey: "clear_memory_cache_hourly";
+  current: WebViewSettings;
+  onSelect: (patch: SettingsPatch) => void;
+}) {
+  const checked = current[settingKey];
+  return (
+    <button
+      className="settings-toggle-row"
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => {
+        onSelect({
+          webview: {
             ...current,
             [settingKey]: !checked
           }

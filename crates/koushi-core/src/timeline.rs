@@ -62,7 +62,12 @@ mod focused_live_tail;
 mod gap_repair;
 pub(crate) mod html_sanitize;
 mod markdown_document;
-pub use markdown_document::render_markdown_document;
+pub use markdown_document::{
+    MARKDOWN_QUOTE_MAX_CHARS, MarkdownDiffHunk, MarkdownDiffLine, MarkdownDiffLineKind,
+    MarkdownDocumentBlock, MarkdownDocumentDiff, RenderedMarkdownDocument, diff_markdown_documents,
+    format_markdown_block_quote, normalize_markdown_quote_text, render_markdown_document,
+    render_markdown_document_model,
+};
 mod item_projection;
 mod manager;
 mod media;

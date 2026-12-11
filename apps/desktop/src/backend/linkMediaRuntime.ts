@@ -1,7 +1,12 @@
 import { toExternalHttpUrl } from "../domain/externalLinks";
 import { browserLinkMediaPort } from "./browser/linkMediaPort";
 import { canDecodeImageMime } from "./imageDecodeSupport";
-import type { LinkMediaPort, MediaSaveNameFacts, TimelineFormattedBodyDto } from "./linkMediaPort";
+import type {
+  LinkMediaPort,
+  MarkdownDocumentDiffDto,
+  MediaSaveNameFacts,
+  TimelineFormattedBodyDto
+} from "./linkMediaPort";
 import { isTauriRuntime } from "./runtimeEnvironment";
 import { tauriLinkMediaPort } from "./tauri/linkMediaPort";
 
@@ -61,6 +66,22 @@ export async function readDownloadedMarkdown(
   accountTabId?: string
 ): Promise<TimelineFormattedBodyDto> {
   return activePort().readDownloadedMarkdown(sourceRef, accountTabId);
+}
+
+/**
+ * #2097: line-level diff between two downloaded Markdown versions computed by
+ * Core. Both files are subject to the backend preview size cap.
+ */
+export async function readDownloadedMarkdownDiff(
+  previousSourceRef: string,
+  currentSourceRef: string,
+  accountTabId?: string
+): Promise<MarkdownDocumentDiffDto> {
+  return activePort().readDownloadedMarkdownDiff(
+    previousSourceRef,
+    currentSourceRef,
+    accountTabId
+  );
 }
 
 /**

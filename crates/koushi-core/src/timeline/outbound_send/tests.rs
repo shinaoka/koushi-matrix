@@ -972,6 +972,7 @@ async fn duplicate_submission_routes_one_manager_enqueue_worker() {
         show_room_and_member_changes: true,
         timeline_actor_generations: Arc::new(TimelineActorGenerationGate::default()),
         live_tail_refreshes: LiveTailRefreshCoordinator::new(),
+        sync_deliveries: Default::default(),
         focused_builds: Default::default(),
         test_session_available: true,
     };
@@ -1459,6 +1460,7 @@ async fn shutdown_cleans_captured_room_keys_before_acknowledging() {
         show_room_and_member_changes: true,
         timeline_actor_generations: generations.clone(),
         live_tail_refreshes: LiveTailRefreshCoordinator::new(),
+        sync_deliveries: Default::default(),
         focused_builds: Default::default(),
         test_session_available: true,
     };
@@ -1561,6 +1563,7 @@ async fn manager_enqueue_worker_waits_for_reducer_acceptance_delivery() {
         show_room_and_member_changes: true,
         timeline_actor_generations: Arc::new(TimelineActorGenerationGate::default()),
         live_tail_refreshes: LiveTailRefreshCoordinator::new(),
+        sync_deliveries: Default::default(),
         focused_builds: Default::default(),
         test_session_available: true,
     };

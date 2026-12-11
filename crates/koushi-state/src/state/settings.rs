@@ -189,6 +189,8 @@ pub struct SettingsValues {
     #[serde(default)]
     pub window: WindowSettings,
     #[serde(default)]
+    pub webview: WebViewSettings,
+    #[serde(default)]
     pub updates: UpdatesSettings,
     #[serde(default)]
     pub mcp: McpSettings,
@@ -213,6 +215,7 @@ pub struct AppSettingsValues {
     pub thread_list_order: ThreadListOrder,
     pub search_crawler_speed: super::search_crawler::SearchCrawlerSpeed,
     pub window: WindowSettings,
+    pub webview: WebViewSettings,
     pub updates: UpdatesSettings,
     pub mcp: McpSettings,
     pub agent_accounts: AgentAccounts,
@@ -287,6 +290,7 @@ impl SettingsValues {
             thread_list_order: self.thread_list_order,
             search_crawler_speed: self.search_crawler.speed,
             window: self.window,
+            webview: self.webview,
             updates: self.updates,
             mcp: self.mcp.clone(),
             agent_accounts: self.agent_accounts.clone(),
@@ -332,6 +336,7 @@ impl SettingsValues {
         self.thread_list_order = app.thread_list_order;
         self.search_crawler.speed = app.search_crawler_speed;
         self.window = app.window;
+        self.webview = app.webview;
         self.updates = app.updates;
         self.mcp = app.mcp.clone();
         self.agent_accounts = app.agent_accounts.clone();
@@ -382,6 +387,9 @@ impl SettingsValues {
             }
             if let Some(window) = patch.window {
                 self.window = window;
+            }
+            if let Some(webview) = patch.webview {
+                self.webview = webview;
             }
             if let Some(updates) = patch.updates {
                 self.updates = updates;
@@ -492,6 +500,9 @@ impl AppSettingsValues {
         }
         if let Some(value) = patch.window {
             self.window = value;
+        }
+        if let Some(value) = patch.webview {
+            self.webview = value;
         }
         if let Some(value) = &patch.updates {
             self.updates = *value;
@@ -1062,6 +1073,25 @@ impl Default for WindowSettings {
     }
 }
 
+/// Desktop WebView preferences, app scope (#2394).
+///
+/// `clear_memory_cache_hourly` gates hourly clearing of WebKit's in-memory
+/// website cache (`WKWebsiteDataTypeMemoryCache`) on macOS. Other platforms
+/// leave this setting unused and hide its UI control.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WebViewSettings {
+    #[serde(default = "default_true")]
+    pub clear_memory_cache_hourly: bool,
+}
+
+impl Default for WebViewSettings {
+    fn default() -> Self {
+        Self {
+            clear_memory_cache_hourly: true,
+        }
+    }
+}
+
 /// Cross-platform desktop update preference.
 ///
 /// The desktop adapter decides whether the current release target supports
@@ -1314,6 +1344,8 @@ pub struct SettingsPatch {
     pub sidebar_section: Option<SidebarSectionPatch>,
     #[serde(default)]
     pub window: Option<WindowSettings>,
+    #[serde(default)]
+    pub webview: Option<WebViewSettings>,
     #[serde(default)]
     pub updates: Option<UpdatesSettings>,
     #[serde(default)]

@@ -236,7 +236,12 @@ download tile still saves a copy. Selecting a text file's
 card opens the whole file in a preview window. A Markdown file (`.md` or
 `.markdown`) shows its first blocks as a rendered document instead, and selecting
 it opens the whole document in the right panel when the window has one, otherwise
-it keeps the plain-text preview. The card's download tile still saves a copy to
+it keeps the plain-text preview. In the right panel, selecting text within a
+single heading, paragraph, code block, or table cell offers **Reply** to quote
+that block into a thread on the file's message. Posting another Markdown file
+with the exact same filename in the same thread labels each version (`v1`, `v2`,
+and so on) and adds **Diff with v1** (the previous version) on newer cards to
+open a plain-text line diff in the right panel. The card's download tile still saves a copy to
 your computer. Previews read Koushi's own download cache, never your Downloads
 folder, and nothing is sent to another service.
 

@@ -111,6 +111,15 @@ export interface LinkMediaPort {
     accountTabId?: string
   ): Promise<TimelineFormattedBodyDto>;
   /**
+   * #2097: line-level diff between two downloaded Markdown attachment versions,
+   * computed by Core from both managed cache refs under the same size cap.
+   */
+  readDownloadedMarkdownDiff(
+    previousSourceRef: string,
+    currentSourceRef: string,
+    accountTabId?: string
+  ): Promise<MarkdownDocumentDiffDto>;
+  /**
    * #2096: the bytes of an already downloaded PDF, for the in-app viewer. Same
    * routing as `readDownloadedText`; the backend refuses a file above its cap
    * instead of truncating it, and no path crosses this boundary.
@@ -123,8 +132,41 @@ export interface LinkMediaPort {
   readDownloadedMediaBytes(sourceRef: string, accountTabId?: string): Promise<Uint8Array>;
 }
 
+/** One quotable rendered block extracted by Core from a Markdown document (#2097). */
+export interface MarkdownDocumentBlockDto {
+  index: number;
+  heading_path: string[];
+  quote_text: string;
+}
+
 /** The formatted body Core renders for a Markdown document (#2097). */
-export type TimelineFormattedBodyDto = NonNullable<TimelineItem["formatted"]>;
+export type TimelineFormattedBodyDto = NonNullable<TimelineItem["formatted"]> & {
+  blocks?: MarkdownDocumentBlockDto[];
+};
+
+export type MarkdownDiffLineKind = "context" | "added" | "removed";
+
+export interface MarkdownDiffLineDto {
+  kind: MarkdownDiffLineKind;
+  old_line?: number | null;
+  new_line?: number | null;
+  text: string;
+}
+
+export interface MarkdownDiffHunkDto {
+  old_start: number;
+  old_count: number;
+  new_start: number;
+  new_count: number;
+  lines: MarkdownDiffLineDto[];
+}
+
+/** Grouped line-level diff DTO computed by Core for two `.md` versions (#2097). */
+export interface MarkdownDocumentDiffDto {
+  added_lines: number;
+  removed_lines: number;
+  hunks: MarkdownDiffHunkDto[];
+}
 
 /** The backend's stable error strings for the inline-player read (#2315). */
 export const MEDIA_PLAYER_TOO_LARGE_ERROR = "media-player:too-large";

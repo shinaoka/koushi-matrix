@@ -66,6 +66,24 @@ impl MatrixCommittedRoomTimelineCheckpoint {
 
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
+    pub fn for_testing(
+        room_id: matrix_sdk::ruma::OwnedRoomId,
+        generation: u64,
+        response_sequence: u64,
+        observation_sequence: Option<u64>,
+    ) -> Self {
+        Self {
+            generation,
+            response_sequence,
+            observation_sequence,
+            room_id,
+            has_timeline_update: observation_sequence.is_some(),
+            inserted_gap: None,
+        }
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
     pub fn from_gap_for_testing(
         generation: u64,
         response_sequence: u64,

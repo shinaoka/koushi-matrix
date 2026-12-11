@@ -350,6 +350,10 @@ enum CoreCommandEnvelope {
     },
     #[cfg(any(test, feature = "test-hooks"))]
     Qa(CoreQaCommand),
+    /// Test hook: drain already-queued actor action batches through the reducer
+    /// and publish the resulting snapshot before acknowledging.
+    #[cfg(any(test, feature = "test-hooks"))]
+    FlushActorActionsForTesting(oneshot::Sender<()>),
     /// Export-time retention sample (#1344). Answered with the account's
     /// owner-side counters or `None`; the caller bounds the wait.
     RetentionDiagnostics(oneshot::Sender<Option<crate::search::AccountRetentionDiagnostics>>),
@@ -440,7 +444,9 @@ impl CoreCommandEnvelope {
             Self::ResolveReceiptWindow { .. } => {
                 panic!("expected public command envelope")
             }
-            Self::Qa(_) => panic!("expected public command envelope"),
+            Self::Qa(_) | Self::FlushActorActionsForTesting(_) => {
+                panic!("expected public command envelope")
+            }
         }
     }
 }
@@ -1189,15 +1195,33 @@ impl CoreRuntime {
 
     /// Test hook: project a Secure Backup gate verdict without a server
     /// inspection, through the AccountActor path that applies send admission and
-    /// publishes the gate. Not part of the public production API.
+    /// publishes the gate. Waits until AccountActor has applied send admission
+    /// and AppActor has reduced and published the resulting snapshot. Not part
+    /// of the public production API.
     #[cfg(any(test, feature = "test-hooks"))]
     pub async fn project_secure_backup_gate_for_testing(
         &self,
         gate: koushi_state::SecureBackupGateState,
     ) -> bool {
-        self.account_actor_test_handle
-            .send(AccountMessage::ProjectSecureBackupGateForTesting { gate })
+        if !self
+            .account_actor_test_handle
+            .project_secure_backup_gate_for_testing(gate)
             .await
+        {
+            return false;
+        }
+        let (acknowledged, completed) = oneshot::channel();
+        if self
+            .command_tx
+            .send(CoreCommandEnvelope::FlushActorActionsForTesting(
+                acknowledged,
+            ))
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        completed.await.is_ok()
     }
 
     /// Test hook: install an SDK session (for example one bound to a mock
@@ -2861,8 +2885,35 @@ impl AppActor {
                 let _ = response.send(result);
                 staged
             }
+            #[cfg(any(test, feature = "test-hooks"))]
+            CoreCommandEnvelope::FlushActorActionsForTesting(acknowledged) => {
+                Box::pin(self.handle_flush_actor_actions_for_testing(acknowledged)).await
+            }
             envelope => Box::pin(self.handle_public_command(envelope)).await,
         }
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    async fn handle_flush_actor_actions_for_testing(
+        &mut self,
+        acknowledged: oneshot::Sender<()>,
+    ) -> bool {
+        {
+            let published_state = self.snapshot_tx.borrow().state.clone();
+            if self.state != published_state {
+                self.publish_state_change(&published_state);
+            }
+        }
+        while let Ok(actions) = self.action_rx.try_recv() {
+            let composer_draft_test_completions =
+                Box::pin(self.apply_pending_composer_draft_test_mutations()).await;
+            Box::pin(self.commit_action_batch(actions, ActionBatchOrigin::Actor)).await;
+            for completion in composer_draft_test_completions {
+                let _ = completion.send(self.state.clone());
+            }
+        }
+        let _ = acknowledged.send(());
+        false
     }
 
     /// #1644: stage an MCP assistant draft. Every guard runs before the
@@ -3400,6 +3451,10 @@ impl AppActor {
             }
             #[cfg(test)]
             CoreCommandEnvelope::ResolveReceiptWindow { .. } => {
+                unreachable!("internal command routed to public handler")
+            }
+            #[cfg(any(test, feature = "test-hooks"))]
+            CoreCommandEnvelope::FlushActorActionsForTesting(_) => {
                 unreachable!("internal command routed to public handler")
             }
         };

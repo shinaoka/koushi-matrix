@@ -3,7 +3,11 @@ import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { t, tInvariant } from "../../i18n/messages";
-import type { LinkMediaPort, TimelineFormattedBodyDto } from "../linkMediaPort";
+import type {
+  LinkMediaPort,
+  MarkdownDocumentDiffDto,
+  TimelineFormattedBodyDto
+} from "../linkMediaPort";
 import {
   MEDIA_PLAYER_TOO_LARGE_ERROR,
   MediaPlayerTooLargeError,
@@ -129,6 +133,13 @@ export const tauriLinkMediaPort: LinkMediaPort = {
   async readDownloadedMarkdown(sourceRef, accountTabId) {
     return invoke<TimelineFormattedBodyDto>("read_downloaded_media_markdown", {
       sourceRef,
+      ...(accountTabId === undefined ? {} : { accountTabId })
+    });
+  },
+  async readDownloadedMarkdownDiff(previousSourceRef, currentSourceRef, accountTabId) {
+    return invoke<MarkdownDocumentDiffDto>("read_downloaded_media_markdown_diff", {
+      previousSourceRef,
+      currentSourceRef,
       ...(accountTabId === undefined ? {} : { accountTabId })
     });
   },

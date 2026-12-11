@@ -37,7 +37,12 @@ import {
   isMarkdownAttachment,
   textPreviewLines
 } from "./filePreview";
-import { type MarkdownDocument, useMarkdownDocumentOpener } from "./MarkdownDocumentContext";
+import {
+  type MarkdownDocument,
+  type MarkdownDocumentSource,
+  useMarkdownDocumentDiffOpener,
+  useMarkdownDocumentOpener
+} from "./MarkdownDocumentContext";
 import { parseMarkdownDocument, renderMarkdownDocument } from "./TimelineMessageBody";
 import { MediaPdfViewerDialog } from "./MediaPdfViewerDialog";
 import { runPdfThumbnailJob } from "./pdfThumbnailQueue";
@@ -77,6 +82,7 @@ export function TimelineMediaAttachment({
   onReadMediaBytes,
   saveName,
   viewerEntry,
+  documentSource,
   launch
 }: {
   media: NonNullable<TimelineItem["media"]>;
@@ -94,6 +100,8 @@ export function TimelineMediaAttachment({
   saveName: MediaSaveNameFacts | null;
   /** The same image as the shared viewer displays it (#1810). */
   viewerEntry: MediaViewerEntry | null;
+  /** #2097: message identity for quoting blocks of a `.md` document into its thread. */
+  documentSource?: MarkdownDocumentSource;
   /**
    * #2317: the Images panel opens a non-image attachment through this same
    * card instead of a second dispatcher. The card, mounted in a modal, runs the
@@ -178,6 +186,10 @@ export function TimelineMediaAttachment({
   // the shell can show it in the right panel. Every other text type, and a `.md`
   // with nowhere to open, keeps the stage-1 plain-text preview.
   const openMarkdownDocument = useMarkdownDocumentOpener();
+  const openMarkdownDocumentDiff = useMarkdownDocumentDiffOpener();
+  const documentVersion = media.document_version ?? null;
+  const previousVersionNumber =
+    documentVersion && documentVersion.version > 1 ? documentVersion.version - 1 : null;
   const markdownAllowed =
     textPreviewAllowed &&
     openMarkdownDocument !== null &&
@@ -278,11 +290,19 @@ export function TimelineMediaAttachment({
     let cancelled = false;
     setPreviewDocument({ kind: "loading" });
     readMarkdown(readyDownloadRef).then(
-      (formatted) => {
+      (rendered) => {
         if (!cancelled) {
           setPreviewDocument({
             kind: "ready",
-            document: { filename: media.filename, formatted }
+            document: {
+              filename: media.filename,
+              formatted: {
+                html: rendered.html,
+                plain_text: rendered.plain_text,
+                code_blocks: rendered.code_blocks
+              },
+              blocks: rendered.blocks
+            }
           });
         }
       },
@@ -421,7 +441,9 @@ export function TimelineMediaAttachment({
     } else if (launchMode === "markdown") {
       if (previewDocument?.kind === "ready" && openMarkdownDocument) {
         done();
-        openMarkdownDocument(previewDocument.document);
+        openMarkdownDocument(
+          documentSource ? { ...previewDocument.document, source: documentSource } : previewDocument.document
+        );
         settleLaunch();
       } else if (previewDocument?.kind === "failed") {
         saveNow();
@@ -438,6 +460,7 @@ export function TimelineMediaAttachment({
     }
   }, [
     canDownload,
+    documentSource,
     downloadState?.kind,
     launchMode,
     launchSettled,
@@ -778,7 +801,10 @@ export function TimelineMediaAttachment({
     [readyDocument]
   );
   const openDocument = readyDocument && openMarkdownDocument
-    ? () => openMarkdownDocument(readyDocument)
+    ? () =>
+        openMarkdownDocument(
+          documentSource ? { ...readyDocument, source: documentSource } : readyDocument
+        )
     : null;
   const pdfReady = pdfPreviewAllowed && pdfPreview?.kind === "ready";
   const pdfLoading = pdfPreviewAllowed && (pdfPreview === null || pdfPreview.kind === "loading");
@@ -875,8 +901,15 @@ export function TimelineMediaAttachment({
       }
     >
       <div className="message-media-main">
-        <div className="message-media-title" dir="auto" title={media.filename}>
-          {media.filename}
+        <div className="message-media-title-row">
+          <div className="message-media-title" dir="auto" title={media.filename}>
+            {media.filename}
+          </div>
+          {documentVersion ? (
+            <span className="message-media-version-badge">
+              {t("timeline.mediaDocumentVersion", { version: documentVersion.version })}
+            </span>
+          ) : null}
         </div>
         <div className="message-media-meta">
           {statusText.map((part, index) => (
@@ -886,6 +919,32 @@ export function TimelineMediaAttachment({
             </Fragment>
           ))}
         </div>
+        {documentVersion?.previous_event_id &&
+        previousVersionNumber !== null &&
+        documentSource &&
+        openMarkdownDocumentDiff ? (
+          <div className="message-media-version-actions">
+            <button
+              type="button"
+              className="message-media-diff-button"
+              onClick={(event) => {
+                event.stopPropagation();
+                openMarkdownDocumentDiff({
+                  filename: media.filename,
+                  roomId: documentSource.roomId,
+                  previousEventId: documentVersion.previous_event_id!,
+                  previousVersion: previousVersionNumber,
+                  currentEventId: documentSource.eventId,
+                  currentVersion: documentVersion.version
+                });
+              }}
+            >
+              {t("timeline.mediaDocumentDiffWithPrevious", {
+                version: previousVersionNumber
+              })}
+            </button>
+          </div>
+        ) : null}
         {textReady && previewText?.kind === "ready" ? (
           // The preview is its own control so a keyboard reaches the whole file,
           // and the card's background click (the same action) covers the rest.

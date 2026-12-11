@@ -3224,6 +3224,7 @@ pub(super) fn sticker_projection_from_content(
             info.thumbnail_source.as_ref(),
             info.thumbnail_info.as_deref(),
         ),
+        document_version: None,
     });
     MessageProjection {
         body: (!body.is_empty()).then(|| body.to_owned()),
@@ -3768,6 +3769,7 @@ fn timeline_media_from_audio(
         width: None,
         height: None,
         thumbnail: None,
+        document_version: None,
     }
 }
 
@@ -3789,6 +3791,7 @@ fn timeline_media_from_image(
                 info.thumbnail_info.as_deref(),
             )
         }),
+        document_version: None,
     }
 }
 
@@ -3810,6 +3813,7 @@ fn timeline_media_from_file(
                 info.thumbnail_info.as_deref(),
             )
         }),
+        document_version: None,
     }
 }
 
@@ -3831,6 +3835,7 @@ fn timeline_media_from_video(
                 info.thumbnail_info.as_deref(),
             )
         }),
+        document_version: None,
     }
 }
 

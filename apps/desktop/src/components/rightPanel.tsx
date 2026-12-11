@@ -69,9 +69,15 @@ import {
   type TimelineTransport
 } from "./TimelineView";
 import { FilesView } from "./FilesView";
+import type { MarkdownDocumentBlockDto } from "../backend/linkMediaPort";
 import { writeClipboardText } from "./timeline/TimelineMessageBody";
 import { MarkdownDocumentPanel } from "./timeline/MarkdownDocumentPanel";
-import type { MarkdownDocument } from "./timeline/MarkdownDocumentContext";
+import { MarkdownDocumentDiffPanel } from "./timeline/MarkdownDocumentDiffPanel";
+import type {
+  MarkdownDocument,
+  MarkdownDocumentDiffRequest,
+  MarkdownDocumentSource
+} from "./timeline/MarkdownDocumentContext";
 import { ModalDialog } from "./ModalDialog";
 import { RoomInfoPanel, type RoomInfoRevealRequest } from "./RoomInfoPanel";
 import { sidebarRoomAccess } from "../domain/accessCondition";
@@ -132,6 +138,8 @@ export function ContextualRightPanel({
   isRecoveryBusy,
   mode,
   markdownDocument = null,
+  markdownDocumentDiff = null,
+  onReplyToMarkdownDocumentBlock,
   threadsListScope = { kind: "home" },
   peoplePanelScope = null,
   selectedProfileUserId = null,
@@ -304,6 +312,14 @@ export function ContextualRightPanel({
   mode: RightPanelMode;
   /** #2097: the Markdown attachment shown when `mode` is `document`. */
   markdownDocument?: MarkdownDocument | null;
+  /** #2097: the version diff request shown when `mode` is `documentDiff`. */
+  markdownDocumentDiff?: MarkdownDocumentDiffRequest | null;
+  /** #2097: quote a selected rendered block into a thread reply on the file's message. */
+  onReplyToMarkdownDocumentBlock?: (
+    source: MarkdownDocumentSource,
+    block: MarkdownDocumentBlockDto,
+    formattedQuote: string
+  ) => void;
   threadsListScope?: ThreadsListScope;
   peoplePanelScope?: PeoplePanelScope | null;
   roomInfoInitialSection?: "members" | null;
@@ -1087,6 +1103,27 @@ export function ContextualRightPanel({
           <MarkdownDocumentPanel
             document={markdownDocument}
             onCopyText={(text) => void writeClipboardText(text).catch(() => undefined)}
+            onReplyToBlock={composerReadOnly ? undefined : onReplyToMarkdownDocumentBlock}
+          />
+        ) : null}
+      </aside>
+    );
+  }
+
+  if (mode === "documentDiff") {
+    return (
+      <aside className="thread-pane" aria-label={t("panel.context")}>
+        <PanelHeader title={markdownDocumentDiff?.filename ?? ""} onClose={onClosePanel} />
+        {markdownDocumentDiff ? (
+          <MarkdownDocumentDiffPanel
+            request={markdownDocumentDiff}
+            mediaDownloads={mediaDownloads}
+            onDownloadMedia={
+              timelineTransport
+                ? (roomId, eventId) => timelineTransport.downloadMedia(roomId, eventId)
+                : undefined
+            }
+            onReadMediaMarkdownDiff={timelineTransport?.readMediaMarkdownDiff}
           />
         ) : null}
       </aside>

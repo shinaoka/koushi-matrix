@@ -1967,6 +1967,56 @@
             "thread_root": null,
             "thread_summary": null,
             "timestamp_ms": 456
+          },
+          {
+            "actions": {
+              "can_copy": false,
+              "can_forward": false,
+              "can_permalink": false,
+              "can_pin": false,
+              "can_reply": false,
+              "can_view_source": false
+            },
+            "body": "plan.md",
+            "can_edit": false,
+            "can_react": true,
+            "can_redact": true,
+            "id": {
+              "Event": {
+                "event_id": "$md2"
+              }
+            },
+            "in_reply_to_event_id": "$md1",
+            "is_edited": false,
+            "is_hidden": false,
+            "is_redacted": false,
+            "media": {
+              "document_version": {
+                "previous_event_id": "$md1",
+                "version": 2
+              },
+              "filename": "plan.md",
+              "height": null,
+              "kind": "File",
+              "mimetype": "text/markdown",
+              "size": 128,
+              "source": {
+                "encrypted": false,
+                "encryption_version": null,
+                "mxc_uri": "mxc://example.test/plan-v2"
+              },
+              "thumbnail": null,
+              "width": null
+            },
+            "mentions_room": false,
+            "message_kind": "text",
+            "reactions": [],
+            "sender": "@u:example.test",
+            "sender_label": null,
+            "spoiler_spans": [],
+            "thread_root": "$md1",
+            "thread_summary": null,
+            "timestamp_ms": 457
           }
         ],
         "key": {

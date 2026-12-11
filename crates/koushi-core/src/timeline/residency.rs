@@ -31,12 +31,11 @@ use koushi_protocol::ids::{TimelineKey, TimelineKind};
 // BEGIN GENERATED SIBLING IMPORTS
 #[cfg(any(test, feature = "test-hooks"))]
 use super::actor::TimelineActorHandle;
-use super::actor::TimelineActorMessage;
 use super::diagnostics::{
     record_residency_intent, record_subscription_reconcile, record_subscription_room_coverage,
     subscription_count_bucket,
 };
-use super::gap_repair::GlobalResponseCommit;
+use super::gap_repair::{GlobalResponseCommit, SyncActorDelivery};
 use super::manager::{TimelineManagerActor, TimelineMessage, internal_timeline_request_id};
 #[cfg(any(test, feature = "test-hooks"))]
 use super::navigation::TimelineActorGenerationGate;
@@ -426,6 +425,7 @@ impl TimelineManagerActor {
             thread_root_projection_fetches: ThreadRootProjectionFetchRegistry::default(),
             timeline_actor_generations: Arc::new(TimelineActorGenerationGate::default()),
             live_tail_refreshes: LiveTailRefreshCoordinator::new(),
+            sync_deliveries: Default::default(),
             focused_builds: Default::default(),
             #[cfg(any(test, feature = "test-hooks"))]
             test_session_available: true,
@@ -952,12 +952,11 @@ impl TimelineManagerActor {
             for actor_key in retained_room_keys {
                 if let Some(handle) = self.timelines.get_mut(&actor_key) {
                     handle.subscription_generation = Some(generation);
-                    let _ = handle
-                        .send(TimelineActorMessage::UpdateSubscriptionGeneration(
-                            generation,
-                        ))
-                        .await;
                 }
+                self.deliver_sync_update_to_actor(
+                    &actor_key,
+                    SyncActorDelivery::UpdateSubscriptionGeneration(generation),
+                );
             }
         }
         record_subscription_reconcile(
@@ -1076,6 +1075,7 @@ impl TimelineManagerActor {
         {
             Ok(handle) => {
                 self.emit_timeline_subscribed_action(&key).await;
+                self.sync_deliveries.clear_key(&key);
                 if let Some(previous) = self.timelines.insert(key.clone(), handle) {
                     previous.stop().await;
                 }

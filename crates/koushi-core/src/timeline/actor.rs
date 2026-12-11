@@ -810,6 +810,12 @@ impl TimelineActorHandle {
         true
     }
 
+    pub(super) fn try_reserve(
+        &self,
+    ) -> Result<mpsc::Permit<'_, TimelineActorMessage>, mpsc::error::TrySendError<()>> {
+        self.tx.try_reserve()
+    }
+
     pub(super) async fn send_control(&self, control: TimelineActorControl) -> bool {
         match &self.control_tx {
             Some(tx) => {
@@ -844,7 +850,7 @@ impl TimelineActorHandle {
         true
     }
 
-    fn note_cold_room_activity(&self) {
+    pub(super) fn note_cold_room_activity(&self) {
         if let Some(cleanup) = self.cleanup_ingress() {
             cleanup.note_actor_activity();
         }
