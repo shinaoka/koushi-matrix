@@ -2125,6 +2125,8 @@ export const ko: Catalog = {
   "timeline.mediaTextPreviewFailed": "이 파일은 텍스트로 미리 볼 수 없습니다.",
   "timeline.mediaDocumentOpen": "{filename}을(를) 문서로 열기",
   "timeline.mediaDocumentContents": "목차",
+  "timeline.mediaDocumentReply": "답장",
+  "timeline.mediaDocumentReplyBlock": "선택한 부분을 인용하여 답장",
   "timeline.mediaPdfPreviewOpen": "{filename} 열기",
   "timeline.mediaPdfTooLarge": "미리 보기에는 너무 큽니다",
   "timeline.mediaPlayerTooLarge": "너무 커서 여기서 재생할 수 없습니다. 파일을 저장해서 여세요.",

@@ -250,9 +250,9 @@ pub(crate) fn read_managed_markdown(
     cache_roots: &[PathBuf],
     source_ref: &str,
     max_bytes: u64,
-) -> Result<koushi_protocol::event::TimelineFormattedBody, TextPreviewError> {
+) -> Result<koushi_core::timeline::RenderedMarkdownDocument, TextPreviewError> {
     read_managed_text(cache_roots, source_ref, max_bytes)
-        .map(|text| koushi_core::timeline::render_markdown_document(&text))
+        .map(|text| koushi_core::timeline::render_markdown_document_model(&text))
 }
 
 /// Why a text attachment cannot be previewed.

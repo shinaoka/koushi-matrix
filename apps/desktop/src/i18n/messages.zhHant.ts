@@ -2125,6 +2125,8 @@ export const zhHant: Catalog = {
   "timeline.mediaTextPreviewFailed": "此檔案無法以文字預覽。",
   "timeline.mediaDocumentOpen": "以文件開啟 {filename}",
   "timeline.mediaDocumentContents": "目錄",
+  "timeline.mediaDocumentReply": "回覆",
+  "timeline.mediaDocumentReplyBlock": "引用選取內容回覆",
   "timeline.mediaPdfPreviewOpen": "開啟 {filename}",
   "timeline.mediaPdfTooLarge": "檔案過大，無法預覽",
   "timeline.mediaPlayerTooLarge": "檔案過大，無法在此播放。請儲存後開啟。",

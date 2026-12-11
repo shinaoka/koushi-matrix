@@ -69,9 +69,13 @@ import {
   type TimelineTransport
 } from "./TimelineView";
 import { FilesView } from "./FilesView";
+import type { MarkdownDocumentBlockDto } from "../backend/linkMediaPort";
 import { writeClipboardText } from "./timeline/TimelineMessageBody";
 import { MarkdownDocumentPanel } from "./timeline/MarkdownDocumentPanel";
-import type { MarkdownDocument } from "./timeline/MarkdownDocumentContext";
+import type {
+  MarkdownDocument,
+  MarkdownDocumentSource
+} from "./timeline/MarkdownDocumentContext";
 import { ModalDialog } from "./ModalDialog";
 import { RoomInfoPanel, type RoomInfoRevealRequest } from "./RoomInfoPanel";
 import { sidebarRoomAccess } from "../domain/accessCondition";
@@ -132,6 +136,7 @@ export function ContextualRightPanel({
   isRecoveryBusy,
   mode,
   markdownDocument = null,
+  onReplyToMarkdownDocumentBlock,
   threadsListScope = { kind: "home" },
   peoplePanelScope = null,
   selectedProfileUserId = null,
@@ -304,6 +309,12 @@ export function ContextualRightPanel({
   mode: RightPanelMode;
   /** #2097: the Markdown attachment shown when `mode` is `document`. */
   markdownDocument?: MarkdownDocument | null;
+  /** #2097: quote a selected rendered block into a thread reply on the file's message. */
+  onReplyToMarkdownDocumentBlock?: (
+    source: MarkdownDocumentSource,
+    block: MarkdownDocumentBlockDto,
+    formattedQuote: string
+  ) => void;
   threadsListScope?: ThreadsListScope;
   peoplePanelScope?: PeoplePanelScope | null;
   roomInfoInitialSection?: "members" | null;
@@ -1087,6 +1098,7 @@ export function ContextualRightPanel({
           <MarkdownDocumentPanel
             document={markdownDocument}
             onCopyText={(text) => void writeClipboardText(text).catch(() => undefined)}
+            onReplyToBlock={composerReadOnly ? undefined : onReplyToMarkdownDocumentBlock}
           />
         ) : null}
       </aside>

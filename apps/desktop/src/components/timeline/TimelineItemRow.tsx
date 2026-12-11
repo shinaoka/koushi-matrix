@@ -23,6 +23,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -1238,6 +1239,27 @@ function TimelineItemRowView({
       ) : null}
     </div>
   );
+  const documentSource = useMemo(
+    () =>
+      eventId
+        ? {
+            roomId,
+            eventId,
+            threadRootEventId: item.thread_root ?? null,
+            permalink: item.actions?.permalink ?? null,
+            hasThread: Boolean(
+              item.thread_root || (item.thread_summary?.reply_count ?? 0) > 0
+            )
+          }
+        : undefined,
+    [
+      eventId,
+      item.actions?.permalink,
+      item.thread_root,
+      item.thread_summary?.reply_count,
+      roomId
+    ]
+  );
   const mediaContent =
     !isRedacted && item.media ? (
       <TimelineMediaAttachment
@@ -1258,6 +1280,7 @@ function TimelineItemRowView({
             ? mediaViewerEntryFromMedia(eventId, item.media, item.timestamp_ms)
             : null
         }
+        documentSource={documentSource}
       />
     ) : null;
   /**
