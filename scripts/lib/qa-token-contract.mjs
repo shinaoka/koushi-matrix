@@ -113,6 +113,17 @@ export const HEADLESS_LOCAL_QA_SCENARIO_TOKENS = Object.freeze({
     "mcp_thread_pane_opened=ok",
     "mcp_message_actions=ok"
   ]),
+  saved_messages: Object.freeze([
+    "saved_messages_initial_empty=ok",
+    "saved_messages_save_order=ok",
+    "saved_messages_duplicate_idempotent=ok",
+    "saved_messages_payload_minimal=ok",
+    "saved_messages_unsave=ok",
+    "saved_messages_unsave_not_saved=ok",
+    "saved_messages_reload_persisted=ok",
+    "saved_messages_remote_sync=ok",
+    "saved_messages=ok"
+  ]),
   notification_delivery: Object.freeze([
     "notification_delivery_file_credential_store=ok",
     "notification_delivery_unfocused=ok",

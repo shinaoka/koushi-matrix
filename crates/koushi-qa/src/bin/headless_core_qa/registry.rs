@@ -138,6 +138,7 @@ pub(super) enum QaScenario {
     NotificationDelivery,
     McpMessageActions,
     CachedReadBeforeFirstSync,
+    SavedMessages,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -189,6 +190,7 @@ pub(super) enum QaStage {
     NotificationDelivery,
     McpMessageActions,
     CachedReadBeforeFirstSync,
+    SavedMessages,
 }
 
 /// Which headless local QA stages cover a registered scenario (#2245).
@@ -325,8 +327,9 @@ impl QaScenario {
             "avatar_demand" => Ok(Self::AvatarDemand),
             "account_notifications" => Ok(Self::AccountNotifications),
             "user_verification" => Ok(Self::UserVerification),
+            "saved_messages" => Ok(Self::SavedMessages),
             other => Err(format!(
-                "{ENV_QA_SCENARIO} must be one of all, safety, login_sync, session_status, credential_health, native_attention, e2ee_trust, e2ee_login_store, device_cleanup, invites_dm, room_space, directory, room_management, room_people_projection, timeline, timeline_reconnect, timeline_stress, activity, composer, reply, media, live_signals, thread, edit_redact_search, redact_edit_convergence, search_crawler, search_crawler_catchup, room_history_export, scheduled_send, restore_cleanup, link_preview, read_state_convergence, hidden_state_acl, thread_late_joiner, thread_receipt_fresh_session, history_key_recovery_window, idle_sync_gap_inspection, scroll_back_cached_history, avatar_demand, account_notifications, user_verification, notification_delivery, mcp_message_actions; got {other}"
+                "{ENV_QA_SCENARIO} must be one of all, safety, login_sync, session_status, credential_health, native_attention, e2ee_trust, e2ee_login_store, device_cleanup, invites_dm, room_space, directory, room_management, room_people_projection, timeline, timeline_reconnect, timeline_stress, activity, composer, reply, media, live_signals, thread, edit_redact_search, redact_edit_convergence, search_crawler, search_crawler_catchup, room_history_export, scheduled_send, restore_cleanup, link_preview, read_state_convergence, hidden_state_acl, thread_late_joiner, thread_receipt_fresh_session, history_key_recovery_window, idle_sync_gap_inspection, scroll_back_cached_history, avatar_demand, account_notifications, user_verification, notification_delivery, mcp_message_actions, saved_messages; got {other}"
             )),
         }
     }
@@ -385,6 +388,7 @@ impl QaScenario {
             Self::NotificationDelivery => QaCoverage::CoreOnly,
             Self::McpMessageActions => QaCoverage::SdkSuiteRequiringCore,
             Self::CachedReadBeforeFirstSync => QaCoverage::SdkSuiteRequiringCore,
+            Self::SavedMessages => QaCoverage::CoreOnly,
         }
     }
 
@@ -409,6 +413,7 @@ impl QaScenario {
                     | QaStage::NotificationDelivery
                     | QaStage::McpMessageActions
                     | QaStage::CachedReadBeforeFirstSync
+                    | QaStage::SavedMessages
             ),
             Self::Safety => matches!(stage, QaStage::Safety),
             Self::UserVerification => matches!(
@@ -636,6 +641,9 @@ impl QaScenario {
             }
             Self::McpMessageActions => {
                 matches!(stage, QaStage::Safety | QaStage::McpMessageActions)
+            }
+            Self::SavedMessages => {
+                matches!(stage, QaStage::Safety | QaStage::SavedMessages)
             }
             Self::IdleSyncGapInspection => {
                 matches!(stage, QaStage::Safety | QaStage::IdleSyncGapInspection)
@@ -1000,6 +1008,17 @@ pub(super) fn tokens_for_stage(stage: QaStage) -> &'static [&'static str] {
             "account_notifications_keyword_remove=ok",
             "account_notifications=ok",
         ],
+        QaStage::SavedMessages => &[
+            "saved_messages_initial_empty=ok",
+            "saved_messages_save_order=ok",
+            "saved_messages_duplicate_idempotent=ok",
+            "saved_messages_payload_minimal=ok",
+            "saved_messages_unsave=ok",
+            "saved_messages_unsave_not_saved=ok",
+            "saved_messages_reload_persisted=ok",
+            "saved_messages_remote_sync=ok",
+            "saved_messages=ok",
+        ],
     }
 }
 
@@ -1356,6 +1375,7 @@ pub(super) fn stages_for_scenario(scenario: QaScenario) -> Vec<QaStage> {
             vec![QaStage::Safety, QaStage::ThreadReceiptFreshSession]
         }
         QaScenario::McpMessageActions => vec![QaStage::Safety, QaStage::McpMessageActions],
+        QaScenario::SavedMessages => vec![QaStage::Safety, QaStage::SavedMessages],
         QaScenario::SearchCrawlerCatchup => vec![QaStage::Safety, QaStage::SearchCrawlerCatchup],
         QaScenario::All => vec![
             QaStage::Safety,
@@ -1465,7 +1485,8 @@ pub(super) fn final_tokens_for_scenario(scenario: QaScenario) -> Vec<&'static st
         | QaScenario::ScrollBackCachedHistory
         | QaScenario::NotificationDelivery
         | QaScenario::McpMessageActions
-        | QaScenario::CachedReadBeforeFirstSync => stages_for_scenario(scenario)
+        | QaScenario::CachedReadBeforeFirstSync
+        | QaScenario::SavedMessages => stages_for_scenario(scenario)
             .into_iter()
             .flat_map(|stage| tokens_for_stage(stage).iter().copied())
             .collect(),

@@ -3809,6 +3809,12 @@ impl AccountActor {
             } => {
                 Box::pin(self.handle_account_notifications(request_id, request)).await;
             }
+            AccountCommand::SavedMessages {
+                request_id,
+                request,
+            } => {
+                Box::pin(self.handle_saved_messages(request_id, request)).await;
+            }
             AccountCommand::ContactSecurity {
                 request_id,
                 request,

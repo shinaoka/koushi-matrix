@@ -32,6 +32,7 @@ mod notification_delivery;
 mod profile;
 mod room;
 mod room_management;
+mod saved_messages;
 mod scheduled_sends;
 mod search;
 mod sender_device_advisories;
@@ -598,6 +599,44 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
         AppAction::AccountNotificationsLoadRequested { request_id } => {
             account_notifications::handle_load_requested(state, request_id)
         }
+        AppAction::SavedMessagesHydrated { items } => saved_messages::handle_hydrated(state, items),
+        AppAction::SavedMessagesLoadRequested { request_id } => {
+            saved_messages::handle_load_requested(state, request_id)
+        }
+        AppAction::SavedMessagesLoaded { request_id, items } => {
+            saved_messages::handle_loaded(state, request_id, items)
+        }
+        AppAction::SavedMessagesLoadFailed {
+            request_id,
+            failure_kind,
+        } => saved_messages::handle_load_failed(state, request_id, failure_kind),
+        AppAction::SavedMessageSaveRequested {
+            request_id,
+            room_id,
+            event_id,
+        } => saved_messages::handle_save_requested(state, request_id, room_id, event_id),
+        AppAction::SavedMessageUnsaveRequested {
+            request_id,
+            room_id,
+            event_id,
+        } => saved_messages::handle_unsave_requested(state, request_id, room_id, event_id),
+        AppAction::SavedMessageOperationSucceeded {
+            request_id,
+            operation,
+            items,
+        } => saved_messages::handle_operation_succeeded(state, request_id, operation, items),
+        AppAction::SavedMessageOperationFailed {
+            request_id,
+            operation,
+            failure_kind,
+            items,
+        } => saved_messages::handle_operation_failed(
+            state,
+            request_id,
+            operation,
+            failure_kind,
+            items,
+        ),
         AppAction::AccountNotificationsLoaded {
             request_id,
             snapshot,
@@ -2379,6 +2418,7 @@ pub(crate) fn clear_session_views(state: &mut AppState) -> Vec<AppEffect> {
         state.account_management_capabilities != AccountManagementCapabilities::default();
     let had_account_notifications =
         state.account_notifications != crate::state::AccountNotificationsState::default();
+    let had_saved_messages = state.saved_messages != crate::state::SavedMessagesState::default();
     let had_contact_security =
         state.contact_security != crate::state::ContactSecurityState::default();
     let had_sender_device_advisories =
@@ -2447,6 +2487,7 @@ pub(crate) fn clear_session_views(state: &mut AppState) -> Vec<AppEffect> {
     state.account_management = AccountManagementState::Idle;
     state.account_management_capabilities = AccountManagementCapabilities::default();
     state.account_notifications = Default::default();
+    state.saved_messages = Default::default();
     state.contact_security = Default::default();
     state.sender_device_advisories = Default::default();
     state.soft_logout_reauth = SoftLogoutReauthState::Idle;
@@ -2500,6 +2541,9 @@ pub(crate) fn clear_session_views(state: &mut AppState) -> Vec<AppEffect> {
     }
     if had_account_notifications {
         effects.push(AppEffect::EmitUiEvent(UiEvent::AccountNotificationsChanged));
+    }
+    if had_saved_messages {
+        effects.push(AppEffect::EmitUiEvent(UiEvent::SavedMessagesChanged));
     }
     if had_contact_security {
         effects.push(AppEffect::EmitUiEvent(UiEvent::ContactSecurityChanged));

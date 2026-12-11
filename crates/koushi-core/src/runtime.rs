@@ -3559,6 +3559,20 @@ impl AppActor {
                     return projected_state_changed;
                 }
                 self.handle_ui_event_effects(&effects).await;
+                if matches!(&account_command, AccountCommand::SavedMessages { .. })
+                    && let koushi_state::SavedMessagesOperationState::Failed {
+                        request_id,
+                        failure_kind,
+                        ..
+                    } = self.state.saved_messages.operation
+                    && request_id == command_request_id.sequence
+                {
+                    self.emit(CoreEvent::OperationFailed {
+                        request_id: command_request_id,
+                        failure: CoreFailure::SavedMessagesOperationFailed { kind: failure_kind },
+                    });
+                    return projected_state_changed;
+                }
                 let requires_projection_acceptance = matches!(
                     &account_command,
                     AccountCommand::BootstrapSecureBackup { .. }
@@ -7303,6 +7317,10 @@ fn account_command_projected_action(command: &AccountCommand) -> Option<AppActio
             request_id,
             request,
         } => Some(account_notifications_action(request_id.sequence, request)),
+        AccountCommand::SavedMessages {
+            request_id,
+            request,
+        } => Some(saved_messages_action(request_id.sequence, request)),
         AccountCommand::ContactSecurity {
             request_id,
             request,
@@ -7478,5 +7496,25 @@ fn account_notifications_action(
     AppAction::AccountNotificationsOperationRequested {
         request_id,
         operation,
+    }
+}
+
+fn saved_messages_action(
+    request_id: u64,
+    request: &koushi_protocol::command::SavedMessagesRequest,
+) -> AppAction {
+    use koushi_protocol::command::SavedMessagesRequest as Request;
+    match request {
+        Request::List => AppAction::SavedMessagesLoadRequested { request_id },
+        Request::Save { room_id, event_id } => AppAction::SavedMessageSaveRequested {
+            request_id,
+            room_id: room_id.clone(),
+            event_id: event_id.clone(),
+        },
+        Request::Unsave { room_id, event_id } => AppAction::SavedMessageUnsaveRequested {
+            request_id,
+            room_id: room_id.clone(),
+            event_id: event_id.clone(),
+        },
     }
 }

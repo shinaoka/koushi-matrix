@@ -36,6 +36,7 @@ mod room;
 mod room_activity;
 mod room_interactions;
 mod room_management;
+mod saved_messages;
 mod search;
 mod sender_device_advisories;
 mod session;
@@ -72,6 +73,14 @@ pub use contact_security::{
 
 // ── Re-exports: sender device advisories (#1494) ──────────────────────────
 pub use sender_device_advisories::SenderDeviceAdvisoriesState;
+
+// ── Re-exports: saved_messages (#60) ────────────────────────────────────────
+pub use saved_messages::{
+    SavedMessageItem, SavedMessagesAccountData, SavedMessagesFailureKind, SavedMessagesLoadState,
+    SavedMessagesOperation, SavedMessagesOperationState, SavedMessagesPendingMutation,
+    SavedMessagesState, apply_save_to_saved_messages, apply_unsave_to_saved_messages,
+    normalize_saved_messages, validate_saved_message_target,
+};
 
 // ── Re-exports: account notifications ───────────────────────────────────────
 pub use account_notifications::{
@@ -426,6 +435,9 @@ pub struct AppState {
     /// Server-owned account notification settings (#981).
     #[serde(default)]
     pub account_notifications: AccountNotificationsState,
+    /// Personal saved message bookmarks (`app.koushi.saved_messages`, #60).
+    #[serde(default)]
+    pub saved_messages: SavedMessagesState,
     /// Security details of the contact whose User info is open (#1024).
     #[serde(default)]
     pub contact_security: ContactSecurityState,
@@ -575,6 +587,7 @@ impl Default for AppState {
             account_management: AccountManagementState::Idle,
             account_management_capabilities: AccountManagementCapabilities::default(),
             account_notifications: AccountNotificationsState::default(),
+            saved_messages: SavedMessagesState::default(),
             contact_security: ContactSecurityState::default(),
             sender_device_advisories: SenderDeviceAdvisoriesState::default(),
             soft_logout_reauth: SoftLogoutReauthState::Idle,
@@ -662,6 +675,7 @@ impl std::fmt::Debug for AppState {
             .field("sync_generation", &self.sync_generation)
             .field("navigation", &self.navigation)
             .field("profile", &self.profile)
+            .field("saved_messages", &self.saved_messages)
             .field("activity", &self.activity)
             .field("basic_operation", &self.basic_operation)
             .field("current_session_status", &self.current_session_status)

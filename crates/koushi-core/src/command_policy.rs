@@ -401,6 +401,7 @@ fn account_command_requires_ready_session(command: &AccountCommand) -> bool {
             | AccountCommand::SignOutOtherSessions { .. }
             | AccountCommand::SubmitAccountManagementUia { .. }
             | AccountCommand::AccountNotifications { .. }
+            | AccountCommand::SavedMessages { .. }
             | AccountCommand::ContactSecurity {
                 request: koushi_protocol::command::ContactSecurityRequest::Load { .. }
                     | koushi_protocol::command::ContactSecurityRequest::RequestVerification { .. },

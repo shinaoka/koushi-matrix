@@ -266,6 +266,7 @@ pub enum UiEvent {
     AccountManagementChanged,
     AccountManagementCapabilitiesChanged,
     AccountNotificationsChanged,
+    SavedMessagesChanged,
     ContactSecurityChanged,
     SenderDeviceAdvisoriesChanged,
     SoftLogoutReauthChanged,

@@ -165,6 +165,10 @@ fn parses_all_scenarios_from_env_value_including_directory() {
         QaScenario::from_env_value("mcp_message_actions").unwrap(),
         QaScenario::McpMessageActions
     );
+    assert_eq!(
+        QaScenario::from_env_value("saved_messages").unwrap(),
+        QaScenario::SavedMessages
+    );
 }
 
 #[test]
@@ -1269,6 +1273,7 @@ fn coverage_pins_the_runner_sdk_skip_and_core_guards() {
         "avatar_demand",
         "account_notifications",
         "user_verification",
+        "saved_messages",
     ];
     // Scenario names that require `--core` but still run the fixed SDK suite.
     let requiring_core = [
@@ -1315,4 +1320,36 @@ fn thread_room_read_final_tokens_include_thread_room_read_and_badge_cleared() {
     let tokens = final_tokens_for_scenario(QaScenario::ThreadRoomRead);
     assert!(tokens.contains(&"thread_room_read=ok"));
     assert!(tokens.contains(&"thread_room_badge_cleared=ok"));
+}
+
+#[test]
+fn saved_messages_is_registered_with_private_safe_final_tokens() {
+    let scenario = QaScenario::from_env_value("saved_messages").unwrap();
+    assert_eq!(scenario, QaScenario::SavedMessages);
+    assert_eq!(scenario.coverage(), QaCoverage::CoreOnly);
+    assert_eq!(
+        stages_for_scenario(scenario),
+        [QaStage::Safety, QaStage::SavedMessages]
+    );
+    assert!(!QaScenario::All.should_run_stage(QaStage::SavedMessages));
+    assert_eq!(
+        final_tokens_for_scenario(scenario),
+        [
+            "safety=ok",
+            "saved_messages_initial_empty=ok",
+            "saved_messages_save_order=ok",
+            "saved_messages_duplicate_idempotent=ok",
+            "saved_messages_payload_minimal=ok",
+            "saved_messages_unsave=ok",
+            "saved_messages_unsave_not_saved=ok",
+            "saved_messages_reload_persisted=ok",
+            "saved_messages_remote_sync=ok",
+            "saved_messages=ok",
+        ]
+    );
+    let report = scenario_report("local", scenario);
+    assert!(report.contains("saved_messages=ok"));
+    assert!(!report.contains('@'));
+    assert!(!report.contains('!'));
+    assert!(!report.contains('$'));
 }
