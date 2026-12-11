@@ -29,10 +29,12 @@ use wiremock::{
 use super::{
     actor::AccountMessage,
     image_packs::{
-        IMAGE_PACK_THUMBNAIL_CONCURRENCY, IMAGE_PACK_THUMBNAIL_QUEUE_CAPACITY, ImagePackFetchError,
-        ImagePackThumbnailAdmission, download_image_pack_thumbnail_bytes, fetch_bounded_media_url,
-        image_pack_thumbnail_admission, load_room_image_packs_with_timeout,
-        validate_image_pack_thumbnail_bytes,
+        IMAGE_PACK_THUMBNAIL_CONCURRENCY, IMAGE_PACK_THUMBNAIL_QUEUE_CAPACITY,
+        IMAGE_PACKS_LIST_CONCURRENCY, IMAGE_PACKS_LIST_QUEUE_CAPACITY,
+        IMAGE_PACKS_ROOM_LOAD_CONCURRENCY, ImagePackFetchError, ImagePackThumbnailAdmission,
+        download_image_pack_thumbnail_bytes, fetch_bounded_media_url,
+        image_pack_thumbnail_admission, image_packs_list_admission,
+        load_room_image_packs_with_timeout, validate_image_pack_thumbnail_bytes,
     },
     test_support::{shutdown_and_ack, spawn_actor_with_dirs},
 };
@@ -907,7 +909,7 @@ async fn load_room_packs_runs_off_actor_without_stalling_and_dedupes_inflight_ro
         .await;
 
     let data_dir = tempdir().expect("tempdir");
-    let (handle, mut action_rx, _event_rx) =
+    let (handle, mut action_rx, mut event_rx) =
         spawn_actor_with_dirs(data_dir.path(), data_dir.path());
     let session = mock_session(&server).await;
     assert!(
@@ -917,7 +919,8 @@ async fn load_room_packs_runs_off_actor_without_stalling_and_dedupes_inflight_ro
     );
 
     // Issue two concurrent LoadRoomPacks for the same room: single-flight dedup
-    // must collapse them to a single remote state request.
+    // must collapse them to a single remote state request while coalescing both
+    // request ids so each receives a terminal ImagePacksUpdated event.
     for seq in [60u64, 61u64] {
         handle
             .send(AccountMessage::Command(AccountCommand::ImagePacks {
@@ -995,6 +998,222 @@ async fn load_room_packs_runs_off_actor_without_stalling_and_dedupes_inflight_ro
         .await
         .expect("offloaded LoadRoomPacks completion in time");
     }
+
+    // Both the primary (60) and coalesced duplicate (61) request ids must settle
+    // with terminal ImagePacksUpdated events.
+    let mut settled_sequences = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while settled_sequences.len() < 2 {
+            if let CoreEvent::Account(AccountEvent::ImagePacksUpdated { request_id, .. }) =
+                event_rx.recv().await.expect("event channel open")
+                && matches!(request_id.sequence, 60 | 61)
+            {
+                settled_sequences.push(request_id.sequence);
+            }
+        }
+    })
+    .await
+    .expect("both primary and deduped LoadRoomPacks request ids settle");
+    assert_eq!(settled_sequences, vec![60, 61]);
+
+    shutdown_and_ack(&handle).await;
+}
+
+#[tokio::test]
+async fn load_room_packs_session_mismatch_completion_drains_pending_queue() {
+    let server = MatrixMockServer::new().await;
+    server.mock_versions().ok().mount().await;
+    // Slow state responses for the 4 active rooms that fill all concurrency slots.
+    Mock::given(method("GET"))
+        .and(path_regex("/rooms/!slow-[0-9]+/state$"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(5))
+                .set_body_json(json!([])),
+        )
+        .mount(server.server())
+        .await;
+    // Fast state response for the 5th queued room.
+    Mock::given(method("GET"))
+        .and(path_regex("/rooms/!queued-fast/state$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(1)
+        .mount(server.server())
+        .await;
+
+    let data_dir = tempdir().expect("tempdir");
+    let (handle, mut action_rx, _event_rx) =
+        spawn_actor_with_dirs(data_dir.path(), data_dir.path());
+    let session = mock_session(&server).await;
+    assert!(
+        handle
+            .install_residency_test_session(Arc::new(session))
+            .await
+    );
+
+    // Fill all IMAGE_PACKS_ROOM_LOAD_CONCURRENCY active slots.
+    for idx in 0..IMAGE_PACKS_ROOM_LOAD_CONCURRENCY {
+        handle
+            .send(AccountMessage::Command(AccountCommand::ImagePacks {
+                request_id: RequestId {
+                    connection_id: RuntimeConnectionId(1),
+                    sequence: 70 + idx as u64,
+                },
+                request: ImagePacksRequest::LoadRoomPacks {
+                    room_id: format!("!slow-{idx}"),
+                },
+            }))
+            .await;
+    }
+
+    // Queue one more room behind the saturated slots.
+    handle
+        .send(AccountMessage::Command(AccountCommand::ImagePacks {
+            request_id: RequestId {
+                connection_id: RuntimeConnectionId(1),
+                sequence: 79,
+            },
+            request: ImagePacksRequest::LoadRoomPacks {
+                room_id: "!queued-fast".to_owned(),
+            },
+        }))
+        .await;
+
+    // Deliver a current-generation (0) completion with a mismatched user id:
+    // it must drop the stale payload AND still drain the queued room load.
+    handle
+        .send(AccountMessage::ImagePacksRoomPacksCompleted {
+            request_id: RequestId {
+                connection_id: RuntimeConnectionId(1),
+                sequence: 70,
+            },
+            generation: 0,
+            user_id: "@other:example.invalid".to_owned(),
+            room_id: "!slow-0".to_owned(),
+            result: Ok(Vec::new()),
+        })
+        .await;
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let actions = action_rx.recv().await.expect("action channel open");
+            if actions.into_iter().any(|action| {
+                matches!(
+                    action,
+                    AppAction::ImagePackRoomUpdated { room_id, .. } if room_id == "!queued-fast"
+                )
+            }) {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("session-mismatch completion must drain queued room-pack loads");
+
+    shutdown_and_ack(&handle).await;
+}
+
+#[test]
+fn image_packs_list_admission_enforces_concurrency_and_queue_bounds() {
+    assert_eq!(
+        image_packs_list_admission(0, 0),
+        ImagePackThumbnailAdmission::SpawnNow
+    );
+    assert_eq!(
+        image_packs_list_admission(IMAGE_PACKS_LIST_CONCURRENCY - 1, 0),
+        ImagePackThumbnailAdmission::SpawnNow
+    );
+    assert_eq!(
+        image_packs_list_admission(IMAGE_PACKS_LIST_CONCURRENCY, 0),
+        ImagePackThumbnailAdmission::Queue
+    );
+    assert_eq!(
+        image_packs_list_admission(
+            IMAGE_PACKS_LIST_CONCURRENCY,
+            IMAGE_PACKS_LIST_QUEUE_CAPACITY - 1
+        ),
+        ImagePackThumbnailAdmission::Queue
+    );
+    assert_eq!(
+        image_packs_list_admission(
+            IMAGE_PACKS_LIST_CONCURRENCY,
+            IMAGE_PACKS_LIST_QUEUE_CAPACITY
+        ),
+        ImagePackThumbnailAdmission::RejectCapacity
+    );
+}
+
+#[tokio::test]
+async fn list_image_packs_rejects_requests_beyond_active_and_queue_capacity() {
+    let server = MatrixMockServer::new().await;
+    server.mock_versions().ok().mount().await;
+    Mock::given(method("GET"))
+        .and(path_regex("account_data/im\\.ponies\\.user_emotes$"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(5))
+                .set_body_json(json!({})),
+        )
+        .mount(server.server())
+        .await;
+
+    let data_dir = tempdir().expect("tempdir");
+    let (handle, mut action_rx, mut event_rx) =
+        spawn_actor_with_dirs(data_dir.path(), data_dir.path());
+    let session = mock_session(&server).await;
+    assert!(
+        handle
+            .install_residency_test_session(Arc::new(session))
+            .await
+    );
+
+    let overflow_seq = (IMAGE_PACKS_LIST_CONCURRENCY + IMAGE_PACKS_LIST_QUEUE_CAPACITY + 1) as u64;
+    for seq in 1..=overflow_seq {
+        handle
+            .send(AccountMessage::Command(AccountCommand::ImagePacks {
+                request_id: RequestId {
+                    connection_id: RuntimeConnectionId(1),
+                    sequence: seq,
+                },
+                request: ImagePacksRequest::List { room_id: None },
+            }))
+            .await;
+    }
+
+    let action_failure = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let actions = action_rx.recv().await.expect("action channel open");
+            for action in actions {
+                if let AppAction::ImagePacksLoadFailed {
+                    request_id,
+                    failure_kind,
+                } = action
+                    && request_id == overflow_seq
+                {
+                    return failure_kind;
+                }
+            }
+        }
+    })
+    .await
+    .expect("overflow List request must emit ImagePacksLoadFailed promptly");
+    assert_eq!(action_failure, ImagePacksFailureKind::Network);
+
+    let event_failure = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let CoreEvent::OperationFailed {
+                request_id,
+                failure: CoreFailure::ImagePacksOperationFailed { kind },
+            } = event_rx.recv().await.expect("event channel open")
+                && request_id.sequence == overflow_seq
+            {
+                return kind;
+            }
+        }
+    })
+    .await
+    .expect("overflow List request must emit OperationFailed promptly");
+    assert_eq!(event_failure, ImagePacksFailureKind::Network);
 
     shutdown_and_ack(&handle).await;
 }

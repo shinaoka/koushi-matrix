@@ -1,7 +1,7 @@
 //! Custom emoji and sticker image packs (`im.ponies.user_emotes` + `m.image_pack`)
 //! ownership for `AccountActor` (#52).
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -38,6 +38,8 @@ pub(super) const IMAGE_PACK_THUMBNAIL_CONCURRENCY: usize = 6;
 pub(super) const IMAGE_PACK_THUMBNAIL_QUEUE_CAPACITY: usize = 256;
 const IMAGE_PACKS_LIST_TIMEOUT: Duration = Duration::from_secs(15);
 const IMAGE_PACKS_LIST_MAX_ROOMS: usize = 256;
+pub(super) const IMAGE_PACKS_LIST_CONCURRENCY: usize = 2;
+pub(super) const IMAGE_PACKS_LIST_QUEUE_CAPACITY: usize = 16;
 const IMAGE_PACKS_ROOM_LOAD_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const IMAGE_PACKS_ROOM_LOAD_CONCURRENCY: usize = 4;
 pub(super) const IMAGE_PACKS_ROOM_LOAD_QUEUE_CAPACITY: usize = 256;
@@ -62,6 +64,19 @@ pub(super) fn image_pack_thumbnail_admission(
     }
 }
 
+pub(super) fn image_packs_list_admission(
+    active_fetches: usize,
+    pending_len: usize,
+) -> ImagePackThumbnailAdmission {
+    if active_fetches < IMAGE_PACKS_LIST_CONCURRENCY {
+        ImagePackThumbnailAdmission::SpawnNow
+    } else if pending_len < IMAGE_PACKS_LIST_QUEUE_CAPACITY {
+        ImagePackThumbnailAdmission::Queue
+    } else {
+        ImagePackThumbnailAdmission::RejectCapacity
+    }
+}
+
 /// Result payload returned by background `ImagePacksRequest::List` tasks (#52).
 pub(super) type ImagePacksListResult =
     Result<(Option<ImagePack>, BTreeMap<String, Vec<ImagePack>>), ImagePacksFailureKind>;
@@ -76,7 +91,9 @@ pub(super) struct ImagePackThumbnailPool {
     inflight: HashSet<String>,
     pending: VecDeque<(String, u64)>,
     active_fetches: usize,
-    room_packs_inflight: HashSet<String>,
+    list_pending: VecDeque<(RequestId, Option<String>)>,
+    active_list_fetches: usize,
+    room_packs_inflight: HashMap<String, Vec<RequestId>>,
     room_packs_pending: VecDeque<(RequestId, String)>,
     active_room_pack_loads: usize,
     tasks: tokio::task::JoinSet<()>,
@@ -403,6 +420,45 @@ impl AccountActor {
 
     async fn handle_image_packs_list(&mut self, request_id: RequestId, room_id: Option<String>) {
         self.reap_image_pack_thumbnail_tasks();
+        if self.session.is_none() {
+            self.send_actions(vec![AppAction::ImagePacksLoadFailed {
+                request_id: request_id.sequence,
+                failure_kind: ImagePacksFailureKind::SessionRequired,
+            }])
+            .await;
+            self.emit_failure(request_id, CoreFailure::SessionRequired);
+            return;
+        }
+
+        match image_packs_list_admission(
+            self.image_pack_thumbnails.active_list_fetches,
+            self.image_pack_thumbnails.list_pending.len(),
+        ) {
+            ImagePackThumbnailAdmission::SpawnNow => {
+                self.spawn_image_packs_list(request_id, room_id).await;
+            }
+            ImagePackThumbnailAdmission::Queue => {
+                self.image_pack_thumbnails
+                    .list_pending
+                    .push_back((request_id, room_id));
+            }
+            ImagePackThumbnailAdmission::RejectCapacity => {
+                self.send_actions(vec![AppAction::ImagePacksLoadFailed {
+                    request_id: request_id.sequence,
+                    failure_kind: ImagePacksFailureKind::Network,
+                }])
+                .await;
+                self.emit_failure(
+                    request_id,
+                    CoreFailure::ImagePacksOperationFailed {
+                        kind: ImagePacksFailureKind::Network,
+                    },
+                );
+            }
+        }
+    }
+
+    async fn spawn_image_packs_list(&mut self, request_id: RequestId, room_id: Option<String>) {
         let Some(session) = self.session.clone() else {
             self.send_actions(vec![AppAction::ImagePacksLoadFailed {
                 request_id: request_id.sequence,
@@ -413,23 +469,29 @@ impl AccountActor {
             return;
         };
 
+        self.image_pack_thumbnails.active_list_fetches += 1;
         let generation = self.image_pack_thumbnails.generation;
         let user_id = session.info.user_id.clone();
+        let account_work = self.account_work.clone();
         let tx = self.self_tx.clone();
 
-        // Offload list refresh off AccountActor with a bounded timeout; when
-        // `room_id` is None, read synced local room state (capped at
-        // `IMAGE_PACKS_LIST_MAX_ROOMS`) instead of issuing N sequential full
-        // `/rooms/{roomId}/state` HTTP requests.
+        // Offload list refresh off AccountActor under the shared MediaPrefetch
+        // permit with a bounded timeout; when `room_id` is None, read synced
+        // local room state (capped at `IMAGE_PACKS_LIST_MAX_ROOMS`) instead of
+        // issuing N sequential full `/rooms/{roomId}/state` HTTP requests.
         self.image_pack_thumbnails.tasks.spawn(async move {
+            let _work_permit = account_work
+                .acquire(crate::account_work::AccountWorkKind::MediaPrefetch)
+                .await;
             let result = match crate::executor::timeout(IMAGE_PACKS_LIST_TIMEOUT, async {
                 let account_pack = koushi_sdk::get_user_emotes_pack(&session).await?;
                 let mut room_packs: BTreeMap<String, Vec<ImagePack>> = BTreeMap::new();
                 if let Some(target_room_id) = room_id {
                     let packs = koushi_sdk::get_room_image_packs(&session, &target_room_id).await?;
-                    if !packs.is_empty() {
-                        room_packs.insert(target_room_id, packs);
-                    }
+                    // Always record the explicitly refreshed room (even when
+                    // empty) so the reducer clears stale packs for that room
+                    // while preserving other rooms' loaded packs.
+                    room_packs.insert(target_room_id, packs);
                 } else {
                     for room in session
                         .client()
@@ -485,37 +547,63 @@ impl AccountActor {
     ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
             self.reap_image_pack_thumbnail_tasks();
+            // Stale-generation completions must not decrement the current
+            // generation's `active_list_fetches` (reset on generation bump in
+            // `abort_image_pack_thumbnail_tasks`).
             if generation != self.image_pack_thumbnails.generation {
                 return;
             }
-            match result {
-                Ok((account_pack, room_packs)) => {
-                    self.send_actions(vec![AppAction::ImagePacksLoaded {
-                        request_id: request_id.sequence,
-                        account_pack: account_pack.clone(),
-                        room_packs: room_packs.clone(),
-                    }])
-                    .await;
-                    self.emit(CoreEvent::Account(AccountEvent::ImagePacksUpdated {
-                        request_id,
-                        account_key: AccountKey(user_id),
-                        account_pack,
-                        room_packs,
-                    }));
-                }
-                Err(failure_kind) => {
-                    self.send_actions(vec![AppAction::ImagePacksLoadFailed {
-                        request_id: request_id.sequence,
-                        failure_kind,
-                    }])
-                    .await;
-                    self.emit_failure(
-                        request_id,
-                        CoreFailure::ImagePacksOperationFailed { kind: failure_kind },
-                    );
+            self.image_pack_thumbnails.active_list_fetches = self
+                .image_pack_thumbnails
+                .active_list_fetches
+                .saturating_sub(1);
+
+            let session_matches = self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.info.user_id == user_id);
+            if session_matches {
+                match result {
+                    Ok((account_pack, mut room_packs)) => {
+                        self.send_actions(vec![AppAction::ImagePacksLoaded {
+                            request_id: request_id.sequence,
+                            account_pack: account_pack.clone(),
+                            room_packs: room_packs.clone(),
+                        }])
+                        .await;
+                        room_packs.retain(|_, packs| !packs.is_empty());
+                        self.emit(CoreEvent::Account(AccountEvent::ImagePacksUpdated {
+                            request_id,
+                            account_key: AccountKey(user_id),
+                            account_pack,
+                            room_packs,
+                        }));
+                    }
+                    Err(failure_kind) => {
+                        self.send_actions(vec![AppAction::ImagePacksLoadFailed {
+                            request_id: request_id.sequence,
+                            failure_kind,
+                        }])
+                        .await;
+                        self.emit_failure(
+                            request_id,
+                            CoreFailure::ImagePacksOperationFailed { kind: failure_kind },
+                        );
+                    }
                 }
             }
+            self.start_pending_image_packs_list_fetches().await;
         })
+    }
+
+    async fn start_pending_image_packs_list_fetches(&mut self) {
+        while self.image_pack_thumbnails.active_list_fetches < IMAGE_PACKS_LIST_CONCURRENCY {
+            let Some((request_id, room_id)) = self.image_pack_thumbnails.list_pending.pop_front()
+            else {
+                return;
+            };
+            self.spawn_image_packs_list(request_id, room_id).await;
+        }
     }
 
     fn handle_load_room_packs(&mut self, request_id: RequestId, room_id: String) {
@@ -525,26 +613,37 @@ impl AccountActor {
             return;
         }
 
-        // Single-flight dedup across active + queued room pack loads.
-        if self
+        // Single-flight dedup across active + queued room pack loads: coalesce
+        // duplicate request ids so every caller receives a terminal event.
+        if let Some(waiters) = self
             .image_pack_thumbnails
             .room_packs_inflight
-            .contains(&room_id)
+            .get_mut(&room_id)
         {
+            if waiters.len() < IMAGE_PACKS_ROOM_LOAD_QUEUE_CAPACITY {
+                waiters.push(request_id);
+            } else {
+                self.emit_failure(
+                    request_id,
+                    CoreFailure::ImagePacksOperationFailed {
+                        kind: ImagePacksFailureKind::Network,
+                    },
+                );
+            }
             return;
         }
 
         if self.image_pack_thumbnails.active_room_pack_loads < IMAGE_PACKS_ROOM_LOAD_CONCURRENCY {
             self.image_pack_thumbnails
                 .room_packs_inflight
-                .insert(room_id.clone());
+                .insert(room_id.clone(), vec![request_id]);
             self.spawn_load_room_packs(request_id, room_id);
         } else if self.image_pack_thumbnails.room_packs_pending.len()
             < IMAGE_PACKS_ROOM_LOAD_QUEUE_CAPACITY
         {
             self.image_pack_thumbnails
                 .room_packs_inflight
-                .insert(room_id.clone());
+                .insert(room_id.clone(), vec![request_id]);
             self.image_pack_thumbnails
                 .room_packs_pending
                 .push_back((request_id, room_id));
@@ -560,10 +659,15 @@ impl AccountActor {
 
     fn spawn_load_room_packs(&mut self, request_id: RequestId, room_id: String) {
         let Some(session) = self.session.clone() else {
-            self.image_pack_thumbnails
+            let waiters = self
+                .image_pack_thumbnails
                 .room_packs_inflight
-                .remove(&room_id);
-            self.emit_failure(request_id, CoreFailure::SessionRequired);
+                .remove(&room_id)
+                .filter(|ids| !ids.is_empty())
+                .unwrap_or_else(|| vec![request_id]);
+            for waiter_id in waiters {
+                self.emit_failure(waiter_id, CoreFailure::SessionRequired);
+            }
             return;
         };
         self.image_pack_thumbnails.active_room_pack_loads += 1;
@@ -599,6 +703,10 @@ impl AccountActor {
     ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
             self.reap_image_pack_thumbnail_tasks();
+            // Stale-generation completions must not decrement the current
+            // generation's `active_room_pack_loads` (reset on generation bump
+            // in `abort_image_pack_thumbnail_tasks`), or a late message from an
+            // older generation would under-count an active load in this one.
             if generation != self.image_pack_thumbnails.generation {
                 return;
             }
@@ -606,38 +714,43 @@ impl AccountActor {
                 .image_pack_thumbnails
                 .active_room_pack_loads
                 .saturating_sub(1);
-            self.image_pack_thumbnails
+            let waiters = self
+                .image_pack_thumbnails
                 .room_packs_inflight
-                .remove(&room_id);
+                .remove(&room_id)
+                .filter(|ids| !ids.is_empty())
+                .unwrap_or_else(|| vec![request_id]);
 
             let session_matches = self
                 .session
                 .as_ref()
                 .is_some_and(|session| session.info.user_id == user_id);
-            if !session_matches {
-                return;
-            }
-
-            match result {
-                Ok(packs) => {
-                    let mut room_packs = BTreeMap::new();
-                    if !packs.is_empty() {
-                        room_packs.insert(room_id.clone(), packs.clone());
+            if session_matches {
+                match result {
+                    Ok(packs) => {
+                        let mut room_packs = BTreeMap::new();
+                        if !packs.is_empty() {
+                            room_packs.insert(room_id.clone(), packs.clone());
+                        }
+                        self.send_actions(vec![AppAction::ImagePackRoomUpdated { room_id, packs }])
+                            .await;
+                        for waiter_id in waiters {
+                            self.emit(CoreEvent::Account(AccountEvent::ImagePacksUpdated {
+                                request_id: waiter_id,
+                                account_key: AccountKey(user_id.clone()),
+                                account_pack: None,
+                                room_packs: room_packs.clone(),
+                            }));
+                        }
                     }
-                    self.send_actions(vec![AppAction::ImagePackRoomUpdated { room_id, packs }])
-                        .await;
-                    self.emit(CoreEvent::Account(AccountEvent::ImagePacksUpdated {
-                        request_id,
-                        account_key: AccountKey(user_id),
-                        account_pack: None,
-                        room_packs,
-                    }));
-                }
-                Err(failure_kind) => {
-                    self.emit_failure(
-                        request_id,
-                        CoreFailure::ImagePacksOperationFailed { kind: failure_kind },
-                    );
+                    Err(failure_kind) => {
+                        for waiter_id in waiters {
+                            self.emit_failure(
+                                waiter_id,
+                                CoreFailure::ImagePacksOperationFailed { kind: failure_kind },
+                            );
+                        }
+                    }
                 }
             }
             self.start_pending_room_pack_loads();
@@ -1272,6 +1385,8 @@ impl AccountActor {
         self.image_pack_thumbnails.inflight.clear();
         self.image_pack_thumbnails.pending.clear();
         self.image_pack_thumbnails.active_fetches = 0;
+        self.image_pack_thumbnails.list_pending.clear();
+        self.image_pack_thumbnails.active_list_fetches = 0;
         self.image_pack_thumbnails.room_packs_inflight.clear();
         self.image_pack_thumbnails.room_packs_pending.clear();
         self.image_pack_thumbnails.active_room_pack_loads = 0;

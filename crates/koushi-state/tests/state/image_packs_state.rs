@@ -459,6 +459,95 @@ fn reducer_enforces_session_guards_superseded_mutations_logout_and_redacted_debu
 }
 
 #[test]
+fn handle_loaded_merges_room_packs_without_wiping_other_rooms() {
+    let mut state = ready_state();
+    let room_a_pack = sample_pack(
+        ImagePackScope::Room {
+            room_id: ROOM_A.to_owned(),
+            state_key: "a".to_owned(),
+        },
+        "Room A",
+        vec![ImagePackUsage::Emoticon],
+        vec![("party", sample_image(MXC_ROOM_A, "Room A", Vec::new()))],
+    );
+    let room_b_pack = sample_pack(
+        ImagePackScope::Room {
+            room_id: ROOM_B.to_owned(),
+            state_key: "b".to_owned(),
+        },
+        "Room B",
+        vec![ImagePackUsage::Emoticon],
+        vec![("wave", sample_image(MXC_ROOM_B, "Room B", Vec::new()))],
+    );
+
+    reduce(
+        &mut state,
+        AppAction::ImagePackRoomUpdated {
+            room_id: ROOM_A.to_owned(),
+            packs: vec![room_a_pack.clone()],
+        },
+    );
+    reduce(
+        &mut state,
+        AppAction::ImagePackRoomUpdated {
+            room_id: ROOM_B.to_owned(),
+            packs: vec![room_b_pack.clone()],
+        },
+    );
+
+    // Room-scoped List refresh for Room B must not wipe Room A's loaded packs.
+    reduce(
+        &mut state,
+        AppAction::ImagePacksLoadRequested { request_id: 30 },
+    );
+    let room_b_updated = sample_pack(
+        ImagePackScope::Room {
+            room_id: ROOM_B.to_owned(),
+            state_key: "b".to_owned(),
+        },
+        "Room B Updated",
+        vec![ImagePackUsage::Emoticon],
+        vec![("wave", sample_image(MXC_ROOM_B, "Wave", Vec::new()))],
+    );
+    reduce(
+        &mut state,
+        AppAction::ImagePacksLoaded {
+            request_id: 30,
+            account_pack: None,
+            room_packs: BTreeMap::from([(ROOM_B.to_owned(), vec![room_b_updated.clone()])]),
+        },
+    );
+    assert_eq!(state.image_packs.load, ImagePacksLoadState::Loaded);
+    assert_eq!(
+        state.image_packs.room_packs.get(ROOM_A),
+        Some(&vec![room_a_pack.clone()])
+    );
+    assert_eq!(
+        state.image_packs.room_packs.get(ROOM_B),
+        Some(&vec![room_b_updated])
+    );
+
+    // Explicitly refreshed room with empty packs removes only that room.
+    reduce(
+        &mut state,
+        AppAction::ImagePacksLoadRequested { request_id: 31 },
+    );
+    reduce(
+        &mut state,
+        AppAction::ImagePacksLoaded {
+            request_id: 31,
+            account_pack: None,
+            room_packs: BTreeMap::from([(ROOM_B.to_owned(), Vec::new())]),
+        },
+    );
+    assert_eq!(
+        state.image_packs.room_packs.get(ROOM_A),
+        Some(&vec![room_a_pack])
+    );
+    assert!(!state.image_packs.room_packs.contains_key(ROOM_B));
+}
+
+#[test]
 fn resolved_view_pins_empty_usage_as_emoticon_only_and_owns_precedence() {
     let shared_mxc = "mxc://example.invalid/shared-emoji";
     let other_room_mxc = "mxc://example.invalid/other-room-only";

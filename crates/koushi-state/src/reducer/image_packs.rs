@@ -117,7 +117,14 @@ pub(crate) fn handle_loaded(
         return Vec::new();
     }
     state.image_packs.account_pack = account_pack.map(normalize_image_pack);
-    state.image_packs.room_packs = normalize_room_packs_map(room_packs);
+    for (room_id, packs) in room_packs {
+        let normalized = normalize_room_packs(packs);
+        if normalized.is_empty() {
+            state.image_packs.room_packs.remove(&room_id);
+        } else {
+            state.image_packs.room_packs.insert(room_id, normalized);
+        }
+    }
     state.image_packs.load = ImagePacksLoadState::Loaded;
     changed()
 }

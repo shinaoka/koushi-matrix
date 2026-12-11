@@ -4102,8 +4102,8 @@ function AccountContent({
     ) {
       return;
     }
-    void settleCommand(api.listImagePacks(activeNavRoomId)).catch(() => undefined);
-  }, [activeNavRoomId, api, imagePacksLoadKind, imagePacksSessionKind, settingsScope]);
+    void settleCommand(api.listImagePacks(null)).catch(() => undefined);
+  }, [api, imagePacksLoadKind, imagePacksSessionKind, settingsScope]);
 
   const imagePacksRuntime = useMemo<ImagePacksRuntimeContextValue>(
     () => ({
