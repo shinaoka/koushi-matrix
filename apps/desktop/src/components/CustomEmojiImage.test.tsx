@@ -1,7 +1,15 @@
-import { describe, expect, test } from "vitest";
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, test } from "vitest";
 
 import type { ImagePacksState } from "../domain/types";
-import { collectCustomPackSections, findCustomEmojiByMxc } from "./CustomEmojiImage";
+import {
+  CustomEmojiImage,
+  collectCustomPackSections,
+  findCustomEmojiByMxc
+} from "./CustomEmojiImage";
+
+afterEach(cleanup);
 
 function emptyUsagePackState(): ImagePacksState {
   // Mirrors Rust `resolve_image_packs_view` on an imported MSC2545 pack with
@@ -168,5 +176,53 @@ describe("CustomEmojiImage Rust-resolved projection consumer (#52)", () => {
       shortcode: "bare_emoji",
       body: "Bare emoji"
     });
+  });
+
+  test("degrades to text fallback when <img> fails to load or decode and resets on new source", () => {
+    const firstUrl = "data:image/png;base64,iVBORw0KGgo=";
+    const secondUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
+    const { rerender } = render(
+      <CustomEmojiImage
+        mxcUri="mxc://example.invalid/broken"
+        alt=":broken:"
+        className="custom-emoji-inline"
+        thumbnailOverride={{
+          kind: "ready",
+          source_ref: firstUrl,
+          width: 32,
+          height: 32,
+          mime_type: "image/png"
+        }}
+      />
+    );
+
+    const img = screen.getByRole("img", { name: ":broken:" });
+    expect(img.tagName).toBe("IMG");
+
+    fireEvent.error(img);
+
+    const fallback = screen.getByRole("img", { name: ":broken:" });
+    expect(fallback.tagName).toBe("SPAN");
+    expect(fallback.className).toContain("is-fallback");
+    expect(fallback.textContent).toBe(":broken:");
+
+    // Updating to a fresh source_ref resets error state and attempts render again.
+    rerender(
+      <CustomEmojiImage
+        mxcUri="mxc://example.invalid/broken"
+        alt=":broken:"
+        className="custom-emoji-inline"
+        thumbnailOverride={{
+          kind: "ready",
+          source_ref: secondUrl,
+          width: 32,
+          height: 32,
+          mime_type: "image/png"
+        }}
+      />
+    );
+    const recovered = screen.getByRole("img", { name: ":broken:" });
+    expect(recovered.tagName).toBe("IMG");
+    expect(recovered.getAttribute("src")).toBe(secondUrl);
   });
 });

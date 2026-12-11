@@ -67,9 +67,35 @@ pub(super) struct ImagePackThumbnailPool {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ImagePackFetchError {
     TooLarge,
+    UnsupportedContentType,
     Timeout,
     HttpStatus,
     Network,
+}
+
+/// Reject non-image bytes before caching so corrupt or non-image remote
+/// responses fail instead of being stored as `Ready` with
+/// `application/octet-stream` (#52).
+pub(super) fn validate_image_pack_thumbnail_bytes(
+    bytes: &[u8],
+) -> Result<&'static str, AvatarThumbnailFailureKind> {
+    koushi_media::image_kind(bytes)
+        .map(|kind| kind.mime_type)
+        .ok_or(AvatarThumbnailFailureKind::Unsupported)
+}
+
+fn response_content_type_is_rejected(content_type: Option<&str>) -> bool {
+    let Some(raw) = content_type else {
+        return false;
+    };
+    let essence = raw.split(';').next().unwrap_or("").trim();
+    if essence.is_empty() {
+        return false;
+    }
+    !essence.eq_ignore_ascii_case("application/octet-stream")
+        && !essence
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"))
 }
 
 fn build_media_url(
@@ -128,6 +154,13 @@ pub(super) async fn fetch_bounded_media_url(
             .map_err(|_| ImagePackFetchError::Network)?;
         if !response.status().is_success() {
             return Err(ImagePackFetchError::HttpStatus);
+        }
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok());
+        if response_content_type_is_rejected(content_type) {
+            return Err(ImagePackFetchError::UnsupportedContentType);
         }
         if let Some(content_length) = response.content_length()
             && content_length > max_bytes as u64
@@ -223,7 +256,7 @@ pub(super) async fn download_image_pack_thumbnail_bytes(
 
     match fetch_bounded_media_url(&client, thumb_url, max_bytes, timeout).await {
         Ok(bytes) => return Ok(bytes),
-        Err(ImagePackFetchError::TooLarge) => {
+        Err(ImagePackFetchError::TooLarge | ImagePackFetchError::UnsupportedContentType) => {
             return Err(AvatarThumbnailFailureKind::Unsupported);
         }
         Err(
@@ -237,7 +270,9 @@ pub(super) async fn download_image_pack_thumbnail_bytes(
         .ok_or(AvatarThumbnailFailureKind::Unsupported)?;
     match fetch_bounded_media_url(&client, file_url, max_bytes, timeout).await {
         Ok(bytes) => Ok(bytes),
-        Err(ImagePackFetchError::TooLarge) => Err(AvatarThumbnailFailureKind::Unsupported),
+        Err(ImagePackFetchError::TooLarge | ImagePackFetchError::UnsupportedContentType) => {
+            Err(AvatarThumbnailFailureKind::Unsupported)
+        }
         Err(
             ImagePackFetchError::HttpStatus
             | ImagePackFetchError::Network
@@ -538,19 +573,24 @@ impl AccountActor {
                             return;
                         }
                     };
-                let thumb = store_renderable_thumbnail_variant_for_account(
-                    RenderableThumbnailKind::ImagePack,
-                    session.info.user_id.as_str(),
-                    &uploaded_mxc,
-                    IMAGE_PACK_THUMBNAIL_IDENTITY,
-                    RenderableThumbnailContent {
-                        bytes,
-                        mime_type: Some(mime_type.clone()),
-                        width,
-                        height,
-                    },
-                )
-                .ok();
+                let thumb =
+                    validate_image_pack_thumbnail_bytes(&bytes)
+                        .ok()
+                        .and_then(|detected_mime| {
+                            store_renderable_thumbnail_variant_for_account(
+                                RenderableThumbnailKind::ImagePack,
+                                session.info.user_id.as_str(),
+                                &uploaded_mxc,
+                                IMAGE_PACK_THUMBNAIL_IDENTITY,
+                                RenderableThumbnailContent {
+                                    bytes,
+                                    mime_type: Some(detected_mime.to_owned()),
+                                    width,
+                                    height,
+                                },
+                            )
+                            .ok()
+                        });
                 let info = Some(ImagePackImageInfo {
                     mimetype: Some(mime_type),
                     w: width,
@@ -868,13 +908,21 @@ impl AccountActor {
                 IMAGE_PACK_THUMBNAIL_TIMEOUT,
             )
             .await
-            {
-                Ok(bytes) => match store_renderable_thumbnail_variant_for_account(
+            .and_then(|bytes| {
+                let detected_mime = validate_image_pack_thumbnail_bytes(&bytes)?;
+                Ok((bytes, detected_mime))
+            }) {
+                Ok((bytes, detected_mime)) => match store_renderable_thumbnail_variant_for_account(
                     RenderableThumbnailKind::ImagePack,
                     session.info.user_id.as_str(),
                     &mxc_uri,
                     IMAGE_PACK_THUMBNAIL_IDENTITY,
-                    RenderableThumbnailContent::from_bytes(bytes),
+                    RenderableThumbnailContent {
+                        bytes,
+                        mime_type: Some(detected_mime.to_owned()),
+                        width: None,
+                        height: None,
+                    },
                 ) {
                     Ok(stored) => stored,
                     Err(_) => AvatarThumbnailState::Failed {

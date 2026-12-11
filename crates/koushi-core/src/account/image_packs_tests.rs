@@ -22,7 +22,7 @@ use super::{
     image_packs::{
         IMAGE_PACK_THUMBNAIL_CONCURRENCY, IMAGE_PACK_THUMBNAIL_QUEUE_CAPACITY, ImagePackFetchError,
         ImagePackThumbnailAdmission, download_image_pack_thumbnail_bytes, fetch_bounded_media_url,
-        image_pack_thumbnail_admission,
+        image_pack_thumbnail_admission, validate_image_pack_thumbnail_bytes,
     },
     test_support::{shutdown_and_ack, spawn_actor_with_dirs},
 };
@@ -289,6 +289,100 @@ async fn slow_thumbnail_download_does_not_stall_account_actor() {
         received,
         AvatarThumbnailState::Failed {
             request_id: 2,
+            kind: AvatarThumbnailFailureKind::Unsupported,
+        }
+    );
+
+    shutdown_and_ack(&handle).await;
+}
+
+#[tokio::test]
+async fn non_image_thumbnail_response_is_rejected_and_not_cached_as_ready() {
+    assert_eq!(
+        validate_image_pack_thumbnail_bytes(b"<html>not an image</html>"),
+        Err(AvatarThumbnailFailureKind::Unsupported)
+    );
+    assert_eq!(
+        validate_image_pack_thumbnail_bytes(b"\x89PNG\r\n\x1a\npayload"),
+        Ok("image/png")
+    );
+
+    let server = MatrixMockServer::new().await;
+    server.mock_versions().ok().mount().await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/_matrix/client/v1/media/thumbnail/example.invalid/html_error",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/html; charset=utf-8")
+                .set_body_bytes(b"<html>oops</html>".to_vec()),
+        )
+        .mount(server.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/_matrix/client/v1/media/thumbnail/example.invalid/corrupt_bytes",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "image/png")
+                .set_body_bytes(b"not-a-real-png-header".to_vec()),
+        )
+        .mount(server.server())
+        .await;
+
+    let session = mock_session(&server).await;
+    assert_eq!(
+        download_image_pack_thumbnail_bytes(
+            &session,
+            "mxc://example.invalid/html_error",
+            1024,
+            Duration::from_secs(5),
+        )
+        .await,
+        Err(AvatarThumbnailFailureKind::Unsupported)
+    );
+
+    let data_dir = tempdir().expect("tempdir");
+    let (handle, mut action_rx, _event_rx) =
+        spawn_actor_with_dirs(data_dir.path(), data_dir.path());
+    assert!(
+        handle
+            .install_residency_test_session(Arc::new(session))
+            .await
+    );
+    handle
+        .send(AccountMessage::Command(AccountCommand::ImagePacks {
+            request_id: RequestId {
+                connection_id: RuntimeConnectionId(1),
+                sequence: 9,
+            },
+            request: ImagePacksRequest::DownloadThumbnail {
+                mxc_uri: "mxc://example.invalid/corrupt_bytes".to_owned(),
+            },
+        }))
+        .await;
+
+    let received = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let actions = action_rx.recv().await.expect("action channel open");
+            for action in actions {
+                if let AppAction::ImagePackThumbnailUpdated { mxc_uri, thumbnail } = action
+                    && mxc_uri == "mxc://example.invalid/corrupt_bytes"
+                {
+                    return thumbnail;
+                }
+            }
+        }
+    })
+    .await
+    .expect("thumbnail rejection action in time");
+
+    assert_eq!(
+        received,
+        AvatarThumbnailState::Failed {
+            request_id: 9,
             kind: AvatarThumbnailFailureKind::Unsupported,
         }
     );

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 
 import { renderableThumbnailSourceUrl } from "../backend/linkMediaRuntime";
 import { useAppStore } from "../domain/appStore";
@@ -214,8 +214,14 @@ export function CustomEmojiImage({
     thumbnail?.kind === "ready"
       ? renderableThumbnailSourceUrl(thumbnail.source_ref)
       : null;
+  const [failedSourceUrl, setFailedSourceUrl] = useState<string | null>(null);
+  const imageDecodeFailed = sourceUrl !== null && failedSourceUrl === sourceUrl;
 
-  if (sourceUrl) {
+  useEffect(() => {
+    setFailedSourceUrl(null);
+  }, [sourceUrl]);
+
+  if (sourceUrl && !imageDecodeFailed) {
     return (
       <img
         className={className}
@@ -226,6 +232,9 @@ export function CustomEmojiImage({
         data-mx-emoticon={dataMxEmoticon ? "" : undefined}
         data-custom-emoji-mxc={dataCustomEmojiMxc ? mxcUri : undefined}
         data-mxc-uri={mxcUri}
+        onError={() => {
+          setFailedSourceUrl(sourceUrl);
+        }}
       />
     );
   }
