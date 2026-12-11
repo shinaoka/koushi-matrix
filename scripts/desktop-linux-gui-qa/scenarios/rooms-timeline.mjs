@@ -942,10 +942,17 @@ export async function runLocalStickersScenario() {
     );
     await session.browser.waitUntil(
       async () =>
-        (await elementCount(
-          session.browser,
-          '.message-media[data-media-kind="Sticker"][data-download-state="ready"] img.message-media-sticker-image'
-        )) >= 1,
+        await session.browser.execute(() => {
+          const img = document.querySelector(
+            '.message-media[data-media-kind="Sticker"][data-download-state="ready"] img.message-media-sticker-image'
+          );
+          return Boolean(
+            img instanceof HTMLImageElement &&
+              img.getAttribute("src") &&
+              img.complete &&
+              img.naturalWidth > 0
+          );
+        }),
       { timeout: timeoutMs, timeoutMsg: "m.sticker image did not finish downloading and rendering" }
     );
     console.log("gui_local_stickers_send=ok");
@@ -963,7 +970,12 @@ export async function runLocalStickersScenario() {
           );
           if (!chip) return false;
           const img = chip.querySelector('img[data-mxc-uri^="mxc://"]');
-          return Boolean(img && img.getAttribute("src"));
+          return Boolean(
+            img instanceof HTMLImageElement &&
+              img.getAttribute("src") &&
+              img.complete &&
+              img.naturalWidth > 0
+          );
         }),
       { timeout: timeoutMs, timeoutMsg: "custom emoji :qawave: did not resolve to its pack image in composer" }
     );
@@ -979,10 +991,17 @@ export async function runLocalStickersScenario() {
     );
     await session.browser.waitUntil(
       async () =>
-        (await elementCount(
-          session.browser,
-          'img.custom-emoji-inline[data-mx-emoticon][data-mxc-uri^="mxc://"]'
-        )) >= 1,
+        await session.browser.execute(() => {
+          const img = document.querySelector(
+            'img.custom-emoji-inline[data-mx-emoticon][data-mxc-uri^="mxc://"]'
+          );
+          return Boolean(
+            img instanceof HTMLImageElement &&
+              img.getAttribute("src") &&
+              img.complete &&
+              img.naturalWidth > 0
+          );
+        }),
       { timeout: timeoutMs, timeoutMsg: "sent custom emoji image did not render in timeline" }
     );
     console.log("gui_local_stickers_composer_shortcode=ok");
@@ -1005,7 +1024,12 @@ export async function runLocalStickersScenario() {
           const img = document.querySelector(
             '.reaction-pill img.reaction-custom-emoji[data-custom-emoji-mxc^="mxc://"]'
           );
-          return Boolean(img && img.getAttribute("src"));
+          return Boolean(
+            img instanceof HTMLImageElement &&
+              img.getAttribute("src") &&
+              img.complete &&
+              img.naturalWidth > 0
+          );
         }),
       { timeout: timeoutMs, timeoutMsg: "custom emoji reaction image did not render on message" }
     );

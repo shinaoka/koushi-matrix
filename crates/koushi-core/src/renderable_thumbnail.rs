@@ -566,7 +566,7 @@ pub(crate) fn renderable_thumbnail_cache_key(
 
 fn validated_renderable_thumbnail_ref(source_ref: &str) -> Option<&str> {
     let (kind, hash) = source_ref.split_once('/')?;
-    if !matches!(kind, "avatar" | "link-preview")
+    if !matches!(kind, "avatar" | "link-preview" | "image-pack")
         || hash.len() != 16
         || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
