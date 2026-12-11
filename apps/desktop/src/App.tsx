@@ -1520,6 +1520,7 @@ function AccountContent({
     rootEventId: string;
     replyToEventId: string;
     quoteText: string;
+    navigationEpoch: number;
   } | null>(null);
   const [, setComposerPrefillEpoch] = useState(0);
   const rightPanelModeRef = useRef<RightPanelMode>(rightPanelMode);
@@ -6799,22 +6800,32 @@ function AccountContent({
   async function applyMainComposerQuoteFallback(
     roomId: string,
     eventId: string,
-    quoteText: string
+    quoteText: string,
+    expectedNavigationEpoch: number
   ) {
+    const currentSnapshot = getAppStoreSnapshot();
     if (
-      getAppStoreSnapshot()?.state.ui.navigation.active_room_id !== roomId &&
-      !(await selectRoom(roomId))
+      roomNavigationIntentEpochRef.current !== expectedNavigationEpoch ||
+      currentSnapshot?.state.ui.navigation.active_room_id !== roomId
     ) {
       return;
     }
-    const existing = capturedComposerDocument({ kind: "main", room_id: roomId });
+    const account = readyComposerDraftAccountOwner(currentSnapshot);
+    let existing: ComposerDocument | undefined;
+    if (account) {
+      const scope = composerDraftScope(account, { kind: "main", room_id: roomId });
+      const overlay = mainComposerOverlayRef.current;
+      if (overlay && composerDraftScopesEqual(scope, overlay.scope)) {
+        existing = overlay.document;
+      } else if (currentSnapshot?.state.ui.timeline.room_id === roomId) {
+        existing = currentSnapshot.state.ui.timeline.composer.document;
+      }
+    }
     const nextText = mergeDocumentQuoteIntoDraft(
       existing ? plainBodyFromDocument(existing) : "",
       quoteText
     );
     const nextDocument = documentFromText(nextText);
-    const currentSnapshot = getAppStoreSnapshot();
-    const account = readyComposerDraftAccountOwner(currentSnapshot);
     if (account) {
       const scope = composerDraftScope(account, { kind: "main", room_id: roomId });
       const lease = composerDraftLifecycleRegistryRef.current!.snapshot(scope);
@@ -6847,25 +6858,52 @@ function AccountContent({
     const intent: ThreadOpenIntent =
       source.threadRootEventId || source.hasThread ? "existingThread" : "newThreadDraft";
     setPendingDocumentQuote(null);
+    if (
+      getAppStoreSnapshot()?.state.ui.navigation.active_room_id !== source.roomId &&
+      !(await selectRoom(source.roomId))
+    ) {
+      return;
+    }
+    const navigationEpoch = roomNavigationIntentEpochRef.current;
     const opened = await openThreadInRoom(source.roomId, rootEventId, intent);
+    if (
+      roomNavigationIntentEpochRef.current !== navigationEpoch ||
+      getAppStoreSnapshot()?.state.ui.navigation.active_room_id !== source.roomId
+    ) {
+      return;
+    }
     const currentThread = getAppStoreSnapshot()?.state.ui.thread;
-    if (!opened || currentThread?.kind === "failed") {
-      if (currentThread?.kind === "failed") {
+    const currentThreadFailedForTarget =
+      currentThread?.kind === "failed" &&
+      currentThread.room_id === source.roomId &&
+      currentThread.root_event_id === rootEventId;
+    if (!opened || currentThreadFailedForTarget) {
+      if (currentThreadFailedForTarget) {
         await closeThread();
       }
-      await applyMainComposerQuoteFallback(source.roomId, source.eventId, formattedQuote);
+      await applyMainComposerQuoteFallback(
+        source.roomId,
+        source.eventId,
+        formattedQuote,
+        navigationEpoch
+      );
       return;
     }
     setPendingDocumentQuote({
       roomId: source.roomId,
       rootEventId,
       replyToEventId: source.eventId,
-      quoteText: formattedQuote
+      quoteText: formattedQuote,
+      navigationEpoch
     });
   }
 
   useEffect(() => {
     if (!pendingDocumentQuote) {
+      return;
+    }
+    if (roomNavigationIntentEpochRef.current !== pendingDocumentQuote.navigationEpoch) {
+      setPendingDocumentQuote(null);
       return;
     }
     const thread = snapshot?.state.ui.thread;
@@ -6917,7 +6955,8 @@ function AccountContent({
           applyMainComposerQuoteFallback(
             pending.roomId,
             pending.replyToEventId,
-            pending.quoteText
+            pending.quoteText,
+            pending.navigationEpoch
           )
         )
       );

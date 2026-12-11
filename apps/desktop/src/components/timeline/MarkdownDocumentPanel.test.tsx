@@ -9,6 +9,11 @@ import {
   formatMarkdownBlockQuote,
   mergeDocumentQuoteIntoDraft
 } from "./markdownDocumentQuote";
+import {
+  parseMarkdownDocument,
+  renderFormattedBody,
+  renderMarkdownDocument
+} from "./TimelineMessageBody";
 
 afterEach(() => {
   window.getSelection()?.removeAllRanges();
@@ -252,5 +257,140 @@ describe("MarkdownDocumentPanel quote-reply (#2097)", () => {
     expect(
       screen.queryByRole("button", { name: t("timeline.mediaDocumentReplyBlock") })
     ).toBeNull();
+  });
+
+  it("restores focus to the document body and prevents default when Escape dismisses a focused Reply button", () => {
+    render(
+      <MarkdownDocumentPanel
+        document={FIXTURE_DOCUMENT}
+        onCopyText={vi.fn()}
+        onReplyToBlock={vi.fn()}
+      />
+    );
+
+    const paragraph = screen.getByText(/Intro with/);
+    selectNodes(paragraph.firstChild!, 0, paragraph.firstChild!, 5);
+    const replyButton = screen.getByRole("button", {
+      name: t("timeline.mediaDocumentReplyBlock")
+    });
+    replyButton.focus();
+    expect(document.activeElement).toBe(replyButton);
+
+    const escapeEvent = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true
+    });
+    fireEvent(document, escapeEvent);
+    expect(escapeEvent.defaultPrevented).toBe(true);
+    expect(
+      screen.queryByRole("button", { name: t("timeline.mediaDocumentReplyBlock") })
+    ).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByTestId("markdown-document").querySelector(".markdown-document-body")
+    );
+  });
+
+  it("does not walk out of a nested list onto the parent tight list item when selecting nested list endpoints", () => {
+    const onReplyToBlock = vi.fn();
+    const nestedListDoc: MarkdownDocument = {
+      filename: "list.md",
+      formatted: {
+        html:
+          '<h1 id="md-h0">Plan</h1>' +
+          "<ul><li>Parent<ul><li>Child A</li><li>Child B</li></ul></li></ul>",
+        plain_text: "Plan\nParent\nChild A\nChild B",
+        code_blocks: []
+      },
+      blocks: [
+        { index: 0, heading_path: [], quote_text: "Plan" },
+        { index: 1, heading_path: ["Plan"], quote_text: "Parent" },
+        { index: 2, heading_path: ["Plan"], quote_text: "Child A" },
+        { index: 3, heading_path: ["Plan"], quote_text: "Child B" }
+      ],
+      source: FIXTURE_DOCUMENT.source
+    };
+
+    render(
+      <MarkdownDocumentPanel
+        document={nestedListDoc}
+        onCopyText={vi.fn()}
+        onReplyToBlock={onReplyToBlock}
+      />
+    );
+
+    const nestedUl = screen
+      .getByTestId("markdown-document")
+      .querySelector("li > ul");
+    expect(nestedUl).not.toBeNull();
+
+    // Selecting across child list items with endpoints on the nested <ul> must not match the parent <li>.
+    selectNodes(nestedUl!, 0, nestedUl!, 2);
+    expect(
+      screen.queryByRole("button", { name: t("timeline.mediaDocumentReplyBlock") })
+    ).toBeNull();
+
+    // Selecting text inside Child A matches Child A cleanly.
+    const childA = screen.getByText("Child A");
+    selectNodes(childA.firstChild!, 0, childA.firstChild!, 7);
+    fireEvent.click(
+      screen.getByRole("button", { name: t("timeline.mediaDocumentReplyBlock") })
+    );
+    expect(onReplyToBlock).toHaveBeenLastCalledWith(
+      nestedListDoc.source,
+      nestedListDoc.blocks![2],
+      "> list.md — Plan\n> Child A\n\n"
+    );
+
+    // Selecting text inside Parent matches Parent cleanly.
+    const parentLi = nestedUl!.parentElement!;
+    selectNodes(parentLi.firstChild!, 0, parentLi.firstChild!, 6);
+    fireEvent.click(
+      screen.getByRole("button", { name: t("timeline.mediaDocumentReplyBlock") })
+    );
+    expect(onReplyToBlock).toHaveBeenLastCalledWith(
+      nestedListDoc.source,
+      nestedListDoc.blocks![1],
+      "> list.md — Plan\n> Parent\n\n"
+    );
+  });
+
+  it("omits data-md-block attributes in MESSAGE_DIALECT and card previews without markQuotableBlocks", () => {
+    const messageRender = render(
+      <div>
+        {renderFormattedBody(
+          FIXTURE_DOCUMENT.formatted,
+          [],
+          false,
+          vi.fn(),
+          [],
+          { revealed: new Set(), reveal: vi.fn() },
+          undefined
+        )}
+      </div>
+    );
+    expect(messageRender.container.querySelectorAll("[data-md-block]").length).toBe(0);
+    messageRender.unmount();
+
+    const parsed = parseMarkdownDocument(FIXTURE_DOCUMENT.formatted);
+    const previewRender = render(
+      <div>
+        {renderMarkdownDocument(parsed, FIXTURE_DOCUMENT.formatted, vi.fn(), {
+          maxBlocks: 4,
+          flattenLinks: true
+        })}
+      </div>
+    );
+    expect(previewRender.container.querySelectorAll("[data-md-block]").length).toBe(0);
+    previewRender.unmount();
+
+    const fullDocRender = render(
+      <div>
+        {renderMarkdownDocument(parsed, FIXTURE_DOCUMENT.formatted, vi.fn(), {
+          markQuotableBlocks: true
+        })}
+      </div>
+    );
+    expect(fullDocRender.container.querySelectorAll("[data-md-block]").length).toBe(8);
   });
 });

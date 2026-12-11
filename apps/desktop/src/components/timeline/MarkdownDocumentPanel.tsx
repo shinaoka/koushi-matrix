@@ -94,7 +94,11 @@ export function MarkdownDocumentPanel({
         );
       }
     }
-    setSelected({ block: match.block, topOffset });
+    setSelected((prev) =>
+      prev && prev.block.index === match.block.index && prev.topOffset === topOffset
+        ? prev
+        : { block: match.block, topOffset }
+    );
   }, [canReply, doc.blocks]);
 
   useEffect(() => {
@@ -109,8 +113,9 @@ export function MarkdownDocumentPanel({
     };
   }, [canReply, refreshSelection]);
 
+  const hasSelected = selected !== null;
   useEffect(() => {
-    if (!selected) {
+    if (!hasSelected) {
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
@@ -120,15 +125,22 @@ export function MarkdownDocumentPanel({
         !event.isComposing &&
         event.keyCode !== 229
       ) {
+        event.preventDefault();
+        const restoreFocus =
+          replyButtonRef.current !== null &&
+          document.activeElement === replyButtonRef.current;
         setSelected(null);
         window.getSelection()?.removeAllRanges();
+        if (restoreFocus) {
+          bodyRef.current?.focus({ preventScroll: true });
+        }
       }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [selected]);
+  }, [hasSelected]);
 
   const handleReplyClick = () => {
     if (!selected || !doc.source || !onReplyToBlock) {
@@ -172,6 +184,7 @@ export function MarkdownDocumentPanel({
       <div
         className="markdown-document-body message-body"
         ref={bodyRef}
+        tabIndex={-1}
         dir="auto"
         onMouseUp={refreshSelection}
         onKeyUp={refreshSelection}

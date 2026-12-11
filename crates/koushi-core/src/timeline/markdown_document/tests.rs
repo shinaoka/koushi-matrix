@@ -288,3 +288,49 @@ fn markdown_document_block_debug_redacts_document_content() {
     assert!(!debug.contains("Secret heading"), "{debug}");
     assert!(!debug.contains("Confidential paragraph"), "{debug}");
 }
+
+#[test]
+fn extracts_nested_and_loose_lists_and_scopes_blockquote_headings() {
+    let markdown = concat!(
+        "# Plan\n\n",
+        "- Parent\n",
+        "  - Child A\n",
+        "  - Child B\n\n",
+        "- Loose first\n\n",
+        "  Loose second\n\n",
+        "> ## Quoted heading\n",
+        ">\n",
+        "> Quoted body\n\n",
+        "After quote.\n",
+    );
+    let doc = render_markdown_document_model(markdown);
+    let summary: Vec<(usize, &[String], &str)> = doc
+        .blocks
+        .iter()
+        .map(|block| {
+            (
+                block.index,
+                block.heading_path.as_slice(),
+                block.quote_text.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (0, &[][..], "Plan"),
+            (1, &["Plan".to_owned()][..], "Parent"),
+            (2, &["Plan".to_owned()][..], "Child A"),
+            (3, &["Plan".to_owned()][..], "Child B"),
+            (4, &["Plan".to_owned()][..], "Loose first"),
+            (5, &["Plan".to_owned()][..], "Loose second"),
+            (6, &["Plan".to_owned()][..], "Quoted heading"),
+            (
+                7,
+                &["Plan".to_owned(), "Quoted heading".to_owned()][..],
+                "Quoted body"
+            ),
+            (8, &["Plan".to_owned()][..], "After quote."),
+        ]
+    );
+}

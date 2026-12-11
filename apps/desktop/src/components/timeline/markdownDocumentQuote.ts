@@ -64,11 +64,16 @@ function closestQuotableBlock(node: Node | null, bodyRoot: HTMLElement): HTMLEle
   }
   let current: Node | null = node.nodeType === Node.ELEMENT_NODE ? node : node.parentNode;
   while (current && current !== bodyRoot) {
-    if (
-      current instanceof HTMLElement &&
-      current.hasAttribute("data-md-block")
-    ) {
-      return current;
+    if (current instanceof HTMLElement) {
+      if (current.hasAttribute("data-md-block")) {
+        return current;
+      }
+      // A nested list inside a tight `li[data-md-block]` holds its own child
+      // blocks and is excluded from the parent `li`'s quote text; never walk
+      // out of `ul`/`ol` into an enclosing `li`.
+      if (current.tagName === "UL" || current.tagName === "OL") {
+        return null;
+      }
     }
     current = current.parentNode;
   }
@@ -98,6 +103,14 @@ export function resolveSelectedMarkdownBlock(
   const focusBlock = closestQuotableBlock(selection.focusNode, bodyRoot);
   if (!anchorBlock || anchorBlock !== focusBlock) {
     return null;
+  }
+  const range = selection.getRangeAt(0);
+  if (typeof range.intersectsNode === "function") {
+    for (const nested of anchorBlock.querySelectorAll("[data-md-block]")) {
+      if (range.intersectsNode(nested)) {
+        return null;
+      }
+    }
   }
   const rawIndex = anchorBlock.dataset.mdBlock;
   if (rawIndex === undefined) {

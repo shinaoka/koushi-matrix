@@ -275,7 +275,9 @@ fn collect_quotable_blocks(
                 }
                 continue;
             }
+            let saved_headings = heading_stack.clone();
             collect_quotable_blocks(node.children(), heading_stack, next_index, out);
+            *heading_stack = saved_headings;
             continue;
         }
 
@@ -293,7 +295,9 @@ fn collect_quotable_blocks(
                 }
                 continue;
             }
+            let saved_headings = heading_stack.clone();
             collect_quotable_blocks(node.children(), heading_stack, next_index, out);
+            *heading_stack = saved_headings;
             continue;
         }
 
