@@ -2418,6 +2418,7 @@ pub(crate) fn clear_session_views(state: &mut AppState) -> Vec<AppEffect> {
         state.account_management_capabilities != AccountManagementCapabilities::default();
     let had_account_notifications =
         state.account_notifications != crate::state::AccountNotificationsState::default();
+    let had_saved_messages = state.saved_messages != crate::state::SavedMessagesState::default();
     let had_contact_security =
         state.contact_security != crate::state::ContactSecurityState::default();
     let had_sender_device_advisories =
@@ -2486,6 +2487,7 @@ pub(crate) fn clear_session_views(state: &mut AppState) -> Vec<AppEffect> {
     state.account_management = AccountManagementState::Idle;
     state.account_management_capabilities = AccountManagementCapabilities::default();
     state.account_notifications = Default::default();
+    state.saved_messages = Default::default();
     state.contact_security = Default::default();
     state.sender_device_advisories = Default::default();
     state.soft_logout_reauth = SoftLogoutReauthState::Idle;
@@ -2539,6 +2541,9 @@ pub(crate) fn clear_session_views(state: &mut AppState) -> Vec<AppEffect> {
     }
     if had_account_notifications {
         effects.push(AppEffect::EmitUiEvent(UiEvent::AccountNotificationsChanged));
+    }
+    if had_saved_messages {
+        effects.push(AppEffect::EmitUiEvent(UiEvent::SavedMessagesChanged));
     }
     if had_contact_security {
         effects.push(AppEffect::EmitUiEvent(UiEvent::ContactSecurityChanged));

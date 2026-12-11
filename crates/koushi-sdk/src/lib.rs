@@ -43,6 +43,7 @@ mod room_operations;
 
 mod retention;
 mod room_projection;
+mod saved_messages;
 
 mod space_children;
 
@@ -130,6 +131,11 @@ pub use e2ee::import_room_keys_from_file;
 
 #[cfg(not(target_family = "wasm"))]
 pub use e2ee::{MigratedRoomKeysSummary, import_migrated_room_keys};
+
+pub use saved_messages::{
+    SAVED_MESSAGES_ACCOUNT_DATA_TYPE, get_saved_messages, save_message, set_saved_messages,
+    unsave_message,
+};
 
 pub use profile::{
     MatrixIgnoredUserListError, MatrixIgnoredUserListFailureKind, MatrixLocalUserAliases,

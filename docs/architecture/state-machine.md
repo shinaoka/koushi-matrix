@@ -8182,3 +8182,103 @@ a push without a harness-side receipt may advance a cursor, is **undecided**. It
 waits for the four harness verifications (#2126, #2127, #2128, #2129), because a
 harness that cannot tell a plugin that the agent received an event constrains the
 rule. Decided in #2132. Until then, no code may assume a push advances a cursor.
+
+## Saved Messages (#60)
+
+Personal saved messages (bookmarks) are Rust-owned account state persisted in
+Matrix private global `account_data` under event type
+`app.koushi.saved_messages`. The persisted payload stores only
+`{ "items": [{ "room_id", "event_id", "ts" }] }` — Matrix room/event IDs and
+save timestamps in Unix epoch milliseconds. Message bodies, snippets, senders,
+room names, and any decrypted or plaintext-derived content never enter the
+event payload, `Debug` output, diagnostics, or QA tokens/artifacts.
+
+`AppState.saved_messages` (`SavedMessagesState`) tracks the authoritative
+bookmark list (`items`, keyed by `(room_id, event_id)` and canonically ordered
+newest save first — `ts` descending, then `room_id` ascending, then `event_id`
+ascending), the independent load lifecycle (`load: SavedMessagesLoadState`),
+and the mutation lifecycle (`operation: SavedMessagesOperationState`).
+
+### Load lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Loaded: SavedMessagesHydrated [Ready]
+    Idle --> Loading: SavedMessagesLoadRequested(request_id) [Ready]
+    Loaded --> Loaded: SavedMessagesHydrated [Ready]
+    Loaded --> Loading: SavedMessagesLoadRequested(request_id) [Ready]
+    Failed --> Loaded: SavedMessagesHydrated [Ready]
+    Failed --> Loading: SavedMessagesLoadRequested(request_id) [Ready]
+    Loading --> Loading: SavedMessagesLoadRequested(newer_request_id) [Ready]
+    Loading --> Loading: SavedMessagesHydrated ignored while Loading
+    Loading --> Loading: stale SavedMessagesLoaded or SavedMessagesLoadFailed ignored
+    Loading --> Loaded: SavedMessagesLoaded(matching request_id) [Ready]
+    Loading --> Failed: SavedMessagesLoadFailed(matching request_id) [preserves last items]
+    Idle --> Idle: LogoutRequested / clear_session_views
+    Loading --> Idle: LogoutRequested / clear_session_views
+    Loaded --> Idle: LogoutRequested / clear_session_views
+    Failed --> Idle: LogoutRequested / clear_session_views
+```
+
+### Save / Unsave lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Working: SavedMessageSaveRequested or SavedMessageUnsaveRequested [Ready + valid IDs]
+    Idle --> Failed: SavedMessageSaveRequested or SavedMessageUnsaveRequested [Ready + invalid room_id/event_id]
+    Succeeded --> Working: SavedMessageSaveRequested or SavedMessageUnsaveRequested [Ready + valid IDs]
+    Succeeded --> Failed: SavedMessageSaveRequested or SavedMessageUnsaveRequested [Ready + invalid room_id/event_id]
+    Failed --> Working: SavedMessageSaveRequested or SavedMessageUnsaveRequested [Ready + valid IDs]
+    Failed --> Failed: SavedMessageSaveRequested or SavedMessageUnsaveRequested [Ready + invalid room_id/event_id]
+    Working --> Working: newer Save/Unsave request [Ready + valid IDs]
+    Working --> Working: stale or wrong-operation Succeeded/Failed ignored
+    Working --> Succeeded: SavedMessageOperationSucceeded(matching request_id + operation) [Ready]
+    Working --> Failed: SavedMessageOperationFailed(matching request_id + operation) [optional server reconcile]
+    Idle --> Idle: LogoutRequested / clear_session_views
+    Working --> Idle: LogoutRequested / clear_session_views
+    Succeeded --> Idle: LogoutRequested / clear_session_views
+    Failed --> Idle: LogoutRequested / clear_session_views
+```
+
+- **Session guard:** `SavedMessagesHydrated`, `SavedMessagesLoadRequested`,
+  `SavedMessagesLoaded`, `SavedMessageSaveRequested`,
+  `SavedMessageUnsaveRequested`, and `SavedMessageOperationSucceeded` require a
+  `Ready` session. `AccountCommand::SavedMessages` is gated on a `Ready`
+  session in `command_policy` and emits `CoreFailure::SessionRequired`
+  otherwise. Logout and `clear_session_views` reset `AppState.saved_messages`
+  to `SavedMessagesState::default()` and emit `UiEvent::SavedMessagesChanged`
+  if it was non-default.
+- **Session-start hydration:** `AccountActor` reads `app.koushi.saved_messages`
+  during session-start account hydration and dispatches
+  `AppAction::SavedMessagesHydrated`. Hydration is ignored while an explicit
+  `SavedMessagesLoadState::Loading` request is in flight so it cannot clobber
+  a fresher explicit `List` request.
+- **Input validation guard:** `room_id` must start with `!` (length > 1, no
+  whitespace/control chars) and `event_id` must start with `$` (length > 1, no
+  whitespace/control chars). Invalid inputs settle immediately in the reducer
+  to `SavedMessagesOperationState::Failed { failure_kind: InvalidRoomId | InvalidEventId }`
+  without mutating `items`, and `AppActor` emits
+  `CoreEvent::OperationFailed { failure: CoreFailure::SavedMessagesOperationFailed { kind } }`
+  without routing a network request.
+- **No optimistic mutation & read-modify-write authority:** Valid `Save` /
+  `Unsave` requests enter `Working` without mutating `items`. `AccountActor`
+  fetches the latest `app.koushi.saved_messages` from the homeserver before
+  applying the change so out-of-band updates from other devices are preserved.
+- **Idempotent duplicate save:** Saving a `(room_id, event_id)` already present
+  in the authoritative account data performs no write, preserves the existing
+  entry and its original `ts`, and settles as `Succeeded` +
+  `AccountEvent::SavedMessagesUpdated`.
+- **Unsave of a non-saved item:** Unsaving a `(room_id, event_id)` absent from
+  the authoritative account data performs no write, reconciles local `items`
+  with the fresh server list, settles as
+  `Failed { failure_kind: SavedMessagesFailureKind::NotSaved }`, and emits
+  `CoreEvent::OperationFailed { failure: CoreFailure::SavedMessagesOperationFailed { kind: NotSaved } }`.
+- **Stale/duplicate completions & load failures:** Completions whose
+  `request_id` (or `operation` for mutations) does not match the active
+  `Loading` / `Working` state are ignored. A failed load preserves the last
+  confirmed `items`. All settled lists pass through `normalize_saved_messages`,
+  which drops malformed entries, deduplicates by `(room_id, event_id)` keeping
+  the highest `ts`, and sorts newest save first with deterministic
+  `(room_id, event_id)` tie-breaking.

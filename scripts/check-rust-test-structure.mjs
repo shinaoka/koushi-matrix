@@ -1382,6 +1382,7 @@ const sdkLibrarySourcePaths = [
   "src/retention.rs",
   "src/room_operations.rs",
   "src/room_projection.rs",
+  "src/saved_messages.rs",
   "src/search.rs",
   "src/sliding_sync_discovery.rs",
   "src/space_children.rs",

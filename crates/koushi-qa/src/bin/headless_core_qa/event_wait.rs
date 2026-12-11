@@ -1459,6 +1459,7 @@ pub(super) async fn wait_for_operation_failed<S: QaEventSource + ?Sized>(
                     | AccountEvent::ProfileUpdated { request_id: id, .. }
                     | AccountEvent::AvatarThumbnailDownloaded { request_id: id, .. }
                     | AccountEvent::ReportCompleted { request_id: id, .. }
+                    | AccountEvent::SavedMessagesUpdated { request_id: id, .. }
                     | AccountEvent::LoggedOut { request_id: id, .. }
                     | AccountEvent::AccountSwitched { request_id: id, .. } => *id == request_id,
                     AccountEvent::OidcAuthorizationCreated { .. }
@@ -1515,6 +1516,7 @@ pub(super) async fn wait_for_operation_failed_and_signed_out<S: QaSnapshotEventS
                     | AccountEvent::ProfileUpdated { request_id: id, .. }
                     | AccountEvent::AvatarThumbnailDownloaded { request_id: id, .. }
                     | AccountEvent::ReportCompleted { request_id: id, .. }
+                    | AccountEvent::SavedMessagesUpdated { request_id: id, .. }
                     | AccountEvent::LoggedOut { request_id: id, .. }
                     | AccountEvent::AccountSwitched { request_id: id, .. } => *id == request_id,
                     AccountEvent::OidcAuthorizationCreated { .. }

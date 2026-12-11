@@ -62,6 +62,9 @@ async fn account_hydration_actions_from_session(
     if let Some(action) = local_user_aliases_action_from_session(session).await {
         actions.push(action);
     }
+    if let Some(action) = saved_messages_action_from_session(session).await {
+        actions.push(action);
+    }
     if let Some(action) = ignored_user_ids_action_from_session(session).await {
         if let AppAction::IgnoredUsersLoaded { ref user_ids } = action {
             ignored_user_ids = Some(user_ids.clone());
@@ -97,6 +100,17 @@ async fn local_user_aliases_action_from_session(
     .map(|aliases| AppAction::LocalUserAliasesLoaded {
         aliases: aliases.aliases,
     })
+}
+
+async fn saved_messages_action_from_session(session: &MatrixClientSession) -> Option<AppAction> {
+    crate::executor::timeout(
+        ACCOUNT_HYDRATION_TIMEOUT,
+        koushi_sdk::get_saved_messages(session),
+    )
+    .await
+    .ok()?
+    .ok()
+    .map(|saved| AppAction::SavedMessagesHydrated { items: saved.items })
 }
 
 async fn ignored_user_ids_action_from_session(session: &MatrixClientSession) -> Option<AppAction> {

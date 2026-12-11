@@ -4,7 +4,7 @@
 //! storing `{ room_id, event_id, ts }` references only — never message bodies,
 //! snippets, senders, room names, or any decrypted/plaintext-derived content.
 
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
@@ -142,30 +142,107 @@ impl fmt::Debug for SavedMessagesState {
     }
 }
 
+fn is_valid_matrix_id(value: &str, sigil: char) -> bool {
+    value.starts_with(sigil)
+        && value.len() > sigil.len_utf8()
+        && !value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+}
+
+/// Validate that `(room_id, event_id)` is a syntactically valid Matrix target
+/// before admitting a save/unsave operation.
 pub fn validate_saved_message_target(
-    _room_id: &str,
-    _event_id: &str,
+    room_id: &str,
+    event_id: &str,
 ) -> Result<(), SavedMessagesFailureKind> {
+    if !is_valid_matrix_id(room_id, '!') {
+        return Err(SavedMessagesFailureKind::InvalidRoomId);
+    }
+    if !is_valid_matrix_id(event_id, '$') {
+        return Err(SavedMessagesFailureKind::InvalidEventId);
+    }
     Ok(())
 }
 
+/// Canonicalize saved messages: drop malformed entries, deduplicate by
+/// `(room_id, event_id)` keeping the newest `ts`, and sort newest-save-first
+/// with deterministic `(room_id, event_id)` tie-breaking.
 pub fn normalize_saved_messages(items: Vec<SavedMessageItem>) -> Vec<SavedMessageItem> {
-    items
+    let mut by_key: BTreeMap<(String, String), u64> = BTreeMap::new();
+    for item in items {
+        if validate_saved_message_target(&item.room_id, &item.event_id).is_err() {
+            continue;
+        }
+        let key = (item.room_id, item.event_id);
+        by_key
+            .entry(key)
+            .and_modify(|existing_ts| {
+                if item.ts > *existing_ts {
+                    *existing_ts = item.ts;
+                }
+            })
+            .or_insert(item.ts);
+    }
+
+    let mut normalized: Vec<SavedMessageItem> = by_key
+        .into_iter()
+        .map(|((room_id, event_id), ts)| SavedMessageItem {
+            room_id,
+            event_id,
+            ts,
+        })
+        .collect();
+    normalized.sort_by(|a, b| {
+        b.ts.cmp(&a.ts)
+            .then_with(|| a.room_id.cmp(&b.room_id))
+            .then_with(|| a.event_id.cmp(&b.event_id))
+    });
+    normalized
 }
 
+/// Apply a save operation against an existing list.
+///
+/// Duplicate saves for the same `(room_id, event_id)` are idempotent: they
+/// preserve the original timestamp and return `changed = false` so callers can
+/// avoid redundant account-data writes.
 pub fn apply_save_to_saved_messages(
     items: Vec<SavedMessageItem>,
-    _room_id: &str,
-    _event_id: &str,
-    _ts: u64,
+    room_id: &str,
+    event_id: &str,
+    ts: u64,
 ) -> Result<(Vec<SavedMessageItem>, bool), SavedMessagesFailureKind> {
-    Ok((items, false))
+    validate_saved_message_target(room_id, event_id)?;
+    let mut normalized = normalize_saved_messages(items);
+    if normalized
+        .iter()
+        .any(|item| item.room_id == room_id && item.event_id == event_id)
+    {
+        return Ok((normalized, false));
+    }
+    normalized.push(SavedMessageItem {
+        room_id: room_id.to_owned(),
+        event_id: event_id.to_owned(),
+        ts,
+    });
+    Ok((normalize_saved_messages(normalized), true))
 }
 
+/// Apply an unsave operation against an existing list.
+///
+/// Unsaving an item that is not currently saved returns
+/// `Err(SavedMessagesFailureKind::NotSaved)`.
 pub fn apply_unsave_to_saved_messages(
     items: Vec<SavedMessageItem>,
-    _room_id: &str,
-    _event_id: &str,
+    room_id: &str,
+    event_id: &str,
 ) -> Result<Vec<SavedMessageItem>, SavedMessagesFailureKind> {
-    Ok(items)
+    validate_saved_message_target(room_id, event_id)?;
+    let mut normalized = normalize_saved_messages(items);
+    let before = normalized.len();
+    normalized.retain(|item| !(item.room_id == room_id && item.event_id == event_id));
+    if normalized.len() == before {
+        return Err(SavedMessagesFailureKind::NotSaved);
+    }
+    Ok(normalized)
 }

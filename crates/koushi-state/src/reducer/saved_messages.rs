@@ -1,70 +1,182 @@
 //! Reducer for personal saved messages (#60).
+//!
+//! State-machine contract: docs/architecture/state-machine.md,
+//! "Saved Messages". Loads are read-only; save/unsave mutations do not mutate
+//! `items` optimistically — every completion reconciles from the authoritative
+//! account-data read/write returned by `AccountActor`.
 
 use crate::{
-    effect::AppEffect,
-    state::{AppState, SavedMessageItem, SavedMessagesFailureKind, SavedMessagesOperation},
+    effect::{AppEffect, UiEvent},
+    state::{
+        AppState, SavedMessageItem, SavedMessagesFailureKind, SavedMessagesLoadState,
+        SavedMessagesOperation, SavedMessagesOperationState, normalize_saved_messages,
+        validate_saved_message_target,
+    },
 };
 
-pub(crate) fn handle_hydrated(
-    _state: &mut AppState,
-    _items: Vec<SavedMessageItem>,
-) -> Vec<AppEffect> {
-    Vec::new()
+use super::is_session_ready;
+
+fn changed() -> Vec<AppEffect> {
+    vec![AppEffect::EmitUiEvent(UiEvent::SavedMessagesChanged)]
 }
 
-pub(crate) fn handle_load_requested(_state: &mut AppState, _request_id: u64) -> Vec<AppEffect> {
-    Vec::new()
+pub(crate) fn handle_hydrated(
+    state: &mut AppState,
+    items: Vec<SavedMessageItem>,
+) -> Vec<AppEffect> {
+    if !is_session_ready(state)
+        || matches!(
+            state.saved_messages.load,
+            SavedMessagesLoadState::Loading { .. }
+        )
+    {
+        return Vec::new();
+    }
+    state.saved_messages.items = normalize_saved_messages(items);
+    state.saved_messages.load = SavedMessagesLoadState::Loaded;
+    changed()
+}
+
+pub(crate) fn handle_load_requested(state: &mut AppState, request_id: u64) -> Vec<AppEffect> {
+    if !is_session_ready(state) {
+        return Vec::new();
+    }
+    state.saved_messages.load = SavedMessagesLoadState::Loading { request_id };
+    changed()
 }
 
 pub(crate) fn handle_loaded(
-    _state: &mut AppState,
-    _request_id: u64,
-    _items: Vec<SavedMessageItem>,
+    state: &mut AppState,
+    request_id: u64,
+    items: Vec<SavedMessageItem>,
 ) -> Vec<AppEffect> {
-    Vec::new()
+    if !is_session_ready(state)
+        || state.saved_messages.load != (SavedMessagesLoadState::Loading { request_id })
+    {
+        return Vec::new();
+    }
+    state.saved_messages.items = normalize_saved_messages(items);
+    state.saved_messages.load = SavedMessagesLoadState::Loaded;
+    changed()
 }
 
 pub(crate) fn handle_load_failed(
-    _state: &mut AppState,
-    _request_id: u64,
-    _failure_kind: SavedMessagesFailureKind,
+    state: &mut AppState,
+    request_id: u64,
+    failure_kind: SavedMessagesFailureKind,
 ) -> Vec<AppEffect> {
-    Vec::new()
+    if state.saved_messages.load != (SavedMessagesLoadState::Loading { request_id }) {
+        return Vec::new();
+    }
+    state.saved_messages.load = SavedMessagesLoadState::Failed {
+        request_id,
+        failure_kind,
+    };
+    changed()
 }
 
 pub(crate) fn handle_save_requested(
-    _state: &mut AppState,
-    _request_id: u64,
-    _room_id: String,
-    _event_id: String,
+    state: &mut AppState,
+    request_id: u64,
+    room_id: String,
+    event_id: String,
 ) -> Vec<AppEffect> {
-    Vec::new()
+    handle_mutation_requested(
+        state,
+        request_id,
+        SavedMessagesOperation::Save,
+        &room_id,
+        &event_id,
+    )
 }
 
 pub(crate) fn handle_unsave_requested(
-    _state: &mut AppState,
-    _request_id: u64,
-    _room_id: String,
-    _event_id: String,
+    state: &mut AppState,
+    request_id: u64,
+    room_id: String,
+    event_id: String,
 ) -> Vec<AppEffect> {
-    Vec::new()
+    handle_mutation_requested(
+        state,
+        request_id,
+        SavedMessagesOperation::Unsave,
+        &room_id,
+        &event_id,
+    )
+}
+
+fn handle_mutation_requested(
+    state: &mut AppState,
+    request_id: u64,
+    operation: SavedMessagesOperation,
+    room_id: &str,
+    event_id: &str,
+) -> Vec<AppEffect> {
+    if !is_session_ready(state) {
+        return Vec::new();
+    }
+    if let Err(failure_kind) = validate_saved_message_target(room_id, event_id) {
+        state.saved_messages.operation = SavedMessagesOperationState::Failed {
+            request_id,
+            operation,
+            failure_kind,
+        };
+        return changed();
+    }
+    state.saved_messages.operation = SavedMessagesOperationState::Working {
+        request_id,
+        operation,
+    };
+    changed()
 }
 
 pub(crate) fn handle_operation_succeeded(
-    _state: &mut AppState,
-    _request_id: u64,
-    _operation: SavedMessagesOperation,
-    _items: Vec<SavedMessageItem>,
+    state: &mut AppState,
+    request_id: u64,
+    operation: SavedMessagesOperation,
+    items: Vec<SavedMessageItem>,
 ) -> Vec<AppEffect> {
-    Vec::new()
+    if !is_session_ready(state)
+        || state.saved_messages.operation
+            != (SavedMessagesOperationState::Working {
+                request_id,
+                operation,
+            })
+    {
+        return Vec::new();
+    }
+    state.saved_messages.items = normalize_saved_messages(items);
+    state.saved_messages.load = SavedMessagesLoadState::Loaded;
+    state.saved_messages.operation = SavedMessagesOperationState::Succeeded {
+        request_id,
+        operation,
+    };
+    changed()
 }
 
 pub(crate) fn handle_operation_failed(
-    _state: &mut AppState,
-    _request_id: u64,
-    _operation: SavedMessagesOperation,
-    _failure_kind: SavedMessagesFailureKind,
-    _items: Option<Vec<SavedMessageItem>>,
+    state: &mut AppState,
+    request_id: u64,
+    operation: SavedMessagesOperation,
+    failure_kind: SavedMessagesFailureKind,
+    items: Option<Vec<SavedMessageItem>>,
 ) -> Vec<AppEffect> {
-    Vec::new()
+    if state.saved_messages.operation
+        != (SavedMessagesOperationState::Working {
+            request_id,
+            operation,
+        })
+    {
+        return Vec::new();
+    }
+    if let Some(items) = items {
+        state.saved_messages.items = normalize_saved_messages(items);
+        state.saved_messages.load = SavedMessagesLoadState::Loaded;
+    }
+    state.saved_messages.operation = SavedMessagesOperationState::Failed {
+        request_id,
+        operation,
+        failure_kind,
+    };
+    changed()
 }

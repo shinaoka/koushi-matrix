@@ -172,6 +172,39 @@ impl fmt::Debug for SecureBackupPassphraseChangeRequest {
     }
 }
 
+/// Personal saved-messages / bookmark requests (`app.koushi.saved_messages`, #60).
+///
+/// Carries only Matrix `(room_id, event_id)` targets; both are redacted in `Debug`.
+#[derive(Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SavedMessagesRequest {
+    /// Read-only refresh of `app.koushi.saved_messages` from the homeserver.
+    List,
+    /// Save a message reference by `(room_id, event_id)`. Duplicate save is idempotent.
+    Save { room_id: String, event_id: String },
+    /// Remove a saved message reference by `(room_id, event_id)`.
+    /// Fails with `SavedMessagesFailureKind::NotSaved` when the item is not saved.
+    Unsave { room_id: String, event_id: String },
+}
+
+impl fmt::Debug for SavedMessagesRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::List => formatter.write_str("List"),
+            Self::Save { .. } => formatter
+                .debug_struct("Save")
+                .field("room_id", &"RoomId(..)")
+                .field("event_id", &"EventId(..)")
+                .finish(),
+            Self::Unsave { .. } => formatter
+                .debug_struct("Unsave")
+                .field("room_id", &"RoomId(..)")
+                .field("event_id", &"EventId(..)")
+                .finish(),
+        }
+    }
+}
+
 /// Account notification settings requests (#981).
 ///
 /// `RequestEmailToken` carries the address being verified and
@@ -402,6 +435,10 @@ pub enum AccountCommand {
     AccountNotifications {
         request_id: RequestId,
         request: AccountNotificationsRequest,
+    },
+    SavedMessages {
+        request_id: RequestId,
+        request: SavedMessagesRequest,
     },
     ContactSecurity {
         request_id: RequestId,
@@ -740,6 +777,14 @@ impl fmt::Debug for AccountCommand {
                 request,
             } => formatter
                 .debug_struct("AccountNotifications")
+                .field("request_id", request_id)
+                .field("request", request)
+                .finish(),
+            Self::SavedMessages {
+                request_id,
+                request,
+            } => formatter
+                .debug_struct("SavedMessages")
                 .field("request_id", request_id)
                 .field("request", request)
                 .finish(),
@@ -1177,5 +1222,51 @@ mod tests {
         let debug = format!("{submit:?}");
         assert!(debug.contains("AuthSecret(..)"), "{debug}");
         assert!(!debug.contains("private-cleanup-password"), "{debug}");
+    }
+
+    #[test]
+    fn saved_messages_commands_and_events_redact_room_and_event_ids() {
+        let save = CoreCommand::Account(AccountCommand::SavedMessages {
+            request_id: fake_rid(51),
+            request: SavedMessagesRequest::Save {
+                room_id: "!private-room:example.invalid".to_owned(),
+                event_id: "$private-event:example.invalid".to_owned(),
+            },
+        });
+        let unsave = CoreCommand::Account(AccountCommand::SavedMessages {
+            request_id: fake_rid(52),
+            request: SavedMessagesRequest::Unsave {
+                room_id: "!private-room:example.invalid".to_owned(),
+                event_id: "$private-event:example.invalid".to_owned(),
+            },
+        });
+        let list = CoreCommand::Account(AccountCommand::SavedMessages {
+            request_id: fake_rid(53),
+            request: SavedMessagesRequest::List,
+        });
+        let updated = crate::event::AccountEvent::SavedMessagesUpdated {
+            request_id: fake_rid(51),
+            account_key: AccountKey("@private-user:example.invalid".to_owned()),
+            items: vec![koushi_state::SavedMessageItem {
+                room_id: "!private-room:example.invalid".to_owned(),
+                event_id: "$private-event:example.invalid".to_owned(),
+                ts: 1_700_000_000_000,
+            }],
+        };
+
+        assert_eq!(save.request_id(), fake_rid(51));
+        assert_eq!(unsave.request_id(), fake_rid(52));
+        assert_eq!(list.request_id(), fake_rid(53));
+
+        for debug in [
+            format!("{save:?}"),
+            format!("{unsave:?}"),
+            format!("{list:?}"),
+            format!("{updated:?}"),
+        ] {
+            assert!(!debug.contains("!private-room:example.invalid"), "{debug}");
+            assert!(!debug.contains("$private-event:example.invalid"), "{debug}");
+            assert!(!debug.contains("@private-user:example.invalid"), "{debug}");
+        }
     }
 }

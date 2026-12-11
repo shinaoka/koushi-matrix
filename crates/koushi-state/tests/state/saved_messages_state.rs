@@ -40,7 +40,10 @@ fn save_unsave_and_list_happy_path() {
 
     // Load initially empty list.
     assert_eq!(
-        reduce(&mut state, AppAction::SavedMessagesLoadRequested { request_id: 1 }),
+        reduce(
+            &mut state,
+            AppAction::SavedMessagesLoadRequested { request_id: 1 }
+        ),
         vec![AppEffect::EmitUiEvent(UiEvent::SavedMessagesChanged)]
     );
     assert_eq!(
@@ -102,7 +105,7 @@ fn save_unsave_and_list_happy_path() {
         }
     );
     assert!(state.saved_messages.is_saved(ROOM_A, EVENT_1));
-    assert_eq!(state.saved_messages.list(), &[saved_1.clone()]);
+    assert_eq!(state.saved_messages.list(), std::slice::from_ref(&saved_1));
 
     // Unsave message.
     assert_eq!(
@@ -163,7 +166,10 @@ fn ordering_is_newest_save_first_with_deterministic_tie_break() {
     // Reducer also enforces canonical ordering on load / hydration.
     let mut state = ready_state();
     assert_eq!(
-        reduce(&mut state, AppAction::SavedMessagesHydrated { items: unsorted }),
+        reduce(
+            &mut state,
+            AppAction::SavedMessagesHydrated { items: unsorted }
+        ),
         vec![AppEffect::EmitUiEvent(UiEvent::SavedMessagesChanged)]
     );
     assert_eq!(state.saved_messages.list(), normalized.as_slice());

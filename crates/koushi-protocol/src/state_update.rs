@@ -95,6 +95,7 @@ pub struct StateDeltaChangedSlices {
     pub account_management: Option<AccountManagementState>,
     pub account_management_capabilities: Option<AccountManagementCapabilities>,
     pub account_notifications: Option<koushi_state::AccountNotificationsState>,
+    pub saved_messages: Option<koushi_state::SavedMessagesState>,
     pub contact_security: Option<koushi_state::ContactSecurityState>,
     pub sender_device_advisories: Option<koushi_state::SenderDeviceAdvisoriesState>,
     pub soft_logout_reauth: Option<SoftLogoutReauthState>,
@@ -221,6 +222,7 @@ impl StateDeltaChangedSlices {
             account_management,
             account_management_capabilities,
             account_notifications,
+            saved_messages,
             contact_security,
             sender_device_advisories,
             soft_logout_reauth,
@@ -307,6 +309,7 @@ impl StateDeltaChangedSlices {
                 account_management_capabilities.is_some(),
             ),
             ("account_notifications", account_notifications.is_some()),
+            ("saved_messages", saved_messages.is_some()),
             ("contact_security", contact_security.is_some()),
             (
                 "sender_device_advisories",

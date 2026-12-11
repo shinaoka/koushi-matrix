@@ -95,6 +95,12 @@ pub enum AccountEvent {
         request_id: RequestId,
         kind: ReportKind,
     },
+    /// Personal saved messages updated after list, save, or unsave (#60).
+    SavedMessagesUpdated {
+        request_id: RequestId,
+        account_key: AccountKey,
+        items: Vec<koushi_state::SavedMessageItem>,
+    },
 }
 impl fmt::Debug for AccountEvent {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -195,6 +201,16 @@ impl fmt::Debug for AccountEvent {
                 .debug_struct("ReportCompleted")
                 .field("request_id", request_id)
                 .field("kind", kind)
+                .finish(),
+            Self::SavedMessagesUpdated {
+                request_id,
+                account_key,
+                items,
+            } => formatter
+                .debug_struct("SavedMessagesUpdated")
+                .field("request_id", request_id)
+                .field("account_key", account_key)
+                .field("item_count", &items.len())
                 .finish(),
         }
     }
