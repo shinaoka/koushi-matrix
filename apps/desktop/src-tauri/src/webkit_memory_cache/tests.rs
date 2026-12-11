@@ -559,3 +559,103 @@ fn qa_interval_override_parses_positive_seconds_only() {
     assert_eq!(qa_interval_override_from_value(Some("abc")), None);
     assert_eq!(qa_interval_override_from_value(None), None);
 }
+
+#[test]
+fn dropped_dispatch_closure_resolves_to_webview_unavailable_instead_of_hanging() {
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+
+    // Case 1: dispatch accepts the closure (Ok) and immediately drops it without
+    // running it (e.g. run_on_main_thread or with_webview drops its closure).
+    let mut dropped_immediately = Box::pin(dispatch_clear_with_channel(|_slot| Ok::<(), ()>(())));
+    assert_eq!(
+        dropped_immediately.as_mut().poll(&mut cx),
+        Poll::Ready(ClearOutcome::WebviewUnavailable),
+        "dropping the dispatch slot without completing must resolve immediately to WebviewUnavailable"
+    );
+
+    // Case 2: dispatch retains the slot (simulating a WebKit completion handler)
+    // and later releases it without invoking it.
+    let retained_slot: Arc<Mutex<Option<ClearOutcomeSlot>>> = Arc::new(Mutex::new(None));
+    let retained_for_dispatch = Arc::clone(&retained_slot);
+    let mut dropped_later = Box::pin(dispatch_clear_with_channel(move |slot| {
+        *retained_for_dispatch.lock().expect("retained slot mutex") = Some(slot);
+        Ok::<(), ()>(())
+    }));
+    assert_eq!(
+        dropped_later.as_mut().poll(&mut cx),
+        Poll::Pending,
+        "future stays pending while completion handler still holds the slot"
+    );
+    retained_slot.lock().expect("retained slot mutex").take();
+    assert_eq!(
+        dropped_later.as_mut().poll(&mut cx),
+        Poll::Ready(ClearOutcome::WebviewUnavailable),
+        "releasing the completion handler without calling it must resolve to WebviewUnavailable"
+    );
+
+    // Case 3: dispatch returns Err -> DispatchFailed.
+    let mut failed_dispatch = Box::pin(dispatch_clear_with_channel(|_slot| Err::<(), ()>(())));
+    assert_eq!(
+        failed_dispatch.as_mut().poll(&mut cx),
+        Poll::Ready(ClearOutcome::DispatchFailed)
+    );
+
+    // Case 4: completion handler completes normally -> Completed.
+    let mut completed = Box::pin(dispatch_clear_with_channel(|slot| {
+        complete_clear(&slot, ClearOutcome::Completed);
+        Ok::<(), ()>(())
+    }));
+    assert_eq!(
+        completed.as_mut().poll(&mut cx),
+        Poll::Ready(ClearOutcome::Completed)
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn shutdown_ends_scheduler_promptly_while_clear_is_in_flight() {
+    let t0 = 1_700_000_000_000_u64;
+    let clock = SharedFakeClock::new(t0);
+    let clearer = RecordingClearer::new(Arc::clone(&clock));
+    let in_flight_gate = clearer.push_manual_gate();
+    let diagnostics = Arc::new(Mutex::new(Vec::<DiagnosticEvent>::new()));
+    let diag_sink = Arc::clone(&diagnostics);
+
+    let (_settings_tx, settings_rx) = watch::channel(default_enabled_settings(true));
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let task = tokio::spawn(run_scheduler(
+        settings_rx,
+        shutdown_rx,
+        CLEAR_INTERVAL,
+        Arc::clone(&clock),
+        Arc::clone(&clearer),
+        move |event| diag_sink.lock().expect("diag mutex").push(event),
+    ));
+
+    settle_scheduler().await;
+
+    // Trigger a clear that remains blocked on `in_flight_gate`.
+    clock.advance(Duration::from_secs(3600));
+    settle_scheduler().await;
+    assert_eq!(clearer.calls().len(), 1);
+    assert_eq!(clearer.in_flight_now.load(Ordering::SeqCst), 1);
+    assert!(!in_flight_gate.is_closed());
+    assert!(diagnostics.lock().unwrap().is_empty());
+
+    // Signal shutdown without releasing `in_flight_gate`: scheduler must exit
+    // promptly and drop the in-flight clear future and pending timer.
+    let _ = shutdown_tx.send(true);
+    settle_scheduler().await;
+    assert!(
+        task.is_finished(),
+        "shutdown must end run_scheduler promptly while a clear is in flight"
+    );
+    task.await.unwrap();
+    assert!(
+        in_flight_gate.is_closed(),
+        "in-flight clear future must be dropped when run_scheduler exits on shutdown"
+    );
+    assert_eq!(clock.active_timer_count(), 0);
+    assert!(diagnostics.lock().unwrap().is_empty());
+}

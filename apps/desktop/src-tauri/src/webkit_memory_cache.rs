@@ -32,7 +32,7 @@ pub(crate) const WK_WEBSITE_DATA_TYPE_MEMORY_CACHE: &str = "WKWebsiteDataTypeMem
 
 const SELECTED_DATA_TYPES: &[&str] = &[WK_WEBSITE_DATA_TYPE_MEMORY_CACHE];
 
-#[cfg(any(debug_assertions, test))]
+#[cfg(debug_assertions)]
 const QA_INTERVAL_SECS_ENV: &str = "KOUSHI_QA_WEBKIT_MEMORY_CACHE_INTERVAL_SECS";
 
 #[cfg(debug_assertions)]
@@ -113,6 +113,26 @@ fn native_memory_cache_data_types(requested: &[&str]) -> Option<Retained<NSSet<N
     Some(NSSet::setWithObject(memory_cache))
 }
 
+type ClearOutcomeSlot = Arc<Mutex<Option<tokio::sync::oneshot::Sender<ClearOutcome>>>>;
+
+fn complete_clear(slot: &ClearOutcomeSlot, outcome: ClearOutcome) {
+    if let Some(tx) = slot.lock().ok().and_then(|mut guard| guard.take()) {
+        let _ = tx.send(outcome);
+    }
+}
+
+async fn dispatch_clear_with_channel<D, E>(dispatch: D) -> ClearOutcome
+where
+    D: FnOnce(ClearOutcomeSlot) -> Result<(), E>,
+{
+    let (sender, receiver) = tokio::sync::oneshot::channel::<ClearOutcome>();
+    let sender: ClearOutcomeSlot = Arc::new(Mutex::new(Some(sender)));
+    if dispatch(sender).is_err() {
+        return ClearOutcome::DispatchFailed;
+    }
+    receiver.await.unwrap_or(ClearOutcome::WebviewUnavailable)
+}
+
 /// Tauri/macOS adapter clearer that targets the main `WKWebView`'s `WKWebsiteDataStore`.
 struct TauriWebKitMemoryCacheClearer {
     app: AppHandle,
@@ -128,62 +148,46 @@ impl WebKitMemoryCacheClearer for TauriWebKitMemoryCacheClearer {
             let Some(window) = app.get_webview_window("main") else {
                 return ClearOutcome::WebviewUnavailable;
             };
-            let (sender, receiver) = tokio::sync::oneshot::channel::<ClearOutcome>();
-            let sender = Arc::new(Mutex::new(Some(sender)));
             let window_on_main_thread = window.clone();
-            let dispatch_sender = Arc::clone(&sender);
-            let dispatch = window.run_on_main_thread(move || {
-                let webview_sender = Arc::clone(&dispatch_sender);
-                let result = window_on_main_thread.with_webview(move |platform_webview| {
-                    let Some(native_types) = native_memory_cache_data_types(data_types) else {
-                        if let Some(tx) = webview_sender
-                            .lock()
-                            .ok()
-                            .and_then(|mut guard| guard.take())
-                        {
-                            let _ = tx.send(ClearOutcome::InvalidDataTypes);
-                        }
-                        return;
-                    };
-                    let completion_sender = Arc::clone(&webview_sender);
-                    let handler = block2::RcBlock::new(move || {
-                        if let Some(tx) = completion_sender
-                            .lock()
-                            .ok()
-                            .and_then(|mut guard| guard.take())
-                        {
-                            let _ = tx.send(ClearOutcome::Completed);
+            dispatch_clear_with_channel(move |dispatch_sender| {
+                window.run_on_main_thread(move || {
+                    let webview_sender = Arc::clone(&dispatch_sender);
+                    let result = window_on_main_thread.with_webview(move |platform_webview| {
+                        let Some(native_types) = native_memory_cache_data_types(data_types) else {
+                            complete_clear(&webview_sender, ClearOutcome::InvalidDataTypes);
+                            return;
+                        };
+                        // SAFETY: Tauri's macOS `PlatformWebview::inner()` returns the
+                        // `WKWebView` pointer on the main thread inside `with_webview`.
+                        // `as_ref()` checks for null before dereferencing; reading
+                        // `configuration().websiteDataStore()` targets the exact store
+                        // backing the app's `WKWebView`.
+                        unsafe {
+                            let Some(webview) =
+                                platform_webview.inner().cast::<WKWebView>().as_ref()
+                            else {
+                                complete_clear(&webview_sender, ClearOutcome::WebviewUnavailable);
+                                return;
+                            };
+                            let handler = block2::RcBlock::new(move || {
+                                complete_clear(&webview_sender, ClearOutcome::Completed);
+                            });
+                            let since = NSDate::distantPast();
+                            let config = webview.configuration();
+                            let store = config.websiteDataStore();
+                            store.removeDataOfTypes_modifiedSince_completionHandler(
+                                &native_types,
+                                &since,
+                                &handler,
+                            );
                         }
                     });
-                    let since = NSDate::distantPast();
-                    // SAFETY: Tauri's macOS `PlatformWebview::inner()` returns the
-                    // `WKWebView` pointer on the main thread inside `with_webview`.
-                    // Reading `configuration().websiteDataStore()` targets the exact
-                    // store backing the app's `WKWebView`.
-                    unsafe {
-                        let webview: &WKWebView = &*platform_webview.inner().cast();
-                        let config = webview.configuration();
-                        let store = config.websiteDataStore();
-                        store.removeDataOfTypes_modifiedSince_completionHandler(
-                            &native_types,
-                            &since,
-                            &handler,
-                        );
+                    if result.is_err() {
+                        complete_clear(&dispatch_sender, ClearOutcome::WebviewUnavailable);
                     }
-                });
-                if result.is_err()
-                    && let Some(tx) = dispatch_sender
-                        .lock()
-                        .ok()
-                        .and_then(|mut guard| guard.take())
-                {
-                    let _ = tx.send(ClearOutcome::WebviewUnavailable);
-                }
-            });
-            if dispatch.is_err() {
-                return ClearOutcome::DispatchFailed;
-            }
-            receiver.await.unwrap_or(ClearOutcome::WebviewUnavailable)
+                })
+            })
+            .await
         })
     }
 }
@@ -333,8 +337,10 @@ pub(crate) fn spawn_hourly_clear_loop(
 
 /// Cancels the scheduler and awaits its exit during graceful application shutdown.
 pub(crate) async fn shutdown(app: &AppHandle) {
-    let handle = app
-        .state::<WebKitMemoryCacheManager>()
+    let Some(manager) = app.try_state::<WebKitMemoryCacheManager>() else {
+        return;
+    };
+    let handle = manager
         .handle
         .lock()
         .expect("webkit memory cache manager mutex")
