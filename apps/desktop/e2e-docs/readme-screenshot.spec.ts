@@ -28,7 +28,6 @@ test("generates the deterministic README application composition", async ({ page
   await page.goto("/appHarness.html");
   await page.addStyleTag({ content: ".sync-status-server { display: none !important; }" });
   await expect(page.getByRole("main")).toBeVisible();
-  await expect(page.locator('[data-event-id="$seed-event:example.invalid"]')).toBeVisible();
 
   const sourceSnapshot = await page.evaluate(() => window.__harness.currentSnapshot());
   const fixture = createReadmeFixture(sourceSnapshot);

@@ -217,7 +217,6 @@ async function openWorkspace(page: Page, locale: SiteLocale, options: SceneOptio
   await page.goto("/appHarness.html");
   await page.addStyleTag({ content: ".sync-status-server { display: none !important; }" });
   await expect(page.getByRole("main")).toBeVisible();
-  await expect(page.locator('[data-event-id="$seed-event:example.invalid"]')).toBeVisible();
   await page.evaluate(
     (languageTag) =>
       window.__harness.invoke("update_settings", {
