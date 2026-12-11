@@ -175,6 +175,114 @@ impl fmt::Debug for ResolvedCustomEmoji {
     }
 }
 
+/// One picker-ready image entry projected by Rust (`effective_image_usage` and
+/// `body` fallback already resolved by Rust).
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedImagePackEntry {
+    pub shortcode: String,
+    pub body: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub info: Option<ImagePackImageInfo>,
+    pub effective_usage: Vec<ImagePackUsage>,
+}
+
+impl fmt::Debug for ResolvedImagePackEntry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ResolvedImagePackEntry")
+            .field("shortcode", &"Shortcode(..)")
+            .field("body", &"Body(..)")
+            .field("url", &"MxcUri(..)")
+            .field("info", &self.info)
+            .field("effective_usage", &self.effective_usage)
+            .finish()
+    }
+}
+
+/// One picker-ready pack section resolved by Rust in MSC2545 pack order.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedImagePackSection {
+    pub id: String,
+    pub scope: ImagePackScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    pub items: Vec<ResolvedImagePackEntry>,
+}
+
+impl fmt::Debug for ResolvedImagePackSection {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ResolvedImagePackSection")
+            .field("id", &"PackId(..)")
+            .field("scope", &self.scope)
+            .field("has_display_name", &self.display_name.is_some())
+            .field("item_count", &self.items.len())
+            .finish()
+    }
+}
+
+/// Reverse-lookup result for a custom-emoji `mxc://` URI resolved by Rust.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedMxcEmoji {
+    pub shortcode: String,
+    pub body: String,
+}
+
+impl fmt::Debug for ResolvedMxcEmoji {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ResolvedMxcEmoji")
+            .field("shortcode", &"Shortcode(..)")
+            .field("body", &"Body(..)")
+            .finish()
+    }
+}
+
+/// Rust-resolved picker sections and `mxc://` lookup map for one room context
+/// (or the account-only default when a room has no room-level packs).
+#[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedRoomImagePacks {
+    #[serde(default)]
+    pub emoticon_sections: Vec<ResolvedImagePackSection>,
+    #[serde(default)]
+    pub sticker_sections: Vec<ResolvedImagePackSection>,
+    #[serde(default)]
+    pub mxc_lookup: BTreeMap<String, ResolvedMxcEmoji>,
+}
+
+impl fmt::Debug for ResolvedRoomImagePacks {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ResolvedRoomImagePacks")
+            .field("emoticon_section_count", &self.emoticon_sections.len())
+            .field("sticker_section_count", &self.sticker_sections.len())
+            .field("mxc_lookup_count", &self.mxc_lookup.len())
+            .finish()
+    }
+}
+
+/// Rust-owned resolved view of `ImagePacksState` consumed directly by UI
+/// pickers and reaction renderers so React never re-implements MSC2545
+/// usage defaults or room/account precedence (#52).
+#[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ImagePacksResolvedView {
+    #[serde(default)]
+    pub default: ResolvedRoomImagePacks,
+    #[serde(default)]
+    pub by_room: BTreeMap<String, ResolvedRoomImagePacks>,
+}
+
+impl fmt::Debug for ImagePacksResolvedView {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ImagePacksResolvedView")
+            .field("default", &self.default)
+            .field("room_count", &self.by_room.len())
+            .finish()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ImagePacksFailureKind {
@@ -388,6 +496,121 @@ pub fn effective_image_usage(pack: &ImagePack, image: &ImagePackImage) -> Vec<Im
         return normalize_usage(pack.pack.usage.clone());
     }
     vec![ImagePackUsage::Emoticon]
+}
+
+fn image_pack_section_id(scope: &ImagePackScope) -> String {
+    match scope {
+        ImagePackScope::Account => "account".to_owned(),
+        ImagePackScope::Room { room_id, state_key } => format!("room:{room_id}:{state_key}"),
+    }
+}
+
+fn resolved_image_body(shortcode: &str, image: &ImagePackImage) -> String {
+    image
+        .body
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(shortcode)
+        .to_owned()
+}
+
+fn build_resolved_sections(
+    packs: &[&ImagePack],
+    usage: ImagePackUsage,
+) -> Vec<ResolvedImagePackSection> {
+    let mut sections = Vec::new();
+    for pack in packs {
+        let mut items = Vec::new();
+        for (shortcode, image) in &pack.images {
+            let effective_usage = effective_image_usage(pack, image);
+            if !effective_usage.contains(&usage) {
+                continue;
+            }
+            items.push(ResolvedImagePackEntry {
+                shortcode: shortcode.clone(),
+                body: resolved_image_body(shortcode, image),
+                url: image.url.clone(),
+                info: image.info.clone(),
+                effective_usage,
+            });
+        }
+        if !items.is_empty() {
+            sections.push(ResolvedImagePackSection {
+                id: image_pack_section_id(&pack.scope),
+                scope: pack.scope.clone(),
+                display_name: pack
+                    .pack
+                    .display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned),
+                items,
+            });
+        }
+    }
+    sections
+}
+
+fn build_mxc_lookup(
+    state: &ImagePacksState,
+    room_id: Option<&str>,
+) -> BTreeMap<String, ResolvedMxcEmoji> {
+    let mut lookup = BTreeMap::new();
+    for pack in state.packs_in_resolution_order(room_id) {
+        for (shortcode, image) in &pack.images {
+            lookup
+                .entry(image.url.clone())
+                .or_insert_with(|| ResolvedMxcEmoji {
+                    shortcode: shortcode.clone(),
+                    body: resolved_image_body(shortcode, image),
+                });
+        }
+    }
+    lookup
+}
+
+fn resolve_room_image_packs(
+    state: &ImagePacksState,
+    room_id: Option<&str>,
+) -> ResolvedRoomImagePacks {
+    let mut picker_packs = Vec::new();
+    if let Some(active_room) = room_id
+        && let Some(packs) = state.room_packs.get(active_room)
+    {
+        picker_packs.extend(packs.iter());
+    }
+    if let Some(account_pack) = &state.account_pack {
+        picker_packs.push(account_pack);
+    }
+    ResolvedRoomImagePacks {
+        emoticon_sections: build_resolved_sections(&picker_packs, ImagePackUsage::Emoticon),
+        sticker_sections: build_resolved_sections(&picker_packs, ImagePackUsage::Sticker),
+        mxc_lookup: build_mxc_lookup(state, room_id),
+    }
+}
+
+/// Build the Rust-owned resolved picker and `mxc://` lookup projection for
+/// `ImagePacksState` (#52).
+///
+/// Picker sections follow active-room packs -> account pack and filter by
+/// `effective_image_usage`; `mxc_lookup` follows `packs_in_resolution_order`
+/// (active room -> account -> other loaded rooms). Rooms without entries in
+/// `by_room` use `default`, which is identical because they have no room packs.
+pub fn resolve_image_packs_view(state: &ImagePacksState) -> ImagePacksResolvedView {
+    let default = resolve_room_image_packs(state, None);
+    let by_room = state
+        .room_packs
+        .keys()
+        .map(|room_id| {
+            (
+                room_id.clone(),
+                resolve_room_image_packs(state, Some(room_id)),
+            )
+        })
+        .collect();
+    ImagePacksResolvedView { default, by_room }
 }
 
 pub fn normalize_image_pack(mut pack: ImagePack) -> ImagePack {

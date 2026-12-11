@@ -90,7 +90,136 @@ describe("image_packs wire contract (#52)", () => {
           request_id: 95,
           operation: "addImage"
         }
-      ]
+      ],
+      resolved: {
+        default: {
+          emoticon_sections: [
+            {
+              id: "account",
+              scope: { kind: "account" },
+              display_name: "Fixture Personal Pack",
+              items: [
+                {
+                  shortcode: "wave",
+                  body: "Friendly wave",
+                  url: "mxc://example.invalid/wave",
+                  info: {
+                    mimetype: "image/png",
+                    w: 128,
+                    h: 128,
+                    size: 2048
+                  },
+                  effective_usage: ["emoticon", "sticker"]
+                }
+              ]
+            }
+          ],
+          sticker_sections: [
+            {
+              id: "account",
+              scope: { kind: "account" },
+              display_name: "Fixture Personal Pack",
+              items: [
+                {
+                  shortcode: "wave",
+                  body: "Friendly wave",
+                  url: "mxc://example.invalid/wave",
+                  info: {
+                    mimetype: "image/png",
+                    w: 128,
+                    h: 128,
+                    size: 2048
+                  },
+                  effective_usage: ["emoticon", "sticker"]
+                }
+              ]
+            }
+          ],
+          mxc_lookup: {
+            "mxc://example.invalid/party": {
+              shortcode: "party",
+              body: "Party icon"
+            },
+            "mxc://example.invalid/wave": {
+              shortcode: "wave",
+              body: "Friendly wave"
+            }
+          }
+        },
+        by_room: {
+          "!room:example.invalid": {
+            emoticon_sections: [
+              {
+                id: "room:!room:example.invalid:fixture-pack",
+                scope: {
+                  kind: "room",
+                  room_id: "!room:example.invalid",
+                  state_key: "fixture-pack"
+                },
+                display_name: "Fixture Room Pack",
+                items: [
+                  {
+                    shortcode: "party",
+                    body: "Party icon",
+                    url: "mxc://example.invalid/party",
+                    effective_usage: ["emoticon"]
+                  }
+                ]
+              },
+              {
+                id: "account",
+                scope: { kind: "account" },
+                display_name: "Fixture Personal Pack",
+                items: [
+                  {
+                    shortcode: "wave",
+                    body: "Friendly wave",
+                    url: "mxc://example.invalid/wave",
+                    info: {
+                      mimetype: "image/png",
+                      w: 128,
+                      h: 128,
+                      size: 2048
+                    },
+                    effective_usage: ["emoticon", "sticker"]
+                  }
+                ]
+              }
+            ],
+            sticker_sections: [
+              {
+                id: "account",
+                scope: { kind: "account" },
+                display_name: "Fixture Personal Pack",
+                items: [
+                  {
+                    shortcode: "wave",
+                    body: "Friendly wave",
+                    url: "mxc://example.invalid/wave",
+                    info: {
+                      mimetype: "image/png",
+                      w: 128,
+                      h: 128,
+                      size: 2048
+                    },
+                    effective_usage: ["emoticon", "sticker"]
+                  }
+                ]
+              }
+            ],
+            mxc_lookup: {
+              "mxc://example.invalid/party": {
+                shortcode: "party",
+                body: "Party icon"
+              },
+              "mxc://example.invalid/wave": {
+                shortcode: "wave",
+                body: "Friendly wave"
+              }
+            }
+          }
+        }
+      }
     };
 
     expect(Object.keys(mirror).sort()).toEqual(

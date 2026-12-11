@@ -27,7 +27,48 @@ function populatedState(): ImagePacksState {
     room_packs: {},
     thumbnails: {},
     operation: { kind: "idle" },
-    pending_mutations: []
+    pending_mutations: [],
+    resolved: {
+      default: {
+        emoticon_sections: [
+          {
+            id: "account",
+            scope: { kind: "account" },
+            display_name: "My Pack",
+            items: [
+              {
+                shortcode: "wave",
+                body: "Friendly wave",
+                url: "mxc://example.invalid/wave",
+                effective_usage: ["emoticon", "sticker"]
+              }
+            ]
+          }
+        ],
+        sticker_sections: [
+          {
+            id: "account",
+            scope: { kind: "account" },
+            display_name: "My Pack",
+            items: [
+              {
+                shortcode: "wave",
+                body: "Friendly wave",
+                url: "mxc://example.invalid/wave",
+                effective_usage: ["emoticon", "sticker"]
+              }
+            ]
+          }
+        ],
+        mxc_lookup: {
+          "mxc://example.invalid/wave": {
+            shortcode: "wave",
+            body: "Friendly wave"
+          }
+        }
+      },
+      by_room: {}
+    }
   };
 }
 

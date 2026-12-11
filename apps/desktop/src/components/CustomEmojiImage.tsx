@@ -5,13 +5,13 @@ import { useAppStore } from "../domain/appStore";
 import type {
   AvatarThumbnailState,
   ImagePack,
-  ImagePackImage,
   ImagePackImageInfo,
   ImagePackImageSource,
   ImagePackScope,
   ImagePacksState,
   ImagePackUsage,
-  ResolvedCustomEmoji
+  ResolvedCustomEmoji,
+  ResolvedRoomImagePacks
 } from "../domain/types";
 import { t } from "../i18n/messages";
 
@@ -89,34 +89,22 @@ export function useImagePacksRuntime(): ImagePacksRuntimeContextValue {
   return useContext(ImagePacksRuntimeContext);
 }
 
-/**
- * Pure display mirror of Rust's `effective_image_usage`: when an image carries
- * explicit usage flags those win, otherwise pack-level usage applies, and an
- * empty list on both defaults to both emoticon and sticker per MSC2545.
- */
-export function packImageSupportsUsage(
-  pack: ImagePack,
-  image: ImagePackImage,
-  usage: ImagePackUsage
-): boolean {
-  if (image.usage && image.usage.length > 0) {
-    return image.usage.includes(usage);
-  }
-  if (pack.pack.usage && pack.pack.usage.length > 0) {
-    return pack.pack.usage.includes(usage);
-  }
-  return true;
-}
-
-export function packDisplayLabel(pack: ImagePack): string {
-  const trimmed = pack.pack.display_name?.trim();
+function packDisplayLabelFromScope(
+  scope: ImagePackScope,
+  displayName?: string | null
+): string {
+  const trimmed = displayName?.trim();
   if (trimmed) {
     return trimmed;
   }
-  if (pack.scope.kind === "account") {
+  if (scope.kind === "account") {
     return t("emoji.customPackPersonal");
   }
-  return pack.scope.state_key.trim() || t("emoji.customPackRoom");
+  return scope.state_key.trim() || t("emoji.customPackRoom");
+}
+
+export function packDisplayLabel(pack: ImagePack): string {
+  return packDisplayLabelFromScope(pack.scope, pack.pack.display_name);
 }
 
 export function packScopeId(pack: ImagePack): string {
@@ -126,83 +114,55 @@ export function packScopeId(pack: ImagePack): string {
   return `room:${pack.scope.room_id}:${pack.scope.state_key}`;
 }
 
-export function collectPacksForRoom(
+function resolvedViewForRoom(
   imagePacks: ImagePacksState | undefined,
   roomId?: string | null
-): ImagePack[] {
-  if (!imagePacks) {
-    return [];
+): ResolvedRoomImagePacks | null {
+  const resolved = imagePacks?.resolved;
+  if (!resolved) {
+    return null;
   }
-  const packs: ImagePack[] = [];
-  if (roomId && imagePacks.room_packs[roomId]) {
-    packs.push(...imagePacks.room_packs[roomId]);
+  if (roomId && resolved.by_room[roomId]) {
+    return resolved.by_room[roomId];
   }
-  if (imagePacks.account_pack) {
-    packs.push(imagePacks.account_pack);
-  }
-  return packs;
+  return resolved.default;
 }
 
+/**
+ * Projects Rust's pre-resolved picker sections (`imagePacks.resolved`) into
+ * localized UI sections. Eligibility (`effective_image_usage`) and pack
+ * precedence are owned exclusively by Rust (`koushi_state::resolve_image_packs_view`).
+ */
 export function collectCustomPackSections(
   imagePacks: ImagePacksState | undefined,
   usage: ImagePackUsage,
   roomId?: string | null
 ): CustomPackSection[] {
-  const packs = collectPacksForRoom(imagePacks, roomId);
-  const sections: CustomPackSection[] = [];
-  for (const pack of packs) {
-    const items: CustomPackEntry[] = [];
-    for (const [shortcode, image] of Object.entries(pack.images)) {
-      if (!packImageSupportsUsage(pack, image, usage)) {
-        continue;
-      }
-      items.push({
-        shortcode,
-        body: image.body?.trim() || shortcode,
-        url: image.url,
-        info: image.info
-      });
-    }
-    if (items.length > 0) {
-      sections.push({
-        id: packScopeId(pack),
-        label: packDisplayLabel(pack),
-        scopeKind: pack.scope.kind,
-        items
-      });
-    }
+  const resolved = resolvedViewForRoom(imagePacks, roomId);
+  if (!resolved) {
+    return [];
   }
-  return sections;
+  const sections =
+    usage === "sticker" ? resolved.sticker_sections : resolved.emoticon_sections;
+  return sections.map((section) => ({
+    id: section.id,
+    label: packDisplayLabelFromScope(section.scope, section.display_name),
+    scopeKind: section.scope.kind,
+    items: section.items
+  }));
 }
 
+/**
+ * Reads Rust's pre-resolved `mxc://` reverse lookup map for `roomId`
+ * (room -> account -> other loaded rooms precedence owned by Rust).
+ */
 export function findCustomEmojiByMxc(
   imagePacks: ImagePacksState | undefined,
   mxcUri: string,
   roomId?: string | null
 ): { shortcode: string; body: string } | null {
-  if (!imagePacks) {
-    return null;
-  }
-  const orderedPacks: ImagePack[] = [];
-  if (roomId && imagePacks.room_packs[roomId]) {
-    orderedPacks.push(...imagePacks.room_packs[roomId]);
-  }
-  if (imagePacks.account_pack) {
-    orderedPacks.push(imagePacks.account_pack);
-  }
-  for (const [otherRoomId, packs] of Object.entries(imagePacks.room_packs)) {
-    if (otherRoomId !== roomId) {
-      orderedPacks.push(...packs);
-    }
-  }
-  for (const pack of orderedPacks) {
-    for (const [shortcode, image] of Object.entries(pack.images)) {
-      if (image.url === mxcUri) {
-        return { shortcode, body: image.body?.trim() || shortcode };
-      }
-    }
-  }
-  return null;
+  const resolved = resolvedViewForRoom(imagePacks, roomId);
+  return resolved?.mxc_lookup[mxcUri] ?? null;
 }
 
 /**

@@ -344,7 +344,11 @@ function readySnapshot(
             room_packs: {},
             thumbnails: {},
             operation: { kind: "idle" },
-            pending_mutations: []
+            pending_mutations: [],
+            resolved: {
+              default: { emoticon_sections: [], sticker_sections: [], mxc_lookup: {} },
+              by_room: {}
+            }
           },
           notification_delivery: { sinks: [], presets: defaultNotificationDeliveryPresets() },
           contact_security: { user_id: null, load: { kind: "idle" }, summary: null, verification_busy: false },

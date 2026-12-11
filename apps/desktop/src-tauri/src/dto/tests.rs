@@ -107,7 +107,15 @@ fn frontend_snapshot_serializes_to_the_typescript_contract() {
             "room_packs": {},
             "thumbnails": {},
             "operation": { "kind": "idle" },
-            "pending_mutations": []
+            "pending_mutations": [],
+            "resolved": {
+                "default": {
+                    "emoticon_sections": [],
+                    "sticker_sections": [],
+                    "mxc_lookup": {}
+                },
+                "by_room": {}
+            }
         })
     );
     // Phase 7: timeline is always [] (items flow as diffs)

@@ -1246,6 +1246,37 @@ export interface ImagePacksPendingMutation {
   operation: ImagePacksOperation;
 }
 
+export interface ResolvedImagePackEntry {
+  shortcode: string;
+  body: string;
+  url: string;
+  info?: ImagePackImageInfo;
+  effective_usage: ImagePackUsage[];
+}
+
+export interface ResolvedImagePackSection {
+  id: string;
+  scope: ImagePackScope;
+  display_name?: string;
+  items: ResolvedImagePackEntry[];
+}
+
+export interface ResolvedMxcEmoji {
+  shortcode: string;
+  body: string;
+}
+
+export interface ResolvedRoomImagePacks {
+  emoticon_sections: ResolvedImagePackSection[];
+  sticker_sections: ResolvedImagePackSection[];
+  mxc_lookup: Record<string, ResolvedMxcEmoji>;
+}
+
+export interface ImagePacksResolvedView {
+  default: ResolvedRoomImagePacks;
+  by_room: Record<string, ResolvedRoomImagePacks>;
+}
+
 export interface ImagePacksState {
   load: ImagePacksLoadState;
   account_pack?: ImagePack | null;
@@ -1253,6 +1284,7 @@ export interface ImagePacksState {
   thumbnails: Record<string, AvatarThumbnailState>;
   operation: ImagePacksOperationState;
   pending_mutations: ImagePacksPendingMutation[];
+  resolved: ImagePacksResolvedView;
 }
 
 // Mirrors koushi_state::state::sender_device_advisories (#1494): per open room,

@@ -8,8 +8,8 @@ use koushi_state::{
     apply_add_image_to_pack, apply_remove_image_from_pack, apply_set_shortcode_in_pack,
     effective_image_usage, image_pack_to_export_payload, normalize_image_pack_export_payload,
     normalize_shortcode, reduce, resolve_composer_document_custom_emojis,
-    resolve_custom_emoji_by_mxc, resolve_custom_emoji_shortcode, resolve_reaction_key_for_send,
-    validate_mxc_uri,
+    resolve_custom_emoji_by_mxc, resolve_custom_emoji_shortcode, resolve_image_packs_view,
+    resolve_reaction_key_for_send, validate_mxc_uri,
 };
 
 const USER_ID: &str = "@alice:example.invalid";
@@ -433,4 +433,118 @@ fn reducer_enforces_session_guards_superseded_mutations_logout_and_redacted_debu
     let effects = reduce(&mut state, AppAction::LogoutRequested);
     assert!(effects.contains(&AppEffect::EmitUiEvent(UiEvent::ImagePacksChanged)));
     assert_eq!(state.image_packs, ImagePacksState::default());
+}
+
+#[test]
+fn resolved_view_pins_empty_usage_as_emoticon_only_and_owns_precedence() {
+    let shared_mxc = "mxc://example.invalid/shared-emoji";
+    let other_room_mxc = "mxc://example.invalid/other-room-only";
+    let state = ImagePacksState {
+        account_pack: Some(sample_pack(
+            ImagePackScope::Account,
+            "Imported No-Usage Pack",
+            // Empty pack usage + empty image usage: MSC2545 defaults to [Emoticon] only.
+            Vec::new(),
+            vec![
+                ("bare_emoji", sample_image(shared_mxc, "", Vec::new())),
+                (
+                    "explicit_sticker",
+                    sample_image(
+                        MXC_STICKER_ONLY,
+                        "Explicit sticker",
+                        vec![ImagePackUsage::Sticker],
+                    ),
+                ),
+            ],
+        )),
+        room_packs: BTreeMap::from([
+            (
+                ROOM_A.to_owned(),
+                vec![sample_pack(
+                    ImagePackScope::Room {
+                        room_id: ROOM_A.to_owned(),
+                        state_key: "room-a".to_owned(),
+                    },
+                    "Room A Pack",
+                    Vec::new(),
+                    vec![(
+                        "room_a_shared",
+                        sample_image(shared_mxc, "Room A", Vec::new()),
+                    )],
+                )],
+            ),
+            (
+                ROOM_B.to_owned(),
+                vec![sample_pack(
+                    ImagePackScope::Room {
+                        room_id: ROOM_B.to_owned(),
+                        state_key: "room-b".to_owned(),
+                    },
+                    "Room B Pack",
+                    Vec::new(),
+                    vec![(
+                        "room_b_only",
+                        sample_image(other_room_mxc, "Room B", Vec::new()),
+                    )],
+                )],
+            ),
+        ]),
+        ..ImagePacksState::default()
+    };
+
+    let view = resolve_image_packs_view(&state);
+
+    // Empty-usage imported pack image appears in emoticon_sections with
+    // effective_usage = [Emoticon], and MUST NOT appear in sticker_sections.
+    assert_eq!(view.default.emoticon_sections.len(), 1);
+    assert_eq!(view.default.emoticon_sections[0].items.len(), 1);
+    assert_eq!(
+        view.default.emoticon_sections[0].items[0].shortcode,
+        "bare_emoji"
+    );
+    assert_eq!(
+        view.default.emoticon_sections[0].items[0].body,
+        "bare_emoji"
+    );
+    assert_eq!(
+        view.default.emoticon_sections[0].items[0].effective_usage,
+        vec![ImagePackUsage::Emoticon]
+    );
+
+    assert_eq!(view.default.sticker_sections.len(), 1);
+    assert_eq!(view.default.sticker_sections[0].items.len(), 1);
+    assert_eq!(
+        view.default.sticker_sections[0].items[0].shortcode,
+        "explicit_sticker"
+    );
+
+    // Room A picker sections put Room A pack before account pack, and Room A's
+    // empty-usage pack is also emoticon-only (not in sticker_sections).
+    let room_a = &view.by_room[ROOM_A];
+    assert_eq!(room_a.emoticon_sections.len(), 2);
+    assert_eq!(
+        room_a.emoticon_sections[0].id,
+        format!("room:{ROOM_A}:room-a")
+    );
+    assert_eq!(room_a.emoticon_sections[1].id, "account");
+    assert_eq!(room_a.sticker_sections.len(), 1);
+    assert_eq!(room_a.sticker_sections[0].id, "account");
+
+    // MXC reverse-lookup follows Rust's room -> account -> other-room precedence.
+    assert_eq!(room_a.mxc_lookup[shared_mxc].shortcode, "room_a_shared");
+    assert_eq!(room_a.mxc_lookup[other_room_mxc].shortcode, "room_b_only");
+    assert_eq!(view.default.mxc_lookup[shared_mxc].shortcode, "bare_emoji");
+    assert_eq!(
+        view.default.mxc_lookup[other_room_mxc].shortcode,
+        "room_b_only"
+    );
+
+    // Resolved view Debug output must remain private-data-free.
+    let debug = format!("{view:?}");
+    assert!(!debug.contains(shared_mxc), "debug leaked mxc: {debug}");
+    assert!(!debug.contains(ROOM_A), "debug leaked room_id: {debug}");
+    assert!(
+        !debug.contains("bare_emoji"),
+        "debug leaked shortcode: {debug}"
+    );
 }

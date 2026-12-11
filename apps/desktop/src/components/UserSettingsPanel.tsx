@@ -274,7 +274,11 @@ export function UserSettingsPanel({
     room_packs: {},
     thumbnails: {},
     operation: { kind: "idle" as const },
-    pending_mutations: []
+    pending_mutations: [],
+    resolved: {
+      default: { emoticon_sections: [], sticker_sections: [], mxc_lookup: {} },
+      by_room: {}
+    }
   };
   const signOutCapability = accountManagementCapabilities.sign_out_other_sessions;
   const signOutRoute = ownSessionsSignOutRoute(

@@ -79,14 +79,15 @@ pub use sender_device_advisories::SenderDeviceAdvisoriesState;
 pub use image_packs::{
     ImagePack, ImagePackExportPayload, ImagePackImage, ImagePackImageInfo, ImagePackInfo,
     ImagePackScope, ImagePackUsage, ImagePacksFailureKind, ImagePacksLoadState,
-    ImagePacksOperation, ImagePacksOperationState, ImagePacksPendingMutation, ImagePacksState,
-    MAX_IMAGE_PACK_SHORTCODE_LEN, ResolvedCustomEmoji, apply_add_image_to_pack,
-    apply_remove_image_from_pack, apply_set_shortcode_in_pack, effective_image_usage,
-    image_pack_from_export_payload, image_pack_to_export_payload, normalize_image_pack,
-    normalize_image_pack_export_payload, normalize_shortcode, normalize_usage,
-    resolve_composer_document_custom_emojis, resolve_composer_shortcodes_in_html,
-    resolve_custom_emoji_by_mxc, resolve_custom_emoji_shortcode, resolve_reaction_key_for_send,
-    validate_image_pack_scope, validate_mxc_uri,
+    ImagePacksOperation, ImagePacksOperationState, ImagePacksPendingMutation,
+    ImagePacksResolvedView, ImagePacksState, MAX_IMAGE_PACK_SHORTCODE_LEN, ResolvedCustomEmoji,
+    ResolvedImagePackEntry, ResolvedImagePackSection, ResolvedMxcEmoji, ResolvedRoomImagePacks,
+    apply_add_image_to_pack, apply_remove_image_from_pack, apply_set_shortcode_in_pack,
+    effective_image_usage, image_pack_from_export_payload, image_pack_to_export_payload,
+    normalize_image_pack, normalize_image_pack_export_payload, normalize_shortcode,
+    normalize_usage, resolve_composer_document_custom_emojis, resolve_composer_shortcodes_in_html,
+    resolve_custom_emoji_by_mxc, resolve_custom_emoji_shortcode, resolve_image_packs_view,
+    resolve_reaction_key_for_send, validate_image_pack_scope, validate_mxc_uri,
 };
 
 // ── Re-exports: saved_messages (#60) ────────────────────────────────────────

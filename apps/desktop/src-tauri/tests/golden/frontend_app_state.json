@@ -655,6 +655,157 @@
             "request_id": 95
           }
         ],
+        "resolved": {
+          "by_room": {
+            "!room:example.invalid": {
+              "emoticon_sections": [
+                {
+                  "display_name": "Fixture Room Pack",
+                  "id": "room:!room:example.invalid:fixture-pack",
+                  "items": [
+                    {
+                      "body": "Party icon",
+                      "effective_usage": [
+                        "emoticon"
+                      ],
+                      "shortcode": "party",
+                      "url": "mxc://example.invalid/party"
+                    }
+                  ],
+                  "scope": {
+                    "kind": "room",
+                    "room_id": "!room:example.invalid",
+                    "state_key": "fixture-pack"
+                  }
+                },
+                {
+                  "display_name": "Fixture Personal Pack",
+                  "id": "account",
+                  "items": [
+                    {
+                      "body": "Friendly wave",
+                      "effective_usage": [
+                        "emoticon",
+                        "sticker"
+                      ],
+                      "info": {
+                        "h": 128,
+                        "mimetype": "image/png",
+                        "size": 2048,
+                        "w": 128
+                      },
+                      "shortcode": "wave",
+                      "url": "mxc://example.invalid/wave"
+                    }
+                  ],
+                  "scope": {
+                    "kind": "account"
+                  }
+                }
+              ],
+              "mxc_lookup": {
+                "mxc://example.invalid/party": {
+                  "body": "Party icon",
+                  "shortcode": "party"
+                },
+                "mxc://example.invalid/wave": {
+                  "body": "Friendly wave",
+                  "shortcode": "wave"
+                }
+              },
+              "sticker_sections": [
+                {
+                  "display_name": "Fixture Personal Pack",
+                  "id": "account",
+                  "items": [
+                    {
+                      "body": "Friendly wave",
+                      "effective_usage": [
+                        "emoticon",
+                        "sticker"
+                      ],
+                      "info": {
+                        "h": 128,
+                        "mimetype": "image/png",
+                        "size": 2048,
+                        "w": 128
+                      },
+                      "shortcode": "wave",
+                      "url": "mxc://example.invalid/wave"
+                    }
+                  ],
+                  "scope": {
+                    "kind": "account"
+                  }
+                }
+              ]
+            }
+          },
+          "default": {
+            "emoticon_sections": [
+              {
+                "display_name": "Fixture Personal Pack",
+                "id": "account",
+                "items": [
+                  {
+                    "body": "Friendly wave",
+                    "effective_usage": [
+                      "emoticon",
+                      "sticker"
+                    ],
+                    "info": {
+                      "h": 128,
+                      "mimetype": "image/png",
+                      "size": 2048,
+                      "w": 128
+                    },
+                    "shortcode": "wave",
+                    "url": "mxc://example.invalid/wave"
+                  }
+                ],
+                "scope": {
+                  "kind": "account"
+                }
+              }
+            ],
+            "mxc_lookup": {
+              "mxc://example.invalid/party": {
+                "body": "Party icon",
+                "shortcode": "party"
+              },
+              "mxc://example.invalid/wave": {
+                "body": "Friendly wave",
+                "shortcode": "wave"
+              }
+            },
+            "sticker_sections": [
+              {
+                "display_name": "Fixture Personal Pack",
+                "id": "account",
+                "items": [
+                  {
+                    "body": "Friendly wave",
+                    "effective_usage": [
+                      "emoticon",
+                      "sticker"
+                    ],
+                    "info": {
+                      "h": 128,
+                      "mimetype": "image/png",
+                      "size": 2048,
+                      "w": 128
+                    },
+                    "shortcode": "wave",
+                    "url": "mxc://example.invalid/wave"
+                  }
+                ],
+                "scope": {
+                  "kind": "account"
+                }
+              }
+            ]
+          }
+        },
         "room_packs": {
           "!room:example.invalid": [
             {
