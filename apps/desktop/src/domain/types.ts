@@ -239,6 +239,7 @@ export interface SettingsValues {
   delivery: NotificationDeliverySettings;
   display: DisplaySettings;
   window: WindowSettings;
+  webview: WebViewSettings;
   updates: UpdatesSettings;
   mcp: McpSettings;
   /** Accounts the owner marked as agent accounts, by user id (#2110). */
@@ -263,6 +264,7 @@ export interface SettingsPatch {
   delivery?: NotificationDeliverySettings;
   display?: DisplaySettings;
   window?: WindowSettings;
+  webview?: WebViewSettings;
   updates?: UpdatesSettings;
   /** The bridge switch only; the allow-list is edited through `mcp_allowed_senders`. */
   mcp?: Pick<McpSettings, "enabled">;
@@ -583,6 +585,10 @@ export type SmtpTls = "implicit" | "startTls";
 export interface WindowSettings {
   emoji_picker_size?: [number, number] | null;
   close_to_tray: boolean;
+}
+
+export interface WebViewSettings {
+  clear_memory_cache_hourly: boolean;
 }
 
 export interface UpdatesSettings {

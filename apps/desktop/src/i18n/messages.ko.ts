@@ -950,6 +950,8 @@ export const ko: Catalog = {
   "settings.showRoomAndMemberChangesDescription": "프로필 및 멤버십 알림(이름 변경, 멤버 참여 등). 암호화, 룸 업그레이드, 차단, 내보내기(차단을 함께 적용하는 내보내기 포함), 차단 해제, 멤버십이 바뀌지 않는 이벤트는 항상 표시됩니다.",
   "settings.closeToTray": "닫기 버튼으로 트레이에 최소화",
   "settings.closeToTrayDescription": "창을 닫아도 Koushi가 트레이에서 계속 실행됩니다. 종료하려면 트레이 메뉴에서 종료하세요.",
+  "settings.clearWebKitMemoryCacheHourly": "매시간 WebKit 메모리 캐시 지우기",
+  "settings.clearWebKitMemoryCacheHourlyDescription": "Koushi가 실행되는 동안 매시간 WebKit의 메모리 내 웹사이트 캐시를 지웁니다. 쿠키, 디스크 캐시, 웹사이트 저장소, 로그인 세션, Matrix 미디어는 유지됩니다.",
   "settings.autoUpdate": "자동으로 업데이트 확인",
   "settings.autoUpdateDescription": "새로운 Koushi 릴리스가 있으면 알려 줍니다.",
   "settings.includePrereleases": "사전 릴리스 버전 포함",

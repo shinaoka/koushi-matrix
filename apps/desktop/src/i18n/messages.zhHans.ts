@@ -950,6 +950,8 @@ export const zhHans: Catalog = {
   "settings.showRoomAndMemberChangesDescription": "个人资料和成员身份通知（例如名称变更或有人加入）。加密、房间升级、封禁、移除（包含同时封禁的移除）、解除封禁，以及成员身份没有变化的事件，始终显示。",
   "settings.closeToTray": "关闭按钮最小化到托盘",
   "settings.closeToTrayDescription": "关闭窗口后，Koushi 将继续在托盘中运行。要退出，请使用托盘菜单中的“退出”。",
+  "settings.clearWebKitMemoryCacheHourly": "每小时清除 WebKit 内存缓存",
+  "settings.clearWebKitMemoryCacheHourlyDescription": "在 Koushi 运行期间每小时清除一次 WebKit 内存中的网站缓存。Cookie、磁盘缓存、网站存储、登录会话和 Matrix 媒体会保留。",
   "settings.autoUpdate": "自动检查更新",
   "settings.autoUpdateDescription": "有更新的 Koushi 版本可用时通知你。",
   "settings.includePrereleases": "包括预发布版本",

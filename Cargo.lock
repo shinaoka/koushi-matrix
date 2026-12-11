@@ -3393,6 +3393,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-image-io",
  "objc2-user-notifications",
+ "objc2-web-kit",
  "reqwest",
  "serde",
  "serde_json",

@@ -88,7 +88,10 @@ block2 = "0.6"
 libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSWindow", "NSSound", "NSView", "NSRunningApplication"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSUserDefaults"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDate", "NSSet", "NSString", "NSUserDefaults"] }
+# Hourly in-memory WebKit website cache clearing (#2394): accesses the main
+# WKWebView's WKWebsiteDataStore and removes only WKWebsiteDataTypeMemoryCache.
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataRecord", "WKWebsiteDataStore"] }
 # HEIC/HEIF still decoding for media preparation (#1147): ImageIO source and
 # primary-image thumbnail, rendered into an sRGB Core Graphics bitmap.
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFCGTypes", "CFData", "CFDictionary", "CFNumber", "CFString"] }

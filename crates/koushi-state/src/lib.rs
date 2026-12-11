@@ -198,7 +198,7 @@ pub use state::{
     UploadStagingStore, UserProfile, UserTrustState, VerificationAccountKind,
     VerificationCancelReason, VerificationFlowState, VerificationGateFailureKind,
     VerificationGateRejectReason, VerificationGateState, VerificationInitiator, VerificationMethod,
-    VerificationMethodCapability, VerificationTarget, WindowSettings,
+    VerificationMethodCapability, VerificationTarget, WebViewSettings, WindowSettings,
     access_policy_target_rejection, admit_space_member_cancellation, admit_space_member_invite,
     admit_space_member_role, admit_space_members_load, attention_room_candidates,
     attention_room_candidates_for_state, bounded_notification_delivery_message_source,
