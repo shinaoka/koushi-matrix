@@ -146,6 +146,42 @@ pub enum AppAction {
     AccountNotificationsLoadRequested {
         request_id: u64,
     },
+    /// Personal saved messages (#60): session-start account_data hydration.
+    SavedMessagesHydrated {
+        items: Vec<crate::state::SavedMessageItem>,
+    },
+    SavedMessagesLoadRequested {
+        request_id: u64,
+    },
+    SavedMessagesLoaded {
+        request_id: u64,
+        items: Vec<crate::state::SavedMessageItem>,
+    },
+    SavedMessagesLoadFailed {
+        request_id: u64,
+        failure_kind: crate::state::SavedMessagesFailureKind,
+    },
+    SavedMessageSaveRequested {
+        request_id: u64,
+        room_id: String,
+        event_id: String,
+    },
+    SavedMessageUnsaveRequested {
+        request_id: u64,
+        room_id: String,
+        event_id: String,
+    },
+    SavedMessageOperationSucceeded {
+        request_id: u64,
+        operation: crate::state::SavedMessagesOperation,
+        items: Vec<crate::state::SavedMessageItem>,
+    },
+    SavedMessageOperationFailed {
+        request_id: u64,
+        operation: crate::state::SavedMessagesOperation,
+        failure_kind: crate::state::SavedMessagesFailureKind,
+        items: Option<Vec<crate::state::SavedMessageItem>>,
+    },
     AccountNotificationsLoaded {
         request_id: u64,
         snapshot: crate::state::AccountNotificationsSnapshot,
@@ -2451,6 +2487,61 @@ impl fmt::Debug for AppAction {
                 .field("phase", phase)
                 .field("counts", counts)
                 .field("failure_kind", failure_kind)
+                .finish(),
+            Self::SavedMessagesHydrated { items } => formatter
+                .debug_struct("SavedMessagesHydrated")
+                .field("item_count", &items.len())
+                .finish(),
+            Self::SavedMessagesLoadRequested { request_id } => formatter
+                .debug_struct("SavedMessagesLoadRequested")
+                .field("request_id", request_id)
+                .finish(),
+            Self::SavedMessagesLoaded { request_id, items } => formatter
+                .debug_struct("SavedMessagesLoaded")
+                .field("request_id", request_id)
+                .field("item_count", &items.len())
+                .finish(),
+            Self::SavedMessagesLoadFailed {
+                request_id,
+                failure_kind,
+            } => formatter
+                .debug_struct("SavedMessagesLoadFailed")
+                .field("request_id", request_id)
+                .field("failure_kind", failure_kind)
+                .finish(),
+            Self::SavedMessageSaveRequested { request_id, .. } => formatter
+                .debug_struct("SavedMessageSaveRequested")
+                .field("request_id", request_id)
+                .field("room_id", &"RoomId(..)")
+                .field("event_id", &"EventId(..)")
+                .finish(),
+            Self::SavedMessageUnsaveRequested { request_id, .. } => formatter
+                .debug_struct("SavedMessageUnsaveRequested")
+                .field("request_id", request_id)
+                .field("room_id", &"RoomId(..)")
+                .field("event_id", &"EventId(..)")
+                .finish(),
+            Self::SavedMessageOperationSucceeded {
+                request_id,
+                operation,
+                items,
+            } => formatter
+                .debug_struct("SavedMessageOperationSucceeded")
+                .field("request_id", request_id)
+                .field("operation", operation)
+                .field("item_count", &items.len())
+                .finish(),
+            Self::SavedMessageOperationFailed {
+                request_id,
+                operation,
+                failure_kind,
+                items,
+            } => formatter
+                .debug_struct("SavedMessageOperationFailed")
+                .field("request_id", request_id)
+                .field("operation", operation)
+                .field("failure_kind", failure_kind)
+                .field("reconciled_item_count", &items.as_ref().map(Vec::len))
                 .finish(),
             _ => formatter.write_str("AppAction(..)"),
         }

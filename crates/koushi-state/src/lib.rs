@@ -240,6 +240,14 @@ pub use state::{SpaceChildLinkOutcome, SpaceChildLinkResult, SpaceChildLinkResul
 pub use space_leave::{
     SpaceLeaveCandidate, admit_space_leave_room_ids, space_leave_candidates_for_state,
 };
+// Personal saved message bookmarks (#60) keep their own block so the feature
+// does not edit the shared list above.
+pub use state::{
+    SavedMessageItem, SavedMessagesAccountData, SavedMessagesFailureKind, SavedMessagesLoadState,
+    SavedMessagesOperation, SavedMessagesOperationState, SavedMessagesState,
+    apply_save_to_saved_messages, apply_unsave_to_saved_messages, normalize_saved_messages,
+    validate_saved_message_target,
+};
 // History export keeps its own block so the feature does not edit the shared
 // list above.
 pub use state::{

@@ -56,6 +56,7 @@ mod room_member_membership;
 mod room_name_placeholder;
 mod room_tag_state;
 mod room_topic_observation;
+mod saved_messages_state;
 mod scheduled_send_state;
 mod scheduled_sends_list_state;
 mod search_crawler_state;
