@@ -311,9 +311,11 @@ pub(super) fn send_lifecycle_diagnostic_summary(
 }
 
 /// One closed-shape stderr line for a stalled anchored-history seed send
-/// (#1636). Every value is a lowercase token or a count: the batch token and
-/// reason are fixed vocabulary, `last_*` come from the `core.send` ring's
-/// fixed stage/outcome names. The QA artifact scrubber allow-lists this shape.
+/// (#1636, #2382). Every value is a lowercase token or a count: the batch token
+/// and reason are fixed vocabulary, `last_*` come from the `core.send` ring's
+/// last record and `stalled_*` come from the latest `core.send` record with the
+/// greatest `correlation` so an earlier message's late echo cannot mask the
+/// stalled send. The QA artifact scrubber allow-lists this shape.
 pub(super) fn anchored_seed_stall_line(
     batch: &str,
     index: usize,
@@ -337,13 +339,22 @@ pub(super) fn anchored_seed_stall_line(
             cleaned
         }
     }
-    let sends = snapshot
-        .records
-        .iter()
-        .filter(|record| record.event.source == "core.send")
-        .collect::<Vec<_>>();
-    let (last_stage, last_outcome, last_elapsed_ms) = sends
-        .last()
+    let mut send_records = 0_usize;
+    let mut last_send: Option<&koushi_diagnostics::DiagnosticRecord> = None;
+    let mut stalled_send: Option<(u64, &koushi_diagnostics::DiagnosticRecord)> = None;
+    for record in &snapshot.records {
+        if record.event.source != "core.send" {
+            continue;
+        }
+        send_records += 1;
+        last_send = Some(record);
+        if let Some(corr) = diagnostic_u64_field(&record.event, "correlation")
+            && stalled_send.is_none_or(|(best_corr, _)| corr >= best_corr)
+        {
+            stalled_send = Some((corr, record));
+        }
+    }
+    let (last_stage, last_outcome, last_elapsed_ms) = last_send
         .map(|record| {
             let event = &record.event;
             (
@@ -353,11 +364,27 @@ pub(super) fn anchored_seed_stall_line(
             )
         })
         .unwrap_or_else(|| ("none".to_owned(), "none".to_owned(), 0));
+    let (stalled_corr, stalled_stage, stalled_outcome, stalled_elapsed_ms) = stalled_send
+        .map(|(corr, record)| {
+            let event = &record.event;
+            (
+                corr,
+                token(event.stage),
+                token(diagnostic_token_field(event, "outcome").unwrap_or("none")),
+                diagnostic_u64_field(event, "elapsed_since_submission_ms").unwrap_or(0),
+            )
+        })
+        .unwrap_or_else(|| (0, "none".to_owned(), "none".to_owned(), 0));
+    let last_corr = last_send.and_then(|record| diagnostic_u64_field(&record.event, "correlation"));
+    let last_corr_matches_stalled = match (last_corr, stalled_send) {
+        (Some(last), Some((stalled, _))) if last == stalled => "1",
+        (Some(_), Some(_)) => "0",
+        _ => "none",
+    };
     format!(
-        "anchored_seed_send_stall batch={} index={index} reason={} send_records={} last_stage={last_stage} last_outcome={last_outcome} last_elapsed_ms={last_elapsed_ms}",
+        "anchored_seed_send_stall batch={} index={index} reason={} send_records={send_records} last_stage={last_stage} last_outcome={last_outcome} last_elapsed_ms={last_elapsed_ms} stalled_corr={stalled_corr} stalled_stage={stalled_stage} stalled_outcome={stalled_outcome} stalled_elapsed_ms={stalled_elapsed_ms} last_corr_matches_stalled={last_corr_matches_stalled}",
         token(batch),
         token(reason),
-        sends.len(),
     )
 }
 
