@@ -3226,3 +3226,6 @@ mod thread_root_reaction_tests;
 
 #[cfg(test)]
 mod thread_key_refresh_tests;
+
+#[cfg(test)]
+mod sync_delivery_tests;
