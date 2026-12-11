@@ -6665,6 +6665,15 @@ impl AppActor {
         if *ui_event == UiEvent::LinkPreviewSettingsChanged {
             self.broadcast_link_preview_policy().await;
         }
+        if *ui_event == UiEvent::ImagePacksChanged {
+            let _ = Box::pin(
+                self.account_actor
+                    .send(AccountMessage::SyncImagePacks(Arc::new(
+                        self.state.image_packs.clone(),
+                    ))),
+            )
+            .await;
+        }
     }
 
     async fn broadcast_link_preview_policy(&mut self) {
@@ -7321,6 +7330,10 @@ fn account_command_projected_action(command: &AccountCommand) -> Option<AppActio
             request_id,
             request,
         } => Some(saved_messages_action(request_id.sequence, request)),
+        AccountCommand::ImagePacks {
+            request_id,
+            request,
+        } => image_packs_action(request_id.sequence, request),
         AccountCommand::ContactSecurity {
             request_id,
             request,
@@ -7516,5 +7529,49 @@ fn saved_messages_action(
             room_id: room_id.clone(),
             event_id: event_id.clone(),
         },
+    }
+}
+
+fn image_packs_action(
+    request_id: u64,
+    request: &koushi_protocol::command::ImagePacksRequest,
+) -> Option<AppAction> {
+    use koushi_protocol::command::ImagePacksRequest as Request;
+    use koushi_state::ImagePacksOperation;
+    match request {
+        Request::List { .. } => Some(AppAction::ImagePacksLoadRequested { request_id }),
+        Request::LoadRoomPacks { .. } => None,
+        Request::CreatePack { .. } => Some(AppAction::ImagePackMutationRequested {
+            request_id,
+            operation: ImagePacksOperation::CreatePack,
+        }),
+        Request::DeletePack { .. } => Some(AppAction::ImagePackMutationRequested {
+            request_id,
+            operation: ImagePacksOperation::DeletePack,
+        }),
+        Request::AddImage { .. } => Some(AppAction::ImagePackMutationRequested {
+            request_id,
+            operation: ImagePacksOperation::AddImage,
+        }),
+        Request::RemoveImage { .. } => Some(AppAction::ImagePackMutationRequested {
+            request_id,
+            operation: ImagePacksOperation::RemoveImage,
+        }),
+        Request::SetShortcode { .. } => Some(AppAction::ImagePackMutationRequested {
+            request_id,
+            operation: ImagePacksOperation::SetShortcode,
+        }),
+        Request::ImportPack { .. } => Some(AppAction::ImagePackMutationRequested {
+            request_id,
+            operation: ImagePacksOperation::ImportPack,
+        }),
+        Request::ExportPack { .. } => Some(AppAction::ImagePackMutationRequested {
+            request_id,
+            operation: ImagePacksOperation::ExportPack,
+        }),
+        Request::DownloadThumbnail { mxc_uri } => Some(AppAction::ImagePackThumbnailRequested {
+            request_id,
+            mxc_uri: mxc_uri.clone(),
+        }),
     }
 }

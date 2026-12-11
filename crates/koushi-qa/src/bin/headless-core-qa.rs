@@ -122,6 +122,8 @@ mod scenario_history_key_recovery_window;
 mod scenario_identity;
 #[path = "headless_core_qa/scenarios/idle_sync_gap_inspection.rs"]
 mod scenario_idle_sync_gap_inspection;
+#[path = "headless_core_qa/scenarios/image_packs.rs"]
+mod scenario_image_packs;
 #[path = "headless_core_qa/scenarios/mcp_message_actions.rs"]
 mod scenario_mcp_message_actions;
 #[path = "headless_core_qa/scenarios/media_gallery_history.rs"]

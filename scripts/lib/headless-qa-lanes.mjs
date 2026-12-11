@@ -60,7 +60,8 @@ export const NIGHTLY_SCENARIOS = Object.freeze([
   "scroll_back_cached_history",
   "notification_delivery",
   "mcp_message_actions",
-  "saved_messages"
+  "saved_messages",
+  "image_packs"
 ]);
 
 // Registered scenarios deliberately in no automated lane, with the reason.

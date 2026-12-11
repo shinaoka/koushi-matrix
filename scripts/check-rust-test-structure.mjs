@@ -1374,6 +1374,7 @@ const sdkLibrarySourcePaths = [
   "src/client_session.rs",
   "src/contact_security.rs",
   "src/e2ee.rs",
+  "src/image_packs.rs",
   "src/lib.rs",
   "src/login_store.rs",
   "src/own_sessions.rs",

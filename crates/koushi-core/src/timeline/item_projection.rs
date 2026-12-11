@@ -864,6 +864,7 @@ impl TimelineActor {
             koushi_protocol::event::TimelineMediaKind::Video => AttachmentKind::Video,
             koushi_protocol::event::TimelineMediaKind::Audio => AttachmentKind::Audio,
             koushi_protocol::event::TimelineMediaKind::File => AttachmentKind::File,
+            koushi_protocol::event::TimelineMediaKind::Sticker => AttachmentKind::Sticker,
         };
 
         let msgtype = match media.kind {
@@ -871,6 +872,7 @@ impl TimelineActor {
             koushi_protocol::event::TimelineMediaKind::Video => "m.video",
             koushi_protocol::event::TimelineMediaKind::Audio => "m.audio",
             koushi_protocol::event::TimelineMediaKind::File => "m.file",
+            koushi_protocol::event::TimelineMediaKind::Sticker => "m.sticker",
         };
 
         let thread_root = event_item.content().thread_root().map(|id| id.to_string());
@@ -2896,6 +2898,7 @@ fn reply_quote_media_from_timeline_media(media: &TimelineMedia) -> ReplyQuoteMed
         TimelineMediaKind::Video => ReplyQuoteMediaKind::Video,
         TimelineMediaKind::File => ReplyQuoteMediaKind::File,
         TimelineMediaKind::Audio => ReplyQuoteMediaKind::Audio,
+        TimelineMediaKind::Sticker => ReplyQuoteMediaKind::Sticker,
     };
     ReplyQuoteMedia {
         kind,
@@ -3030,7 +3033,7 @@ fn message_projection_from_timeline_content(content: &TimelineItemContent) -> Me
         }
         TimelineItemContent::MsgLike(_) => {
             if let Some(sticker) = content.as_sticker() {
-                sticker_projection_from_body(&sticker.content().body)
+                sticker_projection_from_content(sticker.content())
             } else if content.is_unable_to_decrypt() {
                 localized_notice_projection(
                     TimelineNoticeI18nKey::UnableToDecrypt,
@@ -3181,6 +3184,54 @@ pub(super) fn sticker_projection_from_body(body: &str) -> MessageProjection {
         message_kind: TimelineMessageKind::Text,
         spoiler_spans: Vec::new(),
         media: None,
+        formatted: None,
+    }
+}
+
+pub(super) fn sticker_projection_from_content(
+    content: &matrix_sdk::ruma::events::sticker::StickerEventContent,
+) -> MessageProjection {
+    use matrix_sdk::ruma::events::sticker::StickerMediaSource;
+
+    let body = content.body.trim();
+    let source = match &content.source {
+        StickerMediaSource::Plain(uri) => Some(TimelineMediaSource {
+            mxc_uri: uri.to_string(),
+            encrypted: false,
+            encryption_version: None,
+        }),
+        StickerMediaSource::Encrypted(file) => Some(TimelineMediaSource {
+            mxc_uri: file.url.to_string(),
+            encrypted: true,
+            encryption_version: Some(file.info.version().to_owned()),
+        }),
+        _ => None,
+    };
+    let info = &content.info;
+    let media = source.map(|source| TimelineMedia {
+        kind: TimelineMediaKind::Sticker,
+        filename: if body.is_empty() {
+            "sticker".to_owned()
+        } else {
+            body.to_owned()
+        },
+        source,
+        mimetype: info.mimetype.clone(),
+        size: uint_to_u64(info.size.as_ref()),
+        width: uint_to_u64(info.width.as_ref()),
+        height: uint_to_u64(info.height.as_ref()),
+        thumbnail: timeline_media_thumbnail_from_sdk(
+            info.thumbnail_source.as_ref(),
+            info.thumbnail_info.as_deref(),
+        ),
+    });
+    MessageProjection {
+        body: (!body.is_empty()).then(|| body.to_owned()),
+        notice_i18n: None,
+        body_is_user_content: true,
+        message_kind: TimelineMessageKind::Text,
+        spoiler_spans: Vec::new(),
+        media,
         formatted: None,
     }
 }

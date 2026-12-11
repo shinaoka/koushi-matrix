@@ -1,7 +1,7 @@
 use koushi_state::{
     ComposerDocument, ComposerFormattingOptions, ComposerSendIntent, FormattedMessageDraft,
-    MentionIntent, SlashCommandIntent, resolve_composer_send_intent,
-    resolve_composer_send_intent_with_options,
+    ImagePacksState, MentionIntent, SlashCommandIntent, resolve_composer_document_custom_emojis,
+    resolve_composer_send_intent, resolve_composer_send_intent_with_options,
 };
 
 use matrix_sdk::ruma::UserId;
@@ -45,9 +45,25 @@ pub(super) fn build_room_message_content_from_composer_document_with_options(
     document: ComposerDocument,
     formatting_options: ComposerFormattingOptions,
 ) -> Result<RoomMessageEventContent, TimelineFailureKind> {
-    build_room_message_content_without_relation_from_composer_document_with_options(
+    build_room_message_content_from_composer_document_with_packs(
         document,
         formatting_options,
+        None,
+        None,
+    )
+}
+
+pub(super) fn build_room_message_content_from_composer_document_with_packs(
+    document: ComposerDocument,
+    formatting_options: ComposerFormattingOptions,
+    image_packs: Option<&ImagePacksState>,
+    room_id: Option<&str>,
+) -> Result<RoomMessageEventContent, TimelineFailureKind> {
+    build_room_message_content_without_relation_from_composer_document_with_packs(
+        document,
+        formatting_options,
+        image_packs,
+        room_id,
     )
     .map(|content| content.with_relation(None))
 }
@@ -56,15 +72,38 @@ pub(super) fn build_room_message_content_without_relation_from_composer_document
     document: ComposerDocument,
     formatting_options: ComposerFormattingOptions,
 ) -> Result<RoomMessageEventContentWithoutRelation, TimelineFailureKind> {
+    build_room_message_content_without_relation_from_composer_document_with_packs(
+        document,
+        formatting_options,
+        None,
+        None,
+    )
+}
+
+pub(super) fn build_room_message_content_without_relation_from_composer_document_with_packs(
+    document: ComposerDocument,
+    formatting_options: ComposerFormattingOptions,
+    image_packs: Option<&ImagePacksState>,
+    room_id: Option<&str>,
+) -> Result<RoomMessageEventContentWithoutRelation, TimelineFailureKind> {
     let body = document.plain_body();
     if body.starts_with('/') {
-        return build_room_message_content_without_relation_from_composer_body_with_options(
+        return build_room_message_content_without_relation_from_composer_body_with_packs(
             &body,
             document.mention_intent(),
             formatting_options,
+            image_packs,
+            room_id,
         );
     }
-    let mut content = match document.formatted_body_with_options(formatting_options) {
+    let raw_formatted = document.formatted_body_with_options(formatting_options);
+    let formatted_body = match image_packs {
+        Some(packs) => {
+            resolve_composer_document_custom_emojis(&body, raw_formatted, packs, room_id).0
+        }
+        None => raw_formatted,
+    };
+    let mut content = match formatted_body {
         Some(formatted_body) => {
             RoomMessageEventContentWithoutRelation::text_html(body, formatted_body)
         }
@@ -81,33 +120,55 @@ pub(crate) fn build_room_message_content_from_composer_body_with_options(
     mentions: MentionIntent,
     formatting_options: ComposerFormattingOptions,
 ) -> Result<RoomMessageEventContent, TimelineFailureKind> {
-    build_room_message_content_without_relation_from_composer_body_with_options(
+    build_room_message_content_without_relation_from_composer_body_with_packs(
         body,
         mentions,
         formatting_options,
+        None,
+        None,
     )
     .map(|content| content.with_relation(None))
 }
 
-fn build_room_message_content_without_relation_from_composer_body_with_options(
+fn build_room_message_content_without_relation_from_composer_body_with_packs(
     body: &str,
     mentions: MentionIntent,
     formatting_options: ComposerFormattingOptions,
+    image_packs: Option<&ImagePacksState>,
+    room_id: Option<&str>,
 ) -> Result<RoomMessageEventContentWithoutRelation, TimelineFailureKind> {
     match resolve_composer_send_intent_with_options(body, mentions, formatting_options) {
-        ComposerSendIntent::Message { draft } => {
+        ComposerSendIntent::Message { mut draft } => {
+            if let Some(packs) = image_packs {
+                draft.formatted_body = resolve_composer_document_custom_emojis(
+                    &draft.plain_body,
+                    draft.formatted_body,
+                    packs,
+                    room_id,
+                )
+                .0;
+            }
             Ok(without_relation_content_from_formatted_draft(draft, false))
         }
         ComposerSendIntent::SlashCommand {
             command: SlashCommandIntent::Me { body },
-        } => Ok(without_relation_content_from_formatted_draft(
-            koushi_state::build_formatted_message_draft_with_options(
+        } => {
+            let mut draft = koushi_state::build_formatted_message_draft_with_options(
                 body,
                 MentionIntent::default(),
                 formatting_options,
-            ),
-            true,
-        )),
+            );
+            if let Some(packs) = image_packs {
+                draft.formatted_body = resolve_composer_document_custom_emojis(
+                    &draft.plain_body,
+                    draft.formatted_body,
+                    packs,
+                    room_id,
+                )
+                .0;
+            }
+            Ok(without_relation_content_from_formatted_draft(draft, true))
+        }
         ComposerSendIntent::SlashCommand { .. } | ComposerSendIntent::LocalFailure { .. } => {
             Err(TimelineFailureKind::UnsupportedSlashCommand)
         }

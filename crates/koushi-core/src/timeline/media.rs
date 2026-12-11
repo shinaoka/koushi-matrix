@@ -1350,6 +1350,7 @@ fn media_gallery_kind_from_timeline_kind(kind: TimelineMediaKind) -> GalleryTime
         TimelineMediaKind::File => GalleryTimelineMediaKind::File,
         TimelineMediaKind::Audio => GalleryTimelineMediaKind::Audio,
         TimelineMediaKind::Video => GalleryTimelineMediaKind::Video,
+        TimelineMediaKind::Sticker => GalleryTimelineMediaKind::Sticker,
     }
 }
 

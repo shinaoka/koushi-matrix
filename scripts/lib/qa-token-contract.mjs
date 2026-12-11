@@ -124,6 +124,17 @@ export const HEADLESS_LOCAL_QA_SCENARIO_TOKENS = Object.freeze({
     "saved_messages_remote_sync=ok",
     "saved_messages=ok"
   ]),
+  image_packs: Object.freeze([
+    "image_packs_initial_empty=ok",
+    "image_packs_account_crud=ok",
+    "image_packs_room_state=ok",
+    "image_packs_import_export=ok",
+    "image_packs_send_sticker=ok",
+    "image_packs_composer_shortcode=ok",
+    "image_packs_reaction_shortcode=ok",
+    "image_packs_reload_persisted=ok",
+    "image_packs=ok"
+  ]),
   notification_delivery: Object.freeze([
     "notification_delivery_file_credential_store=ok",
     "notification_delivery_unfocused=ok",

@@ -291,6 +291,7 @@ pub(crate) enum TimelineMessage {
         response: oneshot::Sender<bool>,
     },
     Command(TimelineCommand),
+    SyncImagePacks(Arc<koushi_state::ImagePacksState>),
     CommandWithComposerFormatting {
         command: TimelineCommand,
         formatting_options: ComposerFormattingOptions,
@@ -715,6 +716,7 @@ pub struct TimelineManagerActor {
     /// URL preview policy broadcast from AppState.
     pub(super) link_preview_policy: LinkPreviewContext,
     pub(super) composer_formatting_options: ComposerFormattingOptions,
+    pub(super) image_packs: Arc<koushi_state::ImagePacksState>,
     /// #1110: the redaction display preference, part of the row-visibility
     /// policy the TimelineActors own.
     pub(super) hide_redacted: bool,
@@ -809,6 +811,7 @@ impl TimelineManagerActor {
             data_dir,
             link_preview_policy: LinkPreviewContext::default(),
             composer_formatting_options: ComposerFormattingOptions::default(),
+            image_packs: Arc::new(koushi_state::ImagePacksState::default()),
             account_work,
             thread_root_projection_service: Arc::new(Mutex::new(
                 ThreadRootProjectionService::default(),
@@ -919,6 +922,7 @@ impl TimelineManagerActor {
             data_dir,
             link_preview_policy,
             composer_formatting_options: ComposerFormattingOptions::default(),
+            image_packs: Arc::new(koushi_state::ImagePacksState::default()),
             account_work,
             thread_root_projection_service: Arc::new(Mutex::new(
                 ThreadRootProjectionService::default(),
@@ -1371,6 +1375,9 @@ impl TimelineManagerActor {
                 TimelineMessage::Command(command) => {
                     Box::pin(self.handle_command(command)).await;
                 }
+                TimelineMessage::SyncImagePacks(packs) => {
+                    self.image_packs = packs;
+                }
                 TimelineMessage::CommandWithComposerFormatting {
                     command,
                     formatting_options,
@@ -1638,6 +1645,7 @@ impl TimelineManagerActor {
                     TimelineSendEnqueuePayload::Text {
                         document,
                         formatting_options: self.composer_formatting_options,
+                        image_packs: Arc::clone(&self.image_packs),
                     },
                 ))
                 .await;
@@ -1672,6 +1680,7 @@ impl TimelineManagerActor {
                     TimelineSendEnqueuePayload::Text {
                         document,
                         formatting_options: self.composer_formatting_options,
+                        image_packs: Arc::clone(&self.image_packs),
                     },
                     composer_permit.take(),
                 ))
@@ -1699,6 +1708,7 @@ impl TimelineManagerActor {
                         in_reply_to_event_id,
                         document,
                         formatting_options: self.composer_formatting_options,
+                        image_packs: Arc::clone(&self.image_packs),
                     },
                 ))
                 .await;
@@ -1735,6 +1745,7 @@ impl TimelineManagerActor {
                         in_reply_to_event_id,
                         document,
                         formatting_options: self.composer_formatting_options,
+                        image_packs: Arc::clone(&self.image_packs),
                     },
                     composer_permit.take(),
                 ))
@@ -1851,6 +1862,38 @@ impl TimelineManagerActor {
                 ))
                 .await;
             }
+            TimelineCommand::SendSticker {
+                request_id,
+                key,
+                body,
+                url,
+                info,
+            } => {
+                if koushi_sdk::build_sticker_event_content(body.clone(), &url, info.as_ref())
+                    .is_err()
+                {
+                    self.emit_failure(
+                        request_id,
+                        CoreFailure::TimelineOperationFailed {
+                            kind: TimelineFailureKind::Sdk,
+                        },
+                    );
+                    return;
+                }
+                let transaction_id = format!(
+                    "koushi-sticker-{}-{}",
+                    request_id.connection_id.0, request_id.sequence
+                );
+                Box::pin(self.route_send_to_worker_or_fail(
+                    request_id,
+                    &key,
+                    transaction_id,
+                    body.clone(),
+                    SendComposerProjection::None,
+                    TimelineSendEnqueuePayload::Sticker { body, url, info },
+                ))
+                .await;
+            }
             TimelineCommand::DownloadMedia {
                 request_id,
                 key,
@@ -1925,12 +1968,17 @@ impl TimelineManagerActor {
                 reaction_key,
             } => {
                 trace_timeline_route("manager_received", "send_reaction", request_id, &key);
+                let resolved_key = koushi_state::resolve_reaction_key_for_send(
+                    &self.image_packs,
+                    super::item_projection::timeline_room_id(&key).as_deref(),
+                    &reaction_key,
+                );
                 self.route_mutation(
                     request_id,
                     &key,
                     super::mutation::Mutation::AddReaction {
                         event_id,
-                        reaction_key,
+                        reaction_key: resolved_key,
                     },
                 );
             }

@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use koushi_state::{AuthFailureKind, SavedMessagesFailureKind};
+use koushi_state::{AuthFailureKind, ImagePacksFailureKind, SavedMessagesFailureKind};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum CoreFailure {
@@ -31,6 +31,9 @@ pub enum CoreFailure {
     },
     SavedMessagesOperationFailed {
         kind: SavedMessagesFailureKind,
+    },
+    ImagePacksOperationFailed {
+        kind: ImagePacksFailureKind,
     },
     AccountOperationFailed {
         kind: AuthFailureKind,

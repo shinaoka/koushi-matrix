@@ -182,6 +182,54 @@ pub enum AppAction {
         failure_kind: crate::state::SavedMessagesFailureKind,
         items: Option<Vec<crate::state::SavedMessageItem>>,
     },
+    /// Custom emoji and sticker image packs (#52).
+    ImagePacksHydrated {
+        account_pack: Option<crate::state::ImagePack>,
+        room_packs: std::collections::BTreeMap<String, Vec<crate::state::ImagePack>>,
+    },
+    ImagePacksLoadRequested {
+        request_id: u64,
+    },
+    ImagePacksLoaded {
+        request_id: u64,
+        account_pack: Option<crate::state::ImagePack>,
+        room_packs: std::collections::BTreeMap<String, Vec<crate::state::ImagePack>>,
+    },
+    ImagePacksLoadFailed {
+        request_id: u64,
+        failure_kind: crate::state::ImagePacksFailureKind,
+    },
+    ImagePackRoomUpdated {
+        room_id: String,
+        packs: Vec<crate::state::ImagePack>,
+    },
+    ImagePackMutationRequested {
+        request_id: u64,
+        operation: crate::state::ImagePacksOperation,
+    },
+    ImagePackMutationSucceeded {
+        request_id: u64,
+        operation: crate::state::ImagePacksOperation,
+        scope: crate::state::ImagePackScope,
+        pack: Option<crate::state::ImagePack>,
+    },
+    ImagePackMutationFailed {
+        request_id: u64,
+        operation: crate::state::ImagePacksOperation,
+        failure_kind: crate::state::ImagePacksFailureKind,
+        reconciled: Option<(
+            crate::state::ImagePackScope,
+            Option<crate::state::ImagePack>,
+        )>,
+    },
+    ImagePackThumbnailRequested {
+        request_id: u64,
+        mxc_uri: String,
+    },
+    ImagePackThumbnailUpdated {
+        mxc_uri: String,
+        thumbnail: crate::state::AvatarThumbnailState,
+    },
     AccountNotificationsLoaded {
         request_id: u64,
         snapshot: crate::state::AccountNotificationsSnapshot,
@@ -2542,6 +2590,83 @@ impl fmt::Debug for AppAction {
                 .field("operation", operation)
                 .field("failure_kind", failure_kind)
                 .field("reconciled_item_count", &items.as_ref().map(Vec::len))
+                .finish(),
+            Self::ImagePacksHydrated {
+                account_pack,
+                room_packs,
+            } => formatter
+                .debug_struct("ImagePacksHydrated")
+                .field("has_account_pack", &account_pack.is_some())
+                .field("room_count", &room_packs.len())
+                .finish(),
+            Self::ImagePacksLoadRequested { request_id } => formatter
+                .debug_struct("ImagePacksLoadRequested")
+                .field("request_id", request_id)
+                .finish(),
+            Self::ImagePacksLoaded {
+                request_id,
+                account_pack,
+                room_packs,
+            } => formatter
+                .debug_struct("ImagePacksLoaded")
+                .field("request_id", request_id)
+                .field("has_account_pack", &account_pack.is_some())
+                .field("room_count", &room_packs.len())
+                .finish(),
+            Self::ImagePacksLoadFailed {
+                request_id,
+                failure_kind,
+            } => formatter
+                .debug_struct("ImagePacksLoadFailed")
+                .field("request_id", request_id)
+                .field("failure_kind", failure_kind)
+                .finish(),
+            Self::ImagePackRoomUpdated { packs, .. } => formatter
+                .debug_struct("ImagePackRoomUpdated")
+                .field("room_id", &"RoomId(..)")
+                .field("pack_count", &packs.len())
+                .finish(),
+            Self::ImagePackMutationRequested {
+                request_id,
+                operation,
+            } => formatter
+                .debug_struct("ImagePackMutationRequested")
+                .field("request_id", request_id)
+                .field("operation", operation)
+                .finish(),
+            Self::ImagePackMutationSucceeded {
+                request_id,
+                operation,
+                scope,
+                pack,
+            } => formatter
+                .debug_struct("ImagePackMutationSucceeded")
+                .field("request_id", request_id)
+                .field("operation", operation)
+                .field("scope", scope)
+                .field("has_pack", &pack.is_some())
+                .finish(),
+            Self::ImagePackMutationFailed {
+                request_id,
+                operation,
+                failure_kind,
+                reconciled,
+            } => formatter
+                .debug_struct("ImagePackMutationFailed")
+                .field("request_id", request_id)
+                .field("operation", operation)
+                .field("failure_kind", failure_kind)
+                .field("has_reconciled", &reconciled.is_some())
+                .finish(),
+            Self::ImagePackThumbnailRequested { request_id, .. } => formatter
+                .debug_struct("ImagePackThumbnailRequested")
+                .field("request_id", request_id)
+                .field("mxc_uri", &"MxcUri(..)")
+                .finish(),
+            Self::ImagePackThumbnailUpdated { thumbnail, .. } => formatter
+                .debug_struct("ImagePackThumbnailUpdated")
+                .field("mxc_uri", &"MxcUri(..)")
+                .field("thumbnail", thumbnail)
                 .finish(),
             _ => formatter.write_str("AppAction(..)"),
         }

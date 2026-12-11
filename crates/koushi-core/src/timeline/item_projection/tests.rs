@@ -936,6 +936,7 @@ fn captionless_media_projections_can_reply_and_carry_a_media_descriptor() {
             TimelineMediaKind::File => ReplyQuoteMediaKind::File,
             TimelineMediaKind::Image => ReplyQuoteMediaKind::Image,
             TimelineMediaKind::Video => ReplyQuoteMediaKind::Video,
+            TimelineMediaKind::Sticker => ReplyQuoteMediaKind::Sticker,
         };
 
         assert!(

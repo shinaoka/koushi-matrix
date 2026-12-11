@@ -297,6 +297,7 @@ pub(crate) enum AccountMessage {
         /// #2041: the same rule for profile and membership notices.
         show_room_and_member_changes: bool,
     },
+    SyncImagePacks(Arc<koushi_state::ImagePacksState>),
     TimelineCommandWithComposerFormatting {
         command: TimelineCommand,
         formatting_options: koushi_state::ComposerFormattingOptions,
@@ -2157,6 +2158,12 @@ impl AccountActor {
                     )
                     .await;
                 }
+                AccountMessage::SyncImagePacks(packs) => {
+                    let _ = self
+                        .timeline_manager
+                        .send(crate::timeline::TimelineMessage::SyncImagePacks(packs))
+                        .await;
+                }
                 AccountMessage::TimelineCommandWithComposerFormatting {
                     command,
                     formatting_options,
@@ -3814,6 +3821,12 @@ impl AccountActor {
                 request,
             } => {
                 Box::pin(self.handle_saved_messages(request_id, request)).await;
+            }
+            AccountCommand::ImagePacks {
+                request_id,
+                request,
+            } => {
+                Box::pin(self.handle_image_packs(request_id, request)).await;
             }
             AccountCommand::ContactSecurity {
                 request_id,

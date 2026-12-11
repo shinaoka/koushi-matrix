@@ -5,11 +5,11 @@ use koushi_state::{
     ImagePackImage, ImagePackImageInfo, ImagePackInfo, ImagePackScope, ImagePackUsage,
     ImagePacksFailureKind, ImagePacksLoadState, ImagePacksOperation, ImagePacksOperationState,
     ImagePacksState, SessionAuthenticationMethod, SessionInfo, SessionState, UiEvent,
-    apply_add_image_to_pack,
-    apply_remove_image_from_pack, apply_set_shortcode_in_pack, effective_image_usage,
-    normalize_shortcode, parse_image_pack_json, reduce, resolve_composer_document_custom_emojis,
+    apply_add_image_to_pack, apply_remove_image_from_pack, apply_set_shortcode_in_pack,
+    effective_image_usage, image_pack_to_export_payload, normalize_image_pack_export_payload,
+    normalize_shortcode, reduce, resolve_composer_document_custom_emojis,
     resolve_custom_emoji_by_mxc, resolve_custom_emoji_shortcode, resolve_reaction_key_for_send,
-    serialize_image_pack_json, validate_mxc_uri,
+    validate_mxc_uri,
 };
 
 const USER_ID: &str = "@alice:example.invalid";
@@ -69,7 +69,10 @@ fn sample_pack(
 
 #[test]
 fn shortcode_and_mxc_validation_enforce_canonical_contracts() {
-    assert_eq!(normalize_shortcode("party_blob"), Ok("party_blob".to_owned()));
+    assert_eq!(
+        normalize_shortcode("party_blob"),
+        Ok("party_blob".to_owned())
+    );
     assert_eq!(
         normalize_shortcode("  :party-blob+1:  "),
         Ok("party-blob+1".to_owned())
@@ -141,9 +144,11 @@ fn pack_crud_and_import_export_round_trip() {
         Err(ImagePacksFailureKind::ImageNotFound)
     );
 
-    let json = serialize_image_pack_json(&pack).expect("export json");
-    let imported: ImagePackExportPayload =
-        parse_image_pack_json(&json).expect("import json round-trip");
+    let export_payload = image_pack_to_export_payload(&pack);
+    let json = serde_json::to_string_pretty(&export_payload).expect("export json");
+    let imported: ImagePackExportPayload = normalize_image_pack_export_payload(
+        serde_json::from_str(&json).expect("import json round-trip"),
+    );
     assert_eq!(imported.pack.display_name.as_deref(), Some("Personal Pack"));
     assert_eq!(imported.images.len(), 1);
     assert_eq!(imported.images["party_cat"].url, MXC_ACCOUNT);
@@ -187,7 +192,10 @@ fn effective_usage_and_shortcode_resolution_follow_msc2545_precedence() {
             },
             "Room A Pack",
             vec![ImagePackUsage::Emoticon],
-            vec![("party", sample_image(MXC_ROOM_A, "Room A party", Vec::new()))],
+            vec![(
+                "party",
+                sample_image(MXC_ROOM_A, "Room A party", Vec::new()),
+            )],
         )],
     );
     state.room_packs.insert(
@@ -259,12 +267,8 @@ fn composer_shortcode_resolution_rewrites_text_and_skips_code_blocks() {
         vec![("party", sample_image(MXC_ACCOUNT, "Party", Vec::new()))],
     ));
 
-    let (html, resolved) = resolve_composer_document_custom_emojis(
-        "Hello :party: and :unknown:",
-        None,
-        &state,
-        None,
-    );
+    let (html, resolved) =
+        resolve_composer_document_custom_emojis("Hello :party: and :unknown:", None, &state, None);
     let html = html.expect("should produce formatted HTML when shortcode resolves");
     assert!(html.contains("data-mx-emoticon"), "html={html}");
     assert!(html.contains(MXC_ACCOUNT), "html={html}");
@@ -303,7 +307,10 @@ fn reducer_enforces_session_guards_superseded_mutations_logout_and_redacted_debu
         &mut state,
         AppAction::ImagePacksLoadRequested { request_id: 10 },
     );
-    assert_eq!(effects, vec![AppEffect::EmitUiEvent(UiEvent::ImagePacksChanged)]);
+    assert_eq!(
+        effects,
+        vec![AppEffect::EmitUiEvent(UiEvent::ImagePacksChanged)]
+    );
     assert_eq!(
         state.image_packs.load,
         ImagePacksLoadState::Loading { request_id: 10 }
@@ -316,25 +323,29 @@ fn reducer_enforces_session_guards_superseded_mutations_logout_and_redacted_debu
         vec![ImagePackUsage::Emoticon],
         Vec::new(),
     );
-    assert!(reduce(
-        &mut state,
-        AppAction::ImagePacksHydrated {
-            account_pack: Some(pack1.clone()),
-            room_packs: BTreeMap::new(),
-        }
-    )
-    .is_empty());
+    assert!(
+        reduce(
+            &mut state,
+            AppAction::ImagePacksHydrated {
+                account_pack: Some(pack1.clone()),
+                room_packs: BTreeMap::new(),
+            }
+        )
+        .is_empty()
+    );
 
     // Stale load ignored, matching load settles.
-    assert!(reduce(
-        &mut state,
-        AppAction::ImagePacksLoaded {
-            request_id: 9,
-            account_pack: None,
-            room_packs: BTreeMap::new(),
-        }
-    )
-    .is_empty());
+    assert!(
+        reduce(
+            &mut state,
+            AppAction::ImagePacksLoaded {
+                request_id: 9,
+                account_pack: None,
+                room_packs: BTreeMap::new(),
+            }
+        )
+        .is_empty()
+    );
     let effects = reduce(
         &mut state,
         AppAction::ImagePacksLoaded {
@@ -343,7 +354,10 @@ fn reducer_enforces_session_guards_superseded_mutations_logout_and_redacted_debu
             room_packs: BTreeMap::new(),
         },
     );
-    assert_eq!(effects, vec![AppEffect::EmitUiEvent(UiEvent::ImagePacksChanged)]);
+    assert_eq!(
+        effects,
+        vec![AppEffect::EmitUiEvent(UiEvent::ImagePacksChanged)]
+    );
     assert_eq!(state.image_packs.load, ImagePacksLoadState::Loaded);
     assert_eq!(state.image_packs.account_pack, Some(pack1));
 
@@ -404,7 +418,10 @@ fn reducer_enforces_session_guards_superseded_mutations_logout_and_redacted_debu
     // Debug output must be completely private-data-free.
     let debug = format!("{:?}", state.image_packs);
     assert!(!debug.contains(MXC_ACCOUNT), "debug leaked mxc: {debug}");
-    assert!(!debug.contains("Updated"), "debug leaked display_name: {debug}");
+    assert!(
+        !debug.contains("Updated"),
+        "debug leaked display_name: {debug}"
+    );
     assert!(!debug.contains("party"), "debug leaked shortcode: {debug}");
 
     // Logout resets image packs state.

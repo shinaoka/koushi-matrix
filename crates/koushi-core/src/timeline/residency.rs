@@ -416,6 +416,7 @@ impl TimelineManagerActor {
             data_dir: None,
             link_preview_policy: LinkPreviewContext::default(),
             composer_formatting_options: ComposerFormattingOptions::default(),
+            image_packs: Arc::new(koushi_state::ImagePacksState::default()),
             hide_redacted: false,
             show_room_and_member_changes: true,
             account_work: AccountWorkScheduler::default(),

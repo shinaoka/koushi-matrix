@@ -339,6 +339,14 @@ pub enum TimelineCommand {
         transaction_id: String,
         request: UploadMediaRequest,
     },
+    /// Send a Matrix `m.sticker` event from an image pack (#52).
+    SendSticker {
+        request_id: RequestId,
+        key: TimelineKey,
+        body: String,
+        url: String,
+        info: Option<koushi_state::ImagePackImageInfo>,
+    },
     DownloadMedia {
         request_id: RequestId,
         key: TimelineKey,
@@ -643,6 +651,19 @@ impl fmt::Debug for TimelineCommand {
                 .field("key", key)
                 .field("event_id", &"EventId(..)")
                 .field("reaction_key", &"ReactionKey(..)")
+                .finish(),
+            Self::SendSticker {
+                request_id,
+                key,
+                info,
+                ..
+            } => formatter
+                .debug_struct("SendSticker")
+                .field("request_id", request_id)
+                .field("key", key)
+                .field("body", &"StickerBody(..)")
+                .field("url", &"MxcUri(..)")
+                .field("info", info)
                 .finish(),
             Self::RedactReaction {
                 request_id, key, ..

@@ -912,6 +912,7 @@ async fn duplicate_submission_routes_one_manager_enqueue_worker() {
         data_dir: None,
         link_preview_policy: LinkPreviewContext::default(),
         composer_formatting_options: ComposerFormattingOptions::default(),
+        image_packs: Arc::new(koushi_state::ImagePacksState::default()),
         account_work: AccountWorkScheduler::default(),
         thread_root_projection_service: Arc::new(
             Mutex::new(ThreadRootProjectionService::default()),
@@ -1398,6 +1399,7 @@ async fn shutdown_cleans_captured_room_keys_before_acknowledging() {
         data_dir: None,
         link_preview_policy: LinkPreviewContext::default(),
         composer_formatting_options: ComposerFormattingOptions::default(),
+        image_packs: Arc::new(koushi_state::ImagePacksState::default()),
         account_work: AccountWorkScheduler::default(),
         thread_root_projection_service: Arc::new(
             Mutex::new(ThreadRootProjectionService::default()),
@@ -1499,6 +1501,7 @@ async fn manager_enqueue_worker_waits_for_reducer_acceptance_delivery() {
         data_dir: None,
         link_preview_policy: LinkPreviewContext::default(),
         composer_formatting_options: ComposerFormattingOptions::default(),
+        image_packs: Arc::new(koushi_state::ImagePacksState::default()),
         account_work: AccountWorkScheduler::default(),
         thread_root_projection_service: Arc::new(
             Mutex::new(ThreadRootProjectionService::default()),

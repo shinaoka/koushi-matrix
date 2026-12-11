@@ -27,6 +27,16 @@ pub use contact_security::{
 };
 
 mod e2ee;
+mod image_packs;
+
+pub use image_packs::{
+    LEGACY_ROOM_EMOTES_STATE_TYPE, ROOM_IMAGE_PACK_STATE_TYPE, USER_EMOTES_ACCOUNT_DATA_TYPE,
+    add_image_to_pack, build_sticker_event_content, create_image_pack, delete_image_pack,
+    get_image_pack, get_room_image_pack_for_key, get_room_image_packs, get_user_emotes_pack,
+    import_image_pack, parse_image_pack_json, parse_image_pack_value, remove_image_from_pack,
+    serialize_image_pack_json, set_room_image_pack, set_shortcode_in_pack, set_user_emotes_pack,
+    upload_image_pack_media, write_image_pack,
+};
 
 mod login_store;
 mod own_sessions;

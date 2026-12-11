@@ -108,6 +108,7 @@ impl CoreCommand {
                 | AccountCommand::SubmitAccountManagementUia { request_id, .. }
                 | AccountCommand::AccountNotifications { request_id, .. }
                 | AccountCommand::SavedMessages { request_id, .. }
+                | AccountCommand::ImagePacks { request_id, .. }
                 | AccountCommand::ContactSecurity { request_id, .. }
                 | AccountCommand::SoftLogoutReauth { request_id, .. }
                 | AccountCommand::ExportRoomKeys { request_id, .. }
@@ -231,6 +232,7 @@ impl CoreCommand {
                 | TimelineCommand::RetrySend { request_id, .. }
                 | TimelineCommand::CancelSend { request_id, .. }
                 | TimelineCommand::UploadAndSendMedia { request_id, .. }
+                | TimelineCommand::SendSticker { request_id, .. }
                 | TimelineCommand::DownloadMedia { request_id, .. }
                 | TimelineCommand::RequestReplyQuoteThumbnail { request_id, .. }
                 | TimelineCommand::PaginateMediaGallery { request_id, .. }
@@ -275,8 +277,9 @@ mod timeline;
 
 pub use account::{
     AccountCommand, AccountNotificationsRequest, ContactSecurityRequest, HistoryExportLabels,
-    HistoryExportRequest, RoomKeyExportRequest, RoomKeyImportRequest, SavedMessagesRequest,
-    SecureBackupPassphraseChangeRequest, SecureBackupSetupRequest, SetAvatarRequest,
+    HistoryExportRequest, ImagePackImageSource, ImagePacksRequest, RoomKeyExportRequest,
+    RoomKeyImportRequest, SavedMessagesRequest, SecureBackupPassphraseChangeRequest,
+    SecureBackupSetupRequest, SetAvatarRequest,
 };
 pub use app::{AppCommand, EventNavigationMissingTargetPolicy};
 pub use room::{

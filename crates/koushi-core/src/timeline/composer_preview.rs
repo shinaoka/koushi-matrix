@@ -6,10 +6,10 @@
 //! content. Whatever either side changes, the preview follows.
 
 use koushi_protocol::event::ComposerPreview;
-use koushi_state::{ComposerDocument, ComposerFormattingOptions};
+use koushi_state::{ComposerDocument, ComposerFormattingOptions, ImagePacksState};
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
 
-use super::composer::build_room_message_content_without_relation_from_composer_document_with_options;
+use super::composer::build_room_message_content_without_relation_from_composer_document_with_packs;
 use super::item_projection::{
     link_ranges_for_message_projection, mentioned_user_ids_from_event_json,
     mentions_room_from_event_json, message_projection_from_msgtype,
@@ -20,16 +20,27 @@ pub fn render_composer_preview(
     document: ComposerDocument,
     formatting_options: ComposerFormattingOptions,
 ) -> ComposerPreview {
+    render_composer_preview_with_packs(document, formatting_options, None, None)
+}
+
+/// Render a composer draft with custom-emoji shortcode resolution from
+/// Rust-owned image packs (#52).
+pub fn render_composer_preview_with_packs(
+    document: ComposerDocument,
+    formatting_options: ComposerFormattingOptions,
+    image_packs: Option<&ImagePacksState>,
+    room_id: Option<&str>,
+) -> ComposerPreview {
     // The send button refuses a blank draft, so nothing would be sent.
     if document.plain_body().trim().is_empty() {
         return ComposerPreview::Empty;
     }
-    let Ok(content) =
-        build_room_message_content_without_relation_from_composer_document_with_options(
-            document,
-            formatting_options,
-        )
-    else {
+    let Ok(content) = build_room_message_content_without_relation_from_composer_document_with_packs(
+        document,
+        formatting_options,
+        image_packs,
+        room_id,
+    ) else {
         return ComposerPreview::NotPreviewable;
     };
     preview_from_content(&content)

@@ -25,6 +25,7 @@ mod contact_security;
 mod contact_security_tests;
 mod direct_action_ledger;
 mod history_export;
+mod image_packs;
 mod local_data_cleanup;
 mod own_sessions;
 mod profile;

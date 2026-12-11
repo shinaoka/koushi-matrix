@@ -22,6 +22,7 @@ mod contact_security;
 mod directory;
 mod e2ee;
 mod history_export;
+mod image_packs;
 mod invite_workflow;
 mod live_signals;
 mod local_encryption;
@@ -637,6 +638,54 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
             failure_kind,
             items,
         ),
+        AppAction::ImagePacksHydrated {
+            account_pack,
+            room_packs,
+        } => image_packs::handle_hydrated(state, account_pack, room_packs),
+        AppAction::ImagePacksLoadRequested { request_id } => {
+            image_packs::handle_load_requested(state, request_id)
+        }
+        AppAction::ImagePacksLoaded {
+            request_id,
+            account_pack,
+            room_packs,
+        } => image_packs::handle_loaded(state, request_id, account_pack, room_packs),
+        AppAction::ImagePacksLoadFailed {
+            request_id,
+            failure_kind,
+        } => image_packs::handle_load_failed(state, request_id, failure_kind),
+        AppAction::ImagePackRoomUpdated { room_id, packs } => {
+            image_packs::handle_room_updated(state, room_id, packs)
+        }
+        AppAction::ImagePackMutationRequested {
+            request_id,
+            operation,
+        } => image_packs::handle_mutation_requested(state, request_id, operation),
+        AppAction::ImagePackMutationSucceeded {
+            request_id,
+            operation,
+            scope,
+            pack,
+        } => image_packs::handle_mutation_succeeded(state, request_id, operation, scope, pack),
+        AppAction::ImagePackMutationFailed {
+            request_id,
+            operation,
+            failure_kind,
+            reconciled,
+        } => image_packs::handle_mutation_failed(
+            state,
+            request_id,
+            operation,
+            failure_kind,
+            reconciled,
+        ),
+        AppAction::ImagePackThumbnailRequested {
+            request_id,
+            mxc_uri,
+        } => image_packs::handle_thumbnail_requested(state, request_id, mxc_uri),
+        AppAction::ImagePackThumbnailUpdated { mxc_uri, thumbnail } => {
+            image_packs::handle_thumbnail_updated(state, mxc_uri, thumbnail)
+        }
         AppAction::AccountNotificationsLoaded {
             request_id,
             snapshot,
@@ -2419,6 +2468,7 @@ pub(crate) fn clear_session_views(state: &mut AppState) -> Vec<AppEffect> {
     let had_account_notifications =
         state.account_notifications != crate::state::AccountNotificationsState::default();
     let had_saved_messages = state.saved_messages != crate::state::SavedMessagesState::default();
+    let had_image_packs = state.image_packs != crate::state::ImagePacksState::default();
     let had_contact_security =
         state.contact_security != crate::state::ContactSecurityState::default();
     let had_sender_device_advisories =
@@ -2488,6 +2538,7 @@ pub(crate) fn clear_session_views(state: &mut AppState) -> Vec<AppEffect> {
     state.account_management_capabilities = AccountManagementCapabilities::default();
     state.account_notifications = Default::default();
     state.saved_messages = Default::default();
+    state.image_packs = Default::default();
     state.contact_security = Default::default();
     state.sender_device_advisories = Default::default();
     state.soft_logout_reauth = SoftLogoutReauthState::Idle;
@@ -2544,6 +2595,9 @@ pub(crate) fn clear_session_views(state: &mut AppState) -> Vec<AppEffect> {
     }
     if had_saved_messages {
         effects.push(AppEffect::EmitUiEvent(UiEvent::SavedMessagesChanged));
+    }
+    if had_image_packs {
+        effects.push(AppEffect::EmitUiEvent(UiEvent::ImagePacksChanged));
     }
     if had_contact_security {
         effects.push(AppEffect::EmitUiEvent(UiEvent::ContactSecurityChanged));

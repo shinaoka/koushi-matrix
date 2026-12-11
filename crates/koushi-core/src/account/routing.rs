@@ -109,6 +109,9 @@ fn encrypted_user_content_target(
         }
         | TimelineCommand::UploadAndSendMedia {
             request_id, key, ..
+        }
+        | TimelineCommand::SendSticker {
+            request_id, key, ..
         } => Some(EncryptedUserContentTarget {
             request_id: *request_id,
             room_id: key.room_id(),
