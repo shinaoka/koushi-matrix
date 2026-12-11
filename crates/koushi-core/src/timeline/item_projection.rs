@@ -3717,6 +3717,7 @@ fn timeline_media_from_audio(
         width: None,
         height: None,
         thumbnail: None,
+        document_version: None,
     }
 }
 
@@ -3738,6 +3739,7 @@ fn timeline_media_from_image(
                 info.thumbnail_info.as_deref(),
             )
         }),
+        document_version: None,
     }
 }
 
@@ -3759,6 +3761,7 @@ fn timeline_media_from_file(
                 info.thumbnail_info.as_deref(),
             )
         }),
+        document_version: None,
     }
 }
 
@@ -3780,6 +3783,7 @@ fn timeline_media_from_video(
                 info.thumbnail_info.as_deref(),
             )
         }),
+        document_version: None,
     }
 }
 

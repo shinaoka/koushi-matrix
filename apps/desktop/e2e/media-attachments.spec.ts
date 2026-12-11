@@ -1745,6 +1745,115 @@ test("falls back once to a plain room reply when open_thread settles in the fail
   expect(composerText.match(/> plan\.md — Release plan/g)).toHaveLength(1);
 });
 
+const MARKDOWN_DOCUMENT_DIFF_DTO = {
+  added_lines: 2,
+  removed_lines: 1,
+  hunks: [
+    {
+      old_start: 1,
+      old_count: 3,
+      new_start: 1,
+      new_count: 4,
+      lines: [
+        { kind: "context", old_line: 1, new_line: 1, text: "# Release plan" },
+        { kind: "removed", old_line: 2, new_line: null, text: "Old **status**" },
+        { kind: "added", old_line: null, new_line: 2, text: "New **status**" },
+        { kind: "added", old_line: null, new_line: 3, text: "<script>window.__diffXss = true</script>" },
+        { kind: "context", old_line: 3, new_line: 4, text: "End" }
+      ]
+    }
+  ]
+};
+
+test("versioned .md attachment shows version label and opens plain-text diff with ± counts (#2097)", async ({
+  page
+}) => {
+  await gotoReadyShell(page);
+  const v1EventId = "$md-diff-v1:example.invalid";
+  const v2EventId = "$md-diff-v2:example.invalid";
+  const v1Ref = "download/1234567890123456/1111111111111111";
+  const v2Ref = "download/1234567890123456/2222222222222222";
+
+  await page.evaluate(
+    ({ docDto, diffDto }) => {
+      window.__harness.setCommandResponse("read_downloaded_media_markdown", docDto);
+      window.__harness.setCommandResponse("read_downloaded_media_markdown_diff", diffDto);
+    },
+    { docDto: MARKDOWN_DOCUMENT_DTO, diffDto: MARKDOWN_DOCUMENT_DIFF_DTO }
+  );
+
+  const v1Item = makeAttachmentItem(v1EventId, {
+    filename: "plan.md",
+    mimetype: "text/markdown",
+    size: 512
+  });
+  (v1Item.media as Record<string, unknown>).document_version = {
+    version: 1,
+    previous_event_id: null
+  };
+  const v2Item = makeAttachmentItem(v2EventId, {
+    filename: "plan.md",
+    mimetype: "text/markdown",
+    size: 640
+  });
+  v2Item.thread_root = v1EventId;
+  (v2Item.media as Record<string, unknown>).document_version = {
+    version: 2,
+    previous_event_id: v1EventId
+  };
+
+  await seedTimelineItems(page, [v1Item, v2Item]);
+  await pushMediaDownloadState(page, v1EventId, {
+    kind: "ready",
+    source_ref: v1Ref,
+    width: null,
+    height: null,
+    mime_type: "text/markdown"
+  });
+  await pushMediaDownloadState(page, v2EventId, {
+    kind: "ready",
+    source_ref: v2Ref,
+    width: null,
+    height: null,
+    mime_type: "text/markdown"
+  });
+
+  const v1Card = page.locator(`[data-event-id="${v1EventId}"] .message-media`);
+  const v2Card = page.locator(`[data-event-id="${v2EventId}"] .message-media`);
+  await expect(v1Card.locator(".message-media-version-badge")).toHaveText("v1");
+  await expect(v1Card.getByRole("button", { name: /Diff with/ })).toHaveCount(0);
+  await expect(v2Card.locator(".message-media-version-badge")).toHaveText("v2");
+
+  const diffButton = v2Card.getByRole("button", { name: "Diff with v1" });
+  await expect(diffButton).toBeVisible();
+  await diffButton.click();
+
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.__harness.invocationsOf("read_downloaded_media_markdown_diff").at(-1)?.args
+      )
+    )
+    .toMatchObject({
+      previousSourceRef: v1Ref,
+      currentSourceRef: v2Ref
+    });
+
+  const diffPanel = page.getByTestId("markdown-document-diff");
+  await expect(diffPanel).toBeVisible();
+  await expect(diffPanel).toContainText("+2");
+  await expect(diffPanel).toContainText("-1");
+  await expect(diffPanel).toContainText("Old **status**");
+  await expect(diffPanel).toContainText("New **status**");
+  await expect(diffPanel).toContainText("<script>window.__diffXss = true</script>");
+  // Diff lines must be plain text: no HTML injection and no Markdown re-render.
+  await expect(diffPanel.locator("script")).toHaveCount(0);
+  await expect(diffPanel.locator("strong")).toHaveCount(0);
+  expect(
+    await page.evaluate(() => (window as unknown as { __diffXss?: boolean }).__diffXss)
+  ).toBeUndefined();
+});
+
 // ---------------------------------------------------------------------------
 // #2357: undecodable images fall back to the placeholder card, and the startup
 // AVIF probe gates image/avif inline rendering when the webview lacks a decoder.

@@ -442,6 +442,7 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
                 width: Some(1),
                 height: Some(1),
             }),
+            document_version: None,
         }),
         link_previews: None,
         link_ranges: Vec::new(),

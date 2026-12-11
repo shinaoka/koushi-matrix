@@ -74,6 +74,86 @@ impl fmt::Debug for RenderedMarkdownDocument {
     }
 }
 
+/// Classification of one line inside a Markdown version diff (#2097).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MarkdownDiffLineKind {
+    Context,
+    Added,
+    Removed,
+}
+
+/// One plain-text line in a grouped Markdown diff hunk (#2097).
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct MarkdownDiffLine {
+    pub kind: MarkdownDiffLineKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_line: Option<u32>,
+    pub text: String,
+}
+
+impl fmt::Debug for MarkdownDiffLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MarkdownDiffLine")
+            .field("kind", &self.kind)
+            .field("old_line", &self.old_line)
+            .field("new_line", &self.new_line)
+            .field("text_bytes", &self.text.len())
+            .finish()
+    }
+}
+
+/// One contiguous diff hunk with context lines (#2097).
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct MarkdownDiffHunk {
+    pub old_start: u32,
+    pub old_count: u32,
+    pub new_start: u32,
+    pub new_count: u32,
+    pub lines: Vec<MarkdownDiffLine>,
+}
+
+impl fmt::Debug for MarkdownDiffHunk {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MarkdownDiffHunk")
+            .field("old_start", &self.old_start)
+            .field("old_count", &self.old_count)
+            .field("new_start", &self.new_start)
+            .field("new_count", &self.new_count)
+            .field("line_count", &self.lines.len())
+            .finish()
+    }
+}
+
+/// Rust-computed line-level diff DTO between two Markdown document versions (#2097).
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct MarkdownDocumentDiff {
+    pub added_lines: u32,
+    pub removed_lines: u32,
+    pub hunks: Vec<MarkdownDiffHunk>,
+}
+
+impl fmt::Debug for MarkdownDocumentDiff {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MarkdownDocumentDiff")
+            .field("added_lines", &self.added_lines)
+            .field("removed_lines", &self.removed_lines)
+            .field("hunk_count", &self.hunks.len())
+            .finish()
+    }
+}
+
+/// Compute a grouped line-level diff between two Markdown document versions (#2097).
+pub fn diff_markdown_documents(_previous: &str, _current: &str) -> MarkdownDocumentDiff {
+    MarkdownDocumentDiff {
+        added_lines: 0,
+        removed_lines: 0,
+        hunks: Vec::new(),
+    }
+}
+
 /// Render the text of a shared `.md` attachment to the sanitized formatted DTO.
 pub fn render_markdown_document(markdown: &str) -> TimelineFormattedBody {
     render_markdown_document_model(markdown).formatted

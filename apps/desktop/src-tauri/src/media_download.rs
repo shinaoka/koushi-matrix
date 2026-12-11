@@ -255,6 +255,16 @@ pub(crate) fn read_managed_markdown(
         .map(|text| koushi_core::timeline::render_markdown_document_model(&text))
 }
 
+/// Read two downloaded Markdown attachments and compute a line-level diff (#2097).
+pub(crate) fn read_managed_markdown_diff(
+    _cache_roots: &[PathBuf],
+    _previous_source_ref: &str,
+    _current_source_ref: &str,
+    _max_bytes: u64,
+) -> Result<koushi_core::timeline::MarkdownDocumentDiff, TextPreviewError> {
+    Err(TextPreviewError::Unavailable)
+}
+
 /// Why a text attachment cannot be previewed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TextPreviewError {

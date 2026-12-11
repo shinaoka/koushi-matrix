@@ -738,6 +738,7 @@ fn timeline_item_serializes_media_metadata_without_encryption_secrets() {
                 width: Some(1),
                 height: Some(1),
             }),
+            document_version: None,
         }),
         link_previews: None,
         link_ranges: Vec::new(),

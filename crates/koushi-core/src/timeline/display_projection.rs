@@ -2101,3 +2101,7 @@ mod send_state_tests;
 #[cfg(test)]
 #[path = "display_projection/thread_root_live_item_tests.rs"]
 mod thread_root_live_item_tests;
+
+#[cfg(test)]
+#[path = "display_projection/markdown_version_tests.rs"]
+mod markdown_version_tests;

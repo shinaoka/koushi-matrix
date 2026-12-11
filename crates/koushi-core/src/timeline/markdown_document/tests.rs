@@ -1,6 +1,6 @@
 use super::{
-    MARKDOWN_QUOTE_MAX_CHARS, format_markdown_block_quote, render_markdown_document,
-    render_markdown_document_model,
+    MARKDOWN_QUOTE_MAX_CHARS, MarkdownDiffLineKind, diff_markdown_documents,
+    format_markdown_block_quote, render_markdown_document, render_markdown_document_model,
 };
 
 #[test]
@@ -333,4 +333,98 @@ fn extracts_nested_and_loose_lists_and_scopes_blockquote_headings() {
             (8, &["Plan".to_owned()][..], "After quote."),
         ]
     );
+}
+
+#[test]
+fn diffs_markdown_versions_into_grouped_hunks_with_line_numbers_and_counts() {
+    let previous = concat!(
+        "# Release plan\n",
+        "\n",
+        "Alpha\n",
+        "Beta\n",
+        "Gamma\n",
+        "Delta\n",
+        "Epsilon\n",
+        "Zeta\n",
+        "Eta\n",
+        "Theta\n",
+        "Iota\n",
+        "Old tail\n",
+    );
+    let current = concat!(
+        "# Release plan\n",
+        "\n",
+        "Alpha\n",
+        "Beta updated\n",
+        "Beta extra\n",
+        "Gamma\n",
+        "Delta\n",
+        "Epsilon\n",
+        "Zeta\n",
+        "Eta\n",
+        "Theta\n",
+        "Iota\n",
+        "New tail\n",
+    );
+    let diff = diff_markdown_documents(previous, current);
+    assert_eq!(diff.added_lines, 3);
+    assert_eq!(diff.removed_lines, 2);
+    assert_eq!(diff.hunks.len(), 2);
+
+    let first = &diff.hunks[0];
+    assert_eq!(first.old_start, 1);
+    assert_eq!(first.new_start, 1);
+    assert!(first.lines.iter().any(|line| {
+        line.kind == MarkdownDiffLineKind::Removed
+            && line.old_line == Some(4)
+            && line.new_line.is_none()
+            && line.text == "Beta"
+    }));
+    assert!(first.lines.iter().any(|line| {
+        line.kind == MarkdownDiffLineKind::Added
+            && line.old_line.is_none()
+            && line.new_line == Some(4)
+            && line.text == "Beta updated"
+    }));
+    assert!(first.lines.iter().any(|line| {
+        line.kind == MarkdownDiffLineKind::Added
+            && line.old_line.is_none()
+            && line.new_line == Some(5)
+            && line.text == "Beta extra"
+    }));
+
+    let second = &diff.hunks[1];
+    assert!(second.lines.iter().any(|line| {
+        line.kind == MarkdownDiffLineKind::Removed && line.text == "Old tail"
+    }));
+    assert!(second.lines.iter().any(|line| {
+        line.kind == MarkdownDiffLineKind::Added && line.text == "New tail"
+    }));
+}
+
+#[test]
+fn diffs_identical_markdown_documents_as_empty() {
+    let diff = diff_markdown_documents("# Same\r\n\r\nLine\r\n", "# Same\n\nLine\n");
+    assert_eq!(diff.added_lines, 0);
+    assert_eq!(diff.removed_lines, 0);
+    assert!(diff.hunks.is_empty());
+}
+
+#[test]
+fn markdown_document_diff_and_version_debug_redact_sensitive_fields() {
+    let diff = diff_markdown_documents("Secret old line\n", "Secret new line\n");
+    let diff_debug = format!("{diff:?}");
+    assert!(!diff_debug.contains("Secret old line"), "{diff_debug}");
+    assert!(!diff_debug.contains("Secret new line"), "{diff_debug}");
+
+    let version = koushi_protocol::event::MarkdownDocumentVersion {
+        version: 2,
+        previous_event_id: Some("$secret-event:example.invalid".to_owned()),
+    };
+    let version_debug = format!("{version:?}");
+    assert!(
+        !version_debug.contains("$secret-event:example.invalid"),
+        "{version_debug}"
+    );
+    assert!(version_debug.contains("EventId(..)"), "{version_debug}");
 }
