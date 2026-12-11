@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { TimelinePoll } from "../../domain/coreEvents";
+import { t } from "../../i18n/messages";
 import { PollBubble } from "./PollBubble";
 
 afterEach(() => {
@@ -106,9 +107,39 @@ describe("PollBubble (#50)", () => {
     );
 
     const option1 = screen.getByRole("button", { name: /Sencha/ }) as HTMLButtonElement;
+    const option2 = screen.getByRole("button", { name: /Hojicha/ }) as HTMLButtonElement;
     expect(option1.disabled).toBe(true);
+    expect(option1.classList.contains("is-winner")).toBe(true);
     expect(option1.dataset.pollWinner).toBe("true");
+    expect(option1.querySelector(".sr-only")?.textContent).toBe(t("poll.winnerLabel"));
+    expect(
+      screen.getByRole("button", { name: new RegExp(t("poll.winnerLabel")) })
+    ).toBe(option1);
+    expect(option2.classList.contains("is-winner")).toBe(false);
+    expect(option2.dataset.pollWinner).toBeUndefined();
+    expect(option2.querySelector(".sr-only")).toBeNull();
     expect(screen.queryByRole("button", { name: /End poll/i })).toBeNull();
     expect(screen.getByText(/Final results/i)).toBeTruthy();
+  });
+
+  test("does not render winner label while poll is still open", () => {
+    render(
+      <PollBubble
+        poll={makeDisclosedPoll({
+          isEnded: false,
+          options: [
+            { id: "opt-1", text: "Sencha", voteCount: 2, votedByMe: true, isWinner: true },
+            { id: "opt-2", text: "Hojicha", voteCount: 1, votedByMe: false, isWinner: false }
+          ]
+        })}
+        canWrite={true}
+        onCastVote={vi.fn()}
+        onEndPoll={vi.fn()}
+      />
+    );
+
+    const option1 = screen.getByRole("button", { name: /Sencha/ });
+    expect(option1.querySelector(".sr-only")).toBeNull();
+    expect(screen.queryByText(t("poll.winnerLabel"))).toBeNull();
   });
 });

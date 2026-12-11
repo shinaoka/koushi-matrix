@@ -90,6 +90,9 @@ export function PollBubble({ poll, canWrite, onCastVote, onEndPoll }: PollBubble
                     })}
                   </span>
                 ) : null}
+                {poll.isEnded && option.isWinner ? (
+                  <span className="sr-only">{t("poll.winnerLabel")}</span>
+                ) : null}
               </span>
             </button>
           );
