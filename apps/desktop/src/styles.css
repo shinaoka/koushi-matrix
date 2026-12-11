@@ -12696,3 +12696,172 @@ button.channel-access-pill:focus-visible {
 .focused-context-panel {
   position: relative;
 }
+
+/* #60: personal saved messages right panel. Clipped flex column so the list
+   scrolls inside its own box without overflowing the right pane. */
+.saved-messages-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.saved-messages-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.saved-messages-refresh-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+}
+
+.saved-messages-refresh-button:hover:not(:disabled),
+.saved-messages-refresh-button:focus-visible {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.saved-messages-refresh-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.saved-messages-status,
+.saved-messages-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--font-size-xs);
+}
+
+.saved-messages-status {
+  color: var(--text-muted);
+}
+
+.saved-messages-error {
+  color: var(--danger);
+}
+
+.saved-messages-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 28px 20px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.saved-messages-empty-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  line-height: 1.45;
+}
+
+.saved-messages-list {
+  display: grid;
+  align-content: start;
+  min-height: 0;
+  flex: 1 1 auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.saved-messages-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 28px;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.saved-messages-row-open {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  inline-size: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  text-align: start;
+  cursor: pointer;
+}
+
+.saved-messages-row-open:hover,
+.saved-messages-row-open:focus-visible {
+  background: var(--surface-hover);
+}
+
+.saved-messages-row-icon,
+.saved-messages-row-jump {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--text-muted);
+}
+
+.saved-messages-row-details {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.saved-messages-row-room {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--text);
+}
+
+.saved-messages-row-time {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+.saved-messages-row-unsave {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 28px;
+  block-size: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.saved-messages-row-unsave:hover,
+.saved-messages-row-unsave:focus-visible {
+  color: var(--danger);
+  background: var(--surface-hover);
+}

@@ -290,6 +290,8 @@ pub struct FrontendDomainStateChangedSlices {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_notifications: Option<koushi_state::AccountNotificationsState>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_messages: Option<koushi_state::SavedMessagesState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub contact_security: Option<koushi_state::ContactSecurityState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sender_device_advisories: Option<koushi_state::SenderDeviceAdvisoriesState>,
@@ -417,6 +419,7 @@ impl FrontendDomainStateChangedSlices {
             && self.account_management.is_none()
             && self.account_management_capabilities.is_none()
             && self.account_notifications.is_none()
+            && self.saved_messages.is_none()
             && self.contact_security.is_none()
             && self.sender_device_advisories.is_none()
             && self.soft_logout_reauth.is_none()
@@ -538,6 +541,7 @@ impl From<StateDelta> for FrontendDesktopSnapshotDelta {
         domain.account_management = changed.account_management;
         domain.account_management_capabilities = changed.account_management_capabilities;
         domain.account_notifications = changed.account_notifications;
+        domain.saved_messages = changed.saved_messages;
         domain.contact_security = changed.contact_security;
         domain.sender_device_advisories = changed.sender_device_advisories;
         domain.soft_logout_reauth = changed.soft_logout_reauth;
@@ -673,6 +677,8 @@ pub struct FrontendDomainState {
     pub account_management: AccountManagementState,
     pub account_management_capabilities: AccountManagementCapabilities,
     pub account_notifications: koushi_state::AccountNotificationsState,
+    /// Personal saved messages / bookmarks (#60).
+    pub saved_messages: koushi_state::SavedMessagesState,
     /// Security details of the contact whose User info is open (#1024).
     pub contact_security: koushi_state::ContactSecurityState,
     /// Senders with devices they never confirmed, per open room (#1494).
@@ -762,6 +768,7 @@ fn frontend_app_state_for_platform(state: AppState, platform: DisplayPlatform) -
             account_management: state.account_management,
             account_management_capabilities: state.account_management_capabilities,
             account_notifications: state.account_notifications,
+            saved_messages: state.saved_messages,
             contact_security: state.contact_security,
             sender_device_advisories: state.sender_device_advisories,
             soft_logout_reauth: state.soft_logout_reauth,
@@ -822,7 +829,9 @@ fn frontend_app_state_for_platform(state: AppState, platform: DisplayPlatform) -
 /// admission the shell renders (#1748). Version 14 replaces
 /// `section_bounds.*.expanded_by_active_room` with `pinned_row_index`, so a fold
 /// lands even while the open conversation sits past the bound (#1939).
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 14;
+/// Version 15 adds `domain.saved_messages`, the Rust-owned personal saved
+/// messages slice (#60).
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 15;
 
 pub(crate) fn frontend_display_platform() -> DisplayPlatform {
     #[cfg(target_os = "macos")]

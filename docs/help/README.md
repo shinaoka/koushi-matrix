@@ -22,6 +22,7 @@ your preferred language.
 - [Settings and help](settings.md): Find every setting by category, including notifications sent from this device, keyboard shortcuts, and the GitHub URL for AI assistance.
 - [Rooms and Spaces](rooms-and-spaces.md): Join or create rooms, manage invitations, and navigate Spaces and direct messages.
 - [Messaging](messaging.md): Send text and files, edit messages, reply, and use threads.
+- [Saved messages](saved-messages.md): Bookmark individual messages for personal access across devices and jump back to them.
 - [Search](search.md): Find past messages and manage local history indexing.
 - [Security and recovery](security-and-recovery.md): Verify a session, recover encrypted history, move keys from another app, and distinguish key backups from chat exports.
 - [Connect an AI assistant (MCP)](ai-assistants.md): Register Claude Code, Codex, pi, DeepSeek Harness, or another MCP client, approve it in Koushi, and use the message tools.

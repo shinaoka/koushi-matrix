@@ -2109,6 +2109,12 @@ function AccountContent({
       async unpinEvent(roomId: string, eventId: string) {
         await settleCommand(api.unpinEvent(roomId, eventId));
       },
+      async saveMessage(roomId: string, eventId: string) {
+        await settleCommand(api.saveMessage(roomId, eventId));
+      },
+      async unsaveMessage(roomId: string, eventId: string) {
+        await settleCommand(api.unsaveMessage(roomId, eventId));
+      },
       async openAtTimestamp(roomId: string, timestampMs: number) {
         await settleCommand(api.openTimelineAtTimestamp(roomId, timestampMs));
         // #161: jump-to-date renders the focused timeline in the MAIN pane
@@ -6061,6 +6067,28 @@ function AccountContent({
     setRightPanelMode("pinned");
   }
 
+  async function toggleSavedMessagesPanel() {
+    if (rightPanelModeRef.current === "savedMessages") {
+      setRightPanelMode("closed");
+      return;
+    }
+    await closeFocusedContextIfHiddenBy("savedMessages");
+    setRightPanelMode("savedMessages");
+    await settleCommand(api.listSavedMessages());
+  }
+
+  async function refreshSavedMessages() {
+    await settleCommand(api.listSavedMessages());
+  }
+
+  async function unsaveSavedMessage(roomId: string, eventId: string) {
+    await settleCommand(api.unsaveMessage(roomId, eventId));
+  }
+
+  async function openSavedMessageEvent(roomId: string, eventId: string) {
+    await settleCommand(api.openActivityEvent(roomId, eventId));
+  }
+
   async function openReplyQuoteEvent(roomId: string, eventId: string) {
     await settleCommand(api.openReplyQuoteEvent(roomId, eventId));
   }
@@ -7834,8 +7862,12 @@ function AccountContent({
         <WorkspaceRail
           snapshot={snapshot}
           accountTab={accountTabs?.tabs.find((tab) => tab.id === accountTabId) ?? null}
+          savedMessagesOpen={effectiveRightPanelMode === "savedMessages"}
           onCreateSpace={() => openCreateDialog("space")}
           onOpenContextMenu={openContextMenu}
+          onOpenSavedMessages={() => {
+            runInBackground(toggleSavedMessagesPanel());
+          }}
           onOpenUserSettings={() => {
             openAccountSettings();
           }}
@@ -8221,6 +8253,15 @@ function AccountContent({
           }}
           onUnpinPinnedEvent={(roomId, eventId) => {
             runInBackground(unpinPinnedEvent(roomId, eventId));
+          }}
+          onRefreshSavedMessages={() => {
+            runInBackground(refreshSavedMessages());
+          }}
+          onOpenSavedMessage={(roomId, eventId) => {
+            runInBackground(openSavedMessageEvent(roomId, eventId));
+          }}
+          onUnsaveMessage={(roomId, eventId) => {
+            runInBackground(unsaveSavedMessage(roomId, eventId));
           }}
           onOpenContextMenu={openContextMenu}
           onOpenSpaceMembers={

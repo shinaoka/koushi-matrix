@@ -1528,6 +1528,24 @@ export type MessageId =
   | "scheduled.localFallback"
   | "scheduled.localFallbackNotice"
   | "scheduled.panelEmpty"
+  | "savedMessages.title"
+  | "savedMessages.saveAction"
+  | "savedMessages.unsaveAction"
+  | "savedMessages.jumpToMessage"
+  | "savedMessages.refresh"
+  | "savedMessages.retry"
+  | "savedMessages.loading"
+  | "savedMessages.refreshing"
+  | "savedMessages.empty"
+  | "savedMessages.emptyHint"
+  | "savedMessages.savedAt"
+  | "savedMessages.saving"
+  | "savedMessages.unsaving"
+  | "savedMessages.loadFailed"
+  | "savedMessages.operationFailed"
+  | "savedMessages.errorNotSaved"
+  | "savedMessages.errorForbidden"
+  | "savedMessages.errorNetwork"
   | "scheduled.persistenceFailed"
   | "scheduled.save"
   | "scheduled.schedule"
@@ -4149,6 +4167,24 @@ const en: Catalog = {
     "Local scheduled-send changes could not be saved; they may not survive restarting the app.",
   "scheduled.localFallbackNotice": "Local fallback: sends only while this app is running.",
   "scheduled.panelEmpty": "No scheduled messages",
+  "savedMessages.title": "Saved messages",
+  "savedMessages.saveAction": "Save message",
+  "savedMessages.unsaveAction": "Remove from saved",
+  "savedMessages.jumpToMessage": "Jump to message",
+  "savedMessages.refresh": "Refresh saved messages",
+  "savedMessages.retry": "Retry",
+  "savedMessages.loading": "Loading saved messages...",
+  "savedMessages.refreshing": "Refreshing saved messages...",
+  "savedMessages.empty": "No saved messages yet.",
+  "savedMessages.emptyHint": "Use the message actions menu to save a message for quick access later.",
+  "savedMessages.savedAt": "Saved {time}",
+  "savedMessages.saving": "Saving message...",
+  "savedMessages.unsaving": "Removing saved message...",
+  "savedMessages.loadFailed": "Could not load saved messages.",
+  "savedMessages.operationFailed": "Could not update saved messages.",
+  "savedMessages.errorNotSaved": "That message is no longer saved.",
+  "savedMessages.errorForbidden": "Your homeserver did not allow updating saved messages.",
+  "savedMessages.errorNetwork": "Network error while updating saved messages.",
   "scheduled.save": "Save scheduled send",
   "scheduled.schedule": "Schedule send",
   "scheduled.sendLater": "Send later",
@@ -6659,6 +6695,24 @@ const ja: Catalog = {
   "scheduled.localFallback": "ローカルフォールバック",
   "scheduled.localFallbackNotice": "ローカルフォールバック：このアプリが起動中のときだけ送信されます。",
   "scheduled.panelEmpty": "予約メッセージはありません",
+  "savedMessages.title": "保存済みメッセージ",
+  "savedMessages.saveAction": "メッセージを保存",
+  "savedMessages.unsaveAction": "保存を解除",
+  "savedMessages.jumpToMessage": "メッセージへ移動",
+  "savedMessages.refresh": "保存済みメッセージを更新",
+  "savedMessages.retry": "再試行",
+  "savedMessages.loading": "保存済みメッセージを読み込み中...",
+  "savedMessages.refreshing": "保存済みメッセージを更新中...",
+  "savedMessages.empty": "保存されたメッセージはまだありません。",
+  "savedMessages.emptyHint": "メッセージ操作メニューからメッセージを保存すると、後からすぐに開けます。",
+  "savedMessages.savedAt": "{time} に保存",
+  "savedMessages.saving": "メッセージを保存中...",
+  "savedMessages.unsaving": "保存を解除中...",
+  "savedMessages.loadFailed": "保存済みメッセージを読み込めませんでした。",
+  "savedMessages.operationFailed": "保存済みメッセージを更新できませんでした。",
+  "savedMessages.errorNotSaved": "このメッセージはすでに保存されていません。",
+  "savedMessages.errorForbidden": "ホームサーバーで保存済みメッセージの更新が許可されませんでした。",
+  "savedMessages.errorNetwork": "保存済みメッセージの更新中にネットワークエラーが発生しました。",
   "scheduled.persistenceFailed":
     "予約送信の変更をこの端末に保存できませんでした。アプリを再起動すると失われる可能性があります。",
   "scheduled.save": "予約送信を保存",

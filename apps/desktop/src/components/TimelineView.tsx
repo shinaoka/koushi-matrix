@@ -464,6 +464,7 @@ export const TimelineView = memo(function TimelineView({
   profileUsers = EMPTY_PROFILE_USERS,
   ownAvatar,
   pinnedEventIds = EMPTY_STRINGS,
+  savedEventIds = EMPTY_STRINGS,
   forwardDestinations = EMPTY_FORWARD_DESTINATIONS,
   onSetLocalUserAlias,
   onOpenContextMenu,
@@ -530,6 +531,7 @@ export const TimelineView = memo(function TimelineView({
   profileUsers?: Record<string, UserProfile>;
   ownAvatar?: UserProfile["avatar"];
   pinnedEventIds?: readonly string[];
+  savedEventIds?: readonly string[];
   forwardDestinations?: readonly TimelineForwardDestination[];
   onSetLocalUserAlias?: TimelineRowActionHandlers["onSetLocalUserAlias"];
   onOpenContextMenu?: OpenContextMenu;
@@ -4975,6 +4977,7 @@ export const TimelineView = memo(function TimelineView({
                 mediaUploadProgress={mediaUploadProgressForItem(store, timelineKey, item)}
                 {...rowTransportActions}
                 isPinned={contentEventId ? pinnedEventIds.includes(contentEventId) : false}
+                isSaved={contentEventId ? savedEventIds.includes(contentEventId) : false}
                 noticeGroupExpanded={noticeGroupExpanded}
                 onToggleNoticeGroup={toggleNoticeGroup}
                 isContinuation={isContinuation}

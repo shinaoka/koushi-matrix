@@ -746,7 +746,14 @@ export type AccountEvent =
         thumbnail: AvatarThumbnailState;
       };
     }
-  | { ReportCompleted: { request_id: RequestId; kind: ReportKind } };
+  | { ReportCompleted: { request_id: RequestId; kind: ReportKind } }
+  | {
+      SavedMessagesUpdated: {
+        request_id: RequestId;
+        account_key: string;
+        items: import("./types").SavedMessageItem[];
+      };
+    };
 
 export type SyncEvent =
   | { Started: { request_id: RequestId | null } }
@@ -1450,6 +1457,7 @@ export type CoreFailure =
   | { RoomOperationFailed: { kind: string } }
   | { TimelineOperationFailed: { kind: TimelineFailureKind } }
   | { ReportOperationFailed: { kind: ReportFailureKind } }
+  | { SavedMessagesOperationFailed: { kind: import("./types").SavedMessagesFailureKind } }
   | { SearchFailed: { kind: string } }
   | "LocalEncryptionUnavailable"
   | "VerificationInProgress"

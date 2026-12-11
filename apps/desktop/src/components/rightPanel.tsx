@@ -49,6 +49,7 @@ import {
   pinnedEventIdsForRoom,
   pinnedEventsForRoom,
   roomDisplayLabel,
+  savedEventIdsForRoom,
   shortcutLabelProfileFromLocaleProfile,
   threadReplyToTimelineMessage
 } from "../app/uiShared";
@@ -78,6 +79,7 @@ import { Tooltip } from "./Tooltip";
 import type { HistoryExportControls } from "./HistoryExportDialog";
 import { SpaceInfoPanel } from "./SpaceInfoPanel";
 import { ThreadsListView } from "./ThreadsListView";
+import { SavedMessagesView } from "./SavedMessagesView";
 import { UserSettingsPanel } from "./UserSettingsPanel";
 import { AccountTabStrip, type AccountTabAction, type RuntimeAlert } from "./Shell";
 import type { AccountNotificationActions } from "./user-settings/AccountNotificationsSections";
@@ -148,6 +150,9 @@ export function ContextualRightPanel({
   onOpenFiles,
   onOpenPinnedEvent = () => undefined,
   onUnpinPinnedEvent = () => undefined,
+  onRefreshSavedMessages = () => undefined,
+  onOpenSavedMessage = () => undefined,
+  onUnsaveMessage = () => undefined,
   onOpenSpaceMembers,
   startSpaceMembersInInviteMode = false,
   onOpenContextMenu,
@@ -324,6 +329,9 @@ export function ContextualRightPanel({
   onOpenFiles: (scope: FilesViewScope) => void;
   onOpenPinnedEvent?: (roomId: string, eventId: string, threadRootEventId: string | null) => void;
   onUnpinPinnedEvent?: (roomId: string, eventId: string) => void;
+  onRefreshSavedMessages?: () => void;
+  onOpenSavedMessage?: (roomId: string, eventId: string) => void;
+  onUnsaveMessage?: (roomId: string, eventId: string) => void;
   onOpenSpaceMembers?: (startInInviteMode?: boolean) => void;
   startSpaceMembersInInviteMode?: boolean;
   onOpenContextMenu?: OpenContextMenu;
@@ -1136,6 +1144,21 @@ export function ContextualRightPanel({
     );
   }
 
+  if (mode === "savedMessages") {
+    return (
+      <aside className="thread-pane" aria-label={t("panel.context")}>
+        <PanelHeader title={t("savedMessages.title")} onClose={onClosePanel} />
+        <SavedMessagesView
+          savedMessages={snapshot.state.domain.saved_messages}
+          rooms={snapshot.state.domain.rooms}
+          onRefresh={onRefreshSavedMessages}
+          onJumpToMessage={onOpenSavedMessage}
+          onUnsave={onUnsaveMessage}
+        />
+      </aside>
+    );
+  }
+
   if (mode === "scheduledMessages") {
     const scheduledSends =
       snapshot.state.ui.scheduled_sends_list.kind === "open"
@@ -1225,6 +1248,7 @@ export function ContextualRightPanel({
     const focusedPinnedEventIds = pinnedEventsForRoom(snapshot, focusedRoomId).map(
       (event) => event.event_id
     );
+    const focusedSavedEventIds = savedEventIdsForRoom(snapshot, focusedRoomId);
     const focusedEditMentionCandidates = selectMentionCandidates(
       { snapshot },
       focusedRoomId,
@@ -1277,6 +1301,7 @@ export function ContextualRightPanel({
               profileUsers={snapshot.state.domain.profile.users}
               ownAvatar={snapshot.state.domain.profile.own.avatar}
               pinnedEventIds={focusedPinnedEventIds}
+              savedEventIds={focusedSavedEventIds}
               forwardDestinations={forwardDestinationsFromSnapshot(snapshot)}
               onSetLocalUserAlias={onSetLocalUserAlias}
               codeBlockWrap={snapshot.state.domain.settings.values.display.code_block_wrap}
@@ -1380,6 +1405,7 @@ export function ContextualRightPanel({
       ? fixtureThreadSnapshot
       : null;
   const threadPinnedEventIds = pinnedEventIdsForRoom(snapshot, threadRoomId);
+  const threadSavedEventIds = savedEventIdsForRoom(snapshot, threadRoomId);
 
   return (
     <aside className="thread-pane" aria-label={t("panel.context")}>
@@ -1422,6 +1448,7 @@ export function ContextualRightPanel({
             profileUsers={snapshot.state.domain.profile.users}
             ownAvatar={snapshot.state.domain.profile.own.avatar}
             pinnedEventIds={threadPinnedEventIds}
+            savedEventIds={threadSavedEventIds}
             forwardDestinations={forwardDestinationsFromSnapshot(snapshot)}
             onSetLocalUserAlias={threadSetLocalUserAliasStable}
             automaticBackfillEligible={

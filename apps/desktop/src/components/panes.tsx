@@ -53,6 +53,7 @@ import {
   hasScheduledSendPersistenceFailure,
   roomAccessTooltipLabel,
   operationFailureLabel,
+  savedEventIdsForRoom,
   type ComposerModeProp,
   type OpenContextMenu
 } from "../app/uiShared";
@@ -975,6 +976,7 @@ export function TimelinePane({
     () => pinnedEvents.map((event) => event.event_id),
     [pinnedEvents]
   );
+  const savedEventIds = savedEventIdsForRoom(snapshot, timelineRoomId);
   const stagedUploads = snapshot.state.ui.timeline.staged_uploads ?? [];
   const searchHighlightsByEventId = useMemo(
     () =>
@@ -1378,6 +1380,7 @@ export function TimelinePane({
               profileUsers={snapshot.state.domain.profile.users}
               ownAvatar={snapshot.state.domain.profile.own.avatar}
               pinnedEventIds={pinnedEventIds}
+              savedEventIds={savedEventIds}
               forwardDestinations={forwardDestinations}
               onSetLocalUserAlias={onSetLocalUserAliasStable}
               onOpenContextMenu={onOpenContextMenuStable}

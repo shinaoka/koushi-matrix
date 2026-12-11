@@ -13,6 +13,8 @@
  */
 
 import { expect, test, type Page } from "@playwright/test";
+import type { SavedMessagesState } from "../src/domain/types";
+import { t } from "../src/i18n/messages";
 import {
   gotoReadyShell,
   HARNESS_ROOM_ID,
@@ -59,22 +61,20 @@ async function openMessageActionsFor(page: Page, eventId: string): Promise<void>
   const row = page.locator(`[data-item-id="${eventId}"]`);
   await expect(row).toBeVisible();
   await row.hover();
-  const trigger = row.getByRole("button", { name: "Message actions" });
+  const trigger = row.getByRole("button", { name: t("timeline.messageActions") });
   await expect(trigger).toBeVisible();
   await trigger.click();
-  await expect(page.getByRole("menu", { name: "Message actions" })).toBeVisible();
+  await expect(page.getByRole("menu", { name: t("timeline.messageActions") })).toBeVisible();
 }
 
 async function pushSavedMessagesState(
   page: Page,
-  savedMessages: Record<string, unknown>
+  savedMessages: SavedMessagesState
 ): Promise<void> {
-  await page.evaluate((nextSaved) => {
+  const targetGeneration = await page.evaluate((nextSaved) => {
     const current = window.__harness.currentSnapshot();
-    const nextGeneration = (current.state_generation ?? 0) + 1;
-    const nextSnapshot = {
+    window.__harness.setSnapshot({
       ...current,
-      state_generation: nextGeneration,
       state: {
         ...current.state,
         domain: {
@@ -82,22 +82,13 @@ async function pushSavedMessagesState(
           saved_messages: nextSaved
         }
       }
-    };
-    window.__harness.setSnapshot(nextSnapshot);
-    window.__harness.pushStateUpdate({
-      protocol_version: 1,
-      kind: "delta",
-      generation: nextGeneration,
-      changed: {
-        state: {
-          schema_version: current.state.schema_version,
-          domain: {
-            saved_messages: nextSaved
-          }
-        }
-      }
-    } as never);
+    });
+    window.__harness.pushStateUpdate();
+    return window.__harness.currentSnapshot().state_generation ?? 0;
   }, savedMessages);
+  await expect
+    .poll(() => page.evaluate(() => window.__harness.appStoreGeneration() ?? 0))
+    .toBeGreaterThanOrEqual(targetGeneration);
 }
 
 test("save from message menu, list newest-first with jump-to-source, unsave, and keep across reload", async ({
@@ -111,7 +102,7 @@ test("save from message menu, list newest-first with jump-to-source, unsave, and
     window.__harness.clearInvocations();
   });
   await openMessageActionsFor(page, OLDER_EVENT_ID);
-  const saveMenuItem = page.getByRole("menuitem", { name: "Save message" });
+  const saveMenuItem = page.getByRole("menuitem", { name: t("savedMessages.saveAction") });
   await expect(saveMenuItem).toBeVisible();
   await saveMenuItem.click();
 
@@ -131,7 +122,7 @@ test("save from message menu, list newest-first with jump-to-source, unsave, and
 
   // No optimistic local mutation before Rust publishes the updated slice.
   await openMessageActionsFor(page, OLDER_EVENT_ID);
-  await expect(page.getByRole("menuitem", { name: "Save message" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: t("savedMessages.saveAction") })).toBeVisible();
   await page.keyboard.press("Escape");
 
   // Rust settles Save with the older item.
@@ -144,12 +135,12 @@ test("save from message menu, list newest-first with jump-to-source, unsave, and
 
   // Re-opening the message menu now offers Remove from saved.
   await openMessageActionsFor(page, OLDER_EVENT_ID);
-  await expect(page.getByRole("menuitem", { name: "Remove from saved" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: t("savedMessages.unsaveAction") })).toBeVisible();
   await page.keyboard.press("Escape");
 
   // 2. Save newer message and verify Saved view lists newest-first.
   await openMessageActionsFor(page, NEWER_EVENT_ID);
-  await page.getByRole("menuitem", { name: "Save message" }).click();
+  await page.getByRole("menuitem", { name: t("savedMessages.saveAction") }).click();
   await pushSavedMessagesState(page, {
     load: { kind: "loaded" },
     items: [
@@ -160,7 +151,10 @@ test("save from message menu, list newest-first with jump-to-source, unsave, and
     pending_mutations: []
   });
 
-  const savedRailButton = page.getByRole("button", { name: "Saved messages" });
+  const savedRailButton = page.getByRole("button", {
+    name: t("savedMessages.title"),
+    exact: true
+  });
   await expect(savedRailButton).toBeVisible();
   await savedRailButton.click();
 
@@ -170,7 +164,7 @@ test("save from message menu, list newest-first with jump-to-source, unsave, and
     )
     .toBeGreaterThanOrEqual(1);
 
-  const savedList = page.getByRole("list", { name: "Saved messages" });
+  const savedList = page.getByRole("list", { name: t("savedMessages.title") });
   await expect(savedList).toBeVisible();
   const rows = savedList.locator("[data-saved-event-id]");
   await expect(rows).toHaveCount(2);
@@ -181,7 +175,7 @@ test("save from message menu, list newest-first with jump-to-source, unsave, and
   await page.evaluate(() => {
     window.__harness.clearInvocations();
   });
-  await rows.nth(1).getByRole("button", { name: /Jump to message/i }).click();
+  await rows.nth(1).getByRole("button", { name: new RegExp(t("savedMessages.jumpToMessage")) }).click();
   await expect
     .poll(() =>
       page.evaluate(() => window.__harness.invocationsOf("open_activity_event"))
@@ -196,13 +190,15 @@ test("save from message menu, list newest-first with jump-to-source, unsave, and
       }
     ]);
 
-  // 3. Reopen Saved view and unsave the older item.
+  // 3. Wait for jump-to-source settlement to close the panel, then reopen Saved view and unsave the older item.
+  await expect(savedList).toBeHidden();
   await savedRailButton.click();
+  await expect(savedList).toBeVisible();
   await expect(rows).toHaveCount(2);
   await page.evaluate(() => {
     window.__harness.clearInvocations();
   });
-  await rows.nth(1).getByRole("button", { name: "Remove from saved" }).click();
+  await rows.nth(1).getByRole("button", { name: t("savedMessages.unsaveAction") }).click();
   await expect
     .poll(() =>
       page.evaluate(() => window.__harness.invocationsOf("unsave_message"))
@@ -229,7 +225,7 @@ test("save from message menu, list newest-first with jump-to-source, unsave, and
 
   // 4. Reload keeps the persisted saved item (hydrated by Rust) and keeps the unsaved item absent.
   await page.reload();
-  await expect(page.getByRole("main", { name: "Conversation timeline" })).toBeVisible();
+  await expect(page.getByRole("main", { name: t("timeline.conversation") })).toBeVisible();
   await seedTwoMessages(page);
   await pushSavedMessagesState(page, {
     load: { kind: "loaded" },
@@ -238,17 +234,17 @@ test("save from message menu, list newest-first with jump-to-source, unsave, and
     pending_mutations: []
   });
 
-  await page.getByRole("button", { name: "Saved messages" }).click();
+  await page.getByRole("button", { name: t("savedMessages.title"), exact: true }).click();
   const reloadedRows = page
-    .getByRole("list", { name: "Saved messages" })
+    .getByRole("list", { name: t("savedMessages.title") })
     .locator("[data-saved-event-id]");
   await expect(reloadedRows).toHaveCount(1);
   await expect(reloadedRows.nth(0)).toHaveAttribute("data-saved-event-id", NEWER_EVENT_ID);
 
   await openMessageActionsFor(page, NEWER_EVENT_ID);
-  await expect(page.getByRole("menuitem", { name: "Remove from saved" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: t("savedMessages.unsaveAction") })).toBeVisible();
   await page.keyboard.press("Escape");
 
   await openMessageActionsFor(page, OLDER_EVENT_ID);
-  await expect(page.getByRole("menuitem", { name: "Save message" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: t("savedMessages.saveAction") })).toBeVisible();
 });

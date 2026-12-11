@@ -1610,6 +1610,12 @@ function makeSnapshot(): DesktopSnapshot {
           pending_email: null,
           operation: { kind: "idle" }
         },
+        saved_messages: {
+          load: { kind: "idle" },
+          items: [],
+          operation: { kind: "idle" },
+          pending_mutations: []
+        },
         notification_delivery: { sinks: [], presets: [] },
         contact_security: { user_id: null, load: { kind: "idle" }, summary: null, verification_busy: false },
         sender_device_advisories: { rooms: {} },

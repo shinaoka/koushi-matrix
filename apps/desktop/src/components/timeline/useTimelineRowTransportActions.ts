@@ -16,6 +16,8 @@ type TimelineRowTransportActions = Pick<
   | "onRedact"
   | "onPin"
   | "onUnpin"
+  | "onSaveMessage"
+  | "onUnsaveMessage"
   | "onDownloadMedia"
   | "onLoadMessageSource"
   | "onForwardMessage"
@@ -79,6 +81,18 @@ export function useTimelineRowTransportActions(
     },
     [transport]
   );
+  const onSaveMessage = useCallback(
+    (targetRoomId: string, eventId: string) => {
+      void transport.saveMessage?.(targetRoomId, eventId)?.catch(() => undefined);
+    },
+    [transport]
+  );
+  const onUnsaveMessage = useCallback(
+    (targetRoomId: string, eventId: string) => {
+      void transport.unsaveMessage?.(targetRoomId, eventId)?.catch(() => undefined);
+    },
+    [transport]
+  );
   const onDownloadMedia = useCallback(
     (targetRoomId: string, eventId: string) => {
       void transport.downloadMedia(targetRoomId, eventId).catch(() => undefined);
@@ -135,6 +149,8 @@ export function useTimelineRowTransportActions(
     onRedact,
     onPin,
     onUnpin,
+    onSaveMessage: transport.saveMessage ? onSaveMessage : undefined,
+    onUnsaveMessage: transport.unsaveMessage ? onUnsaveMessage : undefined,
     onDownloadMedia,
     onLoadMessageSource,
     onForwardMessage,

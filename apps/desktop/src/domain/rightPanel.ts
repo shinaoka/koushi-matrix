@@ -19,6 +19,7 @@ export type RightPanelMode =
   | "files"
   | "threads"
   | "scheduledMessages"
+  | "savedMessages"
   | "pinned"
   | "people"
   | "profile"

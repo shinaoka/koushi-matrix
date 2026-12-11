@@ -2069,6 +2069,33 @@ fn account_notification_keyword_commands_route_their_request() {
     }
 }
 
+/// #60: saved-messages Tauri commands route to `AccountCommand::SavedMessages`.
+#[test]
+fn saved_messages_commands_route_their_request() {
+    for request in [
+        koushi_protocol::command::SavedMessagesRequest::List,
+        koushi_protocol::command::SavedMessagesRequest::Save {
+            room_id: "!room:example.invalid".to_owned(),
+            event_id: "$event:example.invalid".to_owned(),
+        },
+        koushi_protocol::command::SavedMessagesRequest::Unsave {
+            room_id: "!room:example.invalid".to_owned(),
+            event_id: "$event:example.invalid".to_owned(),
+        },
+    ] {
+        match super::account::build_saved_messages_command(fake_request_id(5), request.clone()) {
+            CoreCommand::Account(AccountCommand::SavedMessages {
+                request_id,
+                request: routed,
+            }) => {
+                assert_eq!(request_id, fake_request_id(5));
+                assert_eq!(routed, request);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn direct_message_start_creates_only_when_asked() {
     // #1702: a person-targeted start asks first; only an explicit request

@@ -717,6 +717,103 @@ export async function runLocalPinsScenario() {
   }
 }
 
+export async function runLocalSavedMessagesScenario() {
+  const session = await startLocalGuiScenario();
+  try {
+    await waitForAuthScreen(session.browser, timeoutMs);
+    await writeLocalLoginPipe(session.qaLoginPipePath, session.credentials);
+    await waitForLocalLoginReady(session, timeoutMs);
+    const dismissOwnSessionsModal = async () => {
+      await session.browser.execute(() => {
+        const modal = document.querySelector(".unverified-own-sessions-modal");
+        if (!modal) return;
+        const laterButton = modal.querySelector(".dialog-actions button:not(.is-primary)");
+        if (laterButton instanceof HTMLElement) {
+          laterButton.click();
+        }
+      });
+    };
+    const modalDeadline = Date.now() + 3000;
+    while (Date.now() < modalDeadline) {
+      const hasModal = (await elementCount(session.browser, ".unverified-own-sessions-modal")) > 0;
+      if (hasModal) {
+        await dismissOwnSessionsModal();
+        break;
+      }
+      await sleep(200);
+    }
+    await dismissOwnSessionsModal();
+    await selectRoomByName(session.browser, "QA Seed Room", timeoutMs);
+    await waitForActiveRoomName(session.browser, "QA Seed Room", timeoutMs);
+    await waitForQaTitle(
+      session.browser,
+      (status) => status.timeline_room === true && status.timeline_subscribed === true,
+      timeoutMs,
+      "local GUI saved messages timeline room"
+    );
+    await waitForTimelineViewMounted(session.browser, timeoutMs);
+    await sleep(1000);
+    await dismissOwnSessionsModal();
+
+    const seedBaselineMessages = await elementCount(session.browser, ".message");
+    const composer = await session.browser.$(MESSAGE_COMPOSER_SELECTOR);
+    await composer.waitForDisplayed({ timeout: timeoutMs });
+    await composer.click();
+    await composer.setValue("QA saved message seed");
+    await session.browser.keys("Enter");
+    await waitForComposerSendSettled(session.browser, timeoutMs, "local GUI saved message seed");
+    await waitForElementCountGreaterThan(
+      session.browser,
+      ".message",
+      seedBaselineMessages,
+      timeoutMs,
+      "local GUI saved message seed render"
+    );
+
+    const actionButton = await waitForLatestMessageActionButton(session.browser, timeoutMs);
+    await actionButton.moveTo();
+    await actionButton.waitForDisplayed({ timeout: timeoutMs });
+    await actionButton.click();
+    await clickVisibleMenuItemByText(session.browser, "Save message", timeoutMs);
+
+    const savedRailButton = await session.browser.$('button[aria-label="Saved messages"]');
+    await savedRailButton.waitForDisplayed({ timeout: timeoutMs });
+    await savedRailButton.click();
+    await session.browser.waitUntil(
+      async () => (await elementCount(session.browser, ".saved-messages-row")) >= 1,
+      { timeout: timeoutMs, timeoutMsg: "saved message row did not appear in Saved view" }
+    );
+    console.log("gui_local_saved_message_save=ok");
+
+    const jumpButton = await session.browser.$(".saved-messages-row-open");
+    await jumpButton.waitForDisplayed({ timeout: timeoutMs });
+    await jumpButton.click();
+    await session.browser.waitUntil(
+      async () => (await elementCount(session.browser, ".saved-messages-panel")) === 0,
+      { timeout: timeoutMs, timeoutMsg: "Saved panel did not close after jump-to-source" }
+    );
+    console.log("gui_local_saved_message_jump=ok");
+
+    await savedRailButton.click();
+    await session.browser.waitUntil(
+      async () => (await elementCount(session.browser, ".saved-messages-row")) >= 1,
+      { timeout: timeoutMs, timeoutMsg: "saved message row missing when reopening Saved view" }
+    );
+    const unsaveButton = await session.browser.$(".saved-messages-row-unsave");
+    await unsaveButton.waitForDisplayed({ timeout: timeoutMs });
+    await unsaveButton.click();
+    await session.browser.waitUntil(
+      async () => (await elementCount(session.browser, ".saved-messages-row")) === 0,
+      { timeout: timeoutMs, timeoutMsg: "saved message row did not clear after unsave" }
+    );
+
+    await recordLocalGuiEvidence(session);
+    console.log("gui_local_saved_message_unsave=ok");
+  } finally {
+    await cleanupLocalGuiScenario(session);
+  }
+}
+
 export async function runLocalComposerScenario() {
   const session = await startLocalGuiScenario();
   try {
