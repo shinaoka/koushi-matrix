@@ -3053,10 +3053,10 @@ questions and, since stage 3, five mutations. It is **off by default**.
 - **A closed request set of seven.** `status` (enabled, the pool with the rooms
   each pool account is joined to, the templates; nothing secret), `profile/list`
   (only rows whose `created_by` is `delegate`, with senders, rooms with a
-  `joined` flag, the held slots, and revocation tombstones), and the five
-  mutations below. Any other well-formed method is refused as
-  `not_in_owner_surface`; a field a request does not list (a grant, a path, an
-  account, a budget) is `unknown_field`.
+  `joined` flag, the held slots, and up to 64 most-recent revocation tombstones
+  plus `tombstones_total`), and the five mutations below. Any other well-formed
+  method is refused as `not_in_owner_surface`; a field a request does not list
+  (a grant, a path, an account, a budget) is `unknown_field`.
 - **The mutations** (`owner_surface/mutate.rs`): `profile/create`,
   `profile/set_senders`, `profile/set_rooms`, `profile/set_wake`,
   `profile/revoke`. Each is checked against `scope.json` and the live account
@@ -3125,7 +3125,10 @@ questions and, since stage 3, five mutations. It is **off by default**.
   `credential_rotated` and closed. The profiles stay.
 - **Rate.** At most 60 requests in any sliding minute **per credential** (keyed
   on `credential_id` across all connections, #2191), so extra connections do not
-  multiply the budget; the next is `rate_limited` (code `busy`). A run of
+  multiply the budget; the next is `rate_limited` (code `busy`). During the 60 s
+  rotation overlap window, the previous and new `credential_id` values each have
+  their own 60 requests/minute bucket (an effective combined ceiling of 120
+  requests during that overlap minute). A run of
   refusals is one audit line, and reads and refusals live in `audit.jsonl`, so
   no number of `status` calls moves a mutation out of `audit-mutations.jsonl`.
 - **Audit.** Every request, granted or refused, and every handshake outcome is

@@ -156,6 +156,15 @@ pub(super) enum RateOutcome {
     Refused { audit_now: bool },
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct RateCheck {
+    pub(super) outcome: RateOutcome,
+    /// Coalesced refusal runs (`count > 1`) drained from other credentials'
+    /// expired buckets so retired credentials neither leak memory nor lose
+    /// their summary audit line.
+    pub(super) expired_refusals: Vec<(String, u32)>,
+}
+
 /// Per-credential sliding-window rate limiter shared across all owner-socket
 /// connections (#2191).
 pub(super) struct RateLimiter {
@@ -169,20 +178,32 @@ impl RateLimiter {
         }
     }
 
-    pub(super) fn check(&self, credential_id: &str, now: Instant) -> RateOutcome {
+    pub(super) fn check(&self, credential_id: &str, now: Instant) -> RateCheck {
         let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
-        // Drop idle expired buckets from rotated credentials so memory stays bounded.
+        let mut expired_refusals = Vec::new();
+        // Drop idle expired buckets from rotated credentials so memory stays
+        // bounded, flushing any coalesced refusal run (> 1) to be audited.
         buckets.retain(|id, rate| {
             if id == credential_id {
                 return true;
             }
             rate.evict(now);
-            !rate.stamps.is_empty() || rate.refused > 0
+            if rate.stamps.is_empty() {
+                if rate.refused > 1 {
+                    expired_refusals.push((id.clone(), rate.refused));
+                }
+                return false;
+            }
+            true
         });
-        buckets
+        let outcome = buckets
             .entry(credential_id.to_owned())
             .or_insert_with(Rate::new)
-            .check(now)
+            .check(now);
+        RateCheck {
+            outcome,
+            expired_refusals,
+        }
     }
 }
 
@@ -424,7 +445,19 @@ async fn connection(
             return;
         }
         let cred_id = caller.credential_id.as_deref().unwrap_or_default();
-        match ctx.rates.check(cred_id, Instant::now()) {
+        let rate_check = ctx.rates.check(cred_id, Instant::now());
+        for (expired_cred_id, coalesced) in rate_check.expired_refusals {
+            let retired_caller = Caller {
+                uid: None,
+                gid: None,
+                pid: None,
+                credential_id: Some(expired_cred_id),
+            };
+            let mut summary = refused(&retired_caller, "request", "rate_limited");
+            summary.detail = Some(serde_json::json!({"coalesced": coalesced}));
+            audit(&ctx, summary).await;
+        }
+        match rate_check.outcome {
             RateOutcome::Refused { audit_now } => {
                 // One line for the run, not one per refused request.
                 if audit_now {

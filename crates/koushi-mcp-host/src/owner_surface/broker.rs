@@ -262,7 +262,7 @@ impl ConsentBroker {
     pub async fn clear_owner_tombstone(&self, label: &str) -> Result<bool, OwnerSurfaceError> {
         let _writer = self.owner_writer().await;
         let data_dir = self.data_dir().to_owned();
-        let canonical = crate::consent::sanitize(label.trim(), super::mutate::LABEL_CHARS);
+        let canonical = crate::profiles::canonical_label(label);
         tokio::task::spawn_blocking(move || -> Result<bool, OwnerSurfaceError> {
             let ScopeLoad::Ok(scope) = store::load_scope(&data_dir) else {
                 return Err(OwnerSurfaceError::ScopeUnusable);

@@ -224,36 +224,106 @@ fn rate_limiter_keys_budget_per_credential_and_coalesces_refusals() {
     let limiter = serve::RateLimiter::new();
     let t0 = Instant::now();
     for _ in 0..60 {
+        let checked = limiter.check("dlg_a", t0);
         assert_eq!(
-            limiter.check("dlg_a", t0),
+            checked.outcome,
             serve::RateOutcome::Admitted {
                 coalesced_refusals: 0
             }
         );
+        assert!(checked.expired_refusals.is_empty());
     }
     // 61st and 62nd on the same credential are refused; only the first is audited immediately.
     assert_eq!(
-        limiter.check("dlg_a", t0),
+        limiter.check("dlg_a", t0).outcome,
         serve::RateOutcome::Refused { audit_now: true }
     );
     assert_eq!(
-        limiter.check("dlg_a", t0),
+        limiter.check("dlg_a", t0).outcome,
         serve::RateOutcome::Refused { audit_now: false }
     );
     // A distinct credential has its own budget.
+    let other = limiter.check("dlg_b", t0);
     assert_eq!(
-        limiter.check("dlg_b", t0),
+        other.outcome,
         serve::RateOutcome::Admitted {
             coalesced_refusals: 0
         }
     );
+    assert!(other.expired_refusals.is_empty());
     // Once the 60 s window expires, dlg_a is admitted again and reports the coalesced run.
+    let after = limiter.check("dlg_a", t0 + Duration::from_secs(60));
     assert_eq!(
-        limiter.check("dlg_a", t0 + Duration::from_secs(60)),
+        after.outcome,
         serve::RateOutcome::Admitted {
             coalesced_refusals: 2
         }
     );
+    assert!(after.expired_refusals.is_empty());
+}
+
+#[test]
+fn rate_limiter_drains_and_drops_expired_rotated_bucket_with_refusals() {
+    use std::time::{Duration, Instant};
+
+    let limiter = serve::RateLimiter::new();
+    let t0 = Instant::now();
+    for _ in 0..60 {
+        assert!(matches!(
+            limiter.check("dlg_old", t0).outcome,
+            serve::RateOutcome::Admitted { .. }
+        ));
+    }
+    assert_eq!(
+        limiter.check("dlg_old", t0).outcome,
+        serve::RateOutcome::Refused { audit_now: true }
+    );
+    assert_eq!(
+        limiter.check("dlg_old", t0).outcome,
+        serve::RateOutcome::Refused { audit_now: false }
+    );
+    assert_eq!(
+        limiter.check("dlg_old", t0).outcome,
+        serve::RateOutcome::Refused { audit_now: false }
+    );
+
+    // After the 60 s window passes and traffic moves to a rotated credential,
+    // `dlg_old` is evicted and its coalesced refusal run is returned once.
+    let rotated = limiter.check("dlg_new", t0 + Duration::from_secs(60));
+    assert_eq!(
+        rotated.outcome,
+        serve::RateOutcome::Admitted {
+            coalesced_refusals: 0
+        }
+    );
+    assert_eq!(rotated.expired_refusals, vec![("dlg_old".to_owned(), 3)]);
+    // A subsequent check does not emit the retired bucket again.
+    let next = limiter.check("dlg_new", t0 + Duration::from_secs(61));
+    assert!(next.expired_refusals.is_empty());
+}
+
+#[test]
+fn canonical_label_is_strictly_idempotent_on_control_and_zero_width_inputs() {
+    for raw in [
+        "job-tomb",
+        "job\u{7}",
+        "\u{200B} job",
+        "\u{7}\u{200B}  job \u{7}\u{200B}",
+        "   \u{200B}\u{7}   ",
+        &"a".repeat(85),
+        &format!("{}\u{7}", "a".repeat(79)),
+        &format!("{}\u{7}b", "a".repeat(79)),
+    ] {
+        let once = crate::profiles::canonical_label(raw);
+        let twice = crate::profiles::canonical_label(&once);
+        assert_eq!(
+            once, twice,
+            "canonical_label must be idempotent for {raw:?}"
+        );
+    }
+    assert_eq!(crate::profiles::canonical_label("job\u{7}"), "job");
+    assert_eq!(crate::profiles::canonical_label("\u{200B} job"), "job");
+    assert_eq!(crate::profiles::canonical_label("   \u{200B}\u{7}   "), "");
 }
 
 // ---- Stage 4: the view and the owner-only actions the settings page offers ----

@@ -784,6 +784,25 @@ pub(crate) struct DelegateSpec<'a> {
     pub(crate) socket: ProfileSocket,
 }
 
+/// Canonicalizes a delegate profile label so repeated applications are strictly
+/// idempotent: trims whitespace, sanitizes control/formatting characters and
+/// caps length, and trims again until stable.
+#[cfg(unix)]
+pub(crate) fn canonical_label(raw: &str) -> String {
+    let mut current = crate::consent::sanitize(raw.trim(), LABEL_CHARS)
+        .trim()
+        .to_owned();
+    loop {
+        let next = crate::consent::sanitize(current.trim(), LABEL_CHARS)
+            .trim()
+            .to_owned();
+        if next == current {
+            return current;
+        }
+        current = next;
+    }
+}
+
 /// Creates a `created_by: "delegate"` profile on its own socket, already
 /// restricted: the row carries `delegate_rooms` from its first write, so there
 /// is no moment at which it exists unrestricted. It is the commit point of the
@@ -806,8 +825,8 @@ pub(crate) fn create_delegate(
     {
         return Err(ProfileError::InvalidSocketPath);
     }
-    let label = crate::consent::sanitize(spec.label.trim(), LABEL_CHARS);
-    if label.trim().is_empty() {
+    let label = canonical_label(spec.label);
+    if label.is_empty() {
         return Err(ProfileError::InvalidLabel);
     }
     let mut id_bytes = [0u8; 16];

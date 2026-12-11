@@ -302,7 +302,7 @@ table does not list is `invalid_params/unknown_field`, which is how "grants" and
 | --- | --- | --- | --- |
 | `status` | none | `{role:"owner_delegate", app_version, template_names, scope_rooms}` | Always served. (`surface_enabled` is dropped: it is always true when served.) |
 | `profile/create` | `slot_account`, `template`, `label`, `senders[]`, `rooms[]` (and optional `spaces[]`) | `{profile_id, socket_path, account_id}` | `slot_account` must be in the pool, an agent account, **not held** (`slot_held`), with no live profile (checked inside the writer lock and the store lock, §5.2); `label` must not carry an active revocation tombstone (`label_revoked`, D17); `senders` non-empty and inside the **template's** live ceiling; `rooms` ∪ `spaces` non-empty, inside the **account's** scope rooms and **currently joined** (`room_not_in_scope` ≠ `room_not_joined`); the account's joined set must be inside its scope rooms (`joined_outside_scope`); scope rooms' members must be inside ceiling ∪ pool ∪ owner accounts (`room_member_outside_ceiling`). Grants are the template. It **resets** the account's sender list and wake overrides (§5.3). A repeat of the same `(slot_account, label)` with identical parameters returns the existing profile; **different parameters are `conflict`**. |
-| `profile/list` | none | rows of the profiles this surface created | id, label, template, account id, status (`not_agent_account` if the role was lost), connected, subscribed, grants (read-only), senders, rooms with `joined: bool` each, wake overrides, owner-edit badges, `tombstones` (`revoked_by: "delegate" | "owner"`) and `held_slots` (§9). |
+| `profile/list` | none | rows of the profiles this surface created | id, label, template, account id, status (`not_agent_account` if the role was lost), connected, subscribed, grants (read-only), senders, rooms with `joined: bool` each, wake overrides, owner-edit badges, up to 64 most-recent `tombstones` (`revoked_by: "delegate" | "owner"`, with `tombstones_total`) and `held_slots` (§9). |
 | `profile/set_senders` | `profile_id`, `senders[]` | `{profile_id}` | Non-empty, inside the template's live ceiling. |
 | `profile/set_rooms` | `profile_id`, `rooms[]`, `spaces[]` | `{profile_id}` | Non-empty, inside the account's scope rooms and joined. Writes the **delegate** list, which is intersected with the owner's (§5.3). |
 | `profile/set_wake` | `profile_id`, `room_id`, `policy` | `{profile_id}` | `policy` is `none` or `mentions` only; **`all` is owner-only** (§5.3). Room must be joined and inside the profile's rooms. |
@@ -550,11 +550,13 @@ outcome, is recorded, with these retention rules:
   read is served when only the read audit is unwritable, with the same loud report.
 - **Flood:** at most 60 requests per minute **per credential** (keyed on
   `credential_id` across all connections), then `rate_limited`; further refusals in the
-  same run are coalesced into one audit line with a count. *Decision (#2191, settled by
-  lead):* counting per connection allowed a caller to open up to four connections and
-  multiply its budget to 240 requests/minute; keying the sliding window on
-  `credential_id` enforces the documented 60 requests/minute ceiling regardless of
-  connection count.
+  same run are coalesced into one audit line with a count. During the 60 s rotation
+  overlap window, the previous and new `credential_id` values each hold a separate
+  60 requests/minute bucket (an effective combined ceiling of 120 requests during that
+  overlap minute). *Decision (#2191, settled by lead):* counting per connection allowed a
+  caller to open up to four connections and multiply its budget to 240 requests/minute;
+  keying the sliding window on `credential_id` enforces the documented 60 requests/minute
+  ceiling regardless of connection count.
 - The dispatcher has no request that reads or clears the audit. The files are **not
   tamper-evident against the same uid**; a same-uid process can edit them.
 

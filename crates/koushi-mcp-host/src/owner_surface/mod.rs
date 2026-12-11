@@ -86,8 +86,9 @@ pub(crate) fn hold_slot_and_tombstone(
         store::ScopeLoad::Ok(scope) => scope.owner_dir,
         _ => return,
     };
+    let canonical = crate::profiles::canonical_label(label);
     let tombstone = store::RevocationTombstone {
-        label: crate::consent::sanitize(label.trim(), mutate::LABEL_CHARS),
+        label: canonical.clone(),
         slot_account: account_id.to_owned(),
         profile_id: profile_id.to_owned(),
         revoked_by: "owner".to_owned(),
@@ -102,7 +103,7 @@ pub(crate) fn hold_slot_and_tombstone(
                 "ok",
                 true,
             );
-            line.detail = Some(serde_json::json!({"slot_account": account_id, "label": label}));
+            line.detail = Some(serde_json::json!({"slot_account": account_id, "label": canonical}));
             if audit::Audit::new(&scope_dir).record(&line).is_err() {
                 record("audit_unavailable");
             }

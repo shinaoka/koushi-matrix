@@ -39,7 +39,6 @@ use crate::profiles::{self, DelegateSpec, ProfileError};
 use crate::subject::ProfileId;
 
 const MAX_LIST: usize = 64;
-pub(super) const LABEL_CHARS: usize = 80;
 
 /// What a request does once the writer lock is released.
 enum After {
@@ -169,6 +168,14 @@ impl Journal {
             Err(Refuse::audit_unavailable())
         } else {
             Ok(())
+        }
+    }
+
+    /// Records a supplementary failure line (for example, an unwritable
+    /// tombstone during an emergency revoke) without failing the caller.
+    async fn note_failure(&self, reason: &'static str) {
+        if !self.write(self.line(Outcome::Failed, reason)).await {
+            loud("audit_unavailable");
         }
     }
 
@@ -528,8 +535,8 @@ impl Ops {
                 "the owner revoked this slot; it stays held until the owner releases it",
             ));
         }
-        let label = crate::consent::sanitize(p.label.trim(), LABEL_CHARS);
-        if label.trim().is_empty() {
+        let label = profiles::canonical_label(&p.label);
+        if label.is_empty() {
             return Err(Refuse::invalid("invalid_label", "the label is empty"));
         }
         // D17 (#2191): a label revoked by `profile/revoke` or the owner stays
@@ -832,7 +839,7 @@ impl Ops {
         // row so the same label cannot be recreated afterwards; an unwritable
         // scope is reported loudly and never stops the emergency revoke.
         let tombstone = store::RevocationTombstone {
-            label: crate::consent::sanitize(row.label.trim(), LABEL_CHARS),
+            label: profiles::canonical_label(&row.label),
             slot_account: row.account_id.clone(),
             profile_id: row.id.as_str().to_owned(),
             revoked_by: "delegate".to_owned(),
@@ -845,6 +852,7 @@ impl Ops {
                 .is_ok_and(|result| result.is_ok());
         if !wrote_tombstone {
             super::record("tombstone_unwritable");
+            journal.note_failure("tombstone_unwritable").await;
         }
         let removed = self
             .broker

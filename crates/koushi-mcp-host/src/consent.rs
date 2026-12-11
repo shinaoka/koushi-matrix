@@ -321,7 +321,8 @@ pub struct ConsentBroker {
     #[cfg(unix)]
     owner_surface: Mutex<std::sync::Weak<crate::owner_surface::OwnerSurface>>,
     /// Test-only override for the owner surface clock (`0` means wall clock).
-    #[cfg(unix)]
+    /// Compiled out of release builds.
+    #[cfg(all(unix, any(debug_assertions, test)))]
     owner_clock_ms: std::sync::atomic::AtomicU64,
 }
 
@@ -358,7 +359,7 @@ impl ConsentBroker {
             sockets: Mutex::new(std::sync::Weak::new()),
             #[cfg(unix)]
             owner_surface: Mutex::new(std::sync::Weak::new()),
-            #[cfg(unix)]
+            #[cfg(all(unix, any(debug_assertions, test)))]
             owner_clock_ms: std::sync::atomic::AtomicU64::new(0),
         })
     }
@@ -367,19 +368,21 @@ impl ConsentBroker {
     /// revocation tombstones). Uses wall clock unless overridden by a test.
     #[cfg(unix)]
     pub(crate) fn owner_now_ms(&self) -> u64 {
-        let fixed = self
-            .owner_clock_ms
-            .load(std::sync::atomic::Ordering::Acquire);
-        if fixed == 0 {
-            profiles::now_ms()
-        } else {
-            fixed
+        #[cfg(any(debug_assertions, test))]
+        {
+            let fixed = self
+                .owner_clock_ms
+                .load(std::sync::atomic::Ordering::Acquire);
+            if fixed != 0 {
+                return fixed;
+            }
         }
+        profiles::now_ms()
     }
 
     /// Fixes the owner surface clock for deterministic tests (`0` restores
-    /// system time).
-    #[cfg(unix)]
+    /// system time). Compiled out of release builds.
+    #[cfg(all(unix, any(debug_assertions, test)))]
     #[doc(hidden)]
     pub fn set_owner_clock_ms(&self, now_ms: u64) {
         self.owner_clock_ms

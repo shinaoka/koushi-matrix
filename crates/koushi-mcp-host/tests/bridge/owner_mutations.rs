@@ -1147,6 +1147,30 @@ async fn a_delegate_profile_gates_list_rooms_and_wait_for_mentions_to_owner_and_
         json!([]),
         "outside-gate mention hidden: {empty}"
     );
+    let after_skipped = empty["result"]["structuredContent"]["cursor"]
+        .as_str()
+        .expect("cursor after skipped")
+        .to_owned();
+    assert_ne!(
+        after_skipped, after_inside,
+        "cursor must advance past skipped outside-gate mention: {empty}"
+    );
+    let still_empty = delegate_agent
+        .call(
+            "wait_for_mentions",
+            json!({"account_id": AGENT_A, "cursor": after_skipped, "timeout_ms": 0, "limit": 10}),
+        )
+        .await;
+    assert_eq!(
+        still_empty["result"]["structuredContent"]["mentions"],
+        json!([]),
+        "second poll from advanced cursor stays empty: {still_empty}"
+    );
+    assert_eq!(
+        still_empty["result"]["structuredContent"]["cursor"],
+        json!(after_skipped),
+        "cursor stays stable when no new rows arrived: {still_empty}"
+    );
 
     // Owner ∩ delegate intersection: widen delegate_rooms to [ROOM, ROOM2], then
     // narrow owner's allowed_rooms to [ROOM2] — now only ROOM2 is visible.
@@ -1459,6 +1483,17 @@ async fn tombstone_blocks_recreation_when_label_has_trailing_control_or_zero_wid
                 .expect("clear tombstone"),
             "owner clear must match canonical form of {raw_label:?}"
         );
+        let recreated = conn
+            .request("profile/create", create_params(raw_label))
+            .await;
+        assert!(
+            recreated.get("result").is_some(),
+            "recreate after owner clear {raw_label:?}: {recreated}"
+        );
+        let id2 = profile_id(&recreated);
+        let _ = conn
+            .request("profile/revoke", json!({"profile_id": id2.as_str()}))
+            .await;
     }
 
     world.shutdown().await;

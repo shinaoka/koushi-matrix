@@ -355,10 +355,13 @@ pub(crate) fn is_credential_valid_at(owner_dir: &Path, id: &str, now_ms: u64) ->
     cur || prev
 }
 
-/// Replaces the credential (owner path) with an overlap window (#2191): a new
-/// id and secret are written atomically to the `0600` file, while the previous
-/// verifier remains valid until `now_ms + overlap_ms` so a dispatcher
-/// mid-request is not cut off. Returns `(old_id, new_id)`.
+/// Replaces the credential (owner path) with an overlap window (#2191): writes
+/// `delegate.json` first (with the new current verifier and the previous
+/// verifier valid until `now_ms + overlap_ms`), then atomically replaces the
+/// `0600` secret file. Writing `delegate.json` first ensures the old secret in
+/// `delegate.secret` remains valid as `previous` across the pair of renames
+/// and a dispatcher never reads a secret whose verifier is not yet on disk.
+/// Returns `(old_id, new_id)`.
 pub(crate) fn rotate_credential_at(
     owner_dir: &Path,
     now_ms: u64,
@@ -366,11 +369,6 @@ pub(crate) fn rotate_credential_at(
 ) -> std::io::Result<(Option<String>, String)> {
     let old = load_credential(owner_dir);
     let (new_id, new_secret) = generate_credential()?;
-    // Atomically replace the secret file (`write_private` creates 0600 and persists).
-    write_private(
-        &secret_path(owner_dir),
-        format!("{new_secret}\n").as_bytes(),
-    )?;
     let previous = old
         .as_ref()
         .filter(|_| overlap_ms > 0)
@@ -386,6 +384,11 @@ pub(crate) fn rotate_credential_at(
         previous,
     };
     write_credential_file(owner_dir, &row)?;
+    // Atomically replace the secret file (`write_private` creates 0600 and persists).
+    write_private(
+        &secret_path(owner_dir),
+        format!("{new_secret}\n").as_bytes(),
+    )?;
     Ok((old.map(|prev| prev.credential_id), new_id))
 }
 
