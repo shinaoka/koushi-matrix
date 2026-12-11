@@ -303,6 +303,12 @@ pub(crate) enum AccountMessage {
         generation: u64,
         thumbnail: AvatarThumbnailState,
     },
+    ImagePacksListCompleted {
+        request_id: RequestId,
+        generation: u64,
+        user_id: String,
+        result: super::image_packs::ImagePacksListResult,
+    },
     TimelineCommandWithComposerFormatting {
         command: TimelineCommand,
         formatting_options: koushi_state::ComposerFormattingOptions,
@@ -2178,6 +2184,15 @@ impl AccountActor {
                     thumbnail,
                 } => {
                     self.handle_image_pack_thumbnail_fetched(mxc_uri, generation, thumbnail)
+                        .await;
+                }
+                AccountMessage::ImagePacksListCompleted {
+                    request_id,
+                    generation,
+                    user_id,
+                    result,
+                } => {
+                    self.handle_image_packs_list_completed(request_id, generation, user_id, result)
                         .await;
                 }
                 AccountMessage::TimelineCommandWithComposerFormatting {

@@ -12903,12 +12903,17 @@ button.channel-access-pill:focus-visible {
 }
 
 .message-media-sticker {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: flex-start;
   padding: 0;
   border: 0;
   background: transparent;
+}
+
+.message-media-sticker .message-media-hover-actions.is-visible {
+  opacity: 1;
 }
 
 .message-media-sticker-image {

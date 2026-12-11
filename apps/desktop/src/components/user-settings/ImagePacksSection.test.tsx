@@ -212,4 +212,36 @@ describe("ImagePacksSection (#52)", () => {
       expect(screen.getByRole("alert").textContent).toBe(expectedText);
     }
   });
+
+  test("rejects oversized or non-image upload files before reading bytes over IPC", async () => {
+    const onAddImage = vi.fn();
+    render(
+      <ImagePacksSection
+        imagePacks={populatedState()}
+        rooms={[]}
+        exportedPack={null}
+        onRefresh={vi.fn()}
+        onLoadRoomPacks={vi.fn()}
+        onCreatePack={vi.fn()}
+        onDeletePack={vi.fn()}
+        onAddImage={onAddImage}
+        onRemoveImage={vi.fn()}
+        onSetShortcode={vi.fn()}
+        onImportPack={vi.fn()}
+        onExportPack={vi.fn()}
+      />
+    );
+
+    const fileInput = screen.getByLabelText("Image file") as HTMLInputElement;
+    const textFile = new File(["hello"], "notes.txt", { type: "text/plain" });
+    fireEvent.change(fileInput, { target: { files: [textFile] } });
+    expect(screen.getByRole("alert").textContent).toBe("Unsupported or invalid image data.");
+
+    const hugeFile = new File([new Uint8Array(2 * 1024 * 1024 + 1)], "huge.png", {
+      type: "image/png"
+    });
+    fireEvent.change(fileInput, { target: { files: [hugeFile] } });
+    expect(screen.getByRole("alert").textContent).toBe("Unsupported or invalid image data.");
+    expect(onAddImage).not.toHaveBeenCalled();
+  });
 });

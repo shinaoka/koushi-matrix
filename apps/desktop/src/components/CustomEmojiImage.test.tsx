@@ -181,10 +181,11 @@ describe("CustomEmojiImage Rust-resolved projection consumer (#52)", () => {
   test("degrades to text fallback when <img> fails to load or decode and resets on new source", () => {
     const firstUrl = "data:image/png;base64,iVBORw0KGgo=";
     const secondUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
+    const brokenAlt = ":broken:";
     const { rerender } = render(
       <CustomEmojiImage
         mxcUri="mxc://example.invalid/broken"
-        alt=":broken:"
+        alt={brokenAlt}
         className="custom-emoji-inline"
         thumbnailOverride={{
           kind: "ready",
@@ -196,21 +197,21 @@ describe("CustomEmojiImage Rust-resolved projection consumer (#52)", () => {
       />
     );
 
-    const img = screen.getByRole("img", { name: ":broken:" });
+    const img = screen.getByRole("img", { name: brokenAlt });
     expect(img.tagName).toBe("IMG");
 
     fireEvent.error(img);
 
-    const fallback = screen.getByRole("img", { name: ":broken:" });
+    const fallback = screen.getByRole("img", { name: brokenAlt });
     expect(fallback.tagName).toBe("SPAN");
     expect(fallback.className).toContain("is-fallback");
-    expect(fallback.textContent).toBe(":broken:");
+    expect(fallback.textContent).toBe(brokenAlt);
 
     // Updating to a fresh source_ref resets error state and attempts render again.
     rerender(
       <CustomEmojiImage
         mxcUri="mxc://example.invalid/broken"
-        alt=":broken:"
+        alt={brokenAlt}
         className="custom-emoji-inline"
         thumbnailOverride={{
           kind: "ready",
@@ -221,7 +222,7 @@ describe("CustomEmojiImage Rust-resolved projection consumer (#52)", () => {
         }}
       />
     );
-    const recovered = screen.getByRole("img", { name: ":broken:" });
+    const recovered = screen.getByRole("img", { name: brokenAlt });
     expect(recovered.tagName).toBe("IMG");
     expect(recovered.getAttribute("src")).toBe(secondUrl);
   });

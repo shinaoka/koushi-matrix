@@ -33,6 +33,8 @@ const IMAGE_PACK_THUMBNAIL_LONG_EDGE: u32 = 256;
 pub(super) const IMAGE_PACK_THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const IMAGE_PACK_THUMBNAIL_CONCURRENCY: usize = 6;
 pub(super) const IMAGE_PACK_THUMBNAIL_QUEUE_CAPACITY: usize = 256;
+const IMAGE_PACKS_LIST_TIMEOUT: Duration = Duration::from_secs(15);
+const IMAGE_PACKS_LIST_MAX_ROOMS: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ImagePackThumbnailAdmission {
@@ -53,6 +55,10 @@ pub(super) fn image_pack_thumbnail_admission(
         ImagePackThumbnailAdmission::RejectCapacity
     }
 }
+
+/// Result payload returned by background `ImagePacksRequest::List` tasks (#52).
+pub(super) type ImagePacksListResult =
+    Result<(Option<ImagePack>, BTreeMap<String, Vec<ImagePack>>), ImagePacksFailureKind>;
 
 /// Bounded off-actor pool for image-pack / custom-emoji thumbnail downloads (#52).
 #[derive(Default)]
@@ -346,8 +352,9 @@ impl AccountActor {
         }
     }
 
-    async fn handle_image_packs_list(&self, request_id: RequestId, room_id: Option<String>) {
-        let Some(session) = &self.session else {
+    async fn handle_image_packs_list(&mut self, request_id: RequestId, room_id: Option<String>) {
+        self.reap_image_pack_thumbnail_tasks();
+        let Some(session) = self.session.clone() else {
             self.send_actions(vec![AppAction::ImagePacksLoadFailed {
                 request_id: request_id.sequence,
                 failure_kind: ImagePacksFailureKind::SessionRequired,
@@ -357,8 +364,83 @@ impl AccountActor {
             return;
         };
 
-        let account_pack = match koushi_sdk::get_user_emotes_pack(session).await {
-            Ok(pack) => pack,
+        let generation = self.image_pack_thumbnails.generation;
+        let user_id = session.info.user_id.clone();
+        let tx = self.self_tx.clone();
+
+        // Offload list refresh off AccountActor with a bounded timeout; when
+        // `room_id` is None, read synced local room state (capped at
+        // `IMAGE_PACKS_LIST_MAX_ROOMS`) instead of issuing N sequential full
+        // `/rooms/{roomId}/state` HTTP requests.
+        self.image_pack_thumbnails.tasks.spawn(async move {
+            let result = match crate::executor::timeout(IMAGE_PACKS_LIST_TIMEOUT, async {
+                let account_pack = koushi_sdk::get_user_emotes_pack(&session).await?;
+                let mut room_packs: BTreeMap<String, Vec<ImagePack>> = BTreeMap::new();
+                if let Some(target_room_id) = room_id {
+                    let packs = koushi_sdk::get_room_image_packs(&session, &target_room_id).await?;
+                    if !packs.is_empty() {
+                        room_packs.insert(target_room_id, packs);
+                    }
+                } else {
+                    for room in session
+                        .client()
+                        .joined_rooms()
+                        .into_iter()
+                        .take(IMAGE_PACKS_LIST_MAX_ROOMS)
+                    {
+                        let rid = room.room_id().to_string();
+                        if let Ok(packs) =
+                            koushi_sdk::get_cached_room_image_packs(&session, &rid).await
+                            && !packs.is_empty()
+                        {
+                            room_packs.insert(rid, packs);
+                        }
+                    }
+                }
+                Ok((account_pack, room_packs))
+            })
+            .await
+            {
+                Ok(inner) => inner,
+                Err(_) => Err(ImagePacksFailureKind::Network),
+            };
+            let _ = tx
+                .send(AccountMessage::ImagePacksListCompleted {
+                    request_id,
+                    generation,
+                    user_id,
+                    result,
+                })
+                .await;
+        });
+    }
+
+    pub(super) async fn handle_image_packs_list_completed(
+        &mut self,
+        request_id: RequestId,
+        generation: u64,
+        user_id: String,
+        result: ImagePacksListResult,
+    ) {
+        self.reap_image_pack_thumbnail_tasks();
+        if generation != self.image_pack_thumbnails.generation {
+            return;
+        }
+        match result {
+            Ok((account_pack, room_packs)) => {
+                self.send_actions(vec![AppAction::ImagePacksLoaded {
+                    request_id: request_id.sequence,
+                    account_pack: account_pack.clone(),
+                    room_packs: room_packs.clone(),
+                }])
+                .await;
+                self.emit(CoreEvent::Account(AccountEvent::ImagePacksUpdated {
+                    request_id,
+                    account_key: AccountKey(user_id),
+                    account_pack,
+                    room_packs,
+                }));
+            }
             Err(failure_kind) => {
                 self.send_actions(vec![AppAction::ImagePacksLoadFailed {
                     request_id: request_id.sequence,
@@ -369,54 +451,8 @@ impl AccountActor {
                     request_id,
                     CoreFailure::ImagePacksOperationFailed { kind: failure_kind },
                 );
-                return;
-            }
-        };
-
-        let mut room_packs: BTreeMap<String, Vec<ImagePack>> = BTreeMap::new();
-        if let Some(target_room_id) = room_id {
-            match koushi_sdk::get_room_image_packs(session, &target_room_id).await {
-                Ok(packs) => {
-                    if !packs.is_empty() {
-                        room_packs.insert(target_room_id, packs);
-                    }
-                }
-                Err(failure_kind) => {
-                    self.send_actions(vec![AppAction::ImagePacksLoadFailed {
-                        request_id: request_id.sequence,
-                        failure_kind,
-                    }])
-                    .await;
-                    self.emit_failure(
-                        request_id,
-                        CoreFailure::ImagePacksOperationFailed { kind: failure_kind },
-                    );
-                    return;
-                }
-            }
-        } else {
-            for room in session.client().joined_rooms() {
-                let rid = room.room_id().to_string();
-                if let Ok(packs) = koushi_sdk::get_room_image_packs(session, &rid).await
-                    && !packs.is_empty()
-                {
-                    room_packs.insert(rid, packs);
-                }
             }
         }
-
-        self.send_actions(vec![AppAction::ImagePacksLoaded {
-            request_id: request_id.sequence,
-            account_pack: account_pack.clone(),
-            room_packs: room_packs.clone(),
-        }])
-        .await;
-        self.emit(CoreEvent::Account(AccountEvent::ImagePacksUpdated {
-            request_id,
-            account_key: AccountKey(session.info.user_id.clone()),
-            account_pack,
-            room_packs,
-        }));
     }
 
     async fn handle_load_room_packs(&self, request_id: RequestId, room_id: String) {
@@ -547,6 +583,27 @@ impl AccountActor {
             return;
         };
 
+        if let Err(failure_kind) = koushi_state::validate_image_pack_scope(&scope) {
+            self.fail_mutation(
+                request_id,
+                ImagePacksOperation::AddImage,
+                failure_kind,
+                None,
+            )
+            .await;
+            return;
+        }
+        if let Err(failure_kind) = koushi_state::normalize_shortcode(&shortcode) {
+            self.fail_mutation(
+                request_id,
+                ImagePacksOperation::AddImage,
+                failure_kind,
+                None,
+            )
+            .await;
+            return;
+        }
+
         let (url, info, cached_thumb) = match source {
             ImagePackImageSource::Mxc { url, info } => (url, info, None),
             ImagePackImageSource::Upload {
@@ -556,43 +613,100 @@ impl AccountActor {
                 height,
                 ..
             } => {
+                if bytes.is_empty() || bytes.len() > koushi_sdk::MAX_IMAGE_PACK_UPLOAD_BYTES {
+                    self.fail_mutation(
+                        request_id,
+                        ImagePacksOperation::AddImage,
+                        ImagePacksFailureKind::InvalidImage,
+                        None,
+                    )
+                    .await;
+                    return;
+                }
+                let mime_essence = mime_type.split(';').next().unwrap_or("").trim();
+                let mime_is_image = mime_essence
+                    .get(..6)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"));
+                let Ok(detected_mime) = validate_image_pack_thumbnail_bytes(&bytes) else {
+                    self.fail_mutation(
+                        request_id,
+                        ImagePacksOperation::AddImage,
+                        ImagePacksFailureKind::InvalidImage,
+                        None,
+                    )
+                    .await;
+                    return;
+                };
+                if !mime_is_image {
+                    self.fail_mutation(
+                        request_id,
+                        ImagePacksOperation::AddImage,
+                        ImagePacksFailureKind::InvalidImage,
+                        None,
+                    )
+                    .await;
+                    return;
+                }
+                // Verify the target pack exists BEFORE uploading media so a
+                // missing pack never leaks an orphaned upload on the server.
+                match koushi_sdk::get_image_pack(session, &scope).await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        self.fail_mutation(
+                            request_id,
+                            ImagePacksOperation::AddImage,
+                            ImagePacksFailureKind::PackNotFound,
+                            Some((scope, None)),
+                        )
+                        .await;
+                        return;
+                    }
+                    Err(failure_kind) => {
+                        self.fail_mutation(
+                            request_id,
+                            ImagePacksOperation::AddImage,
+                            failure_kind,
+                            None,
+                        )
+                        .await;
+                        return;
+                    }
+                }
                 let byte_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-                let uploaded_mxc =
-                    match koushi_sdk::upload_image_pack_media(session, &mime_type, bytes.clone())
-                        .await
-                    {
-                        Ok(mxc) => mxc,
-                        Err(failure_kind) => {
-                            self.fail_mutation(
-                                request_id,
-                                ImagePacksOperation::AddImage,
-                                failure_kind,
-                                None,
-                            )
-                            .await;
-                            return;
-                        }
-                    };
-                let thumb =
-                    validate_image_pack_thumbnail_bytes(&bytes)
-                        .ok()
-                        .and_then(|detected_mime| {
-                            store_renderable_thumbnail_variant_for_account(
-                                RenderableThumbnailKind::ImagePack,
-                                session.info.user_id.as_str(),
-                                &uploaded_mxc,
-                                IMAGE_PACK_THUMBNAIL_IDENTITY,
-                                RenderableThumbnailContent {
-                                    bytes,
-                                    mime_type: Some(detected_mime.to_owned()),
-                                    width,
-                                    height,
-                                },
-                            )
-                            .ok()
-                        });
+                let uploaded_mxc = match koushi_sdk::upload_image_pack_media(
+                    session,
+                    detected_mime,
+                    bytes.clone(),
+                )
+                .await
+                {
+                    Ok(mxc) => mxc,
+                    Err(failure_kind) => {
+                        self.fail_mutation(
+                            request_id,
+                            ImagePacksOperation::AddImage,
+                            failure_kind,
+                            None,
+                        )
+                        .await;
+                        return;
+                    }
+                };
+                let thumb = store_renderable_thumbnail_variant_for_account(
+                    RenderableThumbnailKind::ImagePack,
+                    session.info.user_id.as_str(),
+                    &uploaded_mxc,
+                    IMAGE_PACK_THUMBNAIL_IDENTITY,
+                    RenderableThumbnailContent {
+                        bytes,
+                        mime_type: Some(detected_mime.to_owned()),
+                        width,
+                        height,
+                    },
+                )
+                .ok();
                 let info = Some(ImagePackImageInfo {
-                    mimetype: Some(mime_type),
+                    mimetype: Some(detected_mime.to_owned()),
                     w: width,
                     h: height,
                     size: Some(byte_len),

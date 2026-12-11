@@ -511,6 +511,26 @@ export function TimelineMediaAttachment({
             onSave={showPlaceholderSave ? saveReadyImage : undefined}
           />
         )}
+        {!showPlaceholderSave && canDownload && downloadState?.kind === "failed" ? (
+          <div className="message-media-hover-actions is-visible">
+            <Tooltip label={t("timeline.mediaDownloadRetry")} placement="above">
+              {(tooltipProps) => (
+                <button
+                  className="message-media-hover-action"
+                  type="button"
+                  aria-label={t("timeline.mediaDownloadRetry")}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    requestDownload();
+                  }}
+                  {...tooltipProps}
+                >
+                  <RefreshCw size={16} />
+                </button>
+              )}
+            </Tooltip>
+          </div>
+        ) : null}
       </div>
     );
   }

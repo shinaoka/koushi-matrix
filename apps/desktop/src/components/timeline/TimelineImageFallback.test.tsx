@@ -291,4 +291,28 @@ describe("timeline image decode fallback (#2357)", () => {
     expect(onSaveMediaFile).toHaveBeenCalledWith(DOWNLOAD_REF, "photo.heif", null);
     expect(onDownload).not.toHaveBeenCalled();
   });
+
+  it("offers a retry action on failed sticker downloads", () => {
+    const onDownload = vi.fn();
+
+    render(
+      <TimelineMediaAttachment
+        media={imageMedia({ kind: "Sticker", filename: "Party cat", mimetype: "image/png" })}
+        progress={null}
+        downloadState={{ kind: "failed", failure_kind: "network" }}
+        canDownload
+        onDownload={onDownload}
+        onOpenMediaViewer={vi.fn()}
+        onSaveMediaFile={vi.fn(async () => undefined)}
+        saveName={{ kind: "image", timestampMs: 1_800_000_000_000 }}
+        viewerEntry={null}
+      />
+    );
+
+    const retryButton = screen.getByRole("button", {
+      name: t("timeline.mediaDownloadRetry")
+    });
+    fireEvent.click(retryButton);
+    expect(onDownload).toHaveBeenCalledTimes(1);
+  });
 });

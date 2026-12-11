@@ -282,6 +282,21 @@ export const Composer = memo(function Composer({
     setStickerPickerOpen(false);
   }, []);
   const [resolvedCustomEmojis, setResolvedCustomEmojis] = useState<ResolvedCustomEmoji[]>([]);
+  const uniqueResolvedCustomEmojis = useMemo(() => {
+    if (resolvedCustomEmojis.length <= 1) {
+      return resolvedCustomEmojis;
+    }
+    const seen = new Set<string>();
+    const deduped: ResolvedCustomEmoji[] = [];
+    for (const entry of resolvedCustomEmojis) {
+      const key = `${entry.shortcode}:${entry.url}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        deduped.push(entry);
+      }
+    }
+    return deduped;
+  }, [resolvedCustomEmojis]);
   const shortcodeResolveSeqRef = useRef(0);
   // #498: capture the editor selection when the emoji picker opens so the
   // picker's own focus (search input, grid) never loses the caret/selection
@@ -1502,13 +1517,13 @@ export const Composer = memo(function Composer({
           }
         }}
       />
-      {resolvedCustomEmojis.length > 0 && !previewing ? (
+      {uniqueResolvedCustomEmojis.length > 0 && !previewing ? (
         <div
           className="composer-resolved-emojis"
           role="status"
           aria-label={t("composer.customEmojiResolved")}
         >
-          {resolvedCustomEmojis.map((entry) => (
+          {uniqueResolvedCustomEmojis.map((entry) => (
             <span
               key={`${entry.shortcode}:${entry.url}`}
               className="composer-resolved-emoji-chip"

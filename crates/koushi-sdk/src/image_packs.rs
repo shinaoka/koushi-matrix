@@ -30,6 +30,8 @@ pub const USER_EMOTES_ACCOUNT_DATA_TYPE: &str = "im.ponies.user_emotes";
 pub const ROOM_IMAGE_PACK_STATE_TYPE: &str = "m.image_pack";
 /// Legacy room state event type for per-room image packs (read-only fallback).
 pub const LEGACY_ROOM_EMOTES_STATE_TYPE: &str = "im.ponies.room_emotes";
+/// Maximum upload size in bytes for a pack image (matches renderable thumbnail cap).
+pub const MAX_IMAGE_PACK_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
 
 fn user_emotes_event_type() -> GlobalAccountDataEventType {
     GlobalAccountDataEventType::from(USER_EMOTES_ACCOUNT_DATA_TYPE.to_owned())
@@ -270,6 +272,73 @@ pub async fn get_room_image_packs(
             primary_by_key.insert(state_key, pack);
         } else {
             legacy_by_key.insert(state_key, pack);
+        }
+    }
+
+    for (key, pack) in legacy_by_key {
+        primary_by_key.entry(key).or_insert(pack);
+    }
+
+    Ok(primary_by_key.into_values().collect())
+}
+
+/// Read per-room `m.image_pack` (and fallback `im.ponies.room_emotes`) state
+/// events for `room_id` from the SDK's synced local state store without making
+/// any network requests (#52).
+pub async fn get_cached_room_image_packs(
+    session: &MatrixClientSession,
+    room_id: &str,
+) -> Result<Vec<ImagePack>, ImagePacksFailureKind> {
+    let parsed_room_id =
+        RoomId::parse(room_id).map_err(|_| ImagePacksFailureKind::InvalidRoomId)?;
+    let Some(room) = session.client().get_room(&parsed_room_id) else {
+        return Ok(Vec::new());
+    };
+
+    let mut primary_by_key: BTreeMap<String, ImagePack> = BTreeMap::new();
+    let mut legacy_by_key: BTreeMap<String, ImagePack> = BTreeMap::new();
+
+    for (event_type, is_primary) in [
+        (ROOM_IMAGE_PACK_STATE_TYPE, true),
+        (LEGACY_ROOM_EMOTES_STATE_TYPE, false),
+    ] {
+        let Ok(events) = room
+            .get_state_events(StateEventType::from(event_type.to_owned()))
+            .await
+        else {
+            continue;
+        };
+        for raw_event in events {
+            let Ok(value) = serde_json::to_value(&raw_event) else {
+                continue;
+            };
+            let state_key = value
+                .get("state_key")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let Some(content) = value.get("content").cloned() else {
+                continue;
+            };
+            if is_empty_pack_content(&content) {
+                continue;
+            }
+            let Ok(payload) = parse_image_pack_value(content) else {
+                continue;
+            };
+            let pack = normalize_image_pack(ImagePack {
+                scope: ImagePackScope::Room {
+                    room_id: room_id.to_owned(),
+                    state_key: state_key.clone(),
+                },
+                pack: payload.pack,
+                images: payload.images,
+            });
+            if is_primary {
+                primary_by_key.insert(state_key, pack);
+            } else {
+                legacy_by_key.insert(state_key, pack);
+            }
         }
     }
 
@@ -595,12 +664,15 @@ pub async fn upload_image_pack_media(
     mime_type: &str,
     bytes: Vec<u8>,
 ) -> Result<String, ImagePacksFailureKind> {
-    if bytes.is_empty() {
+    if bytes.is_empty() || bytes.len() > MAX_IMAGE_PACK_UPLOAD_BYTES {
         return Err(ImagePacksFailureKind::InvalidImage);
     }
     let content_type = mime_type
         .parse::<mime::Mime>()
         .map_err(|_| ImagePacksFailureKind::InvalidImage)?;
+    if content_type.type_() != mime::IMAGE {
+        return Err(ImagePacksFailureKind::InvalidImage);
+    }
     let response = session
         .client()
         .media()

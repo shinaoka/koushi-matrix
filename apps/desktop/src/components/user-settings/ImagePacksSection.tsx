@@ -49,6 +49,8 @@ export interface ImagePacksSectionProps {
   onExportPack: (scope: ImagePackScope) => Promise<void> | void;
 }
 
+const MAX_IMAGE_PACK_UPLOAD_BYTES = 2 * 1024 * 1024;
+
 function failureMessageId(kind: ImagePacksFailureKind): MessageId {
   switch (kind) {
     case "invalidShortcode":
@@ -106,6 +108,7 @@ export function ImagePacksSection({
     mimeType: string;
     bytes: number[];
   } | null>(null);
+  const [uploadValidationError, setUploadValidationError] = useState<MessageId | null>(null);
 
   const [renameDrafts, setRenameDrafts] = useState<Record<string, string>>({});
   const [importJson, setImportJson] = useState("");
@@ -145,12 +148,30 @@ export function ImagePacksSection({
     const file = event.currentTarget.files?.[0];
     if (!file) {
       setPendingUpload(null);
+      setUploadValidationError(null);
       return;
     }
+    const mimeType = file.type.trim().toLowerCase();
+    if (
+      file.size === 0 ||
+      file.size > MAX_IMAGE_PACK_UPLOAD_BYTES ||
+      (mimeType.length > 0 && !mimeType.startsWith("image/"))
+    ) {
+      setPendingUpload(null);
+      setUploadValidationError("imagePacks.errorInvalidImage");
+      event.currentTarget.value = "";
+      return;
+    }
+    setUploadValidationError(null);
     const buffer = await file.arrayBuffer();
+    if (buffer.byteLength === 0 || buffer.byteLength > MAX_IMAGE_PACK_UPLOAD_BYTES) {
+      setPendingUpload(null);
+      setUploadValidationError("imagePacks.errorInvalidImage");
+      return;
+    }
     setPendingUpload({
       filename: file.name,
-      mimeType: file.type || "image/png",
+      mimeType: mimeType || "image/png",
       bytes: Array.from(new Uint8Array(buffer))
     });
   }
@@ -256,6 +277,11 @@ export function ImagePacksSection({
       {imagePacks.operation.kind === "failed" ? (
         <p className="settings-hint error" role="alert">
           {t(failureMessageId(imagePacks.operation.failure_kind))}
+        </p>
+      ) : null}
+      {uploadValidationError ? (
+        <p className="settings-hint error" role="alert">
+          {t(uploadValidationError)}
         </p>
       ) : null}
 
