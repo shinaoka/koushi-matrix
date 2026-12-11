@@ -536,7 +536,7 @@ impl CoreCommandHandle {
                 unreachable!("composer admission creates a public command")
             }
             #[cfg(any(test, feature = "test-hooks"))]
-            CoreCommandEnvelope::Qa(_) => {
+            CoreCommandEnvelope::Qa(_) | CoreCommandEnvelope::FlushActorActionsForTesting(_) => {
                 unreachable!("composer admission creates a public command")
             }
             CoreCommandEnvelope::RetentionDiagnostics(_) => {
@@ -641,7 +641,9 @@ impl CoreConnectionTestControl {
                 command
             }
             #[cfg(any(test, feature = "test-hooks"))]
-            CoreCommandEnvelope::Qa(_) => unreachable!("test control received QA command"),
+            CoreCommandEnvelope::Qa(_) | CoreCommandEnvelope::FlushActorActionsForTesting(_) => {
+                unreachable!("test control received internal test command")
+            }
             CoreCommandEnvelope::ReadReceiptWindow { .. }
             | CoreCommandEnvelope::ReaderPrepared(_) => {
                 unreachable!("test control expected a public command")
