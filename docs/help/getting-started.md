@@ -22,19 +22,20 @@ public option.
 1. Enter your full Matrix ID in **Matrix ID**, for example `@alice:example.org`.
    Koushi reads the server from its server name and checks the login methods
    that server offers.
-2. Use the method offered by your server:
+2. Optionally enter a **Device name** to identify this session on your account
+   (leave it blank to use the platform default, such as `Koushi on macOS`).
+3. Use the method offered by your server:
    - **Continue with OIDC** or **Continue with Single sign-on** opens the
      browser. Complete the provider's flow and return to Koushi.
-   - For **Password** sign-in, enter your password and device name, then select
-     **Continue**.
-3. Complete **Verify this session** and any secure backup setup shown before
+   - For **Password** sign-in, enter your password, then select **Continue**.
+4. Complete **Verify this session** and any secure backup setup shown before
    entering the workspace. See [Security and recovery](security-and-recovery.md).
-4. Wait for your rooms to load. Older messages may take additional time to
+5. Wait for your rooms to load. Older messages may take additional time to
    retrieve and decrypt.
 
 If you started browser sign-in and want to stop or restart it, select **Cancel
-browser sign-in**. Changing the Matrix ID or server also retires a pending
-browser attempt, so a stale authorization page cannot sign you in. When a
+browser sign-in**. Changing the Matrix ID, server, or device name also retires
+a pending browser attempt, so a stale authorization page cannot sign you in. When a
 sign-in attempt fails, Koushi names the cause it can confirm — incorrect Matrix
 ID or password, too many attempts, an unreachable server, a timeout, or a local
 encryption store problem — instead of a generic error.

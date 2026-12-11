@@ -740,6 +740,41 @@ fn account_tab_snapshot_carries_the_own_avatar_before_its_thumbnail_is_ready() {
     assert_eq!(json[2]["avatarSourceRef"], serde_json::Value::Null);
 }
 
+#[test]
+fn account_tab_snapshot_projects_device_id_and_display_name() {
+    use koushi_core::account_runtime_manager::{AccountTabDescriptor, AccountTabId};
+    use koushi_protocol::AccountKey;
+
+    let descriptor = AccountTabDescriptor {
+        id: AccountTabId::from_string("account:@agent:example.invalid".to_owned()),
+        account_key: Some(AccountKey("@agent:example.invalid".to_owned())),
+        homeserver: Some("https://example.invalid".to_owned()),
+    };
+    let mut agent = ready_app_state();
+    agent.current_session_status = koushi_state::CurrentSessionStatusState::Ready {
+        request_id: 1,
+        details: koushi_state::CurrentSessionStatusDetails::new(
+            Some("swarm:host-a:agent".to_owned()),
+            "TAB".to_owned(),
+            koushi_state::SessionAuthenticationMethod::Password,
+            koushi_state::CurrentSessionSyncState::Running,
+            koushi_state::CurrentDeviceTrustState::Verified,
+            true,
+            koushi_state::OwnIdentityVerification::Verified,
+            koushi_state::CurrentSessionBackupState::Ready,
+            100,
+        ),
+    };
+
+    let snapshot = super::account_tabs_snapshot_from_states(
+        "account:@agent:example.invalid".to_owned(),
+        [(descriptor, agent)],
+    );
+    let json = serde_json::to_value(&snapshot.tabs[0]).expect("serialize AccountTabSummary");
+    assert_eq!(json["deviceId"], "TAB");
+    assert_eq!(json["deviceDisplayName"], "swarm:host-a:agent");
+}
+
 #[tokio::test]
 async fn selected_connection_waits_for_restore_before_caching_initial_runtime() {
     let data_dir = tempfile::tempdir().expect("data directory");

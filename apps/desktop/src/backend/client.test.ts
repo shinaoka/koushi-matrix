@@ -207,6 +207,24 @@ describe("TauriDesktopApi", () => {
     });
   });
 
+  test("forwards trimmed chosen device display name on OIDC sign-in and omits blanks", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+
+    const api = new TauriDesktopApi();
+    await api.startOidcLogin("https://example.test", "oauth", "  swarm:host-a:bot  ");
+    await api.startOidcLogin("https://example.test", "oauth", "   ");
+
+    expect(invoke).toHaveBeenNthCalledWith(1, "start_oidc_login", {
+      homeserver: "https://example.test",
+      method: "oauth",
+      deviceDisplayName: "swarm:host-a:bot"
+    });
+    expect(invoke).toHaveBeenNthCalledWith(2, "start_oidc_login", {
+      homeserver: "https://example.test",
+      method: "oauth"
+    });
+  });
+
   test("binds OIDC login commands to the selected account tab", async () => {
     vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
     setRendererSelectedAccountTabId("add:2");

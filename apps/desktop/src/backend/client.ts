@@ -256,11 +256,17 @@ export class TauriDesktopApi implements DesktopApi {
 
   async startOidcLogin(
     homeserver: string,
-    method: DelegatedAuthMethod
+    method: DelegatedAuthMethod,
+    deviceDisplayName?: string
   ): Promise<OidcBrowserLaunchResponse> {
-    const args = this.accountTabId === undefined
-      ? { homeserver, method }
-      : { homeserver, method, accountTabId: this.accountTabId };
+    const trimmedDeviceDisplayName = deviceDisplayName?.trim() || undefined;
+    const args: Record<string, unknown> = { homeserver, method };
+    if (trimmedDeviceDisplayName !== undefined) {
+      args.deviceDisplayName = trimmedDeviceDisplayName;
+    }
+    if (this.accountTabId !== undefined) {
+      args.accountTabId = this.accountTabId;
+    }
     return this.invokeCommand<OidcBrowserLaunchResponse>("start_oidc_login", args);
   }
 

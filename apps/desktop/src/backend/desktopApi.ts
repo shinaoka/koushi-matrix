@@ -174,7 +174,8 @@ export interface DesktopApi {
   discoverLoginMethods(homeserver: string): Promise<CommandSettlement>;
   startOidcLogin(
     homeserver: string,
-    method: DelegatedAuthMethod
+    method: DelegatedAuthMethod,
+    deviceDisplayName?: string
   ): Promise<OidcBrowserLaunchResponse>;
   cancelOidcLogin(): Promise<CommandAdmission>;
   completeOidcLogin(homeserver: string, callbackUrl: string): Promise<CommandSettlement>;

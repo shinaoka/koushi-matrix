@@ -3496,11 +3496,16 @@ function AccountContent({
     setIsBusy(true);
     setLoginTransportError(null);
     try {
-      const activeHomeserver =
+      const lockedSession =
         snapshot?.state.domain.session.kind === "locked"
-          ? snapshot.state.domain.session.homeserver
-          : loginServer;
-      const launch = await api.startOidcLogin(activeHomeserver, method);
+          ? snapshot.state.domain.session
+          : null;
+      const activeHomeserver = lockedSession ? lockedSession.homeserver : loginServer;
+      const launch = await api.startOidcLogin(
+        activeHomeserver,
+        method,
+        lockedSession ? undefined : loginDeviceName
+      );
       await applyCommandReceipt(launch.settlement);
       setBrowserAttemptPending(true);
       if (launch.outcome === "invalid_authorization_url") {
@@ -3532,6 +3537,13 @@ function AccountContent({
 
   function changeLoginServerOverride(value: string | null) {
     setLoginServerOverride(value);
+    if (browserAttemptPending) {
+      cancelBrowserAttempt();
+    }
+  }
+
+  function changeLoginDeviceName(value: string) {
+    setLoginDeviceName(value);
     if (browserAttemptPending) {
       cancelBrowserAttempt();
     }
@@ -7546,7 +7558,7 @@ function AccountContent({
             : undefined
         }
         onDiscoverLoginMethods={() => runInBackground(discoverLoginMethods())}
-        onDeviceNameChange={setLoginDeviceName}
+        onDeviceNameChange={changeLoginDeviceName}
         onMatrixIdChange={changeLoginUsername}
         onPasswordPresenceChange={setLoginPasswordFilled}
         onServerOverrideChange={changeLoginServerOverride}

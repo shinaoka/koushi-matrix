@@ -59,6 +59,8 @@ export const ko: Catalog = {
   "accountTabs.menuSignOutAndRemove": "로그아웃하고 탭 제거…",
   "accountTabs.menuSignInAgain": "다시 로그인",
   "accountTabs.menuRemoveTab": "탭 제거",
+  "accountTabs.deviceSummary": "{name} ({deviceId})",
+  "accountTabs.deviceIdOnly": "기기 {deviceId}",
   "action.add": "추가",
   "action.back": "뒤로",
   "action.create": "만들기",

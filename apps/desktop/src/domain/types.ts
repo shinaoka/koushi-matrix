@@ -73,6 +73,10 @@ export interface AccountTabSummary {
   accountKey: string | null;
   homeserver: string | null;
   displayName: string | null;
+  /** Matrix device ID of this account's session when signed in (#2158). */
+  deviceId?: string | null;
+  /** Device display name reported by the session check when available (#2158). */
+  deviceDisplayName?: string | null;
   /** The account's own avatar media resource, independent of its thumbnail (#2059). */
   avatarMxcUri: string | null;
   avatarSourceRef: string | null;
