@@ -7,7 +7,10 @@ import type { TimelineItem } from "../../domain/coreEvents";
 import type { TimelineMediaDownloadState } from "../../domain/types";
 import { t } from "../../i18n/messages";
 import { TimelineMediaAttachment } from "./TimelineMedia";
-import { MarkdownDocumentOpenerContext } from "./MarkdownDocumentContext";
+import {
+  MarkdownDocumentOpenerContext,
+  type MarkdownDocumentSource
+} from "./MarkdownDocumentContext";
 
 // #2317: the Images panel opens a non-image tile by launching the timeline's
 // own card, which runs the action a click on the card would take for its kind.
@@ -79,12 +82,16 @@ const ready = (mime: string): TimelineMediaDownloadState => ({
 function launchCard(
   item: NonNullable<TimelineItem["media"]>,
   downloadState: TimelineMediaDownloadState | undefined,
-  openMarkdown: ((document: unknown) => void) | null = null
+  openMarkdown: ((document: unknown) => void) | null = null,
+  documentSource?: MarkdownDocumentSource
 ) {
   const onDownload = vi.fn();
   const onSaveMediaFile = vi.fn(async () => undefined);
   const onSettled = vi.fn();
-  const element = (state: TimelineMediaDownloadState | undefined) => (
+  const element = (
+    state: TimelineMediaDownloadState | undefined,
+    source: MarkdownDocumentSource | undefined = documentSource
+  ) => (
     <MarkdownDocumentOpenerContext.Provider value={openMarkdown as never}>
     <TimelineMediaAttachment
       media={item}
@@ -96,12 +103,21 @@ function launchCard(
       onSaveMediaFile={onSaveMediaFile}
       saveName={null}
       viewerEntry={null}
+      documentSource={source}
       launch={{ onSettled }}
     />
     </MarkdownDocumentOpenerContext.Provider>
   );
-  const view = render(element(downloadState));
-  return { onDownload, onSaveMediaFile, onSettled, rerender: (s: TimelineMediaDownloadState) => view.rerender(element(s)) };
+  const view = render(element(downloadState, documentSource));
+  return {
+    onDownload,
+    onSaveMediaFile,
+    onSettled,
+    rerender: (
+      s: TimelineMediaDownloadState,
+      source: MarkdownDocumentSource | undefined = documentSource
+    ) => view.rerender(element(s, source))
+  };
 }
 
 describe("launched attachment card", () => {
@@ -203,18 +219,43 @@ describe("launched attachment card", () => {
     expect(card.onSettled).toHaveBeenCalledTimes(1);
   });
 
-  it("hands a Markdown document to the right panel, then settles once", async () => {
-    readDownloadedMarkdown.mockResolvedValue({
-      html: "<h1>Plan</h1>",
-      plain_text: "Plan",
-      code_blocks: []
-    });
+  it("hands a Markdown document to the right panel with its documentSource, then settles once", async () => {
+    let resolveMarkdown: (doc: unknown) => void = () => undefined;
+    readDownloadedMarkdown.mockReturnValue(
+      new Promise((resolve) => {
+        resolveMarkdown = resolve;
+      })
+    );
     const openMarkdown = vi.fn();
-    const card = launchCard(media("plan.md", "text/markdown"), ready("text/markdown"), openMarkdown);
+    const initialSource: MarkdownDocumentSource = {
+      roomId: "!room:example.invalid",
+      eventId: "$initial:example.invalid"
+    };
+    const updatedSource: MarkdownDocumentSource = {
+      roomId: "!room:example.invalid",
+      eventId: "$updated:example.invalid"
+    };
+    const card = launchCard(
+      media("plan.md", "text/markdown"),
+      ready("text/markdown"),
+      openMarkdown,
+      initialSource
+    );
+    await waitFor(() => expect(readDownloadedMarkdown).toHaveBeenCalledWith(READY_REF));
+    card.rerender(ready("text/markdown"), updatedSource);
+    await act(async () => {
+      resolveMarkdown({
+        html: "<h1>Plan</h1>",
+        plain_text: "Plan",
+        code_blocks: []
+      });
+    });
     await waitFor(() => expect(card.onSettled).toHaveBeenCalledTimes(1));
     expect(openMarkdown).toHaveBeenCalledTimes(1);
-    expect(openMarkdown.mock.calls[0]?.[0]).toMatchObject({ filename: "plan.md" });
-    expect(readDownloadedMarkdown).toHaveBeenCalledWith(READY_REF);
+    expect(openMarkdown.mock.calls[0]?.[0]).toMatchObject({
+      filename: "plan.md",
+      source: updatedSource
+    });
     expect(card.onSaveMediaFile).not.toHaveBeenCalled();
   });
 });

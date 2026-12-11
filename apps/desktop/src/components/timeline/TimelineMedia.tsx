@@ -454,6 +454,7 @@ export function TimelineMediaAttachment({
     }
   }, [
     canDownload,
+    documentSource,
     downloadState?.kind,
     launchMode,
     launchSettled,

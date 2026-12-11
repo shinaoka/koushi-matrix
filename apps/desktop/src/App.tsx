@@ -1521,6 +1521,7 @@ function AccountContent({
     replyToEventId: string;
     quoteText: string;
     navigationEpoch: number;
+    rightPanelEpoch: number;
   } | null>(null);
   const [, setComposerPrefillEpoch] = useState(0);
   const rightPanelModeRef = useRef<RightPanelMode>(rightPanelMode);
@@ -1548,6 +1549,9 @@ function AccountContent({
       nextMode !== "scheduledMessages"
     ) {
       settleCommandInBackground(api.closeScheduledSendsList());
+    }
+    if (nextMode !== "thread") {
+      setPendingDocumentQuote(null);
     }
     rightPanelModeRef.current = nextMode;
     setRightPanelModeState(nextMode);
@@ -6801,11 +6805,13 @@ function AccountContent({
     roomId: string,
     eventId: string,
     quoteText: string,
-    expectedNavigationEpoch: number
+    expectedNavigationEpoch: number,
+    expectedRightPanelEpoch: number
   ) {
     const currentSnapshot = getAppStoreSnapshot();
     if (
       roomNavigationIntentEpochRef.current !== expectedNavigationEpoch ||
+      rightPanelIntentEpochRef.current !== expectedRightPanelEpoch ||
       currentSnapshot?.state.ui.navigation.active_room_id !== roomId
     ) {
       return;
@@ -6865,10 +6871,15 @@ function AccountContent({
       return;
     }
     const navigationEpoch = roomNavigationIntentEpochRef.current;
+    const rightPanelEpochBeforeOpen = rightPanelIntentEpochRef.current;
     const opened = await openThreadInRoom(source.roomId, rootEventId, intent);
+    const rightPanelEpochAfterOpen = rightPanelIntentEpochRef.current;
     if (
       roomNavigationIntentEpochRef.current !== navigationEpoch ||
-      getAppStoreSnapshot()?.state.ui.navigation.active_room_id !== source.roomId
+      getAppStoreSnapshot()?.state.ui.navigation.active_room_id !== source.roomId ||
+      (opened
+        ? rightPanelModeRef.current !== "thread"
+        : rightPanelEpochAfterOpen !== rightPanelEpochBeforeOpen)
     ) {
       return;
     }
@@ -6885,7 +6896,10 @@ function AccountContent({
         source.roomId,
         source.eventId,
         formattedQuote,
-        navigationEpoch
+        navigationEpoch,
+        currentThreadFailedForTarget
+          ? rightPanelEpochAfterOpen + 1
+          : rightPanelEpochBeforeOpen
       );
       return;
     }
@@ -6894,7 +6908,8 @@ function AccountContent({
       rootEventId,
       replyToEventId: source.eventId,
       quoteText: formattedQuote,
-      navigationEpoch
+      navigationEpoch,
+      rightPanelEpoch: rightPanelEpochAfterOpen
     });
   }
 
@@ -6902,7 +6917,11 @@ function AccountContent({
     if (!pendingDocumentQuote) {
       return;
     }
-    if (roomNavigationIntentEpochRef.current !== pendingDocumentQuote.navigationEpoch) {
+    if (
+      roomNavigationIntentEpochRef.current !== pendingDocumentQuote.navigationEpoch ||
+      rightPanelIntentEpochRef.current !== pendingDocumentQuote.rightPanelEpoch ||
+      rightPanelMode !== "thread"
+    ) {
       setPendingDocumentQuote(null);
       return;
     }
@@ -6956,7 +6975,8 @@ function AccountContent({
             pending.roomId,
             pending.replyToEventId,
             pending.quoteText,
-            pending.navigationEpoch
+            pending.navigationEpoch,
+            pending.rightPanelEpoch + 1
           )
         )
       );
@@ -6969,7 +6989,7 @@ function AccountContent({
     ) {
       setPendingDocumentQuote(null);
     }
-  }, [pendingDocumentQuote, snapshot?.state.ui.thread]);
+  }, [pendingDocumentQuote, rightPanelMode, snapshot?.state.ui.thread]);
 
   function spaceMemberRequestStillCurrent(
     requestId: number,
