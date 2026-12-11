@@ -629,6 +629,7 @@ pub(crate) enum AccountMessage {
     #[cfg(any(test, feature = "test-hooks"))]
     ProjectSecureBackupGateForTesting {
         gate: koushi_state::SecureBackupGateState,
+        projected: oneshot::Sender<bool>,
     },
     /// #2304: settle an own-session inventory for the current session, with
     /// an optional never-finishing check in flight whose abort drops
@@ -1082,6 +1083,24 @@ impl AccountActorHandle {
         let (promoted, acknowledged) = oneshot::channel();
         if !self
             .send(AccountMessage::PromoteSessionForTesting { promoted })
+            .await
+        {
+            return false;
+        }
+        acknowledged.await.unwrap_or(false)
+    }
+
+    /// Test hook: project a Secure Backup gate verdict through AccountActor and
+    /// wait until send admission has been applied and the reducer action has
+    /// been queued for AppActor.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub async fn project_secure_backup_gate_for_testing(
+        &self,
+        gate: koushi_state::SecureBackupGateState,
+    ) -> bool {
+        let (projected, acknowledged) = oneshot::channel();
+        if !self
+            .send(AccountMessage::ProjectSecureBackupGateForTesting { gate, projected })
             .await
         {
             return false;
@@ -3011,12 +3030,14 @@ impl AccountActor {
                     self.lifecycle_probe = Some(probe_tx);
                 }
                 #[cfg(any(test, feature = "test-hooks"))]
-                AccountMessage::ProjectSecureBackupGateForTesting { gate } => {
+                AccountMessage::ProjectSecureBackupGateForTesting { gate, projected } => {
                     self.secure_backup_admission_pinned = true;
                     self.set_secure_backup_send_admitted(gate.backup_is_ready())
                         .await;
-                    self.send_actions(vec![AppAction::SecureBackupGateChanged(gate)])
+                    let sent = self
+                        .send_actions(vec![AppAction::SecureBackupGateChanged(gate)])
                         .await;
+                    let _ = projected.send(sent);
                 }
                 #[cfg(any(test, feature = "test-hooks"))]
                 AccountMessage::ConfigureTrustObservation { observation } => {
