@@ -3,7 +3,7 @@ use koushi_state::{
     DisplaySettings, EmojiPreference, FontPreference, KeyboardSettings, LocaleSettings,
     MediaSettings, NotificationSettings, RoomListSort, RoomSummary, SettingsPatch,
     SettingsPersistenceState, SettingsValues, TextDirectionPreference, ThemePreference,
-    ThreadListOrder, UiEvent, WindowSettings, reduce,
+    ThreadListOrder, UiEvent, WebViewSettings, WindowSettings, reduce,
 };
 
 fn dark_theme_patch() -> SettingsPatch {
@@ -956,6 +956,53 @@ fn close_to_tray_defaults_on_persists_and_backfills_for_legacy_stores() {
     )
     .expect("legacy settings should deserialize");
     assert!(legacy.window.close_to_tray);
+}
+
+#[test]
+fn clear_webkit_memory_cache_hourly_defaults_on_persists_and_backfills_for_legacy_stores() {
+    let mut state = AppState::default();
+    assert!(state.settings.values.webview.clear_memory_cache_hourly);
+    assert_eq!(state.settings.values.webview, WebViewSettings::default());
+
+    let effects = reduce(
+        &mut state,
+        AppAction::SettingsUpdateRequested {
+            request_id: 806,
+            patch: SettingsPatch {
+                webview: Some(WebViewSettings {
+                    clear_memory_cache_hourly: false,
+                }),
+                ..SettingsPatch::default()
+            },
+        },
+    );
+    assert!(!state.settings.values.webview.clear_memory_cache_hourly);
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        AppEffect::PersistSettings { request_id: 806, values, .. }
+            if !values.webview.clear_memory_cache_hourly
+    )));
+
+    let json =
+        serde_json::to_string(&state.settings.values).expect("settings values should serialize");
+    let restored =
+        serde_json::from_str::<SettingsValues>(&json).expect("settings values should deserialize");
+    assert!(!restored.webview.clear_memory_cache_hourly);
+
+    let legacy = serde_json::from_str::<SettingsValues>(
+        r#"{
+          "locale": {"language_tag": null, "text_direction": "auto"},
+          "appearance": {"theme": "system"},
+          "typography": {"font": "system", "emoji": "system", "density": "comfortable"},
+          "keyboard": {"composer_send_shortcut": "enter"}
+        }"#,
+    )
+    .expect("legacy settings should deserialize");
+    assert!(legacy.webview.clear_memory_cache_hourly);
+
+    let empty_section = serde_json::from_str::<WebViewSettings>(r#"{}"#)
+        .expect("empty webview settings object should default on");
+    assert!(empty_section.clear_memory_cache_hourly);
 }
 
 #[test]
