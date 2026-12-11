@@ -1612,6 +1612,7 @@ export const zhHant: Catalog = {
   "imagePacks.errorInvalidMxc": "圖片 URI 必須是有效的 mxc:// URI。",
   "imagePacks.errorInvalidJson": "無效的 MSC2545 圖片包 JSON。",
   "imagePacks.errorInvalidImage": "不支援或無效的圖片資料。",
+  "imagePacks.errorPackAlreadyExists": "此範圍內已存在圖片包。",
   "imagePacks.errorNotFound": "找不到圖片包或圖片。",
   "imagePacks.errorForbidden": "您沒有權限編輯此圖片包。",
   "imagePacks.errorNetwork": "更新圖片包時發生網路錯誤。",

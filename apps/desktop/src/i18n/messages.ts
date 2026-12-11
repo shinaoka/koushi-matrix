@@ -1603,6 +1603,7 @@ export type MessageId =
   | "imagePacks.errorInvalidMxc"
   | "imagePacks.errorInvalidJson"
   | "imagePacks.errorInvalidImage"
+  | "imagePacks.errorPackAlreadyExists"
   | "imagePacks.errorNotFound"
   | "imagePacks.errorForbidden"
   | "imagePacks.errorNetwork"
@@ -4303,6 +4304,7 @@ const en: Catalog = {
   "imagePacks.errorInvalidMxc": "Image URI must be a valid mxc:// URI.",
   "imagePacks.errorInvalidJson": "Invalid MSC2545 pack JSON.",
   "imagePacks.errorInvalidImage": "Unsupported or invalid image data.",
+  "imagePacks.errorPackAlreadyExists": "An image pack already exists for this scope.",
   "imagePacks.errorNotFound": "Pack or image not found.",
   "imagePacks.errorForbidden": "You do not have permission to edit this pack.",
   "imagePacks.errorNetwork": "Network error while updating image pack.",
@@ -6892,6 +6894,7 @@ const ja: Catalog = {
   "imagePacks.errorInvalidMxc": "有効な mxc:// URI を指定してください。",
   "imagePacks.errorInvalidJson": "MSC2545パックJSONの形式が正しくありません。",
   "imagePacks.errorInvalidImage": "未対応または不正な画像データです。",
+  "imagePacks.errorPackAlreadyExists": "このスコープには既に画像パックが存在します。",
   "imagePacks.errorNotFound": "パックまたは画像が見つかりません。",
   "imagePacks.errorForbidden": "このパックを編集する権限がありません。",
   "imagePacks.errorNetwork": "画像パックの更新中にネットワークエラーが発生しました。",

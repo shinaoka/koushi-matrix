@@ -571,3 +571,60 @@ fn resolved_view_pins_empty_usage_as_emoticon_only_and_owns_precedence() {
         "debug leaked shortcode: {debug}"
     );
 }
+
+#[test]
+fn failure_kind_and_resolved_custom_emoji_wire_contract_match_typescript() {
+    use koushi_state::ResolvedCustomEmoji;
+
+    let all_kinds = [
+        (ImagePacksFailureKind::SessionRequired, "sessionRequired"),
+        (ImagePacksFailureKind::InvalidRoomId, "invalidRoomId"),
+        (ImagePacksFailureKind::InvalidShortcode, "invalidShortcode"),
+        (ImagePacksFailureKind::InvalidMxcUri, "invalidMxcUri"),
+        (
+            ImagePacksFailureKind::InvalidImportJson,
+            "invalidImportJson",
+        ),
+        (ImagePacksFailureKind::PackNotFound, "packNotFound"),
+        (
+            ImagePacksFailureKind::PackAlreadyExists,
+            "packAlreadyExists",
+        ),
+        (ImagePacksFailureKind::ImageNotFound, "imageNotFound"),
+        (
+            ImagePacksFailureKind::ShortcodeAlreadyExists,
+            "shortcodeAlreadyExists",
+        ),
+        (ImagePacksFailureKind::InvalidImage, "invalidImage"),
+        (ImagePacksFailureKind::Forbidden, "forbidden"),
+        (ImagePacksFailureKind::Network, "network"),
+        (ImagePacksFailureKind::Server, "server"),
+        (ImagePacksFailureKind::Sdk, "sdk"),
+    ];
+    for (kind, expected_wire) in all_kinds {
+        let serialized = serde_json::to_value(kind).expect("serialize failure kind");
+        assert_eq!(serialized, serde_json::json!(expected_wire));
+    }
+
+    let resolved = ResolvedCustomEmoji {
+        shortcode: "wave".to_owned(),
+        url: MXC_ACCOUNT.to_owned(),
+        body: "Wave".to_owned(),
+        info: None,
+        pack_scope: ImagePackScope::Account,
+    };
+    let json = serde_json::to_value(&resolved).expect("serialize ResolvedCustomEmoji");
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "shortcode": "wave",
+            "url": MXC_ACCOUNT,
+            "body": "Wave",
+            "pack_scope": { "kind": "account" }
+        })
+    );
+    assert!(
+        json.get("scope").is_none(),
+        "wire field must be pack_scope, not scope"
+    );
+}

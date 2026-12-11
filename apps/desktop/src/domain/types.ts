@@ -1182,7 +1182,7 @@ export interface ResolvedCustomEmoji {
   url: string;
   body: string;
   info?: ImagePackImageInfo;
-  scope: ImagePackScope;
+  pack_scope: ImagePackScope;
 }
 
 export type ImagePackImageSource =
@@ -1205,10 +1205,11 @@ export type ImagePacksFailureKind =
   | "invalidRoomId"
   | "invalidShortcode"
   | "invalidMxcUri"
-  | "invalidPackJson"
+  | "invalidImportJson"
   | "packNotFound"
+  | "packAlreadyExists"
   | "imageNotFound"
-  | "duplicateShortcode"
+  | "shortcodeAlreadyExists"
   | "invalidImage"
   | "forbidden"
   | "network"

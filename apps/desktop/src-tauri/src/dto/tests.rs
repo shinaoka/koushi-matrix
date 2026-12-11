@@ -3047,3 +3047,81 @@ fn unrelated_delta_omits_image_packs_slice_and_changed_delta_includes_it() {
         json!("loaded")
     );
 }
+
+#[test]
+fn image_packs_failure_kinds_and_resolved_custom_emoji_match_wire_contract() {
+    for (kind, expected) in [
+        (
+            koushi_state::ImagePacksFailureKind::SessionRequired,
+            "sessionRequired",
+        ),
+        (
+            koushi_state::ImagePacksFailureKind::InvalidRoomId,
+            "invalidRoomId",
+        ),
+        (
+            koushi_state::ImagePacksFailureKind::InvalidShortcode,
+            "invalidShortcode",
+        ),
+        (
+            koushi_state::ImagePacksFailureKind::InvalidMxcUri,
+            "invalidMxcUri",
+        ),
+        (
+            koushi_state::ImagePacksFailureKind::InvalidImportJson,
+            "invalidImportJson",
+        ),
+        (
+            koushi_state::ImagePacksFailureKind::PackNotFound,
+            "packNotFound",
+        ),
+        (
+            koushi_state::ImagePacksFailureKind::PackAlreadyExists,
+            "packAlreadyExists",
+        ),
+        (
+            koushi_state::ImagePacksFailureKind::ImageNotFound,
+            "imageNotFound",
+        ),
+        (
+            koushi_state::ImagePacksFailureKind::ShortcodeAlreadyExists,
+            "shortcodeAlreadyExists",
+        ),
+        (
+            koushi_state::ImagePacksFailureKind::InvalidImage,
+            "invalidImage",
+        ),
+        (koushi_state::ImagePacksFailureKind::Forbidden, "forbidden"),
+        (koushi_state::ImagePacksFailureKind::Network, "network"),
+        (koushi_state::ImagePacksFailureKind::Server, "server"),
+        (koushi_state::ImagePacksFailureKind::Sdk, "sdk"),
+    ] {
+        let mut state = booted_app_state();
+        state.image_packs.operation = koushi_state::ImagePacksOperationState::Failed {
+            request_id: 7,
+            operation: koushi_state::ImagePacksOperation::ImportPack,
+            failure_kind: kind,
+        };
+        let dto = FrontendImagePacksState::from(state.image_packs);
+        let value = serde_json::to_value(dto).expect("dto serializes");
+        assert_eq!(value["operation"]["failure_kind"], json!(expected));
+    }
+
+    let resolved = koushi_state::ResolvedCustomEmoji {
+        shortcode: "wave".to_owned(),
+        url: "mxc://example.invalid/wave".to_owned(),
+        body: "Wave".to_owned(),
+        info: None,
+        pack_scope: koushi_state::ImagePackScope::Account,
+    };
+    let resolved_json = serde_json::to_value(&resolved).expect("resolved custom emoji serializes");
+    assert_eq!(
+        resolved_json,
+        json!({
+            "shortcode": "wave",
+            "url": "mxc://example.invalid/wave",
+            "body": "Wave",
+            "pack_scope": { "kind": "account" }
+        })
+    );
+}

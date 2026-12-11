@@ -53,14 +53,16 @@ function failureMessageId(kind: ImagePacksFailureKind): MessageId {
   switch (kind) {
     case "invalidShortcode":
       return "imagePacks.errorInvalidShortcode";
-    case "duplicateShortcode":
+    case "shortcodeAlreadyExists":
       return "imagePacks.errorDuplicateShortcode";
     case "invalidMxcUri":
       return "imagePacks.errorInvalidMxc";
-    case "invalidPackJson":
+    case "invalidImportJson":
       return "imagePacks.errorInvalidJson";
     case "invalidImage":
       return "imagePacks.errorInvalidImage";
+    case "packAlreadyExists":
+      return "imagePacks.errorPackAlreadyExists";
     case "packNotFound":
     case "imageNotFound":
       return "imagePacks.errorNotFound";

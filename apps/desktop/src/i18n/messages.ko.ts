@@ -1612,6 +1612,7 @@ export const ko: Catalog = {
   "imagePacks.errorInvalidMxc": "유효한 mxc:// URI를 입력해야 합니다.",
   "imagePacks.errorInvalidJson": "유효하지 않은 MSC2545 팩 JSON입니다.",
   "imagePacks.errorInvalidImage": "지원되지 않거나 잘못된 이미지 데이터입니다.",
+  "imagePacks.errorPackAlreadyExists": "이 범위에 이미지 팩이 이미 존재합니다.",
   "imagePacks.errorNotFound": "팩 또는 이미지를 찾을 수 없습니다.",
   "imagePacks.errorForbidden": "이 팩을 편집할 권한이 없습니다.",
   "imagePacks.errorNetwork": "이미지 팩을 업데이트하는 동안 네트워크 오류가 발생했습니다.",

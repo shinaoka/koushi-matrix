@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import type { CoreEventPayload } from "./coreEvents";
-import type { AppDomainState } from "./types";
+import type { AppDomainState, ImagePacksFailureKind, ResolvedCustomEmoji } from "./types";
 
 const goldenSnapshot: {
   state: {
@@ -277,5 +277,53 @@ describe("image_packs wire contract (#52)", () => {
     expect(goldenCoreEvents.accountImagePacksUpdated).toEqual(updatedMirror);
     expect(goldenCoreEvents.accountImagePackExported).toEqual(exportedMirror);
     expect(goldenCoreEvents.operationFailedImagePacks).toEqual(failedMirror);
+  });
+
+  test("ImagePacksFailureKind and ResolvedCustomEmoji match Rust serde wire names", () => {
+    const allFailureKinds: Record<ImagePacksFailureKind, true> = {
+      sessionRequired: true,
+      invalidRoomId: true,
+      invalidShortcode: true,
+      invalidMxcUri: true,
+      invalidImportJson: true,
+      packNotFound: true,
+      packAlreadyExists: true,
+      imageNotFound: true,
+      shortcodeAlreadyExists: true,
+      invalidImage: true,
+      forbidden: true,
+      network: true,
+      server: true,
+      sdk: true
+    };
+    expect(Object.keys(allFailureKinds).sort()).toEqual([
+      "forbidden",
+      "imageNotFound",
+      "invalidImage",
+      "invalidImportJson",
+      "invalidMxcUri",
+      "invalidRoomId",
+      "invalidShortcode",
+      "network",
+      "packAlreadyExists",
+      "packNotFound",
+      "sdk",
+      "server",
+      "sessionRequired",
+      "shortcodeAlreadyExists"
+    ]);
+
+    const resolvedEmoji: ResolvedCustomEmoji = {
+      shortcode: "wave",
+      url: "mxc://example.invalid/wave",
+      body: "Wave",
+      pack_scope: { kind: "account" }
+    };
+    expect(Object.keys(resolvedEmoji).sort()).toEqual([
+      "body",
+      "pack_scope",
+      "shortcode",
+      "url"
+    ]);
   });
 });

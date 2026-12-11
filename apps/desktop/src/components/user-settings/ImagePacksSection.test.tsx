@@ -159,4 +159,57 @@ describe("ImagePacksSection (#52)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete pack" }));
     expect(onDeletePack).toHaveBeenCalledWith({ kind: "account" });
   });
+
+  test("renders localized errors for invalidImportJson, shortcodeAlreadyExists, and packAlreadyExists", () => {
+    const cases: Array<[ImagePacksState["operation"], string]> = [
+      [
+        {
+          kind: "failed",
+          request_id: 1,
+          operation: "importPack",
+          failure_kind: "invalidImportJson"
+        },
+        "Invalid MSC2545 pack JSON."
+      ],
+      [
+        {
+          kind: "failed",
+          request_id: 2,
+          operation: "setShortcode",
+          failure_kind: "shortcodeAlreadyExists"
+        },
+        "That shortcode already exists in this pack."
+      ],
+      [
+        {
+          kind: "failed",
+          request_id: 3,
+          operation: "createPack",
+          failure_kind: "packAlreadyExists"
+        },
+        "An image pack already exists for this scope."
+      ]
+    ];
+
+    for (const [operation, expectedText] of cases) {
+      cleanup();
+      render(
+        <ImagePacksSection
+          imagePacks={{ ...populatedState(), operation }}
+          rooms={[]}
+          exportedPack={null}
+          onRefresh={vi.fn()}
+          onLoadRoomPacks={vi.fn()}
+          onCreatePack={vi.fn()}
+          onDeletePack={vi.fn()}
+          onAddImage={vi.fn()}
+          onRemoveImage={vi.fn()}
+          onSetShortcode={vi.fn()}
+          onImportPack={vi.fn()}
+          onExportPack={vi.fn()}
+        />
+      );
+      expect(screen.getByRole("alert").textContent).toBe(expectedText);
+    }
+  });
 });

@@ -1612,6 +1612,7 @@ export const zhHans: Catalog = {
   "imagePacks.errorInvalidMxc": "图片 URI 必须是有效的 mxc:// URI。",
   "imagePacks.errorInvalidJson": "无效的 MSC2545 图片包 JSON。",
   "imagePacks.errorInvalidImage": "不支持或无效的图片数据。",
+  "imagePacks.errorPackAlreadyExists": "此范围内已存在图片包。",
   "imagePacks.errorNotFound": "未找到图片包或图片。",
   "imagePacks.errorForbidden": "您没有权限编辑此图片包。",
   "imagePacks.errorNetwork": "更新图片包时发生网络错误。",
