@@ -472,17 +472,16 @@ impl AccountActor {
         self.image_pack_thumbnails.active_list_fetches += 1;
         let generation = self.image_pack_thumbnails.generation;
         let user_id = session.info.user_id.clone();
-        let account_work = self.account_work.clone();
         let tx = self.self_tx.clone();
 
-        // Offload list refresh off AccountActor under the shared MediaPrefetch
-        // permit with a bounded timeout; when `room_id` is None, read synced
-        // local room state (capped at `IMAGE_PACKS_LIST_MAX_ROOMS`) instead of
-        // issuing N sequential full `/rooms/{roomId}/state` HTTP requests.
+        // Offload list refresh off AccountActor with bounded admission
+        // (`IMAGE_PACKS_LIST_CONCURRENCY` / `IMAGE_PACKS_LIST_QUEUE_CAPACITY`)
+        // and a single bounded timeout — do not gate on `MediaPrefetch`, which
+        // pauses under `SearchCrawlerSpeed::Paused` and would stall Settings
+        // refreshes. When `room_id` is None, read synced local room state
+        // (capped at `IMAGE_PACKS_LIST_MAX_ROOMS`) instead of issuing N
+        // sequential full `/rooms/{roomId}/state` HTTP requests.
         self.image_pack_thumbnails.tasks.spawn(async move {
-            let _work_permit = account_work
-                .acquire(crate::account_work::AccountWorkKind::MediaPrefetch)
-                .await;
             let result = match crate::executor::timeout(IMAGE_PACKS_LIST_TIMEOUT, async {
                 let account_pack = koushi_sdk::get_user_emotes_pack(&session).await?;
                 let mut room_packs: BTreeMap<String, Vec<ImagePack>> = BTreeMap::new();

@@ -10,9 +10,10 @@ use koushi_protocol::{
 };
 use koushi_sdk::MatrixClientSession;
 use koushi_state::{
-    AppAction, AvatarThumbnailFailureKind, AvatarThumbnailState, ImagePack, ImagePackImage,
-    ImagePackInfo, ImagePackScope, ImagePackUsage, ImagePacksFailureKind, ImagePacksOperation,
-    SessionAuthenticationMethod, SessionInfo,
+    AppAction, AppState, AvatarThumbnailFailureKind, AvatarThumbnailState, ImagePack,
+    ImagePackImage, ImagePackInfo, ImagePackScope, ImagePackUsage, ImagePacksFailureKind,
+    ImagePacksLoadState, ImagePacksOperation, SearchCrawlerSpeed, SessionAuthenticationMethod,
+    SessionInfo, SessionState, reduce,
 };
 use matrix_sdk::{
     ruma::{events::AnySyncStateEvent, room_id, serde::Raw},
@@ -1304,4 +1305,382 @@ async fn download_image_pack_thumbnail_shares_single_deadline_and_skips_fallback
         "elapsed {:?} should stay near the single 120ms deadline rather than multiplying per step",
         started.elapsed()
     );
+}
+
+#[tokio::test]
+async fn list_image_packs_settles_promptly_when_search_crawler_is_paused() {
+    let server = MatrixMockServer::new().await;
+    server.mock_versions().ok().mount().await;
+    Mock::given(method("GET"))
+        .and(path_regex("account_data/im\\.ponies\\.user_emotes$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "pack": { "display_name": "Paused Pack" },
+            "images": {}
+        })))
+        .expect(1)
+        .mount(server.server())
+        .await;
+
+    let data_dir = tempdir().expect("tempdir");
+    let (handle, mut action_rx, mut event_rx) =
+        spawn_actor_with_dirs(data_dir.path(), data_dir.path());
+    let session = mock_session(&server).await;
+    let session_info = session.info.clone();
+    assert!(
+        handle
+            .install_residency_test_session(Arc::new(session))
+            .await
+    );
+    // Pausing background search crawling must not block user-triggered
+    // ImagePacksRequest::List refreshes.
+    handle.set_search_crawler_speed(SearchCrawlerSpeed::Paused);
+
+    let mut state = AppState {
+        session: SessionState::Ready(session_info),
+        ..AppState::default()
+    };
+    reduce(
+        &mut state,
+        AppAction::ImagePacksLoadRequested { request_id: 91 },
+    );
+    assert_eq!(
+        state.image_packs.load,
+        ImagePacksLoadState::Loading { request_id: 91 }
+    );
+
+    handle
+        .send(AccountMessage::Command(AccountCommand::ImagePacks {
+            request_id: RequestId {
+                connection_id: RuntimeConnectionId(1),
+                sequence: 91,
+            },
+            request: ImagePacksRequest::List { room_id: None },
+        }))
+        .await;
+
+    let settled_action = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let actions = action_rx.recv().await.expect("action channel open");
+            for action in actions {
+                if matches!(
+                    &action,
+                    AppAction::ImagePacksLoaded { request_id: 91, .. }
+                        | AppAction::ImagePacksLoadFailed { request_id: 91, .. }
+                ) {
+                    return action;
+                }
+            }
+        }
+    })
+    .await
+    .expect("List must settle promptly even while SearchCrawlerSpeed::Paused is active");
+
+    assert!(
+        matches!(
+            &settled_action,
+            AppAction::ImagePacksLoaded {
+                request_id: 91,
+                account_pack: Some(pack),
+                ..
+            } if pack.pack.display_name.as_deref() == Some("Paused Pack")
+        ),
+        "expected ImagePacksLoaded for paused-crawler List, got {settled_action:?}"
+    );
+    reduce(&mut state, settled_action);
+    assert_eq!(state.image_packs.load, ImagePacksLoadState::Loaded);
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let CoreEvent::Account(AccountEvent::ImagePacksUpdated { request_id, .. }) =
+                event_rx.recv().await.expect("event channel open")
+                && request_id.sequence == 91
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("List must emit terminal ImagePacksUpdated while SearchCrawlerSpeed::Paused is active");
+
+    shutdown_and_ack(&handle).await;
+}
+
+#[tokio::test]
+async fn load_room_packs_coalesced_waiters_all_settle_on_error() {
+    let server = MatrixMockServer::new().await;
+    server.mock_versions().ok().mount().await;
+    Mock::given(method("GET"))
+        .and(path_regex("/rooms/!err-dedup:example\\.invalid/state$"))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .set_delay(Duration::from_millis(200))
+                .set_body_json(json!({
+                    "errcode": "M_FORBIDDEN",
+                    "error": "forbidden"
+                })),
+        )
+        .expect(1)
+        .mount(server.server())
+        .await;
+
+    let data_dir = tempdir().expect("tempdir");
+    let (handle, _action_rx, mut event_rx) =
+        spawn_actor_with_dirs(data_dir.path(), data_dir.path());
+    let session = mock_session(&server).await;
+    assert!(
+        handle
+            .install_residency_test_session(Arc::new(session))
+            .await
+    );
+
+    for seq in [100u64, 101u64] {
+        handle
+            .send(AccountMessage::Command(AccountCommand::ImagePacks {
+                request_id: RequestId {
+                    connection_id: RuntimeConnectionId(1),
+                    sequence: seq,
+                },
+                request: ImagePacksRequest::LoadRoomPacks {
+                    room_id: "!err-dedup:example.invalid".to_owned(),
+                },
+            }))
+            .await;
+    }
+
+    let mut settled_failures = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while settled_failures.len() < 2 {
+            if let CoreEvent::OperationFailed {
+                request_id,
+                failure: CoreFailure::ImagePacksOperationFailed { kind },
+            } = event_rx.recv().await.expect("event channel open")
+                && matches!(request_id.sequence, 100 | 101)
+            {
+                settled_failures.push((request_id.sequence, kind));
+            }
+        }
+    })
+    .await
+    .expect("both primary and coalesced LoadRoomPacks waiters must receive error settlement");
+    assert_eq!(
+        settled_failures,
+        vec![
+            (100, ImagePacksFailureKind::Forbidden),
+            (101, ImagePacksFailureKind::Forbidden),
+        ]
+    );
+
+    shutdown_and_ack(&handle).await;
+}
+
+#[tokio::test]
+async fn load_room_packs_coalesced_waiters_all_settle_on_missing_session_drain() {
+    let server = MatrixMockServer::new().await;
+    server.mock_versions().ok().mount().await;
+    Mock::given(method("GET"))
+        .and(path_regex("/rooms/!slow-miss-[0-9]+/state$"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(5))
+                .set_body_json(json!([])),
+        )
+        .mount(server.server())
+        .await;
+
+    let data_dir = tempdir().expect("tempdir");
+    let (handle, _action_rx, mut event_rx) =
+        spawn_actor_with_dirs(data_dir.path(), data_dir.path());
+    let session = mock_session(&server).await;
+    assert!(
+        handle
+            .install_residency_test_session(Arc::new(session))
+            .await
+    );
+
+    // Fill all active slots so the next room queues in `room_packs_pending`.
+    for idx in 0..IMAGE_PACKS_ROOM_LOAD_CONCURRENCY {
+        handle
+            .send(AccountMessage::Command(AccountCommand::ImagePacks {
+                request_id: RequestId {
+                    connection_id: RuntimeConnectionId(1),
+                    sequence: 105 + idx as u64,
+                },
+                request: ImagePacksRequest::LoadRoomPacks {
+                    room_id: format!("!slow-miss-{idx}"),
+                },
+            }))
+            .await;
+    }
+
+    // Queue a room with two coalesced waiters behind the saturated slots.
+    for seq in [110u64, 111u64] {
+        handle
+            .send(AccountMessage::Command(AccountCommand::ImagePacks {
+                request_id: RequestId {
+                    connection_id: RuntimeConnectionId(1),
+                    sequence: seq,
+                },
+                request: ImagePacksRequest::LoadRoomPacks {
+                    room_id: "!queued-missing-session".to_owned(),
+                },
+            }))
+            .await;
+    }
+
+    // Clear the session without bumping generation, then trigger a completion
+    // so `start_pending_room_pack_loads` drains `!queued-missing-session` into
+    // `spawn_load_room_packs`'s missing-session branch.
+    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+    handle
+        .send(AccountMessage::ClearSessionForTesting {
+            acknowledged: ack_tx,
+        })
+        .await;
+    ack_rx.await.expect("session cleared for test");
+
+    handle
+        .send(AccountMessage::ImagePacksRoomPacksCompleted {
+            request_id: RequestId {
+                connection_id: RuntimeConnectionId(1),
+                sequence: 105,
+            },
+            generation: 0,
+            user_id: "@alice:example.invalid".to_owned(),
+            room_id: "!slow-miss-0".to_owned(),
+            result: Ok(Vec::new()),
+        })
+        .await;
+
+    let mut settled_sequences = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while settled_sequences.len() < 2 {
+            if let CoreEvent::OperationFailed {
+                request_id,
+                failure: CoreFailure::SessionRequired,
+            } = event_rx.recv().await.expect("event channel open")
+                && matches!(request_id.sequence, 110 | 111)
+            {
+                settled_sequences.push(request_id.sequence);
+            }
+        }
+    })
+    .await
+    .expect(
+        "all coalesced waiters must receive SessionRequired when session disappears before spawn",
+    );
+    assert_eq!(settled_sequences, vec![110, 111]);
+
+    shutdown_and_ack(&handle).await;
+}
+
+#[tokio::test]
+async fn list_image_packs_session_mismatch_completion_drains_pending_queue() {
+    let server = MatrixMockServer::new().await;
+    server.mock_versions().ok().mount().await;
+    Mock::given(method("GET"))
+        .and(path_regex("account_data/im\\.ponies\\.user_emotes$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(server.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex("/rooms/!slow-list-[0-9]+/state$"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(5))
+                .set_body_json(json!([])),
+        )
+        .mount(server.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex("/rooms/!queued-list-fast/state$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(1)
+        .mount(server.server())
+        .await;
+
+    let data_dir = tempdir().expect("tempdir");
+    let (handle, mut action_rx, mut event_rx) =
+        spawn_actor_with_dirs(data_dir.path(), data_dir.path());
+    let session = mock_session(&server).await;
+    assert!(
+        handle
+            .install_residency_test_session(Arc::new(session))
+            .await
+    );
+
+    // Fill all IMAGE_PACKS_LIST_CONCURRENCY active slots.
+    for idx in 0..IMAGE_PACKS_LIST_CONCURRENCY {
+        handle
+            .send(AccountMessage::Command(AccountCommand::ImagePacks {
+                request_id: RequestId {
+                    connection_id: RuntimeConnectionId(1),
+                    sequence: 120 + idx as u64,
+                },
+                request: ImagePacksRequest::List {
+                    room_id: Some(format!("!slow-list-{idx}")),
+                },
+            }))
+            .await;
+    }
+
+    // Queue a fast room-scoped List refresh behind the saturated slots.
+    handle
+        .send(AccountMessage::Command(AccountCommand::ImagePacks {
+            request_id: RequestId {
+                connection_id: RuntimeConnectionId(1),
+                sequence: 129,
+            },
+            request: ImagePacksRequest::List {
+                room_id: Some("!queued-list-fast".to_owned()),
+            },
+        }))
+        .await;
+
+    // Deliver a current-generation (0) List completion with a mismatched user
+    // id: it must drop the stale payload AND drain `list_pending`.
+    handle
+        .send(AccountMessage::ImagePacksListCompleted {
+            request_id: RequestId {
+                connection_id: RuntimeConnectionId(1),
+                sequence: 120,
+            },
+            generation: 0,
+            user_id: "@other:example.invalid".to_owned(),
+            result: Ok((None, BTreeMap::new())),
+        })
+        .await;
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let actions = action_rx.recv().await.expect("action channel open");
+            if actions.into_iter().any(|action| {
+                matches!(
+                    action,
+                    AppAction::ImagePacksLoaded {
+                        request_id: 129,
+                        ..
+                    }
+                )
+            }) {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("session-mismatch List completion must drain list_pending");
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let CoreEvent::Account(AccountEvent::ImagePacksUpdated { request_id, .. }) =
+                event_rx.recv().await.expect("event channel open")
+                && request_id.sequence == 129
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("drained List request must emit terminal ImagePacksUpdated");
+
+    shutdown_and_ack(&handle).await;
 }

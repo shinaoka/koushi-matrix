@@ -418,6 +418,12 @@ pub(crate) enum AccountMessage {
         session: std::sync::Arc<MatrixClientSession>,
         acknowledged: oneshot::Sender<()>,
     },
+    /// Clear `self.session` without aborting background tasks so tests can
+    /// exercise defensive missing-session drain paths.
+    #[cfg(test)]
+    ClearSessionForTesting {
+        acknowledged: oneshot::Sender<()>,
+    },
     #[cfg(test)]
     ConfigureSearchActorForTesting {
         handle: Option<SearchActorHandle>,
@@ -2409,6 +2415,11 @@ impl AccountActor {
                     acknowledged,
                 } => {
                     self.session = Some(session);
+                    let _ = acknowledged.send(());
+                }
+                #[cfg(test)]
+                AccountMessage::ClearSessionForTesting { acknowledged } => {
+                    self.session = None;
                     let _ = acknowledged.send(());
                 }
                 #[cfg(test)]
