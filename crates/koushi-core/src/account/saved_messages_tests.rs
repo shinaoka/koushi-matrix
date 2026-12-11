@@ -349,3 +349,153 @@ async fn account_actor_saved_messages_maps_forbidden_error() {
 
     shutdown_and_ack(&handle).await;
 }
+
+#[tokio::test]
+async fn account_actor_saved_messages_tolerates_malformed_items_on_the_server() {
+    let server = MatrixMockServer::new().await;
+    let stored = Arc::new(Mutex::new(Some(json!({
+        "items": [
+            { "room_id": ROOM_A, "event_id": EVENT_1, "ts": 1_000 },
+            { "room_id": ROOM_A, "event_id": "$missing-ts:example.invalid" },
+            { "room_id": ROOM_A, "event_id": "$string-ts:example.invalid", "ts": "7" },
+            { "room_id": 3, "event_id": "$numeric-room:example.invalid", "ts": 7 },
+            "garbage",
+        ],
+    }))));
+    let put_count = Arc::new(Mutex::new(0usize));
+    Mock::given(path_regex(
+        r"^/_matrix/client/v3/user/[^/]+/account_data/app\.koushi\.saved_messages$",
+    ))
+    .respond_with(AccountDataResponder {
+        stored: Arc::clone(&stored),
+        put_count: Arc::clone(&put_count),
+    })
+    .mount(server.server())
+    .await;
+
+    let data_dir = tempdir().expect("data dir");
+    let cred_dir = tempdir().expect("cred dir");
+    let (handle, mut action_rx, mut event_rx) =
+        spawn_actor_with_dirs(cred_dir.path(), data_dir.path());
+    install_session(&server, &handle).await;
+
+    // List keeps the good item and drops the malformed ones instead of failing.
+    send(&handle, request(1), SavedMessagesRequest::List).await;
+    let good = SavedMessageItem {
+        room_id: ROOM_A.to_owned(),
+        event_id: EVENT_1.to_owned(),
+        ts: 1_000,
+    };
+    assert_eq!(
+        next_saved_messages_action(&mut action_rx).await,
+        AppAction::SavedMessagesLoaded {
+            request_id: 1,
+            items: vec![good.clone()],
+        }
+    );
+    let _ = next_saved_messages_event(&mut event_rx).await;
+
+    // Save still works and rewrites a clean `{ room_id, event_id, ts }` payload.
+    send(
+        &handle,
+        request(2),
+        SavedMessagesRequest::Save {
+            room_id: ROOM_A.to_owned(),
+            event_id: EVENT_2.to_owned(),
+        },
+    )
+    .await;
+    match next_saved_messages_action(&mut action_rx).await {
+        AppAction::SavedMessageOperationSucceeded {
+            request_id: 2,
+            operation: SavedMessagesOperation::Save,
+            items,
+        } => {
+            assert_eq!(items.len(), 2);
+            assert!(items.contains(&good));
+        }
+        other => panic!("unexpected action: {other:?}"),
+    }
+    let _ = next_saved_messages_event(&mut event_rx).await;
+    assert_eq!(*put_count.lock().expect("put_count"), 1);
+    let written = stored.lock().expect("stored").clone().expect("written");
+    let decoded: SavedMessagesAccountData =
+        serde_json::from_value(written.clone()).expect("clean payload");
+    assert_eq!(decoded.items.len(), 2);
+    for entry in written["items"].as_array().expect("items array") {
+        let mut keys: Vec<&str> = entry
+            .as_object()
+            .expect("item object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["event_id", "room_id", "ts"]);
+    }
+
+    shutdown_and_ack(&handle).await;
+}
+
+#[tokio::test]
+async fn account_actor_saved_messages_save_write_failure_carries_server_list() {
+    let server = MatrixMockServer::new().await;
+    Mock::given(method("GET"))
+        .and(path_regex(
+            r"^/_matrix/client/v3/user/[^/]+/account_data/app\.koushi\.saved_messages$",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "items": [{ "room_id": ROOM_A, "event_id": EVENT_1, "ts": 1_000 }],
+        })))
+        .mount(server.server())
+        .await;
+    Mock::given(method("PUT"))
+        .and(path_regex(
+            r"^/_matrix/client/v3/user/[^/]+/account_data/app\.koushi\.saved_messages$",
+        ))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "errcode": "M_FORBIDDEN",
+            "error": "Forbidden"
+        })))
+        .mount(server.server())
+        .await;
+
+    let data_dir = tempdir().expect("data dir");
+    let cred_dir = tempdir().expect("cred dir");
+    let (handle, mut action_rx, mut event_rx) =
+        spawn_actor_with_dirs(cred_dir.path(), data_dir.path());
+    install_session(&server, &handle).await;
+
+    send(
+        &handle,
+        request(3),
+        SavedMessagesRequest::Save {
+            room_id: ROOM_A.to_owned(),
+            event_id: EVENT_2.to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(
+        next_saved_messages_action(&mut action_rx).await,
+        AppAction::SavedMessageOperationFailed {
+            request_id: 3,
+            operation: SavedMessagesOperation::Save,
+            failure_kind: SavedMessagesFailureKind::Forbidden,
+            items: Some(vec![SavedMessageItem {
+                room_id: ROOM_A.to_owned(),
+                event_id: EVENT_1.to_owned(),
+                ts: 1_000,
+            }]),
+        }
+    );
+    assert!(matches!(
+        next_saved_messages_event(&mut event_rx).await,
+        CoreEvent::OperationFailed {
+            request_id,
+            failure: CoreFailure::SavedMessagesOperationFailed {
+                kind: SavedMessagesFailureKind::Forbidden,
+            },
+        } if request_id == request(3)
+    ));
+
+    shutdown_and_ack(&handle).await;
+}

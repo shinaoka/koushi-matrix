@@ -105,12 +105,12 @@ impl AccountActor {
                     items,
                 }));
             }
-            Err(failure_kind) => {
+            Err((failure_kind, reconciled_items)) => {
                 self.send_actions(vec![AppAction::SavedMessageOperationFailed {
                     request_id: request_id.sequence,
                     operation: SavedMessagesOperation::Save,
                     failure_kind,
-                    items: None,
+                    items: reconciled_items,
                 }])
                 .await;
                 self.emit_failure(

@@ -8208,6 +8208,7 @@ stateDiagram-v2
     Idle --> Loaded: SavedMessageOperationSucceeded or SavedMessageOperationFailed(Some(items))
     Idle --> Loading: SavedMessagesLoadRequested(request_id) [Ready]
     Loaded --> Loaded: SavedMessagesHydrated [Ready]
+    Loaded --> Loaded: SavedMessageOperationSucceeded or SavedMessageOperationFailed(Some(items))
     Loaded --> Loading: SavedMessagesLoadRequested(request_id) [Ready]
     Failed --> Loaded: SavedMessagesHydrated [Ready]
     Failed --> Loaded: SavedMessageOperationSucceeded or SavedMessageOperationFailed(Some(items))
@@ -8237,7 +8238,9 @@ stateDiagram-v2
     Failed --> Failed: SavedMessageSaveRequested or SavedMessageUnsaveRequested [Ready + invalid room_id/event_id]
     Working --> Working: newer Save/Unsave request [Ready + valid IDs]
     Working --> Failed: newer Save/Unsave request [Ready + invalid room_id/event_id]
-    Working --> Working: stale or wrong-operation Succeeded/Failed ignored
+    Working --> Working: stale, duplicate, or wrong-operation Succeeded/Failed ignored (not pending)
+    Working --> Working: superseded pending Succeeded/Failed reconciles items, operation unchanged
+    Failed --> Failed: superseded pending Succeeded/Failed reconciles items, operation unchanged
     Working --> Succeeded: SavedMessageOperationSucceeded(matching request_id + operation) [Ready]
     Working --> Failed: SavedMessageOperationFailed(matching request_id + operation) [optional server reconcile]
     Idle --> Idle: LogoutRequested / clear_session_views
@@ -8279,10 +8282,34 @@ stateDiagram-v2
   with the fresh server list, settles as
   `Failed { failure_kind: SavedMessagesFailureKind::NotSaved }`, and emits
   `CoreEvent::OperationFailed { failure: CoreFailure::SavedMessagesOperationFailed { kind: NotSaved } }`.
-- **Stale/duplicate completions & load failures:** Completions whose
-  `request_id` (or `operation` for mutations) does not match the active
-  `Loading` / `Working` state are ignored. A failed load preserves the last
-  confirmed `items`. All settled lists pass through `normalize_saved_messages`,
-  which drops malformed entries, deduplicates by `(room_id, event_id)` keeping
-  the highest `ts`, and sorts newest save first with deterministic
-  `(room_id, event_id)` tie-breaking.
+- **Superseded mutations:** Every valid `Save` / `Unsave` request is recorded
+  in `pending_mutations` (`request_id` + `operation`) when it enters `Working`.
+  A newer request replaces `operation`, but the older request was already
+  routed and its write may land on the homeserver, so its completion still
+  settles: it is removed from `pending_mutations` and, when it carries a list
+  (`Succeeded`, or `Failed(Some(items))`), reconciles `items` (and `load` as
+  below) without touching the newer `operation`. A completion that carries a
+  list also drops every older pending request, so a late older completion
+  cannot regress `items` to an older snapshot. A failed `Save` whose read
+  succeeded but whose write failed carries the list it read
+  (`Failed(Some(items))`), like `Unsave`.
+- **Load state on mutation settlement:** A mutation completion that
+  reconciles `items` sets `load` to `Loaded` from `Idle`, `Loaded`, or
+  `Failed`, and leaves `Loading { request_id }` intact so an in-flight `List`
+  still settles.
+- **Stale/duplicate completions & load failures:** Load completions whose
+  `request_id` does not match the active `Loading` state are ignored, and
+  mutation completions that are neither the active `Working` request nor in
+  `pending_mutations` (same `request_id` and `operation`) are ignored. A failed
+  load preserves the last confirmed `items`. All settled lists pass through
+  `normalize_saved_messages`, which drops entries with an invalid room/event
+  ID, deduplicates by `(room_id, event_id)` keeping the highest `ts`, and
+  sorts newest save first with deterministic `(room_id, event_id)`
+  tie-breaking.
+- **Lenient payload parsing:** `koushi_sdk::get_saved_messages` parses
+  `items` entry by entry. An entry that is not an object, lacks a string
+  `room_id`/`event_id`, or lacks an unsigned integer `ts` is dropped instead of
+  failing the read, so one bad entry written by another client cannot fail
+  every `List` / `Save` / `Unsave` or skip session hydration. Content that is
+  not an object, or whose `items` is missing or not an array, reads as empty.
+  Unknown fields are ignored on read and never written back.

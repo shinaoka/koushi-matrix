@@ -77,9 +77,9 @@ pub use sender_device_advisories::SenderDeviceAdvisoriesState;
 // ── Re-exports: saved_messages (#60) ────────────────────────────────────────
 pub use saved_messages::{
     SavedMessageItem, SavedMessagesAccountData, SavedMessagesFailureKind, SavedMessagesLoadState,
-    SavedMessagesOperation, SavedMessagesOperationState, SavedMessagesState,
-    apply_save_to_saved_messages, apply_unsave_to_saved_messages, normalize_saved_messages,
-    validate_saved_message_target,
+    SavedMessagesOperation, SavedMessagesOperationState, SavedMessagesPendingMutation,
+    SavedMessagesState, apply_save_to_saved_messages, apply_unsave_to_saved_messages,
+    normalize_saved_messages, validate_saved_message_target,
 };
 
 // ── Re-exports: account notifications ───────────────────────────────────────

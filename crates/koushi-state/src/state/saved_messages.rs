@@ -117,6 +117,19 @@ pub struct SavedMessagesState {
     pub items: Vec<SavedMessageItem>,
     #[serde(default)]
     pub operation: SavedMessagesOperationState,
+    /// Valid Save/Unsave requests that were routed to the homeserver and have
+    /// not settled yet, oldest first. A request superseded by a newer one
+    /// stays here so its completion can still reconcile `items`; completions
+    /// not listed here are stale or duplicate and are ignored.
+    #[serde(default)]
+    pub pending_mutations: Vec<SavedMessagesPendingMutation>,
+}
+
+/// One in-flight Save/Unsave request awaiting settlement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SavedMessagesPendingMutation {
+    pub request_id: u64,
+    pub operation: SavedMessagesOperation,
 }
 
 impl SavedMessagesState {
@@ -138,6 +151,7 @@ impl fmt::Debug for SavedMessagesState {
             .field("load", &self.load)
             .field("item_count", &self.items.len())
             .field("operation", &self.operation)
+            .field("pending_mutation_count", &self.pending_mutations.len())
             .finish()
     }
 }
