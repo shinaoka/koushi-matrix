@@ -45,6 +45,7 @@ mod own_session_check;
 mod package_a_state;
 mod persistent_attention_count;
 mod profile_state;
+mod quick_reactions;
 mod room_access_coherence_state;
 mod room_activity_persistence;
 mod room_address;
