@@ -26,6 +26,24 @@
   --upload-output-toolbar-gap: 6px;
   color-scheme: light dark;
 
+  /* Type scale. Seven sizes: 11 / 12 / 13 for chrome (badges, metadata,
+     secondary UI), where one-pixel steps are what stays legible, and
+     16 / 18 / 20 / 24 above body text, about a 1.125-1.2 ratio per step.
+     Weights: regular for reading text, semibold for names and labels, bold
+     for titles. Emphasis comes from one step of size or weight, not from
+     weights past bold. */
+  --font-size-2xs: 11px;
+  --font-size-xs: 12px;
+  --font-size-sm: 13px;
+  --font-size-md: 16px;
+  --font-size-lg: 18px;
+  --font-size-xl: 20px;
+  --font-size-2xl: 24px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+
   --font-system-ui:
     ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
     "Noto Sans", Arial;
@@ -145,13 +163,13 @@
   --search-scope-column: 130px;
   --nav-badge-size: 18px;
   --nav-badge-padding-inline: 5px;
-  --nav-badge-font-size: 11px;
+  --nav-badge-font-size: var(--font-size-2xs);
   --nav-dot-size: 7px;
   --nav-dot-margin-inline-start: 6px;
   --room-count-min-inline-size: 20px;
   --room-count-block-size: 18px;
   --room-count-padding-inline: 6px;
-  --room-count-font-size: 12px;
+  --room-count-font-size: var(--font-size-xs);
   --room-avatar-size: 22px;
   --room-avatar-font-size: max(var(--avatar-initial-min), calc(var(--room-avatar-size) * var(--avatar-initial-scale)));
   --room-member-row-height: 92px;
@@ -187,7 +205,7 @@
   --tooltip-max-viewport-inline-size: 70vw;
   --tooltip-padding-block: 7px;
   --tooltip-padding-inline: 9px;
-  --tooltip-font-size: 12px;
+  --tooltip-font-size: var(--font-size-xs);
   /* Above every non-dialog floating panel (emoji pickers at 80/90, the
      message-source dialog at 120, the media-details popover at 150). The
      bubble renders in the body-level floating layer, so a panel with a higher
@@ -197,7 +215,7 @@
   --receipt-row-gap: 7px;
   --receipt-row-min-block-size: 22px;
   --receipt-row-margin-block-start: 6px;
-  --receipt-row-font-size: 12px;
+  --receipt-row-font-size: var(--font-size-xs);
   --receipt-focus-outline-width: 2px;
   --receipt-focus-outline-offset: 2px;
   --receipt-avatar-stack-min-inline-size: 42px;
@@ -215,7 +233,7 @@
   --receipt-tooltip-max-viewport-inline-size: 80vw;
   --receipt-tooltip-padding-block: 8px;
   --receipt-tooltip-padding-inline: 10px;
-  --receipt-tooltip-font-size: 12px;
+  --receipt-tooltip-font-size: var(--font-size-xs);
   --receipt-tooltip-translate-block: 3px;
   --motion-tooltip-duration: 120ms;
 
@@ -503,7 +521,7 @@ button:disabled {
   height: 100vh;
   color: var(--text);
   background: var(--rail);
-  font-weight: 800;
+  font-weight: var(--font-weight-bold);
 }
 
 .boot-screen__notice {
@@ -516,7 +534,7 @@ button:disabled {
 }
 
 .boot-screen__notice-detail {
-  font-weight: 400;
+  font-weight: var(--font-weight-regular);
 }
 
 .auth-screen {
@@ -570,7 +588,7 @@ button:disabled {
 
 .auth-brand h1 {
   margin: 0;
-  font-size: 23px;
+  font-size: var(--font-size-2xl);
   line-height: 1.15;
 }
 
@@ -583,8 +601,8 @@ button:disabled {
   display: grid;
   gap: 7px;
   color: var(--text-muted);
-  font-size: 13px;
-  font-weight: 700;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
 }
 
 .auth-field input {
@@ -611,8 +629,8 @@ button:disabled {
 .auth-field-help {
   margin: -2px 0 0;
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
   line-height: 1.35;
 }
 
@@ -643,15 +661,15 @@ button:disabled {
 
 .auth-server-summary-text span {
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 700;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .auth-server-summary-text strong {
   min-width: 0;
   overflow-wrap: anywhere;
   color: var(--text);
-  font-size: 14px;
+  font-size: var(--font-size-sm);
 }
 
 .auth-server-override {
@@ -669,8 +687,8 @@ button:disabled {
   border: 0;
   color: var(--brand);
   background: transparent;
-  font-size: 13px;
-  font-weight: 700;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
   text-align: start;
 }
 
@@ -693,8 +711,8 @@ button:disabled {
   border-radius: 6px;
   color: var(--brand-contrast);
   background: var(--brand);
-  font-size: 15px;
-  font-weight: 800;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-bold);
 }
 
 .auth-sso-button:disabled {
@@ -708,8 +726,8 @@ button:disabled {
   gap: 10px;
   align-items: center;
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 700;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .auth-divider::before,
@@ -729,15 +747,15 @@ button:disabled {
 
 .auth-session-summary span {
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 700;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .auth-session-summary strong {
   min-width: 0;
   overflow-wrap: anywhere;
   color: var(--text);
-  font-size: 14px;
+  font-size: var(--font-size-sm);
 }
 
 .auth-secondary {
@@ -747,7 +765,7 @@ button:disabled {
   border-radius: 6px;
   color: var(--text);
   background: var(--surface);
-  font-weight: 700;
+  font-weight: var(--font-weight-bold);
 }
 
 .auth-secondary:disabled {
@@ -759,8 +777,8 @@ button:disabled {
   min-width: 0;
   overflow: hidden;
   color: var(--text-muted);
-  font-size: 13px;
-  font-weight: 700;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -771,13 +789,13 @@ button:disabled {
   border-radius: 6px;
   color: var(--danger);
   background: var(--surface);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .auth-error-help {
   margin: 6px 0 0;
   color: var(--text-muted);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 1.35;
 }
 
@@ -786,7 +804,7 @@ button:disabled {
   border-radius: 6px;
   color: var(--brand-contrast);
   background: var(--brand);
-  font-weight: 800;
+  font-weight: var(--font-weight-bold);
 }
 
 .auth-submit:disabled {
@@ -845,8 +863,8 @@ button:disabled {
   border-radius: 6px;
   color: var(--text);
   background: var(--surface);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .desktop,
@@ -988,14 +1006,14 @@ button:disabled {
 
 .account-tab-label {
   max-width: 90px;
-  font-size: 12px;
-  font-weight: 650;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
 }
 
 .account-tab-server {
   max-width: 72px;
   color: var(--text-faint);
-  font-size: 10px;
+  font-size: var(--font-size-2xs);
 }
 
 .account-tab-unread {
@@ -1004,7 +1022,7 @@ button:disabled {
   border-radius: 999px;
   color: var(--brand-contrast);
   background: var(--danger);
-  font-size: 10px;
+  font-size: var(--font-size-2xs);
   line-height: 15px;
   text-align: center;
 }
@@ -1015,7 +1033,7 @@ button:disabled {
   border-radius: 999px;
   color: var(--brand-contrast);
   background: var(--success);
-  font-size: 10px;
+  font-size: var(--font-size-2xs);
   line-height: 15px;
   text-align: center;
 }
@@ -1123,7 +1141,7 @@ button:disabled {
   content: attr(data-count);
   color: var(--brand-contrast);
   font-size: var(--nav-badge-font-size);
-  font-weight: 820;
+  font-weight: var(--font-weight-bold);
   line-height: calc(var(--nav-badge-size) - 4px);
   text-align: center;
   background: var(--danger);
@@ -1174,7 +1192,7 @@ button:disabled {
 .session-status-failure {
   margin: 8px 0 0;
   color: var(--danger);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   line-height: 1.45;
 }
 
@@ -1190,7 +1208,7 @@ button:disabled {
 }
 
 .runtime-alerts h4 {
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .runtime-alerts ul {
@@ -1214,7 +1232,7 @@ button:disabled {
 .runtime-alerts li p {
   margin-block-start: 4px;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   line-height: 1.45;
 }
 
@@ -1226,8 +1244,8 @@ button:disabled {
   border-radius: var(--r-sm);
   color: var(--text);
   background: var(--surface);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 /*
@@ -1519,7 +1537,7 @@ button:disabled {
   background: var(--surface);
   box-shadow: 0 12px 28px rgb(15 27 45 / 18%);
   font-size: var(--tooltip-font-size);
-  font-weight: 700;
+  font-weight: var(--font-weight-bold);
   line-height: 1.35;
   opacity: 0;
   overflow-wrap: break-word;
@@ -1572,7 +1590,7 @@ button:disabled {
 
 .workspace-button {
   position: relative;
-  font-weight: 800;
+  font-weight: var(--font-weight-bold);
 }
 
 .workspace-system-button {
@@ -1862,7 +1880,7 @@ button:disabled {
   border-radius: var(--r-pill);
   color: var(--brand-contrast);
   font-size: var(--nav-badge-font-size);
-  font-weight: 820;
+  font-weight: var(--font-weight-bold);
   line-height: calc(var(--nav-badge-size) - 4px);
   text-align: center;
   background: var(--unread);
@@ -1880,8 +1898,8 @@ button:disabled {
 .workspace-name {
   min-width: 0;
   overflow: hidden;
-  font-size: 20px;
-  font-weight: 850;
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-bold);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1896,7 +1914,7 @@ button:disabled {
   border: 1px solid var(--line);
   border-radius: 6px;
   color: var(--text);
-  font-weight: 750;
+  font-weight: var(--font-weight-bold);
   background: var(--surface);
 }
 
@@ -1959,14 +1977,14 @@ button:disabled {
 
 .space-members-nav-count {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .space-members-nav-warning {
   color: var(--warning, var(--mention));
-  font-weight: 750;
+  font-weight: var(--font-weight-bold);
 }
 
 .room-mention-dot {
@@ -1995,8 +2013,8 @@ button:disabled {
 .room-list-status {
   margin: 10px 4px 6px;
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 700;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .room-list-category {
@@ -2024,8 +2042,8 @@ button:disabled {
   min-width: 0;
   padding-inline: 4px 2px;
   color: var(--text-faint);
-  font-size: 11px;
-  font-weight: 800;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
   line-height: 1;
   text-transform: uppercase;
 }
@@ -2070,8 +2088,8 @@ button:disabled {
 .room-list-no-matches {
   margin: 8px 4px;
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 700;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .room-list-chip {
@@ -2085,8 +2103,8 @@ button:disabled {
   border-radius: 6px;
   color: var(--text-muted);
   background: transparent;
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   letter-spacing: 0;
 }
 
@@ -2100,8 +2118,8 @@ button:disabled {
   border-radius: 5px;
   color: var(--text-muted);
   background: transparent;
-  font-size: 11px;
-  font-weight: 700;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
   letter-spacing: 0;
 }
 
@@ -2140,7 +2158,7 @@ button:disabled {
   block-size: 18px;
   padding-inline: 5px;
   border-radius: var(--r-pill);
-  font-size: 11px;
+  font-size: var(--font-size-2xs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -2228,7 +2246,7 @@ button:disabled {
   padding-inline: var(--room-count-padding-inline);
   border-radius: var(--r-pill);
   color: var(--brand-contrast);
-  font-weight: 800;
+  font-weight: var(--font-weight-bold);
   line-height: var(--room-count-block-size);
   background: var(--danger);
 }
@@ -2312,8 +2330,8 @@ button:disabled {
   padding-block: 0;
   padding-inline: 8px;
   color: var(--text-muted);
-  font-size: 13px;
-  font-weight: 800;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
   text-align: start;
   background: transparent;
 }
@@ -2390,8 +2408,8 @@ button:disabled {
   z-index: 30;
   /* Portaled out of `.section-title`, so the header's inherited typography has
      to be stated here instead of being taken from the sidebar. */
-  font-size: 13px;
-  font-weight: 800;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
   /* The natural width the floating layer measures and places. */
   min-inline-size: 180px;
   padding: 6px;
@@ -2405,8 +2423,8 @@ button:disabled {
 .section-menu-title {
   padding: 5px 8px;
   color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 800;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
   text-transform: uppercase;
 }
 
@@ -2437,7 +2455,7 @@ button:disabled {
 .section-count {
   min-width: 1.5em;
   text-align: end;
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   font-variant-numeric: tabular-nums;
   color: var(--text-faint);
 }
@@ -2451,7 +2469,7 @@ button:disabled {
   padding-inline: var(--room-count-padding-inline);
   border-radius: var(--r-pill);
   font-size: var(--room-count-font-size);
-  font-weight: 800;
+  font-weight: var(--font-weight-bold);
   font-variant-numeric: tabular-nums;
   line-height: var(--room-count-block-size);
   text-align: center;
@@ -2462,7 +2480,7 @@ button:disabled {
 .room-list-empty {
   padding: 6px 12px 8px;
   color: var(--text-faint);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 /* #1363/#1366: full-width bound control at the end of a bounded section. It
@@ -2475,8 +2493,8 @@ button:disabled {
   border: 0;
   background: none;
   font: inherit;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
   text-align: start;
   color: var(--text-muted);
   cursor: pointer;
@@ -2549,8 +2567,8 @@ button:disabled {
   min-width: 0;
   align-items: center;
   gap: 10px;
-  font-size: 21px;
-  font-weight: 850;
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-bold);
   /* #1327: this cell shares one grid row with the timeline controls, so it may
      give way but never paint over them. With Linux font metrics the two status
      pills kept their intrinsic width, the title overflowed its track, and the
@@ -2630,7 +2648,7 @@ button:disabled {
   padding: 0 2px;
   border-bottom: 3px solid transparent;
   color: var(--text-muted);
-  font-weight: 750;
+  font-weight: var(--font-weight-bold);
   background: transparent;
   white-space: nowrap;
 }
@@ -2672,8 +2690,8 @@ button:disabled {
   padding: 8px 20px;
   border-bottom: 1px solid var(--line);
   color: var(--danger);
-  font-size: 13px;
-  font-weight: 750;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
 }
 
 .activity-scroll {
@@ -2759,20 +2777,20 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 .activity-row-topline time {
   flex: 0 0 auto;
   margin-inline-start: auto;
   color: var(--text-faint);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .activity-row-context {
   overflow: hidden;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2780,7 +2798,7 @@ button:disabled {
 .activity-row-preview {
   overflow: hidden;
   color: var(--text);
-  font-size: 14px;
+  font-size: var(--font-size-sm);
   line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2794,7 +2812,7 @@ button:disabled {
   gap: 4px;
   min-width: 0;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .activity-row-action {
@@ -2925,8 +2943,8 @@ button:disabled {
   border-radius: var(--r-pill);
   color: var(--brand);
   background: var(--surface);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .timeline-navigation-pill:hover,
@@ -2951,8 +2969,8 @@ button:disabled {
   border-block: 1px solid var(--line);
   color: var(--text-muted);
   background: var(--surface);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   text-align: start;
 }
 
@@ -2969,8 +2987,8 @@ button:disabled {
   min-height: 34px;
   padding: 0 20px;
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   letter-spacing: 0;
   text-transform: uppercase;
 }
@@ -3011,7 +3029,7 @@ button:disabled {
   gap: 6px;
   min-width: 0;
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.35;
 }
 
@@ -3054,14 +3072,14 @@ button:disabled {
 
 .pinned-event-time {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--font-size-2xs);
 }
 
 .pinned-event-sender {
   max-width: 16rem;
   overflow: hidden;
   color: var(--text-muted);
-  font-weight: 800;
+  font-weight: var(--font-weight-bold);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3118,7 +3136,7 @@ button:disabled {
   padding: 0 12px;
   border-bottom: 1px solid var(--line);
   color: var(--text);
-  font-weight: 800;
+  font-weight: var(--font-weight-bold);
 }
 
 .result-button {
@@ -3150,7 +3168,7 @@ button:disabled {
      inside the row instead of stealing width from the snippet. */
   overflow: hidden;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3166,8 +3184,8 @@ button:disabled {
   margin: 0;
   padding: 16px 20px 0;
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 700;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
@@ -3186,7 +3204,7 @@ button:disabled {
   margin: 0;
   padding: 0 20px 16px;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .directory-section:not(:last-of-type) {
@@ -3219,8 +3237,8 @@ button:disabled {
   gap: 6px;
   min-width: 0;
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .directory-search-field input {
@@ -3292,8 +3310,8 @@ button:disabled {
   min-inline-size: 0;
   margin: 0;
   color: var(--text);
-  font-size: 15px;
-  font-weight: 850;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-bold);
 }
 
 .directory-result-name {
@@ -3310,15 +3328,15 @@ button:disabled {
   border-radius: 999px;
   background: var(--surface-hover);
   color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 700;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .directory-result-main p {
   margin: 0;
   overflow-wrap: anywhere;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.35;
 }
 
@@ -3327,7 +3345,7 @@ button:disabled {
   flex-wrap: wrap;
   gap: 6px;
   color: var(--text-faint);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .directory-result-meta span {
@@ -3340,13 +3358,13 @@ button:disabled {
 
 .directory-status {
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .invite-status {
   margin-block: 12px;
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .invites-layout {
@@ -3424,7 +3442,7 @@ button:disabled {
 
 .invite-row-main small {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .invite-preview {
@@ -3445,7 +3463,7 @@ button:disabled {
 .invite-preview-heading h2 {
   margin: 0;
   overflow-wrap: anywhere;
-  font-size: 20px;
+  font-size: var(--font-size-xl);
   line-height: 1.25;
 }
 
@@ -3453,7 +3471,7 @@ button:disabled {
   margin: 3px 0 0;
   overflow-wrap: anywhere;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .invite-actions {
@@ -3539,7 +3557,7 @@ button:disabled {
   border: 1px solid var(--line);
   border-radius: 6px;
   color: var(--text-muted);
-  font-weight: 700;
+  font-weight: var(--font-weight-bold);
   background: var(--surface);
 }
 
@@ -3568,7 +3586,7 @@ button:disabled {
    information line keeps one reading size, as Element's does. */
 .message.message-notice-row {
   padding-block: 4px;
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   line-height: 1.45;
 }
 
@@ -3589,15 +3607,15 @@ button:disabled {
 
 .message-notice-row .message-heading .sender {
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
 }
 
 /* The body carries no box of its own: it is the same line as the sender. */
 .message-notice-row > .message-main > .message-body {
   display: inline;
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   line-height: 1.45;
 }
 
@@ -3622,7 +3640,7 @@ button:disabled {
   background: transparent;
   color: var(--text-muted);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   line-height: 1.45;
   cursor: pointer;
 }
@@ -3832,15 +3850,15 @@ button:disabled {
   border-radius: 999px;
   color: var(--text-muted);
   background: var(--surface-hover);
-  font-size: 11px;
-  font-weight: 800;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
   letter-spacing: 0;
 }
 
 .message-timestamp {
   flex-shrink: 0;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   font-variant-numeric: tabular-nums;
   line-height: 1;
 }
@@ -3851,7 +3869,7 @@ button:disabled {
   flex-wrap: wrap;
   gap: 4px 8px;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .thread-reply-end {
@@ -3867,7 +3885,7 @@ button:disabled {
   gap: 4px;
   margin-block-end: 3px;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   overflow-wrap: anywhere;
 }
 
@@ -3883,8 +3901,8 @@ button:disabled {
   background: transparent;
   color: var(--brand);
   font: inherit;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
   cursor: pointer;
 }
 
@@ -4081,7 +4099,7 @@ button:disabled {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-weight: 800;
+  font-weight: var(--font-weight-bold);
 }
 
 .message-source-close {
@@ -4128,7 +4146,7 @@ button:disabled {
 .message-source-encryption h3 {
   margin: 0;
   color: var(--text);
-  font-size: 16px;
+  font-size: var(--font-size-md);
 }
 
 .message-source-encryption-row {
@@ -4156,8 +4174,8 @@ button:disabled {
 .message-source-section-header h3 {
   margin: 0;
   color: var(--text);
-  font-size: 18px;
-  font-weight: 700;
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-bold);
 }
 
 .message-source-copy {
@@ -4171,7 +4189,7 @@ button:disabled {
   padding-inline: 8px;
   border-radius: 6px;
   color: var(--text-muted);
-  font-weight: 700;
+  font-weight: var(--font-weight-bold);
 }
 
 .message-source-copy:hover {
@@ -4188,7 +4206,9 @@ button:disabled {
   border-radius: 6px;
   background: var(--surface-hover);
   color: var(--text);
-  font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: var(--font-size-xs);
+  line-height: 1.6;
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -4213,8 +4233,8 @@ button:disabled {
   border: 1px solid var(--line);
   color: var(--text);
   background: var(--surface);
-  font-size: 13px;
-  font-weight: 750;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
 }
 
 .timeline-send-bar-label {
@@ -4242,8 +4262,8 @@ button:disabled {
   border-radius: 6px;
   color: var(--text);
   background: var(--surface);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   letter-spacing: 0;
 }
 
@@ -4315,7 +4335,7 @@ button:disabled {
   align-items: center;
   justify-content: space-between;
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .scheduled-messages-heading > span:first-child {
@@ -4334,14 +4354,14 @@ button:disabled {
   border-radius: var(--r-pill);
   color: var(--text-muted);
   background: var(--surface-hover);
-  font-size: 12px;
-  font-weight: 750;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .scheduled-messages-note {
   margin: 0;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .scheduled-message-list {
@@ -4378,23 +4398,23 @@ button:disabled {
   gap: var(--scheduled-action-gap);
   align-items: baseline;
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 /* #1993: each entry states its own delivery path, so the time line carries it as
    text beside the timestamp; the account capability is not a per-row guarantee. */
 .scheduled-message-delivery {
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
   white-space: nowrap;
 }
 
 .scheduled-message-body {
   min-width: 0;
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   overflow-wrap: anywhere;
 }
 
@@ -4408,7 +4428,7 @@ button:disabled {
   gap: var(--scheduled-action-gap);
   align-items: baseline;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .scheduled-message-room {
@@ -4453,8 +4473,8 @@ button:disabled {
   display: grid;
   gap: var(--scheduled-field-gap);
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .scheduled-send-field input {
@@ -4497,7 +4517,7 @@ button:disabled {
   border-radius: var(--r-pill);
   color: var(--brand-contrast);
   font-size: var(--nav-badge-font-size);
-  font-weight: 820;
+  font-weight: var(--font-weight-bold);
   line-height: calc(var(--nav-badge-size) - 4px);
   text-align: center;
   background: var(--brand);
@@ -4531,8 +4551,8 @@ button:disabled {
   color: var(--text);
   text-align: start;
   background: transparent;
-  font-size: 13px;
-  font-weight: 700;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
 }
 
 .context-menu-item:hover,
@@ -4553,7 +4573,7 @@ button:disabled {
 
 .sender {
   overflow: hidden;
-  font-weight: 800;
+  font-weight: var(--font-weight-semibold);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -4565,7 +4585,7 @@ button:disabled {
   color: inherit;
   font-family: inherit;
   font-size: inherit;
-  font-weight: 800;
+  font-weight: var(--font-weight-semibold);
   line-height: inherit;
   text-align: start;
   background: transparent;
@@ -4635,8 +4655,8 @@ button:disabled {
   border-radius: 999px;
   color: var(--text-muted);
   background: var(--surface-hover);
-  font-size: 11px;
-  font-weight: 800;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
   letter-spacing: 0;
 }
 
@@ -4656,7 +4676,7 @@ button:disabled {
 
 .time {
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .message-body {
@@ -4682,7 +4702,7 @@ button:disabled {
 
 .message-emote-prefix {
   color: var(--text-muted);
-  font-weight: 700;
+  font-weight: var(--font-weight-bold);
 }
 
 .message-spoiler {
@@ -4831,8 +4851,8 @@ button:disabled {
   border-radius: 6px;
   color: var(--text);
   background: var(--surface);
-  font-size: 12px;
-  font-weight: 750;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .message-code-block-copy:hover,
@@ -4872,7 +4892,7 @@ button:disabled {
   display: block;
   min-width: 0;
   color: inherit;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.45;
   overflow-wrap: inherit;
 }
@@ -4925,7 +4945,7 @@ button:disabled {
   border-radius: 999px;
   color: var(--brand);
   background: color-mix(in srgb, var(--brand) 22%, var(--surface));
-  font-weight: 650;
+  font-weight: var(--font-weight-semibold);
   text-overflow: ellipsis;
   /* #1328, #1960: in a formatted body the pill is an `<a>`, so the engine's own
      link rule underlines it wherever no author rule removes that. The pill
@@ -5065,8 +5085,8 @@ button.reply-quote-thumbnail:focus-visible {
   min-width: 0;
   overflow: hidden;
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -5093,7 +5113,7 @@ button.reply-quote-thumbnail:focus-visible {
   overflow-wrap: anywhere;
   color: var(--text);
   font-family: var(--font-message);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.35;
 }
 
@@ -5129,8 +5149,8 @@ button.reply-quote-thumbnail:focus-visible {
   border-radius: 6px;
   color: var(--brand-contrast);
   background: var(--brand);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .message-edit-button:hover,
@@ -5159,7 +5179,7 @@ button.reply-quote-thumbnail:focus-visible {
 .timeline-read-state-status {
   margin-block: 4px;
   color: var(--text-muted);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   text-align: center;
 }
 
@@ -5170,8 +5190,8 @@ button.reply-quote-thumbnail:focus-visible {
   min-height: 18px;
   margin: 4px 0;
   color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 800;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .read-marker::before,
@@ -5202,7 +5222,7 @@ button.reply-quote-thumbnail:focus-visible {
   margin-inline-start: auto;
   color: var(--text-muted);
   font-size: var(--receipt-row-font-size);
-  font-weight: 700;
+  font-weight: var(--font-weight-bold);
   outline: none;
 }
 
@@ -5269,7 +5289,7 @@ button.reply-quote-thumbnail:focus-visible {
   margin-inline-start: auto;
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
-  font-weight: 400;
+  font-weight: var(--font-weight-regular);
 }
 
 /* #2111: a person row that opens that person's profile keeps the same box and
@@ -5297,7 +5317,7 @@ button.reply-quote-thumbnail:focus-visible {
 
 .reaction-sender-self {
   color: var(--brand);
-  font-weight: 700;
+  font-weight: var(--font-weight-bold);
 }
 
 .receipt-tooltip .receipt-reader-row .receipt-reader-avatar {
@@ -5374,7 +5394,7 @@ button.reply-quote-thumbnail:focus-visible {
   background: var(--surface);
   box-shadow: 0 12px 28px rgb(15 27 45 / 18%);
   font-size: var(--receipt-tooltip-font-size);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 1.35;
   overflow: hidden;
   pointer-events: auto;
@@ -5395,7 +5415,7 @@ button.reply-quote-thumbnail:focus-visible {
   min-width: 0;
   padding: 4px 12px 4px 54px;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   font-style: italic;
   line-height: 16px;
   overflow: hidden;
@@ -5410,7 +5430,7 @@ button.reply-quote-thumbnail:focus-visible {
   gap: 4px;
   color: var(--text-muted);
   font-size: var(--receipt-row-font-size);
-  font-weight: 700;
+  font-weight: var(--font-weight-bold);
   white-space: nowrap;
 }
 
@@ -5444,8 +5464,8 @@ button.reply-quote-thumbnail:focus-visible {
   background: var(--surface-hover);
   appearance: none;
   text-align: start;
-  font-size: 12px;
-  font-weight: 700;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   white-space: nowrap;
 }
 
@@ -5497,8 +5517,8 @@ button.reply-quote-thumbnail:focus-visible {
   color: var(--text-muted);
   background: var(--surface-hover);
   appearance: none;
-  font-size: 12px;
-  font-weight: 760;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   text-align: start;
 }
 
@@ -5528,8 +5548,8 @@ button.reply-quote-thumbnail:focus-visible {
   color: var(--brand-contrast);
   background: var(--danger);
   box-shadow: 0 0 0 2px var(--surface);
-  font-size: 12px;
-  font-weight: 700;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   font-variant-numeric: tabular-nums;
   line-height: 20px;
   text-align: center;
@@ -5551,7 +5571,7 @@ button.reply-quote-thumbnail:focus-visible {
   margin-top: 7px;
   padding: 0;
   color: var(--brand);
-  font-weight: 750;
+  font-weight: var(--font-weight-bold);
   background: transparent;
 }
 
@@ -5598,8 +5618,8 @@ button.reply-quote-thumbnail:focus-visible {
 
 .message-media-title {
   overflow: hidden;
-  font-size: 13px;
-  font-weight: 750;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
   line-height: 18px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5612,8 +5632,8 @@ button.reply-quote-thumbnail:focus-visible {
   align-items: center;
   min-height: 17px;
   color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 700;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
 }
 
 /* #1784: WeChat-style file card: name and size on the left, a type tile on
@@ -5642,8 +5662,8 @@ button.reply-quote-thumbnail:focus-visible {
 
 .message-media-file .message-media-title {
   display: -webkit-box;
-  font-size: 14px;
-  font-weight: 500;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-medium);
   line-height: 20px;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -5653,8 +5673,8 @@ button.reply-quote-thumbnail:focus-visible {
 
 .message-media-file .message-media-meta {
   margin-top: 4px;
-  font-size: 12px;
-  font-weight: 500;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
 }
 
 /* #2096: an inline preview sits in the card's text column, so the type tile
@@ -5684,14 +5704,16 @@ button.reply-quote-thumbnail:focus-visible {
   margin: 6px 0 0;
   overflow: hidden;
   color: var(--text-muted);
-  font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--font-size-2xs);
+  line-height: 1.45;
   white-space: pre;
 }
 
 .message-media-preview-note {
   margin: 6px 0 0;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--font-size-2xs);
 }
 
 .message-media-audio-player,
@@ -5717,7 +5739,9 @@ button.reply-quote-thumbnail:focus-visible {
   margin: 0;
   padding: 16px 20px;
   overflow: auto;
-  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
   tab-size: 4;
   white-space: pre;
 }
@@ -5961,8 +5985,8 @@ button.message-media-type-tile:focus-visible .message-media-type-overlay {
 .message-media-placeholder-title {
   overflow: hidden;
   max-inline-size: 100%;
-  font-size: 13px;
-  font-weight: 750;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -5970,7 +5994,7 @@ button.message-media-type-tile:focus-visible .message-media-type-overlay {
 .message-media-placeholder-meta {
   overflow: hidden;
   max-inline-size: 100%;
-  font-size: 11px;
+  font-size: var(--font-size-2xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -5985,7 +6009,7 @@ button.message-media-type-tile:focus-visible .message-media-type-overlay {
   block-size: 30px;
   padding-block: 0;
   padding-inline: 12px;
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   cursor: pointer;
 }
 
@@ -6028,7 +6052,7 @@ button.message-media-type-tile:focus-visible .message-media-type-overlay {
   inset-inline-start: var(--media-action-inset);
   padding: 2px 6px;
   border-radius: var(--r-md);
-  font-size: 11px;
+  font-size: var(--font-size-2xs);
   color: var(--media-overlay-foreground);
   background: var(--media-overlay-background);
 }
@@ -6046,14 +6070,14 @@ button.message-media-type-tile:focus-visible .message-media-type-overlay {
   color: var(--media-overlay-foreground);
   background: var(--media-overlay-background-strong);
   box-shadow: 0 12px 30px rgb(15 27 45 / 24%);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .message-media-details-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 800;
+  font-weight: var(--font-weight-bold);
 }
 
 .message-media-details-list {
@@ -6111,7 +6135,7 @@ button.message-media-type-tile:focus-visible .message-media-type-overlay {
 /* #1810: the position in the room sequence, e.g. 3/12. */
 .media-viewer-counter {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -6279,7 +6303,7 @@ mark {
   min-inline-size: 0;
   margin-inline-start: 8px;
   color: var(--text-muted);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
 }
 
 .composer-sending-as-id {
@@ -6304,7 +6328,7 @@ mark {
   border-bottom: 1px solid var(--line);
   background: var(--danger-tint, rgba(214, 68, 68, 0.08));
   color: var(--danger, #d64545);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 /* #1748: the read-only reason sits beside the composer it explains. */
@@ -6318,7 +6342,7 @@ mark {
   border-top: 1px solid var(--line);
   background: var(--surface);
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 /* #2086: the live region holds only the reason; its actions are siblings, so a
@@ -6348,7 +6372,7 @@ mark {
 .composer-read-only-notice-action {
   background: var(--brand-weak);
   color: var(--brand);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 .composer-read-only-notice-action:disabled {
@@ -6372,7 +6396,7 @@ mark {
   border-radius: 8px;
   color: transparent;
   background: transparent;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   pointer-events: none;
   transition:
     color 120ms ease,
@@ -6427,8 +6451,8 @@ mark {
   border-radius: var(--r-sm);
   color: var(--text-muted);
   background: var(--surface);
-  font-size: 0.78rem;
-  font-weight: 700;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   line-height: 1;
 }
 
@@ -6530,7 +6554,7 @@ mark {
   gap: 2px;
   min-width: 0;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   line-height: 1.25;
 }
 
@@ -6538,7 +6562,7 @@ mark {
   min-width: 0;
   overflow: hidden;
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -6565,15 +6589,15 @@ mark {
 .composer-autocomplete-section-heading {
   padding: 4px 8px 2px;
   color: var(--text-faint);
-  font-size: 11px;
-  font-weight: 750;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
   text-transform: uppercase;
 }
 
 .composer-autocomplete-loading {
   padding: 8px 12px;
   color: var(--text-muted);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .composer-autocomplete-option {
@@ -6681,7 +6705,7 @@ mark {
   outline: none;
   color: var(--text);
   background: transparent;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 /* The only visible sign that the layer is drawing a smaller box than the size
@@ -6713,8 +6737,8 @@ mark {
   border-radius: 6px;
   color: var(--text-muted);
   background: transparent;
-  font-size: 12px;
-  font-weight: 650;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
   cursor: pointer;
 }
 
@@ -6778,7 +6802,7 @@ mark {
    affordance; the rest of the frame is pointer-only. */
 .emoji-picker-resize.is-marked {
   background: var(--surface);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .emoji-picker-section {
@@ -6792,8 +6816,8 @@ mark {
   padding: 4px 0;
   color: var(--text-faint);
   background: var(--surface);
-  font-size: 11px;
-  font-weight: 750;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
   text-transform: uppercase;
 }
 
@@ -6834,7 +6858,7 @@ mark {
   padding: 24px 8px;
   color: var(--text-muted);
   text-align: center;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .mention-option-label,
@@ -6861,13 +6885,13 @@ mark {
 
 .mention-option-label {
   color: var(--text);
-  font-size: 13px;
-  font-weight: 650;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
 }
 
 .mention-option-meta {
   color: var(--text-faint);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 /* #2341: the preview takes the editor's box, so toggling never resizes the
@@ -6920,7 +6944,7 @@ mark {
   color: var(--brand);
   background: color-mix(in srgb, var(--brand) 12%, var(--surface));
   font-size: 0.92em;
-  font-weight: 650;
+  font-weight: var(--font-weight-semibold);
   line-height: 1.2;
   text-overflow: ellipsis;
   vertical-align: text-bottom;
@@ -6995,8 +7019,8 @@ mark {
 }
 
 .composer-reply-label {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
   color: var(--brand);
 }
 
@@ -7022,8 +7046,8 @@ mark {
 .composer-reply-quote-sender {
   overflow: hidden;
   color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 700;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -7031,7 +7055,7 @@ mark {
 .composer-reply-quote-body {
   overflow: hidden;
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -7056,7 +7080,7 @@ mark {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   overflow-wrap: anywhere;
 }
 
@@ -7120,8 +7144,8 @@ mark {
 .media-viewer-header h2 {
   margin: 0;
   color: var(--text);
-  font-size: 14px;
-  font-weight: 700;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-bold);
 }
 
 .upload-staging-list {
@@ -7175,8 +7199,8 @@ mark {
   min-width: 0;
   overflow: hidden;
   color: var(--text);
-  font-size: 13px;
-  font-weight: 650;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -7186,7 +7210,7 @@ mark {
 .media-viewer-header p {
   margin: 0;
   color: var(--text-faint);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 /* #1792: `size · widthxheight` stays on one line; at the narrowest dialog
@@ -7198,7 +7222,7 @@ mark {
 .upload-staging-caption {
   display: grid;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .upload-staging-caption .composer-tools {
@@ -7250,8 +7274,8 @@ mark {
 .upload-output-group-label {
   padding-inline: 4px;
   color: var(--text-faint);
-  font-size: 11px;
-  font-weight: 650;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-semibold);
 }
 
 .upload-output-option {
@@ -7262,8 +7286,8 @@ mark {
   border-radius: 6px;
   color: var(--text-muted);
   background: transparent;
-  font-size: 12px;
-  font-weight: 650;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
   cursor: pointer;
 }
 
@@ -7283,7 +7307,7 @@ mark {
   align-items: center;
   margin-inline-start: auto;
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: var(--font-size-2xs);
 }
 
 /* Staging always fits the entire image; pixel inspection lives in its popup. */
@@ -7422,7 +7446,7 @@ mark {
 
 .upload-staging-status {
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: var(--font-size-2xs);
 }
 
 .upload-staging-status {
@@ -7463,8 +7487,8 @@ mark {
   gap: 8px;
   min-height: 48px;
   color: var(--text-muted);
-  font-size: 13px;
-  font-weight: 750;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
 }
 
 .room-media-gallery-item {
@@ -7604,8 +7628,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 }
 
 .dialog-title {
-  font-size: 15px;
-  font-weight: 700;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-bold);
   color: var(--text);
 }
 
@@ -7637,8 +7661,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   border-radius: 6px;
   background: var(--brand-weak);
   color: var(--text);
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
   line-height: 1.55;
 }
 
@@ -7658,7 +7682,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   white-space: nowrap;
   margin: 0;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .diagnostics-output {
@@ -7671,7 +7695,9 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   border-radius: 6px;
   background: var(--surface-hover);
   color: var(--text);
-  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -7737,7 +7763,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   border-radius: 6px;
   color: var(--success);
   background: color-mix(in srgb, var(--success) 10%, var(--surface));
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   line-height: 1.4;
 }
 
@@ -7758,7 +7784,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   border-radius: 999px;
   background: var(--surface-hover);
   color: var(--text);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .invite-selected-target span {
@@ -7788,13 +7814,13 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 .invite-history-summary {
   display: grid;
   gap: 4px;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.4;
 }
 
 .invite-history-summary h3 {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .invite-history-summary p {
@@ -7808,8 +7834,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   color: var(--brand);
   background: transparent;
   font: inherit;
-  font-size: 12px;
-  font-weight: 750;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   cursor: pointer;
 }
 
@@ -7851,7 +7877,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 
 .invite-target-candidate span + span {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .invite-target-candidate:disabled {
@@ -7862,7 +7888,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   grid-template-columns: auto minmax(0, 1fr);
   gap: 8px;
   padding: 0 10px;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .invite-scope-option:has(input:checked) {
@@ -7892,7 +7918,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   border-radius: 8px;
   color: var(--text);
   background: var(--surface);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .create-room-option:has(input:checked) {
@@ -7902,7 +7928,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 
 .create-room-space-note {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   line-height: 1.4;
 }
 
@@ -7946,7 +7972,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 .create-room-summary {
   margin: 0;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   line-height: 1.45;
 }
 
@@ -7963,8 +7989,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   margin-block-end: 4px;
   padding: 0;
   color: var(--text);
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
 }
 
 .create-room-choice {
@@ -7973,7 +7999,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   gap: 8px;
   align-items: start;
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.4;
 }
 
@@ -7989,7 +8015,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 
 .create-room-choice-hint {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .create-room-allow-targets {
@@ -8009,8 +8035,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 
 .create-room-address-label {
   color: var(--text);
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
 }
 
 .create-room-address-readonly {
@@ -8024,7 +8050,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   flex: 1 1 auto;
   min-inline-size: 0;
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .create-room-address-editor {
@@ -8033,7 +8059,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   gap: 4px;
   min-inline-size: 0;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .create-room-address-editor > .dialog-input {
@@ -8074,7 +8100,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   gap: 8px;
   align-items: center;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .image-compression-dialog {
@@ -8126,13 +8152,13 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 }
 
 .image-compression-option span {
-  font-size: 13px;
-  font-weight: 750;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
 }
 
 .image-compression-option strong {
-  font-size: 12px;
-  font-weight: 650;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
   color: var(--text-muted);
 }
 
@@ -8173,8 +8199,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 
 .thread-title {
   overflow: hidden;
-  font-size: 20px;
-  font-weight: 850;
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-bold);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -8257,14 +8283,14 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 
 .settings-panel-header h2 {
   margin: 0;
-  font-size: 19px;
+  font-size: var(--font-size-lg);
   line-height: 1.2;
 }
 
 .settings-panel-header p {
   margin: 0;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.4;
 }
 
@@ -8289,8 +8315,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   color: var(--text);
   background: transparent;
   font: inherit;
-  font-size: 19px;
-  font-weight: 800;
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-bold);
   line-height: 1.2;
 }
 
@@ -8323,7 +8349,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 }
 .people-knock-requests-title {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 .people-knock-request-list {
   display: grid;
@@ -8341,7 +8367,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 .people-knock-request-id {
   margin-inline-start: 6px;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 .people-knock-request-actions {
   display: flex;
@@ -8363,14 +8389,14 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 
 .people-panel-header h2 {
   margin: 0;
-  font-size: 19px;
+  font-size: var(--font-size-lg);
   line-height: 1.2;
 }
 
 .people-panel-count {
   margin-inline-start: auto;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .people-panel-close {
@@ -8392,7 +8418,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   border-radius: var(--r-md);
   color: var(--text);
   background: var(--surface);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 .people-search input {
@@ -8471,7 +8497,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 
 .people-list-name {
   overflow: hidden;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -8479,13 +8505,13 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 .people-list-you {
   margin-inline-start: 6px;
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 400;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-regular);
 }
 
 .people-list-meta {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .people-list-action {
@@ -8496,7 +8522,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 .people-empty {
   color: var(--text-muted);
   text-align: center;
-  font-size: 14px;
+  font-size: var(--font-size-sm);
 }
 
 .space-members-panel {
@@ -8522,7 +8548,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 }
 
 .space-members-header h2 {
-  font-size: 19px;
+  font-size: var(--font-size-lg);
   line-height: 1.2;
   /* #1405: the Space invite flow uses the same unbounded title template. */
   display: -webkit-box;
@@ -8536,7 +8562,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 .space-members-count {
   margin-inline-start: auto;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .space-members-close {
@@ -8574,7 +8600,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   border-radius: var(--r-md);
   color: var(--text-muted);
   background: transparent;
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   cursor: pointer;
 }
 
@@ -8618,7 +8644,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 
 .space-members-invite-candidate-id {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .space-members-search input {
@@ -8644,7 +8670,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 
 .space-members-section h3 {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   letter-spacing: 0.03em;
   text-transform: uppercase;
 }
@@ -8738,7 +8764,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 }
 
 .space-members-name {
-  font-weight: 650;
+  font-weight: var(--font-weight-semibold);
 }
 
 .space-members-role {
@@ -8748,15 +8774,15 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   border: 1px solid var(--line);
   border-radius: var(--r-pill);
   color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 650;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-semibold);
   line-height: 1.3;
   vertical-align: middle;
 }
 
 .space-members-meta {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 /* #880: keep the role control compact and let the name keep its width and
@@ -8782,8 +8808,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   border-radius: var(--r-md);
   color: var(--text);
   background: var(--surface);
-  font-size: 12px;
-  font-weight: 650;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
 }
 
 .space-members-invite:disabled,
@@ -8815,13 +8841,13 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 
 .profile-identity h3 {
   margin: 0;
-  font-size: 18px;
+  font-size: var(--font-size-lg);
 }
 
 .profile-identity p {
   margin: 0;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   word-break: break-all;
 }
 
@@ -8859,7 +8885,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   border-radius: var(--r-md);
   color: var(--text);
   background: var(--surface);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 .profile-room-details {
@@ -8881,7 +8907,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 .profile-text-button {
   color: var(--brand);
   background: transparent;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 /* Contact security details (#1024). Routine states stay neutral; only an
@@ -8893,8 +8919,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 
 .profile-security h3 {
   margin: 0;
-  font-size: 13px;
-  font-weight: 700;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
   color: var(--text-muted);
 }
 
@@ -8921,7 +8947,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 .profile-security-label {
   flex: 1 1 100%;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .profile-security-status {
@@ -8946,7 +8972,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   display: grid;
   gap: 6px;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .profile-security-explanation p,
@@ -8956,7 +8982,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 
 .profile-security-scope {
   color: var(--text-faint);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .profile-security-devices {
@@ -8974,7 +9000,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   background: var(--surface);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .profile-security-verify p {
@@ -9058,8 +9084,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   border-radius: 8px;
   background: var(--surface);
   color: var(--text);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   line-height: 1.2;
 }
 
@@ -9103,14 +9129,14 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 
 .settings-summary-tile span {
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .settings-summary-tile strong {
   overflow: hidden;
   color: var(--text);
-  font-size: 15px;
+  font-size: var(--font-size-md);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -9140,7 +9166,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   max-inline-size: 100%;
   margin: 0;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.45;
   overflow-wrap: anywhere;
   text-align: start;
@@ -9162,8 +9188,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   border-radius: 4px;
   color: var(--brand);
   background: none;
-  font-size: 12px;
-  font-weight: 700;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .space-description-toggle:hover {
@@ -9177,7 +9203,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 }
 
 .space-child-description .space-description-text {
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .settings-section {
@@ -9189,8 +9215,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 .settings-section h3 {
   margin: 0;
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 850;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   letter-spacing: 0;
   text-transform: uppercase;
 }
@@ -9206,20 +9232,20 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 .settings-subheading {
   margin: 4px 0 0;
   color: var(--text);
-  font-size: 13px;
-  font-weight: 850;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
 }
 
 .settings-status-text {
   margin: 0 0 10px;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .settings-notice {
   margin: 8px 0 0;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .session-actions {
@@ -9241,8 +9267,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 
 .settings-control-row > span {
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .crawler-speed-row {
@@ -9333,8 +9359,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   align-items: center;
   gap: 8px;
   min-width: 0;
-  font-size: 13px;
-  font-weight: 800;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
 }
 
 .settings-toggle-label svg {
@@ -9348,8 +9374,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 }
 
 .settings-toggle-description {
-  font-size: 12px;
-  font-weight: 400;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-regular);
   color: var(--text-muted);
 }
 
@@ -9391,8 +9417,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 
 .settings-save-state {
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 750;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .segmented-control {
@@ -9412,8 +9438,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   border-radius: 6px;
   color: var(--text-muted);
   background: transparent;
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   letter-spacing: 0;
 }
 
@@ -9437,8 +9463,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 
 .crawler-speed-option small {
   color: inherit;
-  font-size: 10px;
-  font-weight: 850;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
   line-height: 1;
   opacity: 0.9;
 }
@@ -9533,8 +9559,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 .settings-select-row > span {
   overflow: hidden;
   color: var(--text);
-  font-size: 13px;
-  font-weight: 800;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -9548,7 +9574,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   color: var(--text);
   background: var(--surface);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   cursor: pointer;
 }
 
@@ -9577,7 +9603,7 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 .settings-disclosure summary {
   cursor: pointer;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .settings-disclosure[open] summary {
@@ -9587,8 +9613,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 .settings-muted-note {
   margin: 0;
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 650;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
 }
 
 .profile-settings-hint.success {
@@ -9608,13 +9634,13 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 
 .settings-detail-row span {
   color: var(--text);
-  font-size: 13px;
-  font-weight: 800;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
 }
 
 .settings-detail-row small {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 /* #1410: the admin's per-child suggested toggle. */
@@ -9636,8 +9662,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 
 .settings-detail-row .space-child-suggest label span {
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
 }
 
 .settings-detail-row .space-child-suggest-error {
@@ -9660,8 +9686,8 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
 .shortcut-group h3 {
   margin: 0;
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 850;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   letter-spacing: 0;
   text-transform: uppercase;
 }
@@ -9692,14 +9718,14 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   display: grid;
   gap: 2px;
   min-width: 0;
-  font-size: 13px;
-  font-weight: 750;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
 }
 
 .shortcut-label small {
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
   line-height: 1.35;
 }
 
@@ -9717,8 +9743,8 @@ kbd {
   border-radius: 5px;
   color: var(--text);
   background: var(--surface-hover);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   text-align: center;
 }
 
@@ -9728,8 +9754,8 @@ kbd {
   border-radius: 999px;
   color: var(--text-muted);
   background: var(--surface-hover);
-  font-size: 11px;
-  font-weight: 850;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
   text-align: center;
 }
 
@@ -9794,8 +9820,8 @@ kbd {
   border-radius: 999px;
   color: var(--text-muted);
   background: var(--surface-hover);
-  font-size: 11px;
-  font-weight: 850;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
   text-align: center;
   overflow-wrap: anywhere;
 }
@@ -9844,7 +9870,7 @@ kbd {
 .session-verification-gate-action {
   margin: 0;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .recovery-key-reveal {
@@ -9854,7 +9880,7 @@ kbd {
 
 .recovery-key-reveal h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--font-size-md);
 }
 
 .recovery-key-value {
@@ -9863,7 +9889,9 @@ kbd {
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--surface-hover);
-  font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
   letter-spacing: 0.04em;
   overflow-wrap: anywhere;
   user-select: all;
@@ -9871,7 +9899,7 @@ kbd {
 
 .recovery-key-reveal [role="status"] {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .session-verification-drag-region {
@@ -9912,15 +9940,15 @@ kbd {
 .trust-devices-heading h4 {
   margin: 0;
   color: var(--text);
-  font-size: 13px;
-  font-weight: 850;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
   letter-spacing: 0;
 }
 
 .trust-verification-heading p {
   margin: 2px 0 0;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .trust-sas-list {
@@ -10005,13 +10033,13 @@ kbd {
 
 .trust-status-copy span {
   color: var(--text);
-  font-size: 13px;
-  font-weight: 850;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
 }
 
 .trust-status-copy small {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .trust-status-action {
@@ -10034,8 +10062,8 @@ kbd {
   border-radius: 6px;
   color: var(--brand-contrast);
   background: var(--brand);
-  font-size: 12px;
-  font-weight: 850;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   letter-spacing: 0;
 }
 
@@ -10070,8 +10098,8 @@ kbd {
   display: grid;
   gap: 5px;
   color: var(--text);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .trust-password-field input {
@@ -10105,8 +10133,8 @@ kbd {
 
 .trust-devices-heading span {
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 750;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .trust-device-row {
@@ -10161,13 +10189,13 @@ kbd {
 
 .trust-device-copy span {
   color: var(--text);
-  font-size: 13px;
-  font-weight: 800;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
 }
 
 .trust-device-copy small {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .user-settings-panel {
@@ -10209,14 +10237,14 @@ kbd {
   display: grid;
   gap: 6px;
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 700;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .profile-settings-hint {
   margin: 0;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.4;
 }
 
@@ -10265,8 +10293,8 @@ kbd {
   border-radius: 8px;
   color: var(--text);
   background: var(--surface);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .profile-settings-action:hover:not(:disabled) {
@@ -10305,8 +10333,8 @@ kbd {
 
 .room-management-status {
   color: var(--danger);
-  font-size: 13px;
-  font-weight: 800;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
 }
 
 /*
@@ -10327,8 +10355,8 @@ kbd {
 .settings-property-label {
   margin: 0;
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .settings-property-row {
@@ -10344,15 +10372,15 @@ kbd {
   flex: 1 1 12rem;
   min-width: 0;
   color: var(--text);
-  font-size: 13px;
-  font-weight: 700;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
   line-break: strict;
   overflow-wrap: anywhere;
 }
 
 .settings-property-empty {
   color: var(--text-muted);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 .settings-property-multiline {
@@ -10361,8 +10389,8 @@ kbd {
 
 .settings-property-secondary {
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
   overflow-wrap: anywhere;
 }
 
@@ -10469,8 +10497,8 @@ kbd {
   grid-area: legend;
   padding: 0;
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 700;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .access-choice-list {
@@ -10535,22 +10563,22 @@ kbd {
 
 .access-choice-label {
   color: var(--text);
-  font-size: 13px;
-  font-weight: 700;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
   overflow-wrap: anywhere;
 }
 
 .access-choice-summary,
 .access-choice-reason {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   line-break: strict;
   overflow-wrap: anywhere;
 }
 
 .access-choice-reason {
   color: var(--warning, var(--text-muted));
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 .access-detail-panel {
@@ -10571,14 +10599,14 @@ kbd {
 .access-detail-heading {
   margin: 0;
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .access-detail-state {
   margin: 0;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .access-detail-list {
@@ -10587,7 +10615,7 @@ kbd {
   margin: 0;
   padding-inline-start: 18px;
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-break: strict;
   overflow-wrap: anywhere;
 }
@@ -10607,8 +10635,8 @@ kbd {
 .settings-property-status {
   margin: 0;
   color: var(--text-muted);
-  font-size: 13px;
-  font-weight: 700;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
 }
 
 .settings-property-status-saved {
@@ -10625,7 +10653,7 @@ kbd {
 
 /* #935: Space access. The mode reads as the section's headline fact. */
 .space-access .space-access-mode {
-  font-weight: 800;
+  font-weight: var(--font-weight-bold);
 }
 
 .space-access-actions,
@@ -10637,15 +10665,15 @@ kbd {
 
 .space-access-confirm p {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.4;
 }
 
 .space-access-status {
   margin: 0;
   color: var(--text-muted);
-  font-size: 13px;
-  font-weight: 700;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
 }
 
 .space-access-status-failed {
@@ -10707,8 +10735,8 @@ kbd {
   border-radius: 999px;
   background: var(--bg);
   color: var(--text-muted);
-  font-size: 10px;
-  font-weight: 800;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .user-trust-chip.verified {
@@ -10757,14 +10785,14 @@ kbd {
   box-shadow: var(--shadow-lg);
   color: var(--text);
   background: var(--surface);
-  font-size: 12px;
-  font-weight: 650;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
   line-height: 1.35;
 }
 
 .trust-help-popover a {
   color: var(--brand);
-  font-weight: 800;
+  font-weight: var(--font-weight-bold);
 }
 
 .room-member-name-button,
@@ -10786,8 +10814,8 @@ kbd {
 .room-member-name-button span {
   display: block;
   color: var(--text);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .room-member-name-button:disabled {
@@ -10796,7 +10824,7 @@ kbd {
 
 .room-member-main small {
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: var(--font-size-2xs);
 }
 
 .room-member-main small.room-member-original-context {
@@ -10818,8 +10846,8 @@ kbd {
   display: inline-flex;
   min-width: 96px;
   color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 750;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .room-member-role-field select {
@@ -10840,7 +10868,7 @@ kbd {
 
 .room-member-action {
   min-height: 28px;
-  font-size: 11px;
+  font-size: var(--font-size-2xs);
 }
 
 .room-member-icon-action {
@@ -10896,8 +10924,8 @@ kbd {
 .account-switcher h3 {
   margin: 0 0 8px;
   color: var(--text);
-  font-size: 13px;
-  font-weight: 800;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
 }
 
 .account-switcher-list {
@@ -10942,8 +10970,8 @@ kbd {
 .account-switcher-user {
   overflow: hidden;
   color: var(--text);
-  font-size: 13px;
-  font-weight: 800;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -10952,7 +10980,7 @@ kbd {
   overflow: hidden;
   margin-top: 2px;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--font-size-2xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -10967,8 +10995,8 @@ kbd {
   border-radius: 6px;
   color: var(--text);
   background: var(--surface-hover);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 .account-switcher-action:disabled {
@@ -11005,7 +11033,7 @@ kbd {
   padding: 4px 8px;
   border: 1px solid var(--line);
   border-radius: 999px;
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   cursor: pointer;
   user-select: none;
 }
@@ -11028,7 +11056,7 @@ kbd {
   border-radius: 6px;
   background: var(--surface);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .files-view-list,
@@ -11067,8 +11095,8 @@ kbd {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
-  font-weight: 700;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
   color: var(--text);
 }
 
@@ -11077,7 +11105,7 @@ kbd {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   color: var(--text-muted);
 }
 
@@ -11091,8 +11119,8 @@ kbd {
   border-radius: var(--r-pill);
   color: var(--brand-contrast);
   background: var(--danger);
-  font-size: 12px;
-  font-weight: 700;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   text-align: center;
 }
 
@@ -11116,7 +11144,7 @@ kbd {
   place-items: center;
   padding: 32px 16px;
   color: var(--text-muted);
-  font-size: 14px;
+  font-size: var(--font-size-sm);
   text-align: center;
 }
 
@@ -11134,7 +11162,7 @@ kbd {
   border-radius: 6px;
   background: var(--surface);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   cursor: pointer;
 }
 
@@ -11252,7 +11280,7 @@ kbd {
   }
 
   .channel-title {
-    font-size: 18px;
+    font-size: var(--font-size-lg);
   }
 
   /* #1327: at the smallest width both status icons and their accessible
@@ -11447,14 +11475,14 @@ kbd {
 
 .link-preview-title {
   overflow: hidden;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .link-preview-description {
   color: var(--text-muted, var(--color-text-secondary, #5b6b82));
-  font-size: 0.875rem;
+  font-size: var(--font-size-sm);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -11463,7 +11491,7 @@ kbd {
 
 .link-preview-url {
   color: var(--text-faint, var(--color-text-tertiary, #93a0b4));
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -11538,7 +11566,7 @@ kbd {
 
 .directory-preview-status {
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .directory-preview-room {
@@ -11555,8 +11583,8 @@ kbd {
   min-inline-size: 0;
   margin: 0;
   color: var(--text);
-  font-size: 15px;
-  font-weight: 850;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-bold);
 }
 
 .directory-preview-name > span:first-child {
@@ -11570,21 +11598,21 @@ kbd {
 .directory-preview-meta {
   overflow-wrap: anywhere;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .directory-preview-topic {
   margin: 0;
   overflow-wrap: anywhere;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.35;
 }
 
 .directory-preview-note {
   color: var(--warning);
-  font-size: 12px;
-  font-weight: 700;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 
 /* Native dialogs use the browser top layer, outside contextual-pane clipping. */
@@ -11610,7 +11638,7 @@ kbd {
   padding: 16px 20px;
   border-block-end: 1px solid var(--line);
 }
-.app-modal-header h2 { margin: 0; font-size: 18px; }
+.app-modal-header h2 { margin: 0; font-size: var(--font-size-lg); }
 .app-modal-header-content {
   min-inline-size: 0;
   padding: 8px 20px;
@@ -11624,7 +11652,7 @@ kbd {
 .mcp-approval-modal { inline-size: 540px; }
 .mcp-approval-content { min-block-size: 0; padding: 20px; overflow: auto; }
 .mcp-approval-content p { margin: 0 0 12px; }
-.mcp-approval-requested { color: var(--text-muted); font-size: 12px; }
+.mcp-approval-requested { color: var(--text-muted); font-size: var(--font-size-xs); }
 .mcp-approval-client {
   display: flex;
   gap: 12px;
@@ -11647,8 +11675,8 @@ kbd {
 }
 .mcp-approval-client-name { overflow-wrap: anywhere; }
 .mcp-approval-version,
-.mcp-approval-account-id { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
-.mcp-approval-heading { font-weight: 700; }
+.mcp-approval-account-id { color: var(--text-muted); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
+.mcp-approval-heading { font-weight: var(--font-weight-bold); }
 .mcp-approval-list { margin: 0 0 12px; padding-inline-start: 20px; }
 .mcp-approval-note { color: var(--text-muted); }
 .mcp-approval-preview {
@@ -11666,11 +11694,11 @@ kbd {
   border: 1px solid color-mix(in srgb, var(--warning) 55%, transparent);
   border-radius: 8px;
   background: color-mix(in srgb, var(--warning) 12%, transparent);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 .mcp-approval-warning svg { flex: none; margin-block-start: 2px; color: var(--warning); }
 .mcp-approval-error { color: var(--danger); }
-.mcp-approval-more { color: var(--text-muted); font-size: 12px; }
+.mcp-approval-more { color: var(--text-muted); font-size: var(--font-size-xs); }
 
 /* App Settings -> AI assistants (#1536). */
 .settings-assistants-status p {
@@ -11679,15 +11707,15 @@ kbd {
   border: 1px solid color-mix(in srgb, var(--warning) 55%, transparent);
   border-radius: 8px;
   background: color-mix(in srgb, var(--warning) 12%, transparent);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
-.settings-assistants-note { margin: 8px 0; color: var(--text-muted); font-size: 13px; }
+.settings-assistants-note { margin: 8px 0; color: var(--text-muted); font-size: var(--font-size-sm); }
 .settings-assistants-group { margin-block-start: 18px; }
 .settings-assistants-group h4 {
   margin: 0 0 8px;
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 750;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   text-transform: uppercase;
 }
 .settings-assistant-card {
@@ -11720,11 +11748,11 @@ kbd {
   align-items: center;
   padding-block: 7px;
   border-block-start: 1px solid var(--line);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 /* A label ellipsizes in its column instead of wrapping onto a second line; the
    whole text stays in `title`. */
-.settings-assistant-row.is-heading { color: var(--text-muted); font-size: 12px; font-weight: 700; }
+.settings-assistant-row.is-heading { color: var(--text-muted); font-size: var(--font-size-xs); font-weight: var(--font-weight-bold); }
 .settings-assistant-row > [role="rowheader"],
 .settings-assistant-row > [role="columnheader"] {
   min-inline-size: 0;
@@ -11755,8 +11783,8 @@ kbd {
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--danger);
-  font-size: 12px;
-  font-weight: 700;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 .settings-assistants-tabs {
   display: flex;
@@ -11774,7 +11802,7 @@ kbd {
   border-radius: 7px;
   color: var(--text-muted);
   background: none;
-  font-weight: 700;
+  font-weight: var(--font-weight-bold);
 }
 .settings-assistants-tabs button.is-selected { color: var(--brand); background: var(--surface-hover); }
 .settings-assistants-snippet { display: flex; gap: 8px; align-items: flex-start; }
@@ -11791,7 +11819,7 @@ kbd {
   border-color: var(--danger);
   background: color-mix(in srgb, var(--danger) 10%, var(--surface));
 }
-.settings-assistants-result { margin: 0 0 10px; font-size: 13px; }
+.settings-assistants-result { margin: 0 0 10px; font-size: var(--font-size-sm); }
 .settings-assistants-result p { margin: 0 0 6px; }
 .settings-assistants-result.is-success { color: var(--success); }
 .settings-assistants-result pre,
@@ -11801,7 +11829,7 @@ kbd {
   border-radius: 8px;
   color: var(--text);
   background: var(--surface-hover);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
@@ -11815,7 +11843,7 @@ kbd {
   border-radius: 8px;
   color: var(--text);
   background: var(--surface-hover);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
@@ -11856,10 +11884,10 @@ kbd {
   border-bottom: 1px solid var(--line);
   overflow-wrap: anywhere;
 }
-.settings-account-owner { display: flex; align-items: center; gap: 7px; color: var(--text-muted); font-size: 11px; }
+.settings-account-owner { display: flex; align-items: center; gap: 7px; color: var(--text-muted); font-size: var(--font-size-2xs); }
 .settings-account-owner-avatar { display: grid; flex: 0 0 24px; place-items: center; inline-size: 24px; block-size: 24px; overflow: hidden; border-radius: 50%; font-size: max(var(--avatar-initial-min), calc(24px * var(--avatar-initial-scale))); font-weight: var(--avatar-initial-weight); }
 .settings-account-owner-avatar img { inline-size: 100%; block-size: 100%; object-fit: cover; }
-.settings-category-list button[aria-selected="true"] { background: var(--brand-weak); color: var(--brand); font-weight: 700; }
+.settings-category-list button[aria-selected="true"] { background: var(--brand-weak); color: var(--brand); font-weight: var(--font-weight-bold); }
 .settings-category-list button:hover { background: var(--surface-hover); }
 .settings-scope-switch { margin-block-start: auto; border-block-start: 1px solid var(--line) !important; color: var(--brand) !important; }
 .settings-scope-switch:disabled { color: var(--text-faint) !important; cursor: not-allowed; }
@@ -11884,8 +11912,8 @@ kbd {
   border-radius: 7px;
   padding: 8px 12px;
   color: var(--text-muted);
-  font-size: 13px;
-  font-weight: 700;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
   background: transparent;
   cursor: pointer;
   overflow-wrap: anywhere;
@@ -11937,18 +11965,18 @@ kbd {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  font-weight: 700;
+  font-weight: var(--font-weight-bold);
   overflow-wrap: anywhere;
 }
-.notification-delivery-row-destination { color: var(--text-muted); font-size: 13px; overflow-wrap: anywhere; }
-.notification-delivery-row-failed { color: var(--danger); font-size: 12px; }
+.notification-delivery-row-destination { color: var(--text-muted); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
+.notification-delivery-row-failed { color: var(--danger); font-size: var(--font-size-xs); }
 .notification-delivery-pill {
   padding: 1px 8px;
   border: 1px solid var(--line);
   border-radius: var(--r-pill);
   color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 600;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-semibold);
 }
 .notification-delivery-pill[data-configured="true"] { border-color: var(--success); color: var(--success); }
 .notification-delivery-chips { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -11956,7 +11984,7 @@ kbd {
   padding: 2px 8px;
   border-radius: var(--r-pill);
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   background: var(--surface-hover);
   overflow-wrap: anywhere;
 }
@@ -11976,7 +12004,7 @@ kbd {
   background: var(--surface);
 }
 .notification-delivery-group > .settings-subheading { margin: 0; }
-.notification-delivery-error { margin: 0; color: var(--danger); font-size: 13px; }
+.notification-delivery-error { margin: 0; color: var(--danger); font-size: var(--font-size-sm); }
 .notification-delivery-consent {
   display: grid;
   gap: 6px;
@@ -11986,7 +12014,7 @@ kbd {
   border-radius: var(--r-md);
   background: var(--surface-raised);
 }
-.notification-delivery-consent-title { margin: 0; font-weight: 700; }
+.notification-delivery-consent-title { margin: 0; font-weight: var(--font-weight-bold); }
 .notification-delivery-content-option { display: grid; gap: 8px; }
 .notification-delivery-content-detail {
   display: grid;
@@ -12001,7 +12029,7 @@ kbd {
   border-radius: var(--r-md);
   background: var(--surface-raised);
 }
-.notification-delivery-preview-title { margin: 0; font-weight: 700; }
+.notification-delivery-preview-title { margin: 0; font-weight: var(--font-weight-bold); }
 .notification-delivery-preview-fields {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
@@ -12033,7 +12061,7 @@ kbd {
   border-block-start: 1px solid var(--line);
   background: var(--surface);
 }
-.notification-delivery-footer-status { flex: 1 1 12em; min-inline-size: 0; margin: 0; color: var(--text-muted); font-size: 13px; }
+.notification-delivery-footer-status { flex: 1 1 12em; min-inline-size: 0; margin: 0; color: var(--text-muted); font-size: var(--font-size-sm); }
 .notification-delivery-footer-status[data-state="failed"],
 .notification-delivery-footer-status[data-state="invalid"] { color: var(--danger); }
 .notification-delivery-footer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -12069,7 +12097,7 @@ kbd {
 .own-sessions-account { white-space: pre-line; overflow-wrap: anywhere; }
 .own-session-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; max-height: 220px; overflow-y: auto; }
 .own-session-row { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; padding: 6px 8px; border-radius: 6px; background: var(--surface-hover); }
-.own-session-name { font-weight: 600; overflow-wrap: anywhere; }
+.own-session-name { font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
 .own-session-id, .own-session-last-seen { color: var(--text-muted); font-size: 0.85em; }
 .own-session-row[data-trust-level="unverified"] .own-session-trust,
 .own-session-row[data-trust-level="unknown"] .own-session-trust { color: var(--warning); }
@@ -12113,10 +12141,10 @@ kbd {
   align-items: center;
   min-height: 30px;
   padding: 0 6px;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 .leave-space-room-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.leave-space-room-note { color: var(--text-muted); font-size: 12px; }
+.leave-space-room-note { color: var(--text-muted); font-size: var(--font-size-xs); }
 .suggested-room-result {
   display: flex;
   justify-content: space-between;
@@ -12124,7 +12152,7 @@ kbd {
   align-items: center;
   min-height: 30px;
   padding: 0 6px;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 .suggested-room-result .leave-space-room-note.is-failed { color: var(--danger); }
 
@@ -12175,12 +12203,12 @@ kbd {
   /* #1403: same-named rooms say which Space they are in. */
   color: var(--text-muted);
 }
-.space-add-room-status { color: var(--text-muted); font-size: 12px; }
+.space-add-room-status { color: var(--text-muted); font-size: var(--font-size-xs); }
 .space-add-room-failure {
   grid-column: 1 / -1;
   grid-row: 2;
   color: var(--danger);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 .space-add-rooms-empty { color: var(--text-muted); }
 
@@ -12199,8 +12227,8 @@ kbd {
   display: grid;
   gap: var(--scheduled-field-gap);
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 800;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
 }
 .room-history-export-date input {
   min-inline-size: 0;
@@ -12217,8 +12245,8 @@ kbd {
   gap: 6px;
   align-items: flex-start;
   color: var(--warning);
-  font-size: 12px;
-  font-weight: 700;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   line-height: 1.4;
 }
 .room-history-export-warning svg { flex: 0 0 auto; margin-block-start: 2px; }
@@ -12240,7 +12268,7 @@ kbd {
   border: 1px solid var(--line);
   border-radius: 6px;
 }
-.export-progress-name { font-weight: 600; overflow-wrap: anywhere; }
+.export-progress-name { font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
 .export-progress-phase,
 .export-progress-note { font-size: 0.85em; color: var(--text-muted); }
 .export-progress-list li[data-phase="failed"] .export-progress-phase { color: var(--danger); }
@@ -12291,7 +12319,7 @@ kbd {
   border-radius: var(--r-pill);
   color: var(--text-muted);
   font-size: var(--room-count-font-size);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: var(--room-count-block-size);
   white-space: nowrap;
 }
@@ -12389,7 +12417,7 @@ button.channel-access-pill:focus-visible {
   gap: 8px;
   min-block-size: 1px;
   color: var(--text-faint);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 /* #2097: a rendered Markdown attachment — the card's first blocks and the

@@ -4,8 +4,13 @@ use koushi_state::{
 };
 use serde_json::json;
 
+/// The UI font defaults to the bundled Inter on every platform, as Element
+/// does: one family gives the type scale the same widths and the same four
+/// weights everywhere, where `system-ui` on Linux resolves to whatever the
+/// distribution or user installed (often a face with only regular and bold).
+/// Emoji still default to the platform's own colour font.
 #[test]
-fn default_typography_resolves_to_system_assets_on_each_platform() {
+fn default_typography_resolves_to_bundled_inter_and_system_emoji_on_each_platform() {
     for platform in [
         DisplayPlatform::Macos,
         DisplayPlatform::Windows,
@@ -13,10 +18,10 @@ fn default_typography_resolves_to_system_assets_on_each_platform() {
     ] {
         let profile = resolve_typography_display_profile(&TypographySettings::default(), platform);
 
-        assert_eq!(profile.font, FontPreference::System);
+        assert_eq!(profile.font, FontPreference::Inter);
         assert_eq!(profile.emoji, EmojiPreference::System);
         assert_eq!(profile.platform, platform);
-        assert_eq!(profile.font_asset, TypographyAssetStatus::SystemFallback);
+        assert_eq!(profile.font_asset, TypographyAssetStatus::BundledPreferred);
         assert_eq!(profile.emoji_asset, TypographyAssetStatus::SystemFallback);
     }
 }

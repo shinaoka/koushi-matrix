@@ -4,7 +4,8 @@ use std::{
 };
 
 use koushi_state::{
-    AccountSettingsValues, AppSettingsValues, SettingsPatch, SettingsPatchScope, SettingsValues,
+    AccountSettingsValues, AppSettingsValues, FontPreference, SettingsPatch, SettingsPatchScope,
+    SettingsValues,
 };
 use koushi_store::atomic_replace_file;
 use tokio::sync::watch;
@@ -18,7 +19,11 @@ use tokio::sync::watch;
 /// Version 5 (#2166) resets `display.hide_redacted` to the new opt-in default
 /// (off). Older builds defaulted it to on and wrote that default into every
 /// saved file, so a stored `true` cannot be told apart from a deliberate choice.
-pub const SETTINGS_SCHEMA_VERSION: u32 = 5;
+///
+/// Version 6 moves `typography.font` from System to the bundled Inter, the new
+/// default. Every older file carries the retired System default, so a stored
+/// `system` is moved once; `system` saved at version 6 or later is a choice.
+pub const SETTINGS_SCHEMA_VERSION: u32 = 6;
 
 const SCHEMA_VERSION_KEY: &str = "schema_version";
 const LEGACY_NOTIFICATION_ARCHIVE_KEY: &str = "legacy_notification_archive";
@@ -264,6 +269,9 @@ fn ensure_loaded(
     let mut values = values;
     if version < 5 {
         values.display.hide_redacted = false;
+    }
+    if version < 6 && values.typography.font == FontPreference::System {
+        values.typography.font = FontPreference::Inter;
     }
     state.values = values;
     state.legacy_account_settings = legacy_account_settings;

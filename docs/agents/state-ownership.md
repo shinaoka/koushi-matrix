@@ -1487,6 +1487,9 @@ normal QA-title mode and cannot change product title semantics.
   `encrypted_url_previews_enabled` to false for unversioned files, since they may
   carry the retired `true` default without an opt-in; opt-ins saved at version 1
   or later are preserved.
+  Version 6 moves a stored `typography.font` of `system` to `inter` once, since
+  every older file carries the retired System default; `system` saved at version
+  6 or later is a choice and is preserved.
 
 ## MCP assistants
 

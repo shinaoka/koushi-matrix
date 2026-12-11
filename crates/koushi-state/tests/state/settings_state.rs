@@ -33,10 +33,7 @@ fn app_state_carries_default_non_secret_settings() {
         state.settings.values.locale.text_direction,
         TextDirectionPreference::Auto
     );
-    assert_eq!(
-        state.settings.values.typography.font,
-        FontPreference::System
-    );
+    assert_eq!(state.settings.values.typography.font, FontPreference::Inter);
     assert_eq!(
         state.settings.values.typography.emoji,
         EmojiPreference::System
