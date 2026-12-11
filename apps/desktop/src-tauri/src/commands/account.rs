@@ -560,10 +560,6 @@ pub async fn delete_image_pack(
 
 /// Add or replace an image entry in an image pack (#52).
 #[tauri::command]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Tauri command: each parameter is a named IPC argument of the renderer contract"
-)]
 pub async fn add_image_pack_image(
     account_tab_id: Option<String>,
     scope: koushi_state::ImagePackScope,

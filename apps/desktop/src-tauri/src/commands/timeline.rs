@@ -1933,10 +1933,6 @@ pub async fn redact_message(
     Ok(admission)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors the Tauri command IPC arguments one-to-one"
-)]
 pub(super) fn build_send_sticker_command(
     request_id: koushi_protocol::RequestId,
     account_key: AccountKey,

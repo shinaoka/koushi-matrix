@@ -2159,10 +2159,11 @@ impl AccountActor {
                     .await;
                 }
                 AccountMessage::SyncImagePacks(packs) => {
-                    let _ = self
-                        .timeline_manager
-                        .send(crate::timeline::TimelineMessage::SyncImagePacks(packs))
-                        .await;
+                    let _ = Box::pin(
+                        self.timeline_manager
+                            .send(crate::timeline::TimelineMessage::SyncImagePacks(packs)),
+                    )
+                    .await;
                 }
                 AccountMessage::TimelineCommandWithComposerFormatting {
                     command,
