@@ -79,8 +79,8 @@ pub use sender_device_advisories::SenderDeviceAdvisoriesState;
 pub use poll::{
     POLL_MAX_OPTIONS, POLL_MIN_OPTIONS, PollAggregate, PollEndInput, PollKind,
     PollOptionProjection, PollOptionSpec, PollResponseInput, PollStartInput, PollValidationError,
-    PollVoteValidationError, TimelinePoll, ValidatedPollStart, project_poll_from_votes,
-    validate_poll_start, validate_poll_vote,
+    PollVoteValidationError, TimelinePoll, ValidatedPollStart, poll_ended_fallback_text,
+    project_poll_from_votes, validate_poll_start, validate_poll_vote,
 };
 
 // ── Re-exports: saved_messages (#60) ────────────────────────────────────────

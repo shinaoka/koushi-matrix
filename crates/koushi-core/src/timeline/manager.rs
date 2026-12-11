@@ -6,7 +6,7 @@ use koushi_sdk::{
     MatrixClientSession, MatrixCommittedRoomTimelineCheckpoint as MatrixRoomSubscriptionCheckpoint,
     MatrixLiveTailRefreshOutcome,
 };
-use koushi_state::{AppAction, ComposerFormattingOptions, OperationFailureKind};
+use koushi_state::{AppAction, CatalogLocale, ComposerFormattingOptions, OperationFailureKind};
 
 use matrix_sdk::ruma::OwnedRoomId;
 use matrix_sdk_ui::timeline::TimelineFocus;
@@ -294,6 +294,7 @@ pub(crate) enum TimelineMessage {
     CommandWithComposerFormatting {
         command: TimelineCommand,
         formatting_options: ComposerFormattingOptions,
+        catalog_locale: CatalogLocale,
     },
     LeasedCommand {
         command: TimelineCommand,
@@ -303,6 +304,7 @@ pub(crate) enum TimelineMessage {
         command: TimelineCommand,
         composer_permit: ForwardedComposerDraftPermit,
         formatting_options: ComposerFormattingOptions,
+        catalog_locale: CatalogLocale,
     },
     /// #1259: a thread read advanced the shared thread-unread marker; ask the room's
     /// timeline actor to re-overlay its root items. Best-effort: a key without a
@@ -1374,10 +1376,13 @@ impl TimelineManagerActor {
                 TimelineMessage::CommandWithComposerFormatting {
                     command,
                     formatting_options,
+                    catalog_locale,
                 } => {
-                    Box::pin(
-                        self.handle_command_with_formatting_options(command, formatting_options),
-                    )
+                    Box::pin(self.handle_command_with_formatting_options(
+                        command,
+                        formatting_options,
+                        catalog_locale,
+                    ))
                     .await;
                 }
                 TimelineMessage::LeasedCommand {
@@ -1390,11 +1395,13 @@ impl TimelineManagerActor {
                     command,
                     composer_permit,
                     formatting_options,
+                    catalog_locale,
                 } => {
                     Box::pin(self.handle_command_with_formatting_context(
                         command,
                         Some(composer_permit),
                         formatting_options,
+                        catalog_locale,
                     ))
                     .await;
                 }
@@ -1474,25 +1481,41 @@ impl TimelineManagerActor {
         &mut self,
         command: TimelineCommand,
         formatting_options: ComposerFormattingOptions,
+        catalog_locale: CatalogLocale,
     ) {
-        Box::pin(self.handle_command_with_formatting_context(command, None, formatting_options))
-            .await;
+        Box::pin(self.handle_command_with_formatting_context(
+            command,
+            None,
+            formatting_options,
+            catalog_locale,
+        ))
+        .await;
     }
     async fn handle_command_with_formatting_context(
         &mut self,
         command: TimelineCommand,
         composer_permit: Option<ForwardedComposerDraftPermit>,
         formatting_options: ComposerFormattingOptions,
+        catalog_locale: CatalogLocale,
     ) {
         let previous_options = self.composer_formatting_options;
         self.composer_formatting_options = formatting_options;
-        Box::pin(self.handle_command_with_permit(command, composer_permit)).await;
+        Box::pin(self.handle_command_with_context(command, composer_permit, catalog_locale)).await;
         self.composer_formatting_options = previous_options;
     }
     pub(super) async fn handle_command_with_permit(
         &mut self,
         command: TimelineCommand,
+        composer_permit: Option<ForwardedComposerDraftPermit>,
+    ) {
+        Box::pin(self.handle_command_with_context(command, composer_permit, CatalogLocale::En))
+            .await;
+    }
+    async fn handle_command_with_context(
+        &mut self,
+        command: TimelineCommand,
         mut composer_permit: Option<ForwardedComposerDraftPermit>,
+        catalog_locale: CatalogLocale,
     ) {
         match command {
             TimelineCommand::Subscribe {
@@ -1997,7 +2020,10 @@ impl TimelineManagerActor {
                 self.route_mutation(
                     request_id,
                     &key,
-                    super::mutation::Mutation::EndPoll { poll_event_id },
+                    super::mutation::Mutation::EndPoll {
+                        poll_event_id,
+                        locale: catalog_locale,
+                    },
                 );
             }
             TimelineCommand::SendReadReceipt {

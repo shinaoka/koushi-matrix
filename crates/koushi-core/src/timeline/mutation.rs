@@ -11,7 +11,7 @@ use koushi_protocol::{
     failure::{CoreFailure, TimelineFailureKind},
     ids::{RequestId, TimelineKey},
 };
-use koushi_state::{ComposerDocument, ComposerFormattingOptions, PollKind};
+use koushi_state::{CatalogLocale, ComposerDocument, ComposerFormattingOptions, PollKind};
 use std::{
     collections::{HashMap, VecDeque},
     future::Future,
@@ -75,6 +75,7 @@ pub(super) enum Mutation {
     },
     EndPoll {
         poll_event_id: String,
+        locale: CatalogLocale,
     },
     #[cfg(test)]
     Synthetic {
@@ -103,7 +104,9 @@ impl Mutation {
             | Self::AddReaction { event_id, .. }
             | Self::RemoveReaction { event_id, .. } => event_id,
             Self::StartPoll { .. } => "poll:start",
-            Self::CastVote { poll_event_id, .. } | Self::EndPoll { poll_event_id } => poll_event_id,
+            Self::CastVote { poll_event_id, .. } | Self::EndPoll { poll_event_id, .. } => {
+                poll_event_id
+            }
             #[cfg(test)]
             Self::Synthetic { event_id, .. } => event_id,
         }

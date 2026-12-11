@@ -1,17 +1,17 @@
 use super::fixture::Fixture;
-use crate::timeline::test_support::fake_rid;
+use crate::timeline::{TimelineMessage, test_support::fake_rid};
 use koushi_protocol::{
     command::TimelineCommand,
     event::{CoreEvent, TimelineDiff, TimelineEvent, TimelineItemId},
     failure::{CoreFailure, TimelineFailureKind},
 };
-use koushi_state::PollKind;
+use koushi_state::{CatalogLocale, ComposerFormattingOptions, PollKind};
 use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, events::AnySyncTimelineEvent, serde::Raw};
 use matrix_sdk_test::{JoinedRoomBuilder, User};
 use serde_json::json;
 use wiremock::{
     Mock, ResponseTemplate,
-    matchers::{method, path_regex},
+    matchers::{body_partial_json, method, path_regex},
 };
 
 const POLL_EVENT_ID: &str = "$poll-start-1:example.invalid";
@@ -307,11 +307,15 @@ async fn poll_projection_vote_and_creator_only_end_flow() {
         })
         .await;
 
-    // Creator ends Alice's poll -> sends org.matrix.msc3381.poll.end and emits PollEnded.
+    // Creator ends Alice's poll -> sends org.matrix.msc3381.poll.end with localized
+    // fallback text and emits PollEnded.
     Mock::given(method("PUT"))
         .and(path_regex(
             r"/_matrix/client/v3/rooms/.+/send/org\.matrix\.msc3381\.poll\.end/",
         ))
+        .and(body_partial_json(json!({
+            "org.matrix.msc1767.text": "投票が終了しました。"
+        })))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "event_id": "$end-1:example.invalid"
         })))
@@ -319,12 +323,18 @@ async fn poll_projection_vote_and_creator_only_end_flow() {
         .mount(fixture.server.server())
         .await;
     fixture
-        .command(TimelineCommand::EndPoll {
-            request_id: fake_rid(813),
-            key: fixture.key.clone(),
-            poll_event_id: POLL_EVENT_ID.to_owned(),
+        .manager
+        .send(TimelineMessage::CommandWithComposerFormatting {
+            command: TimelineCommand::EndPoll {
+                request_id: fake_rid(813),
+                key: fixture.key.clone(),
+                poll_event_id: POLL_EVENT_ID.to_owned(),
+            },
+            formatting_options: ComposerFormattingOptions::default(),
+            catalog_locale: CatalogLocale::Ja,
         })
-        .await;
+        .await
+        .expect("send EndPoll command");
     fixture
         .wait_for(|event| {
             matches!(

@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 
 use koushi_state::{
-    POLL_MAX_OPTIONS, POLL_MIN_OPTIONS, PollAggregate, PollEndInput, PollKind, PollOptionSpec,
-    PollResponseInput, PollStartInput, PollValidationError, PollVoteValidationError,
-    project_poll_from_votes, validate_poll_start, validate_poll_vote,
+    CatalogLocale, POLL_MAX_OPTIONS, POLL_MIN_OPTIONS, PollAggregate, PollEndInput, PollKind,
+    PollOptionSpec, PollResponseInput, PollStartInput, PollValidationError,
+    PollVoteValidationError, poll_ended_fallback_text, project_poll_from_votes,
+    validate_poll_start, validate_poll_vote,
 };
 
 const CREATOR: &str = "@alice:example.invalid";
@@ -250,6 +251,11 @@ fn undisclosed_poll_hides_counts_until_end_and_exposes_no_voter_detail() {
         sender: CREATOR.to_owned(),
         timestamp_ms: 4_000,
     }));
+    // Out-of-order earlier end must not replace a later recorded end timestamp.
+    assert!(!poll.apply_end(PollEndInput {
+        sender: CREATOR.to_owned(),
+        timestamp_ms: 2_000,
+    }));
     // Vote after end_timestamp is ignored.
     poll.apply_response(response(
         VOTER_C,
@@ -333,5 +339,30 @@ fn vote_validation_rejects_ended_unknown_empty_and_over_limit_selections() {
     assert_eq!(
         validate_poll_vote(&ended, &["opt-1".to_owned()]),
         Err(PollVoteValidationError::PollEnded)
+    );
+}
+
+#[test]
+fn poll_ended_fallback_text_is_localized_for_all_catalog_locales() {
+    assert_eq!(poll_ended_fallback_text(CatalogLocale::En), "Poll ended.");
+    assert_eq!(
+        poll_ended_fallback_text(CatalogLocale::Pseudo),
+        "Poll ended."
+    );
+    assert_eq!(
+        poll_ended_fallback_text(CatalogLocale::Ja),
+        "投票が終了しました。"
+    );
+    assert_eq!(
+        poll_ended_fallback_text(CatalogLocale::Ko),
+        "투표가 종료되었습니다."
+    );
+    assert_eq!(
+        poll_ended_fallback_text(CatalogLocale::ZhHans),
+        "投票已结束。"
+    );
+    assert_eq!(
+        poll_ended_fallback_text(CatalogLocale::ZhHant),
+        "投票已結束。"
     );
 }

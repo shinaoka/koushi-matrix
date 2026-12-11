@@ -83,6 +83,7 @@ import {
   type NativeFileDropEvent
 } from "../backend/nativeFileDropRuntime";
 import { EntityAvatar } from "./Shell";
+import { onMenuKeyDown } from "./ContextMenuSurface";
 import { useOutsidePressDismissal } from "./popupDismissal";
 import { Tooltip } from "./Tooltip";
 import { useStableEvent } from "./useStableEvent";
@@ -242,6 +243,8 @@ export const Composer = memo(function Composer({
   useActiveLocaleKey();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const plusMenuRef = useRef<HTMLSpanElement>(null);
+  const plusMenuTriggerRef = useRef<HTMLButtonElement>(null);
+  const plusMenuListRef = useRef<HTMLDivElement>(null);
   const emojiButtonRef = useRef<HTMLButtonElement>(null);
   const sendButtonRef = useRef<HTMLButtonElement>(null);
   const macKillRingRef = useRef<string>("");
@@ -257,6 +260,22 @@ export const Composer = memo(function Composer({
     contentRef: plusMenuRef,
     onDismiss: () => setPlusMenuOpen(false)
   });
+  useEffect(() => {
+    if (!plusMenuOpen) return;
+    plusMenuListRef.current
+      ?.querySelector<HTMLElement>('[role^="menuitem"]')
+      ?.focus();
+    function onKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape" && !event.isComposing) {
+        event.preventDefault();
+        event.stopPropagation();
+        setPlusMenuOpen(false);
+        plusMenuTriggerRef.current?.focus();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [plusMenuOpen]);
   // #498: capture the editor selection when the emoji picker opens so the
   // picker's own focus (search input, grid) never loses the caret/selection
   // the emoji must be inserted at.
@@ -275,7 +294,10 @@ export const Composer = memo(function Composer({
   // #1941: the read-only lock takes the write path away, so an already-open
   // picker must not keep offering emojis it can no longer insert.
   useEffect(() => {
-    if (!canEdit) closeEmojiPicker();
+    if (!canEdit) {
+      closeEmojiPicker();
+      setPlusMenuOpen(false);
+    }
   }, [canEdit, closeEmojiPicker]);
   const [scheduleValue, setScheduleValue] = useState(() => defaultScheduleDateTimeValue());
   const [localDocument, setLocalDocument] = useState(document);
@@ -1080,6 +1102,7 @@ export const Composer = memo(function Composer({
           <Tooltip label={t("composer.moreActions")} placement="above">
             {(tooltipProps) => (
               <button
+                ref={plusMenuTriggerRef}
                 className="icon-button composer-plus-button"
                 type="button"
                 aria-label={t("composer.moreActions")}
@@ -1096,9 +1119,20 @@ export const Composer = memo(function Composer({
           </Tooltip>
           {plusMenuOpen ? (
             <div
+              ref={plusMenuListRef}
               className="composer-plus-menu"
               role="menu"
               aria-label={t("composer.moreActions")}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setPlusMenuOpen(false);
+                  plusMenuTriggerRef.current?.focus();
+                  return;
+                }
+                onMenuKeyDown(event, event.currentTarget);
+              }}
             >
               <button
                 type="button"

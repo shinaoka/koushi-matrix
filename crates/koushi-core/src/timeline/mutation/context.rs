@@ -19,7 +19,8 @@ use koushi_protocol::{
     ids::{RequestId, TimelineKey},
 };
 use koushi_state::{
-    PollKind, PollStartInput, PollVoteValidationError, validate_poll_start, validate_poll_vote,
+    CatalogLocale, PollKind, PollStartInput, PollVoteValidationError, poll_ended_fallback_text,
+    validate_poll_start, validate_poll_vote,
 };
 use matrix_sdk::ruma::events::{
     AnyMessageLikeEventContent,
@@ -170,11 +171,12 @@ impl MutationContext {
             } => Box::pin(self.cast_vote(request_id, &poll_event_id, option_ids))
                 .await
                 .map(Some),
-            Mutation::EndPoll { poll_event_id } => {
-                Box::pin(self.end_poll(request_id, &poll_event_id))
-                    .await
-                    .map(Some)
-            }
+            Mutation::EndPoll {
+                poll_event_id,
+                locale,
+            } => Box::pin(self.end_poll(request_id, &poll_event_id, locale))
+                .await
+                .map(Some),
             #[cfg(test)]
             Mutation::Synthetic { future, .. } => future.await.map(|()| None),
         }
@@ -394,6 +396,7 @@ impl MutationContext {
         &self,
         request_id: RequestId,
         poll_event_id: &str,
+        locale: CatalogLocale,
     ) -> Result<TimelineEvent, TimelineFailureKind> {
         let parsed_event_id = matrix_sdk::ruma::EventId::parse(poll_event_id)
             .map_err(|_| TimelineFailureKind::InvalidPollTarget)?;
@@ -422,7 +425,7 @@ impl MutationContext {
         }
 
         let content = AnyMessageLikeEventContent::UnstablePollEnd(
-            UnstablePollEndEventContent::new("Poll ended.", parsed_event_id),
+            UnstablePollEndEventContent::new(poll_ended_fallback_text(locale), parsed_event_id),
         );
         let _interactive = self
             .account_work

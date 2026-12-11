@@ -11,6 +11,23 @@ use std::fmt::{self, Write as _};
 
 use serde::{Deserialize, Serialize};
 
+use crate::CatalogLocale;
+
+/// Localized fallback text (`org.matrix.msc1767.text`) emitted on `m.poll.end`
+/// events for Matrix clients that do not render MSC3381 polls natively.
+///
+/// Follows the Rust-resolved [`CatalogLocale`] (pseudo renders as English,
+/// matching [`crate::notification_text`]).
+pub fn poll_ended_fallback_text(locale: CatalogLocale) -> &'static str {
+    match locale {
+        CatalogLocale::En | CatalogLocale::Pseudo => "Poll ended.",
+        CatalogLocale::Ja => "投票が終了しました。",
+        CatalogLocale::Ko => "투표가 종료되었습니다.",
+        CatalogLocale::ZhHans => "投票已结束。",
+        CatalogLocale::ZhHant => "投票已結束。",
+    }
+}
+
 /// Minimum number of options required when creating a new poll.
 pub const POLL_MIN_OPTIONS: usize = 2;
 
@@ -480,24 +497,15 @@ impl PollAggregate {
         });
     }
 
-    /// Record a poll end event. Only the poll creator may end the poll; the
-    /// earliest valid end timestamp wins, and duplicate or later ends return
-    /// `false`.
+    /// Record a poll end event. Only the poll creator may end the poll; once
+    /// recorded, the end timestamp is monotonic and is never replaced by an
+    /// earlier or duplicate end event (subsequent ends return `false`).
     pub fn apply_end(&mut self, end: PollEndInput) -> bool {
-        if end.sender != self.creator_user_id {
+        if end.sender != self.creator_user_id || self.ended_at_ms.is_some() {
             return false;
         }
-        match self.ended_at_ms {
-            None => {
-                self.ended_at_ms = Some(end.timestamp_ms);
-                true
-            }
-            Some(existing) if end.timestamp_ms < existing => {
-                self.ended_at_ms = Some(end.timestamp_ms);
-                true
-            }
-            Some(_) => false,
-        }
+        self.ended_at_ms = Some(end.timestamp_ms);
+        true
     }
 
     /// Project the current poll state for `viewer_user_id`.

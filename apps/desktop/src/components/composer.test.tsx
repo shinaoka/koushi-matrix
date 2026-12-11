@@ -2661,4 +2661,33 @@ describe("read-only composer lock (#1941)", () => {
     expect(onDocumentChange).toHaveBeenLastCalledWith("**bold**");
     expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(false);
   });
+
+  it("moves focus into the More actions menu on open and restores trigger focus on Escape", () => {
+    render(
+      <Composer
+        composerMode={{ kind: "plain" }}
+        isSending={false}
+        roomName="Direct room"
+        document={documentFromText("")}
+        onCancelReply={() => undefined}
+        onSend={textSend(() => undefined)}
+        onDocumentChange={textChange(() => undefined)}
+        onStartPoll={async () => undefined}
+      />
+    );
+
+    const trigger = screen.getByTestId("composer-plus-button");
+    trigger.focus();
+    fireEvent.click(trigger);
+
+    const menu = screen.getByRole("menu", { name: "More actions" });
+    const createPollItem = screen.getByTestId("composer-create-poll-item");
+    expect(menu.contains(createPollItem)).toBe(true);
+    expect(document.activeElement).toBe(createPollItem);
+
+    fireEvent.keyDown(createPollItem, { key: "Escape" });
+
+    expect(screen.queryByRole("menu", { name: "More actions" })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
 });

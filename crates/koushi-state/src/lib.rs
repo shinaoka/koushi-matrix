@@ -211,7 +211,7 @@ pub use state::{
     is_ignored_user, matrix_account_name, native_attention_capabilities_for_platform,
     native_attention_projection_from_rooms, native_attention_state_from_rooms,
     normalize_notification_email, normalize_notification_keyword,
-    normalize_notification_keyword_removal, own_session_check_due_at_ms,
+    normalize_notification_keyword_removal, own_session_check_due_at_ms, poll_ended_fallback_text,
     preview_create_room_access, preview_room_access_draft, project_poll_from_votes,
     refresh_live_receipt_display_projection, refresh_live_typing_user_display_projection,
     refresh_profile_user_display_projection, refresh_room_settings_member_display_projection,
