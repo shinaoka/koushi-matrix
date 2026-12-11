@@ -10,21 +10,21 @@ to, collect votes with live tallies, and end polls to lock in final results.
 1. Open the room where you want to start a poll.
 2. Select the **+** button (`More actions`) next to the message composer.
 3. Choose **Create poll**.
-4. Enter the **Question** and choose the poll visibility:
-   - **Disclosed**: Shows vote counts live as people vote.
-   - **Undisclosed**: Keeps vote tallies hidden until the poll ends.
+4. Enter the **Question** and choose the **Poll type**:
+   - **Open poll (live results)**: Shows vote counts live as people vote.
+   - **Closed poll (results hidden until ended)**: Keeps vote tallies hidden until the poll ends.
 5. Fill in between 2 and 20 answer **Options** (use **Add option** to add more).
-6. Select **Create poll** to send the poll to the room.
+6. Select **Create** to send the poll to the room.
 
 ## Vote in a poll
 
 - Select any option button in the poll bubble to cast your vote.
 - Selecting a different option updates your vote (your latest vote replaces your
   previous vote).
-- In a **Disclosed** poll, option bars and vote counts update from your
-  homeserver as votes arrive.
-- In an **Undisclosed** poll, your own selection is highlighted for you while
-  counts remain hidden until the poll ends.
+- In an **Open poll (live results)**, option bars and vote counts update from
+  your homeserver as votes arrive.
+- In a **Closed poll (results hidden until ended)**, your own selection is
+  highlighted for you while counts remain hidden until the poll ends.
 
 ## End a poll
 
