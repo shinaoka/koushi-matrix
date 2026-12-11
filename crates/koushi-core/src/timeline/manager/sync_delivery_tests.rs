@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::{FutureExt, StreamExt};
 use koushi_protocol::command::TimelineCommand;
 use koushi_protocol::event::{CoreEvent, TimelineEvent};
 use koushi_protocol::ids::{AccountKey, TimelineKey};
@@ -27,7 +28,7 @@ use crate::executor;
 use super::super::actor::{
     ThreadSummaryProjectionIngress, TimelineActorHandle, TimelineActorMessage,
 };
-use super::super::gap_repair::{GlobalResponseCommit, SyncActorDelivery};
+use super::super::gap_repair::{GlobalResponseCommit, SyncActorDelivery, SyncDeliverySupervisor};
 use super::super::outbound_send::{
     GlobalSendCompletionObserverFuture, SendCompletionRegistration,
     run_global_send_completion_observer,
@@ -196,7 +197,7 @@ async fn held_actor_mailbox_does_not_stall_checkpoint_commit_or_send_terminal() 
         )) as GlobalSendCompletionObserverFuture);
 
     let manager_task = executor::spawn(manager.run());
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let pre_barrier_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
 
     // Deliver a room checkpoint and a global response commit while `held_key`'s
     // mailbox is full, then send a message that must still settle end-to-end.
@@ -227,7 +228,7 @@ async fn held_actor_mailbox_does_not_stall_checkpoint_commit_or_send_terminal() 
 
     // Both the sibling room's global commit and the outbound send terminal must
     // make progress BEFORE the held actor's mailbox barrier is released.
-    let open_commit = tokio::time::timeout_at(deadline, open_rx.recv())
+    let open_commit = tokio::time::timeout_at(pre_barrier_deadline, open_rx.recv())
         .await
         .expect("sibling room must receive global commit while held actor is blocked")
         .expect("sibling mailbox stays open");
@@ -237,7 +238,7 @@ async fn held_actor_mailbox_does_not_stall_checkpoint_commit_or_send_terminal() 
             if commit == GlobalResponseCommit::new(1, 1)
     ));
 
-    let completed = tokio::time::timeout_at(deadline, async {
+    let completed = tokio::time::timeout_at(pre_barrier_deadline, async {
         loop {
             match event_rx.recv().await {
                 Ok(CoreEvent::Timeline(TimelineEvent::SendCompleted {
@@ -261,9 +262,10 @@ async fn held_actor_mailbox_does_not_stall_checkpoint_commit_or_send_terminal() 
     // Release the held mailbox barrier and confirm the deferred checkpoint and
     // global commit still reach the held actor in order once capacity returns.
     release_barrier.wait().await;
+    let flush_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     let mut saw_checkpoint = false;
     let mut saw_global_commit = false;
-    tokio::time::timeout_at(deadline, async {
+    tokio::time::timeout_at(flush_deadline, async {
         while !(saw_checkpoint && saw_global_commit) {
             let msg = drained_rx
                 .recv()
@@ -289,6 +291,7 @@ async fn held_actor_mailbox_does_not_stall_checkpoint_commit_or_send_terminal() 
     .await
     .expect("held actor must receive deferred checkpoint and global commit after release");
 
+    let shutdown_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     msg_tx
         .send(TimelineMessage::Shutdown {
@@ -296,7 +299,7 @@ async fn held_actor_mailbox_does_not_stall_checkpoint_commit_or_send_terminal() 
         })
         .await
         .expect("enqueue shutdown");
-    tokio::time::timeout_at(deadline, shutdown_rx)
+    tokio::time::timeout_at(shutdown_deadline, shutdown_rx)
         .await
         .expect("manager shutdown completes")
         .expect("shutdown acknowledged");
@@ -542,4 +545,107 @@ async fn deferred_sync_deliveries_coalesce_and_preserve_causal_order() {
         .expect("manager shutdown completes")
         .expect("shutdown acknowledged");
     let _ = manager_task.await;
+}
+
+#[tokio::test]
+async fn sync_delivery_supervisor_discards_stale_epoch_after_clear_and_cancels_all() {
+    let key = TimelineKey::room(
+        AccountKey("@alice:example.invalid".to_owned()),
+        "!supervisor-lifecycle:example.invalid",
+    );
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.try_send(TimelineActorMessage::OwnReadReceiptChanged)
+        .expect("prefill capacity-1 mailbox");
+    let handle = TimelineActorHandle {
+        tx: tx.clone(),
+        control_tx: None,
+        thread_summary_projection: ThreadSummaryProjectionIngress::channel().0,
+        position_rx: None,
+        task: None,
+        auxiliary_tasks: Vec::new(),
+        subscription_generation: Some(1),
+        enqueue_context: None,
+    };
+    let timelines = HashMap::from([(key.clone(), handle)]);
+
+    let mut supervisor = SyncDeliverySupervisor::default();
+    supervisor.deliver_or_defer(
+        &key,
+        &timelines[&key],
+        SyncActorDelivery::GlobalResponseCommitted(GlobalResponseCommit::new(1, 1)),
+    );
+    assert!(supervisor.has_pending(&key));
+    assert_eq!(supervisor.tasks.len(), 1);
+
+    // Clearing the key drops the pending entry; when the already-spawned old
+    // waiter resolves with a permit, the epoch guard discards it without
+    // sending anything to the actor.
+    supervisor.clear_key(&key);
+    assert!(!supervisor.has_pending(&key));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(TimelineActorMessage::OwnReadReceiptChanged)
+    ));
+    let stale_after_clear = supervisor
+        .tasks
+        .next()
+        .await
+        .expect("old reservation waiter resolves once capacity returns");
+    supervisor.complete_reservation(stale_after_clear, &timelines);
+    assert!(!supervisor.has_pending(&key));
+    assert!(supervisor.tasks.is_empty());
+    assert!(
+        rx.try_recv().is_err(),
+        "stale completion after clear_key must not send to the mailbox"
+    );
+
+    // A defer -> clear -> defer cycle transiently holds two waiters; the stale
+    // waiter's completion is discarded while the newer epoch stays pending
+    // until shutdown calls `cancel_all`.
+    tx.try_send(TimelineActorMessage::OwnReadReceiptChanged)
+        .expect("prefill mailbox for replace cycle");
+    supervisor.deliver_or_defer(
+        &key,
+        &timelines[&key],
+        SyncActorDelivery::GlobalResponseCommitted(GlobalResponseCommit::new(1, 2)),
+    );
+    // Poll once while full so the old waiter registers on the FIFO semaphore
+    // ahead of the post-replace waiter.
+    assert!(supervisor.tasks.next().now_or_never().is_none());
+    supervisor.clear_key(&key);
+    supervisor.deliver_or_defer(
+        &key,
+        &timelines[&key],
+        SyncActorDelivery::GlobalResponseCommitted(GlobalResponseCommit::new(1, 3)),
+    );
+    assert!(supervisor.tasks.next().now_or_never().is_none());
+    assert!(supervisor.has_pending(&key));
+    assert_eq!(supervisor.tasks.len(), 2);
+
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(TimelineActorMessage::OwnReadReceiptChanged)
+    ));
+    let stale_after_replace = supervisor
+        .tasks
+        .next()
+        .await
+        .expect("stale pre-replace waiter resolves first");
+    supervisor.complete_reservation(stale_after_replace, &timelines);
+    assert!(
+        supervisor.has_pending(&key),
+        "stale epoch completion must leave the newer pending entry untouched"
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "stale epoch completion must not send to the mailbox"
+    );
+
+    supervisor.cancel_all();
+    assert_eq!(supervisor.pending_len(), 0);
+    assert!(supervisor.tasks.is_empty());
+    assert!(
+        rx.try_recv().is_err(),
+        "cancel_all must drop pending deliveries and waiters without sending"
+    );
 }

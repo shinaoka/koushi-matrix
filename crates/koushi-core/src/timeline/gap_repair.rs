@@ -123,6 +123,10 @@ impl PendingActorSyncDelivery {
                 );
             }
             SyncActorDelivery::GlobalResponseCommitted(commit) => {
+                // Intermediate commits are coalesced to the maximum
+                // deliberately: the actor's `GlobalCommitFence` is monotone on
+                // latest, so a jump is safe and ordering relative to
+                // checkpoints is unchanged.
                 if self.global_commit.is_none_or(|current| commit > current) {
                     self.global_commit = Some(commit);
                 }
@@ -184,6 +188,13 @@ pub(super) struct SyncDeliverySupervisor {
 }
 
 impl SyncDeliverySupervisor {
+    /// Drops any coalesced pending sync updates for `key`.
+    ///
+    /// The already-spawned `reserve_owned` waiter is left in `tasks` on
+    /// purpose: the epoch guard discards its permit after a replace, nobody
+    /// awaits it, and it resolves when the old channel closes or frees a slot.
+    /// A defer->clear->defer cycle can therefore hold two waiters for one key
+    /// only transiently.
     pub(super) fn clear_key(&mut self, key: &TimelineKey) {
         self.pending.remove(key);
     }
@@ -191,6 +202,16 @@ impl SyncDeliverySupervisor {
     pub(super) fn cancel_all(&mut self) {
         self.pending.clear();
         self.tasks = FuturesUnordered::new();
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_pending(&self, key: &TimelineKey) -> bool {
+        self.pending.contains_key(key)
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_len(&self) -> usize {
+        self.pending.len()
     }
 
     fn spawn_reservation(
@@ -205,7 +226,7 @@ impl SyncDeliverySupervisor {
         }));
     }
 
-    fn deliver_or_defer(
+    pub(super) fn deliver_or_defer(
         &mut self,
         key: &TimelineKey,
         handle: &TimelineActorHandle,
@@ -238,7 +259,7 @@ impl SyncDeliverySupervisor {
         }
     }
 
-    fn complete_reservation(
+    pub(super) fn complete_reservation(
         &mut self,
         completion: SyncDeliveryPermitCompletion,
         timelines: &HashMap<TimelineKey, TimelineActorHandle>,
