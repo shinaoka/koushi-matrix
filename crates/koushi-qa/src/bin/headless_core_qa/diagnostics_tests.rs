@@ -1,6 +1,6 @@
 use super::{
     QaMessagesProxyDecision, QaMessagesProxyExpectation, QaMessagesProxyState,
-    QaRoomMessagesRequestMetadata, invite_observer_diagnostic_summary,
+    QaRoomMessagesRequestMetadata, anchored_seed_stall_line, invite_observer_diagnostic_summary,
     qa_room_messages_request_metadata, rewrite_http_request_connection_close,
     send_lifecycle_diagnostic_summary, trust_admission_diagnostic_summary,
 };
@@ -895,4 +895,146 @@ fn sync_diagnostic_summary_scopes_to_the_newest_run_of_the_owner() {
         );
     }
     assert!(!summary.contains("sync_diag_last_committed_sequence=412"));
+}
+
+#[test]
+fn anchored_seed_stall_line_reports_greatest_correlation_send_not_earlier_echo() {
+    use koushi_diagnostics::{
+        DiagnosticEvent, DiagnosticField, DiagnosticLevel, DiagnosticRecord, DiagnosticSnapshot,
+    };
+
+    let record = |timestamp_ms, event| DiagnosticRecord {
+        timestamp_ms,
+        event,
+    };
+    let snapshot = DiagnosticSnapshot {
+        navigation: Default::default(),
+        records: vec![
+            record(
+                10,
+                DiagnosticEvent::new(DiagnosticLevel::Info, "core.send", "terminal_bound")
+                    .field(DiagnosticField::correlation("correlation", 41))
+                    .field(DiagnosticField::milliseconds(
+                        "elapsed_since_submission_ms",
+                        2,
+                    )),
+            ),
+            record(
+                20,
+                DiagnosticEvent::new(DiagnosticLevel::Info, "core.send", "accepted")
+                    .field(DiagnosticField::correlation("correlation", 42))
+                    .field(DiagnosticField::milliseconds(
+                        "elapsed_since_submission_ms",
+                        0,
+                    )),
+            ),
+            record(
+                21,
+                DiagnosticEvent::new(DiagnosticLevel::Info, "core.send", "terminal_bound")
+                    .field(DiagnosticField::correlation("correlation", 42))
+                    .field(DiagnosticField::milliseconds(
+                        "elapsed_since_submission_ms",
+                        1,
+                    ))
+                    .field(DiagnosticField::token(
+                        "ignored_private_field",
+                        "!private-room:example.invalid",
+                    )),
+            ),
+            record(
+                30,
+                DiagnosticEvent::new(DiagnosticLevel::Info, "other.source", "ignored")
+                    .field(DiagnosticField::correlation("correlation", 999)),
+            ),
+            record(
+                148,
+                DiagnosticEvent::new(DiagnosticLevel::Info, "core.send", "remote_echo_converged")
+                    .field(DiagnosticField::correlation("correlation", 41))
+                    .field(DiagnosticField::milliseconds(
+                        "elapsed_since_submission_ms",
+                        138,
+                    )),
+            ),
+        ],
+        dropped_records: 0,
+    };
+
+    let line = anchored_seed_stall_line("forward", 102, "timeout", &snapshot);
+    assert_eq!(
+        line,
+        "anchored_seed_send_stall batch=forward index=102 reason=timeout send_records=4 \
+         last_stage=remote_echo_converged last_outcome=none last_elapsed_ms=138 \
+         stalled_corr=42 stalled_stage=terminal_bound stalled_outcome=none \
+         stalled_elapsed_ms=1 last_corr_matches_stalled=0"
+    );
+    assert!(!line.contains("private-room"));
+
+    let matching_snapshot = DiagnosticSnapshot {
+        navigation: Default::default(),
+        records: vec![
+            record(
+                10,
+                DiagnosticEvent::new(DiagnosticLevel::Info, "core.send", "remote_echo_converged")
+                    .field(DiagnosticField::correlation("correlation", 41))
+                    .field(DiagnosticField::milliseconds(
+                        "elapsed_since_submission_ms",
+                        12,
+                    )),
+            ),
+            record(
+                20,
+                DiagnosticEvent::new(DiagnosticLevel::Info, "core.send", "sdk_terminal_observed")
+                    .field(DiagnosticField::correlation("correlation", 42))
+                    .field(DiagnosticField::token("outcome", "failed"))
+                    .field(DiagnosticField::milliseconds(
+                        "elapsed_since_submission_ms",
+                        25,
+                    )),
+            ),
+        ],
+        dropped_records: 0,
+    };
+    let matching_line = anchored_seed_stall_line("forward", 102, "timeout", &matching_snapshot);
+    assert_eq!(
+        matching_line,
+        "anchored_seed_send_stall batch=forward index=102 reason=timeout send_records=2 \
+         last_stage=sdk_terminal_observed last_outcome=failed last_elapsed_ms=25 \
+         stalled_corr=42 stalled_stage=sdk_terminal_observed stalled_outcome=failed \
+         stalled_elapsed_ms=25 last_corr_matches_stalled=1"
+    );
+}
+
+#[test]
+fn anchored_seed_stall_line_uses_none_placeholders_without_send_records() {
+    use koushi_diagnostics::{
+        DiagnosticEvent, DiagnosticField, DiagnosticLevel, DiagnosticRecord, DiagnosticSnapshot,
+    };
+
+    let empty = DiagnosticSnapshot {
+        navigation: Default::default(),
+        records: Vec::new(),
+        dropped_records: 0,
+    };
+    let expected = "anchored_seed_send_stall batch=forward index=0 reason=timeout send_records=0 \
+                    last_stage=none last_outcome=none last_elapsed_ms=0 \
+                    stalled_corr=0 stalled_stage=none stalled_outcome=none \
+                    stalled_elapsed_ms=0 last_corr_matches_stalled=none";
+    assert_eq!(
+        anchored_seed_stall_line("forward", 0, "timeout", &empty),
+        expected
+    );
+
+    let unrelated = DiagnosticSnapshot {
+        navigation: Default::default(),
+        records: vec![DiagnosticRecord {
+            timestamp_ms: 1,
+            event: DiagnosticEvent::new(DiagnosticLevel::Info, "core.sync", "committed_response")
+                .field(DiagnosticField::correlation("correlation", 99)),
+        }],
+        dropped_records: 0,
+    };
+    assert_eq!(
+        anchored_seed_stall_line("forward", 0, "timeout", &unrelated),
+        expected
+    );
 }
