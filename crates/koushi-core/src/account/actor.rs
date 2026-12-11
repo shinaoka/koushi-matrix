@@ -298,6 +298,11 @@ pub(crate) enum AccountMessage {
         show_room_and_member_changes: bool,
     },
     SyncImagePacks(Arc<koushi_state::ImagePacksState>),
+    ImagePackThumbnailFetched {
+        mxc_uri: String,
+        generation: u64,
+        thumbnail: AvatarThumbnailState,
+    },
     TimelineCommandWithComposerFormatting {
         command: TimelineCommand,
         formatting_options: koushi_state::ComposerFormattingOptions,
@@ -1576,6 +1581,7 @@ pub struct AccountActor {
     /// terminal for the current demand and retried once when the demanded
     /// resource set changes.
     pub(super) avatar_capacity_evicted: std::collections::HashSet<String>,
+    pub(super) image_pack_thumbnails: super::image_packs::ImagePackThumbnailPool,
 }
 
 impl AccountActor {
@@ -1840,6 +1846,7 @@ impl AccountActor {
             avatar_demand: None,
             own_avatar_mxc_uri: None,
             avatar_capacity_evicted: std::collections::HashSet::new(),
+            image_pack_thumbnails: super::image_packs::ImagePackThumbnailPool::default(),
         };
         crate::executor::spawn(actor.run());
         AccountActorHandle {
@@ -2164,6 +2171,14 @@ impl AccountActor {
                             .send(crate::timeline::TimelineMessage::SyncImagePacks(packs)),
                     )
                     .await;
+                }
+                AccountMessage::ImagePackThumbnailFetched {
+                    mxc_uri,
+                    generation,
+                    thumbnail,
+                } => {
+                    self.handle_image_pack_thumbnail_fetched(mxc_uri, generation, thumbnail)
+                        .await;
                 }
                 AccountMessage::TimelineCommandWithComposerFormatting {
                     command,

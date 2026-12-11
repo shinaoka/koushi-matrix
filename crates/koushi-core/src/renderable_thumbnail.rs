@@ -25,7 +25,7 @@ const MAX_AVATAR_THUMBNAIL_ENTRY_BYTES: usize = 256 * 1024;
 const MAX_LINK_PREVIEW_THUMBNAIL_BYTES: usize = 32 * 1024 * 1024;
 const MAX_LINK_PREVIEW_THUMBNAIL_ENTRY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_IMAGE_PACK_THUMBNAIL_BYTES: usize = 16 * 1024 * 1024;
-const MAX_IMAGE_PACK_THUMBNAIL_ENTRY_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_PACK_THUMBNAIL_ENTRY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_THUMBNAIL_LEASE_BYTES: usize = 96 * 1024 * 1024;
 
 /// Count-and-byte bounds for one cache kind.

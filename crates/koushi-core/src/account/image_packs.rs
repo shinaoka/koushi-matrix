@@ -1,32 +1,254 @@
 //! Custom emoji and sticker image packs (`im.ponies.user_emotes` + `m.image_pack`)
 //! ownership for `AccountActor` (#52).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::time::Duration;
 
 use koushi_protocol::command::{ImagePackImageSource, ImagePacksRequest};
 use koushi_protocol::event::{AccountEvent, CoreEvent};
 use koushi_protocol::failure::CoreFailure;
 use koushi_protocol::ids::{AccountKey, RequestId};
+use koushi_sdk::MatrixClientSession;
 use koushi_state::{
     AppAction, AvatarThumbnailFailureKind, AvatarThumbnailState, ImagePack, ImagePackImage,
     ImagePackImageInfo, ImagePackScope, ImagePackUsage, ImagePacksFailureKind, ImagePacksOperation,
     normalize_usage,
 };
-use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
-use matrix_sdk::ruma::{MxcUri, OwnedMxcUri, events::room::MediaSource as SdkMediaSource};
+use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
+use matrix_sdk::ruma::{
+    MxcUri, OwnedMxcUri, UInt,
+    api::{Metadata, client::authenticated_media},
+    events::room::MediaSource as SdkMediaSource,
+};
 
 use crate::renderable_thumbnail::{
-    RenderableThumbnailContent, RenderableThumbnailKind,
+    MAX_IMAGE_PACK_THUMBNAIL_ENTRY_BYTES, RenderableThumbnailContent, RenderableThumbnailKind,
     store_renderable_thumbnail_variant_for_account,
 };
 
-use super::actor::AccountActor;
+use super::actor::{AccountActor, AccountMessage};
 
 const IMAGE_PACK_THUMBNAIL_IDENTITY: &str = "pack-image";
+const IMAGE_PACK_THUMBNAIL_LONG_EDGE: u32 = 256;
+pub(super) const IMAGE_PACK_THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const IMAGE_PACK_THUMBNAIL_CONCURRENCY: usize = 6;
+pub(super) const IMAGE_PACK_THUMBNAIL_QUEUE_CAPACITY: usize = 256;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ImagePackThumbnailAdmission {
+    SpawnNow,
+    Queue,
+    RejectCapacity,
+}
+
+pub(super) fn image_pack_thumbnail_admission(
+    active_fetches: usize,
+    pending_len: usize,
+) -> ImagePackThumbnailAdmission {
+    if active_fetches < IMAGE_PACK_THUMBNAIL_CONCURRENCY {
+        ImagePackThumbnailAdmission::SpawnNow
+    } else if pending_len < IMAGE_PACK_THUMBNAIL_QUEUE_CAPACITY {
+        ImagePackThumbnailAdmission::Queue
+    } else {
+        ImagePackThumbnailAdmission::RejectCapacity
+    }
+}
+
+/// Bounded off-actor pool for image-pack / custom-emoji thumbnail downloads (#52).
+#[derive(Default)]
+pub(super) struct ImagePackThumbnailPool {
+    inflight: HashSet<String>,
+    pending: VecDeque<(String, u64)>,
+    active_fetches: usize,
+    tasks: tokio::task::JoinSet<()>,
+    generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ImagePackFetchError {
+    TooLarge,
+    Timeout,
+    HttpStatus,
+    Network,
+}
+
+fn build_media_url(
+    homeserver: &url::Url,
+    use_auth: bool,
+    server_name: &str,
+    media_id: &str,
+    thumbnail_long_edge: Option<u32>,
+) -> Option<url::Url> {
+    let mut url = homeserver.clone();
+    url.set_query(None);
+    url.set_fragment(None);
+    {
+        let mut segments = url.path_segments_mut().ok()?;
+        segments.clear();
+        if use_auth {
+            segments.extend(["_matrix", "client", "v1", "media"]);
+        } else {
+            segments.extend(["_matrix", "media", "v3"]);
+        }
+        segments.push(if thumbnail_long_edge.is_some() {
+            "thumbnail"
+        } else {
+            "download"
+        });
+        segments.push(server_name);
+        segments.push(media_id);
+    }
+    if let Some(edge) = thumbnail_long_edge {
+        let edge_str = edge.to_string();
+        url.query_pairs_mut()
+            .append_pair("width", &edge_str)
+            .append_pair("height", &edge_str)
+            .append_pair("method", "scale");
+    }
+    Some(url)
+}
+
+/// Stream media bytes over HTTP while enforcing both `timeout` and `max_bytes`
+/// before buffering the full response in memory (#52).
+pub(super) async fn fetch_bounded_media_url(
+    client: &matrix_sdk::Client,
+    url: url::Url,
+    max_bytes: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, ImagePackFetchError> {
+    let mut request = client.http_client().raw().get(url);
+    if let Some(token) = client.access_token() {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+
+    let fut = async move {
+        let mut response = request
+            .send()
+            .await
+            .map_err(|_| ImagePackFetchError::Network)?;
+        if !response.status().is_success() {
+            return Err(ImagePackFetchError::HttpStatus);
+        }
+        if let Some(content_length) = response.content_length()
+            && content_length > max_bytes as u64
+        {
+            return Err(ImagePackFetchError::TooLarge);
+        }
+
+        let initial_cap = response
+            .content_length()
+            .and_then(|len| usize::try_from(len).ok())
+            .map_or(0, |len| len.min(max_bytes));
+        let mut bytes = Vec::with_capacity(initial_cap);
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| ImagePackFetchError::Network)?
+        {
+            let Some(next_len) = bytes.len().checked_add(chunk.len()) else {
+                return Err(ImagePackFetchError::TooLarge);
+            };
+            if next_len > max_bytes {
+                return Err(ImagePackFetchError::TooLarge);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    };
+
+    match crate::executor::timeout(timeout, fut).await {
+        Ok(result) => result,
+        Err(_) => Err(ImagePackFetchError::Timeout),
+    }
+}
+
+/// Download an image-pack thumbnail with thumbnail-first fallback, bounded
+/// streaming byte cap, and per-request timeout (#52).
+pub(super) async fn download_image_pack_thumbnail_bytes(
+    session: &MatrixClientSession,
+    mxc_uri: &str,
+    max_bytes: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, AvatarThumbnailFailureKind> {
+    let mxc = <&MxcUri>::from(mxc_uri);
+    if !mxc.is_valid() {
+        return Err(AvatarThumbnailFailureKind::Unsupported);
+    }
+    let (server_name, media_id) = mxc
+        .parts()
+        .map_err(|_| AvatarThumbnailFailureKind::Unsupported)?;
+    let uri: OwnedMxcUri = mxc.to_owned();
+    let client = session.client();
+
+    let edge = UInt::try_from(u64::from(IMAGE_PACK_THUMBNAIL_LONG_EDGE))
+        .expect("image pack thumbnail long edge fits UInt");
+    let thumb_request = MediaRequestParameters {
+        source: SdkMediaSource::Plain(uri.clone()),
+        format: MediaFormat::Thumbnail(MediaThumbnailSettings::new(edge, edge)),
+    };
+    if let Ok(Some(cached)) = client
+        .media()
+        .get_cached_media_content(&thumb_request)
+        .await
+        && cached.len() <= max_bytes
+    {
+        return Ok(cached);
+    }
+    let file_request = MediaRequestParameters {
+        source: SdkMediaSource::Plain(uri),
+        format: MediaFormat::File,
+    };
+    if let Ok(Some(cached)) = client.media().get_cached_media_content(&file_request).await
+        && cached.len() <= max_bytes
+    {
+        return Ok(cached);
+    }
+
+    let use_auth = match crate::executor::timeout(timeout, client.supported_versions()).await {
+        Ok(Ok(versions)) => {
+            authenticated_media::get_content::v1::Request::PATH_BUILDER.is_supported(&versions)
+        }
+        _ => false,
+    };
+    let homeserver = client.homeserver();
+
+    let thumb_url = build_media_url(
+        &homeserver,
+        use_auth,
+        server_name.as_str(),
+        media_id,
+        Some(IMAGE_PACK_THUMBNAIL_LONG_EDGE),
+    )
+    .ok_or(AvatarThumbnailFailureKind::Unsupported)?;
+
+    match fetch_bounded_media_url(&client, thumb_url, max_bytes, timeout).await {
+        Ok(bytes) => return Ok(bytes),
+        Err(ImagePackFetchError::TooLarge) => {
+            return Err(AvatarThumbnailFailureKind::Unsupported);
+        }
+        Err(
+            ImagePackFetchError::HttpStatus
+            | ImagePackFetchError::Network
+            | ImagePackFetchError::Timeout,
+        ) => {}
+    }
+
+    let file_url = build_media_url(&homeserver, use_auth, server_name.as_str(), media_id, None)
+        .ok_or(AvatarThumbnailFailureKind::Unsupported)?;
+    match fetch_bounded_media_url(&client, file_url, max_bytes, timeout).await {
+        Ok(bytes) => Ok(bytes),
+        Err(ImagePackFetchError::TooLarge) => Err(AvatarThumbnailFailureKind::Unsupported),
+        Err(
+            ImagePackFetchError::HttpStatus
+            | ImagePackFetchError::Network
+            | ImagePackFetchError::Timeout,
+        ) => Err(AvatarThumbnailFailureKind::Network),
+    }
+}
 
 impl AccountActor {
     pub(super) async fn handle_image_packs(
-        &self,
+        &mut self,
         request_id: RequestId,
         request: ImagePacksRequest,
     ) {
@@ -570,11 +792,16 @@ impl AccountActor {
         }));
     }
 
-    async fn handle_download_image_pack_thumbnail(&self, request_id: RequestId, mxc_uri: String) {
-        let Some(session) = &self.session else {
+    async fn handle_download_image_pack_thumbnail(
+        &mut self,
+        request_id: RequestId,
+        mxc_uri: String,
+    ) {
+        self.reap_image_pack_thumbnail_tasks();
+        if self.session.is_none() {
             self.emit_failure(request_id, CoreFailure::SessionRequired);
             return;
-        };
+        }
 
         let mxc = <&MxcUri>::from(mxc_uri.as_str());
         if !mxc.is_valid() {
@@ -588,51 +815,130 @@ impl AccountActor {
             .await;
             return;
         }
-        let uri: OwnedMxcUri = mxc.to_owned();
-        let bytes = match session
-            .client()
-            .media()
-            .get_media_content(
-                &MediaRequestParameters {
-                    source: SdkMediaSource::Plain(uri),
-                    format: MediaFormat::File,
-                },
-                true,
-            )
-            .await
-        {
-            Ok(bytes) => bytes,
-            Err(_) => {
+
+        // Single-flight dedup across active + queued URIs.
+        if self.image_pack_thumbnails.inflight.contains(&mxc_uri) {
+            return;
+        }
+
+        match image_pack_thumbnail_admission(
+            self.image_pack_thumbnails.active_fetches,
+            self.image_pack_thumbnails.pending.len(),
+        ) {
+            ImagePackThumbnailAdmission::SpawnNow => {
+                self.image_pack_thumbnails.inflight.insert(mxc_uri.clone());
+                self.spawn_image_pack_thumbnail_fetch(mxc_uri, request_id.sequence);
+            }
+            ImagePackThumbnailAdmission::Queue => {
+                self.image_pack_thumbnails.inflight.insert(mxc_uri.clone());
+                self.image_pack_thumbnails
+                    .pending
+                    .push_back((mxc_uri, request_id.sequence));
+            }
+            ImagePackThumbnailAdmission::RejectCapacity => {
                 self.send_actions(vec![AppAction::ImagePackThumbnailUpdated {
                     mxc_uri,
                     thumbnail: AvatarThumbnailState::Failed {
                         request_id: request_id.sequence,
-                        kind: AvatarThumbnailFailureKind::Network,
+                        kind: AvatarThumbnailFailureKind::Capacity,
                     },
                 }])
                 .await;
-                return;
             }
-        };
+        }
+    }
 
-        let thumbnail = match store_renderable_thumbnail_variant_for_account(
-            RenderableThumbnailKind::ImagePack,
-            session.info.user_id.as_str(),
-            &mxc_uri,
-            IMAGE_PACK_THUMBNAIL_IDENTITY,
-            RenderableThumbnailContent::from_bytes(bytes),
-        ) {
-            Ok(stored) => stored,
-            Err(_) => AvatarThumbnailState::Failed {
-                request_id: request_id.sequence,
-                kind: AvatarThumbnailFailureKind::Unsupported,
-            },
+    fn spawn_image_pack_thumbnail_fetch(&mut self, mxc_uri: String, request_sequence: u64) {
+        let Some(session) = self.session.clone() else {
+            self.image_pack_thumbnails.inflight.remove(&mxc_uri);
+            return;
         };
+        self.image_pack_thumbnails.active_fetches += 1;
+        let generation = self.image_pack_thumbnails.generation;
+        let account_work = self.account_work.clone();
+        let tx = self.self_tx.clone();
+        self.image_pack_thumbnails.tasks.spawn(async move {
+            let _work_permit = account_work
+                .acquire(crate::account_work::AccountWorkKind::MediaPrefetch)
+                .await;
+            let thumbnail = match download_image_pack_thumbnail_bytes(
+                &session,
+                &mxc_uri,
+                MAX_IMAGE_PACK_THUMBNAIL_ENTRY_BYTES,
+                IMAGE_PACK_THUMBNAIL_TIMEOUT,
+            )
+            .await
+            {
+                Ok(bytes) => match store_renderable_thumbnail_variant_for_account(
+                    RenderableThumbnailKind::ImagePack,
+                    session.info.user_id.as_str(),
+                    &mxc_uri,
+                    IMAGE_PACK_THUMBNAIL_IDENTITY,
+                    RenderableThumbnailContent::from_bytes(bytes),
+                ) {
+                    Ok(stored) => stored,
+                    Err(_) => AvatarThumbnailState::Failed {
+                        request_id: request_sequence,
+                        kind: AvatarThumbnailFailureKind::Unsupported,
+                    },
+                },
+                Err(kind) => AvatarThumbnailState::Failed {
+                    request_id: request_sequence,
+                    kind,
+                },
+            };
+            let _ = tx
+                .send(AccountMessage::ImagePackThumbnailFetched {
+                    mxc_uri,
+                    generation,
+                    thumbnail,
+                })
+                .await;
+        });
+    }
+
+    pub(super) async fn handle_image_pack_thumbnail_fetched(
+        &mut self,
+        mxc_uri: String,
+        generation: u64,
+        thumbnail: AvatarThumbnailState,
+    ) {
+        self.reap_image_pack_thumbnail_tasks();
+        if generation != self.image_pack_thumbnails.generation {
+            return;
+        }
+        self.image_pack_thumbnails.active_fetches =
+            self.image_pack_thumbnails.active_fetches.saturating_sub(1);
+        self.image_pack_thumbnails.inflight.remove(&mxc_uri);
         self.send_actions(vec![AppAction::ImagePackThumbnailUpdated {
             mxc_uri,
             thumbnail,
         }])
         .await;
+        self.start_pending_image_pack_thumbnail_fetches();
+    }
+
+    fn start_pending_image_pack_thumbnail_fetches(&mut self) {
+        while self.image_pack_thumbnails.active_fetches < IMAGE_PACK_THUMBNAIL_CONCURRENCY {
+            let Some((mxc_uri, request_sequence)) = self.image_pack_thumbnails.pending.pop_front()
+            else {
+                return;
+            };
+            self.spawn_image_pack_thumbnail_fetch(mxc_uri, request_sequence);
+        }
+    }
+
+    fn reap_image_pack_thumbnail_tasks(&mut self) {
+        while self.image_pack_thumbnails.tasks.try_join_next().is_some() {}
+    }
+
+    pub(super) fn abort_image_pack_thumbnail_tasks(&mut self) {
+        self.image_pack_thumbnails.tasks = tokio::task::JoinSet::new();
+        self.image_pack_thumbnails.inflight.clear();
+        self.image_pack_thumbnails.pending.clear();
+        self.image_pack_thumbnails.active_fetches = 0;
+        self.image_pack_thumbnails.generation =
+            self.image_pack_thumbnails.generation.wrapping_add(1);
     }
 
     async fn succeed_mutation(

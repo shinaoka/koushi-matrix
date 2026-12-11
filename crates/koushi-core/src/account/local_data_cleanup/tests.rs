@@ -402,6 +402,7 @@ async fn reset_local_data_clears_current_account_persistence_and_signs_out_local
         )),
         direct_reaction_lane: Arc::new(tokio::sync::Mutex::new(())),
         avatar_capacity_evicted: std::collections::HashSet::new(),
+        image_pack_thumbnails: super::super::image_packs::ImagePackThumbnailPool::default(),
         session: None,
         session_key_id: Some(key_id.clone()),
         locked_session_record: None,

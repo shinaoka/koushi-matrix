@@ -227,6 +227,7 @@ impl AccountActor {
         self.cancel_identity_reset_handle().await;
         self.invalidate_account_hydration();
         self.abort_avatar_fetch_tasks();
+        self.abort_image_pack_thumbnail_tasks();
         self.pending_uia_operations.clear();
         self.pending_notification_email = None;
         self.provisional_persistable = None;
@@ -619,6 +620,7 @@ impl AccountActor {
         self.invalidate_account_hydration();
         self.record_lifecycle_probe("abort_attention_media_tasks");
         self.abort_avatar_fetch_tasks();
+        self.abort_image_pack_thumbnail_tasks();
     }
 }
 

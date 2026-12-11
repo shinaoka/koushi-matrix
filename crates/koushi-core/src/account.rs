@@ -26,6 +26,8 @@ mod contact_security_tests;
 mod direct_action_ledger;
 mod history_export;
 mod image_packs;
+#[cfg(test)]
+mod image_packs_tests;
 mod local_data_cleanup;
 mod own_sessions;
 mod profile;
