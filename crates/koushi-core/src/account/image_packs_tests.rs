@@ -1,16 +1,24 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use koushi_protocol::{
     command::{AccountCommand, ImagePackImageSource, ImagePacksRequest},
+    event::{AccountEvent, CoreEvent},
+    failure::CoreFailure,
     ids::{RequestId, RuntimeConnectionId},
 };
 use koushi_sdk::MatrixClientSession;
 use koushi_state::{
-    AppAction, AvatarThumbnailFailureKind, AvatarThumbnailState, ImagePackScope,
-    ImagePacksFailureKind, ImagePacksOperation, SessionAuthenticationMethod, SessionInfo,
+    AppAction, AvatarThumbnailFailureKind, AvatarThumbnailState, ImagePack, ImagePackImage,
+    ImagePackInfo, ImagePackScope, ImagePackUsage, ImagePacksFailureKind, ImagePacksOperation,
+    SessionAuthenticationMethod, SessionInfo,
 };
-use matrix_sdk::test_utils::mocks::MatrixMockServer;
+use matrix_sdk::{
+    ruma::{events::AnySyncStateEvent, room_id, serde::Raw},
+    test_utils::mocks::MatrixMockServer,
+};
+use matrix_sdk_test::JoinedRoomBuilder;
 use serde_json::json;
 use tempfile::tempdir;
 use wiremock::{
@@ -23,7 +31,8 @@ use super::{
     image_packs::{
         IMAGE_PACK_THUMBNAIL_CONCURRENCY, IMAGE_PACK_THUMBNAIL_QUEUE_CAPACITY, ImagePackFetchError,
         ImagePackThumbnailAdmission, download_image_pack_thumbnail_bytes, fetch_bounded_media_url,
-        image_pack_thumbnail_admission, validate_image_pack_thumbnail_bytes,
+        image_pack_thumbnail_admission, load_room_image_packs_with_timeout,
+        validate_image_pack_thumbnail_bytes,
     },
     test_support::{shutdown_and_ack, spawn_actor_with_dirs},
 };
@@ -578,4 +587,502 @@ async fn list_image_packs_runs_off_actor_without_stalling() {
     );
 
     shutdown_and_ack(&handle).await;
+}
+
+fn sample_room_pack(room_id: &str, state_key: &str, shortcode: &str) -> ImagePack {
+    let mut images = BTreeMap::new();
+    images.insert(
+        shortcode.to_owned(),
+        ImagePackImage {
+            url: format!("mxc://example.invalid/{shortcode}"),
+            body: Some(shortcode.to_owned()),
+            info: None,
+            usage: vec![ImagePackUsage::Emoticon],
+        },
+    );
+    ImagePack {
+        scope: ImagePackScope::Room {
+            room_id: room_id.to_owned(),
+            state_key: state_key.to_owned(),
+        },
+        pack: ImagePackInfo {
+            display_name: Some("Room Pack".to_owned()),
+            avatar_url: None,
+            attribution: None,
+            usage: vec![ImagePackUsage::Emoticon],
+        },
+        images,
+    }
+}
+
+#[tokio::test]
+async fn load_room_packs_drops_stale_generation_and_mismatched_user_completions() {
+    let server = MatrixMockServer::new().await;
+    server.mock_versions().ok().mount().await;
+
+    let data_dir = tempdir().expect("tempdir");
+    let (handle, mut action_rx, mut event_rx) =
+        spawn_actor_with_dirs(data_dir.path(), data_dir.path());
+    let first_session = mock_session(&server).await;
+    assert!(
+        handle
+            .install_residency_test_session(Arc::new(first_session))
+            .await
+    );
+    // Installing a second session stops the previous runtime and bumps the
+    // image-pack task pool generation from 0 to 1.
+    let second_session = mock_session(&server).await;
+    assert!(
+        handle
+            .install_residency_test_session(Arc::new(second_session))
+            .await
+    );
+
+    // Stale generation (0 != 1) must be dropped.
+    handle
+        .send(AccountMessage::ImagePacksRoomPacksCompleted {
+            request_id: RequestId {
+                connection_id: RuntimeConnectionId(1),
+                sequence: 40,
+            },
+            generation: 0,
+            user_id: "@alice:example.invalid".to_owned(),
+            room_id: "!stale-gen:example.invalid".to_owned(),
+            result: Ok(vec![sample_room_pack(
+                "!stale-gen:example.invalid",
+                "k1",
+                "old",
+            )]),
+        })
+        .await;
+
+    // Mismatched session user id at current generation must also be dropped.
+    handle
+        .send(AccountMessage::ImagePacksRoomPacksCompleted {
+            request_id: RequestId {
+                connection_id: RuntimeConnectionId(1),
+                sequence: 41,
+            },
+            generation: 1,
+            user_id: "@bob:example.invalid".to_owned(),
+            room_id: "!stale-user:example.invalid".to_owned(),
+            result: Ok(vec![sample_room_pack(
+                "!stale-user:example.invalid",
+                "k2",
+                "bob",
+            )]),
+        })
+        .await;
+
+    // Matching generation (1) and user id must be delivered.
+    let expected_pack = sample_room_pack("!current:example.invalid", "k3", "wave");
+    handle
+        .send(AccountMessage::ImagePacksRoomPacksCompleted {
+            request_id: RequestId {
+                connection_id: RuntimeConnectionId(1),
+                sequence: 42,
+            },
+            generation: 1,
+            user_id: "@alice:example.invalid".to_owned(),
+            room_id: "!current:example.invalid".to_owned(),
+            result: Ok(vec![expected_pack.clone()]),
+        })
+        .await;
+
+    let mut seen_rooms = Vec::new();
+    let delivered = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let actions = action_rx.recv().await.expect("action channel open");
+            for action in actions {
+                if let AppAction::ImagePackRoomUpdated { room_id, packs } = action {
+                    seen_rooms.push(room_id.clone());
+                    if room_id == "!current:example.invalid" {
+                        return packs;
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("current-generation room packs update in time");
+
+    assert_eq!(seen_rooms, vec!["!current:example.invalid".to_owned()]);
+    assert_eq!(delivered, vec![expected_pack]);
+
+    // Matching failure completion emits ImagePacksOperationFailed.
+    handle
+        .send(AccountMessage::ImagePacksRoomPacksCompleted {
+            request_id: RequestId {
+                connection_id: RuntimeConnectionId(1),
+                sequence: 43,
+            },
+            generation: 1,
+            user_id: "@alice:example.invalid".to_owned(),
+            room_id: "!failed:example.invalid".to_owned(),
+            result: Err(ImagePacksFailureKind::Network),
+        })
+        .await;
+
+    let mut seen_pack_events = Vec::new();
+    let failed_kind = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match event_rx.recv().await.expect("event channel open") {
+                CoreEvent::Account(AccountEvent::ImagePacksUpdated {
+                    request_id,
+                    account_pack,
+                    room_packs,
+                    ..
+                }) => {
+                    assert!(account_pack.is_none());
+                    seen_pack_events.push((
+                        request_id.sequence,
+                        room_packs.keys().cloned().collect::<Vec<_>>(),
+                    ));
+                }
+                CoreEvent::OperationFailed {
+                    request_id,
+                    failure: CoreFailure::ImagePacksOperationFailed { kind },
+                } if request_id.sequence == 43 => return kind,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("failure event in time");
+
+    assert_eq!(failed_kind, ImagePacksFailureKind::Network);
+    assert_eq!(
+        seen_pack_events,
+        vec![(42, vec!["!current:example.invalid".to_owned()])]
+    );
+
+    shutdown_and_ack(&handle).await;
+}
+
+#[tokio::test]
+async fn load_room_packs_uses_cached_room_state_without_remote_call() {
+    let server = MatrixMockServer::new().await;
+    server.mock_versions().ok().mount().await;
+
+    let client = server.client_builder().build().await;
+    let cached_room_id = room_id!("!cached-packs:example.invalid");
+    let raw_pack_event: Raw<AnySyncStateEvent> = serde_json::from_value(json!({
+        "type": "m.image_pack",
+        "state_key": "room-pack",
+        "event_id": "$pack1:example.invalid",
+        "sender": "@alice:example.invalid",
+        "origin_server_ts": 1_000_u64,
+        "content": {
+            "pack": {
+                "display_name": "Cached Room Pack",
+                "usage": ["emoticon"]
+            },
+            "images": {
+                "cached_wave": {
+                    "url": "mxc://example.invalid/cached_wave",
+                    "body": "Wave",
+                    "usage": ["emoticon"]
+                }
+            }
+        }
+    }))
+    .expect("valid raw state event");
+
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(cached_room_id).add_state_event(raw_pack_event),
+        )
+        .await;
+
+    // Remote `/rooms/{roomId}/state` must NOT be called when local synced state
+    // already holds image packs for the room.
+    Mock::given(method("GET"))
+        .and(path_regex("/rooms/.*/state$"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(server.server())
+        .await;
+
+    let session = MatrixClientSession::from_client_for_testing(
+        client,
+        SessionInfo {
+            homeserver: server.uri(),
+            user_id: "@alice:example.invalid".to_owned(),
+            device_id: "DEV1".to_owned(),
+            authentication_method: SessionAuthenticationMethod::Password,
+        },
+    );
+
+    let direct_packs = load_room_image_packs_with_timeout(
+        &session,
+        cached_room_id.as_str(),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("cached room packs load without remote fetch");
+    assert_eq!(direct_packs.len(), 1);
+    assert!(direct_packs[0].images.contains_key("cached_wave"));
+
+    let data_dir = tempdir().expect("tempdir");
+    let (handle, mut action_rx, _event_rx) =
+        spawn_actor_with_dirs(data_dir.path(), data_dir.path());
+    assert!(
+        handle
+            .install_residency_test_session(Arc::new(session))
+            .await
+    );
+
+    handle
+        .send(AccountMessage::Command(AccountCommand::ImagePacks {
+            request_id: RequestId {
+                connection_id: RuntimeConnectionId(1),
+                sequence: 50,
+            },
+            request: ImagePacksRequest::LoadRoomPacks {
+                room_id: cached_room_id.to_string(),
+            },
+        }))
+        .await;
+
+    let packs = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let actions = action_rx.recv().await.expect("action channel open");
+            for action in actions {
+                if let AppAction::ImagePackRoomUpdated { room_id, packs } = action
+                    && room_id == cached_room_id.as_str()
+                {
+                    return packs;
+                }
+            }
+        }
+    })
+    .await
+    .expect("cached room packs action in time");
+
+    assert_eq!(packs.len(), 1);
+    assert!(packs[0].images.contains_key("cached_wave"));
+
+    shutdown_and_ack(&handle).await;
+}
+
+#[tokio::test]
+async fn load_room_packs_timeout_maps_to_network_failure_kind() {
+    let server = MatrixMockServer::new().await;
+    server.mock_versions().ok().mount().await;
+    Mock::given(method("GET"))
+        .and(path_regex("/rooms/.*/state$"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(250))
+                .set_body_json(json!([])),
+        )
+        .mount(server.server())
+        .await;
+
+    let session = mock_session(&server).await;
+    let err = load_room_image_packs_with_timeout(
+        &session,
+        "!slow-timeout:example.invalid",
+        Duration::from_millis(40),
+    )
+    .await
+    .expect_err("stalled room packs load must time out");
+    assert_eq!(err, ImagePacksFailureKind::Network);
+}
+
+#[tokio::test]
+async fn load_room_packs_runs_off_actor_without_stalling_and_dedupes_inflight_room() {
+    let server = MatrixMockServer::new().await;
+    server.mock_versions().ok().mount().await;
+    Mock::given(method("GET"))
+        .and(path_regex("/rooms/.*/state$"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(300))
+                .set_body_json(json!([])),
+        )
+        .expect(1)
+        .mount(server.server())
+        .await;
+
+    let data_dir = tempdir().expect("tempdir");
+    let (handle, mut action_rx, _event_rx) =
+        spawn_actor_with_dirs(data_dir.path(), data_dir.path());
+    let session = mock_session(&server).await;
+    assert!(
+        handle
+            .install_residency_test_session(Arc::new(session))
+            .await
+    );
+
+    // Issue two concurrent LoadRoomPacks for the same room: single-flight dedup
+    // must collapse them to a single remote state request.
+    for seq in [60u64, 61u64] {
+        handle
+            .send(AccountMessage::Command(AccountCommand::ImagePacks {
+                request_id: RequestId {
+                    connection_id: RuntimeConnectionId(1),
+                    sequence: seq,
+                },
+                request: ImagePacksRequest::LoadRoomPacks {
+                    room_id: "!slow-dedup:example.invalid".to_owned(),
+                },
+            }))
+            .await;
+    }
+
+    // Immediately issue another command; AccountActor must reply promptly
+    // instead of waiting on the 300ms room-state request.
+    handle
+        .send(AccountMessage::Command(AccountCommand::ImagePacks {
+            request_id: RequestId {
+                connection_id: RuntimeConnectionId(1),
+                sequence: 62,
+            },
+            request: ImagePacksRequest::DownloadThumbnail {
+                mxc_uri: "https://not-mxc.invalid/bad".to_owned(),
+            },
+        }))
+        .await;
+
+    let mut saw_room_update = false;
+    let prompt_reply = tokio::time::timeout(Duration::from_millis(200), async {
+        loop {
+            let actions = action_rx.recv().await.expect("action channel open");
+            for action in actions {
+                match action {
+                    AppAction::ImagePackThumbnailUpdated { mxc_uri, thumbnail }
+                        if mxc_uri == "https://not-mxc.invalid/bad" =>
+                    {
+                        return thumbnail;
+                    }
+                    AppAction::ImagePackRoomUpdated { room_id, .. }
+                        if room_id == "!slow-dedup:example.invalid" =>
+                    {
+                        saw_room_update = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    })
+    .await
+    .expect("AccountActor must remain responsive while LoadRoomPacks is in flight");
+    assert_eq!(
+        prompt_reply,
+        AvatarThumbnailState::Failed {
+            request_id: 62,
+            kind: AvatarThumbnailFailureKind::Unsupported,
+        }
+    );
+
+    if !saw_room_update {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let actions = action_rx.recv().await.expect("action channel open");
+                if actions.into_iter().any(|action| {
+                    matches!(
+                        action,
+                        AppAction::ImagePackRoomUpdated { room_id, .. }
+                            if room_id == "!slow-dedup:example.invalid"
+                    )
+                }) {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("offloaded LoadRoomPacks completion in time");
+    }
+
+    shutdown_and_ack(&handle).await;
+}
+
+#[tokio::test]
+async fn download_image_pack_thumbnail_shares_single_deadline_and_skips_fallback_after_timeout() {
+    // 1. After a thumbnail timeout, do NOT fall back to the full-file endpoint.
+    let server = MatrixMockServer::new().await;
+    server.mock_versions().ok().mount().await;
+    let session = mock_session(&server).await;
+
+    Mock::given(method("GET"))
+        .and(path(
+            "/_matrix/client/v1/media/thumbnail/example.invalid/thumb_timeout",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(250))
+                .set_body_bytes(b"late-thumb".to_vec()),
+        )
+        .expect(1)
+        .mount(server.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/_matrix/client/v1/media/download/example.invalid/thumb_timeout",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"unexpected-full".to_vec()))
+        .expect(0)
+        .mount(server.server())
+        .await;
+
+    let err = download_image_pack_thumbnail_bytes(
+        &session,
+        "mxc://example.invalid/thumb_timeout",
+        1024,
+        Duration::from_millis(50),
+    )
+    .await
+    .expect_err("thumbnail timeout must fail without full-file fallback");
+    assert_eq!(err, AvatarThumbnailFailureKind::Network);
+
+    // 2. Single deadline is shared across supported_versions(), thumbnail fetch,
+    //    and full-file fallback (sequential steps exceeding the total budget fail
+    //    within the shared deadline instead of getting a fresh timeout each).
+    let slow_server = MatrixMockServer::new().await;
+    Mock::given(method("GET"))
+        .and(path("/_matrix/client/versions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(60))
+                .set_body_json(json!({ "versions": ["v1.11"] })),
+        )
+        .mount(slow_server.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/_matrix/client/v1/media/thumbnail/example.invalid/shared_budget",
+        ))
+        .respond_with(ResponseTemplate::new(404).set_delay(Duration::from_millis(40)))
+        .mount(slow_server.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/_matrix/client/v1/media/download/example.invalid/shared_budget",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(80))
+                .set_body_bytes(b"too-late-full".to_vec()),
+        )
+        .mount(slow_server.server())
+        .await;
+
+    let slow_session = mock_session(&slow_server).await;
+    let started = Instant::now();
+    let err = download_image_pack_thumbnail_bytes(
+        &slow_session,
+        "mxc://example.invalid/shared_budget",
+        1024,
+        Duration::from_millis(120),
+    )
+    .await
+    .expect_err("shared deadline must expire across versions + thumbnail + fallback");
+    assert_eq!(err, AvatarThumbnailFailureKind::Network);
+    assert!(
+        started.elapsed() < Duration::from_millis(220),
+        "elapsed {:?} should stay near the single 120ms deadline rather than multiplying per step",
+        started.elapsed()
+    );
 }

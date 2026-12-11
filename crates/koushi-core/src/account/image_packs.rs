@@ -35,6 +35,9 @@ pub(super) const IMAGE_PACK_THUMBNAIL_CONCURRENCY: usize = 6;
 pub(super) const IMAGE_PACK_THUMBNAIL_QUEUE_CAPACITY: usize = 256;
 const IMAGE_PACKS_LIST_TIMEOUT: Duration = Duration::from_secs(15);
 const IMAGE_PACKS_LIST_MAX_ROOMS: usize = 256;
+const IMAGE_PACKS_ROOM_LOAD_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const IMAGE_PACKS_ROOM_LOAD_CONCURRENCY: usize = 4;
+pub(super) const IMAGE_PACKS_ROOM_LOAD_QUEUE_CAPACITY: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ImagePackThumbnailAdmission {
@@ -60,12 +63,19 @@ pub(super) fn image_pack_thumbnail_admission(
 pub(super) type ImagePacksListResult =
     Result<(Option<ImagePack>, BTreeMap<String, Vec<ImagePack>>), ImagePacksFailureKind>;
 
-/// Bounded off-actor pool for image-pack / custom-emoji thumbnail downloads (#52).
+/// Result payload returned by background `ImagePacksRequest::LoadRoomPacks` tasks (#52).
+pub(super) type ImagePacksRoomPacksResult = Result<Vec<ImagePack>, ImagePacksFailureKind>;
+
+/// Bounded off-actor pool for image-pack / custom-emoji thumbnail downloads and
+/// background pack fetches (#52).
 #[derive(Default)]
 pub(super) struct ImagePackThumbnailPool {
     inflight: HashSet<String>,
     pending: VecDeque<(String, u64)>,
     active_fetches: usize,
+    room_packs_inflight: HashSet<String>,
+    room_packs_pending: VecDeque<(RequestId, String)>,
+    active_room_pack_loads: usize,
     tasks: tokio::task::JoinSet<()>,
     generation: u64,
 }
@@ -243,12 +253,25 @@ pub(super) async fn download_image_pack_thumbnail_bytes(
         return Ok(cached);
     }
 
-    let use_auth = match crate::executor::timeout(timeout, client.supported_versions()).await {
-        Ok(Ok(versions)) => {
-            authenticated_media::get_content::v1::Request::PATH_BUILDER.is_supported(&versions)
+    let deadline = crate::executor::Instant::now() + timeout;
+    let remaining_budget = || -> Result<Duration, AvatarThumbnailFailureKind> {
+        let remaining = deadline.saturating_duration_since(crate::executor::Instant::now());
+        if remaining.is_zero() {
+            Err(AvatarThumbnailFailureKind::Network)
+        } else {
+            Ok(remaining)
         }
-        _ => false,
     };
+
+    let versions_budget = remaining_budget()?;
+    let use_auth =
+        match crate::executor::timeout(versions_budget, client.supported_versions()).await {
+            Ok(Ok(versions)) => {
+                authenticated_media::get_content::v1::Request::PATH_BUILDER.is_supported(&versions)
+            }
+            Ok(Err(_)) => false,
+            Err(_) => return Err(AvatarThumbnailFailureKind::Network),
+        };
     let homeserver = client.homeserver();
 
     let thumb_url = build_media_url(
@@ -260,21 +283,22 @@ pub(super) async fn download_image_pack_thumbnail_bytes(
     )
     .ok_or(AvatarThumbnailFailureKind::Unsupported)?;
 
-    match fetch_bounded_media_url(&client, thumb_url, max_bytes, timeout).await {
+    let thumb_budget = remaining_budget()?;
+    match fetch_bounded_media_url(&client, thumb_url, max_bytes, thumb_budget).await {
         Ok(bytes) => return Ok(bytes),
         Err(ImagePackFetchError::TooLarge | ImagePackFetchError::UnsupportedContentType) => {
             return Err(AvatarThumbnailFailureKind::Unsupported);
         }
-        Err(
-            ImagePackFetchError::HttpStatus
-            | ImagePackFetchError::Network
-            | ImagePackFetchError::Timeout,
-        ) => {}
+        Err(ImagePackFetchError::Timeout) => {
+            return Err(AvatarThumbnailFailureKind::Network);
+        }
+        Err(ImagePackFetchError::HttpStatus | ImagePackFetchError::Network) => {}
     }
 
     let file_url = build_media_url(&homeserver, use_auth, server_name.as_str(), media_id, None)
         .ok_or(AvatarThumbnailFailureKind::Unsupported)?;
-    match fetch_bounded_media_url(&client, file_url, max_bytes, timeout).await {
+    let file_budget = remaining_budget()?;
+    match fetch_bounded_media_url(&client, file_url, max_bytes, file_budget).await {
         Ok(bytes) => Ok(bytes),
         Err(ImagePackFetchError::TooLarge | ImagePackFetchError::UnsupportedContentType) => {
             Err(AvatarThumbnailFailureKind::Unsupported)
@@ -284,6 +308,28 @@ pub(super) async fn download_image_pack_thumbnail_bytes(
             | ImagePackFetchError::Network
             | ImagePackFetchError::Timeout,
         ) => Err(AvatarThumbnailFailureKind::Network),
+    }
+}
+
+/// Read synced local room image packs first and only fall back to the remote
+/// `/rooms/{roomId}/state` endpoint when the cached set is empty, bounded by a
+/// single timeout (#52).
+pub(super) async fn load_room_image_packs_with_timeout(
+    session: &MatrixClientSession,
+    room_id: &str,
+    timeout: Duration,
+) -> ImagePacksRoomPacksResult {
+    match crate::executor::timeout(timeout, async {
+        let cached = koushi_sdk::get_cached_room_image_packs(session, room_id).await?;
+        if !cached.is_empty() {
+            return Ok(cached);
+        }
+        koushi_sdk::get_room_image_packs(session, room_id).await
+    })
+    .await
+    {
+        Ok(inner) => inner,
+        Err(_) => Err(ImagePacksFailureKind::Network),
     }
 }
 
@@ -298,7 +344,7 @@ impl AccountActor {
                 self.handle_image_packs_list(request_id, room_id).await;
             }
             ImagePacksRequest::LoadRoomPacks { room_id } => {
-                self.handle_load_room_packs(request_id, room_id).await;
+                self.handle_load_room_packs(request_id, room_id);
             }
             ImagePacksRequest::CreatePack {
                 scope,
@@ -455,13 +501,106 @@ impl AccountActor {
         }
     }
 
-    async fn handle_load_room_packs(&self, request_id: RequestId, room_id: String) {
-        let Some(session) = &self.session else {
+    fn handle_load_room_packs(&mut self, request_id: RequestId, room_id: String) {
+        self.reap_image_pack_thumbnail_tasks();
+        if self.session.is_none() {
+            self.emit_failure(request_id, CoreFailure::SessionRequired);
+            return;
+        }
+
+        // Single-flight dedup across active + queued room pack loads.
+        if self
+            .image_pack_thumbnails
+            .room_packs_inflight
+            .contains(&room_id)
+        {
+            return;
+        }
+
+        if self.image_pack_thumbnails.active_room_pack_loads < IMAGE_PACKS_ROOM_LOAD_CONCURRENCY {
+            self.image_pack_thumbnails
+                .room_packs_inflight
+                .insert(room_id.clone());
+            self.spawn_load_room_packs(request_id, room_id);
+        } else if self.image_pack_thumbnails.room_packs_pending.len()
+            < IMAGE_PACKS_ROOM_LOAD_QUEUE_CAPACITY
+        {
+            self.image_pack_thumbnails
+                .room_packs_inflight
+                .insert(room_id.clone());
+            self.image_pack_thumbnails
+                .room_packs_pending
+                .push_back((request_id, room_id));
+        } else {
+            self.emit_failure(
+                request_id,
+                CoreFailure::ImagePacksOperationFailed {
+                    kind: ImagePacksFailureKind::Network,
+                },
+            );
+        }
+    }
+
+    fn spawn_load_room_packs(&mut self, request_id: RequestId, room_id: String) {
+        let Some(session) = self.session.clone() else {
+            self.image_pack_thumbnails
+                .room_packs_inflight
+                .remove(&room_id);
             self.emit_failure(request_id, CoreFailure::SessionRequired);
             return;
         };
+        self.image_pack_thumbnails.active_room_pack_loads += 1;
+        let generation = self.image_pack_thumbnails.generation;
+        let user_id = session.info.user_id.clone();
+        let tx = self.self_tx.clone();
+        self.image_pack_thumbnails.tasks.spawn(async move {
+            let result = load_room_image_packs_with_timeout(
+                &session,
+                &room_id,
+                IMAGE_PACKS_ROOM_LOAD_TIMEOUT,
+            )
+            .await;
+            let _ = tx
+                .send(AccountMessage::ImagePacksRoomPacksCompleted {
+                    request_id,
+                    generation,
+                    user_id,
+                    room_id,
+                    result,
+                })
+                .await;
+        });
+    }
 
-        match koushi_sdk::get_room_image_packs(session, &room_id).await {
+    pub(super) async fn handle_image_packs_room_packs_completed(
+        &mut self,
+        request_id: RequestId,
+        generation: u64,
+        user_id: String,
+        room_id: String,
+        result: ImagePacksRoomPacksResult,
+    ) {
+        self.reap_image_pack_thumbnail_tasks();
+        if generation != self.image_pack_thumbnails.generation {
+            return;
+        }
+        self.image_pack_thumbnails.active_room_pack_loads = self
+            .image_pack_thumbnails
+            .active_room_pack_loads
+            .saturating_sub(1);
+        self.image_pack_thumbnails
+            .room_packs_inflight
+            .remove(&room_id);
+
+        let session_matches = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.info.user_id == user_id);
+        if !session_matches {
+            return;
+        }
+
+        match result {
             Ok(packs) => {
                 let mut room_packs = BTreeMap::new();
                 if !packs.is_empty() {
@@ -471,7 +610,7 @@ impl AccountActor {
                     .await;
                 self.emit(CoreEvent::Account(AccountEvent::ImagePacksUpdated {
                     request_id,
-                    account_key: AccountKey(session.info.user_id.clone()),
+                    account_key: AccountKey(user_id),
                     account_pack: None,
                     room_packs,
                 }));
@@ -482,6 +621,19 @@ impl AccountActor {
                     CoreFailure::ImagePacksOperationFailed { kind: failure_kind },
                 );
             }
+        }
+        self.start_pending_room_pack_loads();
+    }
+
+    fn start_pending_room_pack_loads(&mut self) {
+        while self.image_pack_thumbnails.active_room_pack_loads < IMAGE_PACKS_ROOM_LOAD_CONCURRENCY
+        {
+            let Some((request_id, room_id)) =
+                self.image_pack_thumbnails.room_packs_pending.pop_front()
+            else {
+                return;
+            };
+            self.spawn_load_room_packs(request_id, room_id);
         }
     }
 
@@ -1099,6 +1251,9 @@ impl AccountActor {
         self.image_pack_thumbnails.inflight.clear();
         self.image_pack_thumbnails.pending.clear();
         self.image_pack_thumbnails.active_fetches = 0;
+        self.image_pack_thumbnails.room_packs_inflight.clear();
+        self.image_pack_thumbnails.room_packs_pending.clear();
+        self.image_pack_thumbnails.active_room_pack_loads = 0;
         self.image_pack_thumbnails.generation =
             self.image_pack_thumbnails.generation.wrapping_add(1);
     }
