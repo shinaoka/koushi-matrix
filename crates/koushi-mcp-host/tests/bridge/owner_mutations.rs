@@ -1151,9 +1151,20 @@ async fn a_delegate_profile_gates_list_rooms_and_wait_for_mentions_to_owner_and_
         .as_str()
         .expect("cursor after skipped")
         .to_owned();
+    let seq_of = |cursor: &str| -> u64 {
+        cursor
+            .rsplit('.')
+            .next()
+            .and_then(|s| s.parse().ok())
+            .expect("numeric cursor seq")
+    };
     assert_ne!(
         after_skipped, after_inside,
-        "cursor must advance past skipped outside-gate mention: {empty}"
+        "cursor must advance past skipped $outside-a-2 row: {empty}"
+    );
+    assert!(
+        seq_of(&after_skipped) > seq_of(&after_inside),
+        "cursor seq must strictly increase past skipped row: {after_inside} -> {after_skipped}"
     );
     let still_empty = delegate_agent
         .call(
@@ -1373,6 +1384,7 @@ async fn profile_revoke_writes_a_tombstone_blocking_recreation_of_the_same_label
         .request("profile/revoke", json!({"profile_id": id.as_str()}))
         .await;
     assert_eq!(revoked["result"]["revoked"], true, "{revoked}");
+    assert_eq!(revoked["result"]["tombstone_written"], true, "{revoked}");
 
     // profile/list exposes the tombstone.
     let listed = conn.request("profile/list", json!({})).await;
@@ -1380,6 +1392,8 @@ async fn profile_revoke_writes_a_tombstone_blocking_recreation_of_the_same_label
         .as_array()
         .expect("tombstones array");
     assert_eq!(tombstones.len(), 1, "{listed}");
+    assert_eq!(listed["result"]["tombstones_total"], 1, "{listed}");
+    assert_eq!(listed["result"]["tombstones_truncated"], false, "{listed}");
     assert_eq!(tombstones[0]["label"], "job-tomb");
     assert_eq!(tombstones[0]["revoked_by"], "delegate");
 
@@ -1496,5 +1510,89 @@ async fn tombstone_blocks_recreation_when_label_has_trailing_control_or_zero_wid
             .await;
     }
 
+    world.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rotation_overlap_shares_one_rate_limit_budget() {
+    let world = World::standard().await;
+    world.broker.set_owner_clock_ms(3_000_000);
+    let created = world.enable().await;
+    let mut old_conn = dispatcher(&created).await;
+    for _ in 0..30 {
+        let reply = old_conn.request("status", json!({})).await;
+        assert!(reply.get("result").is_some(), "before rotate: {reply}");
+    }
+
+    let rotated = world
+        .broker
+        .rotate_owner_credential()
+        .await
+        .expect("rotate");
+    let mut new_conn = dispatcher(&rotated).await;
+
+    // During the 60 s overlap, old and new credentials share the remaining 30
+    // requests of the single 60 req/min budget (not 60 + 60 = 120).
+    world.broker.set_owner_clock_ms(3_010_000);
+    for _ in 0..15 {
+        let reply = old_conn.request("status", json!({})).await;
+        assert!(reply.get("result").is_some(), "old during overlap: {reply}");
+    }
+    for _ in 0..15 {
+        let reply = new_conn.request("status", json!({})).await;
+        assert!(reply.get("result").is_some(), "new during overlap: {reply}");
+    }
+    let over_new = new_conn.request("status", json!({})).await;
+    assert_eq!(reason(&over_new), "rate_limited", "{over_new}");
+    let over_old = old_conn.request("status", json!({})).await;
+    assert_eq!(reason(&over_old), "rate_limited", "{over_old}");
+    world.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn profile_revoke_reports_tombstone_write_failure_in_result_and_audit() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let world = World::standard().await;
+    let created = world.enable().await;
+    let mut conn = dispatcher(&created).await;
+    let made = conn
+        .request("profile/create", create_params("job-unwritable-tomb"))
+        .await;
+    assert!(made.get("result").is_some(), "{made}");
+    let id = profile_id(&made);
+
+    // Make `<data_dir>/mcp/owner` read-only so `scope.json` can still be read
+    // (`enabled_scope` succeeds) while `record_tombstone` cannot replace it,
+    // leaving `owner_dir` (and its audit file) writable.
+    let scope_dir = world.data.join("mcp").join("owner");
+    std::fs::set_permissions(&scope_dir, std::fs::Permissions::from_mode(0o500))
+        .expect("chmod scope_dir read-only");
+
+    let revoked = conn
+        .request("profile/revoke", json!({"profile_id": id.as_str()}))
+        .await;
+
+    // Restore permissions immediately so cleanup never fails even on panic.
+    std::fs::set_permissions(&scope_dir, std::fs::Permissions::from_mode(0o700))
+        .expect("restore scope_dir permissions");
+
+    assert_eq!(revoked["result"]["revoked"], true, "{revoked}");
+    assert_eq!(
+        revoked["result"]["tombstone_written"], false,
+        "partial tombstone failure must be reported in the reply: {revoked}"
+    );
+    assert!(
+        world.rows().is_empty(),
+        "emergency revoke still removed row"
+    );
+    assert!(
+        world
+            .mutation_audit()
+            .iter()
+            .any(|l| l["reason"] == "tombstone_unwritable" && l["outcome"] == "failed"),
+        "tombstone write failure must be audited: {:?}",
+        world.mutation_audit()
+    );
     world.shutdown().await;
 }

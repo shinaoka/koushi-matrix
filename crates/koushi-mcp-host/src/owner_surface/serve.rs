@@ -156,17 +156,19 @@ pub(super) enum RateOutcome {
     Refused { audit_now: bool },
 }
 
+/// Result of one rate-limit check, plus any expired foreign buckets that were
+/// reclaimed with an unaudited coalesced refusal run (`refused > 1`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct RateCheck {
     pub(super) outcome: RateOutcome,
-    /// Coalesced refusal runs (`count > 1`) drained from other credentials'
-    /// expired buckets so retired credentials neither leak memory nor lose
-    /// their summary audit line.
-    pub(super) expired_refusals: Vec<(String, u32)>,
+    pub(super) retired: Vec<(String, u32)>,
 }
 
 /// Per-credential sliding-window rate limiter shared across all owner-socket
-/// connections (#2191).
+/// connections (#2191). During a rotation overlap, `on_rotate` carries the
+/// active window onto the new credential id and `credential_budget_key_at` maps
+/// both ids to that bucket so old and new credentials share one 60 req/min
+/// budget.
 pub(super) struct RateLimiter {
     buckets: Mutex<HashMap<String, Rate>>,
 }
@@ -180,9 +182,10 @@ impl RateLimiter {
 
     pub(super) fn check(&self, credential_id: &str, now: Instant) -> RateCheck {
         let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut expired_refusals = Vec::new();
-        // Drop idle expired buckets from rotated credentials so memory stays
-        // bounded, flushing any coalesced refusal run (> 1) to be audited.
+        let mut retired = Vec::new();
+        // Reclaim expired foreign buckets (including any left behind after a
+        // refusal run) so memory stays bounded and their coalesced summary is
+        // still audited.
         buckets.retain(|id, rate| {
             if id == credential_id {
                 return true;
@@ -190,19 +193,102 @@ impl RateLimiter {
             rate.evict(now);
             if rate.stamps.is_empty() {
                 if rate.refused > 1 {
-                    expired_refusals.push((id.clone(), rate.refused));
+                    retired.push((id.clone(), rate.refused));
                 }
-                return false;
+                false
+            } else {
+                true
             }
-            true
         });
         let outcome = buckets
             .entry(credential_id.to_owned())
             .or_insert_with(Rate::new)
             .check(now);
-        RateCheck {
-            outcome,
-            expired_refusals,
+        RateCheck { outcome, retired }
+    }
+
+    /// Transfers an active bucket from `old_id` to `new_id` on rotation so the
+    /// 60 s overlap window shares one 60 req/min budget. If `old_id`'s stamps
+    /// have already expired, drops it and returns any pending coalesced refusal
+    /// summary (`refused > 1`) for auditing.
+    pub(super) fn on_rotate(
+        &self,
+        old_id: &str,
+        new_id: &str,
+        now: Instant,
+    ) -> Option<(String, u32)> {
+        if old_id == new_id {
+            return None;
+        }
+        let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut old = buckets.remove(old_id)?;
+        old.evict(now);
+        if old.stamps.is_empty() {
+            return (old.refused > 1).then(|| (old_id.to_owned(), old.refused));
+        }
+        match buckets.get_mut(new_id) {
+            Some(target) => {
+                target.evict(now);
+                let mut merged: Vec<Instant> = target.stamps.drain(..).chain(old.stamps).collect();
+                merged.sort_unstable();
+                target.stamps = merged.into();
+                target.refused = target.refused.saturating_add(old.refused);
+            }
+            None => {
+                buckets.insert(new_id.to_owned(), old);
+            }
+        }
+        None
+    }
+
+    /// Reclaims any bucket whose window has expired and returns pending
+    /// coalesced refusal summaries (`refused > 1`) for auditing.
+    pub(super) fn reap_expired(&self, now: Instant) -> Vec<(String, u32)> {
+        let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut retired = Vec::new();
+        buckets.retain(|id, rate| {
+            rate.evict(now);
+            if rate.stamps.is_empty() {
+                if rate.refused > 1 {
+                    retired.push((id.clone(), rate.refused));
+                }
+                false
+            } else {
+                true
+            }
+        });
+        retired
+    }
+
+    #[cfg(test)]
+    pub(super) fn bucket_count(&self) -> usize {
+        self.buckets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+}
+
+/// Builds a coalesced `rate_limited` audit summary line for a retired bucket.
+pub(super) fn retired_refusal_line(credential_id: String, coalesced: u32) -> Line {
+    let caller = Caller {
+        credential_id: Some(credential_id),
+        ..Caller::default()
+    };
+    let mut summary = refused(&caller, "request", "rate_limited");
+    summary.detail = Some(serde_json::json!({"coalesced": coalesced}));
+    summary
+}
+
+/// Records coalesced refusal summaries for buckets retired outside a request
+/// handler (e.g. rotation or orphan sweep).
+pub(super) fn audit_retired_refusals(audit: &Audit, retired: Vec<(String, u32)>) {
+    for (credential_id, coalesced) in retired {
+        if audit
+            .record(&retired_refusal_line(credential_id, coalesced))
+            .is_err()
+        {
+            super::record("audit_unavailable");
         }
     }
 }
@@ -418,20 +504,23 @@ async fn connection(
         };
         // A rotated credential stays valid for its 60 s overlap window (#2191),
         // then ends the connection: the first request after expiry is refused
-        // once with `credential_rotated`, and the connection closes.
+        // once with `credential_rotated`, and the connection closes. Both the
+        // previous and current credentials map to the same current budget key
+        // during the overlap so they share one 60 req/min budget.
         let now_ms = ctx.ops.broker.owner_now_ms();
-        let still_valid = {
+        let budget_key = {
             let owner_dir = ctx.owner_dir.clone();
             let credential_id = caller.credential_id.clone();
             tokio::task::spawn_blocking(move || {
                 credential_id
                     .as_deref()
-                    .is_some_and(|id| store::is_credential_valid_at(&owner_dir, id, now_ms))
+                    .and_then(|id| store::credential_budget_key_at(&owner_dir, id, now_ms))
             })
             .await
-            .unwrap_or(false)
+            .ok()
+            .flatten()
         };
-        if !still_valid {
+        let Some(budget_key) = budget_key else {
             audit(&ctx, refused(&caller, "request", "credential_rotated")).await;
             send(
                 &mut writer,
@@ -443,21 +532,12 @@ async fn connection(
             )
             .await;
             return;
+        };
+        let checked = ctx.rates.check(&budget_key, Instant::now());
+        for (retired_id, coalesced) in checked.retired {
+            audit(&ctx, retired_refusal_line(retired_id, coalesced)).await;
         }
-        let cred_id = caller.credential_id.as_deref().unwrap_or_default();
-        let rate_check = ctx.rates.check(cred_id, Instant::now());
-        for (expired_cred_id, coalesced) in rate_check.expired_refusals {
-            let retired_caller = Caller {
-                uid: None,
-                gid: None,
-                pid: None,
-                credential_id: Some(expired_cred_id),
-            };
-            let mut summary = refused(&retired_caller, "request", "rate_limited");
-            summary.detail = Some(serde_json::json!({"coalesced": coalesced}));
-            audit(&ctx, summary).await;
-        }
-        match rate_check.outcome {
+        match checked.outcome {
             RateOutcome::Refused { audit_now } => {
                 // One line for the run, not one per refused request.
                 if audit_now {

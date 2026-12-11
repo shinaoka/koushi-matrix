@@ -170,13 +170,16 @@ impl ConsentBroker {
     }
 
     /// Replaces the delegate credential (owner path) with a 60 s overlap window
-    /// (#2191): a new id and secret are written atomically to the `0600` file,
-    /// while the previous verifier stays valid for 60 s so a dispatcher
-    /// mid-request or re-reading the secret file is not cut off. Once the 60 s
-    /// overlap elapses, new hellos on the old secret are refused and live
-    /// connections on it close at their next request with `credential_rotated`.
-    /// The profiles it created stay (ownership is `created_by`, not a
-    /// credential id). Audited before and after.
+    /// (#2191): `delegate.json` is updated first (via atomic rename) with the
+    /// new verifier and the previous verifier kept valid for 60 s, then
+    /// `delegate.secret` is replaced (via atomic rename) so a dispatcher
+    /// mid-request or re-reading the secret file is not cut off and cannot read
+    /// a new secret before its verifier exists. During the 60 s overlap both
+    /// credentials share one 60 req/min budget. Once the 60 s overlap elapses,
+    /// new hellos on the old secret are refused and live connections on it
+    /// close at their next request with `credential_rotated`. The profiles it
+    /// created stay (ownership is `created_by`, not a credential id). Audited
+    /// before and after.
     pub async fn rotate_owner_credential(&self) -> Result<CreatedOwnerSurface, OwnerSurfaceError> {
         let _writer = self.owner_writer().await;
         let data_dir = self.data_dir().to_owned();
@@ -194,7 +197,7 @@ impl ConsentBroker {
         };
         let owner_dir = scope.owner_dir.clone();
         let dir = owner_dir.clone();
-        tokio::task::spawn_blocking(
+        let (old_id, new_id) = tokio::task::spawn_blocking(
             move || -> Result<(Option<String>, String), OwnerSurfaceError> {
                 let audit = Audit::new(&dir);
                 audit
@@ -220,12 +223,18 @@ impl ConsentBroker {
             },
         )
         .await
-        .map_err(|_| OwnerSurfaceError::Io)?
-        .map(|(_, new)| CreatedOwnerSurface {
-            credential_id: new,
+        .map_err(|_| OwnerSurfaceError::Io)??;
+        let surface = self.owner_surface();
+        if let (Some(surface), Some(old_id)) = (surface.as_ref(), old_id.as_deref()) {
+            surface
+                .on_credential_rotated(old_id, &new_id, &owner_dir)
+                .await;
+        }
+        Ok(CreatedOwnerSurface {
+            credential_id: new_id,
             secret_path: store::secret_path(&owner_dir),
             socket_path: owner_dir.join(store::SOCKET_NAME),
-            listening: self.owner_surface().is_some(),
+            listening: surface.is_some(),
         })
     }
 

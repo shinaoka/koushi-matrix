@@ -341,27 +341,37 @@ pub(crate) fn current_id(owner_dir: &Path) -> Option<String> {
     load_credential(owner_dir).map(|file| file.credential_id)
 }
 
-/// Whether `id` is still accepted at `now_ms`: either the current credential or
-/// the immediately-previous one inside its 60 s overlap window (#2191).
-pub(crate) fn is_credential_valid_at(owner_dir: &Path, id: &str, now_ms: u64) -> bool {
-    let Some(file) = load_credential(owner_dir) else {
-        return false;
-    };
+/// Validates `id` at `now_ms` and returns the canonical rate-limit budget key
+/// (the current credential id) when accepted: either `id` is the current
+/// credential or the immediately-previous one inside its 60 s overlap window
+/// (#2191). Mapping both to the current id ensures the old and new credentials
+/// share one 60 requests/minute budget during the overlap.
+pub(crate) fn credential_budget_key_at(owner_dir: &Path, id: &str, now_ms: u64) -> Option<String> {
+    let file = load_credential(owner_dir)?;
     let cur = endpoint::constant_time_eq(file.credential_id.as_bytes(), id.as_bytes());
     let prev = file.previous.as_ref().is_some_and(|previous| {
         now_ms < previous.expires_at_ms
             && endpoint::constant_time_eq(previous.credential_id.as_bytes(), id.as_bytes())
     });
-    cur || prev
+    (cur || prev).then_some(file.credential_id)
 }
 
-/// Replaces the credential (owner path) with an overlap window (#2191): writes
-/// `delegate.json` first (with the new current verifier and the previous
-/// verifier valid until `now_ms + overlap_ms`), then atomically replaces the
-/// `0600` secret file. Writing `delegate.json` first ensures the old secret in
-/// `delegate.secret` remains valid as `previous` across the pair of renames
-/// and a dispatcher never reads a secret whose verifier is not yet on disk.
-/// Returns `(old_id, new_id)`.
+/// Whether `id` is still accepted at `now_ms`: either the current credential or
+/// the immediately-previous one inside its 60 s overlap window (#2191).
+#[cfg(test)]
+pub(crate) fn is_credential_valid_at(owner_dir: &Path, id: &str, now_ms: u64) -> bool {
+    credential_budget_key_at(owner_dir, id, now_ms).is_some()
+}
+
+/// Replaces the credential (owner path) with an overlap window (#2191):
+/// `delegate.json` is written first (via atomic rename) with the new verifier
+/// as current and the previous verifier retained until `now_ms + overlap_ms`,
+/// then `delegate.secret` is replaced (via atomic rename). Writing the verifier
+/// file first closes the crash/read window: a dispatcher reading `delegate.secret`
+/// between the two writes still gets the old secret (valid via `previous`), and
+/// can never observe a new secret whose verifier is not yet on disk. If writing
+/// `delegate.secret` fails, `delegate.json` is rolled back on a best-effort
+/// basis. Returns `(old_id, new_id)`.
 pub(crate) fn rotate_credential_at(
     owner_dir: &Path,
     now_ms: u64,
@@ -384,11 +394,15 @@ pub(crate) fn rotate_credential_at(
         previous,
     };
     write_credential_file(owner_dir, &row)?;
-    // Atomically replace the secret file (`write_private` creates 0600 and persists).
-    write_private(
+    if let Err(error) = write_private(
         &secret_path(owner_dir),
         format!("{new_secret}\n").as_bytes(),
-    )?;
+    ) {
+        if let Some(prev) = old.as_ref() {
+            let _ = write_credential_file(owner_dir, prev);
+        }
+        return Err(error);
+    }
     Ok((old.map(|prev| prev.credential_id), new_id))
 }
 

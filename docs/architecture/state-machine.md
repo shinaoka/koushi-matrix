@@ -8027,10 +8027,13 @@ A canonical delegate profile label, for `profile/create`, is `clear` or
 | tombstoned | `release_owner_slot` or re-enable of the owner surface | tombstoned |
 | tombstoned | `ConsentBroker::clear_owner_tombstone` (owner-only host API, audited as `owner/clear_tombstone`) | clear |
 
-Guards: tombstones are read and written under the broker's writer lock. A
-dispatcher cannot clear a tombstone over `owner.sock` (`not_in_owner_surface`),
-and tombstones do not expire silently. A revoke whose tombstone cannot be
-written still revokes (the emergency action) and reports.
+Guards: tombstones are read and written under the broker's writer lock using one
+idempotent canonical-label function (`profiles::canonical_label`). A dispatcher
+cannot clear a tombstone over `owner.sock` (`not_in_owner_surface`), and
+tombstones do not expire silently. A revoke whose tombstone cannot be written
+still revokes (the emergency action), records a diagnostic and a
+`tombstone_unwritable` audit line, and reports `tombstone_written: false` in the
+reply.
 
 ## Wake-feed row and subscription lifecycle (#2125)
 

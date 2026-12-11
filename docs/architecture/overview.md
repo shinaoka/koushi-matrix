@@ -3053,10 +3053,11 @@ questions and, since stage 3, five mutations. It is **off by default**.
 - **A closed request set of seven.** `status` (enabled, the pool with the rooms
   each pool account is joined to, the templates; nothing secret), `profile/list`
   (only rows whose `created_by` is `delegate`, with senders, rooms with a
-  `joined` flag, the held slots, and up to 64 most-recent revocation tombstones
-  plus `tombstones_total`), and the five mutations below. Any other well-formed
-  method is refused as `not_in_owner_surface`; a field a request does not list
-  (a grant, a path, an account, a budget) is `unknown_field`.
+  `joined` flag, the held slots, and up to 64 newest revocation tombstones with
+  `tombstones_total` and `tombstones_truncated`), and the five mutations below.
+  Any other well-formed method is refused as `not_in_owner_surface`; a field a
+  request does not list (a grant, a path, an account, a budget) is
+  `unknown_field`.
 - **The mutations** (`owner_surface/mutate.rs`): `profile/create`,
   `profile/set_senders`, `profile/set_rooms`, `profile/set_wake`,
   `profile/revoke`. Each is checked against `scope.json` and the live account
@@ -3115,22 +3116,24 @@ questions and, since stage 3, five mutations. It is **off by default**.
   through `ConsentBroker::clear_owner_tombstone` (audited as
   `owner/clear_tombstone`, never exposed on `owner.sock` or agent IPC; or by
   stopping Koushi and removing the entry from `scope.json`).
-- **Rotation.** `ConsentBroker::rotate_owner_credential` replaces the current
-  credential id and secret while retaining the previous verifier for a **60 s
-  overlap window** (#2191), so a dispatcher mid-request or re-reading
-  `delegate.secret` is not cut off. During those 60 s both existing live
-  connections and new hellos on the previous credential continue to succeed;
-  once 60 s elapse, the old verifier expires, new hellos on it are refused, and
-  live connections on it are refused at their next request with
-  `credential_rotated` and closed. The profiles stay.
+- **Rotation.** `ConsentBroker::rotate_owner_credential` updates `delegate.json`
+  first (via atomic rename) with the new verifier and the previous verifier
+  retained for a **60 s overlap window** (#2191), then replaces
+  `delegate.secret` (via atomic rename), so a dispatcher mid-request or
+  re-reading `delegate.secret` is not cut off and cannot observe a new secret
+  before its verifier is on disk. During those 60 s both existing live
+  connections and new hellos on the previous credential continue to succeed and
+  share one 60 requests/minute budget with the new credential; once 60 s elapse,
+  the old verifier expires, new hellos on it are refused, and live connections on
+  it are refused at their next request with `credential_rotated` and closed. The
+  profiles stay.
 - **Rate.** At most 60 requests in any sliding minute **per credential** (keyed
-  on `credential_id` across all connections, #2191), so extra connections do not
-  multiply the budget; the next is `rate_limited` (code `busy`). During the 60 s
-  rotation overlap window, the previous and new `credential_id` values each have
-  their own 60 requests/minute bucket (an effective combined ceiling of 120
-  requests during that overlap minute). A run of
-  refusals is one audit line, and reads and refusals live in `audit.jsonl`, so
-  no number of `status` calls moves a mutation out of `audit-mutations.jsonl`.
+  on the active credential lineage across all connections and shared across the
+  60 s rotation overlap, #2191), so extra connections or rotations do not
+  multiply the budget; the next is `rate_limited` (code `busy`). A run of
+  refusals is one audit line (with expired retired buckets flushed and audited),
+  and reads and refusals live in `audit.jsonl`, so no number of `status` calls
+  moves a mutation out of `audit-mutations.jsonl`.
 - **Audit.** Every request, granted or refused, and every handshake outcome is
   one JSON line (time, credential id, peer uid/gid/pid, method, outcome, reason)
   in `<owner_dir>/audit.jsonl`; the owner's enable, disable, rotate, hold and

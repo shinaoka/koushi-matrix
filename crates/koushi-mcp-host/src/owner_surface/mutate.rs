@@ -171,10 +171,10 @@ impl Journal {
         }
     }
 
-    /// Records a supplementary failure line (for example, an unwritable
-    /// tombstone during an emergency revoke) without failing the caller.
-    async fn note_failure(&self, reason: &'static str) {
-        if !self.write(self.line(Outcome::Failed, reason)).await {
+    /// Records an intermediate audit note (e.g. a partial failure during an
+    /// emergency revoke) under the same `op`.
+    async fn note(&self, outcome: Outcome, reason: &'static str) {
+        if !self.write(self.line(outcome, reason)).await {
             loud("audit_unavailable");
         }
     }
@@ -837,9 +837,11 @@ impl Ops {
         journal.intent(false).await?;
         // D17 (#2191): write the label tombstone before removing the profile
         // row so the same label cannot be recreated afterwards; an unwritable
-        // scope is reported loudly and never stops the emergency revoke.
+        // scope never stops the emergency revoke, but the partial failure is
+        // audited, recorded in diagnostics, and reported in the reply.
+        let canonical_label = profiles::canonical_label(&row.label);
         let tombstone = store::RevocationTombstone {
-            label: profiles::canonical_label(&row.label),
+            label: canonical_label.clone(),
             slot_account: row.account_id.clone(),
             profile_id: row.id.as_str().to_owned(),
             revoked_by: "delegate".to_owned(),
@@ -852,7 +854,12 @@ impl Ops {
                 .is_ok_and(|result| result.is_ok());
         if !wrote_tombstone {
             super::record("tombstone_unwritable");
-            journal.note_failure("tombstone_unwritable").await;
+            journal.set_detail(json!({
+                "profile_id": p.profile_id,
+                "label": canonical_label,
+                "tombstone_written": false,
+            }));
+            journal.note(Outcome::Failed, "tombstone_unwritable").await;
         }
         let removed = self
             .broker
@@ -862,6 +869,9 @@ impl Ops {
         if let Some(slot) = self.account(&row.account_id) {
             let _ = reset_account_lists(&slot, None).await;
         }
-        Ok((json!({"revoked": removed}), After::Revoked))
+        Ok((
+            json!({"revoked": removed, "tombstone_written": wrote_tombstone}),
+            After::Revoked,
+        ))
     }
 }

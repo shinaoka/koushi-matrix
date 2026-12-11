@@ -108,7 +108,20 @@ pub(crate) fn hold_slot_and_tombstone(
                 record("audit_unavailable");
             }
         }
-        Err(_) => record("slot_hold_unwritable"),
+        Err(_) => {
+            record("slot_hold_unwritable");
+            let mut line = audit::Line::new(
+                audit::Caller::owner(),
+                "owner/hold",
+                audit::Outcome::Failed,
+                "slot_hold_unwritable",
+                true,
+            );
+            line.detail = Some(serde_json::json!({"slot_account": account_id, "label": canonical}));
+            if audit::Audit::new(&scope_dir).record(&line).is_err() {
+                record("audit_unavailable");
+            }
+        }
     }
 }
 
@@ -185,6 +198,22 @@ impl OwnerSurface {
         })
     }
 
+    /// Transfers or retires the rate-limit bucket of a rotated credential so
+    /// the 60 s overlap window shares one 60 req/min budget and any expired
+    /// refusal run is audited.
+    pub(crate) async fn on_credential_rotated(&self, old_id: &str, new_id: &str, owner_dir: &Path) {
+        if let Some(retired) = self
+            .rates
+            .on_rotate(old_id, new_id, std::time::Instant::now())
+        {
+            let dir = owner_dir.to_owned();
+            let _ = tokio::task::spawn_blocking(move || {
+                serve::audit_retired_refusals(&audit::Audit::new(&dir), vec![retired]);
+            })
+            .await;
+        }
+    }
+
     /// The recovery sweep (§5.3, §9): a per-account sender list or wake override
     /// of a **pool account that has no live profile** is what a create that did
     /// not finish leaves (or what an owner revoke leaves behind), so it is
@@ -214,6 +243,10 @@ impl OwnerSurface {
             let _writer = self.ops.broker.owner_writer().await;
             let now_ms = self.ops.broker.owner_now_ms();
             let _ = store::prune_expired_previous(&scope.owner_dir, now_ms);
+            let retired = self.rates.reap_expired(std::time::Instant::now());
+            if !retired.is_empty() {
+                serve::audit_retired_refusals(&audit::Audit::new(&scope.owner_dir), retired);
+            }
             // Read again under the lock: a create may have finished meanwhile.
             let live = crate::profiles::load(&data_dir);
             if !live.writable() {
