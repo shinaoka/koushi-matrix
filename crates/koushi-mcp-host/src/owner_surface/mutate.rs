@@ -39,7 +39,6 @@ use crate::profiles::{self, DelegateSpec, ProfileError};
 use crate::subject::ProfileId;
 
 const MAX_LIST: usize = 64;
-const LABEL_CHARS: usize = 80;
 
 /// What a request does once the writer lock is released.
 enum After {
@@ -172,6 +171,14 @@ impl Journal {
         }
     }
 
+    /// Records an intermediate audit note (e.g. a partial failure during an
+    /// emergency revoke) under the same `op`.
+    async fn note(&self, outcome: Outcome, reason: &'static str) {
+        if !self.write(self.line(outcome, reason)).await {
+            loud("audit_unavailable");
+        }
+    }
+
     /// The outcome line. Returns whether a line was written.
     pub(super) async fn finish(&self, result: &Result<Value, Refuse>) -> bool {
         let intent = self.intent_written.load(Ordering::SeqCst);
@@ -287,7 +294,7 @@ impl Ops {
     async fn enabled_scope(&self) -> Result<Scope, Refuse> {
         let data_dir = self.data_dir.clone();
         match tokio::task::spawn_blocking(move || store::load_scope(&data_dir)).await {
-            Ok(ScopeLoad::Ok(scope)) if scope.enabled => Ok(scope),
+            Ok(ScopeLoad::Ok(scope)) if scope.enabled => Ok(*scope),
             _ => Err(Refuse::policy(
                 "surface_off",
                 "the owner surface is not switched on",
@@ -528,9 +535,17 @@ impl Ops {
                 "the owner revoked this slot; it stays held until the owner releases it",
             ));
         }
-        let label = crate::consent::sanitize(p.label.trim(), LABEL_CHARS);
-        if label.trim().is_empty() {
+        let label = profiles::canonical_label(&p.label);
+        if label.is_empty() {
             return Err(Refuse::invalid("invalid_label", "the label is empty"));
+        }
+        // D17 (#2191): a label revoked by `profile/revoke` or the owner stays
+        // blocked until the owner explicitly clears its tombstone.
+        if scope.tombstones.contains_key(&label) {
+            return Err(Refuse::policy(
+                "label_revoked",
+                "a profile with this label was revoked; it stays blocked until the owner clears its tombstone",
+            ));
         }
         let loaded = self.load_profiles().await?;
         let senders = self.check_senders(
@@ -820,6 +835,32 @@ impl Ops {
         // Revoke is the emergency action: a line that cannot be written is
         // reported loudly, and the revoke still happens.
         journal.intent(false).await?;
+        // D17 (#2191): write the label tombstone before removing the profile
+        // row so the same label cannot be recreated afterwards; an unwritable
+        // scope never stops the emergency revoke, but the partial failure is
+        // audited, recorded in diagnostics, and reported in the reply.
+        let canonical_label = profiles::canonical_label(&row.label);
+        let tombstone = store::RevocationTombstone {
+            label: canonical_label.clone(),
+            slot_account: row.account_id.clone(),
+            profile_id: row.id.as_str().to_owned(),
+            revoked_by: "delegate".to_owned(),
+            revoked_at_ms: self.broker.owner_now_ms(),
+        };
+        let data_dir = self.data_dir.clone();
+        let wrote_tombstone =
+            tokio::task::spawn_blocking(move || store::record_tombstone(&data_dir, tombstone))
+                .await
+                .is_ok_and(|result| result.is_ok());
+        if !wrote_tombstone {
+            super::record("tombstone_unwritable");
+            journal.set_detail(json!({
+                "profile_id": p.profile_id,
+                "label": canonical_label,
+                "tombstone_written": false,
+            }));
+            journal.note(Outcome::Failed, "tombstone_unwritable").await;
+        }
         let removed = self
             .broker
             .revoke_delegate_unlocked(&row.id)
@@ -828,6 +869,9 @@ impl Ops {
         if let Some(slot) = self.account(&row.account_id) {
             let _ = reset_account_lists(&slot, None).await;
         }
-        Ok((json!({"revoked": removed}), After::Revoked))
+        Ok((
+            json!({"revoked": removed, "tombstone_written": wrote_tombstone}),
+            After::Revoked,
+        ))
     }
 }

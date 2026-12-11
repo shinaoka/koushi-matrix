@@ -36,6 +36,16 @@ const SCHEMA: u64 = 1;
 /// Characters of owner text kept for a profile label.
 const LABEL_CHARS: usize = 80;
 
+/// Canonicalises a profile label: removes invisible formatting characters, maps
+/// control characters to spaces, trims leading/trailing whitespace, and caps to
+/// `LABEL_CHARS` characters (with a trailing ellipsis on truncation).
+///
+/// Idempotent: `canonical_label(&canonical_label(s)) == canonical_label(s)`.
+pub(crate) fn canonical_label(raw: &str) -> String {
+    let cleaned = crate::consent::sanitize(raw, usize::MAX);
+    crate::consent::sanitize(cleaned.trim(), LABEL_CHARS)
+}
+
 /// The five permissions a profile can hold for its bound account.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ProfileGrants {
@@ -701,8 +711,8 @@ pub(crate) fn create_with(
             return Err(ProfileError::InvalidSocketPath);
         }
     }
-    let label = crate::consent::sanitize(label.trim(), LABEL_CHARS);
-    if label.trim().is_empty() {
+    let label = canonical_label(label);
+    if label.is_empty() {
         return Err(ProfileError::InvalidLabel);
     }
     let mut id_bytes = [0u8; 16];
@@ -806,8 +816,8 @@ pub(crate) fn create_delegate(
     {
         return Err(ProfileError::InvalidSocketPath);
     }
-    let label = crate::consent::sanitize(spec.label.trim(), LABEL_CHARS);
-    if label.trim().is_empty() {
+    let label = canonical_label(spec.label);
+    if label.is_empty() {
         return Err(ProfileError::InvalidLabel);
     }
     let mut id_bytes = [0u8; 16];

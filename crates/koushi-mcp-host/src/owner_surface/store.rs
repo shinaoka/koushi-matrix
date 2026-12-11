@@ -11,7 +11,6 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::ProfileGrants;
@@ -23,6 +22,18 @@ const CREDENTIAL_NAME: &str = "delegate.json";
 const SECRET_NAME: &str = "delegate.secret";
 const ID_PREFIX: &str = "dlg_";
 pub(super) const SOCKET_NAME: &str = "owner.sock";
+/// How long the previous credential stays valid after a rotation (#2191).
+pub(crate) const ROTATION_OVERLAP_MS: u64 = 60_000;
+
+/// A label blocked from recreation after `profile/revoke` or an owner revoke (D17).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct RevocationTombstone {
+    pub(crate) label: String,
+    pub(crate) slot_account: String,
+    pub(crate) profile_id: String,
+    pub(crate) revoked_by: String,
+    pub(crate) revoked_at_ms: u64,
+}
 
 /// What the owner decides before the surface may be switched on.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -99,6 +110,10 @@ struct ScopeFile {
     /// Slots held after an owner revoke (D17).
     #[serde(default)]
     held: BTreeSet<String>,
+    /// Labels blocked from recreation after a revoke (D17, #2191), keyed by
+    /// canonical label.
+    #[serde(default)]
+    tombstones: BTreeMap<String, RevocationTombstone>,
     #[serde(default)]
     socket_root: Option<PathBuf>,
     #[serde(default)]
@@ -117,6 +132,9 @@ pub(crate) struct Scope {
     /// Pool accounts the owner revoked a dispatcher profile of: `create` is
     /// refused for them until the owner releases the slot.
     pub(crate) held: BTreeSet<String>,
+    /// Revoked labels that cannot be recreated until the owner explicitly
+    /// clears them (D17, #2191).
+    pub(crate) tombstones: BTreeMap<String, RevocationTombstone>,
     pub(crate) socket_root: Option<PathBuf>,
     pub(crate) socket_group: Option<u32>,
 }
@@ -132,7 +150,7 @@ impl Scope {
 
 pub(crate) enum ScopeLoad {
     Missing,
-    Ok(Scope),
+    Ok(Box<Scope>),
     /// Unreadable, malformed or newer than this build: grants nothing and is
     /// not overwritten.
     Unusable,
@@ -170,21 +188,24 @@ pub(crate) fn load_scope(data_dir: &Path) -> ScopeLoad {
         Err(_) => return ScopeLoad::Unusable,
     };
     match serde_json::from_slice::<ScopeFile>(&bytes) {
-        Ok(file) if file.schema == SCHEMA && file.owner_dir.is_absolute() => ScopeLoad::Ok(Scope {
-            enabled: file.enabled,
-            pool: file.pool,
-            templates: file
-                .templates
-                .iter()
-                .map(|(name, grants)| (name.clone(), grants.into()))
-                .collect(),
-            owner_dir: file.owner_dir,
-            allowed_peer_uids: file.allowed_peer_uids,
-            sender_ceiling: file.sender_ceiling,
-            held: file.held,
-            socket_root: file.socket_root,
-            socket_group: file.socket_group,
-        }),
+        Ok(file) if file.schema == SCHEMA && file.owner_dir.is_absolute() => {
+            ScopeLoad::Ok(Box::new(Scope {
+                enabled: file.enabled,
+                pool: file.pool,
+                templates: file
+                    .templates
+                    .iter()
+                    .map(|(name, grants)| (name.clone(), grants.into()))
+                    .collect(),
+                owner_dir: file.owner_dir,
+                allowed_peer_uids: file.allowed_peer_uids,
+                sender_ceiling: file.sender_ceiling,
+                held: file.held,
+                tombstones: file.tombstones,
+                socket_root: file.socket_root,
+                socket_group: file.socket_group,
+            }))
+        }
         _ => ScopeLoad::Unusable,
     }
 }
@@ -213,6 +234,7 @@ pub(crate) fn write_scope(data_dir: &Path, scope: &Scope) -> std::io::Result<()>
         allowed_peer_uids: scope.allowed_peer_uids.clone(),
         sender_ceiling: scope.sender_ceiling.clone(),
         held: scope.held.clone(),
+        tombstones: scope.tombstones.clone(),
         socket_root: scope.socket_root.clone(),
         socket_group: scope.socket_group,
     };
@@ -242,22 +264,30 @@ pub(crate) fn secret_path(owner_dir: &Path) -> PathBuf {
     owner_dir.join(SECRET_NAME)
 }
 
-fn stored(owner_dir: &Path) -> Option<(String, String)> {
-    let value: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(credential_path(owner_dir)).ok()?).ok()?;
-    Some((
-        value.get("credential_id")?.as_str()?.to_owned(),
-        value.get("secret_verifier")?.as_str()?.to_owned(),
-    ))
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct PreviousCredential {
+    credential_id: String,
+    secret_verifier: String,
+    expires_at_ms: u64,
 }
 
-/// The credential's id, creating it when there is none. The secret is written
-/// once, to a `0600` file made with `O_EXCL`; a credential that already exists
-/// is kept (the owner re-enabling is not a rotation).
-pub(crate) fn ensure_credential(owner_dir: &Path) -> std::io::Result<String> {
-    if let Some((id, _)) = stored(owner_dir) {
-        return Ok(id);
-    }
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct CredentialFile {
+    schema: u64,
+    credential_id: String,
+    secret_verifier: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous: Option<PreviousCredential>,
+}
+
+fn load_credential(owner_dir: &Path) -> Option<CredentialFile> {
+    let file: CredentialFile =
+        serde_json::from_slice(&std::fs::read(credential_path(owner_dir)).ok()?).ok()?;
+    (file.schema == SCHEMA && !file.credential_id.is_empty() && !file.secret_verifier.is_empty())
+        .then_some(file)
+}
+
+fn generate_credential() -> std::io::Result<(String, String)> {
     let mut id_bytes = [0u8; 16];
     let mut secret_bytes = [0u8; 32];
     endpoint::fill_random(&mut id_bytes)?;
@@ -270,6 +300,23 @@ pub(crate) fn ensure_credential(owner_dir: &Path) -> std::io::Result<String> {
             .collect::<String>()
     );
     let secret = endpoint::base64url(&secret_bytes);
+    Ok((id, secret))
+}
+
+fn write_credential_file(owner_dir: &Path, file: &CredentialFile) -> std::io::Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(file).map_err(std::io::Error::other)?;
+    bytes.push(b'\n');
+    write_private(&credential_path(owner_dir), &bytes)
+}
+
+/// The credential's id, creating it when there is none. The secret is written
+/// once, to a `0600` file made with `O_EXCL`; a credential that already exists
+/// is kept (the owner re-enabling is not a rotation).
+pub(crate) fn ensure_credential(owner_dir: &Path) -> std::io::Result<String> {
+    if let Some(existing) = load_credential(owner_dir) {
+        return Ok(existing.credential_id);
+    }
+    let (id, secret) = generate_credential()?;
     // A secret file with no verifier row authenticates nothing; replace it.
     let _ = std::fs::remove_file(secret_path(owner_dir));
     let mut file = std::fs::OpenOptions::new()
@@ -279,37 +326,102 @@ pub(crate) fn ensure_credential(owner_dir: &Path) -> std::io::Result<String> {
         .open(secret_path(owner_dir))?;
     file.write_all(format!("{secret}\n").as_bytes())?;
     file.sync_all()?;
-    let row =
-        json!({"schema": SCHEMA, "credential_id": id, "secret_verifier": digest_hex(&secret)});
-    write_private(
-        &credential_path(owner_dir),
-        format!(
-            "{}\n",
-            serde_json::to_string_pretty(&row).unwrap_or_default()
-        )
-        .as_bytes(),
-    )?;
+    let row = CredentialFile {
+        schema: SCHEMA,
+        credential_id: id.clone(),
+        secret_verifier: digest_hex(&secret),
+        previous: None,
+    };
+    write_credential_file(owner_dir, &row)?;
     Ok(id)
 }
 
-/// The credential id in force, for the connection's `still current` check.
+/// The current (newest) credential id in force.
 pub(crate) fn current_id(owner_dir: &Path) -> Option<String> {
-    stored(owner_dir).map(|(id, _)| id)
+    load_credential(owner_dir).map(|file| file.credential_id)
 }
 
-/// Replaces the credential (owner path): a new id and a new secret, written to
-/// the same `0600` file, and the old verifier gone. A live connection holds the
-/// old id, so its next request finds it no longer current and is closed with
-/// `credential_rotated`. There is **no overlap window**: the dispatcher is
-/// refused until it re-reads the file. Returns `(old_id, new_id)`.
-pub(crate) fn rotate_credential(owner_dir: &Path) -> std::io::Result<(Option<String>, String)> {
-    let old = current_id(owner_dir);
-    // `ensure_credential` keeps a credential that exists, so the old row goes
-    // first; between the two there is no credential, which authenticates
-    // nothing, and a crash there leaves "no credential" (closed).
-    let _ = std::fs::remove_file(credential_path(owner_dir));
-    let new = ensure_credential(owner_dir)?;
-    Ok((old, new))
+/// Validates `id` at `now_ms` and returns the canonical rate-limit budget key
+/// (the current credential id) when accepted: either `id` is the current
+/// credential or the immediately-previous one inside its 60 s overlap window
+/// (#2191). Mapping both to the current id ensures the old and new credentials
+/// share one 60 requests/minute budget during the overlap.
+pub(crate) fn credential_budget_key_at(owner_dir: &Path, id: &str, now_ms: u64) -> Option<String> {
+    let file = load_credential(owner_dir)?;
+    let cur = endpoint::constant_time_eq(file.credential_id.as_bytes(), id.as_bytes());
+    let prev = file.previous.as_ref().is_some_and(|previous| {
+        now_ms < previous.expires_at_ms
+            && endpoint::constant_time_eq(previous.credential_id.as_bytes(), id.as_bytes())
+    });
+    (cur || prev).then_some(file.credential_id)
+}
+
+/// Whether `id` is still accepted at `now_ms`: either the current credential or
+/// the immediately-previous one inside its 60 s overlap window (#2191).
+#[cfg(test)]
+pub(crate) fn is_credential_valid_at(owner_dir: &Path, id: &str, now_ms: u64) -> bool {
+    credential_budget_key_at(owner_dir, id, now_ms).is_some()
+}
+
+/// Replaces the credential (owner path) with an overlap window (#2191):
+/// `delegate.json` is written first (via atomic rename) with the new verifier
+/// as current and the previous verifier retained until `now_ms + overlap_ms`,
+/// then `delegate.secret` is replaced (via atomic rename). Writing the verifier
+/// file first closes the crash/read window: a dispatcher reading `delegate.secret`
+/// between the two writes still gets the old secret (valid via `previous`), and
+/// can never observe a new secret whose verifier is not yet on disk. If writing
+/// `delegate.secret` fails, `delegate.json` is rolled back on a best-effort
+/// basis. Returns `(old_id, new_id)`.
+pub(crate) fn rotate_credential_at(
+    owner_dir: &Path,
+    now_ms: u64,
+    overlap_ms: u64,
+) -> std::io::Result<(Option<String>, String)> {
+    let old = load_credential(owner_dir);
+    let (new_id, new_secret) = generate_credential()?;
+    let previous = old
+        .as_ref()
+        .filter(|_| overlap_ms > 0)
+        .map(|prev| PreviousCredential {
+            credential_id: prev.credential_id.clone(),
+            secret_verifier: prev.secret_verifier.clone(),
+            expires_at_ms: now_ms.saturating_add(overlap_ms),
+        });
+    let row = CredentialFile {
+        schema: SCHEMA,
+        credential_id: new_id.clone(),
+        secret_verifier: digest_hex(&new_secret),
+        previous,
+    };
+    write_credential_file(owner_dir, &row)?;
+    if let Err(error) = write_private(
+        &secret_path(owner_dir),
+        format!("{new_secret}\n").as_bytes(),
+    ) {
+        if let Some(prev) = old.as_ref() {
+            let _ = write_credential_file(owner_dir, prev);
+        }
+        return Err(error);
+    }
+    Ok((old.map(|prev| prev.credential_id), new_id))
+}
+
+/// Drops an expired `previous` verifier from `delegate.json` once its overlap
+/// window has elapsed.
+pub(crate) fn prune_expired_previous(owner_dir: &Path, now_ms: u64) -> std::io::Result<bool> {
+    let Some(mut file) = load_credential(owner_dir) else {
+        return Ok(false);
+    };
+    let expired = file
+        .previous
+        .as_ref()
+        .is_some_and(|prev| now_ms >= prev.expires_at_ms);
+    if !expired {
+        return Ok(false);
+    }
+    file.previous = None;
+    write_credential_file(owner_dir, &file)?;
+    Ok(true)
 }
 
 /// Deletes the credential row and the secret file (owner path). The caller
@@ -342,17 +454,87 @@ pub(crate) fn set_held(data_dir: &Path, account_id: &str, held: bool) -> std::io
     Ok(changed)
 }
 
+/// Records a label revocation tombstone in `scope.json` (under the broker's
+/// writer lock, D17/#2191).
+pub(crate) fn record_tombstone(
+    data_dir: &Path,
+    tombstone: RevocationTombstone,
+) -> std::io::Result<()> {
+    let ScopeLoad::Ok(mut scope) = load_scope(data_dir) else {
+        return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+    };
+    scope.tombstones.insert(tombstone.label.clone(), tombstone);
+    write_scope(data_dir, &scope)
+}
+
+/// Atomically holds `account_id` and records a revocation tombstone for its
+/// revoked delegate profile's label (owner path, D17/#2191).
+pub(crate) fn hold_and_tombstone(
+    data_dir: &Path,
+    account_id: &str,
+    tombstone: RevocationTombstone,
+) -> std::io::Result<bool> {
+    let ScopeLoad::Ok(mut scope) = load_scope(data_dir) else {
+        return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+    };
+    let held_added = scope.held.insert(account_id.to_owned());
+    scope.tombstones.insert(tombstone.label.clone(), tombstone);
+    write_scope(data_dir, &scope)?;
+    Ok(held_added)
+}
+
+/// Removes a label tombstone from `scope.json` (owner-only path, under the
+/// broker's writer lock, D17/#2191). Returns whether a tombstone existed.
+pub(crate) fn clear_tombstone(data_dir: &Path, label: &str) -> std::io::Result<bool> {
+    let ScopeLoad::Ok(mut scope) = load_scope(data_dir) else {
+        return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+    };
+    let removed = scope.tombstones.remove(label).is_some();
+    if removed {
+        write_scope(data_dir, &scope)?;
+    }
+    Ok(removed)
+}
+
 /// Verifies a presented id and secret in constant time against the stored
-/// verifier (a fixed dummy when there is none), so neither the result nor its
-/// timing says which half was wrong or whether a credential exists. Returns the
-/// credential id on success.
-pub(crate) fn authenticate(owner_dir: &Path, id: &str, secret: &str) -> Option<String> {
+/// verifier (and, during its 60 s overlap window, the previous verifier; a
+/// fixed dummy when absent), so neither the result nor its timing says which
+/// half was wrong or whether a credential exists. Returns the credential id on
+/// success.
+pub(crate) fn authenticate_at(
+    owner_dir: &Path,
+    id: &str,
+    secret: &str,
+    now_ms: u64,
+) -> Option<String> {
     let dummy = digest_hex("koushi owner surface verifier: no such credential");
-    let row = stored(owner_dir);
-    let expected = row.as_ref().map_or(dummy.as_str(), |(_, v)| v.as_str());
-    let matched = endpoint::constant_time_eq(digest_hex(secret).as_bytes(), expected.as_bytes());
-    let id_matches = row.as_ref().is_some_and(|(stored_id, _)| {
-        endpoint::constant_time_eq(stored_id.as_bytes(), id.as_bytes())
+    let presented = digest_hex(secret);
+    let file = load_credential(owner_dir);
+
+    let cur_verifier = file
+        .as_ref()
+        .map_or(dummy.as_str(), |row| row.secret_verifier.as_str());
+    let cur_secret_ok = endpoint::constant_time_eq(presented.as_bytes(), cur_verifier.as_bytes());
+    let cur_id_ok = file
+        .as_ref()
+        .is_some_and(|row| endpoint::constant_time_eq(row.credential_id.as_bytes(), id.as_bytes()));
+
+    let active_prev = file
+        .as_ref()
+        .and_then(|row| row.previous.as_ref())
+        .filter(|prev| now_ms < prev.expires_at_ms);
+    let prev_verifier = active_prev.map_or(dummy.as_str(), |prev| prev.secret_verifier.as_str());
+    let prev_secret_ok = endpoint::constant_time_eq(presented.as_bytes(), prev_verifier.as_bytes());
+    let prev_id_ok = active_prev.is_some_and(|prev| {
+        endpoint::constant_time_eq(prev.credential_id.as_bytes(), id.as_bytes())
     });
-    (matched && id_matches).then(|| id.to_owned())
+
+    let matched = (cur_secret_ok & cur_id_ok) | (prev_secret_ok & prev_id_ok);
+    matched.then(|| id.to_owned())
+}
+
+/// Verifies a presented id and secret against the wall clock.
+#[cfg(test)]
+pub(crate) fn authenticate(owner_dir: &Path, id: &str, secret: &str) -> Option<String> {
+    authenticate_at(owner_dir, id, secret, crate::profiles::now_ms())
 }

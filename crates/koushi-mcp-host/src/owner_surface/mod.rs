@@ -71,15 +71,30 @@ pub enum OwnerSurfaceError {
     Io,
 }
 
-/// Records, without anything private, that the owner's revoke held a slot.
-/// Owner path: called with the broker's writer lock held. A hold that cannot be
-/// written is reported and does not stop the revoke.
-pub(crate) fn hold_slot(data_dir: &Path, account_id: &str) {
+/// Records, without anything private, that the owner's revoke held a slot and
+/// tombstoned the revoked profile's label (D17, #2191). Owner path: called with
+/// the broker's writer lock held. A hold/tombstone that cannot be written is
+/// reported and does not stop the revoke.
+pub(crate) fn hold_slot_and_tombstone(
+    data_dir: &Path,
+    account_id: &str,
+    label: &str,
+    profile_id: &str,
+    now_ms: u64,
+) {
     let scope_dir = match store::load_scope(data_dir) {
         store::ScopeLoad::Ok(scope) => scope.owner_dir,
         _ => return,
     };
-    match store::set_held(data_dir, account_id, true) {
+    let canonical = crate::profiles::canonical_label(label);
+    let tombstone = store::RevocationTombstone {
+        label: canonical.clone(),
+        slot_account: account_id.to_owned(),
+        profile_id: profile_id.to_owned(),
+        revoked_by: "owner".to_owned(),
+        revoked_at_ms: now_ms,
+    };
+    match store::hold_and_tombstone(data_dir, account_id, tombstone) {
         Ok(_) => {
             let mut line = audit::Line::new(
                 audit::Caller::owner(),
@@ -88,12 +103,25 @@ pub(crate) fn hold_slot(data_dir: &Path, account_id: &str) {
                 "ok",
                 true,
             );
-            line.detail = Some(serde_json::json!({"slot_account": account_id}));
+            line.detail = Some(serde_json::json!({"slot_account": account_id, "label": canonical}));
             if audit::Audit::new(&scope_dir).record(&line).is_err() {
                 record("audit_unavailable");
             }
         }
-        Err(_) => record("slot_hold_unwritable"),
+        Err(_) => {
+            record("slot_hold_unwritable");
+            let mut line = audit::Line::new(
+                audit::Caller::owner(),
+                "owner/hold",
+                audit::Outcome::Failed,
+                "slot_hold_unwritable",
+                true,
+            );
+            line.detail = Some(serde_json::json!({"slot_account": account_id, "label": canonical}));
+            if audit::Audit::new(&scope_dir).record(&line).is_err() {
+                record("audit_unavailable");
+            }
+        }
     }
 }
 
@@ -134,6 +162,7 @@ struct Bound {
 pub(crate) struct OwnerSurface {
     ops: Arc<ops::Ops>,
     shutdown: watch::Receiver<bool>,
+    rates: Arc<serve::RateLimiter>,
     bound: Mutex<Option<Bound>>,
     retiring: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
@@ -163,9 +192,26 @@ impl OwnerSurface {
                 broker,
             }),
             shutdown,
+            rates: Arc::new(serve::RateLimiter::new()),
             bound: Mutex::new(None),
             retiring: Mutex::new(Vec::new()),
         })
+    }
+
+    /// Transfers or retires the rate-limit bucket of a rotated credential so
+    /// the 60 s overlap window shares one 60 req/min budget and any expired
+    /// refusal run is audited.
+    pub(crate) async fn on_credential_rotated(&self, old_id: &str, new_id: &str, owner_dir: &Path) {
+        if let Some(retired) = self
+            .rates
+            .on_rotate(old_id, new_id, std::time::Instant::now())
+        {
+            let dir = owner_dir.to_owned();
+            let _ = tokio::task::spawn_blocking(move || {
+                serve::audit_retired_refusals(&audit::Audit::new(&dir), vec![retired]);
+            })
+            .await;
+        }
     }
 
     /// The recovery sweep (§5.3, §9): a per-account sender list or wake override
@@ -195,6 +241,12 @@ impl OwnerSurface {
         }
         {
             let _writer = self.ops.broker.owner_writer().await;
+            let now_ms = self.ops.broker.owner_now_ms();
+            let _ = store::prune_expired_previous(&scope.owner_dir, now_ms);
+            let retired = self.rates.reap_expired(std::time::Instant::now());
+            if !retired.is_empty() {
+                serve::audit_retired_refusals(&audit::Audit::new(&scope.owner_dir), retired);
+            }
             // Read again under the lock: a create may have finished meanwhile.
             let live = crate::profiles::load(&data_dir);
             if !live.writable() {
@@ -306,6 +358,7 @@ impl OwnerSurface {
             Arc::new(audit::Audit::new(owner_dir)),
             owner_dir.to_owned(),
             uids,
+            Arc::clone(&self.rates),
         ));
         let (stop, stop_rx) = watch::channel(false);
         let task = tokio::spawn(serve::accept_loop(

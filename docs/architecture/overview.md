@@ -3053,24 +3053,28 @@ questions and, since stage 3, five mutations. It is **off by default**.
 - **A closed request set of seven.** `status` (enabled, the pool with the rooms
   each pool account is joined to, the templates; nothing secret), `profile/list`
   (only rows whose `created_by` is `delegate`, with senders, rooms with a
-  `joined` flag, and the held slots), and the five mutations below. Any other
-  well-formed method is refused as `not_in_owner_surface`; a field a request
-  does not list (a grant, a path, an account, a budget) is `unknown_field`.
+  `joined` flag, the held slots, and up to 64 newest revocation tombstones with
+  `tombstones_total` and `tombstones_truncated`), and the five mutations below.
+  Any other well-formed method is refused as `not_in_owner_surface`; a field a
+  request does not list (a grant, a path, an account, a budget) is
+  `unknown_field`.
 - **The mutations** (`owner_surface/mutate.rs`): `profile/create`,
   `profile/set_senders`, `profile/set_rooms`, `profile/set_wake`,
   `profile/revoke`. Each is checked against `scope.json` and the live account
   snapshots and refuses with a closed reason token (`account_outside_pool`,
-  `not_agent_account`, `unknown_template`, `slot_held`, `slot_in_use`,
-  `conflict`, `empty_list`, `sender_outside_ceiling`, `room_not_in_scope`,
-  `room_not_joined`, `joined_outside_scope`, `policy_not_allowed`,
-  `unknown_profile`, `socket_path_too_long`, `audit_unavailable`). Grants are the
+  `not_agent_account`, `unknown_template`, `slot_held`, `label_revoked`,
+  `slot_in_use`, `conflict`, `empty_list`, `sender_outside_ceiling`,
+  `room_not_in_scope`, `room_not_joined`, `joined_outside_scope`,
+  `policy_not_allowed`, `unknown_profile`, `socket_path_too_long`,
+  `audit_unavailable`). Grants are the
   owner's template; no request carries one. The sender ceiling is **per
   template** and checked live (the user is signed in on this host, not in the
   owner's global `removed`, never the slot account; a `worker` may not list any
   pool account; an `advisor` may list a pool account only while it runs a live
   `worker` profile). `set_wake` accepts `none` and `mentions`; `all` is the
-  owner's. `revoke` is idempotent and answers the same for an unknown id and an
-  owner-made row.
+  owner's. `revoke` is idempotent, writes a revocation tombstone for the
+  profile's label (`revoked_by: "delegate"`), and answers the same for an unknown
+  id and an owner-made row.
 - **Born restricted, by ordering.** `create` writes, in this order, (1) the
   account's sender list with its wake overrides cleared (restrictive and
   harmless if orphaned), (2) the profile row, which already carries
@@ -3085,29 +3089,51 @@ questions and, since stage 3, five mutations. It is **off by default**.
 - **The room gate (D16).** A `delegate` row carries `delegate_rooms`. Writes use
   `owner ∩ delegate ∩ controller narrowing` (`allowed_rooms::verdict`), and the
   `ensure_room_allowed` early return tests the delegate list as well, so an
-  owner list that is empty cannot open a delegate row. The same verdict gates the
-  reads of such a row: `read_room_messages`, `get_message`, `get_attachment`
-  (refused before any approval is raised), `search_messages` (a search with no
-  room list is narrowed to the admitted rooms), `read_recent_activity` and
-  `wait_for_events` (results are filtered). A delegate row with no list refuses
-  every room. Owner-created rows and unprofiled clients are unchanged.
+  owner list that is empty cannot open a delegate row. The same verdict gates all
+  eight read tools of such a row (#2191): `read_room_messages`, `get_message`,
+  `get_attachment` (refused before any approval is raised), `search_messages` (a
+  search with no room list is narrowed to the admitted rooms),
+  `read_recent_activity`, `wait_for_events`, `list_rooms`, and
+  `wait_for_mentions` (results are filtered; `wait_for_mentions` never surfaces
+  mentions from rooms outside `owner ∩ delegate` and keeps waiting over skipped
+  entries until an admitted mention arrives or the timeout elapses). A delegate
+  row with no list refuses every room. Owner-created rows and unprofiled clients
+  are unchanged.
   `create` is also refused when the slot account is joined to a room (or Space)
   outside its scope rooms (`joined_outside_scope`). The room-member check of the
   design (`room_member_outside_ceiling`) is not made: the account snapshot has no
   member list. A later joiner to a scope room is the residual hole.
-- **An owner revoke sticks.** `ConsentBroker::revoke_profile` on a delegate row
-  first writes the slot into `scope.json.held` (and audits `owner/hold`); the
-  dispatcher's `create` for that account is `slot_held` until
-  `release_owner_slot`. A dispatcher's own `revoke` does not hold. A re-enable
-  keeps the holds.
-- **Rotation.** `ConsentBroker::rotate_owner_credential` replaces the credential
-  id and secret; a live connection is refused at its next request with
-  `credential_rotated` and closed, the old secret authenticates nothing, and the
-  profiles stay. There is no overlap window.
-- **Rate.** At most 60 requests in any sliding minute **per connection**; the
-  next is `rate_limited` (code `busy`). A run of refusals is one audit line, and
-  reads and refusals live in `audit.jsonl`, so no number of `status` calls moves
-  a mutation out of `audit-mutations.jsonl`.
+- **Revokes stick: slot hold and label tombstones (D17).**
+  `ConsentBroker::revoke_profile` on a delegate row first writes the slot into
+  `scope.json.held` (and audits `owner/hold`) and records a tombstone for the
+  profile's label (`revoked_by: "owner"`); the dispatcher's `create` for that
+  account is `slot_held` until `release_owner_slot`. A dispatcher's own
+  `profile/revoke` does not hold the slot, but records a tombstone for the
+  profile's canonical label (`revoked_by: "delegate"`) in `scope.json.tombstones`.
+  While a tombstone exists for a label, `profile/create` refuses that label with
+  `label_revoked` (even after a slot hold is released or on another slot). A
+  re-enable keeps both holds and tombstones. Clearing a tombstone is owner-only
+  through `ConsentBroker::clear_owner_tombstone` (audited as
+  `owner/clear_tombstone`, never exposed on `owner.sock` or agent IPC; or by
+  stopping Koushi and removing the entry from `scope.json`).
+- **Rotation.** `ConsentBroker::rotate_owner_credential` updates `delegate.json`
+  first (via atomic rename) with the new verifier and the previous verifier
+  retained for a **60 s overlap window** (#2191), then replaces
+  `delegate.secret` (via atomic rename), so a dispatcher mid-request or
+  re-reading `delegate.secret` is not cut off and cannot observe a new secret
+  before its verifier is on disk. During those 60 s both existing live
+  connections and new hellos on the previous credential continue to succeed and
+  share one 60 requests/minute budget with the new credential; once 60 s elapse,
+  the old verifier expires, new hellos on it are refused, and live connections on
+  it are refused at their next request with `credential_rotated` and closed. The
+  profiles stay.
+- **Rate.** At most 60 requests in any sliding minute **per credential** (keyed
+  on the active credential lineage across all connections and shared across the
+  60 s rotation overlap, #2191), so extra connections or rotations do not
+  multiply the budget; the next is `rate_limited` (code `busy`). A run of
+  refusals is one audit line (with expired retired buckets flushed and audited),
+  and reads and refusals live in `audit.jsonl`, so no number of `status` calls
+  moves a mutation out of `audit-mutations.jsonl`.
 - **Audit.** Every request, granted or refused, and every handshake outcome is
   one JSON line (time, credential id, peer uid/gid/pid, method, outcome, reason)
   in `<owner_dir>/audit.jsonl`; the owner's enable, disable, rotate, hold and

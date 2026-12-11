@@ -23,6 +23,10 @@ use crate::{BridgeAccounts, ProfileGrants};
 /// listed.
 const DELEGATE: &str = "delegate";
 
+/// Maximum revocation tombstones returned in one `profile/list` reply so a
+/// long-lived scope cannot produce an unbounded IPC frame.
+pub(super) const MAX_TOMBSTONES_LIST: usize = 64;
+
 pub(crate) struct Ops {
     pub(super) data_dir: PathBuf,
     pub(super) accounts: Arc<dyn BridgeAccounts>,
@@ -44,7 +48,7 @@ impl Ops {
     /// credential, no path, no message.
     pub(crate) fn status(&self) -> Value {
         let scope = match store::load_scope(&self.data_dir) {
-            ScopeLoad::Ok(scope) => scope,
+            ScopeLoad::Ok(scope) => *scope,
             ScopeLoad::Missing | ScopeLoad::Unusable => Scope::default(),
         };
         let accounts = self.accounts.accounts();
@@ -158,10 +162,45 @@ impl Ops {
                 })
             })
             .collect();
-        let held: Vec<String> = match store::load_scope(&self.data_dir) {
-            ScopeLoad::Ok(scope) => scope.held.into_iter().collect(),
-            _ => Vec::new(),
+        let (held, tombstones, tombstones_total, tombstones_truncated): (
+            Vec<String>,
+            Vec<Value>,
+            usize,
+            bool,
+        ) = match store::load_scope(&self.data_dir) {
+            ScopeLoad::Ok(scope) => {
+                let mut entries: Vec<store::RevocationTombstone> =
+                    scope.tombstones.into_values().collect();
+                entries.sort_by(|a, b| {
+                    b.revoked_at_ms
+                        .cmp(&a.revoked_at_ms)
+                        .then_with(|| a.label.cmp(&b.label))
+                });
+                let total = entries.len();
+                let truncated = total > MAX_TOMBSTONES_LIST;
+                entries.truncate(MAX_TOMBSTONES_LIST);
+                let list = entries
+                    .into_iter()
+                    .map(|t| {
+                        json!({
+                            "label": t.label,
+                            "slot_account": t.slot_account,
+                            "profile_id": t.profile_id,
+                            "revoked_by": t.revoked_by,
+                            "revoked_at_ms": t.revoked_at_ms,
+                        })
+                    })
+                    .collect();
+                (scope.held.into_iter().collect(), list, total, truncated)
+            }
+            _ => (Vec::new(), Vec::new(), 0, false),
         };
-        Ok(json!({"profiles": rows, "held_slots": held}))
+        Ok(json!({
+            "profiles": rows,
+            "held_slots": held,
+            "tombstones": tombstones,
+            "tombstones_total": tombstones_total,
+            "tombstones_truncated": tombstones_truncated,
+        }))
     }
 }

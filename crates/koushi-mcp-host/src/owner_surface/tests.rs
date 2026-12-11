@@ -165,14 +165,16 @@ fn an_intent_without_an_outcome_is_described_once_and_never_hidden() {
 }
 
 #[test]
-fn rotation_gives_a_new_id_and_secret_and_the_old_ones_stop_working() {
+fn rotation_keeps_the_previous_secret_for_sixty_seconds_then_expires_it() {
     let dir = tempfile::tempdir().expect("dir");
     let first = store::ensure_credential(dir.path()).expect("credential");
     let old_secret = std::fs::read_to_string(store::secret_path(dir.path()))
         .expect("secret")
         .trim()
         .to_owned();
-    let (old, new) = store::rotate_credential(dir.path()).expect("rotate");
+    let t0 = 1_000_000;
+    let (old, new) =
+        store::rotate_credential_at(dir.path(), t0, store::ROTATION_OVERLAP_MS).expect("rotate");
     assert_eq!(old.as_deref(), Some(first.as_str()));
     assert_ne!(new, first);
     let new_secret = std::fs::read_to_string(store::secret_path(dir.path()))
@@ -180,12 +182,251 @@ fn rotation_gives_a_new_id_and_secret_and_the_old_ones_stop_working() {
         .trim()
         .to_owned();
     assert_ne!(new_secret, old_secret);
-    assert_eq!(store::authenticate(dir.path(), &first, &old_secret), None);
+    assert_eq!(store::current_id(dir.path()), Some(new.clone()));
+
+    // Inside the 60 s overlap window (inclusive up to t0 + 59_999 ms): both credentials work.
     assert_eq!(
-        store::authenticate(dir.path(), &new, &new_secret),
+        store::authenticate_at(dir.path(), &first, &old_secret, t0 + 59_999),
+        Some(first.clone())
+    );
+    assert!(store::is_credential_valid_at(
+        dir.path(),
+        &first,
+        t0 + 59_999
+    ));
+    assert_eq!(
+        store::authenticate_at(dir.path(), &new, &new_secret, t0 + 59_999),
         Some(new.clone())
     );
-    assert_eq!(store::current_id(dir.path()), Some(new));
+    assert!(!store::prune_expired_previous(dir.path(), t0 + 59_999).expect("prune"));
+
+    // At t0 + 60_000 ms the previous credential expires while the new one stays valid.
+    assert_eq!(
+        store::authenticate_at(dir.path(), &first, &old_secret, t0 + 60_000),
+        None
+    );
+    assert!(!store::is_credential_valid_at(
+        dir.path(),
+        &first,
+        t0 + 60_000
+    ));
+    assert_eq!(
+        store::authenticate_at(dir.path(), &new, &new_secret, t0 + 60_000),
+        Some(new.clone())
+    );
+    assert!(store::prune_expired_previous(dir.path(), t0 + 60_000).expect("prune"));
+}
+
+#[test]
+fn rate_limiter_keys_budget_per_credential_and_coalesces_refusals() {
+    use std::time::{Duration, Instant};
+
+    let limiter = serve::RateLimiter::new();
+    let t0 = Instant::now();
+    for _ in 0..60 {
+        assert_eq!(
+            limiter.check("dlg_a", t0).outcome,
+            serve::RateOutcome::Admitted {
+                coalesced_refusals: 0
+            }
+        );
+    }
+    // 61st and 62nd on the same credential are refused; only the first is audited immediately.
+    assert_eq!(
+        limiter.check("dlg_a", t0).outcome,
+        serve::RateOutcome::Refused { audit_now: true }
+    );
+    assert_eq!(
+        limiter.check("dlg_a", t0).outcome,
+        serve::RateOutcome::Refused { audit_now: false }
+    );
+    // A distinct credential has its own budget.
+    assert_eq!(
+        limiter.check("dlg_b", t0).outcome,
+        serve::RateOutcome::Admitted {
+            coalesced_refusals: 0
+        }
+    );
+    // Once the 60 s window expires, dlg_a is admitted again and reports the coalesced run.
+    assert_eq!(
+        limiter.check("dlg_a", t0 + Duration::from_secs(60)).outcome,
+        serve::RateOutcome::Admitted {
+            coalesced_refusals: 2
+        }
+    );
+}
+
+#[test]
+fn rate_limiter_reclaims_expired_refusal_buckets_and_shares_budget_across_rotation() {
+    use std::time::{Duration, Instant};
+
+    let limiter = serve::RateLimiter::new();
+    let t0 = Instant::now();
+    // Fill dlg_old and accumulate a 3-request refusal run, then stop using it.
+    for _ in 0..60 {
+        assert_eq!(
+            limiter.check("dlg_old", t0).outcome,
+            serve::RateOutcome::Admitted {
+                coalesced_refusals: 0
+            }
+        );
+    }
+    for _ in 0..3 {
+        assert!(matches!(
+            limiter.check("dlg_old", t0).outcome,
+            serve::RateOutcome::Refused { .. }
+        ));
+    }
+    // Once its stamps expire, a check on another credential reclaims dlg_old and
+    // returns its coalesced refusal summary for auditing.
+    let after = limiter.check("dlg_other", t0 + Duration::from_secs(60));
+    assert_eq!(
+        after.outcome,
+        serve::RateOutcome::Admitted {
+            coalesced_refusals: 0
+        }
+    );
+    assert_eq!(after.retired, vec![("dlg_old".to_owned(), 3)]);
+    assert_eq!(limiter.bucket_count(), 1);
+    let next = limiter.check("dlg_other", t0 + Duration::from_secs(61));
+    assert!(next.retired.is_empty());
+
+    // Rotation inside an active window carries the budget to the new credential id.
+    let t1 = t0 + Duration::from_secs(120);
+    for _ in 0..40 {
+        assert_eq!(
+            limiter.check("dlg_cur", t1).outcome,
+            serve::RateOutcome::Admitted {
+                coalesced_refusals: 0
+            }
+        );
+    }
+    assert_eq!(limiter.on_rotate("dlg_cur", "dlg_next", t1), None);
+    for _ in 0..20 {
+        assert_eq!(
+            limiter.check("dlg_next", t1).outcome,
+            serve::RateOutcome::Admitted {
+                coalesced_refusals: 0
+            }
+        );
+    }
+    assert_eq!(
+        limiter.check("dlg_next", t1).outcome,
+        serve::RateOutcome::Refused { audit_now: true }
+    );
+    assert_eq!(
+        limiter.check("dlg_next", t1).outcome,
+        serve::RateOutcome::Refused { audit_now: false }
+    );
+    // Rotation after expiry drops the old bucket and returns its coalesced refusal summary.
+    assert_eq!(
+        limiter.on_rotate("dlg_next", "dlg_after", t1 + Duration::from_secs(60)),
+        Some(("dlg_next".to_owned(), 2))
+    );
+}
+
+#[test]
+fn rotation_writes_verifier_before_secret_and_rolls_back_on_secret_write_failure() {
+    let dir = tempfile::tempdir().expect("dir");
+    let first = store::ensure_credential(dir.path()).expect("credential");
+    let old_secret = std::fs::read_to_string(store::secret_path(dir.path()))
+        .expect("secret")
+        .trim()
+        .to_owned();
+
+    // Block replacing `delegate.secret` by placing a directory at its path so
+    // `write_private` fails after `delegate.json` has already been written.
+    std::fs::remove_file(store::secret_path(dir.path())).expect("remove secret");
+    std::fs::create_dir(store::secret_path(dir.path())).expect("block secret path");
+
+    let err = store::rotate_credential_at(dir.path(), 1_000_000, store::ROTATION_OVERLAP_MS);
+    assert!(
+        err.is_err(),
+        "rotation must fail when secret cannot be written"
+    );
+    // `delegate.json` was rolled back so the previous credential stays intact.
+    assert_eq!(store::current_id(dir.path()), Some(first.clone()));
+    assert_eq!(
+        store::authenticate_at(dir.path(), &first, &old_secret, 1_000_000),
+        Some(first)
+    );
+}
+
+#[test]
+fn canonical_label_is_idempotent_across_control_zero_width_and_long_inputs() {
+    let long = format!("\u{200B}   {}\u{7}", "a".repeat(95));
+    let exact_80 = "a".repeat(85);
+    let edge_ctrl_end = format!("{}\u{7}", "a".repeat(79));
+    let edge_ctrl_mid = format!("{}\u{7}b", "a".repeat(79));
+    for raw in [
+        "job-tomb",
+        "job\u{7}",
+        "\u{200B} job",
+        "\u{7}\u{200B}  job \u{7}\u{200B}",
+        "  job\t\n ",
+        "   \u{200B}\u{7}   ",
+        &long,
+        &exact_80,
+        &edge_ctrl_end,
+        &edge_ctrl_mid,
+    ] {
+        let once = crate::profiles::canonical_label(raw);
+        let twice = crate::profiles::canonical_label(&once);
+        assert_eq!(
+            once, twice,
+            "canonical_label must be idempotent for {raw:?}"
+        );
+        assert_eq!(
+            once,
+            once.trim(),
+            "no leading/trailing whitespace for {raw:?}"
+        );
+    }
+    assert_eq!(crate::profiles::canonical_label("job\u{7}"), "job");
+    assert_eq!(crate::profiles::canonical_label("\u{200B} job"), "job");
+    assert_eq!(crate::profiles::canonical_label("\u{7}\u{200B}  "), "");
+}
+
+#[test]
+fn profile_list_caps_tombstones_and_reports_truncation() {
+    let dir = tempfile::tempdir().expect("dir");
+    let owner_dir = dir.path().join("mcp").join("owner");
+    store::ensure_private_dir(&owner_dir).expect("owner dir");
+    let mut scope = store::Scope {
+        enabled: true,
+        owner_dir,
+        ..store::Scope::default()
+    };
+    let total = super::ops::MAX_TOMBSTONES_LIST + 6;
+    for i in 0..total {
+        let label = format!("job-{i:03}");
+        scope.tombstones.insert(
+            label.clone(),
+            store::RevocationTombstone {
+                label,
+                slot_account: "account:@a:x".to_owned(),
+                profile_id: format!("prof_{i:032x}"),
+                revoked_by: "delegate".to_owned(),
+                revoked_at_ms: 1_000 + i as u64,
+            },
+        );
+    }
+    store::write_scope(dir.path(), &scope).expect("write scope");
+    let ops = super::ops::Ops {
+        data_dir: dir.path().to_owned(),
+        accounts: std::sync::Arc::new(NoAccounts),
+        broker: crate::consent::ConsentBroker::new(
+            dir.path().to_owned(),
+            crate::consent::ConsentMode::FailClosed,
+        ),
+    };
+    let listed = ops.profile_list().expect("list");
+    let tombstones = listed["tombstones"].as_array().expect("tombstones array");
+    assert_eq!(tombstones.len(), super::ops::MAX_TOMBSTONES_LIST);
+    assert_eq!(listed["tombstones_total"], total);
+    assert_eq!(listed["tombstones_truncated"], true);
+    // Most recently revoked tombstone is listed first.
+    assert_eq!(tombstones[0]["label"], format!("job-{:03}", total - 1));
 }
 
 // ---- Stage 4: the view and the owner-only actions the settings page offers ----

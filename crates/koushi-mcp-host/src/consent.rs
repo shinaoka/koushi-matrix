@@ -320,6 +320,9 @@ pub struct ConsentBroker {
     /// the owner paths in `owner_surface::broker` use it.
     #[cfg(unix)]
     owner_surface: Mutex<std::sync::Weak<crate::owner_surface::OwnerSurface>>,
+    /// Test-only override for the owner surface clock (`0` means wall clock).
+    #[cfg(all(unix, any(debug_assertions, test, feature = "test-hooks")))]
+    owner_clock_ms: std::sync::atomic::AtomicU64,
 }
 
 impl ConsentBroker {
@@ -355,7 +358,35 @@ impl ConsentBroker {
             sockets: Mutex::new(std::sync::Weak::new()),
             #[cfg(unix)]
             owner_surface: Mutex::new(std::sync::Weak::new()),
+            #[cfg(all(unix, any(debug_assertions, test, feature = "test-hooks")))]
+            owner_clock_ms: std::sync::atomic::AtomicU64::new(0),
         })
+    }
+
+    /// Current epoch milliseconds for the owner surface (rotation overlap and
+    /// revocation tombstones). Uses wall clock unless overridden by a test.
+    #[cfg(unix)]
+    pub(crate) fn owner_now_ms(&self) -> u64 {
+        #[cfg(any(debug_assertions, test, feature = "test-hooks"))]
+        {
+            let fixed = self
+                .owner_clock_ms
+                .load(std::sync::atomic::Ordering::Acquire);
+            if fixed != 0 {
+                return fixed;
+            }
+        }
+        profiles::now_ms()
+    }
+
+    /// Fixes the owner surface clock for deterministic tests (`0` restores
+    /// system time). Compiled out of production release builds unless the
+    /// `test-hooks` feature is enabled.
+    #[cfg(all(unix, any(debug_assertions, test, feature = "test-hooks")))]
+    #[doc(hidden)]
+    pub fn set_owner_clock_ms(&self, now_ms: u64) {
+        self.owner_clock_ms
+            .store(now_ms, std::sync::atomic::Ordering::Release);
     }
 
     #[cfg(unix)]
@@ -1292,11 +1323,18 @@ impl ConsentBroker {
         if hold {
             let data_dir = self.data_dir.clone();
             let wanted = id.clone();
+            let now_ms = self.owner_now_ms();
             let _ = tokio::task::spawn_blocking(move || {
                 if let Some(row) = profiles::lookup(&data_dir, &wanted)
                     && row.is_delegate()
                 {
-                    crate::owner_surface::hold_slot(&data_dir, &row.account_id);
+                    crate::owner_surface::hold_slot_and_tombstone(
+                        &data_dir,
+                        &row.account_id,
+                        &row.label,
+                        row.id.as_str(),
+                        now_ms,
+                    );
                 }
             })
             .await;

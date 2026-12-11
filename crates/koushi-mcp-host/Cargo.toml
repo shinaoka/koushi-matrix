@@ -18,6 +18,10 @@ sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 
+[features]
+# Exposes deterministic test hooks (e.g. fake owner clock) in release test builds.
+test-hooks = []
+
 [dev-dependencies]
 koushi-core = { path = "../koushi-core", features = ["test-hooks"] }
 koushi-key = { path = "../koushi-key" }

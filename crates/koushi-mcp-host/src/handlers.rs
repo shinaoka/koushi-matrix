@@ -451,16 +451,19 @@ async fn list_rooms(
     // The rooms of this very snapshot: a sign-out or lock while the approval
     // waited must not read as an account with no rooms (#1580).
     ready_account_key(&snapshot.session)?;
+    // D16 (#2191): a delegate profile lists only rooms its gate admits.
+    let gate = read_gate(shared, client, &account_id)?;
     let mut rooms: Vec<Value> = snapshot
         .rooms
         .iter()
         .filter(|room| {
-            (!unread_only
-                || room.unread_count > 0
-                || room.notification_count > 0
-                || room.highlight_count > 0
-                || room.thread_unread_count > 0
-                || room.marked_unread)
+            gate.as_ref().is_none_or(|gate| gate.permits(&room.room_id))
+                && (!unread_only
+                    || room.unread_count > 0
+                    || room.notification_count > 0
+                    || room.highlight_count > 0
+                    || room.thread_unread_count > 0
+                    || room.marked_unread)
                 && in_space.is_none_or(|space_id| {
                     room.parent_space_ids
                         .iter()
@@ -2378,7 +2381,7 @@ async fn wait_for_mentions(
         ));
     }
 
-    let page = feed.wait(cursor, timeout, limit).await.map_err(|rejection| {
+    let map_rejection = |rejection: koushi_core::mention_feed::CursorRejection| {
         WireError::with_reason(
             ErrorCode::ResyncRequired,
             rejection.reason(),
@@ -2388,7 +2391,29 @@ async fn wait_for_mentions(
                 rejection.explanation()
             ),
         )
-    })?;
+    };
+
+    // D16 (#2191): a delegate profile never surfaces mentions from rooms outside
+    // `owner ∩ delegate`, and keeps waiting over skipped rows until an admitted
+    // mention arrives or the timeout elapses. Non-delegate profiles are unchanged.
+    let gated = read_gate(shared, client, &account_id)?.is_some();
+    let page = if !gated {
+        feed.wait(cursor, timeout, limit)
+            .await
+            .map_err(map_rejection)?
+    } else {
+        wait_for_gated_mentions(&feed, cursor, timeout, limit, |entries| {
+            let gate = read_gate(shared, client, &account_id)?;
+            Ok(match gate {
+                Some(gate) => entries
+                    .into_iter()
+                    .filter(|entry| gate.permits(&entry.room_id))
+                    .collect(),
+                None => entries,
+            })
+        })
+        .await?
+    };
     // The wait can last a minute: the account can be signed out or locked, the
     // grant revoked, or the feed fail to save while it ran.
     account_connection(&shared.accounts, &account_id)?;
@@ -2411,6 +2436,58 @@ async fn wait_for_mentions(
         "cursor": page.cursor,
         "coverage": "exact_mentions",
     }))
+}
+
+/// Loops `MentionFeed::wait` for a room-gated delegate profile (D16, #2191),
+/// skipping disallowed-room rows while keeping within `timeout`, returning the
+/// cursor past the last skipped row, and failing immediately if the feed
+/// becomes unhealthy mid-skip.
+async fn wait_for_gated_mentions(
+    feed: &koushi_core::mention_feed::MentionFeed,
+    cursor: Option<&str>,
+    timeout: std::time::Duration,
+    limit: usize,
+    mut filter: impl FnMut(
+        Vec<koushi_core::mention_feed::MentionEntry>,
+    ) -> Result<Vec<koushi_core::mention_feed::MentionEntry>, WireError>,
+) -> Result<koushi_core::mention_feed::MentionPage, WireError> {
+    let map_rejection = |rejection: koushi_core::mention_feed::CursorRejection| {
+        WireError::with_reason(
+            ErrorCode::ResyncRequired,
+            rejection.reason(),
+            format!(
+                "{}: {}. Mentions may have been missed. Call wait_for_mentions without a cursor to receive everything still retained, and de-duplicate by room and event id.",
+                rejection.reason(),
+                rejection.explanation()
+            ),
+        )
+    };
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut next_cursor: Option<String> = cursor.map(str::to_owned);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let page = feed
+            .wait(next_cursor.as_deref(), left, limit)
+            .await
+            .map_err(map_rejection)?;
+        if page.entries.is_empty() {
+            break Ok(page);
+        }
+        let entries = filter(page.entries)?;
+        if !entries.is_empty() {
+            break Ok(koushi_core::mention_feed::MentionPage {
+                entries,
+                cursor: page.cursor,
+            });
+        }
+        if !feed.is_healthy() {
+            return Err(WireError::new(
+                ErrorCode::AccountUnavailable,
+                "the mention log could not be saved; mentions may have been missed",
+            ));
+        }
+        next_cursor = Some(page.cursor);
+    }
 }
 
 /// One wake-feed row as `wait_for_mentions` and the push subscription send it.
@@ -2665,6 +2742,66 @@ mod tests {
             "an event outside any thread belongs on the main timeline path: {}",
             main_timeline.message
         );
+    }
+
+    /// When a feed becomes unhealthy while the gated `wait_for_mentions` skip
+    /// loop is discarding disallowed rows, it must fail immediately with
+    /// `AccountUnavailable` instead of looping back into `feed.wait` for the
+    /// remaining timeout.
+    #[tokio::test]
+    async fn gated_wait_for_mentions_exits_skip_loop_immediately_when_feed_is_unhealthy() {
+        use koushi_core::mention_feed::{
+            MentionCandidate, MentionFeed, MentionKind, RecordOutcome,
+        };
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let ok = Arc::new(AtomicBool::new(true));
+        let ok_flag = Arc::clone(&ok);
+        let feed =
+            MentionFeed::open(None, 0, move |_| ok_flag.load(Ordering::SeqCst)).expect("open feed");
+        let candidate = |room: &str, event: &str| MentionCandidate {
+            room_id: room.to_owned(),
+            event_id: Some(event.to_owned()),
+            sender: "@alice:example.invalid".to_owned(),
+            timestamp_ms: koushi_core::mention_feed::now_ms(),
+            thread_root: None,
+            kind: MentionKind::Mention,
+            message_kind: None,
+            mime_type: None,
+            size_bytes: None,
+            sender_device_id: None,
+            sender_trust: None,
+        };
+        assert_eq!(
+            feed.record(candidate("!outside:x", "$e1")).await,
+            RecordOutcome::Recorded
+        );
+        ok.store(false, Ordering::SeqCst);
+        assert_eq!(
+            feed.record(candidate("!outside:x", "$e2")).await,
+            RecordOutcome::Failed
+        );
+        assert!(!feed.is_healthy());
+
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            wait_for_gated_mentions(
+                &feed,
+                None,
+                std::time::Duration::from_secs(60),
+                10,
+                |entries| {
+                    Ok(entries
+                        .into_iter()
+                        .filter(|entry| entry.room_id == "!allowed:x")
+                        .collect())
+                },
+            ),
+        )
+        .await
+        .expect("skip loop must exit immediately when feed is unhealthy, not wait 60s");
+        let err = result.expect_err("unhealthy feed must return an error");
+        assert_eq!(err.code, ErrorCode::AccountUnavailable);
     }
 }
 

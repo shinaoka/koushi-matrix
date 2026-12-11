@@ -53,8 +53,8 @@ independent ways.
 | D10 | Audit: append-only owner-readable files (mutations in their own file, never coalesced), the settings page rendering a Rust view of it, and diagnostics tokens without Matrix ids. A mutation that cannot be audited is refused; `revoke` is the exception. |
 | D11 | Off by default, with its **own** switch (not `mcp.enabled`, which defaults to on). Turning it off unbinds the socket; it does **not** revoke the profiles already created. Off waits a bounded time for an in-flight request and a recovery sweep closes any half-finished `create` (§9). |
 | D15 | **Joining is the owner's precondition, and `create` checks it.** A slot account enters the pool already joined by the owner to the rooms it will work in; the scope lists those rooms **per account** and `set_wake`/`set_rooms` accept only them. `create` is refused when the account is joined outside its scope rooms. `profile/accept_invite` is withdrawn. |
-| D16 | **Delegate profiles have a room-scoped read gate.** The six read tools of a `created_by: "delegate"` profile are restricted to `owner ∩ delegate` rooms. Stage 3 does not ship without it. |
-| D17 | **An owner revoke sticks.** Revoking a delegate profile in the UI holds its slot; `create` returns `slot_held` until the owner releases it. |
+| D16 | **Delegate profiles have a room-scoped read gate across all eight read tools.** Every read tool of a `created_by: "delegate"` profile (`read_room_messages`, `get_message`, `search_messages`, `wait_for_events`, `read_recent_activity`, `get_attachment`, `list_rooms`, `wait_for_mentions`) is restricted to `owner ∩ delegate` rooms (#2191). Non-delegate profiles are unchanged. |
+| D17 | **Revokes stick (slot hold + label tombstone).** Revoking a delegate profile in the UI holds its slot (`slot_held` until the owner releases it), and revoking a delegate profile (via `profile/revoke` or by the owner) writes a label tombstone (`label_revoked`) blocking recreation of that label until the owner explicitly clears the tombstone (#2191). |
 | D12 | Five stages: per-account senders in Core; the surface perimeter serving two read-only requests; the mutating requests **and the room read gate**; the owner UI; the optional sender read gate. |
 
 ### 1.1 The advisor role (added to the swarm's design on 2026-11-29)
@@ -239,10 +239,10 @@ unavailable and the settings page says so.
 - One delegate credential per device. A second would need a second audit identity and
   a second scope; there is no use case.
 - **Rotation overlaps.** `rotate` keeps the previous verifier valid for **60 s** for
-  new hellos only, so the dispatcher can re-read the file without being down; after
-  that the old verifier is deleted and live connections on it end with
-  `credential_rotated`. Rotation for a suspected leak is "rotate, then wait 60 s"; the
-  owner UI offers "rotate now, no overlap" for that case.
+  both live connections and new hellos, so a dispatcher mid-request or re-reading the
+  secret file is not cut off; after 60 s the old verifier expires, new hellos with it
+  are rejected, and live connections on it end with `credential_rotated`. Rotation for a
+  suspected leak is "rotate, then wait 60 s" (or remove the credential immediately).
 - **Slots are counted after authentication.** The four-connection limit applies to
   authenticated connections; unauthenticated ones are limited by the 5 s handshake
   timeout and a separate small pre-auth cap, so a same-uid process cannot starve the
@@ -256,7 +256,7 @@ that agent, and allowed rooms bound **writes only** (`ensure_room_allowed`: "Rea
 call this"; four write callers, `handlers.rs:129-158`). Neither `delegate_rooms` nor the
 sender list limits reads. Three controls bound this, all in stage 3: (1) `create` is
 refused unless the slot account's joined rooms are inside its scope rooms (D15), (2) the
-room read gate (D16) restricts the six read tools of a delegate profile to
+room read gate (D16) restricts all eight read tools of a delegate profile to
 `owner ∩ delegate` rooms, (3) a scope room whose current members are not in the
 ceiling ∪ pool ∪ the owner's accounts is refused at `create`; a **later joiner** to a
 scope room is the residual hole and is stated, not solved. Without (1) and (2) one
@@ -301,12 +301,12 @@ table does not list is `invalid_params/unknown_field`, which is how "grants" and
 | Method | Params | Result | Rule |
 | --- | --- | --- | --- |
 | `status` | none | `{role:"owner_delegate", app_version, template_names, scope_rooms}` | Always served. (`surface_enabled` is dropped: it is always true when served.) |
-| `profile/create` | `slot_account`, `template`, `label`, `senders[]`, `rooms[]` (and optional `spaces[]`) | `{profile_id, socket_path, account_id}` | `slot_account` must be in the pool, an agent account, **not held** (`slot_held`), with no live profile (checked inside the writer lock and the store lock, §5.2); `senders` non-empty and inside the **template's** live ceiling; `rooms` ∪ `spaces` non-empty, inside the **account's** scope rooms and **currently joined** (`room_not_in_scope` ≠ `room_not_joined`); the account's joined set must be inside its scope rooms (`joined_outside_scope`); scope rooms' members must be inside ceiling ∪ pool ∪ owner accounts (`room_member_outside_ceiling`). Grants are the template. It **resets** the account's sender list and wake overrides (§5.3). A repeat of the same `(slot_account, label)` with identical parameters returns the existing profile; **different parameters are `conflict`**. |
-| `profile/list` | none | rows of the profiles this surface created | id, label, template, account id, status (`not_agent_account` if the role was lost), connected, subscribed, grants (read-only), senders, rooms with `joined: bool` each, wake overrides, owner-edit badges, `revoked_by` tombstones and held slots (§9). |
+| `profile/create` | `slot_account`, `template`, `label`, `senders[]`, `rooms[]` (and optional `spaces[]`) | `{profile_id, socket_path, account_id}` | `slot_account` must be in the pool, an agent account, **not held** (`slot_held`), with no live profile (checked inside the writer lock and the store lock, §5.2); `label` must not carry an active revocation tombstone (`label_revoked`, D17); `senders` non-empty and inside the **template's** live ceiling; `rooms` ∪ `spaces` non-empty, inside the **account's** scope rooms and **currently joined** (`room_not_in_scope` ≠ `room_not_joined`); the account's joined set must be inside its scope rooms (`joined_outside_scope`); scope rooms' members must be inside ceiling ∪ pool ∪ owner accounts (`room_member_outside_ceiling`). Grants are the template. It **resets** the account's sender list and wake overrides (§5.3). A repeat of the same `(slot_account, label)` with identical parameters returns the existing profile; **different parameters are `conflict`**. |
+| `profile/list` | none | rows of the profiles this surface created | id, label, template, account id, status (`not_agent_account` if the role was lost), connected, subscribed, grants (read-only), senders, rooms with `joined: bool` each, wake overrides, owner-edit badges, up to 64 most-recent `tombstones` (`revoked_by: "delegate" | "owner"`, with `tombstones_total` and `tombstones_truncated`) and `held_slots` (§9). |
 | `profile/set_senders` | `profile_id`, `senders[]` | `{profile_id}` | Non-empty, inside the template's live ceiling. |
 | `profile/set_rooms` | `profile_id`, `rooms[]`, `spaces[]` | `{profile_id}` | Non-empty, inside the account's scope rooms and joined. Writes the **delegate** list, which is intersected with the owner's (§5.3). |
 | `profile/set_wake` | `profile_id`, `room_id`, `policy` | `{profile_id}` | `policy` is `none` or `mentions` only; **`all` is owner-only** (§5.3). Room must be joined and inside the profile's rooms. |
-| `profile/revoke` | `profile_id` | `{revoked: bool}` | Idempotent. Clears the account's sender list and wake overrides. Does **not** hold the slot (the dispatcher is releasing its own work). |
+| `profile/revoke` | `profile_id` | `{revoked: bool}` | Idempotent. Writes a revocation tombstone (`revoked_by: "delegate"`) for the profile's label so the same label cannot be recreated until cleared by the owner (D17). Clears the account's sender list and wake overrides. Does **not** hold the slot (the dispatcher is releasing its own work). |
 
 Anything else, including `profile/set_grants`, `profile/set_budget`,
 `profile/set_state`, `controller/*`, `tools/call`, `subscribe`, `settings/*`,
@@ -435,13 +435,22 @@ row gets a `delegate_rooms` field, and the write verdict becomes
 still binds. The controller (#2157) stays as it is; it is a different holder with a
 different job.
 
-**The room read gate (D16).** The same verdict is applied to the six read tools
+**The room read gate (D16).** The same verdict is applied to all eight read tools
 (`read_room_messages`, `get_message`, `search_messages`, `wait_for_events`,
-`read_recent_activity`, `get_attachment`) for profiles with `created_by: "delegate"`:
-a room outside `owner ∩ delegate` is refused (search and recent-activity results are
-filtered to admitted rooms). Owner-created profiles keep today's read behaviour. This is
-a smaller change than the sender `read_filter` of stage 5 and defends against the more
-important case: one agent reading another job's room.
+`read_recent_activity`, `get_attachment`, `list_rooms`, `wait_for_mentions`) for
+profiles with `created_by: "delegate"`: a room outside `owner ∩ delegate` is refused
+(search, recent-activity, event, room-list and mention results are filtered to admitted
+rooms; `wait_for_mentions` skips non-admitted rooms without surfacing them or waking
+early on them). Owner-created profiles and unprofiled clients keep today's read
+behaviour.
+
+*Decision (#2191, settled by lead):* D16 covers all eight read tools rather than only six
+because leaving `list_rooms` and `wait_for_mentions` outside the gate let a delegate
+profile enumerate room names and mention activity across rooms outside `owner ∩
+delegate`. Gating both closes that metadata leak with no behaviour change for
+non-delegate profiles. This is a smaller change than the sender `read_filter` of stage 5
+and defends against the more important case: one agent reading or discovering another
+job's room.
 
 ### 5.4 Joining is the owner's precondition, and it is checked (D15)
 
@@ -539,8 +548,15 @@ outcome, is recorded, with these retention rules:
   hold/revoke-all) proceeds** and reports loudly (a diagnostics token and a banner in the
   UI), because revoke is the emergency action and must not depend on a writable disk. A
   read is served when only the read audit is unwritable, with the same loud report.
-- **Flood:** at most 60 requests per minute **per credential**, then `rate_limited`;
-  further refusals in the same minute are coalesced into one audit line with a count.
+- **Flood:** at most 60 requests per minute **per credential** (keyed on
+  the active credential lineage across all connections and shared across the
+  60 s rotation overlap), then `rate_limited`; further refusals in the
+  same run are coalesced into one audit line with a count (and retired expired
+  buckets flush and audit any pending coalesced summary). *Decision (#2191, settled by
+  lead):* counting per connection allowed a caller to open up to four connections and
+  multiply its budget to 240 requests/minute; keying the sliding window on
+  the active credential lineage enforces the documented 60 requests/minute ceiling
+  regardless of connection count or credential rotation.
 - The dispatcher has no request that reads or clears the audit. The files are **not
   tamper-evident against the same uid**; a same-uid process can edit them.
 
@@ -678,14 +694,33 @@ lower any of them, and each has a Core or host test:
 
 | Event | What happens |
 | --- | --- |
-| Secret rotated | The verifier is replaced; live connections end at their next request with `Unauthorized/credential_rotated` (the controller's `still_current` check, `controller.rs:123-126`). Profiles it created stay: ownership is `created_by: "delegate"`, not a credential id, so rotation orphans nothing. The new secret file is written; the dispatcher re-reads it. Audit keeps the old id. |
-| Owner revokes a delegate profile in the UI | **The slot is held** (D17): the hold is written first (harmless if the revoke then fails), then the profile is revoked and the account's lists are cleared. The dispatcher's next request on it is `unknown_profile`; `create` for the slot returns `slot_held` until the owner presses **Release**. "Revoke all dispatcher profiles" holds every slot. `profile/list` is the source of truth and carries held slots and a bounded tombstone list (`revoked_by:"owner"`, 64 entries / 7 days) so the dispatcher stops the job instead of re-creating the profile in a loop. A revoke by the dispatcher itself does not hold. |
+| Secret rotated | `delegate.json` is written first with the new current verifier and the previous verifier kept valid for a **60 s overlap window**, then `delegate.secret` is replaced, so a dispatcher mid-request or re-reading the secret file is not cut off and cannot read a secret whose verifier is not yet on disk. During the 60 s overlap both credentials share one 60 req/min rate-limit budget. After 60 s the old verifier expires, new hellos with it are rejected, and live connections on it end at their next request with `Unauthorized/credential_rotated`. Profiles it created stay: ownership is `created_by: "delegate"`, not a credential id, so rotation orphans nothing. Audit keeps the old id. |
+| Owner revokes a delegate profile in the UI | **The slot is held and the label is tombstoned** (D17): both the slot hold and a tombstone (`revoked_by:"owner"`) are written first (harmless if the revoke then fails), then the profile is revoked and the account's lists are cleared. The dispatcher's next request on it is `unknown_profile`; `create` for the slot returns `slot_held` until the owner presses **Release**, and `create` for the same label returns `label_revoked` until the owner explicitly clears the tombstone. "Revoke all dispatcher profiles" holds every slot and tombstones every revoked label. `profile/list` is the source of truth and carries `held_slots` and `tombstones` so the dispatcher stops the job instead of re-creating the profile in a loop. |
+| Dispatcher revokes a profile (`profile/revoke`) | **The label is tombstoned** (D17): a tombstone (`revoked_by:"delegate"`) is written for the profile's canonical label before the profile is removed and the account's lists are cleared. The slot is **not** held (a fresh label may use the slot), but any subsequent `profile/create` for the same label is refused with `label_revoked` until the owner explicitly clears the tombstone. |
 | Owner edits a delegate profile's lists in the UI | The owner's lists are separate (rooms) or last-writer (senders); the next `profile/list` shows the truth. The surface does not re-assert its own values. |
 | Dispatcher not running | Nothing depends on it. The listener is passive, holds no state per dispatcher, and the app, every profile and every agent work without it. At most four concurrent **authenticated** owner connections, a 5 s handshake timeout and a 60 s idle timeout. |
 | App not running | The socket does not exist; the dispatcher retries with backoff. Running agents also need Koushi, as today. |
 | Retry after a timeout | `create` is idempotent on `(slot_account, label)` with identical parameters (different parameters are `conflict`); the `set` calls are idempotent by value; `revoke` is idempotent. |
 | Slot account loses its agent role | The row shows `not_agent_account` in `profile/list`; it is not healthy and does not leave the pool silently. |
 | Scope shrinks (pool or ceiling) | Existing profiles keep what they have; the next `set_senders`/`create` is checked against the new scope. The UI shows a profile now outside the ceiling. |
+
+*Decision (#2191, settled by lead — rotation overlap and D17 tombstones):* immediate
+invalidation on rotation risked cutting off an in-flight dispatcher request before it
+could re-read `delegate.secret`, so rotation keeps the previous secret valid for a 60 s
+overlap window (enforced against a clock, not wall-clock timers) before expiring it.
+Separately, revoking a profile without a tombstone allowed the same label to be
+recreated after a revoke or slot release; `profile/revoke` (and owner revokes of
+delegate profiles) therefore record a persistent label tombstone in `scope.json` that
+blocks `profile/create` for that label (`label_revoked`) until cleared by the owner.
+Tombstones do not expire silently and are not evicted by count so the dispatcher cannot
+flush a tombstone by churning revokes.
+
+**Owner-only way to clear a tombstone:** call the host-only API
+`ConsentBroker::clear_owner_tombstone(label)` (never exposed on `owner.sock` or agent
+IPC; audited to `audit-mutations.jsonl` as `owner/clear_tombstone`). Until a future
+settings-page control wires a Tauri command to `clear_owner_tombstone`, an operator on
+the host may also stop Koushi and remove the label entry from the `tombstones` map in
+`<data_dir>/mcp/owner/scope.json` (`0600`, owner-readable only).
 
 ## 10. Staging (D12)
 
@@ -761,14 +796,15 @@ proofs for the claims that matter are host/bridge tests; the UI is confirmation.
 | Scope (stage 3) | Bridge | Create for an account outside the pool, a non-agent account, an account with a live profile, the owner's own account: all refused with no foreign-account difference in shape. A sender outside the ceiling, an empty list, an empty room list, a Space id not joined: refused. |
 | Born restricted, by ordering (stage 3) | Bridge | Kill the surface at each of the three commit steps (§5.3): after the sender list, after the row, before bind. At every point the profile is either absent or has non-empty sender list and `delegate_rooms`; the orphan list is removed by the sweep; a delegate row with an empty `delegate_rooms` refuses every read and write. Never an open profile. |
 | Early return (stage 3) | Bridge | Owner list empty, delegate list non-empty: a write in a room outside the delegate list is refused. |
-| Room read gate (D16, stage 3) | Bridge | A delegate profile reads and searches only `owner ∩ delegate` rooms with each of the six tools; a room outside is refused or filtered; an owner-created profile is unchanged. |
+| Room read gate (D16, stage 3 + #2191) | Bridge | A delegate profile reads, lists, searches and receives mentions only from `owner ∩ delegate` rooms across all eight read tools (including `list_rooms` and `wait_for_mentions`); a room outside is refused or filtered; an owner-created profile is unchanged. |
 | Joined-set check (D15, stage 3) | Bridge | `create` for an account joined to a room outside its scope rooms: `joined_outside_scope`; a scope room with a member outside ceiling ∪ pool ∪ owner accounts: `room_member_outside_ceiling`; a listed room the slot has left: `room_not_joined`, distinct from `room_not_in_scope`. |
-| Slot hold (D17, stage 3) | Bridge | After an owner revoke, the dispatcher's next `create` is `slot_held`; after release it succeeds; a dispatcher revoke does not hold. |
+| Slot hold & tombstones (D17, stage 3 + #2191) | Bridge | After an owner revoke, the dispatcher's next `create` is `slot_held`; after release a new label succeeds while the revoked label stays `label_revoked` until `clear_owner_tombstone`. A dispatcher `profile/revoke` does not hold the slot, writes a tombstone blocking recreation of the same label (`label_revoked`), and allows a fresh label. |
 | Lifecycle reset (stage 3) | Bridge | create, set senders and wake `all` (by the owner), revoke, create again: defaults. |
 | One live profile per account (stage 3) | Bridge | Two concurrent `create` for one slot: exactly one succeeds; the same key with different parameters is `conflict`; an owner-created live profile for the slot refuses `create`. |
 | Per-template ceiling (stage 3) | Bridge | A `worker` profile cannot list the slot account or any pool account as a sender; the ceiling is checked against the live signed-in set: an account signed out since enabling is refused. |
 | Wake cap (stage 3) | Bridge | `set_wake` with `all` is refused. |
-| Rotation overlap (stage 2) | Bridge | During the 60 s window a second connection with the previous secret authenticates; after it, neither the old secret nor an old live connection works. |
+| Rotation overlap (#2191) | Bridge + Unit | During the 60 s overlap window an existing live connection and a new connection with the previous secret both work; once 60 s elapse, the old secret is rejected and the old live connection ends with `credential_rotated`. |
+| Per-credential rate limit (#2191) | Bridge + Unit | Two connections authenticated with the same credential share one 60 requests/minute sliding window; the 61st request across them is `rate_limited`. |
 | Pre-auth starvation (stage 2) | Bridge | Four unauthenticated connections of the same uid do not prevent an authenticated connection. |
 | Revoke with the audit unwritable (stage 3) | Bridge | `revoke` proceeds and a loud report is emitted; `create` is refused. |
 | Audit escapes (stage 2) | Bridge | Unparseable frames, over-limit connections and pre-auth timeouts each produce a coalesced line; 1000 `status` calls do not remove a granted mutation from `audit-mutations.jsonl`. |
