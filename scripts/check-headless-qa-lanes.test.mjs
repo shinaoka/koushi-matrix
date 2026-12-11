@@ -139,7 +139,8 @@ const SDK_SKIPPED_AT_D811E7E0E = [
   "avatar_demand",
   "account_notifications",
   "user_verification",
-  "saved_messages"
+  "saved_messages",
+  "polls"
 ];
 const CORE_REQUIRED_AT_D811E7E0E = [
   "timeline_stress",
@@ -158,7 +159,8 @@ const CORE_REQUIRED_AT_D811E7E0E = [
   "avatar_demand",
   "account_notifications",
   "user_verification",
-  "saved_messages"
+  "saved_messages",
+  "polls"
 ];
 
 const sorted = (names) => [...names].sort();

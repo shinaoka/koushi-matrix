@@ -411,6 +411,7 @@ fn restored_row() -> TimelineItem {
         thread_root: None,
         thread_summary: None,
         media: None,
+        poll: None,
         link_previews: None,
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),

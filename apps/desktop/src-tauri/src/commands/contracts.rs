@@ -749,6 +749,76 @@ fn tauri_command_routes_build_expected_core_commands() {
         other => panic!("unexpected command: {other:?}"),
     }
 
+    match super::timeline::build_start_poll_command(
+        fake_request_id(251),
+        active_account_key.clone(),
+        room_id.clone(),
+        "Synthetic tea?".to_owned(),
+        vec!["Sencha".to_owned(), "Hojicha".to_owned()],
+        koushi_state::PollKind::Undisclosed,
+        1,
+    )
+    .expect("start_poll should build a command")
+    {
+        CoreCommand::Timeline(TimelineCommand::StartPoll {
+            request_id,
+            key,
+            question,
+            options,
+            kind,
+            max_selections,
+        }) => {
+            assert_eq!(request_id, fake_request_id(251));
+            assert_eq!(key.account_key, active_account_key);
+            assert_eq!(question, "Synthetic tea?");
+            assert_eq!(options, vec!["Sencha", "Hojicha"]);
+            assert_eq!(kind, koushi_state::PollKind::Undisclosed);
+            assert_eq!(max_selections, 1);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    match super::timeline::build_cast_poll_vote_command(
+        fake_request_id(252),
+        active_account_key.clone(),
+        room_id.clone(),
+        "$poll".to_owned(),
+        vec!["opt-1".to_owned()],
+    )
+    .expect("cast_poll_vote should build a command")
+    {
+        CoreCommand::Timeline(TimelineCommand::CastVote {
+            request_id,
+            poll_event_id,
+            option_ids,
+            ..
+        }) => {
+            assert_eq!(request_id, fake_request_id(252));
+            assert_eq!(poll_event_id, "$poll");
+            assert_eq!(option_ids, vec!["opt-1"]);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    match super::timeline::build_end_poll_command(
+        fake_request_id(253),
+        active_account_key.clone(),
+        room_id.clone(),
+        "$poll".to_owned(),
+    )
+    .expect("end_poll should build a command")
+    {
+        CoreCommand::Timeline(TimelineCommand::EndPoll {
+            request_id,
+            poll_event_id,
+            ..
+        }) => {
+            assert_eq!(request_id, fake_request_id(253));
+            assert_eq!(poll_event_id, "$poll");
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+
     match build_redact_reaction_command(
         fake_request_id(26),
         active_account_key.clone(),

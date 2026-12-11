@@ -717,6 +717,38 @@ describe("TauriDesktopApi", () => {
     });
   });
 
+  test("passes poll actions to Rust-owned timeline commands (#50)", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+
+    const api = new TauriDesktopApi();
+    await api.startPoll(
+      "!room:example.invalid",
+      "Favorite tea?",
+      ["Sencha", "Hojicha"],
+      "undisclosed",
+      1
+    );
+    await api.castPollVote("!room:example.invalid", "$poll:example.invalid", ["opt-1"]);
+    await api.endPoll("!room:example.invalid", "$poll:example.invalid");
+
+    expect(invoke).toHaveBeenCalledWith("start_poll", {
+      roomId: "!room:example.invalid",
+      question: "Favorite tea?",
+      options: ["Sencha", "Hojicha"],
+      kind: "undisclosed",
+      maxSelections: 1
+    });
+    expect(invoke).toHaveBeenCalledWith("cast_poll_vote", {
+      roomId: "!room:example.invalid",
+      pollEventId: "$poll:example.invalid",
+      optionIds: ["opt-1"]
+    });
+    expect(invoke).toHaveBeenCalledWith("end_poll", {
+      roomId: "!room:example.invalid",
+      pollEventId: "$poll:example.invalid"
+    });
+  });
+
   test("passes send queue actions to Rust-owned timeline commands", async () => {
     vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
 

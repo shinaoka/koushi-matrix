@@ -520,17 +520,76 @@ async fn poll_and_live_location_interim_notices_use_typed_sdk_content() {
     let room = server
         .sync_joined_room(&client, room_id!("!deferred:example.invalid"))
         .await;
+    // MSC3381 polls project as first-class poll content (no interim notice).
+    let poll_wire = wire_event(
+        "org.matrix.msc3381.poll.start",
+        json!({"org.matrix.msc3381.poll.start":{"question":{"org.matrix.msc1767.text":"Synthetic question"},"kind":"org.matrix.msc3381.poll.disclosed","max_selections":1,"answers":[{"id":"a","org.matrix.msc1767.text":"A"},{"id":"b","org.matrix.msc1767.text":"B"}]},"org.matrix.msc1767.text":"Synthetic question"}),
+        false,
+        100,
+    );
+    let poll_raw: Raw<AnySyncTimelineEvent> = Raw::from_json_string(poll_wire.to_string()).unwrap();
+    assert!(matrix_sdk_ui::timeline::default_event_filter(
+        &poll_raw
+            .deserialize()
+            .expect("org.matrix.msc3381.poll.start"),
+        &matrix_sdk::ruma::RoomVersionId::V10.rules().unwrap()
+    ));
+    let poll_content =
+        TimelineItemContent::from_event(&room, TimelineEvent::from_plaintext(poll_raw))
+            .await
+            .expect("org.matrix.msc3381.poll.start");
+    let poll_projection = message_projection_from_timeline_content(&poll_content);
+    assert!(poll_projection.notice_i18n.is_none());
+    assert_eq!(poll_projection.body.as_deref(), Some("Synthetic question"));
+    let poll_state = poll_content.as_poll().expect("typed SDK PollState");
+    let projected_poll = poll_from_sdk(
+        poll_state,
+        matrix_sdk::ruma::user_id!("@alice:example.invalid"),
+        Some(matrix_sdk::ruma::user_id!("@alice:example.invalid")),
+        true,
+        false,
+    );
+    assert_eq!(projected_poll.question, "Synthetic question");
+    assert_eq!(projected_poll.options.len(), 2);
+    assert!(projected_poll.can_vote);
+    assert!(projected_poll.can_end);
+
     for (index, (ty, content, state, key)) in [
-        ("org.matrix.msc3381.poll.start", json!({"org.matrix.msc3381.poll.start":{"question":{"org.matrix.msc1767.text":"Synthetic question"},"kind":"org.matrix.msc3381.poll.disclosed","max_selections":1,"answers":[{"id":"a","org.matrix.msc1767.text":"A"},{"id":"b","org.matrix.msc1767.text":"B"}]},"org.matrix.msc1767.text":"Synthetic question"}), false, TimelineNoticeI18nKey::Poll),
-        ("org.matrix.msc3672.beacon_info", json!({"live":true,"org.matrix.msc3488.ts":1,"timeout":60000}), true, TimelineNoticeI18nKey::LiveLocation),
-        ("m.beacon_info", json!({"live":true,"org.matrix.msc3488.ts":1,"timeout":60000}), true, TimelineNoticeI18nKey::LiveLocation),
-    ].into_iter().enumerate() {
-        let mut wire = wire_event(ty, content, state, 100+index);
-        if state { wire["state_key"] = json!("@alice:example.invalid"); }
+        (
+            "org.matrix.msc3672.beacon_info",
+            json!({"live":true,"org.matrix.msc3488.ts":1,"timeout":60000}),
+            true,
+            TimelineNoticeI18nKey::LiveLocation,
+        ),
+        (
+            "m.beacon_info",
+            json!({"live":true,"org.matrix.msc3488.ts":1,"timeout":60000}),
+            true,
+            TimelineNoticeI18nKey::LiveLocation,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut wire = wire_event(ty, content, state, 101 + index);
+        if state {
+            wire["state_key"] = json!("@alice:example.invalid");
+        }
         let raw: Raw<AnySyncTimelineEvent> = Raw::from_json_string(wire.to_string()).unwrap();
-        assert!(matrix_sdk_ui::timeline::default_event_filter(&raw.deserialize().expect(ty), &matrix_sdk::ruma::RoomVersionId::V10.rules().unwrap()));
-        let content = TimelineItemContent::from_event(&room, TimelineEvent::from_plaintext(raw)).await.expect(ty);
-        assert_eq!(message_projection_from_timeline_content(&content).notice_i18n.unwrap().key, key);
+        assert!(matrix_sdk_ui::timeline::default_event_filter(
+            &raw.deserialize().expect(ty),
+            &matrix_sdk::ruma::RoomVersionId::V10.rules().unwrap()
+        ));
+        let content = TimelineItemContent::from_event(&room, TimelineEvent::from_plaintext(raw))
+            .await
+            .expect(ty);
+        assert_eq!(
+            message_projection_from_timeline_content(&content)
+                .notice_i18n
+                .unwrap()
+                .key,
+            key
+        );
     }
 }
 

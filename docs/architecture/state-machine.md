@@ -8338,3 +8338,48 @@ stateDiagram-v2
   every `List` / `Save` / `Unsave` or skip session hydration. Content that is
   not an object, or whose `items` is missing or not an array, reads as empty.
   Unknown fields are ignored on read and never written back.
+
+## Polls (MSC3381, #50)
+
+MSC3381 polls (`org.matrix.msc3381.poll.start`, `org.matrix.msc3381.poll.response`,
+`org.matrix.msc3381.poll.end`, matching Element Web and Element X) are Rust-owned
+timeline item state (`TimelineItem.poll: Option<TimelinePoll>`). React renders
+the projected `TimelinePoll` DTO and dispatches typed `TimelineCommand`s; it
+never aggregates votes, computes winners, or decides creator permissions.
+
+### Poll Lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Open: org.matrix.msc3381.poll.start [1..=20 options]
+    Open --> Open: org.matrix.msc3381.poll.response [last-vote-wins per voter, dedupe]
+    Open --> Open: CastVote [valid option_ids <= max_selections -> PollVoteCast]
+    Open --> Open: CastVote [invalid input/target -> InvalidPollInput | InvalidPollTarget]
+    Open --> Open: EndPoll [non-creator -> Forbidden]
+    Open --> Ended: EndPoll [creator -> PollEnded] / org.matrix.msc3381.poll.end
+    Ended --> Ended: CastVote [rejected -> PollAlreadyEnded]
+    Ended --> Ended: EndPoll [rejected -> PollAlreadyEnded]
+    Ended --> Ended: late org.matrix.msc3381.poll.response [ts > ended_at_ms ignored]
+```
+
+- **Send admission:** `TimelineCommand::StartPoll`, `CastVote`, and `EndPoll`
+  require `requires_send_admission` in `command_policy`, and execute through
+  the session-owned `MutationLane` serialized per target poll (or `"poll:start"`
+  for creation) with generation fencing and bounded deadlines.
+- **Start validation:** `validate_poll_start` requires a non-empty trimmed
+  question, between `POLL_MIN_OPTIONS` (2) and `POLL_MAX_OPTIONS` (20) non-empty
+  trimmed options, and `max_selections` in `1..=options.len()`. Invalid input
+  settles immediately with `TimelineFailureKind::InvalidPollInput` without
+  network traffic.
+- **Aggregation & projection:** `PollAggregate` and `project_poll_from_votes`
+  enforce last-vote-wins per voter, deduplicate repeated responses and repeated
+  option IDs, ignore unknown option IDs and responses after `ended_at_ms`, and
+  compute `own_vote_option_ids`, `is_winner` (only when `is_ended`), `can_vote`,
+  and creator-only `can_end`.
+- **Disclosed vs undisclosed privacy:** `Disclosed` polls expose live per-option
+  `vote_count` and `total_votes` (`results_visible = true`). `Undisclosed` polls
+  hide `vote_count` and `total_votes` (`None`, `results_visible = false`) while
+  open while retaining `own_vote_option_ids` / `voted_by_me`, and reveal counts
+  only once `is_ended = true`. Neither `TimelinePoll` nor `PollOptionProjection`
+  carries per-voter user IDs, and `Debug` implementations redact question text,
+  option text, option IDs, and event IDs.

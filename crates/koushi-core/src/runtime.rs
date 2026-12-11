@@ -5821,6 +5821,8 @@ impl AppActor {
                     return false;
                 }
                 let formatting_options = self.state.settings.values.composer.formatting_options();
+                let catalog_locale =
+                    koushi_state::resolve_catalog_locale(&self.state.settings.values.locale);
                 // Route to AccountActor (which forwards to TimelineManagerActor).
                 let message = if let Some(permit) = composer_permit.take() {
                     let request_id = timeline_composer_account_fence(&timeline_command)
@@ -5834,11 +5836,13 @@ impl AppActor {
                         composer_permit: self
                             .forward_composer_draft_permit(request_id, identity, permit),
                         formatting_options,
+                        catalog_locale,
                     }
                 } else {
                     crate::account::AccountMessage::TimelineCommandWithComposerFormatting {
                         command: timeline_command,
                         formatting_options,
+                        catalog_locale,
                     }
                 };
                 let _ = self.account_actor.send(message).await;

@@ -31,6 +31,7 @@ mod mention;
 mod native_attention;
 mod navigation;
 mod notification_delivery;
+mod poll;
 mod profile;
 mod room;
 mod room_activity;
@@ -73,6 +74,14 @@ pub use contact_security::{
 
 // ── Re-exports: sender device advisories (#1494) ──────────────────────────
 pub use sender_device_advisories::SenderDeviceAdvisoriesState;
+
+// ── Re-exports: polls (#50) ─────────────────────────────────────────────────
+pub use poll::{
+    POLL_MAX_OPTIONS, POLL_MIN_OPTIONS, PollAggregate, PollEndInput, PollKind,
+    PollOptionProjection, PollOptionSpec, PollResponseInput, PollStartInput, PollValidationError,
+    PollVoteValidationError, TimelinePoll, ValidatedPollStart, poll_ended_fallback_text,
+    project_poll_from_votes, validate_poll_start, validate_poll_vote,
+};
 
 // ── Re-exports: saved_messages (#60) ────────────────────────────────────────
 pub use saved_messages::{

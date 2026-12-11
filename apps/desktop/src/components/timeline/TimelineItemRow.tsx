@@ -58,6 +58,7 @@ import { reactionKeyDisplayText } from "../reactionDisplay";
 export { reactionKeyDisplayText };
 import { Tooltip } from "../Tooltip";
 import { HistoryKeyRecoveryControl } from "../HistoryKeyRecoveryControl";
+import { PollBubble } from "./PollBubble";
 import type { HistoryKeyRecoveryState } from "../../domain/types";
 
 import {
@@ -154,6 +155,8 @@ export interface TimelineRowActionHandlers {
   onUnpin: (roomId: string, eventId: string) => void;
   onSaveMessage?: (roomId: string, eventId: string) => void;
   onUnsaveMessage?: (roomId: string, eventId: string) => void;
+  onCastPollVote?: (roomId: string, pollEventId: string, optionIds: string[]) => void;
+  onEndPoll?: (roomId: string, pollEventId: string) => void;
   onDownloadMedia: (roomId: string, eventId: string) => void;
   onLoadMessageSource: (roomId: string, eventId: string) => void;
   onRequestRoomKey: (roomId: string, eventId: string) => void;
@@ -328,6 +331,8 @@ function TimelineItemRowView({
   onUnpin = () => undefined,
   onSaveMessage,
   onUnsaveMessage,
+  onCastPollVote,
+  onEndPoll,
   onDownloadMedia = () => undefined,
   onLoadMessageSource = () => undefined,
   onRequestRoomKey = () => undefined,
@@ -422,6 +427,8 @@ function TimelineItemRowView({
   onUnpin?: TimelineRowActionHandlers["onUnpin"];
   onSaveMessage?: TimelineRowActionHandlers["onSaveMessage"];
   onUnsaveMessage?: TimelineRowActionHandlers["onUnsaveMessage"];
+  onCastPollVote?: TimelineRowActionHandlers["onCastPollVote"];
+  onEndPoll?: TimelineRowActionHandlers["onEndPoll"];
   onDownloadMedia?: TimelineRowActionHandlers["onDownloadMedia"];
   onLoadMessageSource?: TimelineRowActionHandlers["onLoadMessageSource"];
   onRequestRoomKey?: TimelineRowActionHandlers["onRequestRoomKey"];
@@ -973,7 +980,7 @@ function TimelineItemRowView({
       })
     : null;
   const hasReadableContent = !isRedacted && !item.unable_to_decrypt &&
-    Boolean(item.media || item.body?.trim() || item.formatted?.plain_text.trim());
+    Boolean(item.media || item.poll || item.body?.trim() || item.formatted?.plain_text.trim());
   const postingTimestampMs = contentTimestampMs ?? item.timestamp_ms ?? null;
   const canShowReactions = !isRedacted && !isEditing && item.reactions.length > 0;
   const senderAvatar = resolvedAvatar(item.sender_avatar, profile?.avatar, ownAvatar);
@@ -1171,6 +1178,21 @@ function TimelineItemRowView({
     <div className="message-body message-redacted" dir="auto">
       {t("timeline.redactedMessage")}
     </div>
+  ) : item.poll ? (
+    <PollBubble
+      poll={item.poll}
+      canWrite={canWrite}
+      onCastVote={(optionIds) => {
+        if (eventId) {
+          onCastPollVote?.(roomId, eventId, optionIds);
+        }
+      }}
+      onEndPoll={() => {
+        if (eventId) {
+          onEndPoll?.(roomId, eventId);
+        }
+      }}
+    />
   ) : isEditing ? (
     <ImeSafeForm className="message-edit-form" onSubmit={submitEdit}>
       <Composer
