@@ -140,6 +140,7 @@ const SDK_SKIPPED_AT_D811E7E0E = [
   "account_notifications",
   "user_verification",
   "saved_messages",
+  "image_packs",
   "polls"
 ];
 const CORE_REQUIRED_AT_D811E7E0E = [
@@ -160,6 +161,7 @@ const CORE_REQUIRED_AT_D811E7E0E = [
   "account_notifications",
   "user_verification",
   "saved_messages",
+  "image_packs",
   "polls"
 ];
 

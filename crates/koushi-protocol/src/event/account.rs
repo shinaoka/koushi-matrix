@@ -101,6 +101,20 @@ pub enum AccountEvent {
         account_key: AccountKey,
         items: Vec<koushi_state::SavedMessageItem>,
     },
+    /// Custom emoji and sticker image packs updated (#52).
+    ImagePacksUpdated {
+        request_id: RequestId,
+        account_key: AccountKey,
+        account_pack: Option<koushi_state::ImagePack>,
+        room_packs: std::collections::BTreeMap<String, Vec<koushi_state::ImagePack>>,
+    },
+    /// An image pack exported as canonical MSC2545 JSON (#52).
+    ImagePackExported {
+        request_id: RequestId,
+        account_key: AccountKey,
+        scope: koushi_state::ImagePackScope,
+        json: String,
+    },
 }
 impl fmt::Debug for AccountEvent {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -211,6 +225,30 @@ impl fmt::Debug for AccountEvent {
                 .field("request_id", request_id)
                 .field("account_key", account_key)
                 .field("item_count", &items.len())
+                .finish(),
+            Self::ImagePacksUpdated {
+                request_id,
+                account_key,
+                account_pack,
+                room_packs,
+            } => formatter
+                .debug_struct("ImagePacksUpdated")
+                .field("request_id", request_id)
+                .field("account_key", account_key)
+                .field("has_account_pack", &account_pack.is_some())
+                .field("room_count", &room_packs.len())
+                .finish(),
+            Self::ImagePackExported {
+                request_id,
+                account_key,
+                scope,
+                json,
+            } => formatter
+                .debug_struct("ImagePackExported")
+                .field("request_id", request_id)
+                .field("account_key", account_key)
+                .field("scope", scope)
+                .field("json_bytes", &json.len())
                 .finish(),
         }
     }

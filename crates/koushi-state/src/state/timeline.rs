@@ -720,6 +720,7 @@ pub enum TimelineMediaKind {
     File,
     Audio,
     Video,
+    Sticker,
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]

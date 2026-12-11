@@ -5,7 +5,7 @@ import { parseQaTitle,safeTimestamp,timestamp } from "../evidence.mjs";
 import { cleanupLocalGuiScenario,recordLocalGuiEvidence,startLocalGuiScenario,waitForAuthScreen,waitForComposerSendSettled,waitForLocalLoginReady,waitForLocalSendSuccess,writeLocalLoginPipe } from "../local-session.mjs";
 import { timeoutMs } from "../options.mjs";
 import { sleep } from "../runtime.mjs";
-import { MESSAGE_COMPOSER_SELECTOR,clickLatestMessageRedactButtonByText,clickMenuItemByText,clickRoomMemberAliasClear,clickVisibleButtonByAriaLabel,clickVisibleButtonByAriaLabelInElement,clickVisibleButtonByTextPrefix,clickVisibleMenuItemByText,clickWorkspaceButton,driveTimelineToBottom,elementCount,getRoomEvent,localDatetimeInputValue,openRoomContextMenu,scrollTimelineToTop,selectComposerText,selectRoomByName,setDatetimeLocalValue,timelineDateJumpDiagnostics,waitForActiveRoomName,waitForCjkVisualContract,waitForDocumentText,waitForElementAttribute,waitForElementCount,waitForElementCountGreaterThan,waitForLatestEventMessageRow,waitForLatestEventMessageRowByText,waitForLatestMessageActionButton,waitForMessageSourceDialog,waitForPinnedRegionCleared,waitForPinnedRegionVisible,waitForQaTitle,waitForReplyLanded,waitForRichFormattedTimeline,waitForRoomInSection,waitForRoomManagementTopic,waitForRoomMemberAlias,waitForRoomMemberRole,waitForEditableValue,waitForTimelineAwayFromBottom,waitForTimelineFocusedContextReady,waitForTimelineScrollable,waitForTimelineScrolledToBottom,waitForTimelineSenderLabel,waitForTimelineViewMounted,waitForWorkspaceActive,waitForWorkspaceButton } from "../webdriver.mjs";
+import { MESSAGE_COMPOSER_SELECTOR,clickLatestMessageRedactButtonByText,clickMenuItemByText,clickRoomMemberAliasClear,clickVisibleButtonByAriaLabel,clickVisibleButtonByAriaLabelInElement,clickVisibleButtonByTextPrefix,clickVisibleMenuItemByText,clickWorkspaceButton,driveTimelineToBottom,elementCount,getRoomEvent,localDatetimeInputValue,openRoomContextMenu,scrollTimelineToTop,selectComposerText,selectRoomByName,setDatetimeLocalValue,setSyntheticFileInput,setTextInputValueByLabel,timelineDateJumpDiagnostics,waitForActiveRoomName,waitForCjkVisualContract,waitForDocumentText,waitForElementAttribute,waitForElementCount,waitForElementCountGreaterThan,waitForLatestEventMessageRow,waitForLatestEventMessageRowByText,waitForLatestMessageActionButton,waitForMessageSourceDialog,waitForPinnedRegionCleared,waitForPinnedRegionVisible,waitForQaTitle,waitForReplyLanded,waitForRichFormattedTimeline,waitForRoomInSection,waitForRoomManagementTopic,waitForRoomMemberAlias,waitForRoomMemberRole,waitForEditableValue,waitForTimelineAwayFromBottom,waitForTimelineFocusedContextReady,waitForTimelineScrollable,waitForTimelineScrolledToBottom,waitForTimelineSenderLabel,waitForTimelineViewMounted,waitForWorkspaceActive,waitForWorkspaceButton,writePngFixture } from "../webdriver.mjs";
 
 export async function runLocalSendScenario() {
   const session = await startLocalGuiScenario();
@@ -809,6 +809,234 @@ export async function runLocalSavedMessagesScenario() {
 
     await recordLocalGuiEvidence(session);
     console.log("gui_local_saved_message_unsave=ok");
+  } finally {
+    await cleanupLocalGuiScenario(session);
+  }
+}
+
+export async function runLocalStickersScenario() {
+  const session = await startLocalGuiScenario();
+  try {
+    await waitForAuthScreen(session.browser, timeoutMs);
+    await writeLocalLoginPipe(session.qaLoginPipePath, session.credentials);
+    await waitForLocalLoginReady(session, timeoutMs);
+
+    const dismissOwnSessionsModal = async () => {
+      await session.browser.execute(() => {
+        const modal = document.querySelector(".unverified-own-sessions-modal");
+        if (!modal) return;
+        const laterButton = modal.querySelector(".dialog-actions button:not(.is-primary)");
+        if (laterButton instanceof HTMLElement) {
+          laterButton.click();
+        }
+      });
+    };
+    await dismissOwnSessionsModal();
+
+    await selectRoomByName(session.browser, "QA Seed Room", timeoutMs);
+    await waitForActiveRoomName(session.browser, "QA Seed Room", timeoutMs);
+    await waitForQaTitle(
+      session.browser,
+      (status) => status.timeline_room === true && status.timeline_subscribed === true,
+      timeoutMs,
+      "local GUI stickers timeline room"
+    );
+    await waitForTimelineViewMounted(session.browser, timeoutMs);
+    await dismissOwnSessionsModal();
+
+    // 1. Open Account Settings and manage personal pack (create, upload image, rename shortcode, export).
+    const accountSettingsButton = await session.browser.$('button[aria-label="Account Settings"]');
+    await accountSettingsButton.waitForDisplayed({ timeout: timeoutMs });
+    await accountSettingsButton.click();
+    const imagePacksSection = await session.browser.$("#settings-image-packs");
+    await imagePacksSection.waitForDisplayed({ timeout: timeoutMs });
+
+    await setTextInputValueByLabel(session.browser, "QA Sticker Pack", "Pack name");
+    const createPackButton = await session.browser.$(
+      "//section[@id='settings-image-packs']//button[normalize-space()='Create pack']"
+    );
+    await createPackButton.waitForEnabled({ timeout: timeoutMs });
+    await createPackButton.click();
+    await session.browser.waitUntil(
+      async () => (await elementCount(session.browser, '.image-pack-card[data-pack-id="account"]')) >= 1,
+      { timeout: timeoutMs, timeoutMsg: "account image pack card did not appear after creation" }
+    );
+
+    const pngFilename = "qa-sticker.png";
+    const pngPath = join(session.runDir, pngFilename);
+    writePngFixture(pngPath, 16, 16);
+    await setTextInputValueByLabel(session.browser, "wave_raw", "Shortcode");
+    await setTextInputValueByLabel(session.browser, "QA Sticker Wave", "Description");
+    await setSyntheticFileInput(
+      session.browser,
+      'input[type="file"][aria-label="Upload image file"]',
+      pngPath,
+      pngFilename,
+      "image/png",
+      readFileSync(pngPath)
+    );
+    const addImageButton = await session.browser.$(
+      "//section[@id='settings-image-packs']//button[normalize-space()='Add image']"
+    );
+    await addImageButton.waitForEnabled({ timeout: timeoutMs });
+    await addImageButton.click();
+    await session.browser.waitUntil(
+      async () => (await elementCount(session.browser, '.image-pack-item[data-image-shortcode="wave_raw"]')) >= 1,
+      { timeout: timeoutMs, timeoutMsg: "uploaded pack image did not appear in pack list" }
+    );
+
+    await setTextInputValueByLabel(session.browser, "qawave", "New shortcode (wave_raw)");
+    const renameButton = await session.browser.$(
+      "//li[@data-image-shortcode='wave_raw']//button[normalize-space()='Rename']"
+    );
+    await renameButton.waitForEnabled({ timeout: timeoutMs });
+    await renameButton.click();
+    await session.browser.waitUntil(
+      async () => (await elementCount(session.browser, '.image-pack-item[data-image-shortcode="qawave"]')) >= 1,
+      { timeout: timeoutMs, timeoutMsg: "renamed shortcode qawave did not appear in pack list" }
+    );
+
+    const exportButton = await session.browser.$(
+      "//div[@data-pack-id='account']//button[normalize-space()='Export JSON']"
+    );
+    await exportButton.waitForEnabled({ timeout: timeoutMs });
+    await exportButton.click();
+    await session.browser.waitUntil(
+      async () =>
+        await session.browser.execute(() => {
+          const pre = document.querySelector(".image-packs-exported-json");
+          return Boolean(pre?.textContent && pre.textContent.includes('"qawave"'));
+        }),
+      { timeout: timeoutMs, timeoutMsg: "exported MSC2545 JSON did not render with qawave" }
+    );
+    console.log("gui_local_stickers_pack_crud=ok");
+
+    // Close Account Settings modal.
+    const closeModalButton = await session.browser.$(
+      ".user-settings-modal .app-modal-header button.icon-button"
+    );
+    await closeModalButton.waitForDisplayed({ timeout: timeoutMs });
+    await closeModalButton.click();
+    await session.browser.waitUntil(
+      async () => (await elementCount(session.browser, ".user-settings-modal")) === 0,
+      { timeout: timeoutMs, timeoutMsg: "account settings modal did not close" }
+    );
+
+    // 2. Pick a sticker from Sticker Picker -> m.sticker appears in Rust timeline.
+    const baselineStickers = await elementCount(
+      session.browser,
+      '.message-media[data-media-kind="Sticker"]'
+    );
+    const stickerTrigger = await session.browser.$('button[aria-label="Send sticker"]');
+    await stickerTrigger.waitForDisplayed({ timeout: timeoutMs });
+    await stickerTrigger.click();
+    const stickerChoice = await session.browser.$('button[data-sticker-shortcode="qawave"]');
+    await stickerChoice.waitForDisplayed({ timeout: timeoutMs });
+    await stickerChoice.click();
+    await waitForElementCountGreaterThan(
+      session.browser,
+      '.message-media[data-media-kind="Sticker"]',
+      baselineStickers,
+      timeoutMs,
+      "local GUI m.sticker render"
+    );
+    await session.browser.waitUntil(
+      async () =>
+        await session.browser.execute(() => {
+          const img = document.querySelector(
+            '.message-media[data-media-kind="Sticker"][data-download-state="ready"] img.message-media-sticker-image'
+          );
+          return Boolean(
+            img instanceof HTMLImageElement &&
+              img.getAttribute("src") &&
+              img.complete &&
+              img.naturalWidth > 0
+          );
+        }),
+      { timeout: timeoutMs, timeoutMsg: "m.sticker image did not finish downloading and rendering" }
+    );
+    console.log("gui_local_stickers_send=ok");
+
+    // 3. Type custom-emoji shortcode in composer -> resolves to pack image in composer and in sent message.
+    const composer = await session.browser.$(MESSAGE_COMPOSER_SELECTOR);
+    await composer.waitForDisplayed({ timeout: timeoutMs });
+    await composer.click();
+    await composer.setValue("Hi :qawave:");
+    await session.browser.waitUntil(
+      async () =>
+        await session.browser.execute(() => {
+          const chip = document.querySelector(
+            '.composer-resolved-emojis [data-resolved-shortcode="qawave"]'
+          );
+          if (!chip) return false;
+          const img = chip.querySelector('img[data-mxc-uri^="mxc://"]');
+          return Boolean(
+            img instanceof HTMLImageElement &&
+              img.getAttribute("src") &&
+              img.complete &&
+              img.naturalWidth > 0
+          );
+        }),
+      { timeout: timeoutMs, timeoutMsg: "custom emoji :qawave: did not resolve to its pack image in composer" }
+    );
+    const baselineMessages = await elementCount(session.browser, ".message");
+    await session.browser.keys("Enter");
+    await waitForComposerSendSettled(session.browser, timeoutMs, "local GUI custom emoji send");
+    await waitForElementCountGreaterThan(
+      session.browser,
+      ".message",
+      baselineMessages,
+      timeoutMs,
+      "local GUI custom emoji message render"
+    );
+    await session.browser.waitUntil(
+      async () =>
+        await session.browser.execute(() => {
+          const img = document.querySelector(
+            'img.custom-emoji-inline[data-mx-emoticon][data-mxc-uri^="mxc://"]'
+          );
+          return Boolean(
+            img instanceof HTMLImageElement &&
+              img.getAttribute("src") &&
+              img.complete &&
+              img.naturalWidth > 0
+          );
+        }),
+      { timeout: timeoutMs, timeoutMsg: "sent custom emoji image did not render in timeline" }
+    );
+    console.log("gui_local_stickers_composer_shortcode=ok");
+
+    // 4. React with custom emoji from EmojiPicker -> resolves to pack image as a reaction.
+    const latestRow = await waitForLatestEventMessageRow(session.browser, timeoutMs);
+    await latestRow.moveTo();
+    const reactButton = await latestRow.$('button[aria-label="Add reaction"]');
+    await reactButton.waitForDisplayed({ timeout: timeoutMs });
+    await reactButton.click();
+    const moreReactionsButton = await session.browser.$(".quick-reaction-more");
+    await moreReactionsButton.waitForDisplayed({ timeout: timeoutMs });
+    await moreReactionsButton.click();
+    const customEmojiOption = await session.browser.$('button[data-custom-shortcode="qawave"]');
+    await customEmojiOption.waitForDisplayed({ timeout: timeoutMs });
+    await customEmojiOption.click();
+    await session.browser.waitUntil(
+      async () =>
+        await session.browser.execute(() => {
+          const img = document.querySelector(
+            '.reaction-pill img.reaction-custom-emoji[data-custom-emoji-mxc^="mxc://"]'
+          );
+          return Boolean(
+            img instanceof HTMLImageElement &&
+              img.getAttribute("src") &&
+              img.complete &&
+              img.naturalWidth > 0
+          );
+        }),
+      { timeout: timeoutMs, timeoutMsg: "custom emoji reaction image did not render on message" }
+    );
+    console.log("gui_local_stickers_reaction_shortcode=ok");
+
+    await recordLocalGuiEvidence(session);
+    console.log("gui_local_stickers=ok");
   } finally {
     await cleanupLocalGuiScenario(session);
   }

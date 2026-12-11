@@ -354,6 +354,7 @@ impl CoreCommandPolicy for CoreCommand {
                     | TimelineCommand::ForwardMessage { .. }
                     | TimelineCommand::RetrySend { .. }
                     | TimelineCommand::UploadAndSendMedia { .. }
+                    | TimelineCommand::SendSticker { .. }
                     | TimelineCommand::EditText { .. }
                     | TimelineCommand::Redact { .. }
                     | TimelineCommand::SendReaction { .. }
@@ -405,6 +406,7 @@ fn account_command_requires_ready_session(command: &AccountCommand) -> bool {
             | AccountCommand::SubmitAccountManagementUia { .. }
             | AccountCommand::AccountNotifications { .. }
             | AccountCommand::SavedMessages { .. }
+            | AccountCommand::ImagePacks { .. }
             | AccountCommand::ContactSecurity {
                 request: koushi_protocol::command::ContactSecurityRequest::Load { .. }
                     | koushi_protocol::command::ContactSecurityRequest::RequestVerification { .. },

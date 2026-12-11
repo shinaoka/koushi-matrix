@@ -43,6 +43,9 @@ import { TrustSection } from "./user-settings/TrustSection";
 import { AppearanceControls, LanguageControls } from "./user-settings/AppearanceControls";
 import { EmojiPickerSizeRow } from "./user-settings/EmojiPickerSizeRow";
 import { QuickReactionsSection } from "./user-settings/QuickReactionsSection";
+import { ImagePacksSection } from "./user-settings/ImagePacksSection";
+import { useImagePacksRuntime } from "./CustomEmojiImage";
+import { useAppStore } from "../domain/appStore";
 import { DetailRow } from "./user-settings/SettingsStatusPrimitives";
 import type { DeviceTrustSummary, DisplayDensity } from "../domain/types";
 import {
@@ -265,6 +268,19 @@ export function UserSettingsPanel({
   accountTabs?: readonly AccountTabSummary[];
 }) {
   const [signOutTargets, setSignOutTargets] = useState<DeviceTrustSummary[] | null>(null);
+  const imagePacksRuntime = useImagePacksRuntime();
+  const storeImagePacks = useAppStore((state) => state.snapshot?.state.domain.image_packs);
+  const effectiveImagePacks = storeImagePacks ?? {
+    load: { kind: "idle" as const },
+    room_packs: {},
+    thumbnails: {},
+    operation: { kind: "idle" as const },
+    pending_mutations: [],
+    resolved: {
+      default: { emoticon_sections: [], sticker_sections: [], mxc_lookup: {} },
+      by_room: {}
+    }
+  };
   const signOutCapability = accountManagementCapabilities.sign_out_other_sessions;
   const signOutRoute = ownSessionsSignOutRoute(
     toExternalHttpUrl(accountManagementUrl) !== null,
@@ -513,6 +529,32 @@ export function UserSettingsPanel({
             onManageAccount={onManageAccount}
             onSubmitAccountManagementUia={onSubmitAccountManagementUia}
           />
+          {settingsScope === "account" && imagePacksRuntime.createImagePack ? (
+            <ImagePacksSection
+              imagePacks={effectiveImagePacks}
+              rooms={rooms ?? []}
+              exportedPack={imagePacksRuntime.exportedPack ?? null}
+              onRefresh={(roomId) => imagePacksRuntime.listImagePacks?.(roomId)}
+              onLoadRoomPacks={(roomId) => imagePacksRuntime.loadRoomImagePacks?.(roomId)}
+              onCreatePack={(scope, displayName, attribution, usage) =>
+                imagePacksRuntime.createImagePack?.(scope, displayName, attribution, usage)
+              }
+              onDeletePack={(scope) => imagePacksRuntime.deleteImagePack?.(scope)}
+              onAddImage={(scope, shortcode, body, usage, source) =>
+                imagePacksRuntime.addImagePackImage?.(scope, shortcode, body, usage, source)
+              }
+              onRemoveImage={(scope, shortcode) =>
+                imagePacksRuntime.removeImagePackImage?.(scope, shortcode)
+              }
+              onSetShortcode={(scope, oldShortcode, newShortcode) =>
+                imagePacksRuntime.setImagePackShortcode?.(scope, oldShortcode, newShortcode)
+              }
+              onImportPack={(scope, json, replace) =>
+                imagePacksRuntime.importImagePack?.(scope, json, replace)
+              }
+              onExportPack={(scope) => imagePacksRuntime.exportImagePack?.(scope)}
+            />
+          ) : null}
         </div>
         <div id="settings-page-sessions" role="tabpanel" aria-labelledby="settings-tab-sessions" className="settings-category" hidden={activeCategory !== "sessions"} tabIndex={0}>
           <section

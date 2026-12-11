@@ -51,7 +51,7 @@ mod actor;
 mod cold_room;
 pub(crate) mod composer;
 mod composer_preview;
-pub use composer_preview::render_composer_preview;
+pub use composer_preview::{render_composer_preview, render_composer_preview_with_packs};
 mod diagnostics;
 mod direct_attachment;
 mod direct_message;

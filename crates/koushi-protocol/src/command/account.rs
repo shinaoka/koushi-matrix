@@ -187,6 +187,179 @@ pub enum SavedMessagesRequest {
     Unsave { room_id: String, event_id: String },
 }
 
+/// Source image payload when adding an image to a custom emoji/sticker pack (#52).
+#[derive(Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ImagePackImageSource {
+    /// Reference an existing Matrix content URI (`mxc://...`).
+    Mxc {
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        info: Option<koushi_state::ImagePackImageInfo>,
+    },
+    /// Upload image bytes to the homeserver media repository first.
+    Upload {
+        filename: String,
+        mime_type: String,
+        bytes: Vec<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u64>,
+    },
+}
+
+impl fmt::Debug for ImagePackImageSource {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mxc { info, .. } => formatter
+                .debug_struct("Mxc")
+                .field("url", &"MxcUri(..)")
+                .field("info", info)
+                .finish(),
+            Self::Upload {
+                mime_type,
+                bytes,
+                width,
+                height,
+                ..
+            } => formatter
+                .debug_struct("Upload")
+                .field("filename", &"Filename(..)")
+                .field("mime_type", mime_type)
+                .field("bytes_len", &bytes.len())
+                .field("width", width)
+                .field("height", height)
+                .finish(),
+        }
+    }
+}
+
+/// Custom emoji and sticker image-pack requests (`im.ponies.user_emotes` +
+/// `m.image_pack`, #52). All user/room identifiers, URLs, shortcodes, JSON, and
+/// image bytes are redacted in `Debug`.
+#[derive(Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ImagePacksRequest {
+    /// Read account-level `im.ponies.user_emotes` and per-room `m.image_pack`
+    /// state (either for `room_id` or across joined rooms when `None`).
+    List {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        room_id: Option<String>,
+    },
+    /// Load per-room `m.image_pack` state events for a specific room.
+    LoadRoomPacks { room_id: String },
+    /// Create a new pack at `scope`.
+    CreatePack {
+        scope: koushi_state::ImagePackScope,
+        display_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attribution: Option<String>,
+        #[serde(default)]
+        usage: Vec<koushi_state::ImagePackUsage>,
+    },
+    /// Delete an existing pack at `scope`.
+    DeletePack { scope: koushi_state::ImagePackScope },
+    /// Add or replace an image entry in `scope`.
+    AddImage {
+        scope: koushi_state::ImagePackScope,
+        shortcode: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        #[serde(default)]
+        usage: Vec<koushi_state::ImagePackUsage>,
+        source: ImagePackImageSource,
+    },
+    /// Remove an image entry from `scope`.
+    RemoveImage {
+        scope: koushi_state::ImagePackScope,
+        shortcode: String,
+    },
+    /// Rename an image entry's shortcode inside `scope`.
+    SetShortcode {
+        scope: koushi_state::ImagePackScope,
+        old_shortcode: String,
+        new_shortcode: String,
+    },
+    /// Import an MSC2545 JSON payload into `scope`.
+    ImportPack {
+        scope: koushi_state::ImagePackScope,
+        json: String,
+        #[serde(default)]
+        replace: bool,
+    },
+    /// Export an existing pack at `scope` as canonical MSC2545 JSON.
+    ExportPack { scope: koushi_state::ImagePackScope },
+    /// Download and cache a renderable thumbnail for a pack image `mxc://` URI.
+    DownloadThumbnail { mxc_uri: String },
+}
+
+impl fmt::Debug for ImagePacksRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::List { room_id } => formatter
+                .debug_struct("List")
+                .field("has_room_id", &room_id.is_some())
+                .finish(),
+            Self::LoadRoomPacks { .. } => formatter
+                .debug_struct("LoadRoomPacks")
+                .field("room_id", &"RoomId(..)")
+                .finish(),
+            Self::CreatePack { scope, usage, .. } => formatter
+                .debug_struct("CreatePack")
+                .field("scope", scope)
+                .field("display_name", &"DisplayName(..)")
+                .field("usage", usage)
+                .finish(),
+            Self::DeletePack { scope } => formatter
+                .debug_struct("DeletePack")
+                .field("scope", scope)
+                .finish(),
+            Self::AddImage {
+                scope,
+                usage,
+                source,
+                ..
+            } => formatter
+                .debug_struct("AddImage")
+                .field("scope", scope)
+                .field("shortcode", &"Shortcode(..)")
+                .field("usage", usage)
+                .field("source", source)
+                .finish(),
+            Self::RemoveImage { scope, .. } => formatter
+                .debug_struct("RemoveImage")
+                .field("scope", scope)
+                .field("shortcode", &"Shortcode(..)")
+                .finish(),
+            Self::SetShortcode { scope, .. } => formatter
+                .debug_struct("SetShortcode")
+                .field("scope", scope)
+                .field("old_shortcode", &"Shortcode(..)")
+                .field("new_shortcode", &"Shortcode(..)")
+                .finish(),
+            Self::ImportPack {
+                scope,
+                json,
+                replace,
+            } => formatter
+                .debug_struct("ImportPack")
+                .field("scope", scope)
+                .field("json_bytes", &json.len())
+                .field("replace", replace)
+                .finish(),
+            Self::ExportPack { scope } => formatter
+                .debug_struct("ExportPack")
+                .field("scope", scope)
+                .finish(),
+            Self::DownloadThumbnail { .. } => formatter
+                .debug_struct("DownloadThumbnail")
+                .field("mxc_uri", &"MxcUri(..)")
+                .finish(),
+        }
+    }
+}
+
 impl fmt::Debug for SavedMessagesRequest {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -439,6 +612,10 @@ pub enum AccountCommand {
     SavedMessages {
         request_id: RequestId,
         request: SavedMessagesRequest,
+    },
+    ImagePacks {
+        request_id: RequestId,
+        request: ImagePacksRequest,
     },
     ContactSecurity {
         request_id: RequestId,
@@ -785,6 +962,14 @@ impl fmt::Debug for AccountCommand {
                 request,
             } => formatter
                 .debug_struct("SavedMessages")
+                .field("request_id", request_id)
+                .field("request", request)
+                .finish(),
+            Self::ImagePacks {
+                request_id,
+                request,
+            } => formatter
+                .debug_struct("ImagePacks")
                 .field("request_id", request_id)
                 .field("request", request)
                 .finish(),

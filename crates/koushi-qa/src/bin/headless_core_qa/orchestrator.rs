@@ -223,6 +223,11 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         super::scenario_saved_messages::run_saved_messages_scenario(&config).await?;
         return Ok(scenario_report(&config.server_kind, scenario));
     }
+    if scenario == QaScenario::ImagePacks {
+        println!("safety=ok");
+        super::scenario_image_packs::run_image_packs_scenario(&config).await?;
+        return Ok(scenario_report(&config.server_kind, scenario));
+    }
     if scenario == QaScenario::Polls {
         println!("safety=ok");
         super::scenario_polls::run_polls_scenario(&config).await?;

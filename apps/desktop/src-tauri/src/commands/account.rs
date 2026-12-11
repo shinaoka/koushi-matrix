@@ -469,6 +469,208 @@ pub async fn unsave_message(
     .await
 }
 
+// ── Custom emoji and sticker image packs (#52) ──────────────────────────────
+
+pub(super) fn build_image_packs_command(
+    request_id: koushi_protocol::RequestId,
+    request: koushi_protocol::command::ImagePacksRequest,
+) -> CoreCommand {
+    CoreCommand::Account(AccountCommand::ImagePacks {
+        request_id,
+        request,
+    })
+}
+
+async fn submit_image_packs(
+    state: &CoreRuntimeState,
+    account_tab_id: Option<&str>,
+    request: koushi_protocol::command::ImagePacksRequest,
+) -> Result<FrontendCommandAdmission, String> {
+    let request_id = next_request_id_for(state, account_tab_id).await?;
+    submit_core_command_with_admission(state, build_image_packs_command(request_id, request)).await
+}
+
+/// Refresh account-level `im.ponies.user_emotes` and optional room `m.image_pack` packs (#52).
+#[tauri::command]
+pub async fn list_image_packs(
+    account_tab_id: Option<String>,
+    room_id: Option<String>,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    submit_image_packs(
+        state.inner(),
+        account_tab_id.as_deref(),
+        koushi_protocol::command::ImagePacksRequest::List { room_id },
+    )
+    .await
+}
+
+/// Load per-room `m.image_pack` state events for a specific room (#52).
+#[tauri::command]
+pub async fn load_room_image_packs(
+    account_tab_id: Option<String>,
+    room_id: String,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    submit_image_packs(
+        state.inner(),
+        account_tab_id.as_deref(),
+        koushi_protocol::command::ImagePacksRequest::LoadRoomPacks { room_id },
+    )
+    .await
+}
+
+/// Create an image pack at account or room scope (#52).
+#[tauri::command]
+pub async fn create_image_pack(
+    account_tab_id: Option<String>,
+    scope: koushi_state::ImagePackScope,
+    display_name: String,
+    attribution: Option<String>,
+    usage: Vec<koushi_state::ImagePackUsage>,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    submit_image_packs(
+        state.inner(),
+        account_tab_id.as_deref(),
+        koushi_protocol::command::ImagePacksRequest::CreatePack {
+            scope,
+            display_name,
+            attribution,
+            usage,
+        },
+    )
+    .await
+}
+
+/// Delete an image pack at account or room scope (#52).
+#[tauri::command]
+pub async fn delete_image_pack(
+    account_tab_id: Option<String>,
+    scope: koushi_state::ImagePackScope,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    submit_image_packs(
+        state.inner(),
+        account_tab_id.as_deref(),
+        koushi_protocol::command::ImagePacksRequest::DeletePack { scope },
+    )
+    .await
+}
+
+/// Add or replace an image entry in an image pack (#52).
+#[tauri::command]
+pub async fn add_image_pack_image(
+    account_tab_id: Option<String>,
+    scope: koushi_state::ImagePackScope,
+    shortcode: String,
+    body: Option<String>,
+    usage: Vec<koushi_state::ImagePackUsage>,
+    source: koushi_protocol::command::ImagePackImageSource,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    submit_image_packs(
+        state.inner(),
+        account_tab_id.as_deref(),
+        koushi_protocol::command::ImagePacksRequest::AddImage {
+            scope,
+            shortcode,
+            body,
+            usage,
+            source,
+        },
+    )
+    .await
+}
+
+/// Remove an image entry from an image pack (#52).
+#[tauri::command]
+pub async fn remove_image_pack_image(
+    account_tab_id: Option<String>,
+    scope: koushi_state::ImagePackScope,
+    shortcode: String,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    submit_image_packs(
+        state.inner(),
+        account_tab_id.as_deref(),
+        koushi_protocol::command::ImagePacksRequest::RemoveImage { scope, shortcode },
+    )
+    .await
+}
+
+/// Rename an image entry's shortcode inside an image pack (#52).
+#[tauri::command]
+pub async fn set_image_pack_shortcode(
+    account_tab_id: Option<String>,
+    scope: koushi_state::ImagePackScope,
+    old_shortcode: String,
+    new_shortcode: String,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    submit_image_packs(
+        state.inner(),
+        account_tab_id.as_deref(),
+        koushi_protocol::command::ImagePacksRequest::SetShortcode {
+            scope,
+            old_shortcode,
+            new_shortcode,
+        },
+    )
+    .await
+}
+
+/// Import an MSC2545 JSON payload into an image pack (#52).
+#[tauri::command]
+pub async fn import_image_pack(
+    account_tab_id: Option<String>,
+    scope: koushi_state::ImagePackScope,
+    json: String,
+    replace: bool,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    submit_image_packs(
+        state.inner(),
+        account_tab_id.as_deref(),
+        koushi_protocol::command::ImagePacksRequest::ImportPack {
+            scope,
+            json,
+            replace,
+        },
+    )
+    .await
+}
+
+/// Export an existing image pack as canonical MSC2545 JSON (#52).
+#[tauri::command]
+pub async fn export_image_pack(
+    account_tab_id: Option<String>,
+    scope: koushi_state::ImagePackScope,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    submit_image_packs(
+        state.inner(),
+        account_tab_id.as_deref(),
+        koushi_protocol::command::ImagePacksRequest::ExportPack { scope },
+    )
+    .await
+}
+
+/// Download and cache a renderable thumbnail for a pack image `mxc://` URI (#52).
+#[tauri::command]
+pub async fn download_image_pack_thumbnail(
+    account_tab_id: Option<String>,
+    mxc_uri: String,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    submit_image_packs(
+        state.inner(),
+        account_tab_id.as_deref(),
+        koushi_protocol::command::ImagePacksRequest::DownloadThumbnail { mxc_uri },
+    )
+    .await
+}
+
 /// Digest language hint for the email pusher: a short BCP 47-ish tag only.
 fn admit_notification_lang(lang: String) -> String {
     let valid = !lang.is_empty()

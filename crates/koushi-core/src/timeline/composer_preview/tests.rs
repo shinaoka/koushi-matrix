@@ -130,6 +130,51 @@ fn me_previews_as_the_emote_it_sends() {
 }
 
 #[test]
+fn custom_emoji_shortcodes_survive_html_sanitizer_in_composer_preview() {
+    use koushi_state::{
+        ImagePack, ImagePackImage, ImagePackInfo, ImagePackScope, ImagePackUsage, ImagePacksState,
+    };
+    use std::collections::BTreeMap;
+
+    let mut images = BTreeMap::new();
+    images.insert(
+        "party_blob".to_owned(),
+        ImagePackImage {
+            url: "mxc://example.invalid/party_blob".to_owned(),
+            body: Some("Party blob".to_owned()),
+            info: None,
+            usage: vec![ImagePackUsage::Emoticon],
+        },
+    );
+    let packs = ImagePacksState {
+        account_pack: Some(ImagePack {
+            scope: ImagePackScope::Account,
+            pack: ImagePackInfo {
+                display_name: Some("User Emotes".to_owned()),
+                avatar_url: None,
+                attribution: None,
+                usage: vec![ImagePackUsage::Emoticon],
+            },
+            images,
+        }),
+        ..ImagePacksState::default()
+    };
+    let preview = message(super::render_composer_preview_with_packs(
+        ComposerDocument::from_plain_text("hello :party_blob:!"),
+        MATH_ON,
+        Some(&packs),
+        None,
+    ));
+    let html = preview.html.expect("custom emoji produces formatted html");
+    assert!(html.contains("data-mx-emoticon"), "html={html}");
+    assert!(
+        html.contains("mxc://example.invalid/party_blob"),
+        "html={html}"
+    );
+    assert!(html.contains("alt=\":party_blob:\""), "html={html}");
+}
+
+#[test]
 fn double_slash_previews_as_the_escaped_text() {
     let preview = message(preview("//shrug"));
     assert_eq!(preview.body.as_deref(), Some("/shrug"));

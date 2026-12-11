@@ -18,6 +18,7 @@ import { parseMatrixPermalink, type MatrixPermalinkTarget } from "../../domain/m
 import type { TimelineItem, TimelineLinkRange } from "../../domain/coreEvents";
 import type { TextRange, UserProfile } from "../../domain/types";
 import type { TimelineRowActionHandlers } from "./TimelineItemRow";
+import { CustomEmojiImage } from "../CustomEmojiImage";
 
 type TimelineMentionToken =
   | { token: string; userId: string }
@@ -452,6 +453,7 @@ const FORMATTED_TAGS = new Set([
   "h5",
   "h6",
   "i",
+  "img",
   "li",
   "ol",
   "p",
@@ -462,7 +464,7 @@ const FORMATTED_TAGS = new Set([
   "ul"
 ]);
 
-const VOID_FORMATTED_TAGS = new Set(["br"]);
+const VOID_FORMATTED_TAGS = new Set(["br", "img"]);
 
 /**
  * #1123: only the plain-text renderer draws the room pill. Mention markup inside
@@ -1263,6 +1265,29 @@ const formattedTagRenderers: Record<string, FormattedTagRenderer> = {
     _onCopyText: TimelineRowActionHandlers["onCopyText"]
   ) {
     return <em key={key}>{children}</em>;
+  },
+  img(
+    node: Extract<FormattedNode, { kind: "element" }>,
+    key: string
+  ) {
+    // MSC2545 (#52): only Matrix custom emoji `<img data-mx-emoticon src="mxc://...">`
+    // is rendered inline; arbitrary <img> tags stay omitted.
+    const src = node.attrs.src?.trim() ?? "";
+    if (node.attrs["data-mx-emoticon"] === undefined || !src.startsWith("mxc://")) {
+      return null;
+    }
+    const alt = node.attrs.alt?.trim() || node.attrs.title?.trim() || ":emoji:";
+    const title = node.attrs.title?.trim() || alt;
+    return (
+      <CustomEmojiImage
+        key={key}
+        mxcUri={src}
+        alt={alt}
+        title={title}
+        className="custom-emoji-inline"
+        dataMxEmoticon
+      />
+    );
   },
   h1(
     _node: Extract<FormattedNode, { kind: "element" }>,

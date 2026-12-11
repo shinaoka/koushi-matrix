@@ -610,6 +610,235 @@
           "kind": "idle"
         }
       },
+      "image_packs": {
+        "account_pack": {
+          "images": {
+            "wave": {
+              "body": "Friendly wave",
+              "info": {
+                "h": 128,
+                "mimetype": "image/png",
+                "size": 2048,
+                "w": 128
+              },
+              "url": "mxc://example.invalid/wave",
+              "usage": [
+                "emoticon",
+                "sticker"
+              ]
+            }
+          },
+          "pack": {
+            "attribution": "Fixture Attribution",
+            "avatar_url": "mxc://example.invalid/pack-avatar",
+            "display_name": "Fixture Personal Pack",
+            "usage": [
+              "emoticon",
+              "sticker"
+            ]
+          },
+          "scope": {
+            "kind": "account"
+          }
+        },
+        "load": {
+          "kind": "loaded"
+        },
+        "operation": {
+          "kind": "working",
+          "operation": "addImage",
+          "request_id": 95
+        },
+        "pending_mutations": [
+          {
+            "operation": "addImage",
+            "request_id": 95
+          }
+        ],
+        "resolved": {
+          "by_room": {
+            "!room:example.invalid": {
+              "emoticon_sections": [
+                {
+                  "display_name": "Fixture Room Pack",
+                  "id": "room:!room:example.invalid:fixture-pack",
+                  "items": [
+                    {
+                      "body": "Party icon",
+                      "effective_usage": [
+                        "emoticon"
+                      ],
+                      "shortcode": "party",
+                      "url": "mxc://example.invalid/party"
+                    }
+                  ],
+                  "scope": {
+                    "kind": "room",
+                    "room_id": "!room:example.invalid",
+                    "state_key": "fixture-pack"
+                  }
+                },
+                {
+                  "display_name": "Fixture Personal Pack",
+                  "id": "account",
+                  "items": [
+                    {
+                      "body": "Friendly wave",
+                      "effective_usage": [
+                        "emoticon",
+                        "sticker"
+                      ],
+                      "info": {
+                        "h": 128,
+                        "mimetype": "image/png",
+                        "size": 2048,
+                        "w": 128
+                      },
+                      "shortcode": "wave",
+                      "url": "mxc://example.invalid/wave"
+                    }
+                  ],
+                  "scope": {
+                    "kind": "account"
+                  }
+                }
+              ],
+              "mxc_lookup": {
+                "mxc://example.invalid/party": {
+                  "body": "Party icon",
+                  "shortcode": "party"
+                },
+                "mxc://example.invalid/wave": {
+                  "body": "Friendly wave",
+                  "shortcode": "wave"
+                }
+              },
+              "sticker_sections": [
+                {
+                  "display_name": "Fixture Personal Pack",
+                  "id": "account",
+                  "items": [
+                    {
+                      "body": "Friendly wave",
+                      "effective_usage": [
+                        "emoticon",
+                        "sticker"
+                      ],
+                      "info": {
+                        "h": 128,
+                        "mimetype": "image/png",
+                        "size": 2048,
+                        "w": 128
+                      },
+                      "shortcode": "wave",
+                      "url": "mxc://example.invalid/wave"
+                    }
+                  ],
+                  "scope": {
+                    "kind": "account"
+                  }
+                }
+              ]
+            }
+          },
+          "default": {
+            "emoticon_sections": [
+              {
+                "display_name": "Fixture Personal Pack",
+                "id": "account",
+                "items": [
+                  {
+                    "body": "Friendly wave",
+                    "effective_usage": [
+                      "emoticon",
+                      "sticker"
+                    ],
+                    "info": {
+                      "h": 128,
+                      "mimetype": "image/png",
+                      "size": 2048,
+                      "w": 128
+                    },
+                    "shortcode": "wave",
+                    "url": "mxc://example.invalid/wave"
+                  }
+                ],
+                "scope": {
+                  "kind": "account"
+                }
+              }
+            ],
+            "mxc_lookup": {
+              "mxc://example.invalid/party": {
+                "body": "Party icon",
+                "shortcode": "party"
+              },
+              "mxc://example.invalid/wave": {
+                "body": "Friendly wave",
+                "shortcode": "wave"
+              }
+            },
+            "sticker_sections": [
+              {
+                "display_name": "Fixture Personal Pack",
+                "id": "account",
+                "items": [
+                  {
+                    "body": "Friendly wave",
+                    "effective_usage": [
+                      "emoticon",
+                      "sticker"
+                    ],
+                    "info": {
+                      "h": 128,
+                      "mimetype": "image/png",
+                      "size": 2048,
+                      "w": 128
+                    },
+                    "shortcode": "wave",
+                    "url": "mxc://example.invalid/wave"
+                  }
+                ],
+                "scope": {
+                  "kind": "account"
+                }
+              }
+            ]
+          }
+        },
+        "room_packs": {
+          "!room:example.invalid": [
+            {
+              "images": {
+                "party": {
+                  "body": "Party icon",
+                  "url": "mxc://example.invalid/party"
+                }
+              },
+              "pack": {
+                "display_name": "Fixture Room Pack",
+                "usage": [
+                  "emoticon"
+                ]
+              },
+              "scope": {
+                "kind": "room",
+                "room_id": "!room:example.invalid",
+                "state_key": "fixture-pack"
+              }
+            }
+          ]
+        },
+        "thumbnails": {
+          "mxc://example.invalid/wave": {
+            "height": 128,
+            "kind": "ready",
+            "mime_type": "image/png",
+            "source_ref": "image-pack/0123456789abcdef",
+            "width": 128
+          }
+        }
+      },
       "invite_workflow": {
         "history_policy": null,
         "operation": {
@@ -1494,7 +1723,7 @@
         "platform": "linux"
       }
     },
-    "schema_version": 15,
+    "schema_version": 16,
     "ui": {
       "basic_operation": {
         "kind": "creatingRoom",

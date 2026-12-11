@@ -53,6 +53,12 @@ import {
   useFloatingPlacement
 } from "../floatingLayer";
 import { LazyEmojiPicker } from "../LazyEmojiPicker";
+import {
+  CustomEmojiImage,
+  collectCustomPackSections,
+  findCustomEmojiByMxc
+} from "../CustomEmojiImage";
+import { useAppStore } from "../../domain/appStore";
 import { QuickReactionBar } from "../QuickReactionBar";
 import { reactionKeyDisplayText } from "../reactionDisplay";
 export { reactionKeyDisplayText };
@@ -515,7 +521,7 @@ function TimelineItemRowView({
   // timestamps a generic image name from the event's own time.
   const mediaSaveName: MediaSaveNameFacts | null = item.media
     ? {
-        kind: item.media.kind === "Image" ? "image" : "file",
+        kind: item.media.kind === "Image" || item.media.kind === "Sticker" ? "image" : "file",
         timestampMs: item.timestamp_ms
       }
     : null;
@@ -535,6 +541,11 @@ function TimelineItemRowView({
   // #2041: a notice is an information line, not a message. It has no avatar
   // slot and no separate sender column, and it offers no message actions.
   const isNoticeRow = messageKind === "notice";
+  const imagePacks = useAppStore((state) => state.snapshot?.state.domain.image_packs);
+  const customEmojiPacks = useMemo(
+    () => collectCustomPackSections(imagePacks, "emoticon", roomId),
+    [imagePacks, roomId]
+  );
   const [isEditing, setEditing] = useState(false);
   const [editDocument, setEditDocument] = useState(() => documentFromText(item.body ?? ""));
   const [reactionPopoverMode, setReactionPopoverMode] = useState<
@@ -1534,6 +1545,7 @@ function TimelineItemRowView({
             placement="below"
             className="timeline-reaction-emoji-picker"
             recentEmojis={recentEmojis}
+            customEmojiPacks={customEmojiPacks}
             onRecentEmojisChange={onRecentEmojisChange}
             onSelect={submitReaction}
             onClose={closeReactionPicker}
@@ -2096,10 +2108,28 @@ function TimelineItemRowView({
             {canShowReactions ? (
               <div className="message-reactions">
                 {item.reactions.map((reaction, index) => {
+                  const isCustomEmojiReaction = reaction.key.startsWith("mxc://");
+                  const customEmojiMeta = isCustomEmojiReaction
+                    ? findCustomEmojiByMxc(imagePacks, reaction.key, roomId)
+                    : null;
+                  const reactionAccessibleKey = customEmojiMeta
+                    ? `:${customEmojiMeta.shortcode}:`
+                    : reaction.key;
                   const ariaLabel = t("timeline.reactionSummary", {
-                    key: reaction.key,
+                    key: reactionAccessibleKey,
                     count: reaction.count
                   });
+                  const reactionKeyVisual = isCustomEmojiReaction ? (
+                    <CustomEmojiImage
+                      mxcUri={reaction.key}
+                      alt={reactionAccessibleKey}
+                      title={customEmojiMeta ? `:${customEmojiMeta.shortcode}:` : reaction.key}
+                      className="reaction-custom-emoji"
+                      dataCustomEmojiMxc
+                    />
+                  ) : (
+                    reactionKeyDisplayText(reaction.key)
+                  );
                   const pillKey = `${reaction.key}:${reaction.my_reaction_event_id ?? index}`;
                   // #2111: the shell owns the right-click and long-press. A
                   // read-only chip stays `disabled` (#2066) and a disabled
@@ -2147,7 +2177,7 @@ function TimelineItemRowView({
                         data-reacted-by-me={reaction.reacted_by_me || undefined}
                       >
                         <span className="reaction-pill-key" dir="auto">
-                          {reactionKeyDisplayText(reaction.key)}
+                          {reactionKeyVisual}
                         </span>
                         <span className="reaction-pill-count">{reaction.count}</span>
                       </span>
@@ -2190,7 +2220,7 @@ function TimelineItemRowView({
                       }}
                     >
                       <span className="reaction-pill-key" dir="auto">
-                        {reactionKeyDisplayText(reaction.key)}
+                        {reactionKeyVisual}
                       </span>
                       <span className="reaction-pill-count">{reaction.count}</span>
                     </button>

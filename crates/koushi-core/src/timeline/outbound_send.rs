@@ -45,8 +45,8 @@ use super::actor::{
     TimelineActor, TimelineActorCleanupIngress, TimelineActorMessage, emit_app_action_reliable,
 };
 use super::composer::{
-    build_room_message_content_from_composer_document_with_options,
-    build_room_message_content_without_relation_from_composer_document_with_options,
+    build_room_message_content_from_composer_document_with_packs,
+    build_room_message_content_without_relation_from_composer_document_with_packs,
     media_caption_content_from_draft, ruma_mentions_from_intent,
 };
 use super::diagnostics::trace_timeline_items;
@@ -344,16 +344,23 @@ pub(super) enum TimelineSendEnqueuePayload {
     Text {
         document: ComposerDocument,
         formatting_options: ComposerFormattingOptions,
+        image_packs: Arc<koushi_state::ImagePacksState>,
     },
     Reply {
         in_reply_to_event_id: String,
         document: ComposerDocument,
         formatting_options: ComposerFormattingOptions,
+        image_packs: Arc<koushi_state::ImagePacksState>,
     },
     Media {
         request_id: RequestId,
         client_transaction_id: String,
         request: UploadMediaRequest,
+    },
+    Sticker {
+        body: String,
+        url: String,
+        info: Option<koushi_state::ImagePackImageInfo>,
     },
 }
 
@@ -803,10 +810,14 @@ async fn enqueue_document_send(
     context: MatrixTimelineSendEnqueueContext,
     document: ComposerDocument,
     formatting_options: ComposerFormattingOptions,
+    image_packs: Arc<koushi_state::ImagePacksState>,
 ) -> Result<SendEnqueueSuccess, TimelineFailureKind> {
-    let mut content = build_room_message_content_from_composer_document_with_options(
+    let room_id = timeline_room_id(&context.key);
+    let mut content = build_room_message_content_from_composer_document_with_packs(
         document,
         formatting_options,
+        Some(image_packs.as_ref()),
+        room_id.as_deref(),
     )?;
     make_offline_thread_content(&mut content, &context.key)?;
     context
@@ -820,6 +831,40 @@ async fn enqueue_document_send(
             media_queued: None,
         })
         .map_err(|error| classify_send_queue_error(&error))
+}
+
+async fn enqueue_sticker_send(
+    context: MatrixTimelineSendEnqueueContext,
+    body: String,
+    url: String,
+    info: Option<koushi_state::ImagePackImageInfo>,
+) -> Result<SendEnqueueSuccess, TimelineFailureKind> {
+    let mut content = koushi_sdk::build_sticker_event_content(body, &url, info.as_ref())
+        .map_err(|_| TimelineFailureKind::Sdk)?;
+    make_offline_thread_sticker_content(&mut content, &context.key)?;
+    context
+        .room
+        .send_queue()
+        .send(content.into())
+        .await
+        .map(|handle| SendEnqueueSuccess {
+            sdk_transaction_id: handle.transaction_id().to_string(),
+            handle: Some(handle),
+            media_queued: None,
+        })
+        .map_err(|error| classify_send_queue_error(&error))
+}
+
+pub(super) fn make_offline_thread_sticker_content(
+    content: &mut matrix_sdk::ruma::events::sticker::StickerEventContent,
+    key: &TimelineKey,
+) -> Result<(), TimelineFailureKind> {
+    if let TimelineKind::Thread { root_event_id, .. } = &key.kind {
+        let root = matrix_sdk::ruma::EventId::parse(root_event_id)
+            .map_err(|_| TimelineFailureKind::Sdk)?;
+        content.relates_to = Some(Relation::Thread(Thread::plain(root.clone(), root)));
+    }
+    Ok(())
 }
 
 pub(super) fn make_offline_thread_content(
@@ -842,12 +887,16 @@ async fn enqueue_document_reply_send(
     in_reply_to_event_id: String,
     document: ComposerDocument,
     formatting_options: ComposerFormattingOptions,
+    image_packs: Arc<koushi_state::ImagePacksState>,
 ) -> Result<SendEnqueueSuccess, TimelineFailureKind> {
     let reply_event_id = matrix_sdk::ruma::EventId::parse(&in_reply_to_event_id)
         .map_err(|_| TimelineFailureKind::Sdk)?;
-    let content = build_room_message_content_without_relation_from_composer_document_with_options(
+    let room_id = timeline_room_id(&context.key);
+    let content = build_room_message_content_without_relation_from_composer_document_with_packs(
         document,
         formatting_options,
+        Some(image_packs.as_ref()),
+        room_id.as_deref(),
     )?;
     let source = reply_source(&context, &reply_event_id).await;
     let content = make_offline_reply_content(
@@ -1026,17 +1075,23 @@ async fn enqueue_timeline_send(
                     TimelineSendEnqueuePayload::Text {
                         document,
                         formatting_options,
-                    } => enqueue_document_send(context, document, formatting_options).await,
+                        image_packs,
+                    } => {
+                        enqueue_document_send(context, document, formatting_options, image_packs)
+                            .await
+                    }
                     TimelineSendEnqueuePayload::Reply {
                         in_reply_to_event_id,
                         document,
                         formatting_options,
+                        image_packs,
                     } => {
                         enqueue_document_reply_send(
                             context,
                             in_reply_to_event_id,
                             document,
                             formatting_options,
+                            image_packs,
                         )
                         .await
                     }
@@ -1047,6 +1102,9 @@ async fn enqueue_timeline_send(
                     } => {
                         enqueue_media_send(context, request_id, client_transaction_id, request)
                             .await
+                    }
+                    TimelineSendEnqueuePayload::Sticker { body, url, info } => {
+                        enqueue_sticker_send(context, body, url, info).await
                     }
                 }
             };

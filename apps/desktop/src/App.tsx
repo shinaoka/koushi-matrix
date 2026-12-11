@@ -144,6 +144,10 @@ import {
   ComposerPreviewRendererContext,
   type RenderComposerPreview
 } from "./components/ComposerPreviewPane";
+import {
+  ImagePacksRuntimeContext,
+  type ImagePacksRuntimeContextValue
+} from "./components/CustomEmojiImage";
 import { writeClipboardText } from "./components/timeline/TimelineMessageBody";
 import { SenderDeviceAdvisoryDialog } from "./components/timeline/SenderDeviceAdvisoryDialog";
 import { StartDirectMessageDialog } from "./components/StartDirectMessageDialog";
@@ -3196,6 +3200,15 @@ function AccountContent({
       ) {
         return;
       }
+      if (
+        payload.kind === "Account" &&
+        typeof payload.event === "object" &&
+        payload.event !== null &&
+        "ImagePackExported" in payload.event
+      ) {
+        const exported = payload.event.ImagePackExported;
+        setExportedImagePack({ scope: exported.scope, json: exported.json });
+      }
       eventBatcher.enqueue(payload);
     });
 
@@ -4058,11 +4071,121 @@ function AccountContent({
     keyEvent,
     options
   ) => api.resolveComposerKeyAction(surface, keyEvent, options);
-  // #2341: one identity per API, so an open preview is not re-requested on
-  // every render.
+  // #2341 / #52: one identity per API, so an open preview is not re-requested on
+  // every render; passes the active room id so room image packs resolve too.
   const renderComposerPreview = useCallback<RenderComposerPreview>(
-    (draft) => api.renderComposerPreview(draft),
+    (draft) =>
+      api.renderComposerPreview(
+        draft,
+        snapshotRef.current?.state.ui.navigation.active_room_id ?? null
+      ),
     [api]
+  );
+
+  // #52: Rust-owned image-packs runtime context (thumbnails, shortcode preview,
+  // m.sticker send, and pack CRUD/import-export for Settings).
+  const [exportedImagePack, setExportedImagePack] = useState<{
+    scope: import("./domain/types").ImagePackScope;
+    json: string;
+  } | null>(null);
+  const requestedImagePackThumbnailsRef = useRef<Map<string, Promise<void>>>(new Map());
+  const loadedRoomImagePacksRef = useRef<Set<string>>(new Set());
+
+  const imagePacksSessionKind = snapshot?.state.domain.session.kind;
+  const activeNavRoomId = snapshot?.state.ui.navigation.active_room_id ?? null;
+  const imagePacksLoadKind = snapshot?.state.domain.image_packs?.load.kind;
+
+  useEffect(() => {
+    if (imagePacksSessionKind !== "ready") {
+      requestedImagePackThumbnailsRef.current.clear();
+      loadedRoomImagePacksRef.current.clear();
+      setExportedImagePack(null);
+      return;
+    }
+    if (!activeNavRoomId || loadedRoomImagePacksRef.current.has(activeNavRoomId)) {
+      return;
+    }
+    loadedRoomImagePacksRef.current.add(activeNavRoomId);
+    // LoadRoomPacks has no synchronous admission action; results arrive on the
+    // state-update stream. Avoid settleCommand here so room open does not pay
+    // an extra snapshot reconciliation commit.
+    void api.loadRoomImagePacks(activeNavRoomId).catch(() => {
+      loadedRoomImagePacksRef.current.delete(activeNavRoomId);
+    });
+  }, [activeNavRoomId, api, imagePacksSessionKind]);
+
+  useEffect(() => {
+    if (
+      imagePacksSessionKind !== "ready" ||
+      settingsScope !== "account" ||
+      imagePacksLoadKind !== "idle"
+    ) {
+      return;
+    }
+    void settleCommand(api.listImagePacks(null)).catch(() => undefined);
+  }, [api, imagePacksLoadKind, imagePacksSessionKind, settingsScope]);
+
+  const imagePacksRuntime = useMemo<ImagePacksRuntimeContextValue>(
+    () => ({
+      requestThumbnail(mxcUri) {
+        if (!mxcUri.startsWith("mxc://") || requestedImagePackThumbnailsRef.current.has(mxcUri)) {
+          return;
+        }
+        const existing = snapshotRef.current?.state.domain.image_packs?.thumbnails?.[mxcUri];
+        if (
+          existing &&
+          (existing.kind === "ready" || existing.kind === "loading" || existing.kind === "failed")
+        ) {
+          return;
+        }
+        const request = settleCommand(api.downloadImagePackThumbnail(mxcUri))
+          .then(() => undefined)
+          .catch(() => undefined);
+        requestedImagePackThumbnailsRef.current.set(mxcUri, request);
+        void request.finally(() => {
+          if (requestedImagePackThumbnailsRef.current.get(mxcUri) === request) {
+            requestedImagePackThumbnailsRef.current.delete(mxcUri);
+          }
+        });
+      },
+      resolveComposerShortcodes(text, roomId) {
+        return api.resolveComposerShortcodes(text, roomId ?? null);
+      },
+      async sendSticker(roomId, sticker, threadRootEventId) {
+        await settleCommand(
+          api.sendSticker(roomId, sticker.body, sticker.url, sticker.info ?? null, threadRootEventId ?? null)
+        );
+      },
+      exportedPack: exportedImagePack,
+      async listImagePacks(roomId) {
+        await settleCommand(api.listImagePacks(roomId ?? null));
+      },
+      async loadRoomImagePacks(roomId) {
+        await settleCommand(api.loadRoomImagePacks(roomId));
+      },
+      async createImagePack(scope, displayName, attribution, usage) {
+        await settleCommand(api.createImagePack(scope, displayName, attribution, usage));
+      },
+      async deleteImagePack(scope) {
+        await settleCommand(api.deleteImagePack(scope));
+      },
+      async addImagePackImage(scope, shortcode, body, usage, source) {
+        await settleCommand(api.addImagePackImage(scope, shortcode, body, usage, source));
+      },
+      async removeImagePackImage(scope, shortcode) {
+        await settleCommand(api.removeImagePackImage(scope, shortcode));
+      },
+      async setImagePackShortcode(scope, oldShortcode, newShortcode) {
+        await settleCommand(api.setImagePackShortcode(scope, oldShortcode, newShortcode));
+      },
+      async importImagePack(scope, json, replace) {
+        await settleCommand(api.importImagePack(scope, json, replace));
+      },
+      async exportImagePack(scope) {
+        await settleCommand(api.exportImagePack(scope));
+      }
+    }),
+    [api, exportedImagePack]
   );
 
   function setHomeSelection(selection: HomeSelection) {
@@ -8037,6 +8160,7 @@ function AccountContent({
     <MarkdownDocumentOpenerContext.Provider value={openMarkdownDocument}>
     <MarkdownDocumentDiffOpenerContext.Provider value={openMarkdownDocumentDiff}>
     <ComposerPreviewRendererContext.Provider value={renderComposerPreview}>
+    <ImagePacksRuntimeContext.Provider value={imagePacksRuntime}>
       <div
         className="desktop"
         data-density={displayDensity}
@@ -9142,6 +9266,7 @@ function AccountContent({
         />
       ) : null}
       </div>
+    </ImagePacksRuntimeContext.Provider>
     </ComposerPreviewRendererContext.Provider>
     </MarkdownDocumentDiffOpenerContext.Provider>
     </MarkdownDocumentOpenerContext.Provider>

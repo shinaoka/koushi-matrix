@@ -20,6 +20,7 @@ mod errors;
 mod files_view;
 mod history_export;
 mod history_keys;
+mod image_packs;
 pub use history_keys::{
     HistoryKeyRecoveryFailure, HistoryKeyRecoveryState, HistoryKeyRecoveryStatus,
     history_key_request_targets_all,
@@ -74,6 +75,22 @@ pub use contact_security::{
 
 // ── Re-exports: sender device advisories (#1494) ──────────────────────────
 pub use sender_device_advisories::SenderDeviceAdvisoriesState;
+
+// ── Re-exports: image_packs (#52) ───────────────────────────────────────────
+pub use image_packs::{
+    ImagePack, ImagePackExportPayload, ImagePackImage, ImagePackImageInfo, ImagePackInfo,
+    ImagePackScope, ImagePackUsage, ImagePacksFailureKind, ImagePacksLoadState,
+    ImagePacksOperation, ImagePacksOperationState, ImagePacksPendingMutation,
+    ImagePacksResolvedView, ImagePacksState, MAX_IMAGE_PACK_SHORTCODE_LEN, ResolvedCustomEmoji,
+    ResolvedImagePackEntry, ResolvedImagePackSection, ResolvedMxcEmoji, ResolvedRoomImagePacks,
+    apply_add_image_to_pack, apply_remove_image_from_pack, apply_set_shortcode_in_pack,
+    effective_image_usage, image_pack_from_export_payload, image_pack_to_export_payload,
+    normalize_image_pack, normalize_image_pack_export_payload, normalize_shortcode,
+    normalize_usage, resolve_composer_document_custom_emojis, resolve_composer_shortcodes_in_html,
+    resolve_composer_text_custom_emojis, resolve_custom_emoji_by_mxc,
+    resolve_custom_emoji_shortcode, resolve_image_packs_view, resolve_reaction_key_for_send,
+    validate_image_pack_scope, validate_mxc_uri,
+};
 
 // ── Re-exports: polls (#50) ─────────────────────────────────────────────────
 pub use poll::{
@@ -447,6 +464,9 @@ pub struct AppState {
     /// Personal saved message bookmarks (`app.koushi.saved_messages`, #60).
     #[serde(default)]
     pub saved_messages: SavedMessagesState,
+    /// Custom emoji and sticker image packs (`im.ponies.user_emotes` + `m.image_pack`, #52).
+    #[serde(default)]
+    pub image_packs: ImagePacksState,
     /// Security details of the contact whose User info is open (#1024).
     #[serde(default)]
     pub contact_security: ContactSecurityState,
@@ -597,6 +617,7 @@ impl Default for AppState {
             account_management_capabilities: AccountManagementCapabilities::default(),
             account_notifications: AccountNotificationsState::default(),
             saved_messages: SavedMessagesState::default(),
+            image_packs: ImagePacksState::default(),
             contact_security: ContactSecurityState::default(),
             sender_device_advisories: SenderDeviceAdvisoriesState::default(),
             soft_logout_reauth: SoftLogoutReauthState::Idle,
@@ -685,6 +706,7 @@ impl std::fmt::Debug for AppState {
             .field("navigation", &self.navigation)
             .field("profile", &self.profile)
             .field("saved_messages", &self.saved_messages)
+            .field("image_packs", &self.image_packs)
             .field("activity", &self.activity)
             .field("basic_operation", &self.basic_operation)
             .field("current_session_status", &self.current_session_status)

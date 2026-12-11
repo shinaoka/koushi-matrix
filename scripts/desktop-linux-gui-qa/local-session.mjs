@@ -495,6 +495,14 @@ export async function waitForLocalLoginReady(session, timeout) {
       await completeNewIdentityBootstrapIfOffered(session, deadline, bootstrapAttempt);
     }
     if (shouldSelectFirstRoom(status, selectedRoom, composerVisible)) {
+      await browser.execute(() => {
+        const modal = document.querySelector(".unverified-own-sessions-modal");
+        if (!modal) return;
+        const laterButton = modal.querySelector(".dialog-actions button:not(.is-primary)");
+        if (laterButton instanceof HTMLElement) {
+          laterButton.click();
+        }
+      });
       selectedRoom = await selectFirstRoom(browser);
     }
     await sleep(250);

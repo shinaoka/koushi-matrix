@@ -2166,6 +2166,116 @@ fn saved_messages_commands_route_their_request() {
     }
 }
 
+/// #52: image-pack Tauri commands route to `AccountCommand::ImagePacks`, and
+/// `send_sticker` routes to `TimelineCommand::SendSticker`.
+#[test]
+fn image_packs_and_sticker_commands_route_their_request() {
+    let scope = koushi_state::ImagePackScope::Account;
+    for request in [
+        koushi_protocol::command::ImagePacksRequest::List { room_id: None },
+        koushi_protocol::command::ImagePacksRequest::LoadRoomPacks {
+            room_id: "!room:example.invalid".to_owned(),
+        },
+        koushi_protocol::command::ImagePacksRequest::CreatePack {
+            scope: scope.clone(),
+            display_name: "Personal".to_owned(),
+            attribution: None,
+            usage: vec![koushi_state::ImagePackUsage::Emoticon],
+        },
+        koushi_protocol::command::ImagePacksRequest::DeletePack {
+            scope: scope.clone(),
+        },
+        koushi_protocol::command::ImagePacksRequest::AddImage {
+            scope: scope.clone(),
+            shortcode: "wave".to_owned(),
+            body: Some("Wave".to_owned()),
+            usage: vec![koushi_state::ImagePackUsage::Sticker],
+            source: koushi_protocol::command::ImagePackImageSource::Mxc {
+                url: "mxc://example.invalid/wave".to_owned(),
+                info: None,
+            },
+        },
+        koushi_protocol::command::ImagePacksRequest::RemoveImage {
+            scope: scope.clone(),
+            shortcode: "wave".to_owned(),
+        },
+        koushi_protocol::command::ImagePacksRequest::SetShortcode {
+            scope: scope.clone(),
+            old_shortcode: "wave".to_owned(),
+            new_shortcode: "hi".to_owned(),
+        },
+        koushi_protocol::command::ImagePacksRequest::ImportPack {
+            scope: scope.clone(),
+            json: "{}".to_owned(),
+            replace: true,
+        },
+        koushi_protocol::command::ImagePacksRequest::ExportPack {
+            scope: scope.clone(),
+        },
+        koushi_protocol::command::ImagePacksRequest::DownloadThumbnail {
+            mxc_uri: "mxc://example.invalid/wave".to_owned(),
+        },
+    ] {
+        match super::account::build_image_packs_command(fake_request_id(6), request.clone()) {
+            CoreCommand::Account(AccountCommand::ImagePacks {
+                request_id,
+                request: routed,
+            }) => {
+                assert_eq!(request_id, fake_request_id(6));
+                assert_eq!(routed, request);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    let account_key = AccountKey("@user:example.invalid".to_owned());
+    match super::timeline::build_send_sticker_command(
+        fake_request_id(7),
+        account_key.clone(),
+        "!room:example.invalid".to_owned(),
+        None,
+        "Wave sticker".to_owned(),
+        "mxc://example.invalid/wave".to_owned(),
+        None,
+    )
+    .expect("send_sticker should build a command")
+    {
+        CoreCommand::Timeline(TimelineCommand::SendSticker {
+            request_id,
+            key,
+            body,
+            url,
+            info,
+        }) => {
+            assert_eq!(request_id, fake_request_id(7));
+            assert_eq!(key.account_key, account_key);
+            assert_eq!(
+                key.kind,
+                koushi_protocol::TimelineKind::Room {
+                    room_id: "!room:example.invalid".to_owned()
+                }
+            );
+            assert_eq!(body, "Wave sticker");
+            assert_eq!(url, "mxc://example.invalid/wave");
+            assert_eq!(info, None);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    assert!(
+        super::timeline::build_send_sticker_command(
+            fake_request_id(8),
+            account_key,
+            "!room:example.invalid".to_owned(),
+            None,
+            "   ".to_owned(),
+            "mxc://example.invalid/wave".to_owned(),
+            None,
+        )
+        .is_none()
+    );
+}
+
 #[test]
 fn direct_message_start_creates_only_when_asked() {
     // #1702: a person-targeted start asks first; only an explicit request

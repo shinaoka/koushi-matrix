@@ -61,6 +61,7 @@ export const NIGHTLY_SCENARIOS = Object.freeze([
   "notification_delivery",
   "mcp_message_actions",
   "saved_messages",
+  "image_packs",
   "polls"
 ]);
 

@@ -10,6 +10,7 @@
 //! References: overview.md "Async rule 4" — timeline items never in AppState.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use koushi_protocol::{
     CoreCommandAdmission, RoomLiveSignalMetadata, ScopedReceiptSummaryChanges, StateDelta,
@@ -292,6 +293,8 @@ pub struct FrontendDomainStateChangedSlices {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saved_messages: Option<koushi_state::SavedMessagesState>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_packs: Option<FrontendImagePacksState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub contact_security: Option<koushi_state::ContactSecurityState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sender_device_advisories: Option<koushi_state::SenderDeviceAdvisoriesState>,
@@ -420,6 +423,7 @@ impl FrontendDomainStateChangedSlices {
             && self.account_management_capabilities.is_none()
             && self.account_notifications.is_none()
             && self.saved_messages.is_none()
+            && self.image_packs.is_none()
             && self.contact_security.is_none()
             && self.sender_device_advisories.is_none()
             && self.soft_logout_reauth.is_none()
@@ -542,6 +546,7 @@ impl From<StateDelta> for FrontendDesktopSnapshotDelta {
         domain.account_management_capabilities = changed.account_management_capabilities;
         domain.account_notifications = changed.account_notifications;
         domain.saved_messages = changed.saved_messages;
+        domain.image_packs = changed.image_packs.map(FrontendImagePacksState::from);
         domain.contact_security = changed.contact_security;
         domain.sender_device_advisories = changed.sender_device_advisories;
         domain.soft_logout_reauth = changed.soft_logout_reauth;
@@ -679,6 +684,8 @@ pub struct FrontendDomainState {
     pub account_notifications: koushi_state::AccountNotificationsState,
     /// Personal saved messages / bookmarks (#60).
     pub saved_messages: koushi_state::SavedMessagesState,
+    /// Custom emoji and sticker image packs (`im.ponies.user_emotes` / `m.image_pack`, #52).
+    pub image_packs: FrontendImagePacksState,
     /// Security details of the contact whose User info is open (#1024).
     pub contact_security: koushi_state::ContactSecurityState,
     /// Senders with devices they never confirmed, per open room (#1494).
@@ -769,6 +776,7 @@ fn frontend_app_state_for_platform(state: AppState, platform: DisplayPlatform) -
             account_management_capabilities: state.account_management_capabilities,
             account_notifications: state.account_notifications,
             saved_messages: state.saved_messages,
+            image_packs: FrontendImagePacksState::from(state.image_packs),
             contact_security: state.contact_security,
             sender_device_advisories: state.sender_device_advisories,
             soft_logout_reauth: state.soft_logout_reauth,
@@ -830,8 +838,9 @@ fn frontend_app_state_for_platform(state: AppState, platform: DisplayPlatform) -
 /// `section_bounds.*.expanded_by_active_room` with `pinned_row_index`, so a fold
 /// lands even while the open conversation sits past the bound (#1939).
 /// Version 15 adds `domain.saved_messages`, the Rust-owned personal saved
-/// messages slice (#60).
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 15;
+/// messages slice (#60). Version 16 adds `domain.image_packs`, the Rust-owned
+/// custom emoji and sticker image-packs slice (#52).
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 16;
 
 pub(crate) fn frontend_display_platform() -> DisplayPlatform {
     #[cfg(target_os = "macos")]
@@ -1292,6 +1301,53 @@ impl From<SearchMatchKind> for FrontendSearchMatchKind {
     fn from(kind: SearchMatchKind) -> Self {
         match kind {
             SearchMatchKind::Exact => Self::Exact,
+        }
+    }
+}
+
+/// Frontend projection of `koushi_state::ImagePacksState` carrying the
+/// Rust-resolved picker sections (`effective_image_usage`) and `mxc://` lookup
+/// maps so React never re-implements MSC2545 defaults or precedence (#52).
+#[derive(Clone, Serialize)]
+pub struct FrontendImagePacksState {
+    pub load: koushi_state::ImagePacksLoadState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_pack: Option<koushi_state::ImagePack>,
+    pub room_packs: BTreeMap<String, Vec<koushi_state::ImagePack>>,
+    pub thumbnails: BTreeMap<String, koushi_state::AvatarThumbnailState>,
+    pub operation: koushi_state::ImagePacksOperationState,
+    pub pending_mutations: Vec<koushi_state::ImagePacksPendingMutation>,
+    pub resolved: koushi_state::ImagePacksResolvedView,
+}
+
+impl fmt::Debug for FrontendImagePacksState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let room_pack_count: usize = self.room_packs.values().map(Vec::len).sum();
+        formatter
+            .debug_struct("FrontendImagePacksState")
+            .field("load", &self.load)
+            .field("has_account_pack", &self.account_pack.is_some())
+            .field("room_count", &self.room_packs.len())
+            .field("room_pack_count", &room_pack_count)
+            .field("thumbnail_count", &self.thumbnails.len())
+            .field("operation", &self.operation)
+            .field("pending_mutation_count", &self.pending_mutations.len())
+            .field("resolved", &self.resolved)
+            .finish()
+    }
+}
+
+impl From<koushi_state::ImagePacksState> for FrontendImagePacksState {
+    fn from(state: koushi_state::ImagePacksState) -> Self {
+        let resolved = koushi_state::resolve_image_packs_view(&state);
+        Self {
+            load: state.load,
+            account_pack: state.account_pack,
+            room_packs: state.room_packs,
+            thumbnails: state.thumbnails,
+            operation: state.operation,
+            pending_mutations: state.pending_mutations,
+            resolved,
         }
     }
 }

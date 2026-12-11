@@ -193,7 +193,7 @@ export interface ReactionSender {
   display_label: string | null;
 }
 
-export type TimelineMediaKind = "Image" | "File" | "Audio" | "Video";
+export type TimelineMediaKind = "Image" | "Sticker" | "File" | "Audio" | "Video";
 
 export interface TimelineMediaSource {
   mxc_uri: string;
@@ -810,6 +810,22 @@ export type AccountEvent =
         request_id: RequestId;
         account_key: string;
         items: import("./types").SavedMessageItem[];
+      };
+    }
+  | {
+      ImagePacksUpdated: {
+        request_id: RequestId;
+        account_key: string;
+        account_pack: import("./types").ImagePack | null;
+        room_packs: Record<string, import("./types").ImagePack[]>;
+      };
+    }
+  | {
+      ImagePackExported: {
+        request_id: RequestId;
+        account_key: string;
+        scope: import("./types").ImagePackScope;
+        json: string;
       };
     };
 
@@ -1516,6 +1532,7 @@ export type CoreFailure =
   | { TimelineOperationFailed: { kind: TimelineFailureKind } }
   | { ReportOperationFailed: { kind: ReportFailureKind } }
   | { SavedMessagesOperationFailed: { kind: import("./types").SavedMessagesFailureKind } }
+  | { ImagePacksOperationFailed: { kind: import("./types").ImagePacksFailureKind } }
   | { SearchFailed: { kind: string } }
   | "LocalEncryptionUnavailable"
   | "VerificationInProgress"

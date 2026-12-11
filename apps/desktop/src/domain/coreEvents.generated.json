@@ -1,4 +1,54 @@
 {
+  "accountImagePackExported": {
+    "event": {
+      "ImagePackExported": {
+        "account_key": "@u:example.test",
+        "json": "{\"images\":{},\"pack\":{}}",
+        "request_id": {
+          "connection_id": 3,
+          "sequence": 7
+        },
+        "scope": {
+          "kind": "account"
+        }
+      }
+    },
+    "kind": "Account"
+  },
+  "accountImagePacksUpdated": {
+    "event": {
+      "ImagePacksUpdated": {
+        "account_key": "@u:example.test",
+        "account_pack": {
+          "images": {
+            "wave": {
+              "body": "Wave",
+              "url": "mxc://example.invalid/wave",
+              "usage": [
+                "emoticon",
+                "sticker"
+              ]
+            }
+          },
+          "pack": {
+            "display_name": "Fixture Pack",
+            "usage": [
+              "emoticon"
+            ]
+          },
+          "scope": {
+            "kind": "account"
+          }
+        },
+        "request_id": {
+          "connection_id": 3,
+          "sequence": 7
+        },
+        "room_packs": {}
+      }
+    },
+    "kind": "Account"
+  },
   "accountOidcAuthorizationCreated": {
     "event": {
       "OidcAuthorizationCreated": {
@@ -332,6 +382,18 @@
       }
     },
     "kind": "NativeAttention"
+  },
+  "operationFailedImagePacks": {
+    "failure": {
+      "ImagePacksOperationFailed": {
+        "kind": "invalidShortcode"
+      }
+    },
+    "kind": "OperationFailed",
+    "request_id": {
+      "connection_id": 3,
+      "sequence": 7
+    }
   },
   "operationFailedPollAlreadyEnded": {
     "failure": {
@@ -806,7 +868,7 @@
           },
           "session_epoch": 42
         },
-        "schema_version": 15
+        "schema_version": 16
       }
     },
     "generation": 1,

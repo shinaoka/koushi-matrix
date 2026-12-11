@@ -34,10 +34,15 @@ import type {
   PreparedUploadSendResponse,
   DelegatedAuthMethod,
   DirectoryQuery,
+  ImagePackImageInfo,
+  ImagePackImageSource,
+  ImagePackScope,
+  ImagePackUsage,
   MentionSurface,
   NavigationPreferenceUpdate,
   OidcBrowserLaunchResponse,
   PresenceKind,
+  ResolvedCustomEmoji,
   InviteScopeSelection,
   RoomListFilter,
   RoomModerationAction,
@@ -435,6 +440,94 @@ export class TauriDesktopApi implements DesktopApi {
     return this.invokeCommand<CommandAdmission>("unsave_message", { roomId, eventId });
   }
 
+  async listImagePacks(roomId?: string | null): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("list_image_packs", {
+      roomId: roomId ?? null
+    });
+  }
+
+  async loadRoomImagePacks(roomId: string): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("load_room_image_packs", { roomId });
+  }
+
+  async createImagePack(
+    scope: ImagePackScope,
+    displayName: string,
+    attribution: string | null,
+    usage: ImagePackUsage[]
+  ): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("create_image_pack", {
+      scope,
+      displayName,
+      attribution,
+      usage
+    });
+  }
+
+  async deleteImagePack(scope: ImagePackScope): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("delete_image_pack", { scope });
+  }
+
+  async addImagePackImage(
+    scope: ImagePackScope,
+    shortcode: string,
+    body: string | null,
+    usage: ImagePackUsage[],
+    source: ImagePackImageSource
+  ): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("add_image_pack_image", {
+      scope,
+      shortcode,
+      body,
+      usage,
+      source
+    });
+  }
+
+  async removeImagePackImage(
+    scope: ImagePackScope,
+    shortcode: string
+  ): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("remove_image_pack_image", {
+      scope,
+      shortcode
+    });
+  }
+
+  async setImagePackShortcode(
+    scope: ImagePackScope,
+    oldShortcode: string,
+    newShortcode: string
+  ): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("set_image_pack_shortcode", {
+      scope,
+      oldShortcode,
+      newShortcode
+    });
+  }
+
+  async importImagePack(
+    scope: ImagePackScope,
+    json: string,
+    replace: boolean
+  ): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("import_image_pack", {
+      scope,
+      json,
+      replace
+    });
+  }
+
+  async exportImagePack(scope: ImagePackScope): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("export_image_pack", { scope });
+  }
+
+  async downloadImagePackThumbnail(mxcUri: string): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("download_image_pack_thumbnail", {
+      mxcUri
+    });
+  }
+
   async loadContactSecurity(userId: string): Promise<CommandAdmission> {
     return this.invokeCommand<CommandAdmission>("load_contact_security", { userId });
   }
@@ -733,8 +826,40 @@ export class TauriDesktopApi implements DesktopApi {
     });
   }
 
-  async renderComposerPreview(document: ComposerDocument): Promise<ComposerPreview> {
-    return this.invokeCommand<ComposerPreview>("render_composer_preview", { document });
+  async renderComposerPreview(
+    document: ComposerDocument,
+    roomId?: string | null
+  ): Promise<ComposerPreview> {
+    return this.invokeCommand<ComposerPreview>("render_composer_preview", {
+      document,
+      roomId: roomId ?? null
+    });
+  }
+
+  async resolveComposerShortcodes(
+    text: string,
+    roomId?: string | null
+  ): Promise<ResolvedCustomEmoji[]> {
+    return this.invokeCommand<ResolvedCustomEmoji[]>("resolve_composer_shortcodes", {
+      text,
+      roomId: roomId ?? null
+    });
+  }
+
+  async sendSticker(
+    roomId: string,
+    body: string,
+    url: string,
+    info?: ImagePackImageInfo | null,
+    threadRootEventId?: string | null
+  ): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("send_sticker", {
+      roomId,
+      threadRootEventId: threadRootEventId ?? null,
+      body,
+      url,
+      info: info ?? null
+    });
   }
 
   async selectSpace(spaceId: string | null, input?: import("./desktopApi").NavigationInput): Promise<CommandAdmission> {

@@ -297,6 +297,25 @@ pub(crate) enum AccountMessage {
         /// #2041: the same rule for profile and membership notices.
         show_room_and_member_changes: bool,
     },
+    SyncImagePacks(Arc<koushi_state::ImagePacksState>),
+    ImagePackThumbnailFetched {
+        mxc_uri: String,
+        generation: u64,
+        thumbnail: AvatarThumbnailState,
+    },
+    ImagePacksListCompleted {
+        request_id: RequestId,
+        generation: u64,
+        user_id: String,
+        result: super::image_packs::ImagePacksListResult,
+    },
+    ImagePacksRoomPacksCompleted {
+        request_id: RequestId,
+        generation: u64,
+        user_id: String,
+        room_id: String,
+        result: super::image_packs::ImagePacksRoomPacksResult,
+    },
     TimelineCommandWithComposerFormatting {
         command: TimelineCommand,
         formatting_options: koushi_state::ComposerFormattingOptions,
@@ -399,6 +418,12 @@ pub(crate) enum AccountMessage {
     #[cfg(test)]
     ConfigureSessionForTesting {
         session: std::sync::Arc<MatrixClientSession>,
+        acknowledged: oneshot::Sender<()>,
+    },
+    /// Clear `self.session` without aborting background tasks so tests can
+    /// exercise defensive missing-session drain paths.
+    #[cfg(test)]
+    ClearSessionForTesting {
         acknowledged: oneshot::Sender<()>,
     },
     #[cfg(test)]
@@ -1596,6 +1621,7 @@ pub struct AccountActor {
     /// terminal for the current demand and retried once when the demanded
     /// resource set changes.
     pub(super) avatar_capacity_evicted: std::collections::HashSet<String>,
+    pub(super) image_pack_thumbnails: super::image_packs::ImagePackThumbnailPool,
 }
 
 impl AccountActor {
@@ -1860,6 +1886,7 @@ impl AccountActor {
             avatar_demand: None,
             own_avatar_mxc_uri: None,
             avatar_capacity_evicted: std::collections::HashSet::new(),
+            image_pack_thumbnails: super::image_packs::ImagePackThumbnailPool::default(),
         };
         crate::executor::spawn(actor.run());
         AccountActorHandle {
@@ -2178,6 +2205,38 @@ impl AccountActor {
                     )
                     .await;
                 }
+                AccountMessage::SyncImagePacks(packs) => {
+                    self.handle_sync_image_packs(packs).await;
+                }
+                AccountMessage::ImagePackThumbnailFetched {
+                    mxc_uri,
+                    generation,
+                    thumbnail,
+                } => {
+                    self.handle_image_pack_thumbnail_fetched(mxc_uri, generation, thumbnail)
+                        .await;
+                }
+                AccountMessage::ImagePacksListCompleted {
+                    request_id,
+                    generation,
+                    user_id,
+                    result,
+                } => {
+                    self.handle_image_packs_list_completed(request_id, generation, user_id, result)
+                        .await;
+                }
+                AccountMessage::ImagePacksRoomPacksCompleted {
+                    request_id,
+                    generation,
+                    user_id,
+                    room_id,
+                    result,
+                } => {
+                    self.handle_image_packs_room_packs_completed(
+                        request_id, generation, user_id, room_id, result,
+                    )
+                    .await;
+                }
                 AccountMessage::TimelineCommandWithComposerFormatting {
                     command,
                     formatting_options,
@@ -2381,6 +2440,11 @@ impl AccountActor {
                     acknowledged,
                 } => {
                     self.session = Some(session);
+                    let _ = acknowledged.send(());
+                }
+                #[cfg(test)]
+                AccountMessage::ClearSessionForTesting { acknowledged } => {
+                    self.session = None;
                     let _ = acknowledged.send(());
                 }
                 #[cfg(test)]
@@ -3841,6 +3905,12 @@ impl AccountActor {
                 request,
             } => {
                 Box::pin(self.handle_saved_messages(request_id, request)).await;
+            }
+            AccountCommand::ImagePacks {
+                request_id,
+                request,
+            } => {
+                Box::pin(self.handle_image_packs(request_id, request)).await;
             }
             AccountCommand::ContactSecurity {
                 request_id,

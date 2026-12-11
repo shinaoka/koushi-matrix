@@ -600,6 +600,7 @@ async fn subscribe_replay_path_records_subscribed_done_stage() {
         data_dir: None,
         link_preview_policy: LinkPreviewContext::default(),
         composer_formatting_options: ComposerFormattingOptions::default(),
+        image_packs: Arc::new(koushi_state::ImagePacksState::default()),
         account_work: AccountWorkScheduler::default(),
         thread_root_projection_service: Arc::new(
             Mutex::new(ThreadRootProjectionService::default()),
@@ -823,6 +824,7 @@ async fn diagnostics_producer_paths_run_without_trace_environment() {
         data_dir: None,
         link_preview_policy: LinkPreviewContext::default(),
         composer_formatting_options: ComposerFormattingOptions::default(),
+        image_packs: Arc::new(koushi_state::ImagePacksState::default()),
         account_work: AccountWorkScheduler::default(),
         thread_root_projection_service: Arc::new(
             Mutex::new(ThreadRootProjectionService::default()),

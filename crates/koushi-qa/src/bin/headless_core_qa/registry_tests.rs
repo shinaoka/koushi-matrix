@@ -1278,6 +1278,7 @@ fn coverage_pins_the_runner_sdk_skip_and_core_guards() {
         "account_notifications",
         "user_verification",
         "saved_messages",
+        "image_packs",
         "polls",
     ];
     // Scenario names that require `--core` but still run the fixed SDK suite.
@@ -1354,6 +1355,38 @@ fn saved_messages_is_registered_with_private_safe_final_tokens() {
     );
     let report = scenario_report("local", scenario);
     assert!(report.contains("saved_messages=ok"));
+    assert!(!report.contains('@'));
+    assert!(!report.contains('!'));
+    assert!(!report.contains('$'));
+}
+
+#[test]
+fn image_packs_is_registered_with_private_safe_final_tokens() {
+    let scenario = QaScenario::from_env_value("image_packs").unwrap();
+    assert_eq!(scenario, QaScenario::ImagePacks);
+    assert_eq!(scenario.coverage(), QaCoverage::CoreOnly);
+    assert_eq!(
+        stages_for_scenario(scenario),
+        [QaStage::Safety, QaStage::ImagePacks]
+    );
+    assert!(!QaScenario::All.should_run_stage(QaStage::ImagePacks));
+    assert_eq!(
+        final_tokens_for_scenario(scenario),
+        [
+            "safety=ok",
+            "image_packs_initial_empty=ok",
+            "image_packs_account_crud=ok",
+            "image_packs_room_state=ok",
+            "image_packs_import_export=ok",
+            "image_packs_send_sticker=ok",
+            "image_packs_composer_shortcode=ok",
+            "image_packs_reaction_shortcode=ok",
+            "image_packs_reload_persisted=ok",
+            "image_packs=ok",
+        ]
+    );
+    let report = scenario_report("local", scenario);
+    assert!(report.contains("image_packs=ok"));
     assert!(!report.contains('@'));
     assert!(!report.contains('!'));
     assert!(!report.contains('$'));

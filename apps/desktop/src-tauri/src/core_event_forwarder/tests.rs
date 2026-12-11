@@ -1380,6 +1380,46 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
         json!("$saved-1:example.invalid")
     );
 
+    let account_image_packs_updated =
+        serialize_core_event(&CoreEvent::Account(AccountEvent::ImagePacksUpdated {
+            request_id,
+            account_key: AccountKey("@u:example.test".to_owned()),
+            account_pack: Some(koushi_state::ImagePack {
+                scope: koushi_state::ImagePackScope::Account,
+                pack: koushi_state::ImagePackInfo {
+                    display_name: Some("Fixture Pack".to_owned()),
+                    avatar_url: None,
+                    attribution: None,
+                    usage: vec![koushi_state::ImagePackUsage::Emoticon],
+                },
+                images: std::collections::BTreeMap::from([(
+                    "wave".to_owned(),
+                    koushi_state::ImagePackImage {
+                        url: "mxc://example.invalid/wave".to_owned(),
+                        body: Some("Wave".to_owned()),
+                        info: None,
+                        usage: vec![
+                            koushi_state::ImagePackUsage::Emoticon,
+                            koushi_state::ImagePackUsage::Sticker,
+                        ],
+                    },
+                )]),
+            }),
+            room_packs: std::collections::BTreeMap::new(),
+        }))
+        .expect("serialize image packs updated event");
+    assert_eq!(account_image_packs_updated["kind"], json!("Account"));
+
+    let account_image_pack_exported =
+        serialize_core_event(&CoreEvent::Account(AccountEvent::ImagePackExported {
+            request_id,
+            account_key: AccountKey("@u:example.test".to_owned()),
+            scope: koushi_state::ImagePackScope::Account,
+            json: "{\"images\":{},\"pack\":{}}".to_owned(),
+        }))
+        .expect("serialize image pack exported event");
+    assert_eq!(account_image_pack_exported["kind"], json!("Account"));
+
     // OperationFailed: unit failures are strings
     let failed = serialize_core_event(&CoreEvent::OperationFailed {
         request_id,
@@ -1403,6 +1443,22 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
     assert_eq!(
         operation_failed_saved_messages["failure"],
         json!({ "SavedMessagesOperationFailed": { "kind": "notSaved" } })
+    );
+
+    let operation_failed_image_packs = serialize_core_event(&CoreEvent::OperationFailed {
+        request_id,
+        failure: CoreFailure::ImagePacksOperationFailed {
+            kind: koushi_state::ImagePacksFailureKind::InvalidShortcode,
+        },
+    })
+    .expect("serialize image packs failure event");
+    assert_eq!(
+        operation_failed_image_packs["kind"],
+        json!("OperationFailed")
+    );
+    assert_eq!(
+        operation_failed_image_packs["failure"],
+        json!({ "ImagePacksOperationFailed": { "kind": "invalidShortcode" } })
     );
 
     let history_keys_requested =
@@ -1998,6 +2054,8 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
             "accountOidcAuthorizationCreated": account_oidc_authorization_created,
             "accountReportCompleted": account_report_completed,
             "accountSavedMessagesUpdated": account_saved_messages_updated,
+            "accountImagePacksUpdated": account_image_packs_updated,
+            "accountImagePackExported": account_image_pack_exported,
             "accountSavedSessionsListed": listed,
             "e2eeTrustVerificationProgress": e2ee_trust,
             "localEncryptionHealthChanged": local_encryption,
@@ -2006,6 +2064,7 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
             "nativeAttentionSummaryUpdated": native_attention,
             "operationFailedPollAlreadyEnded": operation_failed_poll_already_ended,
             "operationFailedSavedMessages": operation_failed_saved_messages,
+            "operationFailedImagePacks": operation_failed_image_packs,
             "operationFailedSessionNotFound": failed,
             "searchAttachmentsFailed": search_attachments_failed,
             "searchAttachmentsResults": search_attachments_results,
@@ -2161,6 +2220,8 @@ fn core_event_contract_artifact_key_set_does_not_shrink() {
         "accountOidcAuthorizationCreated",
         "accountReportCompleted",
         "accountSavedMessagesUpdated",
+        "accountImagePacksUpdated",
+        "accountImagePackExported",
         "accountSavedSessionsListed",
         "activityMarkedRead",
         "activityOpened",
@@ -2177,6 +2238,7 @@ fn core_event_contract_artifact_key_set_does_not_shrink() {
         "nativeAttentionSummaryUpdated",
         "operationFailedPollAlreadyEnded",
         "operationFailedSavedMessages",
+        "operationFailedImagePacks",
         "operationFailedSessionNotFound",
         "roomDirectMessageMissing",
         "roomDirectMessageStarted",

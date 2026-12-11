@@ -10,6 +10,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState
 } from "react";
@@ -29,6 +30,7 @@ import {
   Send,
   Sigma,
   Smile,
+  Sticker,
   TextQuote,
   X
 } from "lucide-react";
@@ -39,8 +41,10 @@ import type {
   ComposerDocument,
   ComposerSurface,
   ResolveComposerKeyAction,
+  ResolvedCustomEmoji,
   TimelineMediaDownloadState
 } from "../domain/types";
+import { useAppStore } from "../domain/appStore";
 import type { ReplyQuote } from "../domain/coreEvents";
 import {
   ReplyQuoteThumbnail,
@@ -58,6 +62,13 @@ import {
 } from "../domain/composerKeyEvents";
 import { LazyEmojiPicker } from "./LazyEmojiPicker";
 import { PollCreatorDialog, type StartPollPayload } from "./PollCreatorDialog";
+import {
+  CustomEmojiImage,
+  collectCustomPackSections,
+  useImagePacksRuntime,
+  type StickerSelection
+} from "./CustomEmojiImage";
+import { StickerPicker } from "./StickerPicker";
 import {
   ImeInlineMentionEditor,
   type ImeInlineMentionEditorHandle,
@@ -257,6 +268,50 @@ export const Composer = memo(function Composer({
   }, []);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
+  const stickerButtonRef = useRef<HTMLButtonElement>(null);
+  const imagePacks = useAppStore((state) => state.snapshot?.state.domain.image_packs);
+  const activeRoomId = useAppStore(
+    (state) => state.snapshot?.state.ui.navigation.active_room_id ?? null
+  );
+  const activeThreadRootId = useAppStore((state) =>
+    state.snapshot?.state.ui.thread.kind === "open"
+      ? state.snapshot.state.ui.thread.root_event_id
+      : null
+  );
+  const imagePacksRuntime = useImagePacksRuntime();
+  const customEmojiPacks = useMemo(
+    () => collectCustomPackSections(imagePacks, "emoticon", activeRoomId),
+    [activeRoomId, imagePacks]
+  );
+  const stickerPacks = useMemo(
+    () => collectCustomPackSections(imagePacks, "sticker", activeRoomId),
+    [activeRoomId, imagePacks]
+  );
+  const toggleStickerPicker = useCallback(() => {
+    setEmojiPickerOpen(false);
+    setStickerPickerOpen((open) => !open);
+  }, []);
+  const closeStickerPicker = useCallback(() => {
+    setStickerPickerOpen(false);
+  }, []);
+  const [resolvedCustomEmojis, setResolvedCustomEmojis] = useState<ResolvedCustomEmoji[]>([]);
+  const uniqueResolvedCustomEmojis = useMemo(() => {
+    if (resolvedCustomEmojis.length <= 1) {
+      return resolvedCustomEmojis;
+    }
+    const seen = new Set<string>();
+    const deduped: ResolvedCustomEmoji[] = [];
+    for (const entry of resolvedCustomEmojis) {
+      const key = `${entry.shortcode}:${entry.url}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        deduped.push(entry);
+      }
+    }
+    return deduped;
+  }, [resolvedCustomEmojis]);
+  const shortcodeResolveSeqRef = useRef(0);
   useOutsidePressDismissal({
     open: plusMenuOpen,
     kind: "composer-plus-menu",
@@ -289,6 +344,7 @@ export const Composer = memo(function Composer({
     if (!emojiPickerOpen) {
       emojiInsertionSelectionRef.current = selectionRange();
     }
+    setStickerPickerOpen(false);
     setEmojiPickerOpen((open) => !open);
   }, [emojiPickerOpen]);
   const closeEmojiPicker = useCallback(() => {
@@ -299,10 +355,11 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     if (!canEdit) {
       closeEmojiPicker();
+      closeStickerPicker();
       setPlusMenuOpen(false);
       setPollCreatorOpen(false);
     }
-  }, [canEdit, closeEmojiPicker]);
+  }, [canEdit, closeEmojiPicker, closeStickerPicker]);
   const [scheduleValue, setScheduleValue] = useState(() => defaultScheduleDateTimeValue());
   const [localDocument, setLocalDocument] = useState(document);
   const previousDocumentRef = useRef(document);
@@ -353,6 +410,29 @@ export const Composer = memo(function Composer({
     setPreviewOpen(false);
   }
   const localValue = plainBodyFromDocument(localDocument);
+  useEffect(() => {
+    const resolver = imagePacksRuntime.resolveComposerShortcodes;
+    if (!resolver || !localValue.includes(":")) {
+      setResolvedCustomEmojis((current) => (current.length === 0 ? current : []));
+      return;
+    }
+    const seq = ++shortcodeResolveSeqRef.current;
+    let cancelled = false;
+    void resolver(localValue, activeRoomId)
+      .then((resolved) => {
+        if (!cancelled && shortcodeResolveSeqRef.current === seq) {
+          setResolvedCustomEmojis(resolved);
+        }
+      })
+      .catch(() => {
+        if (!cancelled && shortcodeResolveSeqRef.current === seq) {
+          setResolvedCustomEmojis([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRoomId, imagePacks, imagePacksRuntime.resolveComposerShortcodes, localValue]);
   const mentionQueryText = localDocument.inlines
     .map((inline) => (inline.kind === "text" ? inline.text : "\uFFFC"))
     .join("");
@@ -1020,6 +1100,7 @@ export const Composer = memo(function Composer({
         <LazyEmojiPicker
           anchorRef={emojiButtonRef}
           recentEmojis={recentEmojis}
+          customEmojiPacks={customEmojiPacks}
           onRecentEmojisChange={(emojis) => void onRecentEmojisChange(emojis)}
           onSelect={insertEmoji}
           onClose={closeEmojiPicker}
@@ -1027,6 +1108,48 @@ export const Composer = memo(function Composer({
       ) : null}
     </span>
   );
+
+  const handleSelectSticker = useCallback(
+    (sticker: StickerSelection) => {
+      if (!activeRoomId || !imagePacksRuntime.sendSticker) {
+        return;
+      }
+      const threadRoot = surface === "thread" ? activeThreadRootId : null;
+      void imagePacksRuntime.sendSticker(activeRoomId, sticker, threadRoot);
+    },
+    [activeRoomId, activeThreadRootId, imagePacksRuntime, surface]
+  );
+
+  const stickerControl =
+    !editorOnly && imagePacksRuntime.sendSticker && activeRoomId ? (
+      <span className="composer-sticker-control">
+        <Tooltip label={t("composer.sticker")} placement="above">
+          {(tooltipProps) => (
+            <button
+              ref={stickerButtonRef}
+              className="icon-button"
+              type="button"
+              aria-label={t("composer.sticker")}
+              aria-expanded={stickerPickerOpen}
+              aria-haspopup="dialog"
+              disabled={!canEdit || isSending}
+              onClick={toggleStickerPicker}
+              {...tooltipProps}
+            >
+              <Sticker size={ICON_SIZE.control} />
+            </button>
+          )}
+        </Tooltip>
+        {stickerPickerOpen ? (
+          <StickerPicker
+            anchorRef={stickerButtonRef}
+            packs={stickerPacks}
+            onSelectSticker={handleSelectSticker}
+            onClose={closeStickerPicker}
+          />
+        ) : null}
+      </span>
+    ) : null;
 
   // The count is part of the clock's accessible name as well as its badge: the
   // badge itself is presentation-only, so assistive technology still learns how
@@ -1101,6 +1224,7 @@ export const Composer = memo(function Composer({
           )}
         </Tooltip>
       ) : null}
+      {stickerControl}
       {onStartPoll ? (
         <span ref={plusMenuRef} className="composer-plus-anchor">
           <Tooltip label={t("composer.moreActions")} placement="above">
@@ -1485,6 +1609,29 @@ export const Composer = memo(function Composer({
           }
         }}
       />
+      {uniqueResolvedCustomEmojis.length > 0 && !previewing ? (
+        <div
+          className="composer-resolved-emojis"
+          role="status"
+          aria-label={t("composer.customEmojiResolved")}
+        >
+          {uniqueResolvedCustomEmojis.map((entry) => (
+            <span
+              key={`${entry.shortcode}:${entry.url}`}
+              className="composer-resolved-emoji-chip"
+              data-resolved-shortcode={entry.shortcode}
+            >
+              <CustomEmojiImage
+                mxcUri={entry.url}
+                alt={`:${entry.shortcode}:`}
+                title={entry.body}
+                className="composer-resolved-emoji-img"
+              />
+              <span className="composer-resolved-emoji-code">:{entry.shortcode}:</span>
+            </span>
+          ))}
+        </div>
+      ) : null}
       {!editorOnly ? <div className="composer-footer">
         {preferSendFirst ? (
           <>
