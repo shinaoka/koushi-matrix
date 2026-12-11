@@ -838,8 +838,9 @@ async fn enqueue_sticker_send(
     url: String,
     info: Option<koushi_state::ImagePackImageInfo>,
 ) -> Result<SendEnqueueSuccess, TimelineFailureKind> {
-    let content = koushi_sdk::build_sticker_event_content(body, &url, info.as_ref())
+    let mut content = koushi_sdk::build_sticker_event_content(body, &url, info.as_ref())
         .map_err(|_| TimelineFailureKind::Sdk)?;
+    make_offline_thread_sticker_content(&mut content, &context.key)?;
     context
         .room
         .send_queue()
@@ -851,6 +852,18 @@ async fn enqueue_sticker_send(
             media_queued: None,
         })
         .map_err(|error| classify_send_queue_error(&error))
+}
+
+pub(super) fn make_offline_thread_sticker_content(
+    content: &mut matrix_sdk::ruma::events::sticker::StickerEventContent,
+    key: &TimelineKey,
+) -> Result<(), TimelineFailureKind> {
+    if let TimelineKind::Thread { root_event_id, .. } = &key.kind {
+        let root = matrix_sdk::ruma::EventId::parse(root_event_id)
+            .map_err(|_| TimelineFailureKind::Sdk)?;
+        content.relates_to = Some(Relation::Thread(Thread::plain(root.clone(), root)));
+    }
+    Ok(())
 }
 
 pub(super) fn make_offline_thread_content(

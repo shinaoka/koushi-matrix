@@ -63,8 +63,9 @@ use super::{
     apply_send_completion_observation_and_handoff,
     apply_send_completion_observation_loss_and_handoff, await_submission_admission,
     classify_send_queue_error, make_offline_reply_content, make_offline_thread_content,
-    media_upload_progress_identity, pending_send_item, reply_source_from_raw,
-    resolved_send_failures, run_global_send_completion_observer, send_retry_delay,
+    make_offline_thread_sticker_content, media_upload_progress_identity, pending_send_item,
+    reply_source_from_raw, resolved_send_failures, run_global_send_completion_observer,
+    send_retry_delay,
 };
 
 #[test]
@@ -87,6 +88,55 @@ fn offline_reply_keeps_its_relation_without_fetching_the_original_event() {
         if relation.event_id.as_str() == "$root:test"
             && !relation.is_falling_back
             && relation.in_reply_to.as_ref().is_some_and(|reply| reply.event_id.as_str() == "$reply-to:test"))
+    );
+}
+
+#[test]
+fn offline_thread_sticker_attaches_thread_relation_and_room_sticker_stays_plain() {
+    use matrix_sdk::ruma::events::room::message::Relation;
+
+    let mut room_sticker = koushi_sdk::build_sticker_event_content(
+        "Wave".to_owned(),
+        "mxc://example.invalid/wave",
+        None,
+    )
+    .expect("valid sticker");
+    make_offline_thread_sticker_content(&mut room_sticker, &room_key())
+        .expect("room sticker should succeed");
+    assert!(
+        room_sticker.relates_to.is_none(),
+        "room sticker must stay unthreaded"
+    );
+
+    let mut thread_sticker = koushi_sdk::build_sticker_event_content(
+        "Wave".to_owned(),
+        "mxc://example.invalid/wave",
+        None,
+    )
+    .expect("valid sticker");
+    make_offline_thread_sticker_content(&mut thread_sticker, &thread_key())
+        .expect("thread sticker should succeed");
+    assert!(
+        matches!(
+            thread_sticker.relates_to,
+            Some(Relation::Thread(ref relation))
+                if relation.event_id.as_str() == "$root:test"
+                    && relation.is_falling_back
+                    && relation.in_reply_to.as_ref().is_some_and(|reply| reply.event_id.as_str() == "$root:test")
+        ),
+        "thread sticker must carry m.thread relation to thread root"
+    );
+
+    let bad_thread_key = TimelineKey {
+        account_key: room_key().account_key,
+        kind: TimelineKind::Thread {
+            room_id: "!r:test".to_owned(),
+            root_event_id: "not-an-event-id".to_owned(),
+        },
+    };
+    assert_eq!(
+        make_offline_thread_sticker_content(&mut room_sticker, &bad_thread_key),
+        Err(TimelineFailureKind::Sdk)
     );
 }
 
