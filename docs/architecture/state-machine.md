@@ -3684,6 +3684,28 @@ stateDiagram-v2
 - The local core `media` QA scenario is the Phase A proof:
   `send_media=ok media_caption=ok image_compress=ok upload_staging=ok
   media_gallery=ok recv_media=ok`. Its output must remain private-data-free.
+- **Markdown document version chains and diffs (#2097).** Rust owns both version
+  identity and diff computation; React never infers version chains from timeline
+  items and never computes or HTML-renders diffs. Within a single thread (the
+  thread root event plus every reply whose `thread_root` equals that root event
+  id; top-level room messages without a `thread_root` belong only to their own
+  root thread and never chain across separate top-level messages), two or more
+  visible, non-redacted committed events (`TimelineItemId::Event`,
+  `!is_redacted`, `!is_hidden`) carrying a Markdown file attachment
+  (`TimelineMediaKind::File` with MIME `text/markdown` / `text/x-markdown`, or
+  a `.md`/`.markdown` extension with a non-empty stem and a non-binary MIME
+  type) whose `filename` is byte-for-byte identical (case-sensitive, with no
+  path or prefix stripping) form an ordered version chain in display order.
+  `DisplayProjectionState` annotates every item in a chain of length two or
+  more with `TimelineMedia.document_version = Some(MarkdownDocumentVersion {
+  version, previous_event_id })` (`1`-based `version`, `previous_event_id:
+  None` on `v1`, and the immediately preceding version's event id on `v2+`); a
+  lone Markdown attachment — including one edited in place, which retains its
+  single event id — carries `None`. Comparing two versions reads both managed
+  cache refs through the bounded UTF-8 reader (`MAX_TEXT_PREVIEW_BYTES`,
+  canonical cache confinement) and computes a grouped line-level
+  `MarkdownDocumentDiff` (with redacted `Debug`) in `koushi-core`, served by
+  `read_downloaded_media_markdown_diff`.
 
 ## Files View (Attachment Browser)
 

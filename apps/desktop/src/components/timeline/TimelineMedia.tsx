@@ -40,6 +40,7 @@ import {
 import {
   type MarkdownDocument,
   type MarkdownDocumentSource,
+  useMarkdownDocumentDiffOpener,
   useMarkdownDocumentOpener
 } from "./MarkdownDocumentContext";
 import { parseMarkdownDocument, renderMarkdownDocument } from "./TimelineMessageBody";
@@ -184,6 +185,10 @@ export function TimelineMediaAttachment({
   // the shell can show it in the right panel. Every other text type, and a `.md`
   // with nowhere to open, keeps the stage-1 plain-text preview.
   const openMarkdownDocument = useMarkdownDocumentOpener();
+  const openMarkdownDocumentDiff = useMarkdownDocumentDiffOpener();
+  const documentVersion = media.document_version ?? null;
+  const previousVersionNumber =
+    documentVersion && documentVersion.version > 1 ? documentVersion.version - 1 : null;
   const markdownAllowed =
     textPreviewAllowed &&
     openMarkdownDocument !== null &&
@@ -836,8 +841,15 @@ export function TimelineMediaAttachment({
       }
     >
       <div className="message-media-main">
-        <div className="message-media-title" dir="auto" title={media.filename}>
-          {media.filename}
+        <div className="message-media-title-row">
+          <div className="message-media-title" dir="auto" title={media.filename}>
+            {media.filename}
+          </div>
+          {documentVersion ? (
+            <span className="message-media-version-badge">
+              {t("timeline.mediaDocumentVersion", { version: documentVersion.version })}
+            </span>
+          ) : null}
         </div>
         <div className="message-media-meta">
           {statusText.map((part, index) => (
@@ -847,6 +859,32 @@ export function TimelineMediaAttachment({
             </Fragment>
           ))}
         </div>
+        {documentVersion?.previous_event_id &&
+        previousVersionNumber !== null &&
+        documentSource &&
+        openMarkdownDocumentDiff ? (
+          <div className="message-media-version-actions">
+            <button
+              type="button"
+              className="message-media-diff-button"
+              onClick={(event) => {
+                event.stopPropagation();
+                openMarkdownDocumentDiff({
+                  filename: media.filename,
+                  roomId: documentSource.roomId,
+                  previousEventId: documentVersion.previous_event_id!,
+                  previousVersion: previousVersionNumber,
+                  currentEventId: documentSource.eventId,
+                  currentVersion: documentVersion.version
+                });
+              }}
+            >
+              {t("timeline.mediaDocumentDiffWithPrevious", {
+                version: previousVersionNumber
+              })}
+            </button>
+          </div>
+        ) : null}
         {textReady && previewText?.kind === "ready" ? (
           // The preview is its own control so a keyboard reaches the whole file,
           // and the card's background click (the same action) covers the rest.

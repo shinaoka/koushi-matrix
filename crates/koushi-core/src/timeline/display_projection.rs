@@ -5,8 +5,9 @@ use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel};
 
 use crate::threads_list::ThreadRootDisplayData;
 use koushi_protocol::event::{
-    TimelineDiff, TimelineDisplayKind, TimelineDisplayMetadata, TimelineItem, TimelineItemId,
-    TimelineMessageKind, TimelineNoticeI18nKey, TimelineSendState, TimelineViewportObservation,
+    MarkdownDocumentVersion, TimelineDiff, TimelineDisplayKind, TimelineDisplayMetadata,
+    TimelineItem, TimelineItemId, TimelineMessageKind, TimelineNoticeI18nKey, TimelineSendState,
+    TimelineViewportObservation,
 };
 use koushi_protocol::ids::{TimelineKey, TimelineKind};
 use koushi_state::{AvatarImage, AvatarThumbnailState, LiveEventReceipts, LiveReadReceipt};
@@ -20,6 +21,7 @@ use super::navigation::{
 // END GENERATED SIBLING IMPORTS
 
 use super::item_projection::timeline_item_event_id;
+use super::markdown_document::is_markdown_document_media;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 
@@ -1354,7 +1356,61 @@ fn project_display_items(
     if context.room_window {
         group_consecutive_notices(&mut items);
     }
+    // #2097: annotate `.md` attachments that share an exact filename within one thread.
+    annotate_markdown_document_versions(&mut items);
     items
+}
+
+/// #2097: compute Rust-owned version chains for Markdown file attachments
+/// sharing an exact (case-sensitive, unstripped) filename in the same thread
+/// (root message included).
+fn annotate_markdown_document_versions(items: &mut [TimelineItem]) {
+    for item in items.iter_mut() {
+        if let Some(media) = item.media.as_mut() {
+            media.document_version = None;
+        }
+    }
+
+    let mut chains: HashMap<(String, String), Vec<(usize, String)>> = HashMap::new();
+    for (index, item) in items.iter().enumerate() {
+        if item.is_redacted || item.is_hidden {
+            continue;
+        }
+        let TimelineItemId::Event { event_id } = &item.id else {
+            continue;
+        };
+        let Some(media) = item.media.as_ref() else {
+            continue;
+        };
+        if !is_markdown_document_media(media) {
+            continue;
+        }
+        let thread_id = item
+            .thread_root
+            .as_deref()
+            .unwrap_or(event_id.as_str())
+            .to_owned();
+        chains
+            .entry((thread_id, media.filename.clone()))
+            .or_default()
+            .push((index, event_id.clone()));
+    }
+
+    for entries in chains.into_values() {
+        if entries.len() < 2 {
+            continue;
+        }
+        for (position, (item_index, _)) in entries.iter().enumerate() {
+            let version = u32::try_from(position + 1).unwrap_or(u32::MAX);
+            let previous_event_id = position.checked_sub(1).map(|prev| entries[prev].1.clone());
+            if let Some(media) = items[*item_index].media.as_mut() {
+                media.document_version = Some(MarkdownDocumentVersion {
+                    version,
+                    previous_event_id,
+                });
+            }
+        }
+    }
 }
 
 /// #2059: give a self-authored row the account avatar when the SDK had none.

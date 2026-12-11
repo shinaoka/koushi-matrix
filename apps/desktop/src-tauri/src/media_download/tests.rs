@@ -310,13 +310,12 @@ fn renders_a_managed_markdown_file_and_enforces_the_same_cap() {
 
 #[test]
 fn diffs_two_managed_markdown_files_and_enforces_cap_and_confinement() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let root = temp.path().to_path_buf();
-    let dir = root.join("downloads").join("1234567890123456");
-    std::fs::create_dir_all(&dir).expect("downloads dir");
-    std::fs::write(dir.join("1111111111111111.bin"), b"# Plan\n\nOld line\n").expect("write v1");
-    std::fs::write(dir.join("2222222222222222.bin"), b"# Plan\n\nNew line\nAdded line\n")
-        .expect("write v2");
+    let (temp, root) = cache_with_file("1111111111111111.bin", b"# Plan\n\nOld line\n");
+    std::fs::write(
+        root.join("1234567890123456").join("2222222222222222.bin"),
+        b"# Plan\n\nNew line\nAdded line\n",
+    )
+    .expect("write v2");
 
     let prev = "download/1234567890123456/1111111111111111";
     let curr = "download/1234567890123456/2222222222222222";

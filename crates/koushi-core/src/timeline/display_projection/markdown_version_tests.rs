@@ -118,7 +118,13 @@ fn chains_two_markdown_replies_under_a_plain_text_thread_root() {
     root_item.timestamp_ms = Some(1_000);
     let canonical = vec![
         root_item,
-        file_attachment(r1, "spec.markdown", Some("text/x-markdown"), Some(root), 2_000),
+        file_attachment(
+            r1,
+            "spec.markdown",
+            Some("text/x-markdown"),
+            Some(root),
+            2_000,
+        ),
         file_attachment(r2, "spec.markdown", None, Some(root), 3_000),
     ];
 
@@ -156,7 +162,10 @@ fn does_not_chain_non_version_pairs_across_exact_identity_rules() {
         ),
     ]);
     assert_eq!(version_of(&case_mismatch, root), None);
-    assert_eq!(version_of(&case_mismatch, "$case-reply:example.invalid"), None);
+    assert_eq!(
+        version_of(&case_mismatch, "$case-reply:example.invalid"),
+        None
+    );
 
     // Path / prefix differences: plan.md vs docs/plan.md or ./plan.md must not chain.
     let prefix_mismatch = project_thread(&[
@@ -177,8 +186,14 @@ fn does_not_chain_non_version_pairs_across_exact_identity_rules() {
         ),
     ]);
     assert_eq!(version_of(&prefix_mismatch, root), None);
-    assert_eq!(version_of(&prefix_mismatch, "$path-reply:example.invalid"), None);
-    assert_eq!(version_of(&prefix_mismatch, "$dot-reply:example.invalid"), None);
+    assert_eq!(
+        version_of(&prefix_mismatch, "$path-reply:example.invalid"),
+        None
+    );
+    assert_eq!(
+        version_of(&prefix_mismatch, "$dot-reply:example.invalid"),
+        None
+    );
 
     // Non-.md attachments (txt, pdf, .md dotfile, pdf-mime .md, image) must not chain.
     let mut image_md = file_attachment(
@@ -190,7 +205,13 @@ fn does_not_chain_non_version_pairs_across_exact_identity_rules() {
     );
     image_md.media.as_mut().unwrap().kind = TimelineMediaKind::Image;
     let non_md = project_thread(&[
-        file_attachment("$txt-1:example.invalid", "notes.txt", Some("text/plain"), None, 1_000),
+        file_attachment(
+            "$txt-1:example.invalid",
+            "notes.txt",
+            Some("text/plain"),
+            None,
+            1_000,
+        ),
         file_attachment(
             "$txt-2:example.invalid",
             "notes.txt",
@@ -198,10 +219,34 @@ fn does_not_chain_non_version_pairs_across_exact_identity_rules() {
             Some("$txt-1:example.invalid"),
             2_000,
         ),
-        file_attachment("$pdf-1:example.invalid", "plan.md", Some("application/pdf"), Some(root), 3_000),
-        file_attachment("$pdf-2:example.invalid", "plan.md", Some("application/pdf"), Some(root), 4_000),
-        file_attachment("$dot-1:example.invalid", ".md", Some("text/plain"), Some(root), 5_000),
-        file_attachment("$dot-2:example.invalid", ".md", Some("text/plain"), Some(root), 5_500),
+        file_attachment(
+            "$pdf-1:example.invalid",
+            "plan.md",
+            Some("application/pdf"),
+            Some(root),
+            3_000,
+        ),
+        file_attachment(
+            "$pdf-2:example.invalid",
+            "plan.md",
+            Some("application/pdf"),
+            Some(root),
+            4_000,
+        ),
+        file_attachment(
+            "$dot-1:example.invalid",
+            ".md",
+            Some("text/plain"),
+            Some(root),
+            5_000,
+        ),
+        file_attachment(
+            "$dot-2:example.invalid",
+            ".md",
+            Some("text/plain"),
+            Some(root),
+            5_500,
+        ),
         image_md,
     ]);
     for id in [
@@ -218,8 +263,20 @@ fn does_not_chain_non_version_pairs_across_exact_identity_rules() {
 
     // Different threads: two top-level room .md messages and replies in two different threads.
     let diff_threads = project_room(&[
-        file_attachment("$top-1:example.invalid", "plan.md", Some("text/markdown"), None, 1_000),
-        file_attachment("$top-2:example.invalid", "plan.md", Some("text/markdown"), None, 2_000),
+        file_attachment(
+            "$top-1:example.invalid",
+            "plan.md",
+            Some("text/markdown"),
+            None,
+            1_000,
+        ),
+        file_attachment(
+            "$top-2:example.invalid",
+            "plan.md",
+            Some("text/markdown"),
+            None,
+            2_000,
+        ),
         file_attachment(
             "$rep-a:example.invalid",
             "plan.md",
@@ -241,7 +298,11 @@ fn does_not_chain_non_version_pairs_across_exact_identity_rules() {
         "$rep-a:example.invalid",
         "$rep-b:example.invalid",
     ] {
-        assert_eq!(version_of(&diff_threads, id), None, "{id} must not chain across threads");
+        assert_eq!(
+            version_of(&diff_threads, id),
+            None,
+            "{id} must not chain across threads"
+        );
     }
 
     // Edited (not re-attached) message stays unversioned on its own, and does not
@@ -253,7 +314,13 @@ fn does_not_chain_non_version_pairs_across_exact_identity_rules() {
 
     let edited_then_v2 = project_thread(&[
         edited_lone,
-        file_attachment("$v2:example.invalid", "plan.md", Some("text/markdown"), Some(root), 2_000),
+        file_attachment(
+            "$v2:example.invalid",
+            "plan.md",
+            Some("text/markdown"),
+            Some(root),
+            2_000,
+        ),
     ]);
     assert_eq!(
         version_of(&edited_then_v2, root),

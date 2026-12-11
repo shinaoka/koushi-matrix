@@ -12,9 +12,10 @@
 //! `…`) are extracted from the sanitized HTML tree so the frontend never parses
 //! Markdown or duplicates text extraction.
 
+use std::borrow::Cow;
 use std::fmt;
 
-use koushi_protocol::event::TimelineFormattedBody;
+use koushi_protocol::event::{TimelineFormattedBody, TimelineMedia, TimelineMediaKind};
 use matrix_sdk::ruma::html::{Html, NodeRef};
 use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, html};
 use serde::{Deserialize, Serialize};
@@ -145,12 +146,367 @@ impl fmt::Debug for MarkdownDocumentDiff {
     }
 }
 
+/// Maximum edit distance explored by the Myers diff before falling back to a
+/// linear block replacement, bounding time and memory on pathological inputs.
+const MAX_MYERS_EDIT_DISTANCE: usize = 1024;
+
+/// Number of unchanged context lines included around each changed region.
+const DIFF_CONTEXT_LINES: usize = 3;
+
+/// Whether `media` is a shared Markdown file attachment eligible for document
+/// rendering and thread version chaining (#2097, #2119).
+pub(crate) fn is_markdown_document_media(media: &TimelineMedia) -> bool {
+    if media.kind != TimelineMediaKind::File {
+        return false;
+    }
+    let mime = media
+        .mimetype
+        .as_deref()
+        .and_then(|raw| raw.split(';').next())
+        .map(|raw| raw.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if matches!(mime.as_str(), "text/markdown" | "text/x-markdown") {
+        return true;
+    }
+    if mime_names_non_text_format(&mime) {
+        return false;
+    }
+    is_markdown_filename(&media.filename)
+}
+
+fn is_markdown_filename(filename: &str) -> bool {
+    let Some(dot) = filename.rfind('.') else {
+        return false;
+    };
+    if dot == 0 || dot + 1 >= filename.len() {
+        return false;
+    }
+    let ext = &filename[dot + 1..];
+    ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
+}
+
+fn mime_names_non_text_format(mime: &str) -> bool {
+    if mime.is_empty() {
+        return false;
+    }
+    mime == "application/pdf"
+        || mime == "text/csv"
+        || mime.contains("spreadsheet")
+        || mime.contains("ms-excel")
+        || mime.contains("presentation")
+        || mime.contains("ms-powerpoint")
+        || mime.contains("wordprocessing")
+        || mime == "application/msword"
+        || mime == "application/rtf"
+        || mime == "application/vnd.oasis.opendocument.text"
+        || mime == "application/zip"
+        || mime == "application/gzip"
+        || mime == "application/x-tar"
+        || mime == "application/x-7z-compressed"
+        || mime == "application/vnd.rar"
+        || mime == "application/x-rar-compressed"
+        || mime.starts_with("image/")
+        || mime.starts_with("audio/")
+        || mime.starts_with("video/")
+}
+
 /// Compute a grouped line-level diff between two Markdown document versions (#2097).
-pub fn diff_markdown_documents(_previous: &str, _current: &str) -> MarkdownDocumentDiff {
+pub fn diff_markdown_documents(previous: &str, current: &str) -> MarkdownDocumentDiff {
+    let prev_normalized = normalize_line_endings(previous);
+    let curr_normalized = normalize_line_endings(current);
+    let old_lines = split_diff_lines(prev_normalized.as_ref());
+    let new_lines = split_diff_lines(curr_normalized.as_ref());
+
+    let ops = compute_line_diff_ops(&old_lines, &new_lines);
+    build_grouped_diff(&old_lines, &new_lines, &ops)
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum DiffOp {
+    Context(usize, usize),
+    Removed(usize),
+    Added(usize),
+}
+
+fn normalize_line_endings(text: &str) -> Cow<'_, str> {
+    if !text.contains('\r') {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+}
+
+fn split_diff_lines(normalized: &str) -> Vec<&str> {
+    if normalized.is_empty() {
+        return Vec::new();
+    }
+    let trimmed = normalized.strip_suffix('\n').unwrap_or(normalized);
+    trimmed.split('\n').collect()
+}
+
+fn compute_line_diff_ops(old: &[&str], new: &[&str]) -> Vec<DiffOp> {
+    let prefix = old
+        .iter()
+        .zip(new.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let old_rem = old.len() - prefix;
+    let new_rem = new.len() - prefix;
+    let suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(new[prefix..].iter().rev())
+        .take(old_rem.min(new_rem))
+        .take_while(|(a, b)| a == b)
+        .count();
+
+    let mut ops = Vec::with_capacity(old.len().max(new.len()));
+    for idx in 0..prefix {
+        ops.push(DiffOp::Context(idx, idx));
+    }
+
+    let old_mid_end = old.len() - suffix;
+    let new_mid_end = new.len() - suffix;
+    let old_mid = &old[prefix..old_mid_end];
+    let new_mid = &new[prefix..new_mid_end];
+
+    let mut mid_ops = myers_diff_middle(old_mid, new_mid, prefix, prefix);
+    normalize_removed_before_added(&mut mid_ops);
+    ops.extend(mid_ops);
+
+    for offset in 0..suffix {
+        ops.push(DiffOp::Context(old_mid_end + offset, new_mid_end + offset));
+    }
+    ops
+}
+
+fn myers_diff_middle(
+    old: &[&str],
+    new: &[&str],
+    old_offset: usize,
+    new_offset: usize,
+) -> Vec<DiffOp> {
+    let n = old.len();
+    let m = new.len();
+    if n == 0 {
+        return (0..m).map(|j| DiffOp::Added(new_offset + j)).collect();
+    }
+    if m == 0 {
+        return (0..n).map(|i| DiffOp::Removed(old_offset + i)).collect();
+    }
+
+    let max_d = (n + m).min(MAX_MYERS_EDIT_DISTANCE);
+    let offset = max_d as isize;
+    let mut v = vec![0_isize; 2 * max_d + 1];
+    let mut trace: Vec<Vec<i32>> = Vec::new();
+    let mut found_d: Option<usize> = None;
+
+    for d in 0..=max_d {
+        let d_isize = d as isize;
+        let mut k = -d_isize;
+        while k <= d_isize {
+            let mut x = if d == 0 {
+                0
+            } else {
+                let down = k == -d_isize
+                    || (k != d_isize
+                        && v[(offset + k - 1) as usize] < v[(offset + k + 1) as usize]);
+                if down {
+                    v[(offset + k + 1) as usize]
+                } else {
+                    v[(offset + k - 1) as usize] + 1
+                }
+            };
+            let mut y = x - k;
+            while (x as usize) < n && (y as usize) < m && old[x as usize] == new[y as usize] {
+                x += 1;
+                y += 1;
+            }
+            v[(offset + k) as usize] = x;
+            if x as usize == n && y as usize == m {
+                found_d = Some(d);
+                break;
+            }
+            k += 2;
+        }
+        let start = (offset - d_isize) as usize;
+        let end = (offset + d_isize) as usize;
+        trace.push(v[start..=end].iter().map(|&val| val as i32).collect());
+        if found_d.is_some() {
+            break;
+        }
+    }
+
+    let Some(final_d) = found_d else {
+        let mut fallback = Vec::with_capacity(n + m);
+        for i in 0..n {
+            fallback.push(DiffOp::Removed(old_offset + i));
+        }
+        for j in 0..m {
+            fallback.push(DiffOp::Added(new_offset + j));
+        }
+        return fallback;
+    };
+
+    let mut reversed = Vec::with_capacity(n + m);
+    let mut x = n as isize;
+    let mut y = m as isize;
+    for d in (1..=final_d).rev() {
+        let d_isize = d as isize;
+        let prev_d_isize = (d - 1) as isize;
+        let prev_v = &trace[d - 1];
+        let k = x - y;
+        let prev_k = if k == -d_isize
+            || (k != d_isize
+                && prev_v[(k - 1 + prev_d_isize) as usize]
+                    < prev_v[(k + 1 + prev_d_isize) as usize])
+        {
+            k + 1
+        } else {
+            k - 1
+        };
+        let prev_x = prev_v[(prev_k + prev_d_isize) as usize] as isize;
+        let prev_y = prev_x - prev_k;
+
+        while x > prev_x && y > prev_y {
+            x -= 1;
+            y -= 1;
+            reversed.push(DiffOp::Context(
+                old_offset + x as usize,
+                new_offset + y as usize,
+            ));
+        }
+        if x == prev_x {
+            y -= 1;
+            reversed.push(DiffOp::Added(new_offset + y as usize));
+        } else {
+            x -= 1;
+            reversed.push(DiffOp::Removed(old_offset + x as usize));
+        }
+    }
+    while x > 0 && y > 0 {
+        x -= 1;
+        y -= 1;
+        reversed.push(DiffOp::Context(
+            old_offset + x as usize,
+            new_offset + y as usize,
+        ));
+    }
+    reversed.reverse();
+    reversed
+}
+
+/// Group consecutive `Removed` lines ahead of `Added` lines inside each changed
+/// block so replacements read in canonical unified-diff order.
+fn normalize_removed_before_added(ops: &mut [DiffOp]) {
+    let mut idx = 0;
+    while idx < ops.len() {
+        if matches!(ops[idx], DiffOp::Context(_, _)) {
+            idx += 1;
+            continue;
+        }
+        let start = idx;
+        while idx < ops.len() && !matches!(ops[idx], DiffOp::Context(_, _)) {
+            idx += 1;
+        }
+        let block = &mut ops[start..idx];
+        let mut removed = Vec::new();
+        let mut added = Vec::new();
+        for &op in block.iter() {
+            match op {
+                DiffOp::Removed(_) => removed.push(op),
+                DiffOp::Added(_) => added.push(op),
+                DiffOp::Context(_, _) => {}
+            }
+        }
+        let removed_len = removed.len();
+        block[..removed_len].copy_from_slice(&removed);
+        block[removed_len..].copy_from_slice(&added);
+    }
+}
+
+fn build_grouped_diff(old: &[&str], new: &[&str], ops: &[DiffOp]) -> MarkdownDocumentDiff {
+    let mut added_lines = 0_u32;
+    let mut removed_lines = 0_u32;
+    let mut all_lines = Vec::with_capacity(ops.len());
+    let mut changed_indices = Vec::new();
+
+    for (pos, &op) in ops.iter().enumerate() {
+        match op {
+            DiffOp::Context(old_idx, new_idx) => {
+                all_lines.push(MarkdownDiffLine {
+                    kind: MarkdownDiffLineKind::Context,
+                    old_line: Some((old_idx + 1) as u32),
+                    new_line: Some((new_idx + 1) as u32),
+                    text: old[old_idx].to_owned(),
+                });
+            }
+            DiffOp::Removed(old_idx) => {
+                removed_lines = removed_lines.saturating_add(1);
+                changed_indices.push(pos);
+                all_lines.push(MarkdownDiffLine {
+                    kind: MarkdownDiffLineKind::Removed,
+                    old_line: Some((old_idx + 1) as u32),
+                    new_line: None,
+                    text: old[old_idx].to_owned(),
+                });
+            }
+            DiffOp::Added(new_idx) => {
+                added_lines = added_lines.saturating_add(1);
+                changed_indices.push(pos);
+                all_lines.push(MarkdownDiffLine {
+                    kind: MarkdownDiffLineKind::Added,
+                    old_line: None,
+                    new_line: Some((new_idx + 1) as u32),
+                    text: new[new_idx].to_owned(),
+                });
+            }
+        }
+    }
+
+    if changed_indices.is_empty() {
+        return MarkdownDocumentDiff {
+            added_lines: 0,
+            removed_lines: 0,
+            hunks: Vec::new(),
+        };
+    }
+
+    let last_index = all_lines.len() - 1;
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for change in changed_indices {
+        let start = change.saturating_sub(DIFF_CONTEXT_LINES);
+        let end = (change + DIFF_CONTEXT_LINES).min(last_index);
+        if let Some((_, prev_end)) = ranges.last_mut()
+            && start <= prev_end.saturating_add(1)
+        {
+            *prev_end = (*prev_end).max(end);
+        } else {
+            ranges.push((start, end));
+        }
+    }
+
+    let hunks = ranges
+        .into_iter()
+        .map(|(start, end)| {
+            let slice = &all_lines[start..=end];
+            let old_count = slice.iter().filter(|line| line.old_line.is_some()).count() as u32;
+            let new_count = slice.iter().filter(|line| line.new_line.is_some()).count() as u32;
+            let old_start = slice.iter().find_map(|line| line.old_line).unwrap_or(0);
+            let new_start = slice.iter().find_map(|line| line.new_line).unwrap_or(0);
+            MarkdownDiffHunk {
+                old_start,
+                old_count,
+                new_start,
+                new_count,
+                lines: slice.to_vec(),
+            }
+        })
+        .collect();
+
     MarkdownDocumentDiff {
-        added_lines: 0,
-        removed_lines: 0,
-        hunks: Vec::new(),
+        added_lines,
+        removed_lines,
+        hunks,
     }
 }
 

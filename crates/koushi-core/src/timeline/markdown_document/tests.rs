@@ -394,12 +394,18 @@ fn diffs_markdown_versions_into_grouped_hunks_with_line_numbers_and_counts() {
     }));
 
     let second = &diff.hunks[1];
-    assert!(second.lines.iter().any(|line| {
-        line.kind == MarkdownDiffLineKind::Removed && line.text == "Old tail"
-    }));
-    assert!(second.lines.iter().any(|line| {
-        line.kind == MarkdownDiffLineKind::Added && line.text == "New tail"
-    }));
+    assert!(
+        second
+            .lines
+            .iter()
+            .any(|line| { line.kind == MarkdownDiffLineKind::Removed && line.text == "Old tail" })
+    );
+    assert!(
+        second
+            .lines
+            .iter()
+            .any(|line| { line.kind == MarkdownDiffLineKind::Added && line.text == "New tail" })
+    );
 }
 
 #[test]

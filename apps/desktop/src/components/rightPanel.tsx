@@ -72,8 +72,10 @@ import { FilesView } from "./FilesView";
 import type { MarkdownDocumentBlockDto } from "../backend/linkMediaPort";
 import { writeClipboardText } from "./timeline/TimelineMessageBody";
 import { MarkdownDocumentPanel } from "./timeline/MarkdownDocumentPanel";
+import { MarkdownDocumentDiffPanel } from "./timeline/MarkdownDocumentDiffPanel";
 import type {
   MarkdownDocument,
+  MarkdownDocumentDiffRequest,
   MarkdownDocumentSource
 } from "./timeline/MarkdownDocumentContext";
 import { ModalDialog } from "./ModalDialog";
@@ -136,6 +138,7 @@ export function ContextualRightPanel({
   isRecoveryBusy,
   mode,
   markdownDocument = null,
+  markdownDocumentDiff = null,
   onReplyToMarkdownDocumentBlock,
   threadsListScope = { kind: "home" },
   peoplePanelScope = null,
@@ -309,6 +312,8 @@ export function ContextualRightPanel({
   mode: RightPanelMode;
   /** #2097: the Markdown attachment shown when `mode` is `document`. */
   markdownDocument?: MarkdownDocument | null;
+  /** #2097: the version diff request shown when `mode` is `documentDiff`. */
+  markdownDocumentDiff?: MarkdownDocumentDiffRequest | null;
   /** #2097: quote a selected rendered block into a thread reply on the file's message. */
   onReplyToMarkdownDocumentBlock?: (
     source: MarkdownDocumentSource,
@@ -1099,6 +1104,26 @@ export function ContextualRightPanel({
             document={markdownDocument}
             onCopyText={(text) => void writeClipboardText(text).catch(() => undefined)}
             onReplyToBlock={composerReadOnly ? undefined : onReplyToMarkdownDocumentBlock}
+          />
+        ) : null}
+      </aside>
+    );
+  }
+
+  if (mode === "documentDiff") {
+    return (
+      <aside className="thread-pane" aria-label={t("panel.context")}>
+        <PanelHeader title={markdownDocumentDiff?.filename ?? ""} onClose={onClosePanel} />
+        {markdownDocumentDiff ? (
+          <MarkdownDocumentDiffPanel
+            request={markdownDocumentDiff}
+            mediaDownloads={mediaDownloads}
+            onDownloadMedia={
+              timelineTransport
+                ? (roomId, eventId) => timelineTransport.downloadMedia(roomId, eventId)
+                : undefined
+            }
+            onReadMediaMarkdownDiff={timelineTransport?.readMediaMarkdownDiff}
           />
         ) : null}
       </aside>
