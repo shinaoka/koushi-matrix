@@ -2737,4 +2737,41 @@ describe("read-only composer lock (#1941)", () => {
     expect(onStartPoll).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(trigger);
   });
+
+  it("closes an open plus menu and PollCreatorDialog when canEdit transitions to false", async () => {
+    const onStartPoll = vi.fn(async () => undefined);
+    const props = {
+      composerMode: { kind: "plain" as const },
+      isSending: false,
+      roomName: "Direct room",
+      document: documentFromText(""),
+      onCancelReply: () => undefined,
+      onSend: textSend(() => undefined),
+      onDocumentChange: textChange(() => undefined),
+      onStartPoll
+    };
+    const rendered = render(<Composer {...props} canEdit={true} />);
+
+    // Open the "+" menu, then transition to read-only: menu closes.
+    fireEvent.click(screen.getByTestId("composer-plus-button"));
+    expect(screen.getByRole("menu", { name: "More actions" })).toBeTruthy();
+
+    rendered.rerender(<Composer {...props} canEdit={false} />);
+    await waitFor(() => {
+      expect(screen.queryByRole("menu", { name: "More actions" })).toBeNull();
+    });
+    expect((screen.getByTestId("composer-plus-button") as HTMLButtonElement).disabled).toBe(true);
+
+    // Re-enable editing, open PollCreatorDialog, then transition to read-only: dialog closes.
+    rendered.rerender(<Composer {...props} canEdit={true} />);
+    fireEvent.click(screen.getByTestId("composer-plus-button"));
+    fireEvent.click(screen.getByTestId("composer-create-poll-item"));
+    expect(screen.getByTestId("poll-creator-dialog")).toBeTruthy();
+
+    rendered.rerender(<Composer {...props} canEdit={false} />);
+    await waitFor(() => {
+      expect(screen.queryByTestId("poll-creator-dialog")).toBeNull();
+    });
+    expect((screen.getByTestId("composer-plus-button") as HTMLButtonElement).disabled).toBe(true);
+  });
 });

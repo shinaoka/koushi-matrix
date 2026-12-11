@@ -76,4 +76,87 @@ describe("PollCreatorDialog (#50)", () => {
     expect(remaining1.value).toBe("Hojicha");
     expect(document.activeElement).toBe(option2);
   });
+
+  test("supports roving tabIndex, Arrow/Home/End navigation, and IME guard on poll kind radiogroup", () => {
+    render(
+      <PollCreatorDialog
+        open={true}
+        onClose={() => undefined}
+        onSubmit={async () => undefined}
+      />
+    );
+
+    const disclosed = screen.getByTestId("poll-kind-disclosed");
+    const undisclosed = screen.getByTestId("poll-kind-undisclosed");
+
+    // Initial state: disclosed is checked with tabIndex 0; undisclosed has tabIndex -1.
+    expect(disclosed.getAttribute("aria-checked")).toBe("true");
+    expect(disclosed.tabIndex).toBe(0);
+    expect(undisclosed.getAttribute("aria-checked")).toBe("false");
+    expect(undisclosed.tabIndex).toBe(-1);
+
+    disclosed.focus();
+    expect(document.activeElement).toBe(disclosed);
+
+    // ArrowDown moves focus and selection to undisclosed.
+    fireEvent.keyDown(disclosed, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(undisclosed);
+    expect(disclosed.getAttribute("aria-checked")).toBe("false");
+    expect(disclosed.tabIndex).toBe(-1);
+    expect(undisclosed.getAttribute("aria-checked")).toBe("true");
+    expect(undisclosed.tabIndex).toBe(0);
+
+    // ArrowRight wraps back to disclosed.
+    fireEvent.keyDown(undisclosed, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(disclosed);
+    expect(disclosed.getAttribute("aria-checked")).toBe("true");
+    expect(disclosed.tabIndex).toBe(0);
+    expect(undisclosed.getAttribute("aria-checked")).toBe("false");
+    expect(undisclosed.tabIndex).toBe(-1);
+
+    // ArrowUp wraps to undisclosed.
+    fireEvent.keyDown(disclosed, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(undisclosed);
+    expect(undisclosed.getAttribute("aria-checked")).toBe("true");
+    expect(undisclosed.tabIndex).toBe(0);
+
+    // ArrowLeft moves back to disclosed.
+    fireEvent.keyDown(undisclosed, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(disclosed);
+    expect(disclosed.getAttribute("aria-checked")).toBe("true");
+    expect(disclosed.tabIndex).toBe(0);
+
+    // End selects last option; Home selects first option.
+    fireEvent.keyDown(disclosed, { key: "End" });
+    expect(document.activeElement).toBe(undisclosed);
+    expect(undisclosed.getAttribute("aria-checked")).toBe("true");
+    expect(undisclosed.tabIndex).toBe(0);
+
+    fireEvent.keyDown(undisclosed, { key: "Home" });
+    expect(document.activeElement).toBe(disclosed);
+    expect(disclosed.getAttribute("aria-checked")).toBe("true");
+    expect(disclosed.tabIndex).toBe(0);
+
+    // IME composition must suppress arrow/Home/End navigation.
+    fireEvent.keyDown(disclosed, { key: "ArrowDown", isComposing: true });
+    expect(document.activeElement).toBe(disclosed);
+    expect(disclosed.getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.keyDown(disclosed, { key: "ArrowRight", keyCode: 229 });
+    expect(document.activeElement).toBe(disclosed);
+    expect(disclosed.getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.compositionStart(disclosed);
+    fireEvent.keyDown(disclosed, { key: "End" });
+    expect(document.activeElement).toBe(disclosed);
+    expect(disclosed.getAttribute("aria-checked")).toBe("true");
+    fireEvent.compositionEnd(disclosed);
+
+    // After composition ends, navigation works again.
+    fireEvent.keyDown(disclosed, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(undisclosed);
+    expect(undisclosed.getAttribute("aria-checked")).toBe("true");
+    expect(undisclosed.tabIndex).toBe(0);
+    expect(disclosed.tabIndex).toBe(-1);
+  });
 });

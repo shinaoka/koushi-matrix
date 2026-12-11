@@ -1,5 +1,6 @@
 import {
   type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
   useCallback,
   useEffect,
@@ -16,6 +17,15 @@ import { ImeSafeForm, ImeTextField } from "./ImeTextControl";
 
 const POLL_MIN_OPTIONS = 2;
 const POLL_MAX_OPTIONS = 20;
+
+const POLL_KIND_OPTIONS: ReadonlyArray<{
+  value: PollKind;
+  testId: string;
+  labelKey: "poll.kindDisclosed" | "poll.kindUndisclosed";
+}> = [
+  { value: "disclosed", testId: "poll-kind-disclosed", labelKey: "poll.kindDisclosed" },
+  { value: "undisclosed", testId: "poll-kind-undisclosed", labelKey: "poll.kindUndisclosed" }
+];
 
 interface PollOptionRow {
   id: number;
@@ -63,6 +73,7 @@ export function PollCreatorDialog({
   const [kind, setKind] = useState<PollKind>("disclosed");
   const [submitting, setSubmitting] = useState(false);
   const questionInputRef = useRef<HTMLInputElement>(null);
+  const kindOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const composingRef = useRef(false);
   const wasOpenRef = useRef(false);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -132,9 +143,57 @@ export function PollCreatorDialog({
     );
   }, []);
 
+  const handleKindKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+      if (
+        submitting ||
+        event.defaultPrevented ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        composingRef.current ||
+        event.nativeEvent.isComposing ||
+        event.keyCode === 229 ||
+        event.nativeEvent.keyCode === 229
+      ) {
+        return;
+      }
+
+      const count = POLL_KIND_OPTIONS.length;
+      let nextIndex: number | null = null;
+      switch (event.key) {
+        case "ArrowDown":
+        case "ArrowRight":
+          nextIndex = (currentIndex + 1) % count;
+          break;
+        case "ArrowUp":
+        case "ArrowLeft":
+          nextIndex = (currentIndex - 1 + count) % count;
+          break;
+        case "Home":
+          nextIndex = 0;
+          break;
+        case "End":
+          nextIndex = count - 1;
+          break;
+        default:
+          return;
+      }
+
+      event.preventDefault();
+      const nextOption = POLL_KIND_OPTIONS[nextIndex];
+      setKind(nextOption.value);
+      kindOptionRefs.current[nextIndex]?.focus();
+    },
+    [submitting]
+  );
+
   if (!open) {
     return null;
   }
+
+  const selectedKindIndex = POLL_KIND_OPTIONS.findIndex((entry) => entry.value === kind);
+  const activeKindIndex = selectedKindIndex >= 0 ? selectedKindIndex : 0;
 
   const trimmedQuestion = question.trim();
   const trimmedOptions = options.map((entry) => entry.value.trim()).filter(Boolean);
@@ -218,28 +277,28 @@ export function PollCreatorDialog({
           <div className="poll-creator-field">
             <span className="poll-creator-label">{t("poll.kindLabel")}</span>
             <div className="poll-kind-group" role="radiogroup" aria-label={t("poll.kindLabel")}>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={kind === "disclosed"}
-                className={`poll-kind-option${kind === "disclosed" ? " is-active" : ""}`}
-                disabled={submitting}
-                data-testid="poll-kind-disclosed"
-                onClick={() => setKind("disclosed")}
-              >
-                {t("poll.kindDisclosed")}
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={kind === "undisclosed"}
-                className={`poll-kind-option${kind === "undisclosed" ? " is-active" : ""}`}
-                disabled={submitting}
-                data-testid="poll-kind-undisclosed"
-                onClick={() => setKind("undisclosed")}
-              >
-                {t("poll.kindUndisclosed")}
-              </button>
+              {POLL_KIND_OPTIONS.map((option, index) => {
+                const isSelected = kind === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    ref={(node) => {
+                      kindOptionRefs.current[index] = node;
+                    }}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    tabIndex={index === activeKindIndex ? 0 : -1}
+                    className={`poll-kind-option${isSelected ? " is-active" : ""}`}
+                    disabled={submitting}
+                    data-testid={option.testId}
+                    onClick={() => setKind(option.value)}
+                    onKeyDown={(event) => handleKindKeyDown(event, index)}
+                  >
+                    {t(option.labelKey)}
+                  </button>
+                );
+              })}
             </div>
           </div>
 

@@ -295,11 +295,12 @@ export const Composer = memo(function Composer({
     setEmojiPickerOpen(false);
   }, []);
   // #1941: the read-only lock takes the write path away, so an already-open
-  // picker must not keep offering emojis it can no longer insert.
+  // picker, menu, or poll creator dialog must not stay open when read-only.
   useEffect(() => {
     if (!canEdit) {
       closeEmojiPicker();
       setPlusMenuOpen(false);
+      setPollCreatorOpen(false);
     }
   }, [canEdit, closeEmojiPicker]);
   const [scheduleValue, setScheduleValue] = useState(() => defaultScheduleDateTimeValue());
