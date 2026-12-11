@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
@@ -131,7 +132,7 @@ describe("Tauri link/media port", () => {
       expect(mediaDownloadMimeToken(mimeType), mimeType).toBe("wav");
     }
 
-    const tsSource = readFileSync(new URL("../linkMediaPort.ts", import.meta.url), "utf8");
+    const tsSource = readFileSync(resolve(__dirname, "../linkMediaPort.ts"), "utf8");
     const tsBlock = tsSource.match(/const MEDIA_DOWNLOAD_MIME_TOKENS[^=]*=\s*\{([\s\S]*?)\};/)?.[1];
     expect(tsBlock).toBeDefined();
     const tsTokens = new Set(
@@ -139,7 +140,7 @@ describe("Tauri link/media port", () => {
     );
 
     const rustSource = readFileSync(
-      new URL("../../../src-tauri/src/media_download.rs", import.meta.url),
+      resolve(__dirname, "../../../src-tauri/src/media_download.rs"),
       "utf8"
     );
     const rustBlock = rustSource.match(/const MIME_TOKENS[^=]*=\s*&\[([\s\S]*?)\];/)?.[1];
