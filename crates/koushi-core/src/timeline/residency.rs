@@ -1025,10 +1025,19 @@ impl TimelineManagerActor {
         .await;
     }
     async fn rebuild_existing_room_timelines_after_sync_started(&mut self) {
+        // #2376: an open thread is rebuilt with its room. Both were opened from
+        // pre-handoff state, and only a rebuilt SDK timeline re-derives (and
+        // re-decrypts) its rows; otherwise the room preview recovers while
+        // the open thread keeps stale undecryptable rows until a restart.
         let keys = self
             .timelines
             .keys()
-            .filter(|key| matches!(key.kind, TimelineKind::Room { .. }))
+            .filter(|key| {
+                matches!(
+                    key.kind,
+                    TimelineKind::Room { .. } | TimelineKind::Thread { .. }
+                )
+            })
             .cloned()
             .collect::<Vec<_>>();
         for key in keys {
@@ -1047,12 +1056,19 @@ impl TimelineManagerActor {
             .room_list_service
             .as_ref()
             .map(|service| service.subscription_generation().get());
+        // A rebuilt open thread keeps the existing-thread hydration gate, so an
+        // empty SDK thread cache re-hydrates instead of blanking the pane.
+        let initial_backfill = if matches!(key.kind, TimelineKind::Thread { .. }) {
+            koushi_protocol::command::InitialBackfillPolicy::RequiredForExistingThread
+        } else {
+            koushi_protocol::command::InitialBackfillPolicy::Disabled
+        };
         match Box::pin(self.build_timeline_actor_handle(
             request_id,
             &key,
             activation.generation,
             subscription_generation,
-            koushi_protocol::command::InitialBackfillPolicy::Disabled,
+            initial_backfill,
             None,
         ))
         .await
