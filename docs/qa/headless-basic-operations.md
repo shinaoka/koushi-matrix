@@ -653,6 +653,7 @@ npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-activity --server
 npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-explore --server=conduit --artifact-dir=artifacts/linux-gui-local-explore --timeout-ms=180000
 npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-message-actions --server=conduit --artifact-dir=artifacts/linux-gui-local-message-actions --timeout-ms=180000
 npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-pins --server=conduit --artifact-dir=artifacts/linux-gui-local-pins --timeout-ms=180000
+npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-saved-messages --server=tuwunel --artifact-dir=artifacts/linux-gui-local-saved-messages --timeout-ms=180000
 npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-composer --server=conduit --artifact-dir=artifacts/linux-gui-local-composer --timeout-ms=180000
 npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-scheduled-send --server=conduit --artifact-dir=artifacts/linux-gui-local-scheduled-send --timeout-ms=180000
 npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-rich-formatting --server=conduit --artifact-dir=artifacts/linux-gui-local-rich-formatting --timeout-ms=180000
@@ -766,6 +767,16 @@ waits for that projection to clear. The lane prints only
 Tauri IPC, maintain a React-local pin list, clear failed pin state from React,
 or print Matrix room IDs, event IDs, message bodies, or raw SDK errors.
 
+`local-saved-messages` sends one synthetic message, opens the real hover-gated
+message action menu in the Linux Tauri WebView and clicks `Save message`, opens
+the `Saved messages` rail panel and waits for the Rust-owned `saved_messages`
+projection to render the saved row, jumps to the source message, reopens the
+panel, and clicks Unsave until the row clears. The lane prints only
+`gui_local_saved_message_save=ok`, `gui_local_saved_message_jump=ok`, and
+`gui_local_saved_message_unsave=ok`; it must not monkeypatch Tauri IPC,
+maintain a React-local saved-messages list, or print Matrix room IDs, event IDs,
+message bodies, or raw SDK errors.
+
 `local-composer` registers a synthetic helper account, gives it a synthetic
 display name, joins it to the seeded local room, and sends one helper seed
 message so the Rust-owned `ProfileState.users` projection can populate member
@@ -878,6 +889,9 @@ gui_local_activity_recent_tab=ok
 gui_local_message_source=ok
 gui_local_message_forward=ok
 gui_local_hide_redacted=ok
+gui_local_saved_message_save=ok
+gui_local_saved_message_jump=ok
+gui_local_saved_message_unsave=ok
 gui_local_settings=ok
 gui_local_trust_settings=ok
 gui_room_key_export=ok

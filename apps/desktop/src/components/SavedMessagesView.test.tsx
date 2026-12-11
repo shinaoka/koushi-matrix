@@ -3,6 +3,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { formatPanelTimestamp } from "../app/uiShared";
 import type { RoomSummary, SavedMessagesState } from "../domain/types";
 import { t } from "../i18n/messages";
 import { SavedMessagesView } from "./SavedMessagesView";
@@ -90,6 +91,11 @@ describe("SavedMessagesView (#60)", () => {
     ]);
     expect(screen.getByText("Beta Room")).toBeTruthy();
     expect(screen.getByText("Alpha Room")).toBeTruthy();
+    expect(
+      screen.getByText(
+        t("savedMessages.savedAt", { time: formatPanelTimestamp(1_760_000_120_000) })
+      )
+    ).toBeTruthy();
 
     fireEvent.click(rows[1]!.querySelector(".saved-messages-row-open")!);
     expect(onJumpToMessage).toHaveBeenCalledWith("!alpha:example.invalid", "$older:example.invalid");

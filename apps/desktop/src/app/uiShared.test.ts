@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { setActiveLocaleProfile, t } from "../i18n/messages";
 import {
   SCHEDULED_SEND_PERSISTENCE_FAILED_CODE,
+  formatPanelTimestamp,
   formatScheduledSendTime,
   formatTime,
   graphemeCount,
@@ -83,6 +84,9 @@ describe("date/time formatting follows the selected catalog locale (#1477)", () 
     setActiveLocaleProfile(locale);
     expect(formatTime(timestampMs)).toBe(
       new Intl.DateTimeFormat(locale, timeOptions).format(timestampMs)
+    );
+    expect(formatPanelTimestamp(timestampMs)).toBe(
+      new Intl.DateTimeFormat(locale, scheduledOptions).format(timestampMs)
     );
     expect(formatScheduledSendTime(timestampMs)).toBe(
       new Intl.DateTimeFormat(locale, scheduledOptions).format(timestampMs)

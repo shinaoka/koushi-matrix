@@ -1,6 +1,6 @@
 import { ArrowUpRight, Bookmark, BookmarkMinus, RefreshCw } from "lucide-react";
 
-import { formatScheduledSendTime, ICON_SIZE, roomDisplayLabel } from "../app/uiShared";
+import { formatPanelTimestamp, ICON_SIZE, roomDisplayLabel } from "../app/uiShared";
 import type {
   RoomSummary,
   SavedMessageItem,
@@ -139,7 +139,7 @@ function SavedMessageRow({
   onUnsave: (roomId: string, eventId: string) => void;
 }) {
   const roomLabel = room ? roomDisplayLabel(room) : item.room_id;
-  const formattedTime = formatScheduledSendTime(item.ts);
+  const formattedTime = formatPanelTimestamp(item.ts);
 
   return (
     <li

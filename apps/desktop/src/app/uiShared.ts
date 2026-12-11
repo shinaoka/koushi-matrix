@@ -407,13 +407,17 @@ export function formatTime(timestampMs: number): string {
   }).format(new Date(timestampMs));
 }
 
-export function formatScheduledSendTime(timestampMs: number): string {
+export function formatPanelTimestamp(timestampMs: number): string {
   return uiDateTimeFormat({
     month: "short",
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit"
   }).format(new Date(timestampMs));
+}
+
+export function formatScheduledSendTime(timestampMs: number): string {
+  return formatPanelTimestamp(timestampMs);
 }
 
 export function defaultScheduleDateTimeValue(): string {
