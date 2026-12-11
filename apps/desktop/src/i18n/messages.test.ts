@@ -584,6 +584,7 @@ const japaneseIdenticalMessageAllowlist = new Set<MessageId>([
   "settings.languageSimplifiedChinese",
   "settings.languageTraditionalChinese",
   "settings.languageKorean",
+  "timeline.mediaDocumentVersion",
   "timeline.mediaUploadProgress",
   "workspace.people",
   // Templates combine a localized reply count with user-provided sender/body text.
@@ -691,6 +692,7 @@ const translatedLocaleIdenticalAllowlist = new Set<MessageId>([
   "settings.notificationDeliverySecretServerChan",
   "settings.twemojiColr",
   "timeline.downloadDefaultImageName",
+  "timeline.mediaDocumentVersion",
   "timeline.mediaUploadProgress",
   "timeline.threadSummaryWithBody",
   "timeline.threadSummaryWithPreview",

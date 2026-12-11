@@ -23,7 +23,8 @@ export type RightPanelMode =
   | "pinned"
   | "people"
   | "profile"
-  | "document";
+  | "document"
+  | "documentDiff";
 
 export type RightPanelContextMenuTarget =
   | { kind: "message"; roomId: string; eventId: string }

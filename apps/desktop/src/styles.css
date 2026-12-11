@@ -12639,6 +12639,190 @@ button.channel-access-pill:focus-visible {
   padding: 4px 8px;
 }
 
+/* #2097: versioned Markdown attachment badge, diff trigger, and right-panel diff view. */
+.message-media-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.message-media-title-row .message-media-title {
+  min-inline-size: 0;
+  flex: 1 1 auto;
+}
+
+.message-media-version-badge {
+  flex: 0 0 auto;
+  padding-block: 1px;
+  padding-inline: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--surface-hover);
+  color: var(--text-muted);
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.4;
+}
+
+.message-media-version-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block-start: 6px;
+}
+
+.message-media-diff-button {
+  display: inline-flex;
+  align-items: center;
+  padding-block: 3px;
+  padding-inline: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-raised);
+  color: var(--brand);
+  font: inherit;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.message-media-diff-button:hover,
+.message-media-diff-button:focus-visible {
+  border-color: var(--brand);
+  background: var(--brand-weak);
+}
+
+.markdown-document-diff {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  flex: 1 1 auto;
+  overflow: auto;
+}
+
+.markdown-document-diff-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 8px;
+  padding-inline: 12px;
+  border-block-end: 1px solid var(--line);
+  background: var(--surface-raised);
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+.markdown-document-diff-versions {
+  min-inline-size: 0;
+  font-weight: var(--font-weight-medium);
+  color: var(--text);
+}
+
+.markdown-document-diff-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--font-weight-semibold);
+}
+
+.markdown-diff-stat-added {
+  color: var(--success);
+}
+
+.markdown-diff-stat-removed {
+  color: var(--danger);
+}
+
+.markdown-document-diff-status {
+  margin: 0;
+  padding-block: 16px;
+  padding-inline: 12px;
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+}
+
+.markdown-document-diff-error {
+  color: var(--danger);
+}
+
+.markdown-diff-hunks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-block: 8px;
+  padding-inline: 0;
+}
+
+.markdown-diff-hunk {
+  border-block: 1px solid var(--line);
+}
+
+.markdown-diff-hunk-header {
+  padding-block: 4px;
+  padding-inline: 12px;
+  background: var(--surface-hover);
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: var(--font-size-2xs);
+  border-block-end: 1px solid var(--line);
+}
+
+.markdown-diff-lines {
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+}
+
+.markdown-diff-line {
+  display: grid;
+  grid-template-columns: 3.2em 3.2em 1.4em minmax(0, 1fr);
+  align-items: baseline;
+  padding-inline: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.markdown-diff-line[data-diff-kind="added"] {
+  background: color-mix(in srgb, var(--success) 14%, var(--surface));
+}
+
+.markdown-diff-line[data-diff-kind="removed"] {
+  background: color-mix(in srgb, var(--danger) 14%, var(--surface));
+}
+
+.markdown-diff-lineno {
+  padding-inline-end: 6px;
+  color: var(--text-faint);
+  text-align: end;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.markdown-diff-marker {
+  text-align: center;
+  user-select: none;
+  font-weight: var(--font-weight-semibold);
+}
+
+.markdown-diff-line[data-diff-kind="added"] .markdown-diff-marker {
+  color: var(--success);
+}
+
+.markdown-diff-line[data-diff-kind="removed"] .markdown-diff-marker {
+  color: var(--danger);
+}
+
+.markdown-diff-text {
+  min-inline-size: 0;
+  color: var(--text);
+}
+
 /* #2096 stage 2: the PDF card thumbnail and the in-app viewer. The thumbnail is
    a button inside the card's text column, like the text preview. */
 .message-media-pdf-preview-button {

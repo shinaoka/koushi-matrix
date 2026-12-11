@@ -268,6 +268,7 @@ pub(super) fn timeline_media_item(
             width: Some(160),
             height: Some(120),
         }),
+        document_version: None,
     });
     item
 }

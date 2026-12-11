@@ -25,6 +25,16 @@ export interface MarkdownDocument {
   source?: MarkdownDocumentSource;
 }
 
+/** A request from a versioned `.md` file card to compare two versions in the right panel (#2097). */
+export interface MarkdownDocumentDiffRequest {
+  filename: string;
+  roomId: string;
+  previousEventId: string;
+  previousVersion: number;
+  currentEventId: string;
+  currentVersion: number;
+}
+
 /**
  * Where a file card opens its document. The shell provides it and shows the
  * document in the right panel; without a provider (a standalone timeline) the
@@ -36,4 +46,18 @@ export const MarkdownDocumentOpenerContext = createContext<
 
 export function useMarkdownDocumentOpener(): ((document: MarkdownDocument) => void) | null {
   return useContext(MarkdownDocumentOpenerContext);
+}
+
+/**
+ * Where a versioned `.md` file card opens its diff against the previous version
+ * in the right panel (#2097).
+ */
+export const MarkdownDocumentDiffOpenerContext = createContext<
+  ((request: MarkdownDocumentDiffRequest) => void) | null
+>(null);
+
+export function useMarkdownDocumentDiffOpener():
+  | ((request: MarkdownDocumentDiffRequest) => void)
+  | null {
+  return useContext(MarkdownDocumentDiffOpenerContext);
 }
