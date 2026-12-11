@@ -3723,6 +3723,7 @@ impl AccountActor {
                 request_id,
                 homeserver,
                 method,
+                device_display_name: _,
             } => {
                 Box::pin(self.handle_start_oidc_login(request_id, homeserver, method)).await;
             }

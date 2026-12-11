@@ -2502,6 +2502,7 @@ async fn starting_again_does_not_replay_a_retained_authorization() {
                 request_id: second_request_id,
                 homeserver,
                 method: DelegatedAuthMethod::Sso,
+                device_display_name: None,
             }))
             .await
     );

@@ -230,6 +230,7 @@ fn auth_discovery_and_oidc_commands_redact_debug_and_do_not_require_ready_sessio
     let request_id = fake_request_id();
     let homeserver = "https://example.test".to_owned();
     let callback_url = "koushi-desktop://auth/callback?code=secret-code".to_owned();
+    let device_name = "Private OIDC Device".to_owned();
     let commands = [
         CoreCommand::Account(AccountCommand::DiscoverLogin {
             request_id,
@@ -239,6 +240,7 @@ fn auth_discovery_and_oidc_commands_redact_debug_and_do_not_require_ready_sessio
             request_id,
             homeserver: homeserver.clone(),
             method: koushi_state::DelegatedAuthMethod::OAuth,
+            device_display_name: Some(device_name.clone()),
         }),
         CoreCommand::Account(AccountCommand::CompleteOidcLogin {
             request_id,
@@ -259,6 +261,10 @@ fn auth_discovery_and_oidc_commands_redact_debug_and_do_not_require_ready_sessio
         assert!(
             !debug.contains(&callback_url),
             "Debug leaked callback URL: {debug}"
+        );
+        assert!(
+            !debug.contains(&device_name),
+            "Debug leaked device_display_name: {debug}"
         );
     }
 }

@@ -821,6 +821,7 @@ pub(super) fn build_start_oidc_login_command(
         request_id,
         homeserver,
         method,
+        device_display_name: None,
     })
 }
 
