@@ -146,7 +146,12 @@ pub(crate) fn handle_operation_succeeded(
         return Vec::new();
     }
     state.saved_messages.items = normalize_saved_messages(items);
-    state.saved_messages.load = SavedMessagesLoadState::Loaded;
+    if !matches!(
+        state.saved_messages.load,
+        SavedMessagesLoadState::Loading { .. }
+    ) {
+        state.saved_messages.load = SavedMessagesLoadState::Loaded;
+    }
     state.saved_messages.operation = SavedMessagesOperationState::Succeeded {
         request_id,
         operation,
@@ -171,7 +176,12 @@ pub(crate) fn handle_operation_failed(
     }
     if let Some(items) = items {
         state.saved_messages.items = normalize_saved_messages(items);
-        state.saved_messages.load = SavedMessagesLoadState::Loaded;
+        if !matches!(
+            state.saved_messages.load,
+            SavedMessagesLoadState::Loading { .. }
+        ) {
+            state.saved_messages.load = SavedMessagesLoadState::Loaded;
+        }
     }
     state.saved_messages.operation = SavedMessagesOperationState::Failed {
         request_id,

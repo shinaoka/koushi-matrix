@@ -8205,13 +8205,16 @@ and the mutation lifecycle (`operation: SavedMessagesOperationState`).
 stateDiagram-v2
     [*] --> Idle
     Idle --> Loaded: SavedMessagesHydrated [Ready]
+    Idle --> Loaded: SavedMessageOperationSucceeded or SavedMessageOperationFailed(Some(items))
     Idle --> Loading: SavedMessagesLoadRequested(request_id) [Ready]
     Loaded --> Loaded: SavedMessagesHydrated [Ready]
     Loaded --> Loading: SavedMessagesLoadRequested(request_id) [Ready]
     Failed --> Loaded: SavedMessagesHydrated [Ready]
+    Failed --> Loaded: SavedMessageOperationSucceeded or SavedMessageOperationFailed(Some(items))
     Failed --> Loading: SavedMessagesLoadRequested(request_id) [Ready]
     Loading --> Loading: SavedMessagesLoadRequested(newer_request_id) [Ready]
     Loading --> Loading: SavedMessagesHydrated ignored while Loading
+    Loading --> Loading: SavedMessageOperationSucceeded or SavedMessageOperationFailed(Some(items)) preserves Loading
     Loading --> Loading: stale SavedMessagesLoaded or SavedMessagesLoadFailed ignored
     Loading --> Loaded: SavedMessagesLoaded(matching request_id) [Ready]
     Loading --> Failed: SavedMessagesLoadFailed(matching request_id) [preserves last items]
@@ -8233,6 +8236,7 @@ stateDiagram-v2
     Failed --> Working: SavedMessageSaveRequested or SavedMessageUnsaveRequested [Ready + valid IDs]
     Failed --> Failed: SavedMessageSaveRequested or SavedMessageUnsaveRequested [Ready + invalid room_id/event_id]
     Working --> Working: newer Save/Unsave request [Ready + valid IDs]
+    Working --> Failed: newer Save/Unsave request [Ready + invalid room_id/event_id]
     Working --> Working: stale or wrong-operation Succeeded/Failed ignored
     Working --> Succeeded: SavedMessageOperationSucceeded(matching request_id + operation) [Ready]
     Working --> Failed: SavedMessageOperationFailed(matching request_id + operation) [optional server reconcile]

@@ -564,3 +564,119 @@ fn saved_messages_debug_output_redacts_room_and_event_ids() {
         assert!(!output.contains(EVENT_1), "event_id leaked: {output}");
     }
 }
+
+#[test]
+fn operation_completion_preserves_in_flight_load_and_invalid_supersedes_working() {
+    let mut state = ready_state();
+
+    // Start a Save (#1) and an explicit List (#2) before #1 settles.
+    reduce(
+        &mut state,
+        AppAction::SavedMessageSaveRequested {
+            request_id: 1,
+            room_id: ROOM_A.to_owned(),
+            event_id: EVENT_1.to_owned(),
+        },
+    );
+    reduce(
+        &mut state,
+        AppAction::SavedMessagesLoadRequested { request_id: 2 },
+    );
+
+    // Save #1 succeeds while List #2 is still Loading: load stays Loading { 2 }.
+    assert_eq!(
+        reduce(
+            &mut state,
+            AppAction::SavedMessageOperationSucceeded {
+                request_id: 1,
+                operation: SavedMessagesOperation::Save,
+                items: vec![item(ROOM_A, EVENT_1, 1_000)],
+            }
+        ),
+        vec![AppEffect::EmitUiEvent(UiEvent::SavedMessagesChanged)]
+    );
+    assert_eq!(
+        state.saved_messages.load,
+        SavedMessagesLoadState::Loading { request_id: 2 }
+    );
+    assert_eq!(state.saved_messages.list(), &[item(ROOM_A, EVENT_1, 1_000)]);
+
+    // List #2 can now settle with the freshest server list.
+    assert_eq!(
+        reduce(
+            &mut state,
+            AppAction::SavedMessagesLoaded {
+                request_id: 2,
+                items: vec![item(ROOM_B, EVENT_2, 2_000), item(ROOM_A, EVENT_1, 1_000)],
+            }
+        ),
+        vec![AppEffect::EmitUiEvent(UiEvent::SavedMessagesChanged)]
+    );
+    assert_eq!(state.saved_messages.load, SavedMessagesLoadState::Loaded);
+    assert_eq!(state.saved_messages.list().len(), 2);
+
+    // Same invariant when a failed operation carries server-reconciled items while Loading.
+    reduce(
+        &mut state,
+        AppAction::SavedMessageUnsaveRequested {
+            request_id: 3,
+            room_id: ROOM_A.to_owned(),
+            event_id: EVENT_3.to_owned(),
+        },
+    );
+    reduce(
+        &mut state,
+        AppAction::SavedMessagesLoadRequested { request_id: 4 },
+    );
+    reduce(
+        &mut state,
+        AppAction::SavedMessageOperationFailed {
+            request_id: 3,
+            operation: SavedMessagesOperation::Unsave,
+            failure_kind: SavedMessagesFailureKind::NotSaved,
+            items: Some(vec![item(ROOM_B, EVENT_2, 2_000)]),
+        },
+    );
+    assert_eq!(
+        state.saved_messages.load,
+        SavedMessagesLoadState::Loading { request_id: 4 }
+    );
+    assert_eq!(state.saved_messages.list(), &[item(ROOM_B, EVENT_2, 2_000)]);
+
+    // Invalid request while Working transitions Working -> Failed and drops stale completion.
+    reduce(
+        &mut state,
+        AppAction::SavedMessageSaveRequested {
+            request_id: 5,
+            room_id: ROOM_A.to_owned(),
+            event_id: EVENT_1.to_owned(),
+        },
+    );
+    reduce(
+        &mut state,
+        AppAction::SavedMessageSaveRequested {
+            request_id: 6,
+            room_id: "invalid-room".to_owned(),
+            event_id: EVENT_1.to_owned(),
+        },
+    );
+    assert_eq!(
+        state.saved_messages.operation,
+        SavedMessagesOperationState::Failed {
+            request_id: 6,
+            operation: SavedMessagesOperation::Save,
+            failure_kind: SavedMessagesFailureKind::InvalidRoomId,
+        }
+    );
+    assert!(
+        reduce(
+            &mut state,
+            AppAction::SavedMessageOperationSucceeded {
+                request_id: 5,
+                operation: SavedMessagesOperation::Save,
+                items: vec![item(ROOM_A, EVENT_1, 3_000)],
+            }
+        )
+        .is_empty()
+    );
+}
