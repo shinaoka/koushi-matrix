@@ -2,8 +2,8 @@ use serde_json::json;
 
 use super::{
     FrontendCommandAdmission, FrontendCommandSettlement, FrontendCreateRoomSettlement,
-    FrontendDesktopSnapshot, FrontendDesktopSnapshotDelta, FrontendSyncState,
-    frontend_display_platform,
+    FrontendDesktopSnapshot, FrontendDesktopSnapshotDelta, FrontendImagePacksState,
+    FrontendSyncState, frontend_display_platform,
 };
 use koushi_state::{
     AppState, AvatarImage, AvatarThumbnailState, EmojiPreference, FontPreference, InvitePreview,
