@@ -1598,6 +1598,7 @@ describe("Composer", () => {
         onSend={textSend(() => undefined)}
         onDocumentChange={textChange(() => undefined)}
         onScheduleSend={() => undefined}
+        onStartPoll={async () => undefined}
       />
     );
     const editor = screen.getByRole("textbox", { name: "Message composer" });
@@ -1607,6 +1608,11 @@ describe("Composer", () => {
     expect(controls).not.toBeNull();
     expect(send.compareDocumentPosition(controls!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(fileInput.tabIndex).toBe(-1);
+    expect(
+      Array.from(controls!.querySelectorAll("button")).map((button) =>
+        button.getAttribute("aria-label")
+      )
+    ).toEqual(["Attach file", "Mention", "Emoji", "Send later", "More actions"]);
 
     editor.focus();
     const forwardTab = new KeyboardEvent("keydown", {

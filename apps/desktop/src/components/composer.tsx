@@ -1023,48 +1023,6 @@ export const Composer = memo(function Composer({
           void onAttachFileChange(event);
         }}
       />
-      {onStartPoll ? (
-        <span ref={plusMenuRef} className="composer-plus-anchor">
-          <Tooltip label={t("composer.moreActions")} placement="above">
-            {(tooltipProps) => (
-              <button
-                className="icon-button composer-plus-button"
-                type="button"
-                aria-label={t("composer.moreActions")}
-                aria-haspopup="menu"
-                aria-expanded={plusMenuOpen}
-                disabled={!canEdit}
-                data-testid="composer-plus-button"
-                onClick={() => setPlusMenuOpen((open) => !open)}
-                {...tooltipProps}
-              >
-                <Plus size={ICON_SIZE.control} />
-              </button>
-            )}
-          </Tooltip>
-          {plusMenuOpen ? (
-            <div
-              className="composer-plus-menu"
-              role="menu"
-              aria-label={t("composer.moreActions")}
-            >
-              <button
-                type="button"
-                role="menuitem"
-                className="composer-plus-menu-item"
-                data-testid="composer-create-poll-item"
-                onClick={() => {
-                  setPlusMenuOpen(false);
-                  setPollCreatorOpen(true);
-                }}
-              >
-                <BarChart3 size={ICON_SIZE.compact} aria-hidden="true" />
-                <span>{t("poll.createAction")}</span>
-              </button>
-            </div>
-          ) : null}
-        </span>
-      ) : null}
       <Tooltip label={t("composer.attachFile")} placement="above">
         {(tooltipProps) => (
           <button
@@ -1116,6 +1074,48 @@ export const Composer = memo(function Composer({
             </button>
           )}
         </Tooltip>
+      ) : null}
+      {onStartPoll ? (
+        <span ref={plusMenuRef} className="composer-plus-anchor">
+          <Tooltip label={t("composer.moreActions")} placement="above">
+            {(tooltipProps) => (
+              <button
+                className="icon-button composer-plus-button"
+                type="button"
+                aria-label={t("composer.moreActions")}
+                aria-haspopup="menu"
+                aria-expanded={plusMenuOpen}
+                disabled={!canEdit}
+                data-testid="composer-plus-button"
+                onClick={() => setPlusMenuOpen((open) => !open)}
+                {...tooltipProps}
+              >
+                <Plus size={ICON_SIZE.control} />
+              </button>
+            )}
+          </Tooltip>
+          {plusMenuOpen ? (
+            <div
+              className="composer-plus-menu"
+              role="menu"
+              aria-label={t("composer.moreActions")}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                className="composer-plus-menu-item"
+                data-testid="composer-create-poll-item"
+                onClick={() => {
+                  setPlusMenuOpen(false);
+                  setPollCreatorOpen(true);
+                }}
+              >
+                <BarChart3 size={ICON_SIZE.compact} aria-hidden="true" />
+                <span>{t("poll.createAction")}</span>
+              </button>
+            </div>
+          ) : null}
+        </span>
       ) : null}
     </div>
   );
