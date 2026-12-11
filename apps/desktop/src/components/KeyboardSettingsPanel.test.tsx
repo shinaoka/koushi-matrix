@@ -21,6 +21,7 @@ describe("KeyboardSettingsPanel", () => {
             typography: { font: "system", emoji: "system" },
             keyboard: { composer_send_shortcut: "enter" },
             composer: { math_mode: true, recent_emojis: [] },
+            quick_reactions: { reactions: null },
             notifications: {
               desktop_notifications: true,
               sound: true,
@@ -88,6 +89,7 @@ describe("KeyboardSettingsPanel", () => {
             typography: { font: "system", emoji: "system" },
             keyboard: { composer_send_shortcut: "modEnter" },
             composer: { math_mode: true, recent_emojis: [] },
+            quick_reactions: { reactions: null },
             notifications: {
               desktop_notifications: true,
               sound: true,

@@ -6679,6 +6679,123 @@ mark {
   z-index: 90;
 }
 
+/* #2013: compact floating quick-reaction bar next to the pointer. Uses CSS
+   logical properties throughout so RTL and CJK custom reactions fit cleanly. */
+.quick-reaction-bar {
+  position: fixed;
+  z-index: 90;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  max-inline-size: calc(100vw - 32px);
+  padding-block: 4px;
+  padding-inline: 4px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: 0 12px 28px rgb(15 27 45 / 18%);
+}
+
+.quick-reaction-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 30px;
+  min-block-size: 30px;
+  max-inline-size: 140px;
+  padding-block: 2px;
+  padding-inline: 6px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-emoji), var(--font-ui);
+  font-size: var(--font-size-md);
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.quick-reaction-item:hover,
+.quick-reaction-item:focus-visible {
+  background: var(--surface-hover);
+  outline: none;
+}
+
+.quick-reaction-item:focus-visible {
+  border-color: var(--brand);
+}
+
+.quick-reaction-item.is-active {
+  border-color: var(--brand);
+  background: var(--brand-weak);
+}
+
+.quick-reaction-glyph {
+  display: inline-block;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-reaction-more {
+  font-family: var(--font-ui);
+  font-weight: var(--font-weight-medium);
+  color: var(--text-muted);
+}
+
+.quick-reactions-settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-block: 10px;
+  margin-inline: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.quick-reactions-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 6px;
+  padding-inline: 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-hover);
+}
+
+.quick-reactions-settings-token {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-emoji), var(--font-ui);
+  font-size: var(--font-size-md);
+}
+
+.quick-reactions-add-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-block-start: 10px;
+}
+
+.quick-reactions-add-input {
+  flex: 1 1 180px;
+  min-inline-size: 0;
+  padding-block: 6px;
+  padding-inline: 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--font-size-sm);
+}
+
 .emoji-picker-header {
   display: flex;
   gap: 6px;

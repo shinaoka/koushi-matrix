@@ -42,6 +42,7 @@ import {
 import { TrustSection } from "./user-settings/TrustSection";
 import { AppearanceControls, LanguageControls } from "./user-settings/AppearanceControls";
 import { EmojiPickerSizeRow } from "./user-settings/EmojiPickerSizeRow";
+import { QuickReactionsSection } from "./user-settings/QuickReactionsSection";
 import { DetailRow } from "./user-settings/SettingsStatusPrimitives";
 import type { DeviceTrustSummary, DisplayDensity } from "../domain/types";
 import {
@@ -924,6 +925,11 @@ export function UserSettingsPanel({
               />
             </div>
           </section>
+          <QuickReactionsSection
+            settings={settings}
+            isSaving={isSaving}
+            onUpdateSettings={onUpdateSettings}
+          />
         </div>
         <div id="settings-page-keyboard" role="tabpanel" aria-labelledby="settings-tab-keyboard" className="settings-category" hidden={activeCategory !== "keyboard"} tabIndex={0}>
           <section id="settings-keyboard" className="settings-section" aria-label={t("settings.keyboard")}>

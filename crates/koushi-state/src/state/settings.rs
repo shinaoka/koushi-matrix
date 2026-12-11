@@ -49,6 +49,39 @@ fn default_room_list_sort() -> RoomListSort {
     RoomListSort::RecentFirst
 }
 
+pub const MAX_QUICK_REACTIONS: usize = 16;
+pub const MAX_QUICK_REACTION_CHARS: usize = 32;
+
+fn canonicalize_quick_reactions(reactions: Vec<String>) -> Vec<String> {
+    let mut canonical = Vec::with_capacity(reactions.len().min(MAX_QUICK_REACTIONS));
+    for reaction in reactions {
+        let reaction = reaction.trim();
+        if reaction.is_empty()
+            || reaction.chars().count() > MAX_QUICK_REACTION_CHARS
+            || reaction.chars().any(char::is_control)
+        {
+            continue;
+        }
+        if !canonical.iter().any(|existing| existing == reaction) {
+            canonical.push(reaction.to_owned());
+            if canonical.len() == MAX_QUICK_REACTIONS {
+                break;
+            }
+        }
+    }
+    canonical
+}
+
+fn deserialize_optional_quick_reactions<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<Vec<String>>::deserialize(deserializer)
+        .map(|opt| opt.map(canonicalize_quick_reactions))
+}
+
 fn canonicalize_recent_emojis(emojis: Vec<String>) -> Vec<String> {
     let mut canonical = Vec::with_capacity(emojis.len().min(24));
     for emoji in emojis {
@@ -134,6 +167,8 @@ pub struct SettingsValues {
     #[serde(default)]
     pub composer: ComposerSettings,
     #[serde(default)]
+    pub quick_reactions: QuickReactionsSettings,
+    #[serde(default)]
     pub notifications: NotificationSettings,
     /// Account-owned device-local notification delivery (#1427). Boxed like the
     /// settings patch, so the block does not dominate the effect enum's largest variant.
@@ -171,6 +206,8 @@ pub struct AppSettingsValues {
     pub typography: TypographySettings,
     pub keyboard: KeyboardSettings,
     pub composer_math_mode: bool,
+    #[serde(default)]
+    pub quick_reactions: QuickReactionsSettings,
     pub display: AppDisplaySettings,
     pub media: MediaSettings,
     pub thread_list_order: ThreadListOrder,
@@ -240,6 +277,7 @@ impl SettingsValues {
             typography: self.typography.clone(),
             keyboard: self.keyboard.clone(),
             composer_math_mode: self.composer.math_mode,
+            quick_reactions: self.quick_reactions.clone(),
             display: AppDisplaySettings {
                 code_block_wrap: self.display.code_block_wrap,
                 hide_redacted: self.display.hide_redacted,
@@ -287,6 +325,7 @@ impl SettingsValues {
         self.typography = app.typography.clone();
         self.keyboard = app.keyboard.clone();
         self.composer.math_mode = app.composer_math_mode;
+        self.quick_reactions = app.quick_reactions.canonicalized();
         self.display.code_block_wrap = app.display.code_block_wrap;
         self.display.hide_redacted = app.display.hide_redacted;
         self.media = app.media.clone();
@@ -361,6 +400,9 @@ impl SettingsValues {
             }
             if let Some(imported) = patch.legacy_frontend_preferences_imported {
                 self.legacy_frontend_preferences_imported = imported;
+            }
+            if let Some(quick_reactions) = patch.quick_reactions {
+                self.quick_reactions = quick_reactions.canonicalized();
             }
         }
         if let Some(composer) = patch.composer {
@@ -466,6 +508,9 @@ impl AppSettingsValues {
         }
         if let Some(value) = patch.legacy_frontend_preferences_imported {
             self.legacy_frontend_preferences_imported = value;
+        }
+        if let Some(value) = &patch.quick_reactions {
+            self.quick_reactions = value.canonicalized();
         }
     }
 }
@@ -862,6 +907,41 @@ impl Default for ComposerSettings {
     }
 }
 
+/// Device-local quick-reaction bar configuration (#2013), app scope.
+///
+/// `reactions: None` follows the account's frequently used emojis with built-in
+/// common fallbacks. `reactions: Some(list)` uses the user's explicit ordered
+/// list (which may include custom text reactions).
+#[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct QuickReactionsSettings {
+    #[serde(default, deserialize_with = "deserialize_optional_quick_reactions")]
+    pub reactions: Option<Vec<String>>,
+}
+
+impl QuickReactionsSettings {
+    pub fn canonicalized(&self) -> Self {
+        Self {
+            reactions: self
+                .reactions
+                .as_ref()
+                .map(|list| canonicalize_quick_reactions(list.clone())),
+        }
+    }
+}
+
+impl std::fmt::Debug for QuickReactionsSettings {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("QuickReactionsSettings")
+            .field("customized", &self.reactions.is_some())
+            .field(
+                "reaction_count",
+                &self.reactions.as_ref().map_or(0, Vec::len),
+            )
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct NotificationSettings {
     pub desktop_notifications: bool,
@@ -1212,6 +1292,8 @@ pub struct SettingsPatch {
     pub typography: Option<TypographySettings>,
     pub keyboard: Option<KeyboardSettings>,
     pub composer: Option<ComposerSettings>,
+    #[serde(default)]
+    pub quick_reactions: Option<QuickReactionsSettings>,
     pub notifications: Option<NotificationSettings>,
     /// Account-owned device-local delivery (#1427). The patch carries the whole
     /// block, as the notification block does, and Core re-canonicalizes it.

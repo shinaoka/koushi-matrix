@@ -483,6 +483,7 @@ function makeSnapshot(): DesktopSnapshot {
             typography: { font: "system", emoji: "system" },
             keyboard: { composer_send_shortcut: "enter" },
             composer: { math_mode: true, recent_emojis: [] },
+            quick_reactions: { reactions: null },
             notifications: {
               desktop_notifications: true,
               sound: true,
@@ -544,6 +545,10 @@ function makeSnapshot(): DesktopSnapshot {
           platform: "linux",
           font_asset: "systemFallback",
           emoji_asset: "systemFallback"
+        },
+        quick_reactions_profile: {
+          reactions: ["\u{1F44D}\uFE0F", "\u2705\uFE0F", "\u{1F602}", "\u2764\uFE0F", "\u{1F389}", "\u{1F440}"],
+          is_customized: false
         },
         profile: {
           own: { display_name: null, avatar: null },

@@ -211,6 +211,7 @@ test("composer and remote-message reaction pickers share Rust-owned recent emoji
   const row = page.locator('[data-event-id="$remote-reaction:example.invalid"]');
   await row.hover();
   await row.getByRole("button", { name: t("timeline.addReaction") }).click();
+  await page.getByRole("button", { name: t("timeline.moreReactions") }).click();
   const picker = page.getByRole("dialog", { name: t("composer.emoji"), exact: true });
   await expect(picker.getByRole("heading", { name: t("composer.emojiRecent") })).toBeVisible();
 
@@ -258,6 +259,7 @@ test("lazily loaded reaction picker owns focus, Escape, and outside-click dismis
 
   await row.hover();
   await trigger.click();
+  await page.getByRole("button", { name: t("timeline.moreReactions") }).click();
   await expect(picker.getByRole("searchbox")).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(picker).not.toBeVisible();
@@ -265,6 +267,7 @@ test("lazily loaded reaction picker owns focus, Escape, and outside-click dismis
 
   await row.hover();
   await trigger.click();
+  await page.getByRole("button", { name: t("timeline.moreReactions") }).click();
   await expect(picker).toBeVisible();
   await page.locator(".sidebar").click();
   await expect(picker).not.toBeVisible();

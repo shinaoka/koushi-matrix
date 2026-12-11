@@ -613,6 +613,7 @@ describe("TimelineView", () => {
     expect(article).not.toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /add reaction/i }));
+    fireEvent.click(screen.getByRole("button", { name: /more reactions/i }));
 
     const picker = await screen.findByRole("dialog", { name: /emoji/i });
     // The panel lives in the body-level floating layer so overflow-clipped
@@ -653,6 +654,7 @@ describe("TimelineView", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: /add reaction/i }));
+    fireEvent.click(screen.getByRole("button", { name: /more reactions/i }));
     const picker = await screen.findByRole("dialog", { name: /emoji/i });
 
     // The panel is not a descendant of the row, so a row-scoped containment
@@ -717,6 +719,7 @@ describe("TimelineView", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: /add reaction/i }));
+    fireEvent.click(screen.getByRole("button", { name: /more reactions/i }));
 
     const picker = await screen.findByRole("dialog", { name: /emoji/i });
     // The pane the row sits in is not a size cap (#1839): a short pane no longer
@@ -1196,6 +1199,7 @@ describe("TimelineView", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: /add reaction/i }));
+    fireEvent.click(screen.getByRole("button", { name: /more reactions/i }));
 
     const picker = await screen.findByRole("dialog", { name: /emoji/i });
     // The pane above the composer is short, but the window is not: the panel
@@ -1262,6 +1266,7 @@ describe("TimelineView", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: /add reaction/i }));
+    fireEvent.click(screen.getByRole("button", { name: /more reactions/i }));
 
     const picker = await screen.findByRole("dialog", { name: /emoji/i });
     expect(picker.classList.contains("is-below")).toBe(true);
@@ -1322,6 +1327,7 @@ describe("TimelineView", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: /add reaction/i }));
+    fireEvent.click(screen.getByRole("button", { name: /more reactions/i }));
 
     const picker = await screen.findByRole("dialog", { name: /emoji/i });
     expect(picker.style.getPropertyValue("block-size")).toBe(PICKER_BLOCK_SIZE);

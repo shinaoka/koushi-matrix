@@ -118,6 +118,7 @@ async function openReactionPicker(page: Page, eventId: string): Promise<void> {
   const row = page.locator(`[data-event-id="${eventId}"]`);
   await row.hover();
   await row.getByRole("button", { name: t("timeline.addReaction") }).click();
+  await page.getByRole("button", { name: t("timeline.moreReactions") }).click();
   await expect(emojiPicker(page)).toBeVisible();
 }
 

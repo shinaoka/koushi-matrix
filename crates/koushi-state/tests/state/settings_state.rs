@@ -81,6 +81,7 @@ fn settings_loaded_replaces_values_without_requiring_a_session() {
             composer_send_shortcut: ComposerSendShortcut::ModEnter,
         },
         composer: ComposerSettings::default(),
+        quick_reactions: koushi_state::QuickReactionsSettings::default(),
         notifications: NotificationSettings {
             desktop_notifications: false,
             sound: false,

@@ -64,6 +64,7 @@ export const coreLocalIntegrationTargets = [
   "local_upload.rs",
   "media_save.rs",
   "native_artifact_boundary.rs",
+  "quick_reactions.rs",
   // Exercise the production runtime without the testkit's test-hooks feature.
   "runtime_stack.rs",
   "sliding_sync_diagnostics.rs"

@@ -9,6 +9,7 @@ mod composer_shortcuts;
 mod effect;
 mod locale_profile;
 mod notification_text;
+mod quick_reactions_profile;
 mod reducer;
 mod room_access;
 mod room_address;
@@ -251,11 +252,16 @@ pub use submission::{
 };
 // Composer-draft persistence limits consumed by koushi-core's store and the
 // state-crate integration tests; root-re-exported so `state` can stay crate-internal.
+pub use quick_reactions_profile::{
+    DEFAULT_QUICK_REACTION_COUNT, DEFAULT_QUICK_REACTIONS, QuickReactionsProfile,
+    resolve_quick_reactions_profile,
+};
 pub use state::{
     MAX_LIVE_COMPOSER_ROOM_TOMBSTONES, MAX_LIVE_COMPOSER_THREAD_TOMBSTONES,
     MAX_PERSISTED_COMPOSER_DRAFT_BYTES, MAX_PERSISTED_COMPOSER_DRAFT_ROOM_COUNT,
     MAX_PERSISTED_COMPOSER_DRAFT_THREAD_COUNT,
 };
+pub use state::{MAX_QUICK_REACTION_CHARS, MAX_QUICK_REACTIONS, QuickReactionsSettings};
 pub use typography_profile::{
     TypographyAssetStatus, TypographyDisplayProfile, resolve_typography_display_profile,
 };
