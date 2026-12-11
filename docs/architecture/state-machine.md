@@ -8492,3 +8492,83 @@ stateDiagram-v2
   only once `is_ended = true`. Neither `TimelinePoll` nor `PollOptionProjection`
   carries per-voter user IDs, and `Debug` implementations redact question text,
   option text, option IDs, and event IDs.
+
+## GIF Playback And Opt-In GIF Picker (#2202)
+
+Animated `image/gif` playback is local work; the GIF picker and remote GIF
+rendering are strictly **opt-in** (off by default, configured in App Settings).
+Rust owns settings (`SettingsValues.gif_picker`), API key storage in the OS
+credential store (`koushi-desktop:gif-provider-api-key:v1:<provider>`), the
+provider client behind a provider trait (`GifProvider`), remote GIF fetches,
+and timeline remote-GIF projection (`TimelineItem.remote_gifs`). React renders
+Rust DTOs and dispatches typed `AppCommand`s; it never holds the API key and
+never performs remote network fetches.
+
+### GIF Picker Key & Query Lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Saving: GifPickerApiKeyMutationRequested(Save)
+    Idle --> Clearing: GifPickerApiKeyMutationRequested(Clear)
+    Failed --> Saving: GifPickerApiKeyMutationRequested(Save)
+    Failed --> Clearing: GifPickerApiKeyMutationRequested(Clear)
+    Saving --> Idle: GifPickerApiKeyStatusUpdated(matching request_id, configured=true)
+    Clearing --> Idle: GifPickerApiKeyStatusUpdated(matching request_id, configured=false)
+    Saving --> Failed: GifPickerApiKeyMutationFailed(matching request_id, kind)
+    Clearing --> Failed: GifPickerApiKeyMutationFailed(matching request_id, kind)
+    Saving --> Saving: stale request_id ignored
+    Clearing --> Clearing: stale request_id ignored
+```
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Loading: GifPickerQueryRequested(request_id) [gif_picker.enabled]
+    Ready --> Loading: GifPickerQueryRequested(request_id) [gif_picker.enabled]
+    Failed --> Loading: GifPickerQueryRequested(request_id) [gif_picker.enabled]
+    Loading --> Loading: newer GifPickerQueryRequested(request_id) [gif_picker.enabled]
+    Loading --> Ready: GifPickerQuerySucceeded(matching request_id, results)
+    Loading --> Failed: GifPickerQueryFailed(matching request_id, failure_kind)
+    Loading --> Loading: stale request_id ignored
+    Loading --> Idle: gif_picker.enabled set to false / Reset
+    Ready --> Idle: gif_picker.enabled set to false / Reset
+    Failed --> Idle: gif_picker.enabled set to false / Reset
+```
+
+- **Opt-in default-off guard:** `SettingsValues.gif_picker.enabled` defaults to
+  `false`. While `false`, `GifPickerQueryRequested` and
+  `GifRemoteMediaRequested` fail immediately with
+  `GifPickerFailureKind::Disabled` without network activity,
+  `TimelineItem.remote_gifs` is always empty, and disabling `gif_picker.enabled`
+  resets `search` to `Idle` and clears `media_cache`.
+- **Provider trait & secret boundary:** `GifProvider` abstracts search,
+  trending, `rating` filtering (`g`, `pg`, `pg-13`, `r`), and media domain
+  allowlisting so a second provider can be added without changing React UI.
+  Currently only Giphy (`GifProviderKind::Giphy`) is implemented. The user's
+  API key is stored only in the OS credential store (or gated test/QA file
+  store), zeroized on drop (`GifProviderApiKey` / `AuthSecret`), never written
+  to `settings.json`, logs, diagnostics, `AppState`, or snapshots; `AppState`
+  exposes only `api_key_configured: bool`.
+- **No upload & provider-domain allowlist:** Picking a GIF previews it animated
+  in the composer before sending and sends a standard `m.room.message`
+  (`msgtype: "m.text"`) carrying the provider's HTTPS URL with no homeserver
+  media upload (so non-Koushi Matrix clients degrade gracefully to a link).
+  Koushi projects `TimelineItem.remote_gifs` and fetches remote GIF bytes ONLY
+  when `gif_picker.enabled` is `true` AND the URL host is in the active
+  provider's allowed media domains (`media.giphy.com`, `media[0-9]+.giphy.com`,
+  `i.giphy.com`; or the compile-time test/QA loopback override). Arbitrary URLs
+  from message content are never fetched or rendered inline.
+- **Playback, reduced-motion, and bounds:** Local `m.image` / `m.sticker`
+  `image/gif` uploads keep exact verbatim multi-frame bytes (`Original + Keep`)
+  with probed dimensions. `koushi-media` extracts a valid single-frame static
+  GIF for `prefers-reduced-motion: reduce`, offscreen/hidden pause, and
+  oversize fallback. Memory and scroll cost are explicitly bounded: remote GIF
+  cache max 128 entries / 8 MiB per entry / 24 MiB total; inline auto-animation
+  capped at 10 MiB and 2048×2048 px; offscreen or hidden-tab GIFs pause to
+  their static first frame.
+- **Private-data-free boundary:** `GifPickerState`, `GifSearchResult`,
+  `TimelineRemoteGif`, `AppCommand::SetGifProviderApiKey`,
+  `AppCommand::QueryGifPicker`, and `AppCommand::FetchRemoteGifMedia` redact
+  API keys, search queries, titles, and URLs in `Debug`, diagnostics, and QA
+  tokens.
