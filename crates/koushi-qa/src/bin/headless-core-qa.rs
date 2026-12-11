@@ -128,6 +128,8 @@ mod scenario_mcp_message_actions;
 mod scenario_media_gallery_history;
 #[path = "headless_core_qa/scenarios/notification_delivery.rs"]
 mod scenario_notification_delivery;
+#[path = "headless_core_qa/scenarios/polls.rs"]
+mod scenario_polls;
 #[path = "headless_core_qa/scenarios/read_state.rs"]
 mod scenario_read_state;
 #[path = "headless_core_qa/scenarios/rooms.rs"]

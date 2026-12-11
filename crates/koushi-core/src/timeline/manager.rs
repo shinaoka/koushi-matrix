@@ -1952,6 +1952,54 @@ impl TimelineManagerActor {
                     },
                 );
             }
+            TimelineCommand::StartPoll {
+                request_id,
+                key,
+                question,
+                options,
+                kind,
+                max_selections,
+            } => {
+                trace_timeline_route("manager_received", "start_poll", request_id, &key);
+                self.route_mutation(
+                    request_id,
+                    &key,
+                    super::mutation::Mutation::StartPoll {
+                        question,
+                        options,
+                        kind,
+                        max_selections,
+                    },
+                );
+            }
+            TimelineCommand::CastVote {
+                request_id,
+                key,
+                poll_event_id,
+                option_ids,
+            } => {
+                trace_timeline_route("manager_received", "cast_vote", request_id, &key);
+                self.route_mutation(
+                    request_id,
+                    &key,
+                    super::mutation::Mutation::CastVote {
+                        poll_event_id,
+                        option_ids,
+                    },
+                );
+            }
+            TimelineCommand::EndPoll {
+                request_id,
+                key,
+                poll_event_id,
+            } => {
+                trace_timeline_route("manager_received", "end_poll", request_id, &key);
+                self.route_mutation(
+                    request_id,
+                    &key,
+                    super::mutation::Mutation::EndPoll { poll_event_id },
+                );
+            }
             TimelineCommand::SendReadReceipt {
                 request_id,
                 key,

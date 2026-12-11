@@ -19,7 +19,12 @@ fn option(id: &str, text: &str) -> PollOptionSpec {
     }
 }
 
-fn response(sender: &str, timestamp_ms: u64, answers: &[&str], event_id: &str) -> PollResponseInput {
+fn response(
+    sender: &str,
+    timestamp_ms: u64,
+    answers: &[&str],
+    event_id: &str,
+) -> PollResponseInput {
     PollResponseInput {
         sender: sender.to_owned(),
         timestamp_ms,
@@ -128,17 +133,47 @@ fn disclosed_poll_aggregates_last_vote_wins_and_dedupes_responses() {
     );
 
     // Bob votes for A, then repeats the exact same response (duplicate event), then changes to B.
-    poll.apply_response(response(VOTER_B, 1_000, &["opt-a"], "$resp-b1:example.invalid"));
-    poll.apply_response(response(VOTER_B, 1_000, &["opt-a"], "$resp-b1:example.invalid"));
-    poll.apply_response(response(VOTER_B, 2_000, &["opt-b", "opt-b"], "$resp-b2:example.invalid"));
+    poll.apply_response(response(
+        VOTER_B,
+        1_000,
+        &["opt-a"],
+        "$resp-b1:example.invalid",
+    ));
+    poll.apply_response(response(
+        VOTER_B,
+        1_000,
+        &["opt-a"],
+        "$resp-b1:example.invalid",
+    ));
+    poll.apply_response(response(
+        VOTER_B,
+        2_000,
+        &["opt-b", "opt-b"],
+        "$resp-b2:example.invalid",
+    ));
     // Out-of-order older response from Bob must NOT overwrite the newer vote at 2_000.
-    poll.apply_response(response(VOTER_B, 1_500, &["opt-c"], "$resp-b-old:example.invalid"));
+    poll.apply_response(response(
+        VOTER_B,
+        1_500,
+        &["opt-c"],
+        "$resp-b-old:example.invalid",
+    ));
 
     // Creator votes for B as well, with duplicate answer id in payload.
-    poll.apply_response(response(CREATOR, 2_500, &["opt-b", "opt-b"], "$resp-a1:example.invalid"));
+    poll.apply_response(response(
+        CREATOR,
+        2_500,
+        &["opt-b", "opt-b"],
+        "$resp-a1:example.invalid",
+    ));
 
     // Carol sends an unknown answer id -> ignored (0 valid votes).
-    poll.apply_response(response(VOTER_C, 2_600, &["opt-unknown"], "$resp-c1:example.invalid"));
+    poll.apply_response(response(
+        VOTER_C,
+        2_600,
+        &["opt-unknown"],
+        "$resp-c1:example.invalid",
+    ));
 
     let projected_for_creator = poll.project(Some(CREATOR), true, false);
     assert_eq!(projected_for_creator.question, "Favorite tea?");
@@ -216,7 +251,12 @@ fn undisclosed_poll_hides_counts_until_end_and_exposes_no_voter_detail() {
         timestamp_ms: 4_000,
     }));
     // Vote after end_timestamp is ignored.
-    poll.apply_response(response(VOTER_C, 3_500, &["opt-1"], "$r-late:example.invalid"));
+    poll.apply_response(response(
+        VOTER_C,
+        3_500,
+        &["opt-1"],
+        "$r-late:example.invalid",
+    ));
 
     let ended = poll.project(Some(CREATOR), true, false);
     assert!(ended.is_ended);
@@ -239,7 +279,10 @@ fn undisclosed_poll_hides_counts_until_end_and_exposes_no_voter_detail() {
 #[test]
 fn vote_validation_rejects_ended_unknown_empty_and_over_limit_selections() {
     let mut votes = BTreeMap::new();
-    votes.insert("opt-1".to_owned(), vec![VOTER_B.to_owned(), VOTER_B.to_owned()]);
+    votes.insert(
+        "opt-1".to_owned(),
+        vec![VOTER_B.to_owned(), VOTER_B.to_owned()],
+    );
     let open = project_poll_from_votes(
         "Pick one".to_owned(),
         PollKind::Disclosed,

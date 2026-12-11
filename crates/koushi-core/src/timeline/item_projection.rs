@@ -10,9 +10,10 @@ use koushi_state::UserProfile;
 use koushi_state::{
     AppAction, AttachmentKind, AvatarImage, AvatarThumbnailState, ComposerDocument,
     ComposerFormattingOptions, ComposerInline, LiveEventReceiptSummaryUpdate, LiveEventReceipts,
-    LiveReadReceipt, MentionIntent, MentionTarget, ProfileResolutionInput, ReceiptScope,
-    ReplyQuote, ReplyQuoteCodeBlock, ReplyQuoteFormattedBody, ReplyQuoteMedia, ReplyQuoteMediaKind,
-    ReplyQuoteState, resolve_people_label,
+    LiveReadReceipt, MentionIntent, MentionTarget, PollKind, PollOptionSpec,
+    ProfileResolutionInput, ReceiptScope, ReplyQuote, ReplyQuoteCodeBlock, ReplyQuoteFormattedBody,
+    ReplyQuoteMedia, ReplyQuoteMediaKind, ReplyQuoteState, TimelinePoll, project_poll_from_votes,
+    resolve_people_label,
 };
 
 use matrix_sdk::attachment::{
@@ -1256,7 +1257,7 @@ pub(super) fn has_user_visible_content(item: &TimelineItem) -> bool {
         item.body.as_deref(),
         item.media.as_ref(),
         item.formatted.as_ref(),
-    )
+    ) || item.poll.is_some()
 }
 
 pub(super) fn timeline_content_is_renderable(
@@ -2290,6 +2291,53 @@ pub(super) fn is_pinnable_content(content: &TimelineItemContent) -> bool {
     )
 }
 
+pub(super) fn poll_from_sdk(
+    poll_state: &matrix_sdk_ui::timeline::PollState,
+    creator: &matrix_sdk::ruma::UserId,
+    own_user_id: Option<&matrix_sdk::ruma::UserId>,
+    has_event_id: bool,
+    is_redacted: bool,
+) -> TimelinePoll {
+    let result = poll_state.results();
+    let kind = match result.kind {
+        matrix_sdk::ruma::events::poll::start::PollKind::Undisclosed => PollKind::Undisclosed,
+        _ => PollKind::Disclosed,
+    };
+    let options = result
+        .answers
+        .into_iter()
+        .map(|answer| PollOptionSpec {
+            id: answer.id,
+            text: answer.text,
+        })
+        .collect();
+    let votes: BTreeMap<String, Vec<String>> = result
+        .votes
+        .into_iter()
+        .map(|(answer_id, voters)| {
+            (
+                answer_id,
+                voters.into_iter().map(|user| user.to_string()).collect(),
+            )
+        })
+        .collect();
+    let max_selections = u8::try_from(result.max_selections).unwrap_or(u8::MAX);
+    let ended_at_ms = result.end_time.map(|ts| ts.0.into());
+    project_poll_from_votes(
+        result.question,
+        kind,
+        max_selections,
+        options,
+        &votes,
+        Some(creator.as_str()),
+        own_user_id.map(matrix_sdk::ruma::UserId::as_str),
+        ended_at_ms,
+        result.has_been_edited,
+        has_event_id,
+        is_redacted,
+    )
+}
+
 pub(super) fn sdk_item_to_timeline_item_with_send_states(
     key: &TimelineKey,
     item: &Arc<SdkTimelineItem>,
@@ -2352,9 +2400,19 @@ pub(super) fn sdk_item_to_timeline_item_with_send_states(
             let formatted = message_projection
                 .as_ref()
                 .and_then(|projection| projection.formatted.clone());
-            let has_renderable_content =
-                timeline_content_is_renderable(body.as_deref(), media.as_ref(), formatted.as_ref());
             let is_redacted = content.is_redacted();
+            let poll = content.as_poll().map(|poll_state| {
+                poll_from_sdk(
+                    poll_state,
+                    event_item.sender(),
+                    own_user_id,
+                    event_item.event_id().is_some(),
+                    is_redacted,
+                )
+            });
+            let has_renderable_content =
+                timeline_content_is_renderable(body.as_deref(), media.as_ref(), formatted.as_ref())
+                    || poll.is_some();
             let can_hold_reactions = content.as_msglike().is_some();
             let can_react = timeline_item_can_react(
                 event_item.event_id().is_some(),
@@ -2407,7 +2465,10 @@ pub(super) fn sdk_item_to_timeline_item_with_send_states(
             let is_edited = content
                 .as_message()
                 .map(|message| message.is_edited())
-                .unwrap_or(false);
+                .unwrap_or(false)
+                || content
+                    .as_poll()
+                    .is_some_and(|poll_state| poll_state.is_edit());
             // #1846: a row stores only the SDK's own report. What the user sees
             // is derived from it and the actor's send table at projection time
             // (`SendStateAuthority`), never stored here.
@@ -2478,6 +2539,7 @@ pub(super) fn sdk_item_to_timeline_item_with_send_states(
                 thread_root,
                 thread_summary,
                 media,
+                poll,
                 link_previews: None,
                 link_ranges,
                 mentioned_user_ids,
@@ -2521,6 +2583,7 @@ pub(super) fn sdk_item_to_timeline_item_with_send_states(
                 thread_root: None,
                 thread_summary: None,
                 media: None,
+                poll: None,
                 link_previews: None,
                 link_ranges: Vec::new(),
                 mentioned_user_ids: Vec::new(),
@@ -3036,11 +3099,10 @@ fn message_projection_from_timeline_content(content: &TimelineItemContent) -> Me
                     TimelineNoticeI18nKey::UnableToDecrypt,
                     "Unable to decrypt message",
                 )
-            } else if content.is_poll() {
-                localized_notice_projection(
-                    TimelineNoticeI18nKey::Poll,
-                    "Poll (viewing and voting are not available yet)",
-                )
+            } else if let Some(poll_state) = content.as_poll() {
+                let mut projection = non_user_content_projection(&poll_state.results().question);
+                projection.message_kind = TimelineMessageKind::Text;
+                projection
             } else if content.as_live_location_state().is_some() {
                 localized_notice_projection(
                     TimelineNoticeI18nKey::LiveLocation,

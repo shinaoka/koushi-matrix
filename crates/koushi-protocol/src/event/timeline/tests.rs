@@ -33,6 +33,7 @@ fn private_item() -> TimelineItem {
         thread_root: Some(PRIVATE_THREAD_ROOT.to_owned()),
         thread_summary: None,
         media: None,
+        poll: None,
         link_previews: None,
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),

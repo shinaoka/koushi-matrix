@@ -73,6 +73,7 @@ pub(super) fn synthetic_timeline_item(
         thread_root: thread_root.map(str::to_owned),
         thread_summary,
         media: None,
+        poll: None,
         link_previews: None,
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),

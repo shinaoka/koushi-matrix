@@ -7,11 +7,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_MUTATION_CORRELATION: AtomicU64 = AtomicU64::new(1);
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use koushi_protocol::{
-    event::CoreEvent,
+    event::{CoreEvent, TimelineEvent},
     failure::{CoreFailure, TimelineFailureKind},
     ids::{RequestId, TimelineKey},
 };
-use koushi_state::{ComposerDocument, ComposerFormattingOptions};
+use koushi_state::{ComposerDocument, ComposerFormattingOptions, PollKind};
 use std::{
     collections::{HashMap, VecDeque},
     future::Future,
@@ -27,8 +27,17 @@ pub(super) const MUTATION_CAPACITY: usize = 64;
 pub(super) const MUTATION_QUEUE_CAPACITY: usize = 8;
 pub(super) const MUTATION_DEADLINE: Duration = Duration::from_secs(30);
 
-type MutationFuture =
-    Pin<Box<dyn Future<Output = (Target, u64, Result<(), TimelineFailureKind>)> + Send>>;
+type MutationFuture = Pin<
+    Box<
+        dyn Future<
+                Output = (
+                    Target,
+                    u64,
+                    Result<Option<TimelineEvent>, TimelineFailureKind>,
+                ),
+            > + Send,
+    >,
+>;
 #[derive(Clone, Hash, PartialEq, Eq)]
 struct Target {
     key: TimelineKey,
@@ -54,6 +63,19 @@ pub(super) enum Mutation {
         reaction_key: String,
         reaction_event_id: String,
     },
+    StartPoll {
+        question: String,
+        options: Vec<String>,
+        kind: PollKind,
+        max_selections: u8,
+    },
+    CastVote {
+        poll_event_id: String,
+        option_ids: Vec<String>,
+    },
+    EndPoll {
+        poll_event_id: String,
+    },
     #[cfg(test)]
     Synthetic {
         event_id: String,
@@ -67,6 +89,9 @@ impl Mutation {
             Self::Redact { .. } => "redact",
             Self::AddReaction { .. } => "send_reaction",
             Self::RemoveReaction { .. } => "redact_reaction",
+            Self::StartPoll { .. } => "start_poll",
+            Self::CastVote { .. } => "cast_vote",
+            Self::EndPoll { .. } => "end_poll",
             #[cfg(test)]
             Self::Synthetic { .. } => "synthetic",
         }
@@ -77,6 +102,8 @@ impl Mutation {
             | Self::Redact { event_id }
             | Self::AddReaction { event_id, .. }
             | Self::RemoveReaction { event_id, .. } => event_id,
+            Self::StartPoll { .. } => "poll:start",
+            Self::CastVote { poll_event_id, .. } | Self::EndPoll { poll_event_id } => poll_event_id,
             #[cfg(test)]
             Self::Synthetic { event_id, .. } => event_id,
         }
@@ -130,17 +157,23 @@ impl Request {
                 .to_owned(),
         }
     }
-    fn settle(&mut self, result: Result<(), TimelineFailureKind>) {
+    fn settle(&mut self, result: Result<Option<TimelineEvent>, TimelineFailureKind>) {
         if self.settled {
             return;
         }
         self.settled = true;
         self.trace("settled", if result.is_ok() { "success" } else { "failed" });
-        if let Err(kind) = result {
-            let _ = self.events.send(CoreEvent::OperationFailed {
-                request_id: self.request_id,
-                failure: CoreFailure::TimelineOperationFailed { kind },
-            });
+        match result {
+            Ok(Some(event)) => {
+                let _ = self.events.send(CoreEvent::Timeline(event));
+            }
+            Ok(None) => {}
+            Err(kind) => {
+                let _ = self.events.send(CoreEvent::OperationFailed {
+                    request_id: self.request_id,
+                    failure: CoreFailure::TimelineOperationFailed { kind },
+                });
+            }
         }
     }
 }

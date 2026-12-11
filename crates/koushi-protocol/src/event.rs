@@ -16,6 +16,7 @@ pub use account::{
     LocalEncryptionEvent,
 };
 pub use attention::{ActivityEvent, NativeAttentionEvent};
+pub use koushi_state::{PollKind, PollOptionProjection, TimelinePoll};
 pub use live_signals::LiveSignalsEvent;
 pub use room::{RoomEvent, RoomMessageItem, RoomMessageKind, RoomMessagesPage};
 pub use search::{SearchEvent, SearchResultItem};
