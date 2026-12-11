@@ -1091,6 +1091,34 @@
           "unread_count": 0
         }
       ],
+      "saved_messages": {
+        "items": [
+          {
+            "event_id": "$saved-newer:example.invalid",
+            "room_id": "!room-a:example.invalid",
+            "ts": 1760000120000
+          },
+          {
+            "event_id": "$saved-older:example.invalid",
+            "room_id": "!room-b:example.invalid",
+            "ts": 1760000000000
+          }
+        ],
+        "load": {
+          "kind": "loaded"
+        },
+        "operation": {
+          "kind": "working",
+          "operation": "save",
+          "request_id": 92
+        },
+        "pending_mutations": [
+          {
+            "operation": "save",
+            "request_id": 92
+          }
+        ]
+      },
       "search": {
         "kind": "results",
         "query": "fixture query",
@@ -1463,7 +1491,7 @@
         "platform": "linux"
       }
     },
-    "schema_version": 14,
+    "schema_version": 15,
     "ui": {
       "basic_operation": {
         "kind": "creatingRoom",

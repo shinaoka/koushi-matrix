@@ -1,5 +1,7 @@
 import { useCalendarPresentation } from "./useCalendarPresentation";
 import {
+  Bookmark,
+  BookmarkMinus,
   Copy,
   Edit3,
   FileCode2,
@@ -149,6 +151,8 @@ export interface TimelineRowActionHandlers {
   onRedact: (roomId: string, eventId: string) => void;
   onPin: (roomId: string, eventId: string) => void;
   onUnpin: (roomId: string, eventId: string) => void;
+  onSaveMessage?: (roomId: string, eventId: string) => void;
+  onUnsaveMessage?: (roomId: string, eventId: string) => void;
   onDownloadMedia: (roomId: string, eventId: string) => void;
   onLoadMessageSource: (roomId: string, eventId: string) => void;
   onRequestRoomKey: (roomId: string, eventId: string) => void;
@@ -314,12 +318,15 @@ function TimelineItemRowView({
   onEditFormOpenChange,
   onRedact,
   isPinned = false,
+  isSaved = false,
   isContinuation = false,
   isTarget = false,
   noticeGroupExpanded = false,
   onToggleNoticeGroup,
   onPin = () => undefined,
   onUnpin = () => undefined,
+  onSaveMessage,
+  onUnsaveMessage,
   onDownloadMedia = () => undefined,
   onLoadMessageSource = () => undefined,
   onRequestRoomKey = () => undefined,
@@ -403,6 +410,7 @@ function TimelineItemRowView({
   onEditFormOpenChange?: (eventId: string, open: boolean) => void;
   onRedact: TimelineRowActionHandlers["onRedact"];
   isPinned?: boolean;
+  isSaved?: boolean;
   isContinuation?: boolean;
   isTarget?: boolean;
   /** #2041: whether this row's notice group is opened, so it shows its time. */
@@ -411,6 +419,8 @@ function TimelineItemRowView({
   onToggleNoticeGroup?: (groupId: string) => void;
   onPin?: TimelineRowActionHandlers["onPin"];
   onUnpin?: TimelineRowActionHandlers["onUnpin"];
+  onSaveMessage?: TimelineRowActionHandlers["onSaveMessage"];
+  onUnsaveMessage?: TimelineRowActionHandlers["onUnsaveMessage"];
   onDownloadMedia?: TimelineRowActionHandlers["onDownloadMedia"];
   onLoadMessageSource?: TimelineRowActionHandlers["onLoadMessageSource"];
   onRequestRoomKey?: TimelineRowActionHandlers["onRequestRoomKey"];
@@ -866,6 +876,17 @@ function TimelineItemRowView({
     onLoadMessageSource(roomId, eventId);
     closeActionMenu();
   }, [closeActionMenu, eventId, item.actions?.can_view_source, onLoadMessageSource, roomId]);
+  const toggleSavedMessage = useCallback(() => {
+    if (!eventId) {
+      return;
+    }
+    if (isSaved) {
+      onUnsaveMessage?.(roomId, eventId);
+    } else {
+      onSaveMessage?.(roomId, eventId);
+    }
+    closeActionMenu();
+  }, [closeActionMenu, eventId, isSaved, onSaveMessage, onUnsaveMessage, roomId]);
   const requestRoomKey = useCallback(() => {
     if (!eventId || !item.unable_to_decrypt?.can_request_keys) {
       return;
@@ -923,8 +944,17 @@ function TimelineItemRowView({
   // #2066: forwarding is a send-family command, so the lock hides it like Reply.
   const canForward = Boolean(!isNoticeRow && canWrite && eventId && item.actions?.can_forward);
   const canSetSenderAlias = Boolean(!isNoticeRow && eventId && item.sender && onOpenAliasDialog);
+  // #60: personal saved messages are account-data bookmarks, not room writes.
+  // An already-saved message can always be unsaved even if later redacted.
+  const canToggleSaved = Boolean(
+    !isNoticeRow &&
+      eventId &&
+      (!isRedacted || isSaved) &&
+      (isSaved ? onUnsaveMessage : onSaveMessage)
+  );
   const canShowMessageActionMenu =
     canSetSenderAlias ||
+    canToggleSaved ||
     canCopyMessage ||
     canCopyPermalink ||
     canViewSource ||
@@ -1560,9 +1590,27 @@ function TimelineItemRowView({
               </span>
             </button>
           ) : null}
-          {canCopyMessage ? (
+          {canToggleSaved ? (
             <button
               ref={!senderAliasTarget ? firstActionMenuItemRef : undefined}
+              className="message-action-menu-item"
+              type="button"
+              role="menuitem"
+              onClick={toggleSavedMessage}
+            >
+              {isSaved ? (
+                <BookmarkMinus size={14} aria-hidden="true" />
+              ) : (
+                <Bookmark size={14} aria-hidden="true" />
+              )}
+              <span>
+                {t(isSaved ? "savedMessages.unsaveAction" : "savedMessages.saveAction")}
+              </span>
+            </button>
+          ) : null}
+          {canCopyMessage ? (
+            <button
+              ref={!senderAliasTarget && !canToggleSaved ? firstActionMenuItemRef : undefined}
               className="message-action-menu-item"
               type="button"
               role="menuitem"
@@ -1575,7 +1623,7 @@ function TimelineItemRowView({
           {canCopyPermalink ? (
             <button
               ref={
-                !senderAliasTarget && !canCopyMessage
+                !senderAliasTarget && !canToggleSaved && !canCopyMessage
                   ? firstActionMenuItemRef
                   : undefined
               }
@@ -1591,7 +1639,10 @@ function TimelineItemRowView({
           {canViewSource ? (
             <button
               ref={
-                !senderAliasTarget && !canCopyMessage && !canCopyPermalink
+                !senderAliasTarget &&
+                !canToggleSaved &&
+                !canCopyMessage &&
+                !canCopyPermalink
                   ? firstActionMenuItemRef
                   : undefined
               }
@@ -1609,6 +1660,7 @@ function TimelineItemRowView({
               <button
                 ref={
                   !senderAliasTarget &&
+                  !canToggleSaved &&
                   !canCopyMessage &&
                   !canCopyPermalink &&
                   !canViewSource

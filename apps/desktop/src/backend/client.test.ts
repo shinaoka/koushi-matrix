@@ -165,6 +165,25 @@ describe("TauriDesktopApi", () => {
     expect(invoke).toHaveBeenNthCalledWith(3, "close_scheduled_sends_list");
   });
 
+  test("invokes saved-messages Tauri commands with typed arguments (#60)", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+
+    const api = new TauriDesktopApi();
+    await api.listSavedMessages();
+    await api.saveMessage("!room:example.invalid", "$event-1:example.invalid");
+    await api.unsaveMessage("!room:example.invalid", "$event-1:example.invalid");
+
+    expect(invoke).toHaveBeenNthCalledWith(1, "list_saved_messages");
+    expect(invoke).toHaveBeenNthCalledWith(2, "save_message", {
+      roomId: "!room:example.invalid",
+      eventId: "$event-1:example.invalid"
+    });
+    expect(invoke).toHaveBeenNthCalledWith(3, "unsave_message", {
+      roomId: "!room:example.invalid",
+      eventId: "$event-1:example.invalid"
+    });
+  });
+
   test("discovers login methods through typed Tauri command", async () => {
     vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
 

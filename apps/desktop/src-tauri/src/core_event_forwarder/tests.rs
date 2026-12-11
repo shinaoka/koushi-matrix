@@ -1190,6 +1190,23 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
     assert!(forwarded_oidc.get("authorization_url").is_none());
     assert!(forwarded_oidc.get("state").is_none());
 
+    let account_saved_messages_updated =
+        serialize_core_event(&CoreEvent::Account(AccountEvent::SavedMessagesUpdated {
+            request_id,
+            account_key: AccountKey("@u:example.test".to_owned()),
+            items: vec![koushi_state::SavedMessageItem {
+                room_id: "!room:example.invalid".to_owned(),
+                event_id: "$saved-1:example.invalid".to_owned(),
+                ts: 1_760_000_000_000,
+            }],
+        }))
+        .expect("serialize saved messages updated event");
+    assert_eq!(account_saved_messages_updated["kind"], json!("Account"));
+    assert_eq!(
+        account_saved_messages_updated["event"]["SavedMessagesUpdated"]["items"][0]["event_id"],
+        json!("$saved-1:example.invalid")
+    );
+
     // OperationFailed: unit failures are strings
     let failed = serialize_core_event(&CoreEvent::OperationFailed {
         request_id,
@@ -1198,6 +1215,22 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
     .expect("serialize");
     assert_eq!(failed["kind"], json!("OperationFailed"));
     assert_eq!(failed["failure"], json!("SessionNotFound"));
+
+    let operation_failed_saved_messages = serialize_core_event(&CoreEvent::OperationFailed {
+        request_id,
+        failure: CoreFailure::SavedMessagesOperationFailed {
+            kind: koushi_state::SavedMessagesFailureKind::NotSaved,
+        },
+    })
+    .expect("serialize saved messages failure event");
+    assert_eq!(
+        operation_failed_saved_messages["kind"],
+        json!("OperationFailed")
+    );
+    assert_eq!(
+        operation_failed_saved_messages["failure"],
+        json!({ "SavedMessagesOperationFailed": { "kind": "notSaved" } })
+    );
 
     let history_keys_requested =
         serialize_core_event(&CoreEvent::Room(RoomEvent::HistoryKeysRequested {
@@ -1791,12 +1824,14 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
             "accountProfileUpdated": profile_updated,
             "accountOidcAuthorizationCreated": account_oidc_authorization_created,
             "accountReportCompleted": account_report_completed,
+            "accountSavedMessagesUpdated": account_saved_messages_updated,
             "accountSavedSessionsListed": listed,
             "e2eeTrustVerificationProgress": e2ee_trust,
             "localEncryptionHealthChanged": local_encryption,
             "localEncryptionEventCacheStatus": local_encryption_event_cache_failed,
             "liveSignalsPresenceSet": live_presence,
             "nativeAttentionSummaryUpdated": native_attention,
+            "operationFailedSavedMessages": operation_failed_saved_messages,
             "operationFailedSessionNotFound": failed,
             "searchAttachmentsFailed": search_attachments_failed,
             "searchAttachmentsResults": search_attachments_results,
@@ -1947,6 +1982,7 @@ fn core_event_contract_artifact_key_set_does_not_shrink() {
         "accountProfileUpdated",
         "accountOidcAuthorizationCreated",
         "accountReportCompleted",
+        "accountSavedMessagesUpdated",
         "accountSavedSessionsListed",
         "activityMarkedRead",
         "activityOpened",
@@ -1961,6 +1997,7 @@ fn core_event_contract_artifact_key_set_does_not_shrink() {
         "localEncryptionHealthChanged",
         "localEncryptionEventCacheStatus",
         "nativeAttentionSummaryUpdated",
+        "operationFailedSavedMessages",
         "operationFailedSessionNotFound",
         "roomDirectMessageMissing",
         "roomDirectMessageStarted",

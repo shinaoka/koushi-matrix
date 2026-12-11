@@ -401,6 +401,74 @@ pub async fn remove_notification_keyword(
     .await
 }
 
+// ── Saved messages / bookmarks (#60) ────────────────────────────────────────
+
+pub(super) fn build_saved_messages_command(
+    request_id: koushi_protocol::RequestId,
+    request: koushi_protocol::command::SavedMessagesRequest,
+) -> CoreCommand {
+    CoreCommand::Account(AccountCommand::SavedMessages {
+        request_id,
+        request,
+    })
+}
+
+async fn submit_saved_messages(
+    state: &CoreRuntimeState,
+    account_tab_id: Option<&str>,
+    request: koushi_protocol::command::SavedMessagesRequest,
+) -> Result<FrontendCommandAdmission, String> {
+    let request_id = next_request_id_for(state, account_tab_id).await?;
+    submit_core_command_with_admission(state, build_saved_messages_command(request_id, request))
+        .await
+}
+
+/// Read-only refresh of the account's personal saved messages (`app.koushi.saved_messages`, #60).
+#[tauri::command]
+pub async fn list_saved_messages(
+    account_tab_id: Option<String>,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    submit_saved_messages(
+        state.inner(),
+        account_tab_id.as_deref(),
+        koushi_protocol::command::SavedMessagesRequest::List,
+    )
+    .await
+}
+
+/// Save a message reference `(room_id, event_id)` to the account's personal saved messages (#60).
+#[tauri::command]
+pub async fn save_message(
+    account_tab_id: Option<String>,
+    room_id: String,
+    event_id: String,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    submit_saved_messages(
+        state.inner(),
+        account_tab_id.as_deref(),
+        koushi_protocol::command::SavedMessagesRequest::Save { room_id, event_id },
+    )
+    .await
+}
+
+/// Remove a message reference `(room_id, event_id)` from the account's personal saved messages (#60).
+#[tauri::command]
+pub async fn unsave_message(
+    account_tab_id: Option<String>,
+    room_id: String,
+    event_id: String,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    submit_saved_messages(
+        state.inner(),
+        account_tab_id.as_deref(),
+        koushi_protocol::command::SavedMessagesRequest::Unsave { room_id, event_id },
+    )
+    .await
+}
+
 /// Digest language hint for the email pusher: a short BCP 47-ish tag only.
 fn admit_notification_lang(lang: String) -> String {
     let valid = !lang.is_empty()

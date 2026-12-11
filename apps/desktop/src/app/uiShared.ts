@@ -407,13 +407,17 @@ export function formatTime(timestampMs: number): string {
   }).format(new Date(timestampMs));
 }
 
-export function formatScheduledSendTime(timestampMs: number): string {
+export function formatPanelTimestamp(timestampMs: number): string {
   return uiDateTimeFormat({
     month: "short",
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit"
   }).format(new Date(timestampMs));
+}
+
+export function formatScheduledSendTime(timestampMs: number): string {
+  return formatPanelTimestamp(timestampMs);
 }
 
 export function defaultScheduleDateTimeValue(): string {
@@ -506,6 +510,9 @@ type PinnedEvents =
 const NO_PINNED_EVENTS: PinnedEvents = [];
 const NO_PINNED_EVENT_IDS: string[] = [];
 const pinnedEventIdsByEvents = new WeakMap<PinnedEvents, string[]>();
+type SavedMessageItems = import("../domain/types").SavedMessageItem[];
+const NO_SAVED_EVENT_IDS: string[] = [];
+const savedEventIdsByItemsAndRoom = new WeakMap<SavedMessageItems, Map<string, string[]>>();
 const forwardDestinationsByRooms = new WeakMap<
   import("../domain/types").DesktopSnapshot["state"]["domain"]["rooms"],
   {
@@ -540,6 +547,33 @@ export function pinnedEventIdsForRoom(
   if (!ids) {
     ids = events.map((event) => event.event_id);
     pinnedEventIdsByEvents.set(events, ids);
+  }
+  return ids;
+}
+
+/**
+ * Saved event ids for a room (#60). Keeps reference identity while
+ * `state.domain.saved_messages.items` does, so it is safe to pass to memoized views.
+ */
+export function savedEventIdsForRoom(
+  snapshot: import("../domain/types").DesktopSnapshot,
+  roomId: string | null | undefined
+): string[] {
+  if (!roomId) return NO_SAVED_EVENT_IDS;
+  const items = snapshot.state.domain.saved_messages?.items;
+  if (!items || items.length === 0) return NO_SAVED_EVENT_IDS;
+  let byRoom = savedEventIdsByItemsAndRoom.get(items);
+  if (!byRoom) {
+    byRoom = new Map<string, string[]>();
+    savedEventIdsByItemsAndRoom.set(items, byRoom);
+  }
+  let ids = byRoom.get(roomId);
+  if (!ids) {
+    const filtered = items
+      .filter((item) => item.room_id === roomId)
+      .map((item) => item.event_id);
+    ids = filtered.length > 0 ? filtered : NO_SAVED_EVENT_IDS;
+    byRoom.set(roomId, ids);
   }
   return ids;
 }

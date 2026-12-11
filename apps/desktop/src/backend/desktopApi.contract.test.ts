@@ -121,7 +121,11 @@ describe("DesktopApi command contract", () => {
         "cancelThreadComposerReply",
         "dismissAssistantDraftMarker",
         // #2341: a pure read of Core's rendering of a draft; no state transport.
-        "renderComposerPreview"
+        "renderComposerPreview",
+        // #60: personal saved messages / bookmarks.
+        "listSavedMessages",
+        "saveMessage",
+        "unsaveMessage"
       )
       .sort();
     expect(new Set(current).size).toBe(current.length);

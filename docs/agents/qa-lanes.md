@@ -376,6 +376,7 @@ scenario run. See [environment.md](environment.md#reusing-a-debug-build) for the
 | `local-message-actions` | hover-gated action menu, source/forward, redaction, `Hide deleted messages` toggle to `TimelineItem.is_hidden` | — |
 | `local-receipt-readers` | five real helper users, a real read receipt, compact `3 + 2` reader affordance, Tauri subscribe/receive/ACK and keyboard close | `gui_local_reader_subscribe=ok`, `gui_local_reader_close=ok` |
 | `local-pins` | pin affordances | — |
+| `local-saved-messages` | hover-gated `Save message` action, `Saved messages` rail panel, jump-to-source, and unsave waiting on Rust-owned `saved_messages` projection | `gui_local_saved_message_save=ok`, `gui_local_saved_message_jump=ok`, `gui_local_saved_message_unsave=ok` |
 | `local-message-types` | injects `m.emote`, `m.notice`, and formatted spoiler events; checks `data-message-kind`, collapsed spoiler, reveal | — |
 | `local-composer` | mention autocomplete from `AppState.mention_candidates`, Bold toolbar, slash input, then Rust-owned `send=sent` plus composer clear | `gui_local_mention=ok`, `gui_local_markdown=ok`, `gui_local_slash=ok` |
 | `local-scheduled-send` | `Send later`, `datetime-local` via the shared setter, create/edit/cancel, a mouse-driven time adjustment, then a short-fuse schedule that must actually fire | `gui_local_scheduled_create=ok`, `gui_local_scheduled_reschedule=ok`, `gui_local_scheduled_cancel=ok`, `gui_local_scheduled_adjust=ok`, `gui_local_scheduled_fire=ok` |

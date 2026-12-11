@@ -333,6 +333,12 @@ function readySnapshot(
             pending_email: null,
             operation: { kind: "idle" }
           },
+          saved_messages: {
+            load: { kind: "idle" },
+            items: [],
+            operation: { kind: "idle" },
+            pending_mutations: []
+          },
           notification_delivery: { sinks: [], presets: defaultNotificationDeliveryPresets() },
           contact_security: { user_id: null, load: { kind: "idle" }, summary: null, verification_busy: false },
           sender_device_advisories: { rooms: {} },
@@ -4014,6 +4020,9 @@ mock.setCommandResponse("moderate_room_member", () => currentSnapshot);
 mock.setCommandResponse("update_room_member_role", () => currentSnapshot);
 mock.setCommandResponse("pin_event", () => currentSnapshot);
 mock.setCommandResponse("unpin_event", () => currentSnapshot);
+mock.setCommandResponse("list_saved_messages", () => currentSnapshot);
+mock.setCommandResponse("save_message", () => currentSnapshot);
+mock.setCommandResponse("unsave_message", () => currentSnapshot);
 mock.setCommandResponse("stage_upload_bytes", ({ target, items }: {
   target: ComposerTarget;
   items: StageUploadBytesRequestItem[];

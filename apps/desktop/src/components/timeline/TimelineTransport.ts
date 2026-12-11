@@ -55,6 +55,10 @@ export interface TimelineTransport {
   pinEvent(roomId: string, eventId: string): Promise<void>;
   /** Unpin a timeline event in the room. */
   unpinEvent(roomId: string, eventId: string): Promise<void>;
+  /** Save a timeline event to the user's personal saved messages (#60). */
+  saveMessage?(roomId: string, eventId: string): Promise<void>;
+  /** Remove a timeline event from the user's personal saved messages (#60). */
+  unsaveMessage?(roomId: string, eventId: string): Promise<void>;
   /** Download an event-backed media attachment. */
   downloadMedia(roomId: string, eventId: string, timelineKey?: TimelineKey): Promise<void>;
   /** Request the 96×96 thumbnail for a quoted original. */

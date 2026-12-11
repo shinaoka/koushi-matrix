@@ -423,6 +423,18 @@ export class TauriDesktopApi implements DesktopApi {
     return this.invokeCommand<CommandAdmission>("load_account_notifications");
   }
 
+  async listSavedMessages(): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("list_saved_messages");
+  }
+
+  async saveMessage(roomId: string, eventId: string): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("save_message", { roomId, eventId });
+  }
+
+  async unsaveMessage(roomId: string, eventId: string): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("unsave_message", { roomId, eventId });
+  }
+
   async loadContactSecurity(userId: string): Promise<CommandAdmission> {
     return this.invokeCommand<CommandAdmission>("load_contact_security", { userId });
   }

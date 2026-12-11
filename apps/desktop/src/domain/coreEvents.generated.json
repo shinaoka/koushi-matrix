@@ -34,6 +34,25 @@
     },
     "kind": "Account"
   },
+  "accountSavedMessagesUpdated": {
+    "event": {
+      "SavedMessagesUpdated": {
+        "account_key": "@u:example.test",
+        "items": [
+          {
+            "event_id": "$saved-1:example.invalid",
+            "room_id": "!room:example.invalid",
+            "ts": 1760000000000
+          }
+        ],
+        "request_id": {
+          "connection_id": 3,
+          "sequence": 7
+        }
+      }
+    },
+    "kind": "Account"
+  },
   "accountSavedSessionsListed": {
     "event": {
       "SavedSessionsListed": {
@@ -313,6 +332,18 @@
       }
     },
     "kind": "NativeAttention"
+  },
+  "operationFailedSavedMessages": {
+    "failure": {
+      "SavedMessagesOperationFailed": {
+        "kind": "notSaved"
+      }
+    },
+    "kind": "OperationFailed",
+    "request_id": {
+      "connection_id": 3,
+      "sequence": 7
+    }
   },
   "operationFailedSessionNotFound": {
     "failure": "SessionNotFound",
@@ -763,7 +794,7 @@
           },
           "session_epoch": 42
         },
-        "schema_version": 14
+        "schema_version": 15
       }
     },
     "generation": 1,

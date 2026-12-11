@@ -216,6 +216,10 @@ export interface DesktopApi {
   loadAccountManagementCapabilities(): Promise<CommandAdmission>;
   /** Account notification settings (#981). `load` is read-only. */
   loadAccountNotifications(): Promise<CommandAdmission>;
+  /** Personal saved messages / bookmarks (#60). */
+  listSavedMessages(): Promise<CommandAdmission>;
+  saveMessage(roomId: string, eventId: string): Promise<CommandAdmission>;
+  unsaveMessage(roomId: string, eventId: string): Promise<CommandAdmission>;
   /** Contact security details (#1024); read-only. */
   loadContactSecurity(userId: string): Promise<CommandAdmission>;
   closeContactSecurity(): Promise<CommandAdmission>;

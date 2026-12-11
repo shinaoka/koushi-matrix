@@ -91,6 +91,15 @@ fn frontend_snapshot_serializes_to_the_typescript_contract() {
         value["state"]["domain"]["activity"]["kind"],
         json!("closed")
     );
+    assert_eq!(
+        value["state"]["domain"]["saved_messages"],
+        json!({
+            "load": { "kind": "idle" },
+            "items": [],
+            "operation": { "kind": "idle" },
+            "pending_mutations": []
+        })
+    );
     // Phase 7: timeline is always [] (items flow as diffs)
     assert_eq!(value["timeline"], json!([]));
     // Phase 7: the legacy top-level thread is always null...
@@ -388,6 +397,61 @@ fn unrelated_delta_omits_the_open_contact_security_slice() {
     assert_eq!(
         value["changed"]["state"]["domain"]["contact_security"]["user_id"],
         json!(null)
+    );
+}
+
+#[test]
+fn unrelated_delta_omits_saved_messages_slice_and_changed_delta_includes_it() {
+    let mut previous = booted_app_state();
+    previous.saved_messages = koushi_state::SavedMessagesState {
+        load: koushi_state::SavedMessagesLoadState::Loaded,
+        items: vec![koushi_state::SavedMessageItem {
+            room_id: "!room:example.invalid".to_owned(),
+            event_id: "$saved-1:example.invalid".to_owned(),
+            ts: 1_760_000_000_000,
+        }],
+        operation: koushi_state::SavedMessagesOperationState::Idle,
+        pending_mutations: Vec::new(),
+    };
+    let mut unrelated = previous.clone();
+    unrelated.live_signals.rooms.insert(
+        "!room:example.invalid".to_owned(),
+        koushi_state::RoomLiveSignals::default(),
+    );
+    let delta = koushi_core::build_state_delta(21, &previous, &unrelated)
+        .expect("room live-signal changes should produce a state delta");
+    let value = serde_json::to_value(FrontendDesktopSnapshotDelta::from(delta))
+        .expect("delta should serialize");
+    let domain = value["changed"]["state"]["domain"]
+        .as_object()
+        .expect("domain slices");
+    assert!(domain.contains_key("live_signals_rooms"));
+    assert!(!domain.contains_key("saved_messages"), "{domain:?}");
+
+    let mut updated = previous.clone();
+    updated.saved_messages.items.insert(
+        0,
+        koushi_state::SavedMessageItem {
+            room_id: "!room:example.invalid".to_owned(),
+            event_id: "$saved-2:example.invalid".to_owned(),
+            ts: 1_760_000_120_000,
+        },
+    );
+    updated.saved_messages.operation = koushi_state::SavedMessagesOperationState::Succeeded {
+        request_id: 9,
+        operation: koushi_state::SavedMessagesOperation::Save,
+    };
+    let delta = koushi_core::build_state_delta(22, &previous, &updated)
+        .expect("saved_messages changes should produce a state delta");
+    let value = serde_json::to_value(FrontendDesktopSnapshotDelta::from(delta))
+        .expect("delta should serialize");
+    assert_eq!(
+        value["changed"]["state"]["domain"]["saved_messages"]["items"][0]["event_id"],
+        json!("$saved-2:example.invalid")
+    );
+    assert_eq!(
+        value["changed"]["state"]["domain"]["saved_messages"]["operation"],
+        json!({ "kind": "succeeded", "request_id": 9, "operation": "save" })
     );
 }
 
@@ -2012,6 +2076,32 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
             flow_id: 81,
             operation: koushi_state::AccountNotificationsOperation::ConfirmEmail,
         },
+    };
+
+    // saved_messages (#60) — populated canonical newest-first bookmarks,
+    // settled load, active mutation, and pending queue.
+    state.saved_messages = koushi_state::SavedMessagesState {
+        load: koushi_state::SavedMessagesLoadState::Loaded,
+        items: vec![
+            koushi_state::SavedMessageItem {
+                room_id: "!room-a:example.invalid".to_owned(),
+                event_id: "$saved-newer:example.invalid".to_owned(),
+                ts: 1_760_000_120_000,
+            },
+            koushi_state::SavedMessageItem {
+                room_id: "!room-b:example.invalid".to_owned(),
+                event_id: "$saved-older:example.invalid".to_owned(),
+                ts: 1_760_000_000_000,
+            },
+        ],
+        operation: koushi_state::SavedMessagesOperationState::Working {
+            request_id: 92,
+            operation: koushi_state::SavedMessagesOperation::Save,
+        },
+        pending_mutations: vec![koushi_state::SavedMessagesPendingMutation {
+            request_id: 92,
+            operation: koushi_state::SavedMessagesOperation::Save,
+        }],
     };
 
     // contact_security (#1024) — a verified contact who added an unconfirmed

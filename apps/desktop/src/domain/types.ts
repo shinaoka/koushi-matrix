@@ -117,8 +117,10 @@ export type ComposerDraftAccountOwner = SavedSessionInfo;
  * Version 14 replaces `section_bounds.*.expanded_by_active_room` with
  * `pinned_row_index`, so a fold lands even while the open conversation sits past
  * the bound (#1939).
+ * Version 15 adds `domain.saved_messages`, the Rust-owned personal saved
+ * messages slice (#60).
  */
-export const SNAPSHOT_SCHEMA_VERSION = 14;
+export const SNAPSHOT_SCHEMA_VERSION = 15;
 
 /**
  * Snapshot state. #87 Phase 4 sectioned this into domain (Matrix/product, Rust-owned,
@@ -149,6 +151,8 @@ export interface AppDomainState {
   account_management: AccountManagementState;
   account_management_capabilities: AccountManagementCapabilities;
   account_notifications: AccountNotificationsState;
+  /** Personal saved messages / bookmarks (#60). */
+  saved_messages: SavedMessagesState;
   /**
    * #1427: the account-scoped runtime half of this device's own notification delivery. The
    * settings half is `settings.values.delivery`; a sink's credential is never here, only
@@ -1082,6 +1086,56 @@ export interface AccountNotificationsState {
   snapshot: AccountNotificationsSnapshot | null;
   pending_email: PendingNotificationEmail | null;
   operation: AccountNotificationsOperationState;
+}
+
+// Mirrors koushi_state::state::saved_messages (#60). Personal bookmarks stored
+// in private global account_data (`app.koushi.saved_messages`).
+export interface SavedMessageItem {
+  room_id: string;
+  event_id: string;
+  /** Unix epoch milliseconds when this item was saved. */
+  ts: number;
+}
+
+export type SavedMessagesFailureKind =
+  | "sessionRequired"
+  | "invalidRoomId"
+  | "invalidEventId"
+  | "notSaved"
+  | "forbidden"
+  | "network"
+  | "server"
+  | "sdk";
+
+export type SavedMessagesLoadState =
+  | { kind: "idle" }
+  | { kind: "loading"; request_id: number }
+  | { kind: "loaded" }
+  | { kind: "failed"; request_id: number; failure_kind: SavedMessagesFailureKind };
+
+export type SavedMessagesOperation = "save" | "unsave";
+
+export type SavedMessagesOperationState =
+  | { kind: "idle" }
+  | { kind: "working"; request_id: number; operation: SavedMessagesOperation }
+  | { kind: "succeeded"; request_id: number; operation: SavedMessagesOperation }
+  | {
+      kind: "failed";
+      request_id: number;
+      operation: SavedMessagesOperation;
+      failure_kind: SavedMessagesFailureKind;
+    };
+
+export interface SavedMessagesPendingMutation {
+  request_id: number;
+  operation: SavedMessagesOperation;
+}
+
+export interface SavedMessagesState {
+  load: SavedMessagesLoadState;
+  items: SavedMessageItem[];
+  operation: SavedMessagesOperationState;
+  pending_mutations: SavedMessagesPendingMutation[];
 }
 
 // Mirrors koushi_state::state::sender_device_advisories (#1494): per open room,

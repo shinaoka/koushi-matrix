@@ -14,6 +14,7 @@ import {
   Activity,
   AlertTriangle,
   Bell,
+  Bookmark,
   Bug,
   ChevronDown,
   ChevronsDownUp,
@@ -578,8 +579,10 @@ export function TopBar({
 export function WorkspaceRail({
   snapshot,
   accountTab = null,
+  savedMessagesOpen = false,
   onCreateSpace,
   onOpenContextMenu,
+  onOpenSavedMessages,
   onOpenUserSettings,
   onReorderSpaces,
   onSelectSpace,
@@ -588,8 +591,10 @@ export function WorkspaceRail({
   snapshot: DesktopSnapshot;
   /** The selected account tab, whose avatar the Account Settings button shows (#2088). */
   accountTab?: AccountTabSummary | null;
+  savedMessagesOpen?: boolean;
   onCreateSpace: () => void;
   onOpenContextMenu: OpenContextMenu;
+  onOpenSavedMessages?: () => void;
   onOpenUserSettings: () => void;
   onReorderSpaces: (spaceIds: string[]) => void;
   onSelectSpace: (spaceId: string | null, input?: import("../backend/desktopApi").NavigationInput) => void;
@@ -662,6 +667,24 @@ export function WorkspaceRail({
           >
             <Home size={ICON_SIZE.rail} />
           </button>
+          {onOpenSavedMessages ? (
+            <Tooltip label={t("savedMessages.title")}>
+              {(tooltipProps) => (
+                <button
+                  className={`workspace-button workspace-system-button workspace-saved-button ${
+                    savedMessagesOpen ? "is-active" : ""
+                  }`}
+                  type="button"
+                  aria-label={t("savedMessages.title")}
+                  aria-pressed={savedMessagesOpen}
+                  onClick={onOpenSavedMessages}
+                  {...tooltipProps}
+                >
+                  <Bookmark size={ICON_SIZE.rail} />
+                </button>
+              )}
+            </Tooltip>
+          ) : null}
         </div>
         <div className="workspace-rail-separator" role="separator" aria-orientation="horizontal" />
         <div
