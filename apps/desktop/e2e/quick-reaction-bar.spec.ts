@@ -194,6 +194,11 @@ test("App Settings -> Preferences configures quick reactions: add custom text, r
   const section = dialog.locator("#settings-quick-reactions");
   await expect(section).toBeVisible();
 
+  const initialReactions = ["👍\uFE0F", "✅\uFE0F", "😂", "❤️", "🎉", "👀"];
+  const afterAdd = [...initialReactions, "LGTM"];
+  const afterMoveUp = ["👍\uFE0F", "✅\uFE0F", "😂", "❤️", "🎉", "LGTM", "👀"];
+  expect(afterMoveUp).not.toEqual(afterAdd);
+
   // Add a custom text reaction "LGTM".
   const input = section.getByRole("textbox", { name: "Add quick reaction", exact: true });
   await input.fill("LGTM");
@@ -201,34 +206,61 @@ test("App Settings -> Preferences configures quick reactions: add custom text, r
 
   await expect
     .poll(() => page.evaluate(() => window.__harness.invocationsOf("update_settings").at(-1)?.args))
-    .toMatchObject({
+    .toEqual({
       patch: {
         scope: "app",
         quick_reactions: {
-          reactions: expect.arrayContaining(["LGTM"])
+          reactions: afterAdd
         }
       }
     });
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.__harness.currentSnapshot().state.domain.quick_reactions_profile.reactions
+      )
+    )
+    .toEqual(afterAdd);
 
   // Move "LGTM" up one slot.
   await section.getByRole("button", { name: "Move LGTM up", exact: true }).click();
   await expect
-    .poll(() =>
-      page.evaluate(
-        () => window.__harness.currentSnapshot().state.domain.quick_reactions_profile.reactions
-      )
-    )
-    .toContain("LGTM");
-
-  // Remove "LGTM".
-  await section.getByRole("button", { name: "Remove LGTM", exact: true }).click();
+    .poll(() => page.evaluate(() => window.__harness.invocationsOf("update_settings").at(-1)?.args))
+    .toEqual({
+      patch: {
+        scope: "app",
+        quick_reactions: {
+          reactions: afterMoveUp
+        }
+      }
+    });
   await expect
     .poll(() =>
       page.evaluate(
         () => window.__harness.currentSnapshot().state.domain.quick_reactions_profile.reactions
       )
     )
-    .not.toContain("LGTM");
+    .toEqual(afterMoveUp);
+
+  // Remove "LGTM".
+  await section.getByRole("button", { name: "Remove LGTM", exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.__harness.invocationsOf("update_settings").at(-1)?.args))
+    .toEqual({
+      patch: {
+        scope: "app",
+        quick_reactions: {
+          reactions: initialReactions
+        }
+      }
+    });
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.__harness.currentSnapshot().state.domain.quick_reactions_profile.reactions
+      )
+    )
+    .toEqual(initialReactions);
 
   // Reset to default sets quick_reactions.reactions to null.
   await section.getByRole("button", { name: "Reset to default", exact: true }).click();
