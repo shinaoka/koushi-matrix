@@ -164,6 +164,7 @@ export interface AppDomainState {
   room_preferences: RoomPreferencesState;
   locale_profile: LocaleDisplayProfile;
   typography_profile: TypographyDisplayProfile;
+  quick_reactions_profile: QuickReactionsProfile;
   profile: ProfileState;
   space_members: SpaceMembersState;
   space_children: SpaceChildrenState;
@@ -229,6 +230,7 @@ export interface SettingsValues {
   typography: TypographySettings;
   keyboard: KeyboardSettings;
   composer: ComposerSettings;
+  quick_reactions: QuickReactionsSettings;
   notifications: NotificationSettings;
   delivery: NotificationDeliverySettings;
   display: DisplaySettings;
@@ -252,6 +254,7 @@ export interface SettingsPatch {
   typography?: TypographySettings;
   keyboard?: KeyboardSettings;
   composer?: ComposerSettings;
+  quick_reactions?: QuickReactionsSettings;
   notifications?: NotificationSettings;
   delivery?: NotificationDeliverySettings;
   display?: DisplaySettings;
@@ -342,6 +345,15 @@ export type ComposerSendShortcut = "enter" | "modEnter";
 export interface ComposerSettings {
   math_mode: boolean;
   recent_emojis: string[];
+}
+
+export interface QuickReactionsSettings {
+  reactions: string[] | null;
+}
+
+export interface QuickReactionsProfile {
+  reactions: string[];
+  is_customized: boolean;
 }
 
 export type SidebarCategory = "rooms" | "people";

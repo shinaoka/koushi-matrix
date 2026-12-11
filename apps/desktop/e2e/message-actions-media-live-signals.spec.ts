@@ -364,6 +364,7 @@ test("add reaction picker invokes send_reaction with the selected emoji", async 
   await page.evaluate(() => window.__harness.clearInvocations());
 
   await page.getByRole("button", { name: "Add reaction" }).first().click();
+  await page.getByRole("button", { name: "More reactions" }).click();
   await expect(page.getByRole("button", { name: "slightly smiling face" })).toBeVisible();
   await page.getByRole("button", { name: "slightly smiling face" }).click();
 

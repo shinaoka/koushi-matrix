@@ -50,6 +50,9 @@ import {
   useFloatingPlacement
 } from "../floatingLayer";
 import { LazyEmojiPicker } from "../LazyEmojiPicker";
+import { QuickReactionBar } from "../QuickReactionBar";
+import { reactionKeyDisplayText } from "../reactionDisplay";
+export { reactionKeyDisplayText };
 import { Tooltip } from "../Tooltip";
 import { HistoryKeyRecoveryControl } from "../HistoryKeyRecoveryControl";
 import type { HistoryKeyRecoveryState } from "../../domain/types";
@@ -516,7 +519,13 @@ function TimelineItemRowView({
   const isNoticeRow = messageKind === "notice";
   const [isEditing, setEditing] = useState(false);
   const [editDocument, setEditDocument] = useState(() => documentFromText(item.body ?? ""));
-  const [isReactionPickerOpen, setReactionPickerOpen] = useState(false);
+  const [reactionPopoverMode, setReactionPopoverMode] = useState<
+    "closed" | "quick-bar" | "full-picker"
+  >("closed");
+  const [reactionAnchorPoint, setReactionAnchorPoint] = useState<{ x: number; y: number } | null>(
+    null
+  );
+  const isReactionPickerOpen = reactionPopoverMode !== "closed";
   const [isActionMenuOpen, setActionMenuOpen] = useState(false);
   const [isForwardMenuOpen, setForwardMenuOpen] = useState(false);
   const forwardMenuItemRef = useRef<HTMLDivElement>(null);
@@ -674,18 +683,42 @@ function TimelineItemRowView({
     };
   }, [isActionMenuOpen]);
 
-  // Outside-press dismissal is owned by EmojiPicker, which knows its own
-  // floating panel: a row-scoped containment check would read the panel's emoji
-  // buttons as outside presses now that the panel renders in the body layer.
+  // Outside-press dismissal is owned by QuickReactionBar (useOutsidePressDismissal)
+  // and EmojiPicker, which know their own floating panels.
+  const dismissReactionPopover = useCallback(() => {
+    setReactionPopoverMode("closed");
+    setReactionAnchorPoint(null);
+  }, []);
+
   const closeReactionPicker = useCallback(() => {
-    setReactionPickerOpen(false);
+    setReactionPopoverMode("closed");
+    setReactionAnchorPoint(null);
     reactionTriggerRef.current?.focus();
   }, []);
 
-  const toggleReactionPicker = useCallback(() => {
-    setActionMenuOpen(false);
-    setForwardMenuOpen(false);
-    setReactionPickerOpen((current) => !current);
+  const toggleReactionPicker = useCallback(
+    (event: MouseEvent<HTMLButtonElement>) => {
+      setActionMenuOpen(false);
+      setForwardMenuOpen(false);
+      setReactionPopoverMode((current) => {
+        if (current !== "closed") {
+          setReactionAnchorPoint(null);
+          return "closed";
+        }
+        const isPointerClick =
+          event.detail > 0 && (event.clientX !== 0 || event.clientY !== 0);
+        setReactionAnchorPoint(
+          isPointerClick ? { x: event.clientX, y: event.clientY } : null
+        );
+        return "quick-bar";
+      });
+    },
+    []
+  );
+
+  const openFullReactionPicker = useCallback(() => {
+    setReactionAnchorPoint(null);
+    setReactionPopoverMode("full-picker");
   }, []);
 
   const closeActionMenu = useCallback(() => {
@@ -705,7 +738,8 @@ function TimelineItemRowView({
     if (!eventId || isRedacted) {
       return;
     }
-    setReactionPickerOpen(false);
+    setReactionPopoverMode("closed");
+    setReactionAnchorPoint(null);
     setActionMenuOpen(false);
     setForwardMenuOpen(false);
     setEditDocument(item.actions?.editable_document ?? documentFromText(item.body ?? ""));
@@ -805,7 +839,8 @@ function TimelineItemRowView({
     onDownloadMedia(roomId, eventId);
   }, [eventId, onDownloadMedia, roomId]);
   const openActionMenu = useCallback(() => {
-    setReactionPickerOpen(false);
+    setReactionPopoverMode("closed");
+    setReactionAnchorPoint(null);
     setForwardMenuOpen(false);
     setActionMenuOpen((current) => !current);
   }, []);
@@ -1400,7 +1435,24 @@ function TimelineItemRowView({
             </button>
           )}
         </Tooltip>
-        {isReactionPickerOpen ? (
+        {reactionPopoverMode === "quick-bar" ? (
+          <QuickReactionBar
+            anchorRef={reactionTriggerRef}
+            anchorPoint={reactionAnchorPoint}
+            ownReactionKeys={
+              new Set(
+                item.reactions
+                  .filter((reaction) => reaction.reacted_by_me)
+                  .map((reaction) => reaction.key)
+              )
+            }
+            onSelect={submitReaction}
+            onOpenFullPicker={openFullReactionPicker}
+            onClose={closeReactionPicker}
+            onDismiss={dismissReactionPopover}
+          />
+        ) : null}
+        {reactionPopoverMode === "full-picker" ? (
           <LazyEmojiPicker
             anchorRef={reactionTriggerRef}
             align="end"
@@ -2177,9 +2229,6 @@ export function aliasTargetIsActive(target: TimelineAliasTarget): boolean {
   return Boolean(displayLabel && originalDisplayLabel && displayLabel !== originalDisplayLabel);
 }
 
-/** U+FE0F (emoji presentation) and U+FE0E (text presentation) selectors. */
-const EMOJI_VARIATION_SELECTORS = /[\uFE0E\uFE0F]/g;
-
 /** #2111: a hold on a chip opens its sender list after this delay. */
 const REACTION_LONG_PRESS_MS = 500;
 /** A hold that drifts further than this is a scroll or a swipe, not a hold. */
@@ -2197,33 +2246,6 @@ const NOTICE_KEYS_NAMING_THE_SENDER: ReadonlySet<TimelineNoticeI18nKey> = new Se
   "timeline.notice.profileDisplayNameAndAvatarChanged",
   "timeline.notice.profileUpdated"
 ]);
-
-/**
- * Bases the bundled Twemoji COLR font (#1380) carries only in their `*_fe0f`
- * form: its cmap and `unicode-range` omit the bare U+00A9, U+00AE, U+2122 and
- * U+24C2, so the bare code point falls back to the system emoji font.
- */
-const TWEMOJI_FE0F_ONLY_BASES = new Set(["\u00A9", "\u00AE", "\u2122", "\u24C2"]);
-
-/**
- * A reaction key as `--font-emoji` can paint it (#1380). Display only: the key
- * stays verbatim for matching, sending, redacting and the accessible name,
- * because Matrix treats `👍` (U+1F44D) and `👍️` (U+1F44D U+FE0F) as two
- * different reactions.
- *
- * The bundled Twemoji build declares a cmap format-14 subtable for exactly four
- * variation sequences (U+00A9, U+00AE, U+2122 and U+24C2 with U+FE0F). WebKit
- * treats any other `base + U+FE0F` cluster as unsupported by that font and falls
- * back to the next family in the stack for the whole cluster, so the thumb-up
- * that Koushi's own emoji picker sends (517 of its 1,940 entries contain U+FE0F)
- * painted the system artwork next to a bare `👍` pill that painted Twemoji.
- * Dropping the selector selects the glyph the font does have; the four inverted
- * bases get the selector they are missing.
- */
-export function reactionKeyDisplayText(reactionKey: string): string {
-  const base = reactionKey.replace(EMOJI_VARIATION_SELECTORS, "");
-  return TWEMOJI_FE0F_ONLY_BASES.has(base) ? `${base}\uFE0F` : base;
-}
 
 function syntheticDateDividerTimestampMs(
   syntheticId: string | null,

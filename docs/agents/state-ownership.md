@@ -1365,6 +1365,15 @@ normal QA-title mode and cannot change product title semantics.
   composer-send shortcut preferences a React or localStorage source of truth.
   Recent emoji is a Rust-canonical distinct MRU capped at 24; the picker owns only
   open/search/category/focus presentation.
+- Quick reactions (#2013) are Rust-owned app-scoped `SettingsValues.quick_reactions`
+  (persisted in `settings/settings.json` via `AppSettingsValues`, capped at 16
+  canonical tokens of up to 32 characters and redacted in `Debug`). Rust projects
+  the effective list into `domain.quick_reactions_profile`: when uncustomized
+  (`reactions: None`), it takes the account's `composer.recent_emojis` padded
+  with built-in common reactions; when customized, it returns the user's exact
+  ordered list. React renders `quick_reactions_profile` directly in
+  `QuickReactionBar` and `QuickReactionsSection` and dispatches typed
+  `update_settings` patches with `scope: "app"`.
 - Home subsection/DM memory and per-Space local name/icon presentation are
   account-private encrypted `NavigationState`, not general settings. AppActor
   loads the current navigation store before accepting mutation/import, Core

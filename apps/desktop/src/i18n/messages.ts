@@ -918,6 +918,22 @@ export type MessageId =
   | "settings.emojiPickerSize"
   | "settings.emojiPickerSizeDefault"
   | "settings.emojiPickerSizeReset"
+  | "settings.quickReactions"
+  | "settings.quickReactionsDescription"
+  | "settings.quickReactionsStatusDefault"
+  | "settings.quickReactionsStatusCustom"
+  | "settings.quickReactionsReset"
+  | "settings.quickReactionsEmpty"
+  | "settings.quickReactionsAddInput"
+  | "settings.quickReactionsPlaceholder"
+  | "settings.quickReactionsAdd"
+  | "settings.quickReactionsPickEmoji"
+  | "settings.quickReactionsMoveUp"
+  | "settings.quickReactionsMoveDown"
+  | "settings.quickReactionsRemove"
+  | "settings.quickReactionsDuplicate"
+  | "settings.quickReactionsLimitReached"
+  | "settings.quickReactionsSaveFailed"
   | "settings.fontInter"
   | "settings.fontSystem"
   | "settings.general"
@@ -1920,6 +1936,9 @@ export type MessageId =
   | "timeline.presenceOffline"
   | "timeline.presenceOnline"
   | "timeline.addReaction"
+  | "timeline.quickReactions"
+  | "timeline.quickReactWith"
+  | "timeline.moreReactions"
   | "timeline.reactionSummary"
   | "timeline.reactionPicker"
   | "timeline.reactionOption"
@@ -3376,6 +3395,22 @@ const en: Catalog = {
   "settings.emojiPickerSize": "Emoji picker size",
   "settings.emojiPickerSizeDefault": "Default",
   "settings.emojiPickerSizeReset": "Reset to default",
+  "settings.quickReactions": "Quick reactions",
+  "settings.quickReactionsDescription": "Reactions shown when clicking React on a message. Defaults to your frequently used emoji until customized.",
+  "settings.quickReactionsStatusDefault": "Using frequently used emoji",
+  "settings.quickReactionsStatusCustom": "Custom list",
+  "settings.quickReactionsReset": "Reset to default",
+  "settings.quickReactionsEmpty": "No quick reactions — only the full picker button will appear.",
+  "settings.quickReactionsAddInput": "Add quick reaction",
+  "settings.quickReactionsPlaceholder": "Emoji or custom text (e.g. LGTM)",
+  "settings.quickReactionsAdd": "Add",
+  "settings.quickReactionsPickEmoji": "Pick emoji",
+  "settings.quickReactionsMoveUp": "Move {reaction} up",
+  "settings.quickReactionsMoveDown": "Move {reaction} down",
+  "settings.quickReactionsRemove": "Remove {reaction}",
+  "settings.quickReactionsDuplicate": "Already in the quick-reaction list.",
+  "settings.quickReactionsLimitReached": "Up to {max} quick reactions are allowed.",
+  "settings.quickReactionsSaveFailed": "Could not save quick reactions.",
   "settings.fontInter": "Inter",
   "settings.fontSystem": "System",
   "settings.general": "General",
@@ -4526,6 +4561,9 @@ const en: Catalog = {
   "timeline.presenceOffline": "Offline",
   "timeline.presenceOnline": "Online",
   "timeline.addReaction": "Add reaction",
+  "timeline.quickReactions": "Quick reactions",
+  "timeline.quickReactWith": "React with {reaction}",
+  "timeline.moreReactions": "More reactions",
   "timeline.reactionSummary": "Reaction {key}, count {count}",
   "timeline.reactionPicker": "Choose reaction",
   "timeline.reactionOption": "React with {emoji}",
@@ -5877,6 +5915,22 @@ const ja: Catalog = {
   "settings.emojiPickerSize": "絵文字ピッカーのサイズ",
   "settings.emojiPickerSizeDefault": "既定",
   "settings.emojiPickerSizeReset": "既定に戻す",
+  "settings.quickReactions": "クイックリアクション",
+  "settings.quickReactionsDescription": "メッセージのリアクションをクリックしたときに表示されます。カスタマイズするまではよく使う絵文字が使われます。",
+  "settings.quickReactionsStatusDefault": "よく使う絵文字を使用中",
+  "settings.quickReactionsStatusCustom": "カスタムリスト",
+  "settings.quickReactionsReset": "既定に戻す",
+  "settings.quickReactionsEmpty": "クイックリアクションはありません。絵文字ピッカーボタンのみ表示されます。",
+  "settings.quickReactionsAddInput": "クイックリアクションを追加",
+  "settings.quickReactionsPlaceholder": "絵文字またはカスタムテキスト（例: LGTM）",
+  "settings.quickReactionsAdd": "追加",
+  "settings.quickReactionsPickEmoji": "絵文字を選択",
+  "settings.quickReactionsMoveUp": "{reaction}を上に移動",
+  "settings.quickReactionsMoveDown": "{reaction}を下に移動",
+  "settings.quickReactionsRemove": "{reaction}を削除",
+  "settings.quickReactionsDuplicate": "すでにクイックリアクションリストに含まれています。",
+  "settings.quickReactionsLimitReached": "クイックリアクションは最大{max}個まで登録できます。",
+  "settings.quickReactionsSaveFailed": "クイックリアクションを保存できませんでした。",
   "settings.fontSystem": "システム",
   "settings.general": "一般",
   "settings.homeserver": "ホームサーバー",
@@ -7016,6 +7070,9 @@ const ja: Catalog = {
   "timeline.presenceOffline": "オフライン",
   "timeline.presenceOnline": "オンライン",
   "timeline.addReaction": "リアクションを追加",
+  "timeline.quickReactions": "クイックリアクション",
+  "timeline.quickReactWith": "{reaction}でリアクション",
+  "timeline.moreReactions": "その他のリアクション",
   "timeline.reactionSummary": "リアクション {key}、{count} 件",
   "timeline.reactionPicker": "リアクションを選択",
   "timeline.reactionOption": "{emoji}でリアクション",

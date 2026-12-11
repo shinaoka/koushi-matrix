@@ -917,6 +917,7 @@ test("bundled emoji font paints picker cells and reaction keys in the form it ca
   const row = page.locator('[data-event-id="$emoji-font:example.invalid"]');
   await row.hover();
   await row.getByRole("button", { name: t("timeline.addReaction") }).click();
+  await page.getByRole("button", { name: t("timeline.moreReactions") }).click();
   const picker = page.getByRole("dialog", { name: t("composer.emoji") });
   await picker.getByRole("searchbox").fill("thumbs up");
   const cell = picker.locator('.emoji-picker-item[title="thumbs up"]');

@@ -24,16 +24,16 @@ use koushi_state::{
     LiveSignalsState, LocalEncryptionState, LocalUserAliasUpdateState, LocaleDisplayProfile,
     MentionCandidatesState, NativeAttentionCapabilities, NativeAttentionState, NavigationState,
     OwnProfile, PresenceKind, ProfileState, ProfileUpdateState, ProvisionalPhase, QrLoginState,
-    RoomInteractionState, RoomListProjection, RoomLiveSignals, RoomManagementState,
-    RoomNotificationSettings, RoomPreferencesState, RoomSummary, ScheduledSendsListState,
-    SearchCrawlerLastActive, SearchCrawlerRoomState, SearchCrawlerState, SearchMatchField,
-    SearchMatchKind, SearchResult, SearchScope, SearchState, SecureBackupGateState,
-    SessionLockReason, SessionState, SettingsState, SidebarModel, SoftLogoutReauthState,
-    SpaceChildrenState, SpaceMembersState, SpaceSummary, StagedUploadItem, SyncState,
-    ThreadAttentionState, ThreadPaneState, ThreadsListState, TimelinePaneState,
+    QuickReactionsProfile, RoomInteractionState, RoomListProjection, RoomLiveSignals,
+    RoomManagementState, RoomNotificationSettings, RoomPreferencesState, RoomSummary,
+    ScheduledSendsListState, SearchCrawlerLastActive, SearchCrawlerRoomState, SearchCrawlerState,
+    SearchMatchField, SearchMatchKind, SearchResult, SearchScope, SearchState,
+    SecureBackupGateState, SessionLockReason, SessionState, SettingsState, SidebarModel,
+    SoftLogoutReauthState, SpaceChildrenState, SpaceMembersState, SpaceSummary, StagedUploadItem,
+    SyncState, ThreadAttentionState, ThreadPaneState, ThreadsListState, TimelinePaneState,
     TypographyDisplayProfile, UserProfile, VerificationGateRejectReason, VerificationGateState,
     VerificationMethod, native_attention_capabilities_for_platform, resolve_locale_display_profile,
-    resolve_typography_display_profile,
+    resolve_quick_reactions_profile, resolve_typography_display_profile,
 };
 use serde::{Deserialize, Serialize};
 
@@ -308,6 +308,8 @@ pub struct FrontendDomainStateChangedSlices {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub typography_profile: Option<TypographyDisplayProfile>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub quick_reactions_profile: Option<QuickReactionsProfile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<ProfileState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile_own: Option<OwnProfile>,
@@ -424,6 +426,7 @@ impl FrontendDomainStateChangedSlices {
             && self.room_preferences.is_none()
             && self.locale_profile.is_none()
             && self.typography_profile.is_none()
+            && self.quick_reactions_profile.is_none()
             && self.profile.is_none()
             && self.profile_own.is_none()
             && self.profile_users_by_id.is_none()
@@ -548,6 +551,8 @@ impl From<StateDelta> for FrontendDesktopSnapshotDelta {
                 &settings.values.typography,
                 platform,
             ));
+            domain.quick_reactions_profile =
+                Some(resolve_quick_reactions_profile(&settings.values));
             domain.settings = Some(settings);
         }
         domain.link_preview_settings = changed.link_preview_settings;
@@ -679,6 +684,7 @@ pub struct FrontendDomainState {
     pub room_preferences: RoomPreferencesState,
     pub locale_profile: LocaleDisplayProfile,
     pub typography_profile: TypographyDisplayProfile,
+    pub quick_reactions_profile: QuickReactionsProfile,
     pub profile: ProfileState,
     pub space_children: SpaceChildrenState,
     pub space_members: SpaceMembersState,
@@ -733,6 +739,7 @@ fn frontend_app_state_for_platform(state: AppState, platform: DisplayPlatform) -
     let locale_profile = resolve_locale_display_profile(&state.settings.values.locale, platform);
     let typography_profile =
         resolve_typography_display_profile(&state.settings.values.typography, platform);
+    let quick_reactions_profile = resolve_quick_reactions_profile(&state.settings.values);
     let conversation_access = state.conversation_access();
     let mut native_attention = state.native_attention;
     if native_attention.summary.capabilities == NativeAttentionCapabilities::default() {
@@ -764,6 +771,7 @@ fn frontend_app_state_for_platform(state: AppState, platform: DisplayPlatform) -
             room_preferences: state.room_preferences,
             locale_profile,
             typography_profile,
+            quick_reactions_profile,
             profile: state.profile,
             space_children: state.space_children,
             space_members: state.space_members,

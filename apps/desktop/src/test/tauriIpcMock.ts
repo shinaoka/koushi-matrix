@@ -362,6 +362,7 @@ export function defaultSnapshotResponse() {
           typography: { font: "system", emoji: "system" },
           keyboard: { composer_send_shortcut: "enter" },
           composer: { math_mode: true, recent_emojis: [] },
+          quick_reactions: { reactions: null },
           notifications: {
             desktop_notifications: true,
             sound: true,
@@ -424,6 +425,10 @@ export function defaultSnapshotResponse() {
         platform: "linux",
         font_asset: "systemFallback",
         emoji_asset: "systemFallback"
+      },
+      quick_reactions_profile: {
+        reactions: ["\u{1F44D}\uFE0F", "\u2705\uFE0F", "\u{1F602}", "\u2764\uFE0F", "\u{1F389}", "\u{1F440}"],
+        is_customized: false
       },
       profile: {
         own: { display_name: null, avatar: null },
@@ -600,7 +605,7 @@ export function defaultSnapshotResponse() {
     "auth", "account_management_url", "account_management", "account_management_capabilities",
     "account_notifications", "contact_security", "sender_device_advisories",
     "soft_logout_reauth", "qr_login", "settings", "link_preview_settings", "room_preferences",
-    "locale_profile", "typography_profile", "profile", "space_members", "sync", "spaces", "rooms",
+    "locale_profile", "typography_profile", "quick_reactions_profile", "profile", "space_members", "sync", "spaces", "rooms",
     "invites", "invite_workflow", "room_notification_settings", "room_interactions", "directory",
     "room_management", "mention_candidates", "activity", "thread_attention", "search", "search_crawler",
     "live_signals", "e2ee_trust", "local_encryption", "native_attention", "cjk_text_policy"

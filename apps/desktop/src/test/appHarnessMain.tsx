@@ -302,6 +302,7 @@ function readySnapshot(
           room_preferences: { rooms: {} },
           locale_profile: defaultLocaleDisplayProfile(),
           typography_profile: defaultTypographyDisplayProfile(),
+          quick_reactions_profile: defaultQuickReactionsProfile(),
           profile: { own: { display_name: "Harness User", avatar: null }, users: {}, room_users: {}, local_aliases: {}, local_alias_update: { kind: "idle" }, ignored_user_ids: [], ignored_user_update: { kind: "idle" }, update: { kind: "idle" } },
           space_children: {
             selected_space_id: null,
@@ -387,6 +388,7 @@ function defaultSettingsState(): DesktopSnapshot["state"]["domain"]["settings"] 
       typography: { font: "system", emoji: "system" },
       keyboard: { composer_send_shortcut: "enter" },
       composer: { math_mode: true, recent_emojis: [] },
+      quick_reactions: { reactions: null },
       notifications: {
         desktop_notifications: true,
         sound: true,
@@ -559,6 +561,7 @@ function applySettingsPatch(
     typography: patch.typography ?? values.typography,
     keyboard: patch.keyboard ?? values.keyboard,
     composer: patch.composer ?? values.composer,
+    quick_reactions: patch.quick_reactions ?? values.quick_reactions,
     notifications: patch.notifications ?? values.notifications,
     delivery: patch.delivery ?? values.delivery,
     display: patch.display ?? values.display,
@@ -624,6 +627,46 @@ function defaultNotificationDeliveryPresets(): DesktopSnapshot["state"]["domain"
 
 function defaultTypographyDisplayProfile(): DesktopSnapshot["state"]["domain"]["typography_profile"] {
   return resolveTypographyDisplayProfile({ font: "system", emoji: "system" });
+}
+
+const DEFAULT_QUICK_REACTIONS = [
+  "\u{1F44D}\uFE0F",
+  "\u2705\uFE0F",
+  "\u{1F602}",
+  "\u2764\uFE0F",
+  "\u{1F389}",
+  "\u{1F440}"
+];
+
+function defaultQuickReactionsProfile(): DesktopSnapshot["state"]["domain"]["quick_reactions_profile"] {
+  return {
+    reactions: [...DEFAULT_QUICK_REACTIONS],
+    is_customized: false
+  };
+}
+
+function resolveQuickReactionsProfile(
+  values: DesktopSnapshot["state"]["domain"]["settings"]["values"]
+): DesktopSnapshot["state"]["domain"]["quick_reactions_profile"] {
+  if (values.quick_reactions.reactions !== null) {
+    return {
+      reactions: [...values.quick_reactions.reactions],
+      is_customized: true
+    };
+  }
+  const reactions: string[] = [];
+  for (const emoji of values.composer.recent_emojis) {
+    if (reactions.length === DEFAULT_QUICK_REACTIONS.length) break;
+    if (!reactions.includes(emoji)) reactions.push(emoji);
+  }
+  const stripVs = (value: string) => value.replace(/[\uFE0E\uFE0F]/g, "");
+  for (const fallback of DEFAULT_QUICK_REACTIONS) {
+    if (reactions.length === DEFAULT_QUICK_REACTIONS.length) break;
+    if (!reactions.some((existing) => stripVs(existing) === stripVs(fallback))) {
+      reactions.push(fallback);
+    }
+  }
+  return { reactions, is_customized: false };
 }
 
 function resolveTypographyDisplayProfile(
@@ -2090,7 +2133,8 @@ mock.setCommandResponse("update_settings", ({ patch }: { patch: SettingsPatch })
           )
         },
         locale_profile: resolveLocaleDisplayProfile(values.locale),
-        typography_profile: resolveTypographyDisplayProfile(values.typography)
+        typography_profile: resolveTypographyDisplayProfile(values.typography),
+        quick_reactions_profile: resolveQuickReactionsProfile(values)
       }
     }
   });

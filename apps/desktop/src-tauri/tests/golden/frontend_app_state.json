@@ -871,6 +871,13 @@
       "qr_login": {
         "kind": "idle"
       },
+      "quick_reactions_profile": {
+        "is_customized": true,
+        "reactions": [
+          "👍️",
+          "LGTM"
+        ]
+      },
       "room_interactions": {
         "!room:example.invalid": {
           "pin_operation": {
@@ -1288,6 +1295,12 @@
             "send_read_receipts": true,
             "send_typing_notifications": true,
             "sound": true
+          },
+          "quick_reactions": {
+            "reactions": [
+              "👍️",
+              "LGTM"
+            ]
           },
           "room_list_sort": {
             "kind": "recentFirst"

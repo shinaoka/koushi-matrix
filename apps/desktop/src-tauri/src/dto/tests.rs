@@ -1133,6 +1133,37 @@ fn frontend_snapshot_typography_profile_follows_rust_owned_typography_settings()
 }
 
 #[test]
+fn frontend_snapshot_quick_reactions_profile_follows_rust_owned_settings() {
+    let mut state = booted_app_state();
+    state.settings.values.composer.recent_emojis =
+        vec!["\u{1f680}".to_owned(), "\u{1f525}".to_owned()];
+
+    let default_value = serde_json::to_value(FrontendDesktopSnapshot::from(state.clone()))
+        .expect("default snapshot should serialize");
+    assert_eq!(
+        default_value["state"]["domain"]["quick_reactions_profile"]["is_customized"],
+        json!(false)
+    );
+    assert_eq!(
+        default_value["state"]["domain"]["quick_reactions_profile"]["reactions"][0],
+        json!("\u{1f680}")
+    );
+    assert_eq!(
+        default_value["state"]["domain"]["quick_reactions_profile"]["reactions"][1],
+        json!("\u{1f525}")
+    );
+
+    state.settings.values.quick_reactions.reactions =
+        Some(vec!["LGTM".to_owned(), "+1".to_owned()]);
+    let custom_value = serde_json::to_value(FrontendDesktopSnapshot::from(state))
+        .expect("custom snapshot should serialize");
+    assert_eq!(
+        custom_value["state"]["domain"]["quick_reactions_profile"],
+        json!({ "reactions": ["LGTM", "+1"], "is_customized": true })
+    );
+}
+
+#[test]
 fn frontend_snapshot_serializes_verification_gate() {
     let state = AppState {
         session: SessionState::AwaitingVerification {
@@ -1531,6 +1562,8 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
         .sign_out_other_sessions = koushi_state::OtherSessionsSignOutCapability::Enabled {
         auth: koushi_state::OtherSessionsSignOutAuth::NoPassword,
     };
+    state.settings.values.quick_reactions.reactions =
+        Some(vec!["\u{1f44d}\u{fe0f}".to_owned(), "LGTM".to_owned()]);
     state.current_session_status = koushi_state::CurrentSessionStatusState::Ready {
         request_id: 369,
         details: koushi_state::CurrentSessionStatusDetails::new(

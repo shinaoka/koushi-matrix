@@ -26,7 +26,9 @@ fn default_quick_reactions_use_recent_emojis_then_fallback_until_customized() {
     assert_eq!(with_recent.reactions.len(), DEFAULT_QUICK_REACTIONS.len());
     assert_eq!(&with_recent.reactions[..3], ["🚀", "👍", "🔥"]);
     assert!(
-        !with_recent.reactions[3..].iter().any(|item| item == "👍\u{fe0f}"),
+        !with_recent.reactions[3..]
+            .iter()
+            .any(|item| item == "👍\u{fe0f}"),
         "fallback thumbs-up should not duplicate recent bare thumbs-up: {:?}",
         with_recent.reactions
     );

@@ -867,6 +867,9 @@ fn settings_patch_field_names(patch: &SettingsPatch) -> Vec<&'static str> {
     if patch.composer.is_some() {
         fields.push("composer");
     }
+    if patch.quick_reactions.is_some() {
+        fields.push("quick_reactions");
+    }
     if patch.notifications.is_some() {
         fields.push("notifications");
     }
