@@ -2457,6 +2457,15 @@ impl fmt::Debug for AppAction {
     }
 }
 
+/// Normalize an optional user-chosen device display name: trim surrounding
+/// whitespace and treat empty/blank strings as unset (`None`) so callers fall
+/// back to the platform default (#2158).
+pub fn normalize_device_display_name(name: Option<&str>) -> Option<String> {
+    name.map(str::trim)
+        .filter(|trimmed| !trimmed.is_empty())
+        .map(str::to_owned)
+}
+
 #[derive(Clone, Eq, PartialEq)]
 pub struct LoginRequest {
     pub homeserver: String,

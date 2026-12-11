@@ -3287,6 +3287,7 @@ impl AccountActor {
                 } => {
                     self.pending_oidc_login = Some(PendingOidcAttempt {
                         start_request_id,
+                        device_display_name: None,
                         flow: PendingOidcFlow::Synthetic { homeserver },
                     });
                     self.oidc_completion_override = Some(session);
@@ -3298,6 +3299,7 @@ impl AccountActor {
                 } => {
                     self.pending_oidc_login = Some(PendingOidcAttempt {
                         start_request_id,
+                        device_display_name: None,
                         flow: PendingOidcFlow::Synthetic { homeserver },
                     });
                 }
@@ -3723,9 +3725,15 @@ impl AccountActor {
                 request_id,
                 homeserver,
                 method,
-                device_display_name: _,
+                device_display_name,
             } => {
-                Box::pin(self.handle_start_oidc_login(request_id, homeserver, method)).await;
+                Box::pin(self.handle_start_oidc_login(
+                    request_id,
+                    homeserver,
+                    method,
+                    device_display_name,
+                ))
+                .await;
             }
             AccountCommand::CancelOidcLogin { .. } => {
                 self.handle_cancel_oidc_login();

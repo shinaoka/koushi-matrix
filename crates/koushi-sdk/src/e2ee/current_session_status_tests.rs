@@ -17,7 +17,7 @@ use super::{
     CurrentDeviceTrustState, CurrentSessionBackupState, MatrixClientSession,
     MatrixCurrentSessionInspectionError, MatrixDeviceNameOutcome, OwnIdentityVerification,
     SessionInfo, classify_current_session_backup, classify_own_identity_verification,
-    ensure_device_display_name,
+    ensure_device_display_name, set_device_display_name,
 };
 
 async fn session(server: &MatrixMockServer) -> MatrixClientSession {
@@ -283,6 +283,48 @@ async fn oauth_device_name_preserves_existing_name_and_maps_failures_coarsely() 
     let outcome = ensure_device_display_name(&failed_session, "Koushi on Linux").await;
     assert_eq!(outcome, MatrixDeviceNameOutcome::RenameFailed);
     assert!(!format!("{outcome:?}").contains("private raw failure"));
+}
+
+#[tokio::test]
+async fn set_device_display_name_updates_server_default_and_skips_matching_name() {
+    let default_server = MatrixMockServer::new().await;
+    let default_session = session(&default_server).await;
+    let _devices = mount_device(&default_server, &default_session, Some("Koushi")).await;
+    let client = default_session.client();
+    let device_id = client.device_id().expect("mock device id");
+    let _rename = Mock::given(method("PUT"))
+        .and(path(format!("/_matrix/client/v3/devices/{device_id}")))
+        .and(body_json(json!({ "display_name": "swarm:host-a:bot" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount_as_scoped(default_server.server())
+        .await;
+
+    assert_eq!(
+        set_device_display_name(&default_session, "swarm:host-a:bot").await,
+        MatrixDeviceNameOutcome::Renamed
+    );
+
+    let matching_server = MatrixMockServer::new().await;
+    let matching_session = session(&matching_server).await;
+    let _devices = mount_device(
+        &matching_server,
+        &matching_session,
+        Some("swarm:host-a:bot"),
+    )
+    .await;
+    assert_eq!(
+        set_device_display_name(&matching_session, "swarm:host-a:bot").await,
+        MatrixDeviceNameOutcome::Present
+    );
+    assert!(
+        matching_server
+            .received_requests()
+            .await
+            .expect("request history")
+            .iter()
+            .all(|request| request.method.as_str() != "PUT")
+    );
 }
 
 #[test]

@@ -939,8 +939,10 @@ async fn login_with_password_on_store(
     if let Some(device_id) = requested_device_id {
         login = login.device_id(device_id);
     }
-    if let Some(device_display_name) = request.device_display_name.as_deref() {
-        login = login.initial_device_display_name(device_display_name);
+    if let Some(device_display_name) =
+        koushi_state::normalize_device_display_name(request.device_display_name.as_deref())
+    {
+        login = login.initial_device_display_name(&device_display_name);
     }
     // #2226: the SDK's login builder retries by default. A rate-limited
     // refusal (`M_LIMIT_EXCEEDED` with `retry_after_ms`) would then sleep

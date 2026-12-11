@@ -379,6 +379,25 @@ pub async fn ensure_device_display_name(
     session: &MatrixClientSession,
     display_name: &str,
 ) -> MatrixDeviceNameOutcome {
+    sync_device_display_name(session, display_name, false).await
+}
+
+/// Apply a user-chosen device display name right after sign-in (#2158).
+/// Unlike [`ensure_device_display_name`], this updates the device even when
+/// the server assigned a default name during login, and skips the rename
+/// request only when the server already reports the exact chosen name.
+pub async fn set_device_display_name(
+    session: &MatrixClientSession,
+    display_name: &str,
+) -> MatrixDeviceNameOutcome {
+    sync_device_display_name(session, display_name, true).await
+}
+
+async fn sync_device_display_name(
+    session: &MatrixClientSession,
+    display_name: &str,
+    overwrite_existing: bool,
+) -> MatrixDeviceNameOutcome {
     let response = match session.client().devices().await {
         Ok(response) => response,
         Err(_) => return MatrixDeviceNameOutcome::InspectionFailed,
@@ -390,11 +409,15 @@ pub async fn ensure_device_display_name(
     else {
         return MatrixDeviceNameOutcome::CurrentDeviceMissing;
     };
-    if current_device
-        .display_name
-        .as_deref()
-        .is_some_and(|name| !name.trim().is_empty())
-    {
+    let already_satisfied = if overwrite_existing {
+        current_device.display_name.as_deref().map(str::trim) == Some(display_name.trim())
+    } else {
+        current_device
+            .display_name
+            .as_deref()
+            .is_some_and(|name| !name.trim().is_empty())
+    };
+    if already_satisfied {
         return MatrixDeviceNameOutcome::Present;
     }
 

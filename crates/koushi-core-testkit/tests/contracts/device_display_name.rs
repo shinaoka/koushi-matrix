@@ -18,9 +18,7 @@ use std::{
 use koushi_core::runtime::{CoreConnection, CoreRuntime};
 use koushi_core::{AccountCommand, CoreCommand, CoreEvent};
 use koushi_protocol::event::AccountEvent;
-use koushi_state::{
-    AuthSecret, DelegatedAuthMethod, DisplayPlatform, LoginRequest, SessionState,
-};
+use koushi_state::{AuthSecret, DelegatedAuthMethod, DisplayPlatform, LoginRequest, SessionState};
 use support::oauth_fixture::{OAUTH_USER_ID, OauthFixture};
 
 const PASSWORD_USER_ID: &str = "@fixture-device-name:example.invalid";
@@ -64,7 +62,11 @@ impl PasswordDeviceFixture {
                     let Some(request) = read_http_request(&mut stream) else {
                         return;
                     };
-                    let mut first_line = request.lines().next().unwrap_or_default().split_whitespace();
+                    let mut first_line = request
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .split_whitespace();
                     let method = first_line.next().unwrap_or_default();
                     let target = first_line.next().unwrap_or_default();
                     let path = target.split('?').next().unwrap_or(target);
@@ -77,8 +79,8 @@ impl PasswordDeviceFixture {
                         r#"{"versions":["v1.7"],"unstable_features":{"org.matrix.simplified_msc3575":true}}"#
                             .to_owned()
                     } else if method == "POST" && path == "/_matrix/client/v3/login" {
-                        let parsed = serde_json::from_str::<serde_json::Value>(req_body)
-                            .unwrap_or_default();
+                        let parsed =
+                            serde_json::from_str::<serde_json::Value>(req_body).unwrap_or_default();
                         let requested_name = parsed
                             .get("initial_device_display_name")
                             .and_then(|value| value.as_str())
@@ -103,8 +105,14 @@ impl PasswordDeviceFixture {
                         })
                         .to_string()
                     } else if method == "GET" && path == "/_matrix/client/v3/devices" {
-                        let id = device_writer.lock().unwrap_or_else(|p| p.into_inner()).clone();
-                        let name = name_writer.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                        let id = device_writer
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .clone();
+                        let name = name_writer
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .clone();
                         serde_json::json!({
                             "devices": [{
                                 "device_id": id,
@@ -116,8 +124,8 @@ impl PasswordDeviceFixture {
                         let id = path
                             .trim_start_matches("/_matrix/client/v3/devices/")
                             .to_owned();
-                        let parsed = serde_json::from_str::<serde_json::Value>(req_body)
-                            .unwrap_or_default();
+                        let parsed =
+                            serde_json::from_str::<serde_json::Value>(req_body).unwrap_or_default();
                         let name = parsed["display_name"]
                             .as_str()
                             .unwrap_or_default()
@@ -267,11 +275,8 @@ async fn complete_oidc_with_device_name(
 ) -> String {
     let data_dir = tempfile::tempdir().expect("data dir");
     let cred_dir = tempfile::tempdir().expect("cred dir");
-    let (core, mut connection) = start_verified_runtime(
-        data_dir.path().to_path_buf(),
-        cred_dir.path().to_path_buf(),
-    )
-    .await;
+    let (core, mut connection) =
+        start_verified_runtime(data_dir.path().to_path_buf(), cred_dir.path().to_path_buf()).await;
 
     let start_request_id = connection.next_request_id();
     connection
@@ -332,11 +337,9 @@ fn password_sign_in_with_chosen_device_display_name_shows_in_devices() {
         let fixture = PasswordDeviceFixture::start();
         let data_dir = tempfile::tempdir().expect("data dir");
         let cred_dir = tempfile::tempdir().expect("cred dir");
-        let (core, mut connection) = start_verified_runtime(
-            data_dir.path().to_path_buf(),
-            cred_dir.path().to_path_buf(),
-        )
-        .await;
+        let (core, mut connection) =
+            start_verified_runtime(data_dir.path().to_path_buf(), cred_dir.path().to_path_buf())
+                .await;
 
         let request_id = connection.next_request_id();
         connection
@@ -346,7 +349,7 @@ fn password_sign_in_with_chosen_device_display_name_shows_in_devices() {
                     homeserver: fixture.homeserver.clone(),
                     username: "fixture-device-name".to_owned(),
                     password: AuthSecret::new("synthetic-password"),
-                    device_display_name: Some("  swarm:evo:bot  ".to_owned()),
+                    device_display_name: Some("  swarm:host-a:bot  ".to_owned()),
                 },
                 platform: DisplayPlatform::Linux,
             }))
@@ -360,13 +363,13 @@ fn password_sign_in_with_chosen_device_display_name_shows_in_devices() {
         let initial_names = fixture.initial_names.lock().unwrap().clone();
         assert_eq!(
             initial_names,
-            vec![Some("swarm:evo:bot".to_owned())],
+            vec![Some("swarm:host-a:bot".to_owned())],
             "password login must send trimmed initial_device_display_name"
         );
         let devices = fixture.get_devices();
         assert_eq!(
             device_display_name_from_devices_json(&devices, &device_id).as_deref(),
-            Some("swarm:evo:bot"),
+            Some("swarm:host-a:bot"),
             "GET /_matrix/client/v3/devices must report the chosen device display name"
         );
         assert!(
@@ -435,7 +438,7 @@ fn oidc_sign_in_with_chosen_device_display_name_shows_in_devices() {
             let fixture = OauthFixture::start_with_initial_device_display_name(initial_server_name);
             let device_id = complete_oidc_with_device_name(
                 &fixture,
-                Some("  swarm:evo:oidc  "),
+                Some("  swarm:host-a:oidc  "),
                 DisplayPlatform::Linux,
             )
             .await;
@@ -443,7 +446,7 @@ fn oidc_sign_in_with_chosen_device_display_name_shows_in_devices() {
             let devices = fixture.get_devices();
             assert_eq!(
                 device_display_name_from_devices_json(&devices, &device_id).as_deref(),
-                Some("swarm:evo:oidc"),
+                Some("swarm:host-a:oidc"),
                 "GET /_matrix/client/v3/devices must report the chosen name for initial={initial_server_name:?}"
             );
         }
