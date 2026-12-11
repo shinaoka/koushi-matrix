@@ -27,6 +27,7 @@ mod focused_context_state;
 mod frontend_preferences;
 mod history_export_state;
 mod history_key_recovery_state;
+mod image_packs_state;
 mod invite_state;
 mod invite_workflow_state;
 mod issue_1105_login_resolution_audit;

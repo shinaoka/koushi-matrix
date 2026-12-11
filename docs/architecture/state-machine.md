@@ -8313,3 +8313,112 @@ stateDiagram-v2
   every `List` / `Save` / `Unsave` or skip session hydration. Content that is
   not an object, or whose `items` is missing or not an array, reads as empty.
   Unknown fields are ignored on read and never written back.
+
+## Image Packs And Stickers (#52)
+
+Custom emoji and sticker image packs follow MSC2545 (`im.ponies.user_emotes`
+in private global `account_data` for the account-level pack, and `m.image_pack`
+room state events keyed by `state_key` for per-room packs, with read-only
+fallback to legacy `im.ponies.room_emotes` room state events). Packs, images,
+shortcodes, thumbnails, and resolution precedence are Rust-owned in
+`AppState.image_packs` (`ImagePacksState`).
+
+### Load lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Loaded: ImagePacksHydrated [Ready]
+    Idle --> Loaded: ImagePackMutationSucceeded or ImagePackMutationFailed(Some(reconciled))
+    Idle --> Loading: ImagePacksLoadRequested(request_id) [Ready]
+    Loaded --> Loaded: ImagePacksHydrated [Ready]
+    Loaded --> Loaded: ImagePackMutationSucceeded or ImagePackMutationFailed(Some(reconciled))
+    Loaded --> Loading: ImagePacksLoadRequested(request_id) [Ready]
+    Failed --> Loaded: ImagePacksHydrated [Ready]
+    Failed --> Loaded: ImagePackMutationSucceeded or ImagePackMutationFailed(Some(reconciled))
+    Failed --> Loading: ImagePacksLoadRequested(request_id) [Ready]
+    Loading --> Loading: ImagePacksLoadRequested(newer_request_id) [Ready]
+    Loading --> Loading: ImagePacksHydrated ignored while Loading
+    Loading --> Loading: ImagePackMutationSucceeded or ImagePackMutationFailed(Some(reconciled)) preserves Loading
+    Loading --> Loading: stale ImagePacksLoaded or ImagePacksLoadFailed ignored
+    Loading --> Loaded: ImagePacksLoaded(matching request_id) [Ready]
+    Loading --> Failed: ImagePacksLoadFailed(matching request_id) [preserves last packs]
+    Idle --> Idle: LogoutRequested / clear_session_views
+    Loading --> Idle: LogoutRequested / clear_session_views
+    Loaded --> Idle: LogoutRequested / clear_session_views
+    Failed --> Idle: LogoutRequested / clear_session_views
+```
+
+### Pack mutation lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Working: ImagePackMutationRequested [Ready]
+    Succeeded --> Working: ImagePackMutationRequested [Ready]
+    Failed --> Working: ImagePackMutationRequested [Ready]
+    Working --> Working: newer ImagePackMutationRequested [Ready]
+    Working --> Working: stale, duplicate, or wrong-operation Succeeded/Failed ignored (not pending)
+    Working --> Working: superseded pending Succeeded/Failed reconciles scope, operation unchanged
+    Failed --> Failed: superseded pending Succeeded/Failed reconciles scope, operation unchanged
+    Working --> Succeeded: ImagePackMutationSucceeded(matching request_id + operation) [Ready]
+    Working --> Failed: ImagePackMutationFailed(matching request_id + operation) [optional server reconcile]
+    Idle --> Idle: LogoutRequested / clear_session_views
+    Working --> Idle: LogoutRequested / clear_session_views
+    Succeeded --> Idle: LogoutRequested / clear_session_views
+    Failed --> Idle: LogoutRequested / clear_session_views
+```
+
+- **Session guard:** `ImagePacksHydrated`, `ImagePacksLoadRequested`,
+  `ImagePacksLoaded`, `ImagePackRoomUpdated`, `ImagePackMutationRequested`,
+  `ImagePackMutationSucceeded`, `ImagePackThumbnailRequested`, and
+  `ImagePackThumbnailUpdated` require a `Ready` session.
+  `AccountCommand::ImagePacks` is gated on a `Ready` session in
+  `command_policy` and `TimelineCommand::SendSticker` requires both a `Ready`
+  session and send admission (`requires_send_admission`). Logout and
+  `clear_session_views` reset `AppState.image_packs` to
+  `ImagePacksState::default()` and emit `UiEvent::ImagePacksChanged` if
+  non-default.
+- **Validation & canonicalization:** Shortcodes are normalized by trimming and
+  stripping one optional leading/trailing `:` and must match `1..=64` ASCII
+  `[A-Za-z0-9_+-]` characters. Image URLs must be valid `mxc://server/media_id`
+  URIs. Room pack scopes require a valid room ID (`!` prefix, no whitespace or
+  control characters). Pack image maps are stored in deterministic `BTreeMap`
+  order by canonical shortcode; room packs per room are sorted by `state_key`
+  ascending.
+- **No optimistic mutation & superseded completions:** Pack mutations
+  (`CreatePack`, `DeletePack`, `AddImage`, `RemoveImage`, `SetShortcode`,
+  `ImportPack`, `ExportPack`) do not mutate `account_pack` or `room_packs` on
+  request; they enter `Working`, record `(request_id, operation)` in
+  `pending_mutations`, and reconcile only from the authoritative server read or
+  write returned by `AccountActor`. Superseded pending completions still
+  reconcile their scope without overwriting the newer `operation`, and drop
+  older pending entries for the same scope so late snapshots cannot regress
+  state.
+- **Lenient parsing:** Reading `im.ponies.user_emotes` or `m.image_pack`
+  parses `images` entry by entry, dropping malformed image entries (invalid
+  shortcode, missing/invalid `mxc://` URL, or non-object value) rather than
+  failing the whole read. An empty `{}` room state event represents a deleted
+  pack and is omitted from `room_packs`.
+- **Shortcode resolution precedence (MSC2545):** Resolving `:shortcode:` for
+  composer `formatted_body` (`<img data-mx-emoticon="" src="mxc://..."
+  alt=":shortcode:" title=":shortcode:" height="32">`) and for `m.reaction`
+  keys (resolving `:shortcode:` to the pack image's `mxc://...` URI) checks,
+  in order: (1) the active room's `m.image_pack` packs sorted by `state_key`
+  ascending, (2) the account-level `im.ponies.user_emotes` pack, and (3) other
+  loaded room packs sorted by `(room_id, state_key)` ascending. Only images
+  whose effective usage includes `emoticon` (image `usage`, falling back to
+  pack `usage`, falling back to `["emoticon"]`) resolve as custom emoji;
+  `:shortcode:` inside HTML tags, attributes, `<code>`, or `<pre>` is never
+  rewritten. Only images whose effective usage includes `sticker` are offered
+  in the sticker picker.
+- **Stickers (`m.sticker`):** `TimelineCommand::SendSticker` validates the
+  `mxc://` URL and non-empty body and sends a Matrix `m.sticker` event via
+  `Room::send`. Incoming and sent `m.sticker` timeline events project into
+  `TimelineItem` with `media: Some(TimelineMedia { kind: TimelineMediaKind::Sticker, ... })`
+  and `body: Some(sticker.body)`.
+- **Private-data-free boundary:** `ImagePacksState`, `ImagePack`,
+  `ImagePackImage`, `ImagePacksRequest`, `AccountEvent::ImagePackExported`, and
+  `TimelineCommand::SendSticker` redact `room_id`, `state_key`, `mxc://` URLs,
+  display names, attributions, shortcodes, bodies, raw JSON, and image bytes in
+  `Debug`, diagnostics, and QA tokens.
