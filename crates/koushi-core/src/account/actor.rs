@@ -2179,11 +2179,7 @@ impl AccountActor {
                     .await;
                 }
                 AccountMessage::SyncImagePacks(packs) => {
-                    let _ = Box::pin(
-                        self.timeline_manager
-                            .send(crate::timeline::TimelineMessage::SyncImagePacks(packs)),
-                    )
-                    .await;
+                    self.handle_sync_image_packs(packs).await;
                 }
                 AccountMessage::ImagePackThumbnailFetched {
                     mxc_uri,

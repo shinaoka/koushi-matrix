@@ -2,6 +2,9 @@
 //! ownership for `AccountActor` (#52).
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use koushi_protocol::command::{ImagePackImageSource, ImagePacksRequest};
@@ -461,44 +464,58 @@ impl AccountActor {
         });
     }
 
-    pub(super) async fn handle_image_packs_list_completed(
+    pub(super) fn handle_sync_image_packs(
+        &self,
+        packs: Arc<koushi_state::ImagePacksState>,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            let _ = self
+                .timeline_manager
+                .send(crate::timeline::TimelineMessage::SyncImagePacks(packs))
+                .await;
+        })
+    }
+
+    pub(super) fn handle_image_packs_list_completed(
         &mut self,
         request_id: RequestId,
         generation: u64,
         user_id: String,
         result: ImagePacksListResult,
-    ) {
-        self.reap_image_pack_thumbnail_tasks();
-        if generation != self.image_pack_thumbnails.generation {
-            return;
-        }
-        match result {
-            Ok((account_pack, room_packs)) => {
-                self.send_actions(vec![AppAction::ImagePacksLoaded {
-                    request_id: request_id.sequence,
-                    account_pack: account_pack.clone(),
-                    room_packs: room_packs.clone(),
-                }])
-                .await;
-                self.emit(CoreEvent::Account(AccountEvent::ImagePacksUpdated {
-                    request_id,
-                    account_key: AccountKey(user_id),
-                    account_pack,
-                    room_packs,
-                }));
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            self.reap_image_pack_thumbnail_tasks();
+            if generation != self.image_pack_thumbnails.generation {
+                return;
             }
-            Err(failure_kind) => {
-                self.send_actions(vec![AppAction::ImagePacksLoadFailed {
-                    request_id: request_id.sequence,
-                    failure_kind,
-                }])
-                .await;
-                self.emit_failure(
-                    request_id,
-                    CoreFailure::ImagePacksOperationFailed { kind: failure_kind },
-                );
+            match result {
+                Ok((account_pack, room_packs)) => {
+                    self.send_actions(vec![AppAction::ImagePacksLoaded {
+                        request_id: request_id.sequence,
+                        account_pack: account_pack.clone(),
+                        room_packs: room_packs.clone(),
+                    }])
+                    .await;
+                    self.emit(CoreEvent::Account(AccountEvent::ImagePacksUpdated {
+                        request_id,
+                        account_key: AccountKey(user_id),
+                        account_pack,
+                        room_packs,
+                    }));
+                }
+                Err(failure_kind) => {
+                    self.send_actions(vec![AppAction::ImagePacksLoadFailed {
+                        request_id: request_id.sequence,
+                        failure_kind,
+                    }])
+                    .await;
+                    self.emit_failure(
+                        request_id,
+                        CoreFailure::ImagePacksOperationFailed { kind: failure_kind },
+                    );
+                }
             }
-        }
+        })
     }
 
     fn handle_load_room_packs(&mut self, request_id: RequestId, room_id: String) {
@@ -572,57 +589,59 @@ impl AccountActor {
         });
     }
 
-    pub(super) async fn handle_image_packs_room_packs_completed(
+    pub(super) fn handle_image_packs_room_packs_completed(
         &mut self,
         request_id: RequestId,
         generation: u64,
         user_id: String,
         room_id: String,
         result: ImagePacksRoomPacksResult,
-    ) {
-        self.reap_image_pack_thumbnail_tasks();
-        if generation != self.image_pack_thumbnails.generation {
-            return;
-        }
-        self.image_pack_thumbnails.active_room_pack_loads = self
-            .image_pack_thumbnails
-            .active_room_pack_loads
-            .saturating_sub(1);
-        self.image_pack_thumbnails
-            .room_packs_inflight
-            .remove(&room_id);
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            self.reap_image_pack_thumbnail_tasks();
+            if generation != self.image_pack_thumbnails.generation {
+                return;
+            }
+            self.image_pack_thumbnails.active_room_pack_loads = self
+                .image_pack_thumbnails
+                .active_room_pack_loads
+                .saturating_sub(1);
+            self.image_pack_thumbnails
+                .room_packs_inflight
+                .remove(&room_id);
 
-        let session_matches = self
-            .session
-            .as_ref()
-            .is_some_and(|session| session.info.user_id == user_id);
-        if !session_matches {
-            return;
-        }
+            let session_matches = self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.info.user_id == user_id);
+            if !session_matches {
+                return;
+            }
 
-        match result {
-            Ok(packs) => {
-                let mut room_packs = BTreeMap::new();
-                if !packs.is_empty() {
-                    room_packs.insert(room_id.clone(), packs.clone());
+            match result {
+                Ok(packs) => {
+                    let mut room_packs = BTreeMap::new();
+                    if !packs.is_empty() {
+                        room_packs.insert(room_id.clone(), packs.clone());
+                    }
+                    self.send_actions(vec![AppAction::ImagePackRoomUpdated { room_id, packs }])
+                        .await;
+                    self.emit(CoreEvent::Account(AccountEvent::ImagePacksUpdated {
+                        request_id,
+                        account_key: AccountKey(user_id),
+                        account_pack: None,
+                        room_packs,
+                    }));
                 }
-                self.send_actions(vec![AppAction::ImagePackRoomUpdated { room_id, packs }])
-                    .await;
-                self.emit(CoreEvent::Account(AccountEvent::ImagePacksUpdated {
-                    request_id,
-                    account_key: AccountKey(user_id),
-                    account_pack: None,
-                    room_packs,
-                }));
+                Err(failure_kind) => {
+                    self.emit_failure(
+                        request_id,
+                        CoreFailure::ImagePacksOperationFailed { kind: failure_kind },
+                    );
+                }
             }
-            Err(failure_kind) => {
-                self.emit_failure(
-                    request_id,
-                    CoreFailure::ImagePacksOperationFailed { kind: failure_kind },
-                );
-            }
-        }
-        self.start_pending_room_pack_loads();
+            self.start_pending_room_pack_loads();
+        })
     }
 
     fn start_pending_room_pack_loads(&mut self) {
@@ -1211,25 +1230,27 @@ impl AccountActor {
         });
     }
 
-    pub(super) async fn handle_image_pack_thumbnail_fetched(
+    pub(super) fn handle_image_pack_thumbnail_fetched(
         &mut self,
         mxc_uri: String,
         generation: u64,
         thumbnail: AvatarThumbnailState,
-    ) {
-        self.reap_image_pack_thumbnail_tasks();
-        if generation != self.image_pack_thumbnails.generation {
-            return;
-        }
-        self.image_pack_thumbnails.active_fetches =
-            self.image_pack_thumbnails.active_fetches.saturating_sub(1);
-        self.image_pack_thumbnails.inflight.remove(&mxc_uri);
-        self.send_actions(vec![AppAction::ImagePackThumbnailUpdated {
-            mxc_uri,
-            thumbnail,
-        }])
-        .await;
-        self.start_pending_image_pack_thumbnail_fetches();
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            self.reap_image_pack_thumbnail_tasks();
+            if generation != self.image_pack_thumbnails.generation {
+                return;
+            }
+            self.image_pack_thumbnails.active_fetches =
+                self.image_pack_thumbnails.active_fetches.saturating_sub(1);
+            self.image_pack_thumbnails.inflight.remove(&mxc_uri);
+            self.send_actions(vec![AppAction::ImagePackThumbnailUpdated {
+                mxc_uri,
+                thumbnail,
+            }])
+            .await;
+            self.start_pending_image_pack_thumbnail_fetches();
+        })
     }
 
     fn start_pending_image_pack_thumbnail_fetches(&mut self) {
