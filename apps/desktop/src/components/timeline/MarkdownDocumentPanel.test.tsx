@@ -5,7 +5,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n/messages";
 import type { MarkdownDocument } from "./MarkdownDocumentContext";
 import { MarkdownDocumentPanel } from "./MarkdownDocumentPanel";
-import { formatMarkdownBlockQuote } from "./markdownDocumentQuote";
+import {
+  formatMarkdownBlockQuote,
+  mergeDocumentQuoteIntoDraft
+} from "./markdownDocumentQuote";
 
 afterEach(() => {
   window.getSelection()?.removeAllRanges();
@@ -58,7 +61,6 @@ describe("MarkdownDocumentPanel quote-reply (#2097)", () => {
   it("formats a quote header with document name and enclosing headings when not the title", () => {
     expect(
       formatMarkdownBlockQuote("plan.md", {
-        index: 0,
         heading_path: [],
         quote_text: "Release plan"
       })
@@ -66,7 +68,6 @@ describe("MarkdownDocumentPanel quote-reply (#2097)", () => {
 
     expect(
       formatMarkdownBlockQuote("plan.md", {
-        index: 5,
         heading_path: ["Release plan", "Details"],
         quote_text: "Build"
       })
@@ -156,5 +157,61 @@ describe("MarkdownDocumentPanel quote-reply (#2097)", () => {
       FIXTURE_DOCUMENT.blocks![7],
       "> plan.md — Release plan › Details\n> fn main() {}\n\n"
     );
+  });
+
+  it("omits enclosing headings when quoting the title and preserves existing draft text when merging", () => {
+    const onReplyToBlock = vi.fn();
+    render(
+      <MarkdownDocumentPanel
+        document={FIXTURE_DOCUMENT}
+        onCopyText={vi.fn()}
+        onReplyToBlock={onReplyToBlock}
+      />
+    );
+
+    const heading = screen.getByRole("heading", { name: "Release plan" });
+    selectNodes(heading.firstChild!, 0, heading.firstChild!, 7);
+    fireEvent.click(
+      screen.getByRole("button", { name: t("timeline.mediaDocumentReplyBlock") })
+    );
+    expect(onReplyToBlock).toHaveBeenCalledWith(
+      FIXTURE_DOCUMENT.source,
+      FIXTURE_DOCUMENT.blocks![0],
+      "> plan.md\n> Release plan\n\n"
+    );
+
+    expect(mergeDocumentQuoteIntoDraft("", "> plan.md\n> Release plan\n\n")).toBe(
+      "> plan.md\n> Release plan\n\n"
+    );
+    expect(mergeDocumentQuoteIntoDraft("Already typing", "> plan.md\n> Release plan\n\n")).toBe(
+      "Already typing\n\n> plan.md\n> Release plan\n\n"
+    );
+  });
+
+  it("dismisses the Reply affordance on Escape and ignores selections inside the TOC", () => {
+    render(
+      <MarkdownDocumentPanel
+        document={FIXTURE_DOCUMENT}
+        onCopyText={vi.fn()}
+        onReplyToBlock={vi.fn()}
+      />
+    );
+
+    const tocButton = screen.getByRole("button", { name: "Details" });
+    selectNodes(tocButton.firstChild!, 0, tocButton.firstChild!, 4);
+    expect(
+      screen.queryByRole("button", { name: t("timeline.mediaDocumentReplyBlock") })
+    ).toBeNull();
+
+    const paragraph = screen.getByText(/Intro with/);
+    selectNodes(paragraph.firstChild!, 0, paragraph.firstChild!, 5);
+    expect(
+      screen.getByRole("button", { name: t("timeline.mediaDocumentReplyBlock") })
+    ).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(
+      screen.queryByRole("button", { name: t("timeline.mediaDocumentReplyBlock") })
+    ).toBeNull();
   });
 });

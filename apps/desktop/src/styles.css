@@ -12558,11 +12558,42 @@ button.channel-access-pill:focus-visible {
 }
 
 .markdown-document {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
   flex: 1 1 auto;
   overflow: auto;
+}
+
+.markdown-document-reply-bar {
+  position: absolute;
+  inset-inline-end: 12px;
+  top: 8px;
+  z-index: 2;
+}
+
+.markdown-document-reply-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-block: 4px;
+  padding-inline: 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-raised);
+  color: inherit;
+  font: inherit;
+  font-size: var(--font-size-sm);
+  line-height: 1.2;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
+  cursor: pointer;
+}
+
+.markdown-document-reply-button:hover,
+.markdown-document-reply-button:focus-visible {
+  border-color: var(--brand);
+  background: var(--surface-hover);
 }
 
 .markdown-document-toc {

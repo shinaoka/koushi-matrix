@@ -1258,6 +1258,19 @@ function TimelineItemRowView({
             ? mediaViewerEntryFromMedia(eventId, item.media, item.timestamp_ms)
             : null
         }
+        documentSource={
+          eventId
+            ? {
+                roomId,
+                eventId,
+                threadRootEventId: item.thread_root ?? null,
+                permalink: item.actions?.permalink ?? null,
+                hasThread: Boolean(
+                  item.thread_root || (item.thread_summary?.reply_count ?? 0) > 0
+                )
+              }
+            : undefined
+        }
       />
     ) : null;
   /**

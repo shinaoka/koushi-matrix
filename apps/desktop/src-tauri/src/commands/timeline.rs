@@ -1607,7 +1607,7 @@ pub async fn read_downloaded_media_markdown(
     account_tab_id: Option<String>,
     source_ref: String,
     state: State<'_, CoreRuntimeState>,
-) -> Result<koushi_protocol::event::TimelineFormattedBody, String> {
+) -> Result<koushi_core::timeline::RenderedMarkdownDocument, String> {
     let tab_id = account_tab_id
         .map(koushi_core::account_runtime_manager::AccountTabId::from_string)
         .unwrap_or_else(|| state.runtime.selected_tab_id());

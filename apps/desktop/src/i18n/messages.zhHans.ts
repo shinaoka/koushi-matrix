@@ -2125,6 +2125,8 @@ export const zhHans: Catalog = {
   "timeline.mediaTextPreviewFailed": "此文件无法作为文本预览。",
   "timeline.mediaDocumentOpen": "将 {filename} 作为文档打开",
   "timeline.mediaDocumentContents": "目录",
+  "timeline.mediaDocumentReply": "回复",
+  "timeline.mediaDocumentReplyBlock": "引用所选内容回复",
   "timeline.mediaPdfPreviewOpen": "打开 {filename}",
   "timeline.mediaPdfTooLarge": "文件过大，无法预览",
   "timeline.mediaPlayerTooLarge": "文件过大，无法在此播放。请保存后打开。",

@@ -4,8 +4,7 @@ import type {
   TimelineGapId,
   TimelineKey
 } from "../../domain/coreEvents";
-import type { TimelineItem } from "../../domain/coreEvents";
-import type { MediaSaveNameFacts } from "../../backend/linkMediaPort";
+import type { MediaSaveNameFacts, TimelineFormattedBodyDto } from "../../backend/linkMediaPort";
 import type { ComposerDocument, TimelineScrollAnchor } from "../../domain/types";
 
 // ---------------------------------------------------------------------------
@@ -86,7 +85,7 @@ export interface TimelineTransport {
    */
   readMediaText?(sourceRef: string): Promise<string>;
   /** #2097: read a downloaded Markdown attachment, rendered by Core. */
-  readMediaMarkdown?(sourceRef: string): Promise<NonNullable<TimelineItem["formatted"]>>;
+  readMediaMarkdown?(sourceRef: string): Promise<TimelineFormattedBodyDto>;
   /** #2096: the bytes of a downloaded PDF, routed to the same tab as `readMediaText`. */
   readMediaPdf?(sourceRef: string): Promise<Uint8Array>;
   readMediaBytes?(sourceRef: string): Promise<Uint8Array>;

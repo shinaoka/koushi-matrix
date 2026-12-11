@@ -178,13 +178,19 @@ fn extracts_quotable_blocks_with_enclosing_heading_paths() {
         summary,
         vec![
             (&[][..], "Release plan"),
-            (&["Release plan".to_owned()][..], "Intro with emphasis and code."),
+            (
+                &["Release plan".to_owned()][..],
+                "Intro with emphasis and code."
+            ),
             (&["Release plan".to_owned()][..], "Details"),
             (
                 &["Release plan".to_owned(), "Details".to_owned()][..],
                 "Detail paragraph."
             ),
-            (&["Release plan".to_owned(), "Details".to_owned()][..], "Deep"),
+            (
+                &["Release plan".to_owned(), "Details".to_owned()][..],
+                "Deep"
+            ),
             (
                 &[
                     "Release plan".to_owned(),
@@ -203,16 +209,20 @@ fn extracts_quotable_blocks_with_enclosing_heading_paths() {
 fn collapses_whitespace_trims_and_caps_quotes_at_400_chars_with_ellipsis() {
     let exact_400 = "a".repeat(MARKDOWN_QUOTE_MAX_CHARS);
     let over_400 = "あ".repeat(MARKDOWN_QUOTE_MAX_CHARS + 25);
-    let markdown = format!(
-        "   first   line\n\tsecond   line   \n\n{exact_400}\n\n{over_400}\n"
-    );
+    let markdown = format!("   first   line\n\tsecond   line   \n\n{exact_400}\n\n{over_400}\n");
     let doc = render_markdown_document_model(&markdown);
     assert_eq!(doc.blocks.len(), 3);
     assert_eq!(doc.blocks[0].quote_text, "first line second line");
     assert_eq!(doc.blocks[1].quote_text, exact_400);
-    assert_eq!(doc.blocks[1].quote_text.chars().count(), MARKDOWN_QUOTE_MAX_CHARS);
+    assert_eq!(
+        doc.blocks[1].quote_text.chars().count(),
+        MARKDOWN_QUOTE_MAX_CHARS
+    );
     assert!(doc.blocks[2].quote_text.ends_with('…'));
-    assert_eq!(doc.blocks[2].quote_text.chars().count(), MARKDOWN_QUOTE_MAX_CHARS);
+    assert_eq!(
+        doc.blocks[2].quote_text.chars().count(),
+        MARKDOWN_QUOTE_MAX_CHARS
+    );
 }
 
 #[test]
@@ -225,7 +235,11 @@ fn quotes_code_blocks_table_cells_math_and_raw_html_as_plain_text() {
         "<script>alert(1)</script>\n",
     );
     let doc = render_markdown_document_model(markdown);
-    let texts: Vec<&str> = doc.blocks.iter().map(|block| block.quote_text.as_str()).collect();
+    let texts: Vec<&str> = doc
+        .blocks
+        .iter()
+        .map(|block| block.quote_text.as_str())
+        .collect();
     assert_eq!(
         texts,
         vec![
@@ -261,7 +275,10 @@ fn formats_block_quote_header_for_title_nested_sections_and_headingless_docs() {
         .as_deref(),
         Some("> plan.md — Release plan › Details\n> Build\n\n")
     );
-    assert_eq!(format_markdown_block_quote("plan.md", &[], "   \n\t  "), None);
+    assert_eq!(
+        format_markdown_block_quote("plan.md", &[], "   \n\t  "),
+        None
+    );
 }
 
 #[test]

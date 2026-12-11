@@ -2115,6 +2115,8 @@ export type MessageId =
   | "timeline.mediaTextPreviewFailed"
   | "timeline.mediaDocumentOpen"
   | "timeline.mediaDocumentContents"
+  | "timeline.mediaDocumentReply"
+  | "timeline.mediaDocumentReplyBlock"
   | "timeline.mediaPdfPreviewOpen"
   | "timeline.mediaPdfTooLarge"
   | "timeline.mediaPlayerTooLarge"
@@ -4762,6 +4764,8 @@ const en: Catalog = {
   "timeline.mediaTextPreviewFailed": "This file cannot be previewed as text.",
   "timeline.mediaDocumentOpen": "Open {filename} as a document",
   "timeline.mediaDocumentContents": "Contents",
+  "timeline.mediaDocumentReply": "Reply",
+  "timeline.mediaDocumentReplyBlock": "Reply quoting selected section",
   "timeline.mediaPdfPreviewOpen": "Open {filename}",
   "timeline.mediaPdfTooLarge": "Too large to preview",
   "timeline.mediaPlayerTooLarge": "Too large to play here. Save the file to open it.",
@@ -7284,6 +7288,8 @@ const ja: Catalog = {
   "timeline.mediaTextPreviewFailed": "このファイルはテキストとしてプレビューできません。",
   "timeline.mediaDocumentOpen": "{filename} をドキュメントとして開く",
   "timeline.mediaDocumentContents": "目次",
+  "timeline.mediaDocumentReply": "返信",
+  "timeline.mediaDocumentReplyBlock": "選択した箇所を引用して返信",
   "timeline.mediaPdfPreviewOpen": "{filename} を開く",
   "timeline.mediaPdfTooLarge": "プレビューするには大きすぎます",
   "timeline.mediaPlayerTooLarge": "大きすぎるためここでは再生できません。保存して開いてください。",

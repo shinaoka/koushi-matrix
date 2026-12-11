@@ -5106,6 +5106,10 @@ export const TimelineView = memo(function TimelineView({
           onReadMediaBytes={transport.readMediaBytes}
           saveName={{ kind: "file", timestampMs: launchedGalleryItem.timestamp_ms }}
           viewerEntry={null}
+          documentSource={{
+            roomId,
+            eventId: launchedGalleryItem.event_id
+          }}
           launch={{ onSettled: () => setLaunchedGalleryItem(null) }}
         />
       ) : null}
