@@ -319,11 +319,13 @@ pub(crate) enum AccountMessage {
     TimelineCommandWithComposerFormatting {
         command: TimelineCommand,
         formatting_options: koushi_state::ComposerFormattingOptions,
+        catalog_locale: koushi_state::CatalogLocale,
     },
     LeasedTimelineCommandWithComposerFormatting {
         command: TimelineCommand,
         composer_permit: ForwardedComposerDraftPermit,
         formatting_options: koushi_state::ComposerFormattingOptions,
+        catalog_locale: koushi_state::CatalogLocale,
     },
     ResolveActivity {
         generation: u64,
@@ -2238,10 +2240,12 @@ impl AccountActor {
                 AccountMessage::TimelineCommandWithComposerFormatting {
                     command,
                     formatting_options,
+                    catalog_locale,
                 } => {
                     Box::pin(self.route_timeline_command_with_formatting_options(
                         command,
                         formatting_options,
+                        catalog_locale,
                     ))
                     .await;
                 }
@@ -2249,11 +2253,13 @@ impl AccountActor {
                     command,
                     composer_permit,
                     formatting_options,
+                    catalog_locale,
                 } => {
                     Box::pin(self.route_leased_timeline_command_with_formatting_options(
                         command,
                         composer_permit,
                         formatting_options,
+                        catalog_locale,
                     ))
                     .await;
                 }

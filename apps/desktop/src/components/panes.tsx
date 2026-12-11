@@ -785,6 +785,7 @@ export function TimelinePane({
   onRescheduleScheduledSend,
   onResultSelect,
   onScheduleSend,
+  onStartPoll,
   onSendText,
   onSetLocalUserAlias,
   onRequestAvatarThumbnail,
@@ -852,6 +853,7 @@ export function TimelinePane({
   onRescheduleScheduledSend: (scheduledId: string, body: string, sendAtMs: number) => void;
   onResultSelect: (roomId: string, eventId: string) => void;
   onScheduleSend: (sendAtMs: number, document: ComposerDocument) => void;
+  onStartPoll?: (payload: import("./PollCreatorDialog").StartPollPayload) => Promise<void>;
   onSendText: (document: ComposerDocument) => void;
   /** Localized transient notice rendered above the main composer (#450). */
   composerNotice?: string | null;
@@ -1115,6 +1117,11 @@ export function TimelinePane({
   const onRescheduleScheduledSendStable = useStableEvent(onRescheduleScheduledSend);
   const onResultSelectStable = useStableEvent(onResultSelect);
   const onScheduleSendStable = useStableEvent(onScheduleSend);
+  const onStartPollStable = useCallback(
+    (payload: import("./PollCreatorDialog").StartPollPayload) =>
+      onStartPoll ? onStartPoll(payload) : Promise.resolve(),
+    [onStartPoll]
+  );
   const onSendTextStable = useStableEvent(onSendText);
   const onSetLocalUserAliasStable = useStableEvent(onSetLocalUserAlias);
   const onOpenPeopleStable = useStableEvent(onOpenPeople);
@@ -1512,6 +1519,7 @@ export function TimelinePane({
         onMathModeChange={onComposerMathModeChangeStable}
         onMentionQueryChange={onComposerMentionQueryChangeStable}
         onScheduleSend={onScheduleSendStable}
+        onStartPoll={onStartPoll ? onStartPollStable : undefined}
         onSend={onSendTextStable}
         onDiagnosticLogEntry={onTimelineDiagnosticLogEntryStable}
       />

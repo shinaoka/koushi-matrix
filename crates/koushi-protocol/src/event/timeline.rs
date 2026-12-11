@@ -3,6 +3,7 @@ use std::fmt;
 use koushi_state::{
     AvatarImage, AvatarThumbnailState, ComposerDocument, JapaneseCatalogProfile,
     MediaTransferProgress, OperationFailureKind, ReplyQuote, SubmissionId, ThreadsListItem,
+    TimelinePoll,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
@@ -250,6 +251,23 @@ pub enum TimelineEvent {
     DisplayLabelsUpdated {
         labels: Vec<TimelineDisplayLabelUpdate>,
     },
+    PollStarted {
+        request_id: RequestId,
+        key: TimelineKey,
+        event_id: String,
+    },
+    PollVoteCast {
+        request_id: RequestId,
+        key: TimelineKey,
+        poll_event_id: String,
+        event_id: String,
+    },
+    PollEnded {
+        request_id: RequestId,
+        key: TimelineKey,
+        poll_event_id: String,
+        event_id: String,
+    },
 }
 impl fmt::Debug for TimelineEvent {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -449,6 +467,26 @@ impl fmt::Debug for TimelineEvent {
             Self::DisplayLabelsUpdated { labels } => formatter
                 .debug_struct("DisplayLabelsUpdated")
                 .field("label_count", &labels.len())
+                .finish(),
+            Self::PollStarted { request_id, .. } => formatter
+                .debug_struct("PollStarted")
+                .field("request_id", request_id)
+                .field("key", &"TimelineKey(..)")
+                .field("event_id", &"EventId(..)")
+                .finish(),
+            Self::PollVoteCast { request_id, .. } => formatter
+                .debug_struct("PollVoteCast")
+                .field("request_id", request_id)
+                .field("key", &"TimelineKey(..)")
+                .field("poll_event_id", &"EventId(..)")
+                .field("event_id", &"EventId(..)")
+                .finish(),
+            Self::PollEnded { request_id, .. } => formatter
+                .debug_struct("PollEnded")
+                .field("request_id", request_id)
+                .field("key", &"TimelineKey(..)")
+                .field("poll_event_id", &"EventId(..)")
+                .field("event_id", &"EventId(..)")
                 .finish(),
         }
     }
@@ -1109,6 +1147,8 @@ pub struct TimelineItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<TimelineMedia>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<TimelinePoll>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_previews: Option<Vec<LinkPreview>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub link_ranges: Vec<TimelineLinkRange>,
@@ -1261,6 +1301,7 @@ impl fmt::Debug for TimelineItem {
                 &self.thread_summary.as_ref().map(|_| "ThreadSummary(..)"),
             )
             .field("media", &self.media)
+            .field("poll", &self.poll)
             .field(
                 "link_previews",
                 &self

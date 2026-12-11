@@ -138,7 +138,11 @@ describe("DesktopApi command contract", () => {
         "exportImagePack",
         "downloadImagePackThumbnail",
         "resolveComposerShortcodes",
-        "sendSticker"
+        "sendSticker",
+        // #50: MSC3381 polls.
+        "startPoll",
+        "castPollVote",
+        "endPoll"
       )
       .sort();
     expect(new Set(current).size).toBe(current.length);

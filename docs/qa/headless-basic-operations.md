@@ -655,6 +655,7 @@ npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-message-actions -
 npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-pins --server=conduit --artifact-dir=artifacts/linux-gui-local-pins --timeout-ms=180000
 npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-saved-messages --server=tuwunel --artifact-dir=artifacts/linux-gui-local-saved-messages --timeout-ms=180000
 npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-stickers --server=tuwunel --artifact-dir=artifacts/linux-gui-local-stickers --timeout-ms=180000
+npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-polls --server=tuwunel --artifact-dir=artifacts/linux-gui-local-polls --timeout-ms=180000
 npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-composer --server=conduit --artifact-dir=artifacts/linux-gui-local-composer --timeout-ms=180000
 npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-scheduled-send --server=conduit --artifact-dir=artifacts/linux-gui-local-scheduled-send --timeout-ms=180000
 npm --prefix apps/desktop run qa:linux-gui -- --scenario=local-rich-formatting --server=conduit --artifact-dir=artifacts/linux-gui-local-rich-formatting --timeout-ms=180000
@@ -790,6 +791,17 @@ only `gui_local_stickers_pack_crud=ok`, `gui_local_stickers_send=ok`,
 `gui_local_stickers_composer_shortcode=ok`,
 `gui_local_stickers_reaction_shortcode=ok`, and `gui_local_stickers=ok`.
 
+`local-polls` opens the composer `+` menu in the Linux Tauri WebView, clicks
+`Create poll`, submits a synthetic disclosed poll, waits for the Rust-owned
+`TimelineItem.poll` projection (`m.poll.start`) to render the poll bubble,
+clicks an option button and waits for the Rust-owned tally (`m.poll.response`)
+to update to `1 vote` with `aria-pressed="true"`, then clicks creator-only
+`End poll` and waits for the poll (`m.poll.end`) to finalize, mark the winner,
+and lock all option buttons. The lane prints only `gui_local_poll_create=ok`,
+`gui_local_poll_vote=ok`, and `gui_local_poll_end=ok`; it must not monkeypatch
+Tauri IPC, aggregate votes in React, or print Matrix room IDs, event IDs, voter
+IDs, poll text, or raw SDK errors.
+
 `local-composer` registers a synthetic helper account, gives it a synthetic
 display name, joins it to the seeded local room, and sends one helper seed
 message so the Rust-owned `ProfileState.users` projection can populate member
@@ -905,6 +917,9 @@ gui_local_hide_redacted=ok
 gui_local_saved_message_save=ok
 gui_local_saved_message_jump=ok
 gui_local_saved_message_unsave=ok
+gui_local_poll_create=ok
+gui_local_poll_vote=ok
+gui_local_poll_end=ok
 gui_local_settings=ok
 gui_local_trust_settings=ok
 gui_room_key_export=ok

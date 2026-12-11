@@ -594,6 +594,62 @@ pub(super) fn build_redact_reaction_command(
     }))
 }
 
+pub(super) fn build_start_poll_command(
+    request_id: koushi_protocol::RequestId,
+    account_key: AccountKey,
+    room_id: String,
+    question: String,
+    options: Vec<String>,
+    kind: koushi_state::PollKind,
+    max_selections: u8,
+) -> Option<CoreCommand> {
+    if room_id.trim().is_empty() || question.trim().is_empty() || options.len() < 2 {
+        return None;
+    }
+    Some(CoreCommand::Timeline(TimelineCommand::StartPoll {
+        request_id,
+        key: build_timeline_key(account_key, room_id),
+        question,
+        options,
+        kind,
+        max_selections,
+    }))
+}
+
+pub(super) fn build_cast_poll_vote_command(
+    request_id: koushi_protocol::RequestId,
+    account_key: AccountKey,
+    room_id: String,
+    poll_event_id: String,
+    option_ids: Vec<String>,
+) -> Option<CoreCommand> {
+    if room_id.trim().is_empty() || poll_event_id.trim().is_empty() || option_ids.is_empty() {
+        return None;
+    }
+    Some(CoreCommand::Timeline(TimelineCommand::CastVote {
+        request_id,
+        key: build_timeline_key(account_key, room_id),
+        poll_event_id,
+        option_ids,
+    }))
+}
+
+pub(super) fn build_end_poll_command(
+    request_id: koushi_protocol::RequestId,
+    account_key: AccountKey,
+    room_id: String,
+    poll_event_id: String,
+) -> Option<CoreCommand> {
+    if room_id.trim().is_empty() || poll_event_id.trim().is_empty() {
+        return None;
+    }
+    Some(CoreCommand::Timeline(TimelineCommand::EndPoll {
+        request_id,
+        key: build_timeline_key(account_key, room_id),
+        poll_event_id,
+    }))
+}
+
 pub(super) fn build_send_read_receipt_command(
     request_id: koushi_protocol::RequestId,
     account_key: AccountKey,
@@ -2109,6 +2165,106 @@ pub async fn redact_reaction(
     trace_tauri_timeline_command_elapsed(
         "done",
         "redact_reaction",
+        request_id,
+        trace_started.elapsed().as_millis(),
+    );
+    Ok(admission)
+}
+
+#[tauri::command]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri command: each parameter is a named IPC argument of the renderer contract"
+)]
+pub async fn start_poll(
+    account_tab_id: Option<String>,
+    room_id: String,
+    question: String,
+    options: Vec<String>,
+    kind: koushi_state::PollKind,
+    max_selections: Option<u8>,
+    app: AppHandle,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    let account_key = account_key_from_snapshot(state.inner(), account_tab_id.as_deref()).await?;
+    let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
+    let trace_started = std::time::Instant::now();
+    trace_tauri_timeline_command("submit", "start_poll", request_id);
+    let admission = submit_required_admission(
+        state.inner(),
+        build_start_poll_command(
+            request_id,
+            account_key,
+            room_id,
+            question,
+            options,
+            kind,
+            max_selections.unwrap_or(1),
+        ),
+        "poll question and at least two options are required",
+    )
+    .await?;
+    update_qa_window_title_from_state(&app, state.inner()).await;
+    trace_tauri_timeline_command_elapsed(
+        "done",
+        "start_poll",
+        request_id,
+        trace_started.elapsed().as_millis(),
+    );
+    Ok(admission)
+}
+
+#[tauri::command]
+pub async fn cast_poll_vote(
+    account_tab_id: Option<String>,
+    room_id: String,
+    poll_event_id: String,
+    option_ids: Vec<String>,
+    app: AppHandle,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    let account_key = account_key_from_snapshot(state.inner(), account_tab_id.as_deref()).await?;
+    let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
+    let trace_started = std::time::Instant::now();
+    trace_tauri_timeline_command("submit", "cast_poll_vote", request_id);
+    let admission = submit_required_admission(
+        state.inner(),
+        build_cast_poll_vote_command(request_id, account_key, room_id, poll_event_id, option_ids),
+        "poll target and vote option must not be blank",
+    )
+    .await?;
+    update_qa_window_title_from_state(&app, state.inner()).await;
+    trace_tauri_timeline_command_elapsed(
+        "done",
+        "cast_poll_vote",
+        request_id,
+        trace_started.elapsed().as_millis(),
+    );
+    Ok(admission)
+}
+
+#[tauri::command]
+pub async fn end_poll(
+    account_tab_id: Option<String>,
+    room_id: String,
+    poll_event_id: String,
+    app: AppHandle,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    let account_key = account_key_from_snapshot(state.inner(), account_tab_id.as_deref()).await?;
+    let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
+    let trace_started = std::time::Instant::now();
+    trace_tauri_timeline_command("submit", "end_poll", request_id);
+    let admission = submit_required_admission(
+        state.inner(),
+        build_end_poll_command(request_id, account_key, room_id, poll_event_id),
+        "poll target must not be blank",
+    )
+    .await?;
+    update_qa_window_title_from_state(&app, state.inner()).await;
+    trace_tauri_timeline_command_elapsed(
+        "done",
+        "end_poll",
         request_id,
         trace_started.elapsed().as_millis(),
     );

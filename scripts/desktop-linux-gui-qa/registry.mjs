@@ -3,7 +3,7 @@ import { assertSdkSubmoduleSynced } from "../lib/sdk-submodule-status.mjs";
 import { guiScenario,repoRoot } from "./options.mjs";
 import { runLocalInvitesDmScenario,runLocalLoginScenario,runLocalLogoutReloginScenario,runSignedOutScenario } from "./scenarios/auth.mjs";
 import { runLocalImageCompressionScenario,runLocalMediaScenario,runLocalMessageTypesScenario } from "./scenarios/media.mjs";
-import { runLocalActivityScenario,runLocalAliasScenario,runLocalCjkScenario,runLocalComposerScenario,runLocalCreateRoomScenario,runLocalCreateSpaceScenario,runLocalExploreScenario,runLocalMessageActionsScenario,runLocalPinsScenario,runLocalReceiptReadersScenario,runLocalReplyScenario,runLocalRichFormattingScenario,runLocalRoomHistoryExportScenario,runLocalRoomManagementScenario,runLocalRoomTagsScenario,runLocalSavedMessagesScenario,runLocalScheduledSendScenario,runLocalSendScenario,runLocalSpacesNavScenario,runLocalStickersScenario,runLocalTimelineNavigationScenario } from "./scenarios/rooms-timeline.mjs";
+import { runLocalActivityScenario,runLocalAliasScenario,runLocalCjkScenario,runLocalComposerScenario,runLocalCreateRoomScenario,runLocalCreateSpaceScenario,runLocalExploreScenario,runLocalMessageActionsScenario,runLocalPinsScenario,runLocalPollsScenario,runLocalReceiptReadersScenario,runLocalReplyScenario,runLocalRichFormattingScenario,runLocalRoomHistoryExportScenario,runLocalRoomManagementScenario,runLocalRoomTagsScenario,runLocalSavedMessagesScenario,runLocalScheduledSendScenario,runLocalSendScenario,runLocalSpacesNavScenario,runLocalStickersScenario,runLocalTimelineNavigationScenario } from "./scenarios/rooms-timeline.mjs";
 import { runLocalE2eeKeyManagementScenario,runLocalSecureBackupScenario,runLocalSettingsScenario } from "./scenarios/settings-security.mjs";
 
 export const checks = [
@@ -28,6 +28,7 @@ export const checks = [
   "scenario local-pins",
   "scenario local-saved-messages",
   "scenario local-stickers",
+  "scenario local-polls",
   "scenario local-message-types",
   "scenario local-composer",
   "scenario local-scheduled-send",
@@ -134,6 +135,10 @@ export async function run() {
   }
   if (guiScenario === "local-stickers") {
     await runLocalStickersScenario();
+    return;
+  }
+  if (guiScenario === "local-polls") {
+    await runLocalPollsScenario();
     return;
   }
   if (guiScenario === "local-message-types") {

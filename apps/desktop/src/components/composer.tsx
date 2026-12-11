@@ -16,6 +16,7 @@ import {
 } from "react";
 import {
   AtSign,
+  BarChart3,
   Bold,
   Bot,
   Clock3,
@@ -25,6 +26,7 @@ import {
   Link2,
   List,
   Paperclip,
+  Plus,
   Send,
   Sigma,
   Smile,
@@ -59,6 +61,7 @@ import {
   shouldResolveComposerKeyEvent
 } from "../domain/composerKeyEvents";
 import { LazyEmojiPicker } from "./LazyEmojiPicker";
+import { PollCreatorDialog, type StartPollPayload } from "./PollCreatorDialog";
 import {
   CustomEmojiImage,
   collectCustomPackSections,
@@ -91,6 +94,7 @@ import {
   type NativeFileDropEvent
 } from "../backend/nativeFileDropRuntime";
 import { EntityAvatar } from "./Shell";
+import { onMenuKeyDown } from "./ContextMenuSurface";
 import { useOutsidePressDismissal } from "./popupDismissal";
 import { Tooltip } from "./Tooltip";
 import { useStableEvent } from "./useStableEvent";
@@ -170,6 +174,7 @@ export const Composer = memo(function Composer({
   onRecentEmojisChange = () => undefined,
   onMentionQueryChange = () => undefined,
   onScheduleSend,
+  onStartPoll,
   onSend,
   onSendStagedUploads,
   onTabToSend,
@@ -210,6 +215,7 @@ export const Composer = memo(function Composer({
   onRecentEmojisChange?: (emojis: string[]) => void | Promise<void>;
   onMentionQueryChange?: (query: string | null) => void;
   onScheduleSend?: (sendAtMs: number, document: ComposerDocument) => void | Promise<void>;
+  onStartPoll?: (payload: StartPollPayload) => Promise<void>;
   onSend: (document: ComposerDocument) => void | Promise<void>;
   /** Focuses an owning Send button for an unmodified forward Tab. */
   onTabToSend?: () => void;
@@ -247,11 +253,19 @@ export const Composer = memo(function Composer({
   // #1557: re-render this memoised composer when the catalog locale changes.
   useActiveLocaleKey();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const plusMenuRef = useRef<HTMLSpanElement>(null);
+  const plusMenuTriggerRef = useRef<HTMLButtonElement>(null);
+  const plusMenuListRef = useRef<HTMLDivElement>(null);
   const emojiButtonRef = useRef<HTMLButtonElement>(null);
   const sendButtonRef = useRef<HTMLButtonElement>(null);
   const macKillRingRef = useRef<string>("");
   const onMentionQueryChangeRef = useRef(onMentionQueryChange);
   onMentionQueryChangeRef.current = onMentionQueryChange;
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [pollCreatorOpen, setPollCreatorOpen] = useState(false);
+  const closePollCreator = useCallback(() => {
+    setPollCreatorOpen(false);
+  }, []);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
@@ -298,6 +312,28 @@ export const Composer = memo(function Composer({
     return deduped;
   }, [resolvedCustomEmojis]);
   const shortcodeResolveSeqRef = useRef(0);
+  useOutsidePressDismissal({
+    open: plusMenuOpen,
+    kind: "composer-plus-menu",
+    contentRef: plusMenuRef,
+    onDismiss: () => setPlusMenuOpen(false)
+  });
+  useEffect(() => {
+    if (!plusMenuOpen) return;
+    plusMenuListRef.current
+      ?.querySelector<HTMLElement>('[role^="menuitem"]')
+      ?.focus();
+    function onKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape" && !event.isComposing) {
+        event.preventDefault();
+        event.stopPropagation();
+        setPlusMenuOpen(false);
+        plusMenuTriggerRef.current?.focus();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [plusMenuOpen]);
   // #498: capture the editor selection when the emoji picker opens so the
   // picker's own focus (search input, grid) never loses the caret/selection
   // the emoji must be inserted at.
@@ -315,11 +351,13 @@ export const Composer = memo(function Composer({
     setEmojiPickerOpen(false);
   }, []);
   // #1941: the read-only lock takes the write path away, so an already-open
-  // picker must not keep offering emojis it can no longer insert.
+  // picker, menu, or poll creator dialog must not stay open when read-only.
   useEffect(() => {
     if (!canEdit) {
       closeEmojiPicker();
       closeStickerPicker();
+      setPlusMenuOpen(false);
+      setPollCreatorOpen(false);
     }
   }, [canEdit, closeEmojiPicker, closeStickerPicker]);
   const [scheduleValue, setScheduleValue] = useState(() => defaultScheduleDateTimeValue());
@@ -1187,6 +1225,60 @@ export const Composer = memo(function Composer({
         </Tooltip>
       ) : null}
       {stickerControl}
+      {onStartPoll ? (
+        <span ref={plusMenuRef} className="composer-plus-anchor">
+          <Tooltip label={t("composer.moreActions")} placement="above">
+            {(tooltipProps) => (
+              <button
+                ref={plusMenuTriggerRef}
+                className="icon-button composer-plus-button"
+                type="button"
+                aria-label={t("composer.moreActions")}
+                aria-haspopup="menu"
+                aria-expanded={plusMenuOpen}
+                disabled={!canEdit}
+                data-testid="composer-plus-button"
+                onClick={() => setPlusMenuOpen((open) => !open)}
+                {...tooltipProps}
+              >
+                <Plus size={ICON_SIZE.control} />
+              </button>
+            )}
+          </Tooltip>
+          {plusMenuOpen ? (
+            <div
+              ref={plusMenuListRef}
+              className="composer-plus-menu"
+              role="menu"
+              aria-label={t("composer.moreActions")}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setPlusMenuOpen(false);
+                  plusMenuTriggerRef.current?.focus();
+                  return;
+                }
+                onMenuKeyDown(event, event.currentTarget);
+              }}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                className="composer-plus-menu-item"
+                data-testid="composer-create-poll-item"
+                onClick={() => {
+                  setPlusMenuOpen(false);
+                  setPollCreatorOpen(true);
+                }}
+              >
+                <BarChart3 size={ICON_SIZE.compact} aria-hidden="true" />
+                <span>{t("poll.createAction")}</span>
+              </button>
+            </div>
+          ) : null}
+        </span>
+      ) : null}
     </div>
   );
   const sendControl = (
@@ -1582,6 +1674,14 @@ export const Composer = memo(function Composer({
             </button>
           </div>
         </ImeSafeForm>
+      ) : null}
+      {onStartPoll ? (
+        <PollCreatorDialog
+          open={pollCreatorOpen}
+          returnFocusRef={plusMenuTriggerRef}
+          onClose={closePollCreator}
+          onSubmit={onStartPoll}
+        />
       ) : null}
     </section>
   );

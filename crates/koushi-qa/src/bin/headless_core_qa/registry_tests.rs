@@ -169,6 +169,10 @@ fn parses_all_scenarios_from_env_value_including_directory() {
         QaScenario::from_env_value("saved_messages").unwrap(),
         QaScenario::SavedMessages
     );
+    assert_eq!(
+        QaScenario::from_env_value("polls").unwrap(),
+        QaScenario::Polls
+    );
 }
 
 #[test]
@@ -1275,6 +1279,7 @@ fn coverage_pins_the_runner_sdk_skip_and_core_guards() {
         "user_verification",
         "saved_messages",
         "image_packs",
+        "polls",
     ];
     // Scenario names that require `--core` but still run the fixed SDK suite.
     let requiring_core = [
@@ -1382,6 +1387,38 @@ fn image_packs_is_registered_with_private_safe_final_tokens() {
     );
     let report = scenario_report("local", scenario);
     assert!(report.contains("image_packs=ok"));
+    assert!(!report.contains('@'));
+    assert!(!report.contains('!'));
+    assert!(!report.contains('$'));
+}
+
+#[test]
+fn polls_is_registered_with_private_safe_final_tokens() {
+    let scenario = QaScenario::from_env_value("polls").unwrap();
+    assert_eq!(scenario, QaScenario::Polls);
+    assert_eq!(scenario.coverage(), QaCoverage::CoreOnly);
+    assert_eq!(
+        stages_for_scenario(scenario),
+        [QaStage::Safety, QaStage::Polls]
+    );
+    assert!(!QaScenario::All.should_run_stage(QaStage::Polls));
+    assert_eq!(
+        final_tokens_for_scenario(scenario),
+        [
+            "safety=ok",
+            "poll_create=ok",
+            "poll_vote=ok",
+            "poll_end=ok",
+            "poll_undisclosed=ok",
+            "polls=ok",
+        ]
+    );
+    let report = scenario_report("local", scenario);
+    assert!(report.contains("poll_create=ok"));
+    assert!(report.contains("poll_vote=ok"));
+    assert!(report.contains("poll_end=ok"));
+    assert!(report.contains("poll_undisclosed=ok"));
+    assert!(report.contains("polls=ok"));
     assert!(!report.contains('@'));
     assert!(!report.contains('!'));
     assert!(!report.contains('$'));

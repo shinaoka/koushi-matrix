@@ -18,6 +18,8 @@ type TimelineRowTransportActions = Pick<
   | "onUnpin"
   | "onSaveMessage"
   | "onUnsaveMessage"
+  | "onCastPollVote"
+  | "onEndPoll"
   | "onDownloadMedia"
   | "onLoadMessageSource"
   | "onForwardMessage"
@@ -93,6 +95,18 @@ export function useTimelineRowTransportActions(
     },
     [transport]
   );
+  const onCastPollVote = useCallback(
+    (targetRoomId: string, pollEventId: string, optionIds: string[]) => {
+      void transport.castPollVote?.(targetRoomId, pollEventId, optionIds)?.catch(() => undefined);
+    },
+    [transport]
+  );
+  const onEndPoll = useCallback(
+    (targetRoomId: string, pollEventId: string) => {
+      void transport.endPoll?.(targetRoomId, pollEventId)?.catch(() => undefined);
+    },
+    [transport]
+  );
   const onDownloadMedia = useCallback(
     (targetRoomId: string, eventId: string) => {
       void transport.downloadMedia(targetRoomId, eventId).catch(() => undefined);
@@ -151,6 +165,8 @@ export function useTimelineRowTransportActions(
     onUnpin,
     onSaveMessage: transport.saveMessage ? onSaveMessage : undefined,
     onUnsaveMessage: transport.unsaveMessage ? onUnsaveMessage : undefined,
+    onCastPollVote: transport.castPollVote ? onCastPollVote : undefined,
+    onEndPoll: transport.endPoll ? onEndPoll : undefined,
     onDownloadMedia,
     onLoadMessageSource,
     onForwardMessage,

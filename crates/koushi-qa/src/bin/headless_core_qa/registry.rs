@@ -140,6 +140,7 @@ pub(super) enum QaScenario {
     CachedReadBeforeFirstSync,
     SavedMessages,
     ImagePacks,
+    Polls,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -193,6 +194,7 @@ pub(super) enum QaStage {
     CachedReadBeforeFirstSync,
     SavedMessages,
     ImagePacks,
+    Polls,
 }
 
 /// Which headless local QA stages cover a registered scenario (#2245).
@@ -331,8 +333,9 @@ impl QaScenario {
             "user_verification" => Ok(Self::UserVerification),
             "saved_messages" => Ok(Self::SavedMessages),
             "image_packs" => Ok(Self::ImagePacks),
+            "polls" => Ok(Self::Polls),
             other => Err(format!(
-                "{ENV_QA_SCENARIO} must be one of all, safety, login_sync, session_status, credential_health, native_attention, e2ee_trust, e2ee_login_store, device_cleanup, invites_dm, room_space, directory, room_management, room_people_projection, timeline, timeline_reconnect, timeline_stress, activity, composer, reply, media, live_signals, thread, edit_redact_search, redact_edit_convergence, search_crawler, search_crawler_catchup, room_history_export, scheduled_send, restore_cleanup, link_preview, read_state_convergence, hidden_state_acl, thread_late_joiner, thread_receipt_fresh_session, history_key_recovery_window, idle_sync_gap_inspection, scroll_back_cached_history, avatar_demand, account_notifications, user_verification, notification_delivery, mcp_message_actions, saved_messages, image_packs; got {other}"
+                "{ENV_QA_SCENARIO} must be one of all, safety, login_sync, session_status, credential_health, native_attention, e2ee_trust, e2ee_login_store, device_cleanup, invites_dm, room_space, directory, room_management, room_people_projection, timeline, timeline_reconnect, timeline_stress, activity, composer, reply, media, live_signals, thread, edit_redact_search, redact_edit_convergence, search_crawler, search_crawler_catchup, room_history_export, scheduled_send, restore_cleanup, link_preview, read_state_convergence, hidden_state_acl, thread_late_joiner, thread_receipt_fresh_session, history_key_recovery_window, idle_sync_gap_inspection, scroll_back_cached_history, avatar_demand, account_notifications, user_verification, notification_delivery, mcp_message_actions, saved_messages, image_packs, polls; got {other}"
             )),
         }
     }
@@ -393,6 +396,7 @@ impl QaScenario {
             Self::CachedReadBeforeFirstSync => QaCoverage::SdkSuiteRequiringCore,
             Self::SavedMessages => QaCoverage::CoreOnly,
             Self::ImagePacks => QaCoverage::CoreOnly,
+            Self::Polls => QaCoverage::CoreOnly,
         }
     }
 
@@ -419,6 +423,7 @@ impl QaScenario {
                     | QaStage::CachedReadBeforeFirstSync
                     | QaStage::SavedMessages
                     | QaStage::ImagePacks
+                    | QaStage::Polls
             ),
             Self::Safety => matches!(stage, QaStage::Safety),
             Self::UserVerification => matches!(
@@ -652,6 +657,9 @@ impl QaScenario {
             }
             Self::ImagePacks => {
                 matches!(stage, QaStage::Safety | QaStage::ImagePacks)
+            }
+            Self::Polls => {
+                matches!(stage, QaStage::Safety | QaStage::Polls)
             }
             Self::IdleSyncGapInspection => {
                 matches!(stage, QaStage::Safety | QaStage::IdleSyncGapInspection)
@@ -1038,6 +1046,13 @@ pub(super) fn tokens_for_stage(stage: QaStage) -> &'static [&'static str] {
             "image_packs_reload_persisted=ok",
             "image_packs=ok",
         ],
+        QaStage::Polls => &[
+            "poll_create=ok",
+            "poll_vote=ok",
+            "poll_end=ok",
+            "poll_undisclosed=ok",
+            "polls=ok",
+        ],
     }
 }
 
@@ -1396,6 +1411,7 @@ pub(super) fn stages_for_scenario(scenario: QaScenario) -> Vec<QaStage> {
         QaScenario::McpMessageActions => vec![QaStage::Safety, QaStage::McpMessageActions],
         QaScenario::SavedMessages => vec![QaStage::Safety, QaStage::SavedMessages],
         QaScenario::ImagePacks => vec![QaStage::Safety, QaStage::ImagePacks],
+        QaScenario::Polls => vec![QaStage::Safety, QaStage::Polls],
         QaScenario::SearchCrawlerCatchup => vec![QaStage::Safety, QaStage::SearchCrawlerCatchup],
         QaScenario::All => vec![
             QaStage::Safety,
@@ -1507,7 +1523,8 @@ pub(super) fn final_tokens_for_scenario(scenario: QaScenario) -> Vec<&'static st
         | QaScenario::McpMessageActions
         | QaScenario::CachedReadBeforeFirstSync
         | QaScenario::SavedMessages
-        | QaScenario::ImagePacks => stages_for_scenario(scenario)
+        | QaScenario::ImagePacks
+        | QaScenario::Polls => stages_for_scenario(scenario)
             .into_iter()
             .flat_map(|stage| tokens_for_stage(stage).iter().copied())
             .collect(),

@@ -359,6 +359,9 @@ impl CoreCommandPolicy for CoreCommand {
                     | TimelineCommand::Redact { .. }
                     | TimelineCommand::SendReaction { .. }
                     | TimelineCommand::RedactReaction { .. }
+                    | TimelineCommand::StartPoll { .. }
+                    | TimelineCommand::CastVote { .. }
+                    | TimelineCommand::EndPoll { .. }
             ),
             Self::App(
                 AppCommand::ScheduleSend { .. } | AppCommand::RescheduleScheduledSend { .. },

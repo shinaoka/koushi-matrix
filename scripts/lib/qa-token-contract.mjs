@@ -135,6 +135,13 @@ export const HEADLESS_LOCAL_QA_SCENARIO_TOKENS = Object.freeze({
     "image_packs_reload_persisted=ok",
     "image_packs=ok"
   ]),
+  polls: Object.freeze([
+    "poll_create=ok",
+    "poll_vote=ok",
+    "poll_end=ok",
+    "poll_undisclosed=ok",
+    "polls=ok"
+  ]),
   notification_delivery: Object.freeze([
     "notification_delivery_file_credential_store=ok",
     "notification_delivery_unfocused=ok",

@@ -187,11 +187,13 @@ impl AccountActor {
         &mut self,
         command: TimelineCommand,
         formatting_options: koushi_state::ComposerFormattingOptions,
+        catalog_locale: koushi_state::CatalogLocale,
     ) {
         self.route_timeline_command_with_permit_and_formatting_options(
             command,
             None,
             Some(formatting_options),
+            catalog_locale,
         )
         .await;
     }
@@ -201,11 +203,13 @@ impl AccountActor {
         command: TimelineCommand,
         composer_permit: ForwardedComposerDraftPermit,
         formatting_options: koushi_state::ComposerFormattingOptions,
+        catalog_locale: koushi_state::CatalogLocale,
     ) {
         self.route_timeline_command_with_permit_and_formatting_options(
             command,
             Some(composer_permit),
             Some(formatting_options),
+            catalog_locale,
         )
         .await;
     }
@@ -219,6 +223,7 @@ impl AccountActor {
             command,
             composer_permit,
             None,
+            koushi_state::CatalogLocale::En,
         )
         .await;
     }
@@ -228,6 +233,7 @@ impl AccountActor {
         command: TimelineCommand,
         composer_permit: Option<ForwardedComposerDraftPermit>,
         formatting_options: Option<koushi_state::ComposerFormattingOptions>,
+        catalog_locale: koushi_state::CatalogLocale,
     ) {
         if !composer_timeline_command_targets_active_session(self.session_key_id.as_ref(), &command)
             && let Some((request_id, _)) = timeline_composer_account_fence(&command)
@@ -291,6 +297,7 @@ impl AccountActor {
                     command,
                     composer_permit,
                     formatting_options,
+                    catalog_locale,
                 }
             }
             (Some(composer_permit), None) => TimelineMessage::LeasedCommand {
@@ -300,6 +307,7 @@ impl AccountActor {
             (None, Some(formatting_options)) => TimelineMessage::CommandWithComposerFormatting {
                 command,
                 formatting_options,
+                catalog_locale,
             },
             (None, None) => TimelineMessage::Command(command),
         };

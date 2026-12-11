@@ -3723,6 +3723,9 @@ mock.setCommandResponse("close_focused_context", () => {
   return setCurrentSnapshot(next);
 });
 mock.setCommandResponse("send_reaction", () => currentSnapshot);
+mock.setCommandResponse("start_poll", () => currentSnapshot);
+mock.setCommandResponse("cast_poll_vote", () => currentSnapshot);
+mock.setCommandResponse("end_poll", () => currentSnapshot);
 mock.setCommandResponse("redact_reaction", () => currentSnapshot);
 mock.setCommandResponse("edit_message", () => currentSnapshot);
 mock.setCommandResponse("redact_message", () => currentSnapshot);

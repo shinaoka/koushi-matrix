@@ -1610,6 +1610,30 @@ export type MessageId =
   | "imagePacks.errorForbidden"
   | "imagePacks.errorNetwork"
   | "imagePacks.errorGeneric"
+  | "composer.moreActions"
+  | "poll.createAction"
+  | "poll.dialogTitle"
+  | "poll.questionLabel"
+  | "poll.questionPlaceholder"
+  | "poll.kindLabel"
+  | "poll.kindDisclosed"
+  | "poll.kindUndisclosed"
+  | "poll.optionsLabel"
+  | "poll.optionPlaceholder"
+  | "poll.addOption"
+  | "poll.removeOption"
+  | "poll.createSubmit"
+  | "poll.endAction"
+  | "poll.endedBadge"
+  | "poll.undisclosedBadge"
+  | "poll.undisclosedNotice"
+  | "poll.voteCountOne"
+  | "poll.voteCountMany"
+  | "poll.totalVotesOne"
+  | "poll.totalVotesMany"
+  | "poll.finalResultsWithVotesOne"
+  | "poll.finalResultsWithVotesMany"
+  | "poll.winnerLabel"
   | "scheduled.persistenceFailed"
   | "scheduled.save"
   | "scheduled.schedule"
@@ -4324,6 +4348,30 @@ const en: Catalog = {
   "imagePacks.errorForbidden": "You do not have permission to edit this pack.",
   "imagePacks.errorNetwork": "Network error while updating image pack.",
   "imagePacks.errorGeneric": "Could not update image pack.",
+  "composer.moreActions": "More actions",
+  "poll.createAction": "Create poll",
+  "poll.dialogTitle": "Create poll",
+  "poll.questionLabel": "Question",
+  "poll.questionPlaceholder": "Ask a question",
+  "poll.kindLabel": "Poll type",
+  "poll.kindDisclosed": "Open poll (live results)",
+  "poll.kindUndisclosed": "Closed poll (results hidden until ended)",
+  "poll.optionsLabel": "Options",
+  "poll.optionPlaceholder": "Option {index}",
+  "poll.addOption": "Add option",
+  "poll.removeOption": "Remove option {index}",
+  "poll.createSubmit": "Create",
+  "poll.endAction": "End poll",
+  "poll.endedBadge": "Poll ended",
+  "poll.undisclosedBadge": "Hidden results",
+  "poll.undisclosedNotice": "Results will be shown after the poll ends.",
+  "poll.voteCountOne": "{count} vote",
+  "poll.voteCountMany": "{count} votes",
+  "poll.totalVotesOne": "{count} vote",
+  "poll.totalVotesMany": "{count} votes",
+  "poll.finalResultsWithVotesOne": "Final results · {count} vote",
+  "poll.finalResultsWithVotesMany": "Final results · {count} votes",
+  "poll.winnerLabel": "Leading choice",
   "scheduled.save": "Save scheduled send",
   "scheduled.schedule": "Schedule send",
   "scheduled.sendLater": "Send later",
@@ -6927,6 +6975,30 @@ const ja: Catalog = {
   "imagePacks.errorForbidden": "このパックを編集する権限がありません。",
   "imagePacks.errorNetwork": "画像パックの更新中にネットワークエラーが発生しました。",
   "imagePacks.errorGeneric": "画像パックを更新できませんでした。",
+  "composer.moreActions": "その他の操作",
+  "poll.createAction": "投票を作成",
+  "poll.dialogTitle": "投票を作成",
+  "poll.questionLabel": "質問",
+  "poll.questionPlaceholder": "質問を入力",
+  "poll.kindLabel": "投票の種類",
+  "poll.kindDisclosed": "公開投票（リアルタイム集計）",
+  "poll.kindUndisclosed": "非公開投票（終了後に結果を表示）",
+  "poll.optionsLabel": "選択肢",
+  "poll.optionPlaceholder": "選択肢 {index}",
+  "poll.addOption": "選択肢を追加",
+  "poll.removeOption": "選択肢 {index} を削除",
+  "poll.createSubmit": "作成",
+  "poll.endAction": "投票を終了",
+  "poll.endedBadge": "投票終了",
+  "poll.undisclosedBadge": "結果非公開",
+  "poll.undisclosedNotice": "結果は投票終了後に表示されます。",
+  "poll.voteCountOne": "{count} 票",
+  "poll.voteCountMany": "{count} 票",
+  "poll.totalVotesOne": "合計 {count} 票",
+  "poll.totalVotesMany": "合計 {count} 票",
+  "poll.finalResultsWithVotesOne": "最終結果 · {count} 票",
+  "poll.finalResultsWithVotesMany": "最終結果 · {count} 票",
+  "poll.winnerLabel": "最多得票",
   "scheduled.persistenceFailed":
     "予約送信の変更をこの端末に保存できませんでした。アプリを再起動すると失われる可能性があります。",
   "scheduled.save": "予約送信を保存",

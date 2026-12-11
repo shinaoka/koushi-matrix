@@ -6,7 +6,7 @@ use crate::event::TimelineViewportObservation;
 use crate::ids::{RequestId, TimelineKey};
 use koushi_state::{
     ComposerDocument, ComposerDraftRevision, FormattedMessageDraft, ImageUploadCompressionMode,
-    SubmissionId,
+    PollKind, SubmissionId,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -392,6 +392,25 @@ pub enum TimelineCommand {
         reaction_key: String,
         reaction_event_id: String,
     },
+    StartPoll {
+        request_id: RequestId,
+        key: TimelineKey,
+        question: String,
+        options: Vec<String>,
+        kind: PollKind,
+        max_selections: u8,
+    },
+    CastVote {
+        request_id: RequestId,
+        key: TimelineKey,
+        poll_event_id: String,
+        option_ids: Vec<String>,
+    },
+    EndPoll {
+        request_id: RequestId,
+        key: TimelineKey,
+        poll_event_id: String,
+    },
     SendReadReceipt {
         request_id: RequestId,
         key: TimelineKey,
@@ -674,6 +693,38 @@ impl fmt::Debug for TimelineCommand {
                 .field("event_id", &"EventId(..)")
                 .field("reaction_key", &"ReactionKey(..)")
                 .field("reaction_event_id", &"EventId(..)")
+                .finish(),
+            Self::StartPoll {
+                request_id,
+                options,
+                kind,
+                max_selections,
+                ..
+            } => formatter
+                .debug_struct("StartPoll")
+                .field("request_id", request_id)
+                .field("key", &"TimelineKey(..)")
+                .field("question", &"PollQuestion(..)")
+                .field("option_count", &options.len())
+                .field("kind", kind)
+                .field("max_selections", max_selections)
+                .finish(),
+            Self::CastVote {
+                request_id,
+                option_ids,
+                ..
+            } => formatter
+                .debug_struct("CastVote")
+                .field("request_id", request_id)
+                .field("key", &"TimelineKey(..)")
+                .field("poll_event_id", &"EventId(..)")
+                .field("option_count", &option_ids.len())
+                .finish(),
+            Self::EndPoll { request_id, .. } => formatter
+                .debug_struct("EndPoll")
+                .field("request_id", request_id)
+                .field("key", &"TimelineKey(..)")
+                .field("poll_event_id", &"EventId(..)")
                 .finish(),
             Self::SendReadReceipt { request_id, .. } => formatter
                 .debug_struct("SendReadReceipt")

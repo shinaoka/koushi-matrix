@@ -1085,6 +1085,41 @@ export class TauriDesktopApi implements DesktopApi {
     });
   }
 
+  async startPoll(
+    roomId: string,
+    question: string,
+    options: string[],
+    kind: import("../domain/coreEvents").PollKind,
+    maxSelections = 1
+  ): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("start_poll", {
+      roomId,
+      question,
+      options,
+      kind,
+      maxSelections
+    });
+  }
+
+  async castPollVote(
+    roomId: string,
+    pollEventId: string,
+    optionIds: string[]
+  ): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("cast_poll_vote", {
+      roomId,
+      pollEventId,
+      optionIds
+    });
+  }
+
+  async endPoll(roomId: string, pollEventId: string): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("end_poll", {
+      roomId,
+      pollEventId
+    });
+  }
+
   async sendReadReceipt(
     roomId: string,
     eventId: string,

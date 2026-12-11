@@ -2091,6 +2091,9 @@ pub fn run() {
             commands::timeline::send_reaction,
             commands::timeline::redact_reaction,
             commands::timeline::send_sticker,
+            commands::timeline::start_poll,
+            commands::timeline::cast_poll_vote,
+            commands::timeline::end_poll,
             commands::timeline::send_reply,
             commands::timeline::send_thread_reply,
         ])

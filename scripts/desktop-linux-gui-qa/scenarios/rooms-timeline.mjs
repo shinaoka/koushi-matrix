@@ -1042,6 +1042,141 @@ export async function runLocalStickersScenario() {
   }
 }
 
+export async function runLocalPollsScenario() {
+  const session = await startLocalGuiScenario();
+  try {
+    await waitForAuthScreen(session.browser, timeoutMs);
+    await writeLocalLoginPipe(session.qaLoginPipePath, session.credentials);
+    await waitForLocalLoginReady(session, timeoutMs);
+    const dismissOwnSessionsModal = async () => {
+      await session.browser.execute(() => {
+        const modal = document.querySelector(".unverified-own-sessions-modal");
+        if (!modal) return;
+        const laterButton = modal.querySelector(".dialog-actions button:not(.is-primary)");
+        if (laterButton instanceof HTMLElement) {
+          laterButton.click();
+        }
+      });
+    };
+    const modalDeadline = Date.now() + 3000;
+    while (Date.now() < modalDeadline) {
+      const hasModal = (await elementCount(session.browser, ".unverified-own-sessions-modal")) > 0;
+      if (hasModal) {
+        await dismissOwnSessionsModal();
+        break;
+      }
+      await sleep(200);
+    }
+    await dismissOwnSessionsModal();
+    await selectRoomByName(session.browser, "QA Seed Room", timeoutMs);
+    await waitForActiveRoomName(session.browser, "QA Seed Room", timeoutMs);
+    await waitForQaTitle(
+      session.browser,
+      (status) => status.timeline_room === true && status.timeline_subscribed === true,
+      timeoutMs,
+      "local GUI polls timeline room"
+    );
+    await waitForTimelineViewMounted(session.browser, timeoutMs);
+    await sleep(1000);
+    await dismissOwnSessionsModal();
+
+    const plusButton = await session.browser.$('[data-testid="composer-plus-button"]');
+    await plusButton.waitForDisplayed({ timeout: timeoutMs });
+    await plusButton.click();
+
+    const createPollMenuItem = await session.browser.$('[data-testid="composer-create-poll-item"]');
+    await createPollMenuItem.waitForDisplayed({ timeout: timeoutMs });
+    await createPollMenuItem.click();
+
+    const creatorDialog = await session.browser.$('[data-testid="poll-creator-dialog"]');
+    await creatorDialog.waitForDisplayed({ timeout: timeoutMs });
+
+    const questionInput = await session.browser.$('[data-testid="poll-question-input"]');
+    await questionInput.waitForDisplayed({ timeout: timeoutMs });
+    await questionInput.setValue("QA lunch poll");
+
+    const optionZero = await session.browser.$('[data-testid="poll-option-input-0"]');
+    await optionZero.waitForDisplayed({ timeout: timeoutMs });
+    await optionZero.setValue("Ramen");
+
+    const optionOne = await session.browser.$('[data-testid="poll-option-input-1"]');
+    await optionOne.waitForDisplayed({ timeout: timeoutMs });
+    await optionOne.setValue("Sushi");
+
+    const submitButton = await session.browser.$('[data-testid="poll-create-submit"]');
+    await submitButton.waitForEnabled({ timeout: timeoutMs });
+    await submitButton.click();
+
+    await session.browser.waitUntil(
+      async () =>
+        (await elementCount(session.browser, '[data-testid="poll-creator-dialog"]')) === 0 &&
+        (await elementCount(session.browser, '[data-testid="poll-bubble"]')) >= 1,
+      { timeout: timeoutMs, timeoutMsg: "poll bubble did not render after start_poll" }
+    );
+    await session.browser.waitUntil(
+      async () =>
+        session.browser.execute(() => {
+          const bubble = document.querySelector('[data-testid="poll-bubble"]');
+          if (!bubble) return false;
+          const options = bubble.querySelectorAll("[data-poll-option-id]");
+          return options.length === 2 && bubble.getAttribute("data-poll-ended") === "false";
+        }),
+      { timeout: timeoutMs, timeoutMsg: "poll bubble did not expose 2 open options" }
+    );
+    console.log("gui_local_poll_create=ok");
+
+    const firstOption = await session.browser.$('[data-testid="poll-bubble"] [data-poll-option-id]');
+    await firstOption.waitForDisplayed({ timeout: timeoutMs });
+    await firstOption.click();
+
+    await session.browser.waitUntil(
+      async () =>
+        session.browser.execute(() => {
+          const bubble = document.querySelector('[data-testid="poll-bubble"]');
+          if (!bubble) return false;
+          const options = Array.from(bubble.querySelectorAll("[data-poll-option-id]"));
+          if (options.length < 2) return false;
+          const first = options[0];
+          const firstCount = first.querySelector('[data-testid="poll-option-count"]')?.textContent?.trim() ?? "";
+          const summary = bubble.querySelector('[data-testid="poll-summary"]')?.textContent?.trim() ?? "";
+          return (
+            first.getAttribute("aria-pressed") === "true" &&
+            firstCount === "1 vote" &&
+            summary === "1 vote"
+          );
+        }),
+      { timeout: timeoutMs, timeoutMsg: "Rust-owned poll tally did not update after cast_poll_vote" }
+    );
+    console.log("gui_local_poll_vote=ok");
+
+    const endButton = await session.browser.$('[data-testid="poll-end-button"]');
+    await endButton.waitForDisplayed({ timeout: timeoutMs });
+    await endButton.click();
+
+    await session.browser.waitUntil(
+      async () =>
+        session.browser.execute(() => {
+          const bubble = document.querySelector('[data-testid="poll-bubble"]');
+          if (!bubble) return false;
+          const ended = bubble.getAttribute("data-poll-ended") === "true";
+          const endBtnGone = bubble.querySelector('[data-testid="poll-end-button"]') === null;
+          const options = Array.from(bubble.querySelectorAll("[data-poll-option-id]"));
+          const allLocked =
+            options.length === 2 &&
+            options.every((opt) => opt instanceof HTMLButtonElement && opt.disabled);
+          const firstIsWinner = options[0]?.getAttribute("data-poll-winner") === "true";
+          return ended && endBtnGone && allLocked && firstIsWinner;
+        }),
+      { timeout: timeoutMs, timeoutMsg: "poll did not finalize and lock options after end_poll" }
+    );
+
+    await recordLocalGuiEvidence(session);
+    console.log("gui_local_poll_end=ok");
+  } finally {
+    await cleanupLocalGuiScenario(session);
+  }
+}
+
 export async function runLocalComposerScenario() {
   const session = await startLocalGuiScenario();
   try {

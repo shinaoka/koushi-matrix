@@ -32,6 +32,7 @@ mod mention;
 mod native_attention;
 mod navigation;
 mod notification_delivery;
+mod poll;
 mod profile;
 mod room;
 mod room_activity;
@@ -89,6 +90,14 @@ pub use image_packs::{
     resolve_composer_text_custom_emojis, resolve_custom_emoji_by_mxc,
     resolve_custom_emoji_shortcode, resolve_image_packs_view, resolve_reaction_key_for_send,
     validate_image_pack_scope, validate_mxc_uri,
+};
+
+// ── Re-exports: polls (#50) ─────────────────────────────────────────────────
+pub use poll::{
+    POLL_MAX_OPTIONS, POLL_MIN_OPTIONS, PollAggregate, PollEndInput, PollKind,
+    PollOptionProjection, PollOptionSpec, PollResponseInput, PollStartInput, PollValidationError,
+    PollVoteValidationError, TimelinePoll, ValidatedPollStart, poll_ended_fallback_text,
+    project_poll_from_votes, validate_poll_start, validate_poll_vote,
 };
 
 // ── Re-exports: saved_messages (#60) ────────────────────────────────────────

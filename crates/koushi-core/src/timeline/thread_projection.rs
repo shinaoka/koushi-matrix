@@ -1761,6 +1761,7 @@ fn thread_root_projection_item_from_raw_with_context(
         thread_root: None,
         thread_summary,
         media: media.clone(),
+        poll: None,
         link_previews: None,
         link_ranges: link_ranges_for_message_projection(body.as_deref(), formatted.as_ref()),
         mentioned_user_ids: mentioned_user_ids_from_event_json(&raw),
