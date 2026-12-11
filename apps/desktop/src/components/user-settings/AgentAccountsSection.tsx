@@ -7,7 +7,7 @@ import type {
   SettingsPatch
 } from "../../domain/types";
 import { t } from "../../i18n/messages";
-import { accountTabLabel } from "../accountSignOut";
+import { accountTabDeviceSummary, accountTabLabel } from "../accountSignOut";
 import { ImeSafeForm, ImeTextField } from "../ImeTextControl";
 
 const MATRIX_USER_ID = /^@[^\s:@]+:[^\s:@]+$/;
@@ -79,7 +79,9 @@ export function AgentAccountsSection({
       ))}
       {accounts.map(([userId, label]) => {
         const role = agentAccounts.accounts[userId];
-        const tabId = accountTabs.find(tab => tab.accountKey === userId)?.id;
+        const tab = accountTabs.find(candidate => candidate.accountKey === userId);
+        const tabId = tab?.id;
+        const deviceSummary = accountTabDeviceSummary(tab);
         return (
           <div className="settings-agent-account" key={userId}>
             <button
@@ -102,6 +104,11 @@ export function AgentAccountsSection({
                   <span dir="auto">{t("settings.agentAccountSwitch", { account: label })}</span>
                 </span>
                 <span className="settings-toggle-description" dir="ltr">{userId}</span>
+                {deviceSummary ? (
+                  <span className="settings-toggle-description" dir="auto" data-testid="agent-account-device">
+                    {deviceSummary}
+                  </span>
+                ) : null}
               </span>
               <span className="settings-switch-track" aria-hidden="true">
                 <span className="settings-switch-thumb" />

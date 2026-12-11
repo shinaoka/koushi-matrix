@@ -59,6 +59,8 @@ export const zhHans: Catalog = {
   "accountTabs.menuSignOutAndRemove": "退出登录并移除标签页…",
   "accountTabs.menuSignInAgain": "重新登录",
   "accountTabs.menuRemoveTab": "移除标签页",
+  "accountTabs.deviceSummary": "{name}（{deviceId}）",
+  "accountTabs.deviceIdOnly": "设备 {deviceId}",
   "action.add": "添加",
   "action.back": "返回",
   "action.create": "创建",

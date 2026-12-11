@@ -124,11 +124,18 @@ fn list_accounts(shared: &Shared, client: &ClientIdentity) -> Result<Value, Wire
             let homeserver = session
                 .map(|info| info.homeserver.clone())
                 .or_else(|| account.homeserver.clone());
+            let device_id = session.map(|info| info.device_id.clone());
+            let device_display_name = snapshot
+                .current_session_status
+                .device_display_name()
+                .map(str::to_owned);
             listed.push(json!({
                 "account_id": account.id,
                 "user_id": user_id,
                 "homeserver": homeserver,
                 "display_name": session.map(display_name_from_user_id),
+                "device_id": device_id,
+                "device_display_name": device_display_name,
                 "status": status,
                 "consent": "granted",
                 "permissions": permissions,

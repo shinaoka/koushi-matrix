@@ -263,6 +263,8 @@ pub(crate) struct AccountTabSummary {
     pub account_key: Option<String>,
     pub homeserver: Option<String>,
     pub display_name: Option<String>,
+    pub device_id: Option<String>,
+    pub device_display_name: Option<String>,
     /// The account's own avatar media resource, independent of whether a
     /// thumbnail has been fetched yet (#2059).
     pub avatar_mxc_uri: Option<String>,
@@ -582,11 +584,18 @@ fn account_tabs_snapshot_from_states(
                     });
             let attention = koushi_state::account_attention_summary_for_state(&state);
             let agent_role = state.agent_role();
+            let device_id = session_info_for_account(&state.session).map(|info| info.device_id);
+            let device_display_name = state
+                .current_session_status
+                .device_display_name()
+                .map(str::to_owned);
             AccountTabSummary {
                 id: tab.id.as_str().to_owned(),
                 account_key: tab.account_key.map(|key| key.0),
                 homeserver: tab.homeserver,
                 display_name: state.profile.own.display_name,
+                device_id,
+                device_display_name,
                 avatar_mxc_uri,
                 avatar_source_ref,
                 status,

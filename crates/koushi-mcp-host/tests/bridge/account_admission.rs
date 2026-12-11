@@ -406,5 +406,72 @@ async fn a_ready_account_is_listed_as_ready() {
     let reply = harness.call("list_accounts", json!({})).await;
     assert!(reply.contains(ACCOUNT), "{reply}");
     assert!(reply.contains("\"status\":\"ready\""), "{reply}");
+    assert!(!reply.contains("\"device_id\""), "{reply}");
+    assert!(!reply.contains("\"device_display_name\""), "{reply}");
+    harness.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn list_accounts_reports_device_id_and_display_name_when_granted() {
+    let grant = json!({
+        "account_id": ACCOUNT,
+        "read": true,
+        "send": false,
+        "attachments": false,
+        "message_actions": false,
+        "draft": false,
+    });
+    let mut harness = Harness::start(Some(grant), ConsentMode::FailClosed, Session::Ready).await;
+    support::apply_actions(
+        &harness.core,
+        vec![
+            AppAction::CurrentSessionStatusRefreshRequested {
+                request_id: 1,
+                trigger: koushi_state::SessionStatusRefreshTrigger::Manual,
+                now_ms: 100,
+            },
+            AppAction::CurrentSessionStatusRefreshed {
+                request_id: 1,
+                details: koushi_state::CurrentSessionStatusDetails::new(
+                    Some("swarm:host-a:bot".to_owned()),
+                    "SYNTHETIC".to_owned(),
+                    koushi_state::SessionAuthenticationMethod::Password,
+                    koushi_state::CurrentSessionSyncState::Running,
+                    koushi_state::CurrentDeviceTrustState::Verified,
+                    true,
+                    koushi_state::OwnIdentityVerification::Verified,
+                    koushi_state::CurrentSessionBackupState::Ready,
+                    100,
+                ),
+            },
+        ],
+    )
+    .await;
+    let mut connection = harness.core.attach();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if connection
+                .snapshot()
+                .current_session_status
+                .device_display_name()
+                == Some("swarm:host-a:bot")
+            {
+                return;
+            }
+            connection
+                .recv_event()
+                .await
+                .expect("core event stream must remain open");
+        }
+    })
+    .await
+    .expect("current session status device display name must settle");
+
+    let reply = harness.call("list_accounts", json!({})).await;
+    assert!(reply.contains("\"device_id\":\"SYNTHETIC\""), "{reply}");
+    assert!(
+        reply.contains("\"device_display_name\":\"swarm:host-a:bot\""),
+        "{reply}"
+    );
     harness.stop().await;
 }

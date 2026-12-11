@@ -4,6 +4,7 @@ mod account_notification_ownership;
 mod command_redaction;
 mod composer_draft_lifecycle;
 mod composer_draft_wire;
+mod device_display_name;
 mod dm_space_ids;
 mod event_cache_lifecycle;
 mod event_redaction;

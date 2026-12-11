@@ -54,7 +54,7 @@ import {
 } from "../domain/accessCondition";
 import { RoomAccessGlyphIcon } from "./RoomAccessGlyph";
 import { ContextMenuSurface, onMenuKeyDown } from "./ContextMenuSurface";
-import { accountTabLabel, isSignedInAccountTab } from "./accountSignOut";
+import { accountTabDeviceSummary, accountTabLabel, isSignedInAccountTab } from "./accountSignOut";
 import { FloatingLayer, floatingPlacementStyle, useFloatingPlacement } from "./floatingLayer";
 import { useOutsidePressDismissal } from "./popupDismissal";
 import { Tooltip, type TooltipTriggerProps } from "./Tooltip";
@@ -291,6 +291,14 @@ export function AccountTabStrip({
         const avatarSource = tab.avatarSourceRef
           ? renderableThumbnailSourceUrl(tab.avatarSourceRef)
           : null;
+        const deviceSummary = accountTabDeviceSummary(tab);
+        const tabTitle = [
+          label,
+          tab.homeserver ? shortHomeserverName(tab.homeserver) : null,
+          deviceSummary
+        ]
+          .filter((part): part is string => Boolean(part))
+          .join(" · ");
         return (
           <div className="account-tab-host" key={tab.id}>
             <button
@@ -302,7 +310,7 @@ export function AccountTabStrip({
               aria-label={
                 showActivity ? t("accountTabs.select", { account: label, status }) : label
               }
-              title={`${label}${tab.homeserver ? ` · ${shortHomeserverName(tab.homeserver)}` : ""}`}
+              title={tabTitle}
               onClick={() => onSelect(tab.id)}
               onContextMenu={(event) => {
                 if (!onAccountTabAction) return;

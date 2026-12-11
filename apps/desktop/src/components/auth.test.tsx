@@ -126,6 +126,8 @@ describe("AuthScreen", () => {
     expect(screen.getByRole("button", { name: "Continue with Example ID" })).toBeTruthy();
     expect(screen.queryByLabelText("Password")).toBeNull();
     expect(screen.getByText("This server does not offer password sign-in.")).toBeTruthy();
+    const deviceInput = screen.getByLabelText("Device name") as HTMLInputElement;
+    expect(deviceInput.placeholder).toBe("Koushi on Linux");
   });
 
   it("ignores login methods discovered for a different server", () => {

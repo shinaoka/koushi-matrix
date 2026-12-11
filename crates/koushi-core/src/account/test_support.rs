@@ -52,6 +52,7 @@ pub(super) async fn sso_login_gated_actor() -> (AccountActorHandle, mpsc::Receiv
             request_id: test_request_id(),
             homeserver,
             method: koushi_state::DelegatedAuthMethod::Sso,
+            device_display_name: None,
         }))
         .await;
     handle

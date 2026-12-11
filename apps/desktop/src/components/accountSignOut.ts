@@ -11,6 +11,20 @@ export function accountTabLabel(tab: AccountTabSummary): string {
   );
 }
 
+/** Device display name and device ID summary for an account tab (#2158). */
+export function accountTabDeviceSummary(tab: AccountTabSummary | null | undefined): string | null {
+  if (!tab) return null;
+  const deviceId = tab.deviceId?.trim() || null;
+  const name = tab.deviceDisplayName?.trim() || null;
+  if (name && deviceId) {
+    return t("accountTabs.deviceSummary", { name, deviceId });
+  }
+  if (deviceId) {
+    return t("accountTabs.deviceIdOnly", { deviceId });
+  }
+  return name;
+}
+
 /**
  * The account a destructive action targets: the bound tab, or, when no tab
  * list is published (single-account runtime), the session's own account.

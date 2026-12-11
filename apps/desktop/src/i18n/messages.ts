@@ -60,6 +60,8 @@ export type MessageId =
   | "accountTabs.menuSignOutAndRemove"
   | "accountTabs.menuSignInAgain"
   | "accountTabs.menuRemoveTab"
+  | "accountTabs.deviceSummary"
+  | "accountTabs.deviceIdOnly"
 
   | "action.add"
   | "action.back"
@@ -2497,6 +2499,8 @@ const en: Catalog = {
   "accountTabs.menuSignOutAndRemove": "Sign out and remove tab…",
   "accountTabs.menuSignInAgain": "Sign in again",
   "accountTabs.menuRemoveTab": "Remove tab",
+  "accountTabs.deviceSummary": "{name} ({deviceId})",
+  "accountTabs.deviceIdOnly": "Device {deviceId}",
 
   "action.add": "Add",
   "action.back": "Back",
@@ -5000,6 +5004,8 @@ const ja: Catalog = {
   "accountTabs.menuSignOutAndRemove": "サインアウトしてタブを削除…",
   "accountTabs.menuSignInAgain": "再度サインイン",
   "accountTabs.menuRemoveTab": "タブを削除",
+  "accountTabs.deviceSummary": "{name}（{deviceId}）",
+  "accountTabs.deviceIdOnly": "デバイス {deviceId}",
 
   "action.add": "追加",
   "action.back": "戻る",

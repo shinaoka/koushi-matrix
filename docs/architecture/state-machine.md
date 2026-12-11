@@ -5475,7 +5475,8 @@ stateDiagram-v2
   It never owns the authenticated session's account-management destination and
   does not carry access tokens, refresh tokens, or OAuth authorization artifacts.
 - `StartOidcLogin` carries the user's bounded `DelegatedAuthMethod` (`OAuth` or
-  `Sso`) and creates the selected delegated flow through the SDK: an
+  `Sso`) plus an optional chosen `device_display_name` (#2158) and creates the
+  selected delegated flow through the SDK: an
   authorization-code flow with PKCE, or the legacy SSO redirect. The internal
   Tauri waiter receives the full authorization event and opens its exact HTTP(S),
   userinfo-free URL with the native opener; the WebView event projection
@@ -5491,11 +5492,12 @@ stateDiagram-v2
   authorization state, so an expired URL is never replayed. `CancelOidcLogin`
   retires the pending attempt explicitly and idempotently, and a callback for a
   retired attempt is fenced to `AuthFailureKind::Cancelled`. Changing the typed
-  Matrix ID / homeserver retires the pending attempt the same way.
-  `CompleteOidcLogin` consumes the callback in `AccountActor`, persists the
-  session in the credential store, restores it into the encrypted per-account
-  SDK store, and then emits `LoginSucceeded`. Logout/change-homeserver retires
-  the pending flow with `BrowserCancellation` cleanup evidence.
+  Matrix ID, homeserver, or device name retires the pending attempt the same way.
+  `CompleteOidcLogin` consumes the callback in `AccountActor`, applies the
+  chosen device display name (or the platform default when none was chosen),
+  persists the session in the credential store, restores it into the encrypted
+  per-account SDK store, and then emits `LoginSucceeded`. Logout/change-homeserver
+  retires the pending flow with `BrowserCancellation` cleanup evidence.
 - `LoginDiscoveryFailed` stores only `AuthFailureKind`; raw discovery responses,
   homeserver error bodies, and SDK errors do not enter snapshots.
 - Login failure classification (#1268): the SDK boundary classifies a password /

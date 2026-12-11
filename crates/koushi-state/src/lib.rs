@@ -20,7 +20,10 @@ mod state;
 mod submission;
 mod typography_profile;
 
-pub use action::{AppAction, AuthSecret, IdentityResetAuthRequest, LoginRequest, RecoveryRequest};
+pub use action::{
+    AppAction, AuthSecret, IdentityResetAuthRequest, LoginRequest, RecoveryRequest,
+    normalize_device_display_name,
+};
 pub use avatar_demand::{
     AVATAR_PREFETCH_CAPACITY, AVATAR_VISIBLE_CAPACITY, AvatarDemandContext, AvatarDemandError,
     AvatarDemandState, VIEW_SCOPE_CAPACITY,

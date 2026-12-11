@@ -88,6 +88,26 @@ fn tauri_command_routes_build_expected_core_commands() {
         other => panic!("unexpected command: {other:?}"),
     }
 
+    match build_start_oidc_login_command(
+        fake_request_id(103),
+        "https://matrix.example.org".to_owned(),
+        koushi_state::DelegatedAuthMethod::OAuth,
+        Some("swarm:host-a:bot".to_owned()),
+    ) {
+        CoreCommand::Account(AccountCommand::StartOidcLogin {
+            request_id,
+            homeserver,
+            method,
+            device_display_name,
+        }) => {
+            assert_eq!(request_id, fake_request_id(103));
+            assert_eq!(homeserver, "https://matrix.example.org");
+            assert_eq!(method, koushi_state::DelegatedAuthMethod::OAuth);
+            assert_eq!(device_display_name.as_deref(), Some("swarm:host-a:bot"));
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+
     match build_switch_account_command(fake_request_id(2), "@bob:example.org".to_owned()) {
         CoreCommand::Account(AccountCommand::SwitchAccount {
             request_id,

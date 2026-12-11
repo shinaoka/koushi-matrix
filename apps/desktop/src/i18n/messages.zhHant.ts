@@ -59,6 +59,8 @@ export const zhHant: Catalog = {
   "accountTabs.menuSignOutAndRemove": "登出並移除分頁…",
   "accountTabs.menuSignInAgain": "重新登入",
   "accountTabs.menuRemoveTab": "移除分頁",
+  "accountTabs.deviceSummary": "{name}（{deviceId}）",
+  "accountTabs.deviceIdOnly": "裝置 {deviceId}",
   "action.add": "新增",
   "action.back": "返回",
   "action.create": "建立",

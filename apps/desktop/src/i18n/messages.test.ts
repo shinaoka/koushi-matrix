@@ -673,6 +673,7 @@ const translatedLocaleIdenticalAllowlist = new Set<MessageId>([
   // language self-names, and the locale-independent download file name.
   "access.conditionSummarySeparator",
   "access.labelSeparator",
+  "accountTabs.deviceSummary",
   "accountTabs.select",
   "app.title",
   "auth.flowOidc",

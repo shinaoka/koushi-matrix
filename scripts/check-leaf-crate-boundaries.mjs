@@ -12,6 +12,7 @@ export const testkitTargets = [
   "command_redaction.rs",
   "composer_draft_lifecycle.rs",
   "composer_draft_wire.rs",
+  "device_display_name.rs",
   "dm_space_ids.rs",
   "event_cache_lifecycle.rs",
   "event_redaction.rs",

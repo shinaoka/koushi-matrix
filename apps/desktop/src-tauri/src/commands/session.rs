@@ -159,6 +159,7 @@ pub async fn discover_login_methods(
 pub async fn start_oidc_login(
     homeserver: String,
     method: koushi_state::DelegatedAuthMethod,
+    device_display_name: Option<String>,
     account_tab_id: Option<String>,
     app: AppHandle,
     state: State<'_, CoreRuntimeState>,
@@ -186,7 +187,10 @@ pub async fn start_oidc_login(
     tokio::time::timeout(
         CORE_COMMAND_SUBMIT_TIMEOUT,
         submit_conn.command(build_start_oidc_login_command(
-            request_id, homeserver, method,
+            request_id,
+            homeserver,
+            method,
+            device_display_name,
         )),
     )
     .await
@@ -816,11 +820,13 @@ pub(super) fn build_start_oidc_login_command(
     request_id: koushi_protocol::RequestId,
     homeserver: String,
     method: koushi_state::DelegatedAuthMethod,
+    device_display_name: Option<String>,
 ) -> CoreCommand {
     CoreCommand::Account(AccountCommand::StartOidcLogin {
         request_id,
         homeserver,
         method,
+        device_display_name,
     })
 }
 

@@ -223,6 +223,8 @@ fn list_accounts_output_schema() -> Value {
                         "user_id": { "type": ["string", "null"], "description": "The account's Matrix user id; present once this client holds a permission for the account, otherwise omitted." },
                         "homeserver": { "type": ["string", "null"], "description": "Homeserver the account is signed in to; present once this client holds a permission for the account, otherwise omitted." },
                         "display_name": { "type": ["string", "null"], "description": "Name derived from the user id; present once this client holds a permission for the account, otherwise omitted." },
+                        "device_id": { "type": ["string", "null"], "description": "Matrix device id of this signed-in session; present once this client holds a permission for the account, otherwise omitted." },
+                        "device_display_name": { "type": ["string", "null"], "description": "Device display name reported for this session; present once this client holds a permission for the account, otherwise omitted." },
                         "status": {
                             "type": "string",
                             "enum": ["ready", "locked", "verification_pending", "provisional", "signed_out", "unavailable"],

@@ -501,6 +501,8 @@ fn every_tool_declares_the_result_fields_it_returns() {
             "user_id",
             "homeserver",
             "display_name",
+            "device_id",
+            "device_display_name",
             "status",
             "consent",
             "permissions",
