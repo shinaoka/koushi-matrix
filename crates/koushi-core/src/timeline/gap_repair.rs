@@ -90,6 +90,12 @@ struct PendingActorSyncDelivery {
     epoch: u64,
     cancel_waiter: Option<oneshot::Sender<()>>,
     subscription_generation: Option<u64>,
+    /// Earliest generation advance that was coalesced away into
+    /// `subscription_generation`. The actor requires exact generation equality
+    /// before it accepts a checkpoint, so a parked checkpoint produced under an
+    /// intermediate generation must still be preceded by that generation's
+    /// advance (#2398).
+    min_deferred_generation: Option<u64>,
     current_checkpoint: Option<MatrixRoomSubscriptionCheckpoint>,
     deferred_checkpoint: Option<MatrixRoomSubscriptionCheckpoint>,
     global_commit: Option<GlobalResponseCommit>,
@@ -101,6 +107,7 @@ impl PendingActorSyncDelivery {
             epoch,
             cancel_waiter: Some(cancel_waiter),
             subscription_generation: None,
+            min_deferred_generation: None,
             current_checkpoint: None,
             deferred_checkpoint: None,
             global_commit: None,
@@ -113,6 +120,13 @@ impl PendingActorSyncDelivery {
                 self.subscription_generation = Some(
                     self.subscription_generation
                         .map_or(generation, |current| current.max(generation)),
+                );
+                // The maximum above is only safe to jump over when no parked
+                // checkpoint belongs to a generation in between, so remember
+                // the earliest advance that must still reach the actor.
+                self.min_deferred_generation = Some(
+                    self.min_deferred_generation
+                        .map_or(generation, |earliest| earliest.min(generation)),
                 );
             }
             SyncActorDelivery::RoomSubscriptionCheckpoint(checkpoint) => {
@@ -135,6 +149,11 @@ impl PendingActorSyncDelivery {
     }
 
     fn is_empty(&self) -> bool {
+        debug_assert_eq!(
+            self.subscription_generation.is_none(),
+            self.min_deferred_generation.is_none(),
+            "a deferred generation step only exists with a coalesced advance"
+        );
         self.subscription_generation.is_none()
             && self.current_checkpoint.is_none()
             && self.deferred_checkpoint.is_none()
@@ -144,7 +163,9 @@ impl PendingActorSyncDelivery {
     /// Pop the next coalesced message in causal order:
     /// 1. Any checkpoint from before a pending generation advance (so the actor
     ///    still accepts it under its previous expected generation).
-    /// 2. The generation advance itself.
+    /// 2. The generation advance itself — including each intermediate advance
+    ///    that was coalesced into the maximum, replayed immediately before the
+    ///    parked checkpoint it produced.
     /// 3. Retained checkpoints (`current`, promoting `deferred` if present).
     /// 4. The latest global response commit (after checkpoints, so an updated
     ///    room suppresses omission-only live-edge probes).
@@ -154,6 +175,21 @@ impl PendingActorSyncDelivery {
                 .subscription_generation
                 .is_none_or(|generation| current.generation() < generation)
         {
+            // The actor drops a checkpoint whose generation is not exactly its
+            // expected generation, so an intermediate generation that was
+            // coalesced into the maximum must be replayed before its checkpoint;
+            // otherwise a gap-bearing checkpoint never reaches the actor and its
+            // live-edge repair is skipped (#2398).
+            let checkpoint_generation = current.generation();
+            if self
+                .min_deferred_generation
+                .is_some_and(|earliest| checkpoint_generation >= earliest)
+            {
+                self.min_deferred_generation = Some(checkpoint_generation.saturating_add(1));
+                return Some(TimelineActorMessage::UpdateSubscriptionGeneration(
+                    checkpoint_generation,
+                ));
+            }
             let checkpoint = self.current_checkpoint.take()?;
             if let Some(deferred) = self.deferred_checkpoint.take() {
                 self.current_checkpoint = Some(deferred);
@@ -161,6 +197,9 @@ impl PendingActorSyncDelivery {
             return Some(TimelineActorMessage::RoomSubscriptionCheckpoint(checkpoint));
         }
         if let Some(generation) = self.subscription_generation.take() {
+            // The actor is now at the coalesced generation, so no earlier step
+            // is outstanding.
+            self.min_deferred_generation = None;
             return Some(TimelineActorMessage::UpdateSubscriptionGeneration(
                 generation,
             ));

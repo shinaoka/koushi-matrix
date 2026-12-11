@@ -413,6 +413,188 @@ async fn global_observer_sent_event_before_enqueue_worker_bind_still_settles_sen
 }
 
 #[tokio::test(start_paused = true)]
+async fn intermediate_generation_update_is_delivered_before_its_parked_checkpoint() {
+    let room_id = room_id!("!intermediate-generation:example.invalid");
+    let key = TimelineKey::room(
+        AccountKey("@alice:example.invalid".to_owned()),
+        room_id.as_str(),
+    );
+    let cp_gen2 = MatrixRoomSubscriptionCheckpoint::for_testing(room_id.to_owned(), 2, 2, Some(2));
+
+    // The actor sits at generation 1 with a full mailbox while the room goes
+    // 1 -> 2 -> 3 and a gen-2 checkpoint (which may be gap-bearing) is parked.
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.try_send(TimelineActorMessage::OwnReadReceiptChanged)
+        .expect("prefill capacity-1 mailbox");
+    let timelines = HashMap::from([(key.clone(), test_actor_handle(tx, None))]);
+
+    let mut supervisor = SyncDeliverySupervisor::default();
+    for delivery in [
+        SyncActorDelivery::UpdateSubscriptionGeneration(2),
+        SyncActorDelivery::RoomSubscriptionCheckpoint(cp_gen2.clone()),
+        SyncActorDelivery::UpdateSubscriptionGeneration(3),
+    ] {
+        supervisor.deliver_or_defer(&key, &timelines[&key], delivery);
+    }
+    assert_eq!(
+        supervisor.tasks.len(),
+        1,
+        "the three deliveries coalesce onto a single permit waiter"
+    );
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(TimelineActorMessage::OwnReadReceiptChanged)
+    ));
+
+    let delivered = drain_deferred_sync_deliveries(&mut supervisor, &timelines, &mut rx).await;
+    assert!(!supervisor.has_pending(&key));
+    assert_eq!(
+        delivered.len(),
+        3,
+        "the coalesced gen-3 advance must not swallow the intermediate gen-2 step"
+    );
+    assert!(matches!(
+        &delivered[0],
+        TimelineActorMessage::UpdateSubscriptionGeneration(2)
+    ));
+    assert!(matches!(
+        &delivered[1],
+        TimelineActorMessage::RoomSubscriptionCheckpoint(cp) if cp.same_response_as(&cp_gen2)
+    ));
+    assert!(matches!(
+        &delivered[2],
+        TimelineActorMessage::UpdateSubscriptionGeneration(3)
+    ));
+
+    let mut gate = ActorSubscriptionGate::at(1);
+    for message in &delivered {
+        gate.deliver(message);
+    }
+    assert_eq!(
+        gate.accepted_checkpoint_generations,
+        vec![2],
+        "the checkpoint is accepted at its exact generation, so its live-edge gap \
+         repair is not skipped"
+    );
+    assert!(
+        gate.dropped_checkpoint_generations.is_empty(),
+        "a checkpoint delivered at a mismatched generation is dropped by the actor"
+    );
+    assert_eq!(gate.generation, Some(3));
+}
+
+#[tokio::test(start_paused = true)]
+async fn parked_checkpoint_is_preceded_by_its_own_generation_through_a_longer_advance() {
+    let room_id = room_id!("!parked-generation-chain:example.invalid");
+    let key = TimelineKey::room(
+        AccountKey("@alice:example.invalid".to_owned()),
+        room_id.as_str(),
+    );
+    let cp_gen2 = MatrixRoomSubscriptionCheckpoint::for_testing(room_id.to_owned(), 2, 2, Some(2));
+
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.try_send(TimelineActorMessage::OwnReadReceiptChanged)
+        .expect("prefill capacity-1 mailbox");
+    let timelines = HashMap::from([(key.clone(), test_actor_handle(tx, None))]);
+
+    // Two generation advances coalesce past the parked gen-2 checkpoint. The
+    // replayed step must be the checkpoint's own generation, and the coalesced
+    // maximum still lands after it.
+    let mut supervisor = SyncDeliverySupervisor::default();
+    for delivery in [
+        SyncActorDelivery::UpdateSubscriptionGeneration(2),
+        SyncActorDelivery::RoomSubscriptionCheckpoint(cp_gen2.clone()),
+        SyncActorDelivery::UpdateSubscriptionGeneration(3),
+        SyncActorDelivery::UpdateSubscriptionGeneration(4),
+    ] {
+        supervisor.deliver_or_defer(&key, &timelines[&key], delivery);
+    }
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(TimelineActorMessage::OwnReadReceiptChanged)
+    ));
+
+    let delivered = drain_deferred_sync_deliveries(&mut supervisor, &timelines, &mut rx).await;
+    assert!(!supervisor.has_pending(&key));
+    assert_eq!(delivered.len(), 3);
+    assert!(matches!(
+        &delivered[0],
+        TimelineActorMessage::UpdateSubscriptionGeneration(2)
+    ));
+    assert!(matches!(
+        &delivered[1],
+        TimelineActorMessage::RoomSubscriptionCheckpoint(cp) if cp.same_response_as(&cp_gen2)
+    ));
+    assert!(matches!(
+        &delivered[2],
+        TimelineActorMessage::UpdateSubscriptionGeneration(4)
+    ));
+
+    let mut gate = ActorSubscriptionGate::at(1);
+    for message in &delivered {
+        gate.deliver(message);
+    }
+    assert_eq!(gate.accepted_checkpoint_generations, vec![2]);
+    assert!(gate.dropped_checkpoint_generations.is_empty());
+    assert_eq!(gate.generation, Some(4));
+}
+
+/// Drains `supervisor` into the pre-filled capacity-1 mailbox, returning the
+/// messages the mailbox received in delivery order.
+async fn drain_deferred_sync_deliveries(
+    supervisor: &mut SyncDeliverySupervisor,
+    timelines: &HashMap<TimelineKey, TimelineActorHandle>,
+    rx: &mut mpsc::Receiver<TimelineActorMessage>,
+) -> Vec<TimelineActorMessage> {
+    let mut delivered = Vec::new();
+    while let Some(completion) = supervisor.tasks.next().await {
+        supervisor.complete_reservation(completion, timelines);
+        while let Ok(message) = rx.try_recv() {
+            delivered.push(message);
+        }
+    }
+    delivered
+}
+
+/// Models `TimelineActor`'s room checkpoint gate: a checkpoint is only accepted
+/// when its generation is exactly the actor's expected generation, and only an
+/// accepted gap-bearing checkpoint queues
+/// `TimelineGapRepairTrigger::LiveEdge` (`actor.rs`, `handle_msg`).
+struct ActorSubscriptionGate {
+    generation: Option<u64>,
+    accepted_checkpoint_generations: Vec<u64>,
+    dropped_checkpoint_generations: Vec<u64>,
+}
+
+impl ActorSubscriptionGate {
+    fn at(generation: u64) -> Self {
+        Self {
+            generation: Some(generation),
+            accepted_checkpoint_generations: Vec::new(),
+            dropped_checkpoint_generations: Vec::new(),
+        }
+    }
+
+    fn deliver(&mut self, message: &TimelineActorMessage) {
+        match message {
+            TimelineActorMessage::UpdateSubscriptionGeneration(generation) => {
+                self.generation = Some(*generation);
+            }
+            TimelineActorMessage::RoomSubscriptionCheckpoint(checkpoint) => {
+                if self.generation == Some(checkpoint.generation()) {
+                    self.accepted_checkpoint_generations
+                        .push(checkpoint.generation());
+                } else {
+                    self.dropped_checkpoint_generations
+                        .push(checkpoint.generation());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn deferred_sync_deliveries_coalesce_and_preserve_causal_order() {
     let room_id = room_id!("!coalesce-sync:example.invalid");
     let key = TimelineKey::room(
