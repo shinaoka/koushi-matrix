@@ -302,6 +302,20 @@ fn serves_the_audio_tokens_the_inline_player_needs() {
         assert_eq!(mime_for_token(token), Some(mime), "{token}");
     }
     assert_eq!(mime_for_token("txt"), None);
+
+    // #2387: every WAV MIME alias in the renderer maps to the single `wav`
+    // token, which the protocol serves with the canonical `audio/wav` header.
+    let (temp, root) = cache_with_file("6543210987654321.bin", b"RIFF....WAVE");
+    let response = protocol_response(
+        &request("/download/wav/1234567890123456/6543210987654321"),
+        std::slice::from_ref(&root),
+    );
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(tauri::http::header::CONTENT_TYPE),
+        Some(&"audio/wav".parse().expect("header value"))
+    );
+    drop(temp);
 }
 
 /// #1770: a thumbnail ref is its own managed entry, and the save flow

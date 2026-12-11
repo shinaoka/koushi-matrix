@@ -34,6 +34,9 @@ const MEDIA_DOWNLOAD_MIME_TOKENS: Readonly<Record<string, string>> = {
   "audio/aac": "aac",
   "audio/wav": "wav",
   "audio/x-wav": "wav",
+  "audio/vnd.wave": "wav",
+  "audio/wave": "wav",
+  "audio/x-pn-wav": "wav",
   "audio/flac": "flac",
   "audio/ogg": "ogg",
   "audio/opus": "opus"

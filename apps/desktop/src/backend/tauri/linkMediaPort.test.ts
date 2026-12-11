@@ -1,11 +1,15 @@
 /* @vitest-environment jsdom */
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setRendererSelectedAccountTabId } from "../client";
+import { mediaDownloadMimeToken } from "../linkMediaPort";
 import { tauriLinkMediaPort } from "./linkMediaPort";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -114,6 +118,41 @@ describe("Tauri link/media port", () => {
       )
     ).toBeNull();
     expect(tauriLinkMediaPort.mediaSourceUrl(DOWNLOAD_REF, "application/pdf")).toBe("");
+  });
+
+  it("maps WAV MIME aliases to the wav protocol token and stays in sync with Rust MIME_TOKENS (#2387)", () => {
+    for (const mimeType of [
+      "audio/wav",
+      "audio/x-wav",
+      "audio/vnd.wave",
+      "audio/wave",
+      "audio/x-pn-wav",
+      "AUDIO/VND.WAVE; codecs=1"
+    ]) {
+      expect(mediaDownloadMimeToken(mimeType), mimeType).toBe("wav");
+    }
+
+    const tsSource = readFileSync(resolve(__dirname, "../linkMediaPort.ts"), "utf8");
+    const tsBlock = tsSource.match(/const MEDIA_DOWNLOAD_MIME_TOKENS[^=]*=\s*\{([\s\S]*?)\};/)?.[1];
+    expect(tsBlock).toBeDefined();
+    const tsTokens = new Set(
+      Array.from(tsBlock!.matchAll(/:\s*"([^"]+)"/g), (match) => match[1])
+    );
+
+    const rustSource = readFileSync(
+      resolve(__dirname, "../../../src-tauri/src/media_download.rs"),
+      "utf8"
+    );
+    const rustBlock = rustSource.match(/const MIME_TOKENS[^=]*=\s*&\[([\s\S]*?)\];/)?.[1];
+    expect(rustBlock).toBeDefined();
+    const rustTokens = Array.from(
+      rustBlock!.matchAll(/\(\s*"([^"]+)"\s*,\s*"[^"]+"\s*\)/g),
+      (match) => match[1]
+    );
+
+    expect(rustTokens.length).toBeGreaterThan(0);
+    expect(new Set(rustTokens).size).toBe(rustTokens.length);
+    expect(Array.from(tsTokens).sort()).toEqual([...rustTokens].sort());
   });
 
   it("mints the Windows localhost thumbnail URI on Windows", () => {
