@@ -26,6 +26,9 @@ const MAX_LINK_PREVIEW_THUMBNAIL_BYTES: usize = 32 * 1024 * 1024;
 const MAX_LINK_PREVIEW_THUMBNAIL_ENTRY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_IMAGE_PACK_THUMBNAIL_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_IMAGE_PACK_THUMBNAIL_ENTRY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_GIF_REMOTE_ENTRIES: usize = 128;
+const MAX_GIF_REMOTE_BYTES: usize = 24 * 1024 * 1024;
+pub(crate) const MAX_GIF_REMOTE_ENTRY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_THUMBNAIL_LEASE_BYTES: usize = 96 * 1024 * 1024;
 
 /// Count-and-byte bounds for one cache kind.
@@ -40,12 +43,14 @@ struct RenderableThumbnailBudget {
 /// request (a link preview stores the page image the server returned).
 const LINK_PREVIEW_IDENTITY: &str = "page";
 const IMAGE_PACK_IDENTITY: &str = "pack-image";
+const GIF_REMOTE_IDENTITY: &str = "gif-remote";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RenderableThumbnailKind {
     Avatar,
     LinkPreview,
     ImagePack,
+    GifRemote,
 }
 
 impl RenderableThumbnailKind {
@@ -54,6 +59,7 @@ impl RenderableThumbnailKind {
             Self::Avatar => "avatar",
             Self::LinkPreview => "link-preview",
             Self::ImagePack => "image-pack",
+            Self::GifRemote => "gif-remote",
         }
     }
 
@@ -74,6 +80,11 @@ impl RenderableThumbnailKind {
                 max_total_bytes: MAX_IMAGE_PACK_THUMBNAIL_BYTES,
                 max_entry_bytes: MAX_IMAGE_PACK_THUMBNAIL_ENTRY_BYTES,
             },
+            Self::GifRemote => RenderableThumbnailBudget {
+                max_entries: MAX_GIF_REMOTE_ENTRIES,
+                max_total_bytes: MAX_GIF_REMOTE_BYTES,
+                max_entry_bytes: MAX_GIF_REMOTE_ENTRY_BYTES,
+            },
         }
     }
 
@@ -82,6 +93,7 @@ impl RenderableThumbnailKind {
             Self::Avatar => AVATAR_THUMBNAIL_IDENTITY,
             Self::LinkPreview => LINK_PREVIEW_IDENTITY,
             Self::ImagePack => IMAGE_PACK_IDENTITY,
+            Self::GifRemote => GIF_REMOTE_IDENTITY,
         }
     }
 }
@@ -566,8 +578,10 @@ pub(crate) fn renderable_thumbnail_cache_key(
 
 fn validated_renderable_thumbnail_ref(source_ref: &str) -> Option<&str> {
     let (kind, hash) = source_ref.split_once('/')?;
-    if !matches!(kind, "avatar" | "link-preview" | "image-pack")
-        || hash.len() != 16
+    if !matches!(
+        kind,
+        "avatar" | "link-preview" | "image-pack" | "gif-remote"
+    ) || hash.len() != 16
         || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
         return None;

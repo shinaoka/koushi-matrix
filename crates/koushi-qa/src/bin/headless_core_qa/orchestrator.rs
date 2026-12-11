@@ -233,6 +233,11 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         super::scenario_polls::run_polls_scenario(&config).await?;
         return Ok(scenario_report(&config.server_kind, scenario));
     }
+    if scenario == QaScenario::GifPicker {
+        println!("safety=ok");
+        super::scenario_gif_picker::run_gif_picker_scenario(&config).await?;
+        return Ok(scenario_report(&config.server_kind, scenario));
+    }
     if scenario == QaScenario::GateNoProof {
         println!("safety=ok");
         run_gate_no_proof_stage(&config).await?;

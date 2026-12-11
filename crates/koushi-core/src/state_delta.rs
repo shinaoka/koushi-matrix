@@ -41,6 +41,7 @@ pub fn build_state_delta(
     changed_slice!(account_notifications);
     changed_slice!(saved_messages);
     changed_slice!(image_packs);
+    changed_slice!(gif_picker);
     changed_slice!(contact_security);
     changed_slice!(sender_device_advisories);
     changed_slice!(soft_logout_reauth);
@@ -644,6 +645,7 @@ fn audit_app_state_delta_slices(state: &AppState) {
         account_notifications: _,
         saved_messages: _,
         image_packs: _,
+        gif_picker: _,
         contact_security: _,
         sender_device_advisories: _,
         soft_logout_reauth: _,

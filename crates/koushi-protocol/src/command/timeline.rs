@@ -440,6 +440,7 @@ pub enum TimelineCommand {
         unencrypted_global_enabled: bool,
         encrypted_global_enabled: bool,
         room_overrides: std::collections::BTreeMap<String, bool>,
+        gif_picker: koushi_state::GifPickerSettings,
     },
 }
 
@@ -764,11 +765,13 @@ impl fmt::Debug for TimelineCommand {
                 unencrypted_global_enabled,
                 encrypted_global_enabled,
                 room_overrides,
+                gif_picker,
             } => formatter
                 .debug_struct("BroadcastLinkPreviewPolicy")
                 .field("unencrypted_global_enabled", unencrypted_global_enabled)
                 .field("encrypted_global_enabled", encrypted_global_enabled)
                 .field("room_override_count", &room_overrides.len())
+                .field("gif_picker", gif_picker)
                 .finish(),
         }
     }

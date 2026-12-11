@@ -1,12 +1,14 @@
 mod decoded;
 #[cfg(test)]
 mod decoded_tests;
+mod gif;
 mod image_kind;
 mod thumbnail;
 #[cfg(test)]
 mod thumbnail_tests;
 
 pub use decoded::{DecodeLimits, DecodedRgbaImage, DecodedRgbaImageError};
+pub use gif::{extract_gif_first_frame, is_animated_gif, probe_gif_dimensions};
 pub use image_kind::{ImageKind, image_kind};
 pub use thumbnail::thumbnail_jpeg;
 
@@ -170,6 +172,24 @@ pub fn prepare_image_output(
     } else {
         prepared_format(guessed)
     };
+    if source_format == PreparedImageFormat::Gif {
+        if request.resize == ImageResizeScale::Original && request.format == ImageOutputFormat::Keep
+        {
+            let dimensions = probe_gif_dimensions(source).ok_or(ImagePreparationError::Decode)?;
+            return Ok(PreparedImageVariant {
+                id: request.identity(),
+                filename: normalized_filename(filename, extension(source_format, None)),
+                mime_type: actual_mime(source_format).to_owned(),
+                format: source_format,
+                bytes: source.to_vec(),
+                dimensions,
+                metadata_stripped: false,
+                thumbnail_refreshed: false,
+                recommended: false,
+            });
+        }
+        return Err(ImagePreparationError::UnsupportedFormat);
+    }
     let decodable = match source_format {
         PreparedImageFormat::Heif | PreparedImageFormat::Bmp => true,
         PreparedImageFormat::Png | PreparedImageFormat::Jpeg | PreparedImageFormat::WebP => {
@@ -387,10 +407,13 @@ pub fn prepare_image_variants(
         }
         _ => None,
     };
-    let dimensions = decoded
-        .as_ref()
-        .map(|(image, _)| image.dimensions())
-        .unwrap_or((0, 0));
+    let dimensions = match format {
+        PreparedImageFormat::Gif => probe_gif_dimensions(source).unwrap_or((0, 0)),
+        _ => decoded
+            .as_ref()
+            .map(|(image, _)| image.dimensions())
+            .unwrap_or((0, 0)),
+    };
     let mut variants = vec![PreparedImageVariant {
         id: "original".to_owned(),
         filename: normalized_filename(filename, extension(format, Some(mime_type))),
@@ -557,6 +580,9 @@ fn encoded_variant(
 pub fn probe_image_dimensions(source: &[u8]) -> Option<(u32, u32)> {
     if source.is_empty() {
         return None;
+    }
+    if source.starts_with(b"GIF87a") || source.starts_with(b"GIF89a") {
+        return probe_gif_dimensions(source);
     }
     if let Some(heif) = probe_heif(source) {
         return decode_heif(source, heif)

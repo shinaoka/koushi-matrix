@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 use crate::composer_shortcuts::ComposerFormattingOptions;
 
+use super::gif_picker::GifPickerSettings;
 use super::notification_delivery::{
     NotificationDeliverySettings, deserialize_notification_delivery,
 };
@@ -178,6 +179,8 @@ pub struct SettingsValues {
     pub display: DisplaySettings,
     #[serde(default)]
     pub media: MediaSettings,
+    #[serde(default)]
+    pub gif_picker: GifPickerSettings,
     #[serde(default = "default_thread_list_order")]
     pub thread_list_order: ThreadListOrder,
     #[serde(default = "default_room_list_sort")]
@@ -212,6 +215,7 @@ pub struct AppSettingsValues {
     pub quick_reactions: QuickReactionsSettings,
     pub display: AppDisplaySettings,
     pub media: MediaSettings,
+    pub gif_picker: GifPickerSettings,
     pub thread_list_order: ThreadListOrder,
     pub search_crawler_speed: super::search_crawler::SearchCrawlerSpeed,
     pub window: WindowSettings,
@@ -287,6 +291,7 @@ impl SettingsValues {
                 show_room_and_member_changes: self.display.show_room_and_member_changes,
             },
             media: self.media.clone(),
+            gif_picker: self.gif_picker,
             thread_list_order: self.thread_list_order,
             search_crawler_speed: self.search_crawler.speed,
             window: self.window,
@@ -333,6 +338,7 @@ impl SettingsValues {
         self.display.code_block_wrap = app.display.code_block_wrap;
         self.display.hide_redacted = app.display.hide_redacted;
         self.media = app.media.clone();
+        self.gif_picker = app.gif_picker;
         self.thread_list_order = app.thread_list_order;
         self.search_crawler.speed = app.search_crawler_speed;
         self.window = app.window;
@@ -381,6 +387,9 @@ impl SettingsValues {
             }
             if let Some(media) = patch.media {
                 self.media = media;
+            }
+            if let Some(gif_picker) = patch.gif_picker {
+                self.gif_picker = gif_picker;
             }
             if let Some(thread_list_order) = patch.thread_list_order {
                 self.thread_list_order = thread_list_order;
@@ -491,6 +500,9 @@ impl AppSettingsValues {
         }
         if let Some(value) = &patch.media {
             self.media = value.clone();
+        }
+        if let Some(value) = patch.gif_picker {
+            self.gif_picker = value;
         }
         if let Some(value) = patch.thread_list_order {
             self.thread_list_order = value;
@@ -1335,6 +1347,8 @@ pub struct SettingsPatch {
     pub delivery_bindings_from_core: bool,
     pub display: Option<DisplaySettings>,
     pub media: Option<MediaSettings>,
+    #[serde(default)]
+    pub gif_picker: Option<GifPickerSettings>,
     pub thread_list_order: Option<ThreadListOrder>,
     pub room_list_sort: Option<RoomListSort>,
     pub search_crawler: Option<SearchCrawlerSettings>,

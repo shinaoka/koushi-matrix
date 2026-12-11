@@ -18,6 +18,7 @@ mod directory;
 mod e2ee;
 mod errors;
 mod files_view;
+mod gif_picker;
 mod history_export;
 mod history_keys;
 mod image_packs;
@@ -77,6 +78,11 @@ pub use contact_security::{
 pub use sender_device_advisories::SenderDeviceAdvisoriesState;
 
 // ── Re-exports: image_packs (#52) ───────────────────────────────────────────
+pub use gif_picker::{
+    GifContentRating, GifPickerFailureKind, GifPickerKeyMutation, GifPickerSearchState,
+    GifPickerSettings, GifPickerState, GifProviderKind, GifQueryKind, GifRemoteMediaState,
+    GifSearchResult, MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES, MAX_GIF_SEARCH_PAGE_LIMIT,
+};
 pub use image_packs::{
     ImagePack, ImagePackExportPayload, ImagePackImage, ImagePackImageInfo, ImagePackInfo,
     ImagePackScope, ImagePackUsage, ImagePacksFailureKind, ImagePacksLoadState,
@@ -467,6 +473,9 @@ pub struct AppState {
     /// Custom emoji and sticker image packs (`im.ponies.user_emotes` + `m.image_pack`, #52).
     #[serde(default)]
     pub image_packs: ImagePacksState,
+    /// Opt-in GIF picker and remote GIF media cache (#2202).
+    #[serde(default)]
+    pub gif_picker: GifPickerState,
     /// Security details of the contact whose User info is open (#1024).
     #[serde(default)]
     pub contact_security: ContactSecurityState,
@@ -618,6 +627,7 @@ impl Default for AppState {
             account_notifications: AccountNotificationsState::default(),
             saved_messages: SavedMessagesState::default(),
             image_packs: ImagePacksState::default(),
+            gif_picker: GifPickerState::default(),
             contact_security: ContactSecurityState::default(),
             sender_device_advisories: SenderDeviceAdvisoriesState::default(),
             soft_logout_reauth: SoftLogoutReauthState::Idle,
@@ -707,6 +717,7 @@ impl std::fmt::Debug for AppState {
             .field("profile", &self.profile)
             .field("saved_messages", &self.saved_messages)
             .field("image_packs", &self.image_packs)
+            .field("gif_picker", &self.gif_picker)
             .field("activity", &self.activity)
             .field("basic_operation", &self.basic_operation)
             .field("current_session_status", &self.current_session_status)

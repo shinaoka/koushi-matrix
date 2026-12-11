@@ -39,6 +39,9 @@ const LOCAL_STORE_MIGRATION_ACCOUNT_NAME: &str = "koushi-desktop:local-store-mig
 const NOTIFICATION_SINK_SECRET_PREFIX: &str = "koushi-desktop:notification-sink-secret:v1:";
 const NOTIFICATION_SINK_SECRET_ID_MAX_BYTES: usize = 64;
 const NOTIFICATION_SINK_SECRET_MAX_BYTES: usize = 512;
+const GIF_PROVIDER_API_KEY_PREFIX: &str = "koushi-desktop:gif-provider-api-key:v1:";
+const GIF_PROVIDER_SECRET_ID_MAX_BYTES: usize = 64;
+const GIF_PROVIDER_API_KEY_MAX_BYTES: usize = 512;
 
 pub fn last_session_account_name() -> &'static str {
     LAST_SESSION_ACCOUNT_NAME
@@ -80,6 +83,10 @@ pub enum LocalSecretError {
     InvalidNotificationSinkSecretId,
     #[error("invalid notification sink secret")]
     InvalidNotificationSinkSecret,
+    #[error("invalid GIF provider secret id")]
+    InvalidGifProviderSecretId,
+    #[error("invalid GIF provider API key")]
+    InvalidGifProviderApiKey,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1077,6 +1084,62 @@ impl fmt::Debug for NotificationSinkSecret {
     }
 }
 
+/// Validated app-level credential identifier for a GIF search provider (#2202).
+///
+/// Bounded lowercase charset so free-form strings cannot name credential entries.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct GifProviderSecretId(String);
+
+impl GifProviderSecretId {
+    pub fn parse(value: &str) -> Result<Self, LocalSecretError> {
+        let valid_len = !value.is_empty() && value.len() <= GIF_PROVIDER_SECRET_ID_MAX_BYTES;
+        let valid_chars = value.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        });
+        if !valid_len || !valid_chars {
+            return Err(LocalSecretError::InvalidGifProviderSecretId);
+        }
+        Ok(Self(value.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn account_name(&self) -> String {
+        format!("{GIF_PROVIDER_API_KEY_PREFIX}{}", self.0)
+    }
+}
+
+/// User-supplied GIF provider API key (#2202).
+///
+/// Zeroized on drop, redacted in `Debug`, and deliberately neither `Serialize`
+/// nor `Display` so it cannot enter settings, snapshots, diagnostics, or logs.
+#[derive(Clone)]
+pub struct GifProviderApiKey(Zeroizing<String>);
+
+impl GifProviderApiKey {
+    pub fn new(value: impl Into<String>) -> Result<Self, LocalSecretError> {
+        let raw = Zeroizing::new(value.into());
+        let trimmed = raw.trim();
+        let valid_len = !trimmed.is_empty() && trimmed.len() <= GIF_PROVIDER_API_KEY_MAX_BYTES;
+        if !valid_len || trimmed.chars().any(char::is_control) {
+            return Err(LocalSecretError::InvalidGifProviderApiKey);
+        }
+        Ok(Self(Zeroizing::new(trimmed.to_owned())))
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl fmt::Debug for GifProviderApiKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("GifProviderApiKey(<redacted>)")
+    }
+}
+
 impl<B: CredentialBackend> CredentialStore<B> {
     pub fn with_backend(service_name: impl Into<String>, backend: B) -> Self {
         Self {
@@ -1285,6 +1348,30 @@ impl<B: CredentialBackend> CredentialStore<B> {
     pub fn delete_notification_sink_secret(
         &self,
         id: &NotificationSinkSecretId,
+    ) -> Result<(), LocalSecretError> {
+        self.delete_raw(&id.account_name())
+    }
+
+    /// Persist an app-scoped GIF provider API key (#2202).
+    pub fn save_gif_provider_api_key(
+        &self,
+        id: &GifProviderSecretId,
+        api_key: &GifProviderApiKey,
+    ) -> Result<(), LocalSecretError> {
+        self.save_raw(&id.account_name(), api_key.as_str())
+    }
+
+    pub fn load_gif_provider_api_key(
+        &self,
+        id: &GifProviderSecretId,
+    ) -> Result<GifProviderApiKey, LocalSecretError> {
+        let stored = Zeroizing::new(self.load_raw(&id.account_name())?);
+        GifProviderApiKey::new(stored.as_str())
+    }
+
+    pub fn delete_gif_provider_api_key(
+        &self,
+        id: &GifProviderSecretId,
     ) -> Result<(), LocalSecretError> {
         self.delete_raw(&id.account_name())
     }

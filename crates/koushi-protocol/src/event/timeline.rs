@@ -1150,6 +1150,11 @@ pub struct TimelineItem {
     pub poll: Option<TimelinePoll>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_previews: Option<Vec<LinkPreview>>,
+    /// #2202: remote GIF URLs projected by Rust ONLY when the opt-in GIF
+    /// picker is enabled and the URL host matches the configured provider's
+    /// media domain allowlist.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_gifs: Vec<TimelineRemoteGif>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub link_ranges: Vec<TimelineLinkRange>,
     /// User ids this message's `m.mentions` named (#874). The renderer derives
@@ -1191,6 +1196,26 @@ pub struct TimelineItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_metadata: Option<TimelineDisplayMetadata>,
 }
+/// One allowlisted remote GIF URL projected from a text message (#2202).
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TimelineRemoteGif {
+    pub url: String,
+    pub provider: koushi_state::GifProviderKind,
+    /// `true` when the trimmed message body consists solely of this URL.
+    pub standalone: bool,
+}
+
+impl fmt::Debug for TimelineRemoteGif {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TimelineRemoteGif")
+            .field("url", &"RemoteGifUrl(..)")
+            .field("provider", &self.provider)
+            .field("standalone", &self.standalone)
+            .finish()
+    }
+}
+
 /// Rust-owned room-key request presentation state for a timeline item
 /// (issue #460). Only closed tokens cross the wire.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1309,6 +1334,7 @@ impl fmt::Debug for TimelineItem {
                     .as_ref()
                     .map(|previews| format!("{} preview(s)", previews.len())),
             )
+            .field("remote_gifs", &self.remote_gifs.len())
             .field("link_ranges", &self.link_ranges.len())
             .field("reactions", &self.reactions)
             .field("can_react", &self.can_react)

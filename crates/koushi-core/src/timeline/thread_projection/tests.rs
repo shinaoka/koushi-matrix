@@ -488,6 +488,7 @@ fn timeline_message_item(event_id: &str, sender: &str) -> TimelineItem {
         media: None,
         poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,

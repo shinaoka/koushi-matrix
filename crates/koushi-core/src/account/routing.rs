@@ -285,11 +285,13 @@ impl AccountActor {
             unencrypted_global_enabled,
             encrypted_global_enabled,
             room_overrides,
+            gif_picker,
         } = &command
         {
             self.link_preview_policy.unencrypted_global_enabled = *unencrypted_global_enabled;
             self.link_preview_policy.encrypted_global_enabled = *encrypted_global_enabled;
             self.link_preview_policy.room_overrides = room_overrides.clone();
+            self.link_preview_policy.gif_picker = *gif_picker;
         }
         let message = match (composer_permit, formatting_options) {
             (Some(composer_permit), Some(formatting_options)) => {

@@ -101,6 +101,7 @@ fn settings_loaded_replaces_values_without_requiring_a_session() {
         media: MediaSettings {
             ..MediaSettings::default()
         },
+        gif_picker: Default::default(),
         thread_list_order: ThreadListOrder::LatestReply,
         room_list_sort: RoomListSort::Activity,
         search_crawler: koushi_state::SearchCrawlerSettings::default(),

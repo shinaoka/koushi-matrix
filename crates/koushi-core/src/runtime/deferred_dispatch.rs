@@ -172,6 +172,7 @@ enum SettingsPolicyMessage {
         unencrypted: bool,
         encrypted: bool,
         overrides: std::collections::BTreeMap<String, bool>,
+        gif_picker: koushi_state::GifPickerSettings,
     },
 }
 
@@ -192,11 +193,13 @@ impl SettingsPolicyMessage {
                 unencrypted,
                 encrypted,
                 overrides,
+                gif_picker,
             } => AccountMessage::TimelineCommand(
                 koushi_protocol::command::TimelineCommand::BroadcastLinkPreviewPolicy {
                     unencrypted_global_enabled: unencrypted,
                     encrypted_global_enabled: encrypted,
                     room_overrides: overrides,
+                    gif_picker,
                 },
             ),
         }
@@ -315,6 +318,7 @@ impl AppActor {
                 unencrypted: values.display.url_previews_enabled,
                 encrypted: values.display.encrypted_url_previews_enabled,
                 overrides: self.state.link_preview_settings.room_overrides.clone(),
+                gif_picker: values.gif_picker,
             });
         }
         self.deferred_account_dispatch.settings_policy = None;

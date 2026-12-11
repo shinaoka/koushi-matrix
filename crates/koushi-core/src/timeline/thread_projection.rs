@@ -1763,6 +1763,7 @@ fn thread_root_projection_item_from_raw_with_context(
         media: media.clone(),
         poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: link_ranges_for_message_projection(body.as_deref(), formatted.as_ref()),
         mentioned_user_ids: mentioned_user_ids_from_event_json(&raw),
         mentions_room: mentions_room_from_event_json(&raw),

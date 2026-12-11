@@ -666,6 +666,7 @@ pub(super) fn pending_send_item(
         media: None,
         poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,

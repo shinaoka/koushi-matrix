@@ -268,6 +268,7 @@ pub enum UiEvent {
     AccountNotificationsChanged,
     SavedMessagesChanged,
     ImagePacksChanged,
+    GifPickerChanged,
     ContactSecurityChanged,
     SenderDeviceAdvisoriesChanged,
     SoftLogoutReauthChanged,

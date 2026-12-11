@@ -250,6 +250,36 @@ pub enum AppCommand {
         request_id: RequestId,
         sink_id: String,
     },
+    /// #2202: store the user's GIF provider API key in the OS credential store.
+    /// Zeroized on drop, redacted in Debug, never written to settings or snapshots.
+    SetGifProviderApiKey {
+        request_id: RequestId,
+        provider: koushi_state::GifProviderKind,
+        api_key: koushi_state::AuthSecret,
+    },
+    /// #2202: delete the stored GIF provider API key.
+    ClearGifProviderApiKey {
+        request_id: RequestId,
+        provider: koushi_state::GifProviderKind,
+    },
+    /// #2202: run a trending or search query through the configured GIF provider.
+    QueryGifPicker {
+        request_id: RequestId,
+        kind: koushi_state::GifQueryKind,
+        query: String,
+        offset: u32,
+        limit: u32,
+    },
+    /// #2202: fetch a remote GIF from an allowed provider media domain into
+    /// Rust's bounded renderable thumbnail cache.
+    FetchRemoteGifMedia {
+        request_id: RequestId,
+        url: String,
+    },
+    /// #2202: clear transient GIF picker search results.
+    ResetGifPickerSearch {
+        request_id: RequestId,
+    },
     ImportLegacySettings {
         request_id: RequestId,
         patch: SettingsPatch,
@@ -846,6 +876,47 @@ impl fmt::Debug for AppCommand {
                 .field("request_id", request_id)
                 .field("filter", filter)
                 .finish(),
+            Self::SetGifProviderApiKey {
+                request_id,
+                provider,
+                ..
+            } => formatter
+                .debug_struct("SetGifProviderApiKey")
+                .field("request_id", request_id)
+                .field("provider", provider)
+                .field("api_key", &"<redacted>")
+                .finish(),
+            Self::ClearGifProviderApiKey {
+                request_id,
+                provider,
+            } => formatter
+                .debug_struct("ClearGifProviderApiKey")
+                .field("request_id", request_id)
+                .field("provider", provider)
+                .finish(),
+            Self::QueryGifPicker {
+                request_id,
+                kind,
+                offset,
+                limit,
+                ..
+            } => formatter
+                .debug_struct("QueryGifPicker")
+                .field("request_id", request_id)
+                .field("kind", kind)
+                .field("query", &"GifQuery(..)")
+                .field("offset", offset)
+                .field("limit", limit)
+                .finish(),
+            Self::FetchRemoteGifMedia { request_id, .. } => formatter
+                .debug_struct("FetchRemoteGifMedia")
+                .field("request_id", request_id)
+                .field("url", &"GifUrl(..)")
+                .finish(),
+            Self::ResetGifPickerSearch { request_id } => formatter
+                .debug_struct("ResetGifPickerSearch")
+                .field("request_id", request_id)
+                .finish(),
         }
     }
 }
@@ -878,6 +949,9 @@ fn settings_patch_field_names(patch: &SettingsPatch) -> Vec<&'static str> {
     }
     if patch.media.is_some() {
         fields.push("media");
+    }
+    if patch.gif_picker.is_some() {
+        fields.push("gif_picker");
     }
     if patch.thread_list_order.is_some() {
         fields.push("thread_list_order");

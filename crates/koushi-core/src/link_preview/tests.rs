@@ -202,6 +202,7 @@ fn encrypted_room_default_off() {
         hidden_event_ids: BTreeSet::new(),
         cache: HashMap::new(),
         room_overrides: BTreeMap::new(),
+        gif_picker: Default::default(),
     };
     let previews =
         link_previews_for_message(Some("https://example.com"), None, "$event", true, &context);
@@ -217,6 +218,7 @@ fn encrypted_room_global_setting_can_enable() {
         hidden_event_ids: BTreeSet::new(),
         cache: HashMap::new(),
         room_overrides: BTreeMap::new(),
+        gif_picker: Default::default(),
     };
     let previews =
         link_previews_for_message(Some("https://example.com"), None, "$event", true, &context);
@@ -241,6 +243,7 @@ fn encrypted_room_explicit_override_enables() {
         hidden_event_ids: BTreeSet::new(),
         cache: HashMap::new(),
         room_overrides: BTreeMap::new(),
+        gif_picker: Default::default(),
     };
     let previews =
         link_previews_for_message(Some("https://example.com"), None, "$event", true, &context);
@@ -265,6 +268,7 @@ fn encrypted_room_explicit_disable_overrides_global() {
         hidden_event_ids: BTreeSet::new(),
         cache: HashMap::new(),
         room_overrides: BTreeMap::new(),
+        gif_picker: Default::default(),
     };
     let previews =
         link_previews_for_message(Some("https://example.com"), None, "$event", true, &context);
@@ -282,6 +286,7 @@ fn hidden_event_returns_empty_previews() {
         hidden_event_ids: hidden,
         cache: HashMap::new(),
         room_overrides: BTreeMap::new(),
+        gif_picker: Default::default(),
     };
     let previews =
         link_previews_for_message(Some("https://example.com"), None, "$event", false, &context);
@@ -300,6 +305,7 @@ fn multiple_hidden_event_ids() {
         hidden_event_ids: hidden,
         cache: HashMap::new(),
         room_overrides: BTreeMap::new(),
+        gif_picker: Default::default(),
     };
     assert_eq!(
         link_previews_for_message(Some("https://example.com"), None, "$alpha", false, &context),
@@ -333,6 +339,7 @@ fn cache_reuse_returns_ready_preview() {
         hidden_event_ids: BTreeSet::new(),
         cache,
         room_overrides: BTreeMap::new(),
+        gif_picker: Default::default(),
     };
     let previews =
         link_previews_for_message(Some("https://example.com"), None, "$event", false, &context);
@@ -441,6 +448,7 @@ fn link_preview_context_debug_hides_private_data() {
         hidden_event_ids: hidden,
         cache,
         room_overrides: BTreeMap::new(),
+        gif_picker: Default::default(),
     };
     let debug = format!("{:?}", context);
     assert!(debug.contains("unencrypted_global_enabled"));
@@ -475,9 +483,10 @@ fn apply_policy_delta_preserves_hidden_event_ids_and_cache() {
         hidden_event_ids: hidden.clone(),
         cache: cache.clone(),
         room_overrides: BTreeMap::new(),
+        gif_picker: Default::default(),
     };
 
-    context.apply_policy_delta(false, true, Some(true));
+    context.apply_policy_delta(false, true, Some(true), Default::default());
 
     assert!(!context.unencrypted_global_enabled);
     assert!(context.encrypted_global_enabled);

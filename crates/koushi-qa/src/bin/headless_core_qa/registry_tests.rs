@@ -173,6 +173,10 @@ fn parses_all_scenarios_from_env_value_including_directory() {
         QaScenario::from_env_value("polls").unwrap(),
         QaScenario::Polls
     );
+    assert_eq!(
+        QaScenario::from_env_value("gif_picker").unwrap(),
+        QaScenario::GifPicker
+    );
 }
 
 #[test]
@@ -1280,6 +1284,7 @@ fn coverage_pins_the_runner_sdk_skip_and_core_guards() {
         "saved_messages",
         "image_packs",
         "polls",
+        "gif_picker",
     ];
     // Scenario names that require `--core` but still run the fixed SDK suite.
     let requiring_core = [
@@ -1419,6 +1424,42 @@ fn polls_is_registered_with_private_safe_final_tokens() {
     assert!(report.contains("poll_end=ok"));
     assert!(report.contains("poll_undisclosed=ok"));
     assert!(report.contains("polls=ok"));
+    assert!(!report.contains('@'));
+    assert!(!report.contains('!'));
+    assert!(!report.contains('$'));
+}
+
+#[test]
+fn gif_picker_is_registered_with_private_safe_final_tokens() {
+    let scenario = QaScenario::from_env_value("gif_picker").unwrap();
+    assert_eq!(scenario, QaScenario::GifPicker);
+    assert_eq!(scenario.coverage(), QaCoverage::CoreOnly);
+    assert_eq!(
+        stages_for_scenario(scenario),
+        [QaStage::Safety, QaStage::GifPicker]
+    );
+    assert!(!QaScenario::All.should_run_stage(QaStage::GifPicker));
+    assert_eq!(
+        final_tokens_for_scenario(scenario),
+        [
+            "safety=ok",
+            "gif_default_off=ok",
+            "gif_key_configured=ok",
+            "gif_provider_query=ok",
+            "gif_remote_media_fetch=ok",
+            "gif_send_provider_url=ok",
+            "gif_upload_animated=ok",
+            "gif_picker=ok",
+        ]
+    );
+    let report = scenario_report("local", scenario);
+    assert!(report.contains("gif_default_off=ok"));
+    assert!(report.contains("gif_key_configured=ok"));
+    assert!(report.contains("gif_provider_query=ok"));
+    assert!(report.contains("gif_remote_media_fetch=ok"));
+    assert!(report.contains("gif_send_provider_url=ok"));
+    assert!(report.contains("gif_upload_animated=ok"));
+    assert!(report.contains("gif_picker=ok"));
     assert!(!report.contains('@'));
     assert!(!report.contains('!'));
     assert!(!report.contains('$'));

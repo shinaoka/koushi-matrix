@@ -14,6 +14,7 @@ required-features = ["qa-bin"]
 tempfile = "3"
 koushi-core = { path = "../koushi-core" }
 koushi-diagnostics = { path = "../koushi-diagnostics" }
+koushi-media = { path = "../koushi-media" }
 koushi-mcp-host = { path = "../koushi-mcp-host" }
 koushi-protocol = { path = "../koushi-protocol" }
 koushi-sdk = { path = "../koushi-sdk" }
