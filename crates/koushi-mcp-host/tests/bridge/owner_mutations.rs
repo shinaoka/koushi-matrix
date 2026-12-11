@@ -1420,3 +1420,46 @@ async fn profile_revoke_writes_a_tombstone_blocking_recreation_of_the_same_label
     );
     world.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tombstone_blocks_recreation_when_label_has_trailing_control_or_zero_width_chars() {
+    let world = World::standard().await;
+    let created = world.enable().await;
+    let mut conn = dispatcher(&created).await;
+
+    for raw_label in ["job\u{7}", "\u{200B} job-zw"] {
+        let made = conn
+            .request("profile/create", create_params(raw_label))
+            .await;
+        assert!(made.get("result").is_some(), "create {raw_label:?}: {made}");
+        let id = profile_id(&made);
+
+        let revoked = conn
+            .request("profile/revoke", json!({"profile_id": id.as_str()}))
+            .await;
+        assert_eq!(
+            revoked["result"]["revoked"], true,
+            "revoke {raw_label:?}: {revoked}"
+        );
+
+        let retry = conn
+            .request("profile/create", create_params(raw_label))
+            .await;
+        assert_eq!(
+            reason(&retry),
+            "label_revoked",
+            "recreate {raw_label:?} must hit tombstone: {retry}"
+        );
+
+        assert!(
+            world
+                .broker
+                .clear_owner_tombstone(raw_label)
+                .await
+                .expect("clear tombstone"),
+            "owner clear must match canonical form of {raw_label:?}"
+        );
+    }
+
+    world.shutdown().await;
+}
