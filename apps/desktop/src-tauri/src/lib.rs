@@ -20,6 +20,8 @@ mod relaunch;
 mod spell_checking;
 mod tray;
 mod viewport_sync;
+#[cfg(target_os = "macos")]
+mod webkit_memory_cache;
 mod window_state;
 
 use std::{
@@ -1230,6 +1232,8 @@ pub(crate) fn begin_windows_update_shutdown(
     install: impl FnOnce() -> Result<(), ()> + Send + 'static,
 ) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
+        #[cfg(target_os = "macos")]
+        webkit_memory_cache::shutdown(&app).await;
         let core_state = app.state::<CoreRuntimeState>();
         let result =
             prepare_windows_update_install(updater, stop_core_state_for_exit(&core_state), || {
@@ -1269,6 +1273,8 @@ fn begin_graceful_shutdown(app: tauri::AppHandle) {
             .field(DiagnosticField::token("action", "graceful_shutdown")),
     );
     tauri::async_runtime::spawn(async move {
+        #[cfg(target_os = "macos")]
+        webkit_memory_cache::shutdown(&app).await;
         let core_state = app.state::<CoreRuntimeState>();
         finish_application_shutdown(
             &core_state.quit_stage,
@@ -1405,6 +1411,8 @@ fn submit_oidc_callback_url(app: tauri::AppHandle, callback_url: String) {
         return;
     };
     tauri::async_runtime::spawn(async move {
+        #[cfg(target_os = "macos")]
+        webkit_memory_cache::shutdown(&app).await;
         let core_state = app.state::<CoreRuntimeState>();
         let Some(tab_id) = core_state.runtime.take_oidc_attempt(correlation) else {
             return;
@@ -1578,6 +1586,15 @@ pub fn run() {
             app.manage(app_updates::DesktopUpdateManager::new());
             app.manage(commands::dropped_files::DroppedFileLedger::default());
             app_updates::spawn_auto_update_loop(app.handle().clone(), update_settings);
+            #[cfg(target_os = "macos")]
+            {
+                let webkit_cache_settings = runtime.subscribe_app_settings_updates();
+                app.manage(webkit_memory_cache::WebKitMemoryCacheManager::new());
+                webkit_memory_cache::spawn_hourly_clear_loop(
+                    app.handle().clone(),
+                    webkit_cache_settings,
+                );
+            }
             install_oidc_deep_link_handler(app)?;
 
             let app_handle = app.handle().clone();

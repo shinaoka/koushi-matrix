@@ -952,6 +952,8 @@ export type MessageId =
   | "settings.showRoomAndMemberChangesDescription"
   | "settings.closeToTray"
   | "settings.closeToTrayDescription"
+  | "settings.clearWebKitMemoryCacheHourly"
+  | "settings.clearWebKitMemoryCacheHourlyDescription"
   | "settings.autoUpdate"
   | "settings.autoUpdateDescription"
   | "settings.includePrereleases"
@@ -3449,6 +3451,9 @@ const en: Catalog = {
   "settings.closeToTray": "Close button minimises to tray",
   "settings.closeToTrayDescription":
     "Keep Koushi running in the tray when the window is closed. Quit from the tray menu to exit.",
+  "settings.clearWebKitMemoryCacheHourly": "Clear WebKit memory cache hourly",
+  "settings.clearWebKitMemoryCacheHourlyDescription":
+    "Clears WebKit's in-memory website cache every hour while Koushi is running. Keeps cookies, disk caches, website storage, sign-in sessions, and Matrix media.",
   "settings.autoUpdate": "Automatically check for updates",
   "settings.autoUpdateDescription":
     "Notify you when a newer Koushi release is available.",
@@ -5986,6 +5991,9 @@ const ja: Catalog = {
   "settings.closeToTray": "閉じるボタンでトレイに最小化",
   "settings.closeToTrayDescription":
     "ウィンドウを閉じても Koushi をトレイで実行し続けます。終了するにはトレイメニューの終了を使います。",
+  "settings.clearWebKitMemoryCacheHourly": "WebKit のメモリキャッシュを 1 時間ごとに消去",
+  "settings.clearWebKitMemoryCacheHourlyDescription":
+    "Koushi の実行中、WebKit のメモリ内ウェブサイトキャッシュを 1 時間ごとに消去します。Cookie、ディスクキャッシュ、ウェブサイトストレージ、ログインセッション、Matrix メディアは保持されます。",
   "settings.autoUpdate": "アップデートを自動確認",
   "settings.autoUpdateDescription":
     "Koushiの新しいリリースを通知します。",

@@ -950,6 +950,8 @@ export const zhHant: Catalog = {
   "settings.showRoomAndMemberChangesDescription": "個人資料和成員身分通知（例如名稱變更或有人加入）。加密、房間升級、封鎖、移除（包含同時封鎖的移除）、解除封鎖，以及成員身分沒有變更的事件，一律顯示。",
   "settings.closeToTray": "關閉按鈕會最小化至系統匣",
   "settings.closeToTrayDescription": "關閉視窗時讓 Koushi 繼續在系統匣中執行。若要結束，請從系統匣選單中選擇結束。",
+  "settings.clearWebKitMemoryCacheHourly": "每小時清除 WebKit 記憶體快取",
+  "settings.clearWebKitMemoryCacheHourlyDescription": "在 Koushi 執行期間每小時清除一次 WebKit 記憶體中的網站快取。Cookie、磁碟快取、網站儲存空間、登入工作階段和 Matrix 媒體會保留。",
   "settings.autoUpdate": "自動檢查更新",
   "settings.autoUpdateDescription": "有較新的 Koushi 版本時通知您。",
   "settings.includePrereleases": "包含搶先發行版本",
