@@ -3693,9 +3693,12 @@ stateDiagram-v2
   visible, non-redacted committed events (`TimelineItemId::Event`,
   `!is_redacted`, `!is_hidden`) carrying a Markdown file attachment
   (`TimelineMediaKind::File` with MIME `text/markdown` / `text/x-markdown`, or
-  a `.md`/`.markdown` extension with a non-empty stem and a non-binary MIME
-  type) whose `filename` is byte-for-byte identical (case-sensitive, with no
-  path or prefix stripping) form an ordered version chain in display order.
+  a `.md`/`.markdown` extension with a non-empty stem whose MIME type is not in
+  the #2119 non-text exclusion list — PDF, CSV, office documents, archives,
+  `image/*`, `audio/*`, `video/*` — mirroring the frontend rule and
+  intentionally permitting `application/octet-stream` or an absent MIME type)
+  whose `filename` is byte-for-byte identical (case-sensitive, with no path or
+  prefix stripping) form an ordered version chain in display order.
   `DisplayProjectionState` annotates every item in a chain of length two or
   more with `TimelineMedia.document_version = Some(MarkdownDocumentVersion {
   version, previous_event_id })` (`1`-based `version`, `previous_event_id:

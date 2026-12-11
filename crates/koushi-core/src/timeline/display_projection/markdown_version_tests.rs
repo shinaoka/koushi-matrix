@@ -349,6 +349,14 @@ fn skips_redacted_hidden_and_pending_items_in_version_chains() {
         2_000,
     );
     redacted_v2.is_redacted = true;
+    let mut hidden_v2 = file_attachment(
+        "$hidden:example.invalid",
+        "plan.md",
+        Some("text/markdown"),
+        Some(root),
+        2_250,
+    );
+    hidden_v2.is_hidden = true;
     let mut pending = file_attachment(
         "$ignored",
         "plan.md",
@@ -370,6 +378,7 @@ fn skips_redacted_hidden_and_pending_items_in_version_chains() {
     let projected = project_thread(&[
         file_attachment(root, "plan.md", Some("text/markdown"), None, 1_000),
         redacted_v2,
+        hidden_v2,
         pending,
         live_v2,
     ]);
@@ -379,6 +388,21 @@ fn skips_redacted_hidden_and_pending_items_in_version_chains() {
             version: 1,
             previous_event_id: None,
         })
+    );
+    assert_eq!(version_of(&projected, "$redacted:example.invalid"), None);
+    assert_eq!(version_of(&projected, "$hidden:example.invalid"), None);
+    assert_eq!(
+        projected
+            .iter()
+            .find(|item| matches!(
+                &item.id,
+                TimelineItemId::Transaction { transaction_id } if transaction_id == "txn-1"
+            ))
+            .expect("missing pending item")
+            .media
+            .as_ref()
+            .and_then(|media| media.document_version.clone()),
+        None
     );
     assert_eq!(
         version_of(&projected, "$live-v2:example.invalid"),

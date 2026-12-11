@@ -1,6 +1,7 @@
 use super::{
-    MARKDOWN_QUOTE_MAX_CHARS, MarkdownDiffLineKind, diff_markdown_documents,
-    format_markdown_block_quote, render_markdown_document, render_markdown_document_model,
+    MARKDOWN_QUOTE_MAX_CHARS, MAX_MYERS_EDIT_DISTANCE, MarkdownDiffLineKind,
+    diff_markdown_documents, format_markdown_block_quote, render_markdown_document,
+    render_markdown_document_model,
 };
 
 #[test]
@@ -433,4 +434,156 @@ fn markdown_document_diff_and_version_debug_redact_sensitive_fields() {
         "{version_debug}"
     );
     assert!(version_debug.contains("EventId(..)"), "{version_debug}");
+}
+
+#[test]
+fn markdown_diff_falls_back_to_linear_replacement_past_myers_limit() {
+    // Two disjoint segments on each side of a shared middle anchor force a
+    // minimal edit distance of 4 * segment > MAX_MYERS_EDIT_DISTANCE (1024),
+    // with no common prefix or suffix. Myers would match the middle anchor as
+    // context, so observing it emitted as both Removed and Added proves the
+    // linear fallback path ran.
+    let segment = MAX_MYERS_EDIT_DISTANCE / 4 + 1;
+    let shared_anchor = "shared-middle-anchor";
+
+    let mut previous_lines = Vec::with_capacity(segment * 2 + 1);
+    let mut current_lines = Vec::with_capacity(segment * 2 + 1);
+    for idx in 0..segment {
+        previous_lines.push(format!("old-head-{idx}"));
+        current_lines.push(format!("new-head-{idx}"));
+    }
+    previous_lines.push(shared_anchor.to_owned());
+    current_lines.push(shared_anchor.to_owned());
+    for idx in 0..segment {
+        previous_lines.push(format!("old-tail-{idx}"));
+        current_lines.push(format!("new-tail-{idx}"));
+    }
+
+    let previous = previous_lines.join("\n");
+    let current = current_lines.join("\n");
+    let expected_side_len = previous_lines.len() as u32;
+
+    let diff = diff_markdown_documents(&previous, &current);
+    assert_eq!(diff.removed_lines, expected_side_len);
+    assert_eq!(diff.added_lines, expected_side_len);
+    assert_eq!(diff.hunks.len(), 1);
+
+    let hunk = &diff.hunks[0];
+    assert_eq!(hunk.old_start, 1);
+    assert_eq!(hunk.old_count, expected_side_len);
+    assert_eq!(hunk.new_start, 1);
+    assert_eq!(hunk.new_count, expected_side_len);
+    assert_eq!(hunk.lines.len(), previous_lines.len() + current_lines.len());
+    assert!(
+        hunk.lines
+            .iter()
+            .all(|line| line.kind != MarkdownDiffLineKind::Context)
+    );
+    assert!(
+        hunk.lines[..previous_lines.len()]
+            .iter()
+            .all(|line| line.kind == MarkdownDiffLineKind::Removed)
+    );
+    assert!(
+        hunk.lines[previous_lines.len()..]
+            .iter()
+            .all(|line| line.kind == MarkdownDiffLineKind::Added)
+    );
+    assert_eq!(hunk.lines[segment].kind, MarkdownDiffLineKind::Removed);
+    assert_eq!(hunk.lines[segment].text, shared_anchor);
+    assert_eq!(
+        hunk.lines[previous_lines.len() + segment].kind,
+        MarkdownDiffLineKind::Added
+    );
+    assert_eq!(
+        hunk.lines[previous_lines.len() + segment].text,
+        shared_anchor
+    );
+}
+
+#[test]
+fn diffs_empty_to_non_empty_and_deletion_only_hunks() {
+    let added_only = diff_markdown_documents("", "# Title\nBody line\n");
+    assert_eq!(added_only.added_lines, 2);
+    assert_eq!(added_only.removed_lines, 0);
+    assert_eq!(added_only.hunks.len(), 1);
+    let added_hunk = &added_only.hunks[0];
+    assert_eq!(added_hunk.old_start, 0);
+    assert_eq!(added_hunk.old_count, 0);
+    assert_eq!(added_hunk.new_start, 1);
+    assert_eq!(added_hunk.new_count, 2);
+    assert_eq!(added_hunk.lines.len(), 2);
+    assert!(added_hunk.lines.iter().all(|line| {
+        line.kind == MarkdownDiffLineKind::Added
+            && line.old_line.is_none()
+            && line.new_line.is_some()
+    }));
+    assert_eq!(added_hunk.lines[0].new_line, Some(1));
+    assert_eq!(added_hunk.lines[0].text, "# Title");
+    assert_eq!(added_hunk.lines[1].new_line, Some(2));
+    assert_eq!(added_hunk.lines[1].text, "Body line");
+
+    let cleared = diff_markdown_documents("# Old\nGone\n", "");
+    assert_eq!(cleared.added_lines, 0);
+    assert_eq!(cleared.removed_lines, 2);
+    assert_eq!(cleared.hunks.len(), 1);
+    let cleared_hunk = &cleared.hunks[0];
+    assert_eq!(cleared_hunk.old_start, 1);
+    assert_eq!(cleared_hunk.old_count, 2);
+    assert_eq!(cleared_hunk.new_start, 0);
+    assert_eq!(cleared_hunk.new_count, 0);
+    assert!(cleared_hunk.lines.iter().all(|line| {
+        line.kind == MarkdownDiffLineKind::Removed
+            && line.old_line.is_some()
+            && line.new_line.is_none()
+    }));
+
+    let pure_deletion_in_context =
+        diff_markdown_documents("Keep 1\nDrop 1\nDrop 2\nKeep 2\n", "Keep 1\nKeep 2\n");
+    assert_eq!(pure_deletion_in_context.added_lines, 0);
+    assert_eq!(pure_deletion_in_context.removed_lines, 2);
+    assert_eq!(pure_deletion_in_context.hunks.len(), 1);
+    let del_hunk = &pure_deletion_in_context.hunks[0];
+    assert_eq!(del_hunk.old_start, 1);
+    assert_eq!(del_hunk.old_count, 4);
+    assert_eq!(del_hunk.new_start, 1);
+    assert_eq!(del_hunk.new_count, 2);
+    let summary: Vec<_> = del_hunk
+        .lines
+        .iter()
+        .map(|line| (line.kind, line.old_line, line.new_line, line.text.as_str()))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (MarkdownDiffLineKind::Context, Some(1), Some(1), "Keep 1"),
+            (MarkdownDiffLineKind::Removed, Some(2), None, "Drop 1"),
+            (MarkdownDiffLineKind::Removed, Some(3), None, "Drop 2"),
+            (MarkdownDiffLineKind::Context, Some(4), Some(2), "Keep 2"),
+        ]
+    );
+}
+
+#[test]
+fn markdown_diff_hunk_and_line_debug_redact_line_text() {
+    let diff = diff_markdown_documents(
+        "Secret context line\nSecret old line\n",
+        "Secret context line\nSecret new line\n",
+    );
+    assert_eq!(diff.hunks.len(), 1);
+    let hunk = &diff.hunks[0];
+    let hunk_debug = format!("{hunk:?}");
+    assert!(hunk_debug.contains("MarkdownDiffHunk"), "{hunk_debug}");
+    assert!(hunk_debug.contains("line_count: 3"), "{hunk_debug}");
+    for secret in ["Secret context line", "Secret old line", "Secret new line"] {
+        assert!(!hunk_debug.contains(secret), "{hunk_debug}");
+    }
+
+    assert_eq!(hunk.lines.len(), 3);
+    for line in &hunk.lines {
+        let line_debug = format!("{line:?}");
+        assert!(line_debug.contains("MarkdownDiffLine"), "{line_debug}");
+        assert!(line_debug.contains("text_bytes:"), "{line_debug}");
+        assert!(!line_debug.contains(&line.text), "{line_debug}");
+    }
 }
