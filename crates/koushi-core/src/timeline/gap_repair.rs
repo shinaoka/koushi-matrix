@@ -15,9 +15,7 @@ use koushi_sdk::{
 use koushi_state::{AppAction, TimelineContinuityInspection, TimelineGapRepairFailureKind};
 
 use matrix_sdk_ui::timeline::GapRepairProjectionId;
-use tokio::sync::mpsc;
-#[cfg(test)]
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::account_work::AccountWorkKind;
 use crate::causal_projection::{
@@ -90,6 +88,7 @@ type SyncDeliveryPermitFuture =
 
 struct PendingActorSyncDelivery {
     epoch: u64,
+    cancel_waiter: Option<oneshot::Sender<()>>,
     subscription_generation: Option<u64>,
     current_checkpoint: Option<MatrixRoomSubscriptionCheckpoint>,
     deferred_checkpoint: Option<MatrixRoomSubscriptionCheckpoint>,
@@ -97,9 +96,10 @@ struct PendingActorSyncDelivery {
 }
 
 impl PendingActorSyncDelivery {
-    fn new(epoch: u64) -> Self {
+    fn new(epoch: u64, cancel_waiter: oneshot::Sender<()>) -> Self {
         Self {
             epoch,
+            cancel_waiter: Some(cancel_waiter),
             subscription_generation: None,
             current_checkpoint: None,
             deferred_checkpoint: None,
@@ -165,7 +165,11 @@ impl PendingActorSyncDelivery {
                 generation,
             ));
         }
-        if let Some(checkpoint) = self.current_checkpoint.take() {
+        if let Some(checkpoint) = self
+            .current_checkpoint
+            .take()
+            .or_else(|| self.deferred_checkpoint.take())
+        {
             if let Some(deferred) = self.deferred_checkpoint.take() {
                 self.current_checkpoint = Some(deferred);
             }
@@ -188,13 +192,10 @@ pub(super) struct SyncDeliverySupervisor {
 }
 
 impl SyncDeliverySupervisor {
-    /// Drops any coalesced pending sync updates for `key`.
-    ///
-    /// The already-spawned `reserve_owned` waiter is left in `tasks` on
-    /// purpose: the epoch guard discards its permit after a replace, nobody
-    /// awaits it, and it resolves when the old channel closes or frees a slot.
-    /// A defer->clear->defer cycle can therefore hold two waiters for one key
-    /// only transiently.
+    /// Drops any coalesced pending sync updates for `key` and cancels its
+    /// in-flight `reserve_owned` waiter via the dropped `cancel_waiter` sender.
+    /// The epoch guard in `complete_reservation` also discards any already-ready
+    /// permit from a prior epoch.
     pub(super) fn clear_key(&mut self, key: &TimelineKey) {
         self.pending.remove(key);
     }
@@ -219,9 +220,14 @@ impl SyncDeliverySupervisor {
         key: TimelineKey,
         epoch: u64,
         tx: mpsc::Sender<TimelineActorMessage>,
+        cancel_rx: oneshot::Receiver<()>,
     ) {
         self.tasks.push(Box::pin(async move {
-            let permit = tx.reserve_owned().await.ok();
+            let permit = tokio::select! {
+                biased;
+                _ = cancel_rx => None,
+                permit = tx.reserve_owned() => permit.ok(),
+            };
             SyncDeliveryPermitCompletion { key, epoch, permit }
         }));
     }
@@ -243,19 +249,20 @@ impl SyncDeliverySupervisor {
                 Err(mpsc::error::TrySendError::Full(())) => {}
             }
         }
-        let spawn_epoch = if let Some(entry) = self.pending.get_mut(key) {
+        let spawn = if let Some(entry) = self.pending.get_mut(key) {
             entry.coalesce(delivery);
             None
         } else {
             self.next_epoch = self.next_epoch.wrapping_add(1).max(1);
             let epoch = self.next_epoch;
-            let mut entry = PendingActorSyncDelivery::new(epoch);
+            let (cancel_tx, cancel_rx) = oneshot::channel();
+            let mut entry = PendingActorSyncDelivery::new(epoch, cancel_tx);
             entry.coalesce(delivery);
             self.pending.insert(key.clone(), entry);
-            Some(epoch)
+            Some((epoch, cancel_rx))
         };
-        if let Some(epoch) = spawn_epoch {
-            self.spawn_reservation(key.clone(), epoch, handle.tx.clone());
+        if let Some((epoch, cancel_rx)) = spawn {
+            self.spawn_reservation(key.clone(), epoch, handle.tx.clone(), cancel_rx);
         }
     }
 
@@ -279,21 +286,35 @@ impl SyncDeliverySupervisor {
         let Some(entry) = self.pending.get_mut(&key) else {
             return;
         };
-        if let Some(message) = entry.pop_next() {
-            handle.note_cold_room_activity();
-            permit.send(message);
-        }
+        entry.cancel_waiter = None;
+        let Some(message) = entry.pop_next() else {
+            debug_assert!(
+                false,
+                "pending sync delivery must contain at least one message"
+            );
+            self.pending.remove(&key);
+            return;
+        };
+        handle.note_cold_room_activity();
+        permit.send(message);
         while !entry.is_empty() {
             match handle.try_reserve() {
                 Ok(next_permit) => {
-                    if let Some(message) = entry.pop_next() {
-                        handle.note_cold_room_activity();
-                        next_permit.send(message);
-                    }
+                    let Some(message) = entry.pop_next() else {
+                        debug_assert!(
+                            false,
+                            "non-empty pending sync delivery must yield a message"
+                        );
+                        break;
+                    };
+                    handle.note_cold_room_activity();
+                    next_permit.send(message);
                 }
                 Err(mpsc::error::TrySendError::Full(())) => {
+                    let (cancel_tx, cancel_rx) = oneshot::channel();
+                    entry.cancel_waiter = Some(cancel_tx);
                     let tx = handle.tx.clone();
-                    self.spawn_reservation(key, epoch, tx);
+                    self.spawn_reservation(key, epoch, tx, cancel_rx);
                     return;
                 }
                 Err(mpsc::error::TrySendError::Closed(())) => {
