@@ -7,7 +7,8 @@
 //!   enforces last-vote-wins per voter and dedupe of duplicate selections, and updates live tally.
 //! - Non-creator `EndPoll` fails with `TimelineFailureKind::Forbidden`; creator `EndPoll`
 //!   sends `org.matrix.msc3381.poll.end`, emits `TimelineEvent::PollEnded`, locks votes,
-//!   marks winners, and rejects subsequent `CastVote` with `TimelineFailureKind::PollAlreadyEnded`.
+//!   marks winners, and rejects subsequent `CastVote` and duplicate creator `EndPoll` with
+//!   `TimelineFailureKind::PollAlreadyEnded`.
 //! - Undisclosed polls hide counts while open (`results_visible=false`, `vote_count=None`,
 //!   `total_votes=None`), reveal final counts on end, and never expose per-voter detail.
 //!
@@ -307,6 +308,15 @@ async fn run_polls_flow(
         TimelineFailureKind::PollAlreadyEnded,
         &mut items_a,
         "polls A post-end vote locked",
+    )
+    .await?;
+    expect_end_poll_failure(
+        conn_a,
+        &key_a,
+        &disclosed_event_id,
+        TimelineFailureKind::PollAlreadyEnded,
+        &mut items_a,
+        "polls A duplicate creator end rejected",
     )
     .await?;
     println!("poll_end=ok");
