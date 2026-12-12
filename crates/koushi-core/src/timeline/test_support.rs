@@ -146,6 +146,10 @@ pub(super) fn gap_demand_test_actor_handle(
                     .lock()
                     .expect("gap demand log lock")
                     .push(format!("begin:{label}")),
+                TimelineActorMessage::ResumeGapRepairDemand => log
+                    .lock()
+                    .expect("gap demand log lock")
+                    .push(format!("resume:{label}")),
                 TimelineActorMessage::EndGapRepairDemand => log
                     .lock()
                     .expect("gap demand log lock")
@@ -212,6 +216,9 @@ pub(super) fn live_tail_test_manager(
         navigation_projection_rx: None,
         last_navigation_projection_generation: 0,
         applied_room_projection: None,
+        gap_repair_hold: None,
+        held_gap_repair_demand: None,
+        anchored_page_hold: Default::default(),
         cold_rooms: Default::default(),
         terminal_ingress,
         terminal_rx,

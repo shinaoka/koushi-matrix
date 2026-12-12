@@ -1791,6 +1791,9 @@ impl AppActor {
             self.spawn_gif_provider_key_hydration();
         }
         loop {
+            // #1634: release (or move) the live-room gap-repair hold once the
+            // event navigation that owned it settled during the last turn.
+            self.sync_gap_repair_hold();
             // #1427: the attention projection this iteration sees is the one the previous one
             // published, so the delivery channel observes the same rooms the badge and the unread
             // marks already show. It publishes its own projection when it moves, which is once per
@@ -6600,6 +6603,9 @@ impl AppActor {
                         });
                         continue;
                     };
+                    // #1634: an event navigation's own room selection is
+                    // admitted already held.
+                    self.sync_gap_repair_hold();
                     let _ = self.account_actor.admit_navigation_projection(
                         crate::timeline::NavigationProjectionIntent {
                             generation: navigation_projection_generation

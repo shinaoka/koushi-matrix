@@ -99,6 +99,14 @@ use super::thread_projection::ThreadAttentionBatchProvenance;
 
 const TIMELINE_ACTOR_CONTROL_QUEUE_CAPACITY: usize = 16;
 
+/// #1634: whether beginning the foreground gap demand inspects gaps now. A
+/// selection's begin inspects only visible gaps (its live-tail snapshot queues
+/// the unlocated repair); a resume after a hold always does, since the
+/// snapshot that settled while held queued nothing.
+pub(super) fn gap_demand_begin_inspects(resumed: bool, visible_gap_count: usize) -> bool {
+    resumed || visible_gap_count > 0
+}
+
 fn should_fetch_members(kind: &TimelineKind) -> bool {
     matches!(
         kind,
@@ -293,6 +301,10 @@ pub(super) enum TimelineActorMessage {
         observation: TimelineViewportObservation,
     },
     BeginGapRepairDemand,
+    /// #1634: begin the foreground demand a gap-repair hold deferred. Unlike
+    /// a selection's begin it always inspects: a live-tail snapshot that
+    /// settled while the demand was held queued no unlocated-gap repair.
+    ResumeGapRepairDemand,
     EndGapRepairDemand,
     ForwardMessage {
         request_id: RequestId,
@@ -490,6 +502,10 @@ pub(super) enum TimelineActorControl {
         show_room_and_member_changes: bool,
     },
     BeginGapRepairDemand,
+    /// #1634: begin the foreground demand a gap-repair hold deferred. Unlike
+    /// a selection's begin it always inspects: a live-tail snapshot that
+    /// settled while the demand was held queued no unlocated-gap repair.
+    ResumeGapRepairDemand,
     EndGapRepairDemand,
 }
 
@@ -616,6 +632,7 @@ impl From<TimelineActorControl> for TimelineActorMessage {
                 show_room_and_member_changes,
             },
             TimelineActorControl::BeginGapRepairDemand => Self::BeginGapRepairDemand,
+            TimelineActorControl::ResumeGapRepairDemand => Self::ResumeGapRepairDemand,
             TimelineActorControl::EndGapRepairDemand => Self::EndGapRepairDemand,
         }
     }
@@ -3030,6 +3047,26 @@ impl TimelineActor {
                     // fails explicitly (`settle_pagination_completion`).
                     let completion = self.settle_pagination_completion(direction, completion);
                     self.emit_pagination_completion(request_id, direction, completion);
+                    if direction == PaginationDirection::Backward
+                        && matches!(self.key.kind, TimelineKind::Focused { .. })
+                    {
+                        // #1634: the page settled after its rows; this ends
+                        // the anchored-page extension of the live-room
+                        // gap-repair hold. Delivered reliably without the
+                        // actor awaiting the manager mailbox (which may be
+                        // awaiting this actor).
+                        let manager_tx = self.manager_tx.clone();
+                        let key = self.key.clone();
+                        drop(executor::spawn(async move {
+                            let _ = manager_tx
+                                .send(
+                                    super::manager::TimelineMessage::AnchoredBackwardPageSettled {
+                                        key,
+                                    },
+                                )
+                                .await;
+                        }));
+                    }
                     Box::pin(self.start_pending_timeline_gap_inspection()).await;
                 }
             }
@@ -3245,15 +3282,22 @@ impl TimelineActor {
                     .await;
                 }
             }
-            TimelineActorMessage::BeginGapRepairDemand => {
-                let reason = if self.foreground_gap_demand_active {
+            TimelineActorMessage::BeginGapRepairDemand
+            | TimelineActorMessage::ResumeGapRepairDemand => {
+                let resumed = matches!(msg, TimelineActorMessage::ResumeGapRepairDemand);
+                let reason = if resumed {
+                    "hold_released"
+                } else if self.foreground_gap_demand_active {
                     "room_reselected"
                 } else {
                     "room_selected"
                 };
                 let foreground_demand_epoch = self.gap_repair.begin_explicit_demand();
                 self.foreground_gap_demand_active = true;
-                let inspection_requested = !self.viewport_observation.visible_gap_ids.is_empty();
+                let inspection_requested = gap_demand_begin_inspects(
+                    resumed,
+                    self.viewport_observation.visible_gap_ids.len(),
+                );
                 record_timeline_gap_demand(
                     foreground_demand_epoch,
                     self.gap_repair.projected_gaps.len(),
@@ -3270,6 +3314,14 @@ impl TimelineActor {
                 }
             }
             TimelineActorMessage::EndGapRepairDemand => {
+                // `repair_timeline_gap_with_projection` has no SDK cancellation
+                // handle, and aborting `gap_work_task` mid-batch would orphan
+                // the room-tagged permit and `TimelineGapRepairStarted` state
+                // (#2323/#2328). Cross-room navigations publish the hold before
+                // selection so no batch is in flight there; for an in-room jump
+                // any already-admitted worker is bounded to one batch per
+                // permit, and clearing demand + `pending_trigger` ensures its
+                // continuation inspection queues no further unlocated repair.
                 self.foreground_gap_demand_active = false;
                 self.gap_repair.pending_trigger = None;
             }

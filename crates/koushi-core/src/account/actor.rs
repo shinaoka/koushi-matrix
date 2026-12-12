@@ -1255,6 +1255,13 @@ impl AccountActorHandle {
             .admit_focused_with_owner(focused, owner);
     }
 
+    /// #1634: publish the room an in-flight event navigation is opening, so
+    /// TimelineManager holds that room's foreground gap repair until it
+    /// settles. Latest-wins; never waits for a mailbox.
+    pub(crate) fn set_gap_repair_hold(&self, room_id: Option<String>) {
+        self.navigation_projection.set_gap_repair_hold(room_id);
+    }
+
     /// Hand committed navigation to RoomActor-owned enrichment without
     /// waiting for, or filling, any actor mailbox (#1060).
     pub(crate) fn admit_navigation_enrichment(

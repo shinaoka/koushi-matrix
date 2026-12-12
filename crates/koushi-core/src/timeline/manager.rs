@@ -420,6 +420,16 @@ pub(crate) enum TimelineMessage {
         refresh: AggregateRefresh,
         result: Result<ThreadRootProjectionRefreshResult, OperationFailureKind>,
     },
+    /// #1634: a backward page of a focused (anchored) timeline settled; ends
+    /// the anchored-page extension of the live-room gap-repair hold.
+    AnchoredBackwardPageSettled {
+        key: TimelineKey,
+    },
+    /// #1634: the bounded deadline of an anchored-page hold fired.
+    AnchoredPageHoldExpired {
+        key: TimelineKey,
+        hold_id: u64,
+    },
     /// Reliable observation from a current Thread actor. The manager routes
     /// the projection to the exact current Room actor without awaiting its
     /// ordinary mailbox.
@@ -699,6 +709,17 @@ pub struct TimelineManagerActor {
     /// The room projection last applied from the retained demand, so a
     /// focused-only update does not replay an unchanged room (#1060).
     pub(super) applied_room_projection: Option<u64>,
+    /// #1634: room whose foreground gap repair is held while an event
+    /// navigation opens it (mirrors `NavigationProjectionDemand`).
+    pub(super) gap_repair_hold: Option<String>,
+    /// #1634: the foreground room key whose `BeginGapRepairDemand` the hold
+    /// deferred; begun once the hold releases if it is still foreground.
+    pub(super) held_gap_repair_demand: Option<TimelineKey>,
+    /// #1634: after the event navigation settles on an anchored view, the
+    /// hold of its room lasts until that view's first backward page settles
+    /// (or the bounded deadline fires), because the anchored premise is
+    /// judged against that page, which reads the same room event cache.
+    pub(super) anchored_page_hold: super::navigation::AnchoredPageHoldState,
     pub(super) cold_rooms: super::cold_room::ColdRooms,
     /// Non-evicting active terminal-delivery state. Admission is synchronous
     /// under the shared send tracker lock, so its FIFO is bounded logically by
@@ -807,6 +828,9 @@ impl TimelineManagerActor {
             navigation_projection_rx,
             last_navigation_projection_generation: 0,
             applied_room_projection: None,
+            gap_repair_hold: None,
+            held_gap_repair_demand: None,
+            anchored_page_hold: Default::default(),
             cold_rooms: Default::default(),
             terminal_ingress: terminal_ingress.clone(),
             terminal_rx,
@@ -919,6 +943,9 @@ impl TimelineManagerActor {
             navigation_projection_rx,
             last_navigation_projection_generation: 0,
             applied_room_projection: None,
+            gap_repair_hold: None,
+            held_gap_repair_demand: None,
+            anchored_page_hold: Default::default(),
             cold_rooms: Default::default(),
             terminal_ingress: terminal_ingress.clone(),
             terminal_rx,
@@ -1322,6 +1349,12 @@ impl TimelineManagerActor {
                         result,
                     ))
                     .await;
+                }
+                TimelineMessage::AnchoredBackwardPageSettled { key } => {
+                    Box::pin(self.handle_anchored_backward_page_settled(&key)).await;
+                }
+                TimelineMessage::AnchoredPageHoldExpired { key, hold_id } => {
+                    Box::pin(self.handle_anchored_page_hold_expired(&key, hold_id)).await;
                 }
                 TimelineMessage::ThreadSummaryActivityObserved {
                     key,

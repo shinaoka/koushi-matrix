@@ -1396,6 +1396,29 @@ optional room, and an unchanged Space keeps the room the navigation selected. A
 user Space or room selection supersedes the navigation and keeps the user's
 choice.
 
+While an event navigation is `Opening`, AppActor names its room in the retained
+navigation demand (`gap_repair_hold`), published when `NavigateToEvent` is
+accepted (so no later than the internal selection of that room) and cleared on
+the AppActor turn after the navigation settles or is superseded. Each hold that
+begins also bumps a retained generation (`last_gap_repair_hold`), so a manager
+that polls only after the hold cleared still learns that a navigation opened
+the room. If the navigation ended while the demand's `focused` is an anchored
+view of that room, TimelineManager keeps holding the room until that view's
+first backward page settles (a page that settled before the release counts),
+the view stops being the demanded focused timeline, or
+`EVENT_NAVIGATION_TIMEOUT` elapses, whichever is first. While a room is held
+its live timeline has no foreground gap demand: TimelineManager never begins
+one, from a selection or an actor replacement alike, and ends one already
+running (`EndGapRepairDemand`: a batch in flight completes, no further batch
+starts; a jump inside the open room selects nothing new). The parked demand
+resumes (`ResumeGapRepairDemand`, which always inspects gaps, since the
+live-tail snapshot settled while it was held queued no repair) once no hold
+covers the room, and only if the room is still the foreground. The focused
+build seeds from the room event cache around the target and the anchored
+view's first backward page reads the same cache, so live-room repair
+back-filling it before that page would decide the anchored view's first window
+(#1634).
+
 A reply quote's open-original activation is the same outer operation with source
 `ReplyQuote`. Rust projects the quote's canonical `matrix.to` permalink and a
 `can_open` flag from its state; only `Ready` and `Redacted` quotes activate, while

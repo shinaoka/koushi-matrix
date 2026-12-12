@@ -56,7 +56,7 @@ use super::super::gap_repair::{
 use super::super::item_projection::{
     sdk_item_to_timeline_item, sdk_vector_diffs_to_timeline_diffs, timeline_item_event_id,
 };
-use super::super::manager::{TimelineManagerControl, TimelineMessage};
+use super::super::manager::{TimelineManagerActor, TimelineManagerControl, TimelineMessage};
 use super::super::outbound_send::{
     SharedSendCompletionCoordinator, TimelineSendEnqueueContext, TimelineSendTerminalIngress,
 };
@@ -1145,6 +1145,8 @@ async fn committed_navigation_projection_failure_does_not_emit_a_second_terminal
             }),
             focused: None,
             focused_owner: None,
+            gap_repair_hold: None,
+            last_gap_repair_hold: None,
         })
         .await;
 
@@ -1184,6 +1186,1031 @@ async fn foreground_gap_demand_moves_to_the_newly_selected_room() {
     assert_eq!(
         *log.lock().expect("gap demand log lock"),
         ["begin:A", "end:A", "begin:B"],
+    );
+}
+
+fn gap_demand_log(log: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+    log.lock().expect("gap demand log lock").clone()
+}
+
+async fn apply_retained_navigation_projection(manager: &mut TimelineManagerActor) {
+    let projection = receive_navigation_projection(&mut manager.navigation_projection_rx)
+        .await
+        .expect("retained navigation projection");
+    manager.handle_navigation_projection(projection).await;
+    tokio::task::yield_now().await;
+}
+
+/// #1634 (anchored backward premise): `NavigateToEvent` selects the target
+/// room before the focused view is built. Foreground gap repair of that
+/// room's live timeline back-filled the very cache gap the focused build seeds
+/// from, so the anchored view opened on a gap-free run that already held the
+/// history its first backward page must fetch. While the navigation is still
+/// opening, the selection must not begin foreground gap repair of that room;
+/// the demand begins once the navigation settles, and a sync replacement in
+/// between does not bypass the hold.
+#[tokio::test(start_paused = true)]
+async fn event_navigation_holds_live_room_gap_repair_until_the_focused_view_settles() {
+    let account = AccountKey("@anchored-premise:test".to_owned());
+    let away = TimelineKey::room(account.clone(), "!away:test");
+    let target = TimelineKey::room(account, "!anchored:test");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (navigation_projection, navigation_projection_rx) = NavigationProjectionIngress::channel();
+    let mut manager = live_tail_test_manager(HashMap::from([
+        (
+            away.clone(),
+            gap_demand_test_actor_handle("away", log.clone()),
+        ),
+        (
+            target.clone(),
+            gap_demand_test_actor_handle("target", log.clone()),
+        ),
+    ]));
+    manager.navigation_projection_rx = Some(navigation_projection_rx);
+    manager
+        .handle_committed_room_selection(fake_rid(16_341), away.clone(), false, false)
+        .await;
+    tokio::task::yield_now().await;
+    assert_eq!(gap_demand_log(&log), ["begin:away"]);
+
+    // The event navigation is opening `target`: its internal room selection
+    // is admitted while the hold names that room.
+    navigation_projection.set_gap_repair_hold(Some(target.room_id().to_owned()));
+    assert!(navigation_projection.admit(
+        NavigationProjectionIntent {
+            generation: 1,
+            key: target.clone(),
+            cause_request_id: fake_rid(16_342),
+            replay_existing: true,
+            cleanup: NavigationProjectionCleanup::default(),
+        },
+        None,
+    ));
+    apply_retained_navigation_projection(&mut manager).await;
+    assert_eq!(manager.live_tail_refreshes.active_key(), Some(&target));
+    assert_eq!(
+        gap_demand_log(&log),
+        ["begin:away", "end:away"],
+        "a room an event navigation is still opening must not begin foreground gap repair"
+    );
+
+    // A sync replacement restoring the foreground demand honours the hold.
+    manager.timelines.insert(
+        target.clone(),
+        gap_demand_test_actor_handle("target-replacement", log.clone()),
+    );
+    manager.restore_foreground_gap_demand(&target).await;
+    tokio::task::yield_now().await;
+    assert_eq!(gap_demand_log(&log), ["begin:away", "end:away"]);
+
+    // The navigation settled (focused projection committed): the live room's
+    // repair demand begins exactly once.
+    navigation_projection.set_gap_repair_hold(None);
+    apply_retained_navigation_projection(&mut manager).await;
+    assert_eq!(
+        gap_demand_log(&log),
+        ["begin:away", "end:away", "resume:target-replacement"],
+    );
+}
+
+/// #1634: the hold is scoped to the room being opened. A user selection of
+/// another room while it is held begins that room's demand at once, and
+/// releasing the stale hold afterwards does not revive the abandoned room.
+#[tokio::test(start_paused = true)]
+async fn gap_repair_hold_is_scoped_to_the_room_the_event_navigation_opens() {
+    let account = AccountKey("@anchored-premise-scope:test".to_owned());
+    let target = TimelineKey::room(account.clone(), "!anchored:test");
+    let other = TimelineKey::room(account, "!other:test");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (navigation_projection, navigation_projection_rx) = NavigationProjectionIngress::channel();
+    let mut manager = live_tail_test_manager(HashMap::from([
+        (
+            target.clone(),
+            gap_demand_test_actor_handle("target", log.clone()),
+        ),
+        (
+            other.clone(),
+            gap_demand_test_actor_handle("other", log.clone()),
+        ),
+    ]));
+    manager.navigation_projection_rx = Some(navigation_projection_rx);
+
+    navigation_projection.set_gap_repair_hold(Some(target.room_id().to_owned()));
+    assert!(navigation_projection.admit(
+        NavigationProjectionIntent {
+            generation: 1,
+            key: target.clone(),
+            cause_request_id: fake_rid(16_343),
+            replay_existing: true,
+            cleanup: NavigationProjectionCleanup::default(),
+        },
+        None,
+    ));
+    apply_retained_navigation_projection(&mut manager).await;
+    assert!(gap_demand_log(&log).is_empty());
+
+    assert!(navigation_projection.admit(
+        NavigationProjectionIntent {
+            generation: 2,
+            key: other.clone(),
+            cause_request_id: fake_rid(16_344),
+            replay_existing: true,
+            cleanup: NavigationProjectionCleanup::default(),
+        },
+        None,
+    ));
+    apply_retained_navigation_projection(&mut manager).await;
+    assert_eq!(gap_demand_log(&log), ["end:target", "begin:other"]);
+
+    navigation_projection.set_gap_repair_hold(None);
+    apply_retained_navigation_projection(&mut manager).await;
+    assert_eq!(gap_demand_log(&log), ["end:target", "begin:other"]);
+}
+
+/// #1634 (review of #2404): a reply-quote jump into the room that is already
+/// the live foreground selects nothing new, so no selection ends the live
+/// room's running foreground gap repair, which would keep back-filling the
+/// room event cache under the focused build. The hold must end the running
+/// demand, not only gate a new begin, and begin it again once it releases.
+#[tokio::test(start_paused = true)]
+async fn event_navigation_into_the_open_room_ends_its_running_gap_repair() {
+    let account = AccountKey("@anchored-open-room:test".to_owned());
+    let target = TimelineKey::room(account, "!anchored:test");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (navigation_projection, navigation_projection_rx) = NavigationProjectionIngress::channel();
+    let mut manager = live_tail_test_manager(HashMap::from([(
+        target.clone(),
+        gap_demand_test_actor_handle("target", log.clone()),
+    )]));
+    manager.navigation_projection_rx = Some(navigation_projection_rx);
+    manager
+        .handle_committed_room_selection(fake_rid(16_345), target.clone(), false, false)
+        .await;
+    tokio::task::yield_now().await;
+    assert_eq!(gap_demand_log(&log), ["begin:target"]);
+
+    // The jump targets the open room: only the hold is published.
+    navigation_projection.set_gap_repair_hold(Some(target.room_id().to_owned()));
+    apply_retained_navigation_projection(&mut manager).await;
+    assert_eq!(
+        gap_demand_log(&log),
+        ["begin:target", "end:target"],
+        "the hold must end the live room's running repair before the focused build"
+    );
+
+    // Settled without an anchored view (in place / live fallback / failed).
+    navigation_projection.set_gap_repair_hold(None);
+    apply_retained_navigation_projection(&mut manager).await;
+    assert_eq!(
+        gap_demand_log(&log),
+        ["begin:target", "end:target", "resume:target"]
+    );
+}
+
+fn anchored_test_key(account: &AccountKey, room_id: &str) -> TimelineKey {
+    TimelineKey {
+        account_key: account.clone(),
+        kind: TimelineKind::Focused {
+            room_id: room_id.to_owned(),
+            event_id: "$anchor:test".to_owned(),
+        },
+    }
+}
+
+/// Opens `target` held by an event navigation, commits the anchored view
+/// `focused` and settles the navigation (the AppActor hold clears).
+async fn settle_event_navigation_on_anchored_view(
+    manager: &mut TimelineManagerActor,
+    navigation_projection: &NavigationProjectionIngress,
+    target: &TimelineKey,
+    focused: &TimelineKey,
+) {
+    navigation_projection.set_gap_repair_hold(Some(target.room_id().to_owned()));
+    assert!(navigation_projection.admit(
+        NavigationProjectionIntent {
+            generation: 1,
+            key: target.clone(),
+            cause_request_id: fake_rid(16_346),
+            replay_existing: true,
+            cleanup: NavigationProjectionCleanup::default(),
+        },
+        None,
+    ));
+    apply_retained_navigation_projection(manager).await;
+    navigation_projection.admit_focused(Some(focused.clone()));
+    apply_retained_navigation_projection(manager).await;
+    navigation_projection.set_gap_repair_hold(None);
+    apply_retained_navigation_projection(manager).await;
+}
+
+/// #1634 (review of #2404): the anchored premise is judged at the anchored
+/// view's first backward page, which reads the same room event cache the
+/// live room's repair back-fills. Settling the navigation (focused projection
+/// committed) therefore must not yet begin that repair; the first settled
+/// backward page of that anchored view does.
+#[tokio::test(start_paused = true)]
+async fn anchored_view_holds_live_room_gap_repair_until_its_first_backward_page_settles() {
+    let account = AccountKey("@anchored-first-page:test".to_owned());
+    let target = TimelineKey::room(account.clone(), "!anchored:test");
+    let focused = anchored_test_key(&account, "!anchored:test");
+    let other_focused = anchored_test_key(&account, "!other:test");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (navigation_projection, navigation_projection_rx) = NavigationProjectionIngress::channel();
+    let mut manager = live_tail_test_manager(HashMap::from([(
+        target.clone(),
+        gap_demand_test_actor_handle("target", log.clone()),
+    )]));
+    manager.navigation_projection_rx = Some(navigation_projection_rx);
+
+    settle_event_navigation_on_anchored_view(
+        &mut manager,
+        &navigation_projection,
+        &target,
+        &focused,
+    )
+    .await;
+    assert_eq!(manager.live_tail_refreshes.active_key(), Some(&target));
+    assert!(
+        gap_demand_log(&log).is_empty(),
+        "the live room's repair must wait for the anchored view's first backward page"
+    );
+
+    // Another view's page does not release it.
+    manager
+        .handle_anchored_backward_page_settled(&other_focused)
+        .await;
+    tokio::task::yield_now().await;
+    assert!(gap_demand_log(&log).is_empty());
+
+    manager
+        .handle_anchored_backward_page_settled(&focused)
+        .await;
+    tokio::task::yield_now().await;
+    assert_eq!(gap_demand_log(&log), ["resume:target"]);
+
+    // Later pages change nothing.
+    manager
+        .handle_anchored_backward_page_settled(&focused)
+        .await;
+    tokio::task::yield_now().await;
+    assert_eq!(gap_demand_log(&log), ["resume:target"]);
+}
+
+/// #1634: the anchored-page extension cannot stick. It ends at the event
+/// navigation deadline when no backward page settles, and at once when the
+/// anchored view closes.
+#[tokio::test(start_paused = true)]
+async fn anchored_page_hold_is_bounded_by_the_navigation_deadline_and_the_view() {
+    let account = AccountKey("@anchored-first-page-bound:test".to_owned());
+    let target = TimelineKey::room(account.clone(), "!anchored:test");
+    let focused = anchored_test_key(&account, "!anchored:test");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (navigation_projection, navigation_projection_rx) = NavigationProjectionIngress::channel();
+    let mut manager = live_tail_test_manager(HashMap::from([(
+        target.clone(),
+        gap_demand_test_actor_handle("target", log.clone()),
+    )]));
+    manager.navigation_projection_rx = Some(navigation_projection_rx);
+
+    settle_event_navigation_on_anchored_view(
+        &mut manager,
+        &navigation_projection,
+        &target,
+        &focused,
+    )
+    .await;
+    assert!(gap_demand_log(&log).is_empty());
+
+    tokio::time::advance(super::EVENT_NAVIGATION_TIMEOUT - Duration::from_millis(1)).await;
+    tokio::task::yield_now().await;
+    assert!(manager.msg_rx.try_recv().is_err());
+    tokio::time::advance(Duration::from_millis(1)).await;
+    tokio::task::yield_now().await;
+    let Ok(TimelineMessage::AnchoredPageHoldExpired { key, hold_id }) = manager.msg_rx.try_recv()
+    else {
+        panic!("the anchored-page hold must expire at the navigation deadline");
+    };
+    manager
+        .handle_anchored_page_hold_expired(&key, hold_id)
+        .await;
+    tokio::task::yield_now().await;
+    assert_eq!(gap_demand_log(&log), ["resume:target"]);
+
+    // A second navigation onto the anchored view; closing the view releases.
+    let log_len = gap_demand_log(&log).len();
+    navigation_projection.set_gap_repair_hold(Some(target.room_id().to_owned()));
+    apply_retained_navigation_projection(&mut manager).await;
+    navigation_projection.set_gap_repair_hold(None);
+    apply_retained_navigation_projection(&mut manager).await;
+    assert_eq!(gap_demand_log(&log)[log_len..], ["end:target"]);
+    navigation_projection.admit_focused(None);
+    apply_retained_navigation_projection(&mut manager).await;
+    assert_eq!(
+        gap_demand_log(&log)[log_len..],
+        ["end:target", "resume:target"]
+    );
+}
+
+/// #1634 (second review of #2404, finding 1): the hold is latest-wins. A
+/// manager busy for the whole navigation (a long room-subscribe await) polls
+/// only after AppActor already cleared it, and sees `hold: None` with the
+/// anchored view focused. The navigation's end must be derived from the
+/// retained demand, so the live room's repair still waits for the anchored
+/// view's first backward page instead of beginning right after the build.
+#[tokio::test(start_paused = true)]
+async fn anchored_view_holds_live_room_gap_repair_when_the_manager_polls_after_the_navigation() {
+    let account = AccountKey("@anchored-late-poll:test".to_owned());
+    let target = TimelineKey::room(account.clone(), "!anchored:test");
+    let focused = anchored_test_key(&account, "!anchored:test");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (navigation_projection, navigation_projection_rx) = NavigationProjectionIngress::channel();
+    let mut manager = live_tail_test_manager(HashMap::from([(
+        target.clone(),
+        gap_demand_test_actor_handle("target", log.clone()),
+    )]));
+    manager.navigation_projection_rx = Some(navigation_projection_rx);
+
+    // The whole navigation happens before the manager polls once.
+    navigation_projection.set_gap_repair_hold(Some(target.room_id().to_owned()));
+    assert!(navigation_projection.admit(
+        NavigationProjectionIntent {
+            generation: 1,
+            key: target.clone(),
+            cause_request_id: fake_rid(16_347),
+            replay_existing: true,
+            cleanup: NavigationProjectionCleanup::default(),
+        },
+        None,
+    ));
+    navigation_projection.admit_focused(Some(focused.clone()));
+    navigation_projection.set_gap_repair_hold(None);
+    apply_retained_navigation_projection(&mut manager).await;
+    assert_eq!(manager.live_tail_refreshes.active_key(), Some(&target));
+    assert!(
+        gap_demand_log(&log).is_empty(),
+        "a navigation the manager saw only settled must still hold the live room's repair"
+    );
+
+    manager
+        .handle_anchored_backward_page_settled(&focused)
+        .await;
+    tokio::task::yield_now().await;
+    assert_eq!(gap_demand_log(&log), ["resume:target"]);
+}
+
+/// #1634 (second review of #2404, finding 2): the anchored view's first
+/// backward page can settle, and its report reach the manager, before the
+/// manager applies the demand in which the navigation settled. That page is
+/// remembered, so no extension starts after it and the repair resumes at the
+/// release instead of degrading to the full navigation deadline.
+#[tokio::test(start_paused = true)]
+async fn anchored_page_settled_before_the_release_resumes_live_room_gap_repair_at_once() {
+    let account = AccountKey("@anchored-early-page:test".to_owned());
+    let target = TimelineKey::room(account.clone(), "!anchored:test");
+    let focused = anchored_test_key(&account, "!anchored:test");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (navigation_projection, navigation_projection_rx) = NavigationProjectionIngress::channel();
+    let mut manager = live_tail_test_manager(HashMap::from([(
+        target.clone(),
+        gap_demand_test_actor_handle("target", log.clone()),
+    )]));
+    manager.navigation_projection_rx = Some(navigation_projection_rx);
+
+    navigation_projection.set_gap_repair_hold(Some(target.room_id().to_owned()));
+    assert!(navigation_projection.admit(
+        NavigationProjectionIntent {
+            generation: 1,
+            key: target.clone(),
+            cause_request_id: fake_rid(16_348),
+            replay_existing: true,
+            cleanup: NavigationProjectionCleanup::default(),
+        },
+        Some(focused.clone()),
+    ));
+    apply_retained_navigation_projection(&mut manager).await;
+    assert!(gap_demand_log(&log).is_empty());
+
+    // The first backward page's report overtakes the release.
+    manager
+        .handle_anchored_backward_page_settled(&focused)
+        .await;
+    navigation_projection.set_gap_repair_hold(None);
+    apply_retained_navigation_projection(&mut manager).await;
+    assert_eq!(
+        gap_demand_log(&log),
+        ["resume:target"],
+        "a first page that already settled must not start a 45 s extension"
+    );
+}
+
+/// #1634 (second review of #2404, finding 3): an extension is identified by
+/// a monotonic id, not by its deadline. Two extensions started at the same
+/// (paused) instant have equal deadlines; the first one's expiry must not end
+/// the second.
+#[tokio::test(start_paused = true)]
+async fn stale_anchored_page_expiry_does_not_end_a_newer_extension() {
+    let account = AccountKey("@anchored-expiry-id:test".to_owned());
+    let target = TimelineKey::room(account.clone(), "!anchored:test");
+    let focused = anchored_test_key(&account, "!anchored:test");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (navigation_projection, navigation_projection_rx) = NavigationProjectionIngress::channel();
+    let mut manager = live_tail_test_manager(HashMap::from([(
+        target.clone(),
+        gap_demand_test_actor_handle("target", log.clone()),
+    )]));
+    manager.navigation_projection_rx = Some(navigation_projection_rx);
+
+    settle_event_navigation_on_anchored_view(
+        &mut manager,
+        &navigation_projection,
+        &target,
+        &focused,
+    )
+    .await;
+    let first = manager
+        .anchored_page_hold
+        .current
+        .as_ref()
+        .expect("first extension")
+        .hold_id;
+    // Close and reopen the anchored view at the same instant.
+    navigation_projection.admit_focused(None);
+    apply_retained_navigation_projection(&mut manager).await;
+    navigation_projection.set_gap_repair_hold(Some(target.room_id().to_owned()));
+    navigation_projection.admit_focused(Some(focused.clone()));
+    apply_retained_navigation_projection(&mut manager).await;
+    navigation_projection.set_gap_repair_hold(None);
+    apply_retained_navigation_projection(&mut manager).await;
+    let second = manager
+        .anchored_page_hold
+        .current
+        .as_ref()
+        .expect("second extension")
+        .hold_id;
+    assert_ne!(first, second);
+    tokio::task::yield_now().await;
+    let log_len = gap_demand_log(&log).len();
+
+    manager
+        .handle_anchored_page_hold_expired(&focused, first)
+        .await;
+    tokio::task::yield_now().await;
+    assert!(manager.gap_repair_held(target.room_id()));
+    assert_eq!(gap_demand_log(&log).len(), log_len);
+    manager
+        .handle_anchored_page_hold_expired(&focused, second)
+        .await;
+    tokio::task::yield_now().await;
+    assert!(!manager.gap_repair_held(target.room_id()));
+    assert_eq!(gap_demand_log(&log)[log_len..], ["resume:target"]);
+}
+
+/// #1634 (review of #2404, finding 1): the `settled_page` latch is bound to
+/// the hold generation it settled for. A page settled for an earlier
+/// navigation N1 of anchored key F must not suppress the extension of a later
+/// navigation N2 to F whose hold opened and closed while the manager was busy.
+#[tokio::test(start_paused = true)]
+async fn stale_settled_page_from_earlier_navigation_does_not_skip_reopening_extension() {
+    let account = AccountKey("@anchored-stale-settled-page:test".to_owned());
+    let target = TimelineKey::room(account.clone(), "!anchored:test");
+    let focused = anchored_test_key(&account, "!anchored:test");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (navigation_projection, navigation_projection_rx) = NavigationProjectionIngress::channel();
+    let mut manager = live_tail_test_manager(HashMap::from([(
+        target.clone(),
+        gap_demand_test_actor_handle("target", log.clone()),
+    )]));
+    manager.navigation_projection_rx = Some(navigation_projection_rx);
+
+    // Navigation N1 opens and settles on `focused`, then its first backward
+    // page settles and latches `settled_page` for N1's hold generation.
+    settle_event_navigation_on_anchored_view(
+        &mut manager,
+        &navigation_projection,
+        &target,
+        &focused,
+    )
+    .await;
+    manager
+        .handle_anchored_backward_page_settled(&focused)
+        .await;
+    tokio::task::yield_now().await;
+    assert!(!manager.gap_repair_held(target.room_id()));
+    assert_eq!(gap_demand_log(&log), ["resume:target"]);
+
+    // Navigation N2 to the same anchored view begins and settles between two
+    // manager polls while `focused` stays unchanged.
+    navigation_projection.set_gap_repair_hold(Some(target.room_id().to_owned()));
+    assert!(navigation_projection.admit(
+        NavigationProjectionIntent {
+            generation: 2,
+            key: target.clone(),
+            cause_request_id: fake_rid(16_351),
+            replay_existing: true,
+            cleanup: NavigationProjectionCleanup::default(),
+        },
+        Some(focused.clone()),
+    ));
+    navigation_projection.set_gap_repair_hold(None);
+    apply_retained_navigation_projection(&mut manager).await;
+
+    assert!(
+        manager.gap_repair_held(target.room_id()),
+        "a settled page from N1 must not skip the anchored-page extension of N2"
+    );
+    assert_eq!(
+        gap_demand_log(&log),
+        ["resume:target", "end:target"],
+        "N2 must park live-room gap repair until N2's own backward page settles"
+    );
+
+    manager
+        .handle_anchored_backward_page_settled(&focused)
+        .await;
+    tokio::task::yield_now().await;
+    assert!(!manager.gap_repair_held(target.room_id()));
+    assert_eq!(
+        gap_demand_log(&log),
+        ["resume:target", "end:target", "resume:target"]
+    );
+}
+
+/// #1634 (review of #2404, finding 4): when one poll both releases a hold on
+/// the current foreground room and moves the foreground to another room, the
+/// manager must not send a spurious `ResumeGapRepairDemand` to the departed
+/// room before `handle_committed_room_selection` ends it.
+#[tokio::test(start_paused = true)]
+async fn releasing_hold_while_moving_foreground_in_one_poll_does_not_resume_departed_room() {
+    let account = AccountKey("@anchored-move-and-release:test".to_owned());
+    let target = TimelineKey::room(account.clone(), "!anchored:test");
+    let other = TimelineKey::room(account, "!other:test");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (navigation_projection, navigation_projection_rx) = NavigationProjectionIngress::channel();
+    let mut manager = live_tail_test_manager(HashMap::from([
+        (
+            target.clone(),
+            gap_demand_test_actor_handle("target", log.clone()),
+        ),
+        (
+            other.clone(),
+            gap_demand_test_actor_handle("other", log.clone()),
+        ),
+    ]));
+    manager.navigation_projection_rx = Some(navigation_projection_rx);
+
+    navigation_projection.set_gap_repair_hold(Some(target.room_id().to_owned()));
+    assert!(navigation_projection.admit(
+        NavigationProjectionIntent {
+            generation: 1,
+            key: target.clone(),
+            cause_request_id: fake_rid(16_352),
+            replay_existing: true,
+            cleanup: NavigationProjectionCleanup::default(),
+        },
+        None,
+    ));
+    apply_retained_navigation_projection(&mut manager).await;
+    assert!(gap_demand_log(&log).is_empty());
+
+    // Release the hold and switch foreground to `other` before the next poll.
+    navigation_projection.set_gap_repair_hold(None);
+    assert!(navigation_projection.admit(
+        NavigationProjectionIntent {
+            generation: 2,
+            key: other.clone(),
+            cause_request_id: fake_rid(16_353),
+            replay_existing: true,
+            cleanup: NavigationProjectionCleanup::default(),
+        },
+        None,
+    ));
+    apply_retained_navigation_projection(&mut manager).await;
+
+    assert_eq!(manager.live_tail_refreshes.active_key(), Some(&other));
+    assert_eq!(
+        gap_demand_log(&log),
+        ["end:target", "begin:other"],
+        "releasing a hold in the same poll that switches rooms must not resume the departed room"
+    );
+}
+
+/// #1634 (review of #2404, finding 2): a `Focused` actor's backward
+/// `PaginationFinished` posts `AnchoredBackwardPageSettled` for its key;
+/// forward pagination and `Room`/`Thread` backward pages do not.
+#[tokio::test]
+async fn focused_backward_pagination_posts_anchored_page_settled_only_for_focused_timelines() {
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use matrix_sdk_test::{JoinedRoomBuilder, User, event_factory::EventFactory};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = matrix_sdk::ruma::room_id!("!anchored-page-settled:example.org");
+    let anchor_event_id = matrix_sdk::ruma::event_id!("$anchor:example.org");
+    let room = server.sync_joined_room(&client, room_id).await;
+    let factory = EventFactory::new().room(room_id).sender(User::Alice);
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(
+                factory
+                    .text_msg("anchor")
+                    .event_id(anchor_event_id)
+                    .into_raw_sync(),
+            ),
+        )
+        .await;
+    server.mock_get_members().ok(vec![]).mount().await;
+
+    let timeline = Arc::new(
+        koushi_timeline_builder(
+            &room,
+            TimelineFocus::Live {
+                hide_threaded_events: false,
+            },
+        )
+        .build()
+        .await
+        .expect("live timeline"),
+    );
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client,
+        SessionInfo {
+            homeserver: "http://example.invalid".to_owned(),
+            user_id: User::Alice.to_string(),
+            device_id: "DEVICE".to_owned(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let account = AccountKey(User::Alice.to_string());
+    let focused_key = TimelineKey {
+        account_key: account.clone(),
+        kind: TimelineKind::Focused {
+            room_id: room_id.to_string(),
+            event_id: anchor_event_id.to_string(),
+        },
+    };
+    let room_key = TimelineKey::room(account.clone(), room_id.to_string());
+    let thread_key = TimelineKey {
+        account_key: account,
+        kind: TimelineKind::Thread {
+            room_id: room_id.to_string(),
+            root_event_id: anchor_event_id.to_string(),
+        },
+    };
+
+    let mut manager = live_tail_test_manager(HashMap::new());
+    let (action_tx, mut action_rx) = mpsc::channel(64);
+    manager.action_tx = action_tx;
+    let _action_drain = executor::spawn(async move { while action_rx.recv().await.is_some() {} });
+    let (manager_tx, mut manager_rx) = mpsc::channel(32);
+    manager.msg_tx = manager_tx;
+    let (event_tx, _) = broadcast::channel(256);
+    manager.event_tx = event_tx;
+    let mut events = manager.event_tx.subscribe();
+
+    let spawn_actor = |manager: &TimelineManagerActor, key: TimelineKey, rid: u64| {
+        let timeline = Arc::clone(&timeline);
+        let session = Arc::clone(&session);
+        let action_tx = manager.action_tx.clone();
+        let event_tx = manager.event_tx.clone();
+        let account_work = manager.account_work.clone();
+        let thread_roots = Arc::clone(&manager.thread_root_projection_service);
+        let generations = Arc::clone(&manager.timeline_actor_generations);
+        let terminal_ingress = manager.terminal_ingress.clone();
+        let manager_tx = manager.msg_tx.clone();
+        async move {
+            let generation = generations.activate_after_quiescence(&key).await.generation;
+            TimelineActor::spawn_unclaimed(
+                key,
+                timeline,
+                session,
+                fake_rid(rid),
+                true,
+                action_tx,
+                event_tx,
+                None,
+                Default::default(),
+                None,
+                LinkPreviewContext::default(),
+                account_work,
+                thread_roots,
+                false,
+                true,
+                generations,
+                generation,
+                None,
+                Default::default(),
+                terminal_ingress,
+                manager_tx,
+                None,
+                Default::default(),
+            )
+            .await
+        }
+    };
+
+    let focused_actor = spawn_actor(&manager, focused_key.clone(), 16_360).await;
+    let room_actor = spawn_actor(&manager, room_key.clone(), 16_361).await;
+    let thread_actor = spawn_actor(&manager, thread_key.clone(), 16_362).await;
+
+    async fn paginate_and_settle(
+        actor: &TimelineActorHandle,
+        key: &TimelineKey,
+        direction: PaginationDirection,
+        rid: u64,
+        events: &mut broadcast::Receiver<CoreEvent>,
+    ) {
+        actor
+            .tx
+            .send(TimelineActorMessage::Paginate {
+                request_id: fake_rid(rid),
+                direction,
+                event_count: 10,
+            })
+            .await
+            .expect("paginate send");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let CoreEvent::Timeline(TimelineEvent::PaginationStateChanged {
+                    key: event_key,
+                    direction: event_dir,
+                    state,
+                    ..
+                }) = events.recv().await.expect("timeline event")
+                    && event_key == *key
+                    && event_dir == direction
+                    && state != PaginationState::Paginating
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("pagination must settle");
+        let (barrier_tx, barrier_rx) = oneshot::channel();
+        actor
+            .tx
+            .send(TimelineActorMessage::Barrier(barrier_tx))
+            .await
+            .expect("actor barrier send");
+        barrier_rx.await.expect("actor barrier");
+    }
+
+    // Focused backward page posts AnchoredBackwardPageSettled for that key.
+    paginate_and_settle(
+        &focused_actor,
+        &focused_key,
+        PaginationDirection::Backward,
+        16_363,
+        &mut events,
+    )
+    .await;
+    let settled_key = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let TimelineMessage::AnchoredBackwardPageSettled { key } =
+                manager_rx.recv().await.expect("manager mailbox")
+            {
+                break key;
+            }
+        }
+    })
+    .await
+    .expect("Focused backward PaginationFinished must post AnchoredBackwardPageSettled");
+    assert_eq!(settled_key, focused_key);
+
+    // Focused forward pagination, Room backward pagination, and Thread
+    // backward pagination must NOT post AnchoredBackwardPageSettled.
+    paginate_and_settle(
+        &focused_actor,
+        &focused_key,
+        PaginationDirection::Forward,
+        16_364,
+        &mut events,
+    )
+    .await;
+    paginate_and_settle(
+        &room_actor,
+        &room_key,
+        PaginationDirection::Backward,
+        16_365,
+        &mut events,
+    )
+    .await;
+    paginate_and_settle(
+        &thread_actor,
+        &thread_key,
+        PaginationDirection::Backward,
+        16_366,
+        &mut events,
+    )
+    .await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    let mut unexpected = Vec::new();
+    while let Ok(msg) = manager_rx.try_recv() {
+        if let TimelineMessage::AnchoredBackwardPageSettled { key } = msg {
+            unexpected.push(key);
+        }
+    }
+    assert!(
+        unexpected.is_empty(),
+        "only Focused backward pagination may post AnchoredBackwardPageSettled, got {unexpected:?}"
+    );
+}
+
+/// #1634 (second review of #2404, finding 5): a selection's begin inspects
+/// only visible gaps (its live-tail snapshot queues the unlocated repair), but
+/// the snapshot of a held room settled while its demand was off and queued
+/// nothing, so a resume must inspect on its own.
+#[tokio::test]
+async fn resumed_gap_demand_inspects_without_visible_gaps() {
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use matrix_sdk_test::{JoinedRoomBuilder, User, event_factory::EventFactory};
+
+    let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = matrix_sdk::ruma::room_id!("!resumed-gap-demand:example.org");
+    let room = server.sync_joined_room(&client, room_id).await;
+    let factory = EventFactory::new().room(room_id).sender(User::Alice);
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(
+                factory
+                    .text_msg("latest")
+                    .event_id(matrix_sdk::ruma::event_id!("$latest:example.org"))
+                    .into_raw_sync(),
+            ),
+        )
+        .await;
+    server.mock_get_members().ok(vec![]).mount().await;
+
+    let timeline = Arc::new(
+        koushi_timeline_builder(
+            &room,
+            TimelineFocus::Live {
+                hide_threaded_events: false,
+            },
+        )
+        .build()
+        .await
+        .expect("room timeline"),
+    );
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client,
+        SessionInfo {
+            homeserver: "http://example.invalid".to_owned(),
+            user_id: User::Alice.to_string(),
+            device_id: "DEVICE".to_owned(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let target = TimelineKey::room(AccountKey(User::Alice.to_string()), room_id.to_string());
+    let (navigation_projection, navigation_projection_rx) = NavigationProjectionIngress::channel();
+    let mut manager = live_tail_test_manager(HashMap::new());
+    manager.navigation_projection_rx = Some(navigation_projection_rx);
+    let (action_tx, mut action_rx) = mpsc::channel(64);
+    manager.action_tx = action_tx;
+
+    let generation = manager
+        .timeline_actor_generations
+        .activate_after_quiescence(&target)
+        .await
+        .generation;
+    let actor = TimelineActor::spawn_unclaimed(
+        target.clone(),
+        timeline,
+        session,
+        fake_rid(16_349),
+        true,
+        manager.action_tx.clone(),
+        manager.event_tx.clone(),
+        None,
+        Default::default(),
+        None,
+        LinkPreviewContext::default(),
+        manager.account_work.clone(),
+        Arc::clone(&manager.thread_root_projection_service),
+        false,
+        true,
+        Arc::clone(&manager.timeline_actor_generations),
+        generation,
+        None,
+        Default::default(),
+        manager.terminal_ingress.clone(),
+        manager.msg_tx.clone(),
+        None,
+        Default::default(),
+    )
+    .await;
+    let actor_tx = actor.tx.clone();
+    manager.timelines.insert(target.clone(), actor);
+
+    let sync_actor = |tx: &mpsc::Sender<TimelineActorMessage>| {
+        let tx = tx.clone();
+        async move {
+            let (barrier_tx, barrier_rx) = oneshot::channel();
+            tx.send(TimelineActorMessage::Barrier(barrier_tx))
+                .await
+                .expect("actor mailbox");
+            barrier_rx.await.expect("actor barrier");
+        }
+    };
+    let take_inspection_started = |rx: &mut mpsc::Receiver<Vec<AppAction>>| {
+        let mut started = 0usize;
+        while let Ok(actions) = rx.try_recv() {
+            started += actions
+                .iter()
+                .filter(|action| {
+                    matches!(
+                        action,
+                        AppAction::TimelineContinuityInspectionStarted {
+                            room_id: started_room_id,
+                            ..
+                        } if started_room_id == room_id.as_str()
+                    )
+                })
+                .count();
+        }
+        started
+    };
+
+    sync_actor(&actor_tx).await;
+    // Pause time after mock-server HTTP sync completes so manager/actor hold
+    // transitions run under paused Tokio time without timing out reqwest.
+    tokio::time::pause();
+    let _ = take_inspection_started(&mut action_rx);
+    let diagnostic_start = koushi_diagnostics::test_support::detail_cursor();
+
+    // Plain selection with no visible gaps begins demand without inspecting.
+    manager
+        .handle_committed_room_selection(fake_rid(16_350), target.clone(), false, false)
+        .await;
+    sync_actor(&actor_tx).await;
+    assert_eq!(
+        take_inspection_started(&mut action_rx),
+        0,
+        "a plain room selection with no visible gaps must not start a gap inspection"
+    );
+
+    // Park foreground gap demand under a hold, then release the hold.
+    navigation_projection.set_gap_repair_hold(Some(target.room_id().to_owned()));
+    apply_retained_navigation_projection(&mut manager).await;
+    sync_actor(&actor_tx).await;
+
+    navigation_projection.set_gap_repair_hold(None);
+    apply_retained_navigation_projection(&mut manager).await;
+    sync_actor(&actor_tx).await;
+
+    let demand_log: Vec<(&'static str, u64, bool)> =
+        koushi_diagnostics::test_support::detail_records_since(diagnostic_start)
+            .into_iter()
+            .filter(|record| {
+                record.event.source == "core.timeline_gap_demand"
+                    && record.event.stage == "activate"
+            })
+            .map(|record| {
+                let reason = record
+                    .event
+                    .fields
+                    .iter()
+                    .find_map(|field| match (field.key, &field.value) {
+                        ("reason", DiagnosticValue::Token(token)) => Some(*token),
+                        _ => None,
+                    })
+                    .expect("gap demand reason");
+                let visible_gap_count = record
+                    .event
+                    .fields
+                    .iter()
+                    .find_map(|field| match (field.key, &field.value) {
+                        ("visible_gap_count", DiagnosticValue::Count(count)) => Some(*count),
+                        _ => None,
+                    })
+                    .expect("gap demand visible_gap_count");
+                let inspection_requested = record
+                    .event
+                    .fields
+                    .iter()
+                    .find_map(|field| match (field.key, &field.value) {
+                        ("inspection_requested", DiagnosticValue::Boolean(flag)) => Some(*flag),
+                        _ => None,
+                    })
+                    .expect("gap demand inspection_requested");
+                (reason, visible_gap_count, inspection_requested)
+            })
+            .collect();
+    assert_eq!(
+        demand_log,
+        vec![("room_selected", 0, false), ("hold_released", 0, true)],
+        "releasing a gap-repair hold must resume foreground demand with an inspection even when no gaps are visible"
+    );
+    assert_eq!(
+        take_inspection_started(&mut action_rx),
+        1,
+        "resuming a held gap demand with no visible gaps must start a continuity inspection"
     );
 }
 
@@ -3282,6 +4309,8 @@ async fn navigation_demand_retires_only_undesired_focused_timelines() {
             room: None,
             focused: Some(focused_key()),
             focused_owner: None,
+            gap_repair_hold: None,
+            last_gap_repair_hold: None,
         })
         .await;
     assert!(manager.timelines.contains_key(&focused_key()));
@@ -3295,6 +4324,8 @@ async fn navigation_demand_retires_only_undesired_focused_timelines() {
             room: None,
             focused: None,
             focused_owner: None,
+            gap_repair_hold: None,
+            last_gap_repair_hold: None,
         })
         .await;
     assert!(!manager.timelines.contains_key(&focused_key()));

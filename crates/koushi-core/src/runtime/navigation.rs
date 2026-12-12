@@ -22,10 +22,7 @@ pub(super) enum NavigationPersistenceStatus {
     LoadFailed(koushi_protocol::SessionKeyId),
 }
 
-/// #1848: 45 s. It normally outlasts the 5 s lookup plus the 30 s focused build
-/// budget (`FOCUSED_TIMELINE_BUILD_TIMEOUT`); the selection and admission steps
-/// also run under this deadline.
-pub(super) const EVENT_NAVIGATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+pub(super) use crate::timeline::EVENT_NAVIGATION_TIMEOUT;
 
 /// #971: a scroll gesture updates the room scroll anchor about ten times a
 /// second, and every distinct anchor changes `NavigationState`. Persisting each
@@ -697,6 +694,10 @@ impl AppActor {
             generation,
             prior_selection,
         });
+        // #1634: publish the hold now, not only with the selection: a jump
+        // inside the already-open room selects nothing new, and its running
+        // live-room repair must stop before the lookup and focused build.
+        self.sync_gap_repair_hold();
         self.event_navigation_deadline_task = Some(spawn_event_navigation_deadline(
             self.event_navigation_prepared_tx.clone(),
             EventNavigationPrepared {
@@ -1494,6 +1495,19 @@ impl AppActor {
                 published_generation: self.state_generation,
             });
         }
+    }
+
+    /// #1634: the hold names the room of the event navigation Core still
+    /// owns (from `NavigateToEvent` until it settles or is superseded). It
+    /// is re-published at the top of every AppActor turn and just before a
+    /// room projection is admitted, so the manager sees the hold no later
+    /// than the selection it governs.
+    pub(super) fn sync_gap_repair_hold(&self) {
+        self.account_actor.set_gap_repair_hold(
+            self.pending_event_navigation
+                .as_ref()
+                .map(|pending| pending.room_id.clone()),
+        );
     }
 
     /// #1060: the one main-pane focused timeline AppActor still wants: an
