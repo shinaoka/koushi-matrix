@@ -1,10 +1,10 @@
 use crate::{
     effect::{AppEffect, UiEvent},
     state::{
-        AppState, SpaceMemberEntry, SpaceMemberInviteOutcome, SpaceMemberMembership,
+        AppState, ProfileState, SpaceMemberEntry, SpaceMemberInviteOutcome, SpaceMemberMembership,
         SpaceMemberRoleUpdateOutcome, SpaceMembersOperationState, SpaceMembersProjection,
         SpaceMembersState, admit_space_member_role, refresh_space_member_display_projection,
-        resolve_space_members_projection, sort_entries,
+        resolve_space_member_entry, resolve_space_members_projection, sort_entries,
     },
 };
 
@@ -285,7 +285,13 @@ fn apply_failed_invite_background_projection(
         .all_entries()
         .find(|entry| entry.user_id == failed_user_id)
         .cloned()
-        .unwrap_or_else(|| fallback_entry(failed_user_id, SpaceMemberMembership::ChildRoomOnly));
+        .unwrap_or_else(|| {
+            fallback_entry(
+                failed_user_id,
+                SpaceMemberMembership::ChildRoomOnly,
+                &state.profile,
+            )
+        });
     let mut resolved = resolve_space_members_projection(projection, &state.profile);
     let authoritative = resolved
         .space_joined
@@ -609,8 +615,16 @@ pub(crate) fn handle_invite_settled(
         return Vec::new();
     }
 
+    let target_membership = match &outcome {
+        SpaceMemberInviteOutcome::Invited
+        | SpaceMemberInviteOutcome::AlreadyInvited
+        | SpaceMemberInviteOutcome::Cancelled
+        | SpaceMemberInviteOutcome::NotInvited => SpaceMemberMembership::SpaceInvited,
+        SpaceMemberInviteOutcome::AlreadyJoined => SpaceMemberMembership::SpaceJoined,
+        SpaceMemberInviteOutcome::Failed(_) => SpaceMemberMembership::ChildRoomOnly,
+    };
     let entry = remove_entry(&mut state.space_members, &user_id)
-        .unwrap_or_else(|| fallback_entry(&user_id, SpaceMemberMembership::ChildRoomOnly));
+        .unwrap_or_else(|| fallback_entry(&user_id, target_membership, &state.profile));
     match outcome {
         SpaceMemberInviteOutcome::Invited | SpaceMemberInviteOutcome::AlreadyInvited => {
             let mut entry = entry;
@@ -755,7 +769,11 @@ pub(crate) fn handle_cancellation_settled(
                     .find(|entry| entry.user_id == user_id)
                     .cloned()
                     .unwrap_or_else(|| {
-                        fallback_entry(&user_id, SpaceMemberMembership::SpaceInvited)
+                        fallback_entry(
+                            &user_id,
+                            SpaceMemberMembership::SpaceInvited,
+                            &state.profile,
+                        )
                     });
                 state
                     .space_members
@@ -961,18 +979,27 @@ fn remove_entry(state: &mut SpaceMembersState, user_id: &str) -> Option<SpaceMem
     None
 }
 
-fn fallback_entry(user_id: &str, membership: SpaceMemberMembership) -> SpaceMemberEntry {
-    SpaceMemberEntry {
-        user_id: user_id.to_owned(),
-        display_name: None,
-        display_label: "Unknown user".to_owned(),
-        original_display_label: "Unknown user".to_owned(),
-        avatar_url: None,
-        power_level: None,
-        role: crate::state::RoomMemberRole::User,
-        membership,
-        child_room_ids: Vec::new(),
-        invite_pending: false,
-        role_options: Vec::new(),
-    }
+fn fallback_entry(
+    user_id: &str,
+    membership: SpaceMemberMembership,
+    profiles: &ProfileState,
+) -> SpaceMemberEntry {
+    // Because `display_name` is `None`, `resolve_space_member_entry` resolves
+    // the label solely from `user_id` and `profiles`.
+    resolve_space_member_entry(
+        SpaceMemberEntry {
+            user_id: user_id.to_owned(),
+            display_name: None,
+            display_label: String::new(),
+            original_display_label: String::new(),
+            avatar_url: None,
+            power_level: None,
+            role: crate::state::RoomMemberRole::User,
+            membership,
+            child_room_ids: Vec::new(),
+            invite_pending: false,
+            role_options: Vec::new(),
+        },
+        profiles,
+    )
 }

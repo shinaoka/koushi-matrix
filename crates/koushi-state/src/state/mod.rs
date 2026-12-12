@@ -219,6 +219,7 @@ pub use space_children::{
 };
 
 // ── Re-exports: space members ─────────────────────────────────────────────
+pub(crate) use space_members::resolve_entry as resolve_space_member_entry;
 pub use space_members::{
     SpaceMemberEntry, SpaceMemberInviteOutcome, SpaceMemberMembership, SpaceMemberRoleFailureKind,
     SpaceMemberRoleOption, SpaceMemberRoleUpdateOutcome, SpaceMembersCommandRejection,

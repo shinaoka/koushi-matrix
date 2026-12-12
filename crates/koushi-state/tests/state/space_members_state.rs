@@ -1,8 +1,8 @@
 use koushi_state::{
-    AppAction, AppState, OperationFailureKind, SessionInfo, SessionState, SpaceMemberEntry,
-    SpaceMemberInviteOutcome, SpaceMemberMembership, SpaceMembersOperationState,
-    SpaceMembersProjection, UserProfile, admit_space_member_cancellation,
-    admit_space_member_invite, admit_space_members_load, reduce,
+    AppAction, AppState, AvatarImage, AvatarThumbnailState, OperationFailureKind, SessionInfo,
+    SessionState, SpaceMemberEntry, SpaceMemberInviteOutcome, SpaceMemberMembership,
+    SpaceMembersOperationState, SpaceMembersProjection, UserProfile,
+    admit_space_member_cancellation, admit_space_member_invite, admit_space_members_load, reduce,
 };
 
 const SPACE_ID: &str = "!space:example.invalid";
@@ -1592,5 +1592,258 @@ fn space_member_without_display_name_is_named_by_account_name() {
             .original_display_label
             .as_str(),
         "child"
+    );
+}
+
+#[test]
+fn failed_cancellation_fallback_names_dropped_invitee_by_account_name() {
+    let user_id = "@frank:example.invalid";
+    let mut state = ready_state();
+    reduce(
+        &mut state,
+        AppAction::SpaceMembersLoadRequested {
+            request_id: 80,
+            space_id: SPACE_ID.to_owned(),
+            generation: 2,
+        },
+    );
+    reduce(
+        &mut state,
+        AppAction::SpaceMembersLoaded {
+            request_id: 80,
+            projection: SpaceMembersProjection {
+                space_invited: vec![SpaceMemberEntry {
+                    user_id: user_id.to_owned(),
+                    display_name: None,
+                    display_label: String::new(),
+                    original_display_label: String::new(),
+                    avatar_url: None,
+                    power_level: None,
+                    role: koushi_state::RoomMemberRole::User,
+                    membership: SpaceMemberMembership::SpaceInvited,
+                    child_room_ids: Vec::new(),
+                    invite_pending: false,
+                    role_options: Vec::new(),
+                }],
+                ..projection(2, Vec::new())
+            },
+        },
+    );
+    assert_eq!(state.space_members.space_invited[0].display_label, "frank");
+
+    reduce(
+        &mut state,
+        AppAction::SpaceMemberInviteCancellationRequested {
+            request_id: 81,
+            space_id: SPACE_ID.to_owned(),
+            user_id: user_id.to_owned(),
+            generation: 2,
+        },
+    );
+    reduce(
+        &mut state,
+        AppAction::SpaceMembersProjectionReconciled {
+            request_id: 81,
+            projection: projection(2, Vec::new()),
+            profiles: Vec::new(),
+        },
+    );
+    assert!(state.space_members.space_invited.is_empty());
+    assert!(state.space_members.child_room_only.is_empty());
+
+    reduce(
+        &mut state,
+        AppAction::SpaceMemberInviteCancellationSettled {
+            request_id: 81,
+            space_id: SPACE_ID.to_owned(),
+            user_id: user_id.to_owned(),
+            generation: 2,
+            outcome: SpaceMemberInviteOutcome::Failed(OperationFailureKind::Sdk),
+        },
+    );
+
+    assert_eq!(state.space_members.space_invited.len(), 1);
+    assert_eq!(state.space_members.space_invited[0].user_id, user_id);
+    assert_eq!(state.space_members.space_invited[0].display_label, "frank");
+    assert_eq!(
+        state.space_members.space_invited[0].original_display_label,
+        "frank"
+    );
+    assert!(matches!(
+        state.space_members.operation,
+        SpaceMembersOperationState::Failed {
+            request_id: 81,
+            ref space_id,
+            user_id: Some(ref failed_user_id),
+            generation: 2,
+            kind: OperationFailureKind::Sdk,
+        } if space_id == SPACE_ID && failed_user_id == user_id
+    ));
+}
+
+#[test]
+fn failed_cancellation_fallback_uses_cached_profile_and_keeps_unknown_for_unusable_id() {
+    let aliased_user_id = "@frank:example.invalid";
+    let mut aliased_state = ready_state();
+    aliased_state.profile.users.insert(
+        aliased_user_id.to_owned(),
+        UserProfile {
+            user_id: aliased_user_id.to_owned(),
+            display_name: Some("Frank Cached".to_owned()),
+            display_label: "Frank Cached".to_owned(),
+            original_display_label: "Frank Cached".to_owned(),
+            mention_search_terms: Vec::new(),
+            avatar: Some(AvatarImage {
+                mxc_uri: "mxc://example.invalid/cached".to_owned(),
+                thumbnail: AvatarThumbnailState::NotRequested,
+            }),
+        },
+    );
+    aliased_state
+        .profile
+        .local_aliases
+        .insert(aliased_user_id.to_owned(), "Frank Alias".to_owned());
+    reduce(
+        &mut aliased_state,
+        AppAction::SpaceMembersLoadRequested {
+            request_id: 82,
+            space_id: SPACE_ID.to_owned(),
+            generation: 2,
+        },
+    );
+    reduce(
+        &mut aliased_state,
+        AppAction::SpaceMembersLoaded {
+            request_id: 82,
+            projection: SpaceMembersProjection {
+                space_invited: vec![SpaceMemberEntry {
+                    user_id: aliased_user_id.to_owned(),
+                    display_name: None,
+                    display_label: String::new(),
+                    original_display_label: String::new(),
+                    avatar_url: None,
+                    power_level: None,
+                    role: koushi_state::RoomMemberRole::User,
+                    membership: SpaceMemberMembership::SpaceInvited,
+                    child_room_ids: Vec::new(),
+                    invite_pending: false,
+                    role_options: Vec::new(),
+                }],
+                ..projection(2, Vec::new())
+            },
+        },
+    );
+    reduce(
+        &mut aliased_state,
+        AppAction::SpaceMemberInviteCancellationRequested {
+            request_id: 83,
+            space_id: SPACE_ID.to_owned(),
+            user_id: aliased_user_id.to_owned(),
+            generation: 2,
+        },
+    );
+    reduce(
+        &mut aliased_state,
+        AppAction::SpaceMembersProjectionReconciled {
+            request_id: 83,
+            projection: projection(2, Vec::new()),
+            profiles: Vec::new(),
+        },
+    );
+    assert!(aliased_state.space_members.space_invited.is_empty());
+    assert!(aliased_state.space_members.child_room_only.is_empty());
+    reduce(
+        &mut aliased_state,
+        AppAction::SpaceMemberInviteCancellationSettled {
+            request_id: 83,
+            space_id: SPACE_ID.to_owned(),
+            user_id: aliased_user_id.to_owned(),
+            generation: 2,
+            outcome: SpaceMemberInviteOutcome::Failed(OperationFailureKind::Sdk),
+        },
+    );
+    assert_eq!(
+        aliased_state.space_members.space_invited[0].display_label,
+        "Frank Alias"
+    );
+    assert_eq!(
+        aliased_state.space_members.space_invited[0].original_display_label,
+        "Frank Cached"
+    );
+    assert_eq!(
+        aliased_state.space_members.space_invited[0]
+            .avatar_url
+            .as_deref(),
+        Some("mxc://example.invalid/cached")
+    );
+
+    let unusable_user_id = "@frank";
+    let mut unusable_state = ready_state();
+    reduce(
+        &mut unusable_state,
+        AppAction::SpaceMembersLoadRequested {
+            request_id: 84,
+            space_id: SPACE_ID.to_owned(),
+            generation: 2,
+        },
+    );
+    reduce(
+        &mut unusable_state,
+        AppAction::SpaceMembersLoaded {
+            request_id: 84,
+            projection: SpaceMembersProjection {
+                space_invited: vec![SpaceMemberEntry {
+                    user_id: unusable_user_id.to_owned(),
+                    display_name: None,
+                    display_label: String::new(),
+                    original_display_label: String::new(),
+                    avatar_url: None,
+                    power_level: None,
+                    role: koushi_state::RoomMemberRole::User,
+                    membership: SpaceMemberMembership::SpaceInvited,
+                    child_room_ids: Vec::new(),
+                    invite_pending: false,
+                    role_options: Vec::new(),
+                }],
+                ..projection(2, Vec::new())
+            },
+        },
+    );
+    reduce(
+        &mut unusable_state,
+        AppAction::SpaceMemberInviteCancellationRequested {
+            request_id: 85,
+            space_id: SPACE_ID.to_owned(),
+            user_id: unusable_user_id.to_owned(),
+            generation: 2,
+        },
+    );
+    reduce(
+        &mut unusable_state,
+        AppAction::SpaceMembersProjectionReconciled {
+            request_id: 85,
+            projection: projection(2, Vec::new()),
+            profiles: Vec::new(),
+        },
+    );
+    assert!(unusable_state.space_members.space_invited.is_empty());
+    assert!(unusable_state.space_members.child_room_only.is_empty());
+    reduce(
+        &mut unusable_state,
+        AppAction::SpaceMemberInviteCancellationSettled {
+            request_id: 85,
+            space_id: SPACE_ID.to_owned(),
+            user_id: unusable_user_id.to_owned(),
+            generation: 2,
+            outcome: SpaceMemberInviteOutcome::Failed(OperationFailureKind::Sdk),
+        },
+    );
+    assert_eq!(
+        unusable_state.space_members.space_invited[0].display_label,
+        "Unknown user"
+    );
+    assert_eq!(
+        unusable_state.space_members.space_invited[0].original_display_label,
+        "Unknown user"
     );
 }

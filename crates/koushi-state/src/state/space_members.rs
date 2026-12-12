@@ -425,7 +425,15 @@ pub fn refresh_space_member_display_projection(
     changed
 }
 
-fn resolve_entry(mut entry: SpaceMemberEntry, profiles: &ProfileState) -> SpaceMemberEntry {
+/// Single label and avatar resolver for Space-member rows (loaded projections,
+/// profile refreshes, and reducer fallback entries). Labels are resolved
+/// through [`super::profile::resolve_people_label`], whose last-resort
+/// `Unresolved` arm is the only source of `"Unknown user"` when an id has no
+/// usable Matrix account name.
+pub(crate) fn resolve_entry(
+    mut entry: SpaceMemberEntry,
+    profiles: &ProfileState,
+) -> SpaceMemberEntry {
     let cached = profiles.users.get(&entry.user_id).and_then(|profile| {
         profile
             .display_name
