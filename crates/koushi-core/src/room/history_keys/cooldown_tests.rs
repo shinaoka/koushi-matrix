@@ -256,24 +256,51 @@ async fn startup_automatic_retry_admits_after_manual_cooldown_elapsed() {
     assert!(recovery.ledger.rooms[room].auto_at > 0);
 }
 
-/// A manual request that failed with `Failure::Network` (`sent == false`) wrote `sent_at`
-/// before attempting to-device sends, so it must NOT block automatic retry once online or
-/// on startup.
-#[tokio::test(start_paused = true)]
+/// A first-ever manual request that fails with `Failure::Network` never completes
+/// dispatch (`sent == false`, `sent_at == 0`), so it must NOT block automatic
+/// retry once online or on startup.
+#[tokio::test]
 async fn failed_manual_request_does_not_block_automatic_retry() {
-    let room = "!offline-manual:example.invalid";
-    let timestamp = now();
+    use matrix_sdk::{config::RequestConfig, ruma::room_id, test_utils::mocks::MatrixMockServer};
+
+    let server = MatrixMockServer::new().await;
+    let client = server
+        .client_builder()
+        .on_builder(|builder| builder.request_config(RequestConfig::new().disable_retry()))
+        .build()
+        .await;
+    let room_id = room_id!("!offline-manual:example.invalid");
+    server.sync_joined_room(&client, room_id).await;
+    let room = room_id.as_str();
+
+    let (actions, _actions_rx) = mpsc::channel(16);
+    let (events, _) = broadcast::channel(16);
+    let mut same_session = Recovery {
+        client,
+        actions,
+        events,
+        ledger: Ledger::default(),
+        diagnostics: HistoryKeyRecoveryDiagnostics::default(),
+        room_rejections: BTreeMap::new(),
+        import_pause: None,
+        disclosure_pause: None,
+        poisoned: AtomicBool::new(false),
+        queries: BTreeMap::new(),
+        startup_deadline: executor::Instant::now() + Duration::from_secs(120),
+        automatic_attempted: BTreeSet::new(),
+    };
+
+    // First manual dispatch fails with `Failure::Network` on unmocked `/state`.
+    same_session
+        .request(room.to_owned(), false, false, None, RequestTrigger::Manual)
+        .await;
+    let failed_manual = same_session.ledger.rooms[room].clone();
+    assert_eq!(same_session.ledger.generation, 1);
+    assert!(!failed_manual.sent);
+    assert_eq!(failed_manual.sent_at, 0);
+    assert_eq!(failed_manual.partial_reason, Some(Failure::Network));
 
     // Same-session recovery_window retries when prior manual dispatch failed to send.
-    let (mut same_session, _actions_rx) = test_recovery().await;
-    same_session.ledger.generation = 1;
-    let mut failed_manual = seeded_manual_episode(timestamp, 0, Receipt::default());
-    failed_manual.sent = false;
-    failed_manual.partial_reason = Some(Failure::Network);
-    same_session
-        .ledger
-        .rooms
-        .insert(room.to_owned(), failed_manual.clone());
     same_session
         .request(
             room.to_owned(),
@@ -285,7 +312,7 @@ async fn failed_manual_request_does_not_block_automatic_retry() {
         .await;
     assert_eq!(
         same_session.ledger.generation, 2,
-        "failed manual request (sent=false) must not suppress same-session recovery_window retry"
+        "failed first manual request (sent_at=0) must not suppress same-session recovery_window retry"
     );
     assert!(same_session.ledger.rooms[room].auto_at > 0);
 
@@ -301,7 +328,7 @@ async fn failed_manual_request_does_not_block_automatic_retry() {
         .await;
     assert_eq!(
         restarted.ledger.generation, 2,
-        "failed manual request (sent=false) must not suppress startup automatic retry"
+        "failed first manual request (sent_at=0) must not suppress startup automatic retry"
     );
     assert!(restarted.ledger.rooms[room].auto_at > 0);
 }
@@ -350,4 +377,102 @@ async fn not_due_automatic_request_does_not_consume_automatic_attempted_slot() {
     assert_eq!(recovery.ledger.generation, 2);
     assert!(recovery.automatic_attempted.contains(room));
     assert!(recovery.ledger.rooms[room].auto_at > 0);
+}
+
+/// Regression for PR #2402 review finding (a):
+/// After a successful manual dispatch (2 recipients), a failed manual retry
+/// (`Failure::Network`) sets `pending.sent = false`, which must NOT clear or
+/// bypass the completed dispatch's `sent_at` cooldown: a subsequent automatic
+/// `recovery_window` trigger must NOT replace the 2-recipient dispatch and must
+/// not bump the generation.
+#[tokio::test]
+async fn failed_manual_retry_after_successful_dispatch_blocks_recovery_window_clobber() {
+    use matrix_sdk::{config::RequestConfig, ruma::room_id, test_utils::mocks::MatrixMockServer};
+
+    let server = MatrixMockServer::new().await;
+    let client = server
+        .client_builder()
+        .on_builder(|builder| builder.request_config(RequestConfig::new().disable_retry()))
+        .build()
+        .await;
+    let room_id = room_id!("!failed-manual-retry:example.invalid");
+    server.sync_joined_room(&client, room_id).await;
+    let room = room_id.as_str();
+
+    let (actions, mut actions_rx) = mpsc::channel(16);
+    let (events, _) = broadcast::channel(16);
+    let mut recovery = Recovery {
+        client,
+        actions,
+        events,
+        ledger: Ledger::default(),
+        diagnostics: HistoryKeyRecoveryDiagnostics::default(),
+        room_rejections: BTreeMap::new(),
+        import_pause: None,
+        disclosure_pause: None,
+        poisoned: AtomicBool::new(false),
+        queries: BTreeMap::new(),
+        startup_deadline: executor::Instant::now() + Duration::from_secs(120),
+        automatic_attempted: BTreeSet::new(),
+    };
+
+    // Seed an earlier completed 2-recipient manual dispatch (generation 1).
+    let initial_sent_at = now();
+    recovery.ledger.generation = 1;
+    recovery.ledger.rooms.insert(
+        room.to_owned(),
+        seeded_manual_episode(initial_sent_at, 0, Receipt::default()),
+    );
+
+    // Trigger a manual retry (`force_all = true` bypasses the 60s coalescing window);
+    // the unmocked `/state` endpoint fails with `Failure::Network`.
+    recovery
+        .request(room.to_owned(), true, false, None, RequestTrigger::Manual)
+        .await;
+
+    let failed_generation = recovery.ledger.generation;
+    assert_eq!(failed_generation, 2);
+    {
+        let pending = &recovery.ledger.rooms[room];
+        assert_eq!(pending.generation, failed_generation);
+        assert!(!pending.sent);
+        assert_eq!(pending.partial_reason, Some(Failure::Network));
+        assert_eq!(pending.sent_at, initial_sent_at);
+        assert_eq!(pending.recipients(), 2);
+        assert_eq!(pending.dispatch.len(), 2);
+        assert_eq!(pending.attempts.len(), 2);
+        assert_eq!(pending.auto_at, 0);
+    }
+    while actions_rx.try_recv().is_ok() {}
+
+    // A subsequent automatic `recovery_window` trigger must NOT clobber the
+    // 2-recipient dispatch or bump the generation.
+    recovery
+        .request(
+            room.to_owned(),
+            false,
+            true,
+            None,
+            RequestTrigger::RecoveryWindow,
+        )
+        .await;
+
+    let pending = &recovery.ledger.rooms[room];
+    assert_eq!(
+        recovery.ledger.generation, failed_generation,
+        "automatic recovery_window must not bump generation after a failed manual retry"
+    );
+    assert_eq!(pending.generation, failed_generation);
+    assert_eq!(
+        pending.recipients(),
+        2,
+        "automatic recovery_window must not replace the 2-recipient dispatch"
+    );
+    assert_eq!(pending.dispatch.len(), 2);
+    assert_eq!(pending.attempts.len(), 2);
+    assert_eq!(pending.auto_at, 0);
+    assert!(
+        actions_rx.try_recv().is_err(),
+        "automatic recovery_window must not publish a superseding action"
+    );
 }

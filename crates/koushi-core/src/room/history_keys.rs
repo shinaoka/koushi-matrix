@@ -672,7 +672,7 @@ impl Recovery {
             let due = self.ledger.rooms.get(&room).is_none_or(|p| {
                 let interrupted_receipt =
                     trigger == RequestTrigger::Startup && p.has_interrupted_receipt(timestamp);
-                automatic_request_due(p.auto_at, p.sent_at, p.sent, interrupted_receipt, timestamp)
+                automatic_request_due(p.auto_at, p.sent_at, interrupted_receipt, timestamp)
             });
             if executor::Instant::now() > self.startup_deadline
                 || !due
@@ -923,9 +923,15 @@ impl Recovery {
             .attempts
             .retain(|_, a| pending.pins.contains(&a.pin));
         pending.sent = false;
-        // A fixed dispatch anchor prevents repeated clicks from sliding the
-        // coalescing window. Per-device absolute expiry never moves.
-        pending.sent_at = now();
+        // Capture a fixed dispatch anchor before sending so repeated clicks
+        // cannot slide the 60s coalescing window, and commit it to
+        // `pending.sent_at` only once all to-device sends complete
+        // (`pending.sent = true`). A failed first manual dispatch therefore
+        // leaves `sent_at == 0` (so automatic retry is not blocked), while a
+        // failed manual retry after a completed dispatch preserves the earlier
+        // `sent_at` anchor so `recovery_window` cannot clobber it. Per-device
+        // absolute expiry never moves.
+        let dispatch_at = now();
         self.ledger.rooms.insert(room.to_owned(), pending);
         self.save().await?;
         for completed in acknowledgements {
@@ -971,6 +977,7 @@ impl Recovery {
         }
         let pending = self.ledger.rooms.get_mut(room).ok_or(Failure::Storage)?;
         pending.sent = true;
+        pending.sent_at = dispatch_at;
         let recipients = pending.recipients();
         self.save().await?;
         diagnostics::record_issued(trigger.as_str(), recipients);

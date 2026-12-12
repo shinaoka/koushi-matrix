@@ -75,45 +75,30 @@ fn restart_cooldown_fails_closed_for_clock_rollback() {
 fn automatic_request_cooldown_respects_manual_sent_at_except_startup_interrupted_receipt() {
     let now = 1_796_979_857;
     // Same-second completed manual dispatch blocks automatic request even when auto_at == 0.
-    assert!(!automatic_request_due(0, now, true, false, now));
+    assert!(!automatic_request_due(0, now, false, now));
     assert!(!automatic_request_due(
         0,
         now - AUTO_COOLDOWN + 1,
-        true,
         false,
         now
     ));
     // Clock rollback on completed sent_at fails closed.
-    assert!(!automatic_request_due(0, now + 1, true, false, now));
-    // A failed manual dispatch (sent == false) with auto_at == 0 does not block retry.
-    assert!(automatic_request_due(0, now, false, false, now));
+    assert!(!automatic_request_due(0, now + 1, false, now));
+    // A failed first manual dispatch leaves sent_at == 0 and does not block retry.
+    assert!(automatic_request_due(0, 0, false, now));
     // A failed automatic dispatch still obeys auto_at cooldown.
-    assert!(!automatic_request_due(now, now, false, false, now));
+    assert!(!automatic_request_due(now, 0, false, now));
     // Once cooldown elapses since both auto_at and sent_at, automatic retry is due.
-    assert!(automatic_request_due(
-        0,
-        now - AUTO_COOLDOWN,
-        true,
-        false,
-        now
-    ));
-    assert!(automatic_request_due(0, 0, true, false, now));
+    assert!(automatic_request_due(0, now - AUTO_COOLDOWN, false, now));
     // Startup crash-recovery of an interrupted durable chunk reservation bypasses
     // recent sent_at once while auto_at == 0, then obeys auto_at cooldown.
-    assert!(automatic_request_due(0, now, true, true, now));
-    assert!(!automatic_request_due(now, now, true, true, now));
+    assert!(automatic_request_due(0, now, true, now));
+    assert!(!automatic_request_due(now, now, true, now));
     assert!(!automatic_request_due(
         now - AUTO_COOLDOWN + 1,
         now,
         true,
-        true,
         now
     ));
-    assert!(automatic_request_due(
-        now - AUTO_COOLDOWN,
-        now,
-        true,
-        true,
-        now
-    ));
+    assert!(automatic_request_due(now - AUTO_COOLDOWN, now, true, now));
 }

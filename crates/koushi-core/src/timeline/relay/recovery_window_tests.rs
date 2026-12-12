@@ -1156,3 +1156,273 @@ async fn gapped_room_repair_to_complete_emits_unresolved_false() {
 
     actor.stop().await;
 }
+
+/// Regression for PR #2402 review finding (b):
+/// In a busy live room without UTDs, repeated non-empty room diff batches
+/// invalidate cached continuity and overlapping `LiveEdge` gap work defers
+/// closing the recovery window, but once live-edge traffic settles and an
+/// inspection returns `Complete` with no pending live-edge work, the actor
+/// emits `unresolved=false` and closes the window.
+#[tokio::test]
+async fn busy_live_room_eventually_closes_recovery_window_when_complete_and_idle() {
+    use crate::link_preview::LinkPreviewContext;
+    use crate::room::RoomMessage;
+    use crate::timeline::actor::TimelineActorMessage;
+    use crate::timeline::test_support::{fake_rid, live_tail_test_manager};
+    use koushi_protocol::event::{CoreEvent, TimelineEvent};
+    use koushi_protocol::ids::{AccountKey, TimelineKey};
+    use koushi_state::{AppAction, SessionInfo, TimelineContinuityInspection};
+    use matrix_sdk::{
+        ruma::{event_id, room_id, user_id},
+        test_utils::mocks::MatrixMockServer,
+    };
+    use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!history-busy-room:example.invalid");
+    let alice = user_id!("@alice:example.invalid");
+    let factory = EventFactory::new().room(room_id).sender(alice);
+
+    let room = server.sync_joined_room(&client, room_id).await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(
+                factory
+                    .text_msg("Busy room initial event")
+                    .event_id(event_id!("$busy-0:example.invalid")),
+            ),
+        )
+        .await;
+
+    let timeline = Arc::new(
+        koushi_timeline_builder(
+            &room,
+            TimelineFocus::Live {
+                hide_threaded_events: true,
+            },
+        )
+        .build()
+        .await
+        .unwrap(),
+    );
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        SessionInfo {
+            homeserver: "https://example.invalid".into(),
+            user_id: alice.to_string(),
+            device_id: "SYNTHETIC".into(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let key = TimelineKey::room(AccountKey(alice.to_string()), room_id.to_string());
+    let mut manager = live_tail_test_manager(Default::default());
+    let (action_tx, mut action_rx) = mpsc::channel(128);
+    let (event_tx, mut event_rx) = broadcast::channel(128);
+    manager.action_tx = action_tx;
+    manager.event_tx = event_tx;
+    let generation = manager
+        .timeline_actor_generations
+        .activate_after_quiescence(&key)
+        .await
+        .generation;
+    let actor = TimelineActor::spawn_unclaimed(
+        key,
+        timeline,
+        session,
+        fake_rid(1),
+        true,
+        manager.action_tx.clone(),
+        manager.event_tx.clone(),
+        None,
+        Default::default(),
+        None,
+        LinkPreviewContext::default(),
+        manager.account_work.clone(),
+        manager.thread_root_projection_service.clone(),
+        false,
+        true,
+        manager.timeline_actor_generations.clone(),
+        generation,
+        None,
+        Default::default(),
+        manager.terminal_ingress.clone(),
+        manager.msg_tx.clone(),
+        None,
+        Default::default(),
+    )
+    .await;
+
+    let (room_tx, mut room_rx) = mpsc::channel(32);
+    actor
+        .send(TimelineActorMessage::BindHistoryRecovery(room_tx))
+        .await;
+
+    // Wait for the initial bind/startup relay to settle, then deliver a burst
+    // of live-edge messages (each non-empty diff batch invalidates continuity).
+    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+    actor
+        .send(TimelineActorMessage::TestInjectDiff {
+            diffs: Vec::new(),
+            projections: BTreeSet::new(),
+            acknowledged: ack_tx,
+        })
+        .await;
+    ack_rx.await.expect("startup barrier");
+    while room_rx.try_recv().is_ok() {}
+    while action_rx.try_recv().is_ok() {}
+
+    let burst_ids = [
+        event_id!("$busy-1:example.invalid"),
+        event_id!("$busy-2:example.invalid"),
+        event_id!("$busy-3:example.invalid"),
+    ];
+    for (idx, event_id) in burst_ids.iter().enumerate() {
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room_id).add_timeline_event(
+                    factory
+                        .text_msg(format!("Busy room burst message {idx}"))
+                        .event_id(*event_id),
+                ),
+            )
+            .await;
+    }
+
+    // Wait until the actor's diff relay has projected the last burst event.
+    let is_last_burst = |item: &TimelineItem| {
+        matches!(
+            &item.id,
+            koushi_protocol::event::TimelineItemId::Event { event_id }
+                if event_id == "$busy-3:example.invalid"
+        )
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match event_rx.recv().await {
+                Ok(CoreEvent::Timeline(TimelineEvent::ItemsUpdated { diffs, .. })) => {
+                    let saw_last = diffs.iter().any(|op| match op {
+                        koushi_protocol::event::TimelineDiff::PushBack { item }
+                        | koushi_protocol::event::TimelineDiff::PushFront { item }
+                        | koushi_protocol::event::TimelineDiff::Insert { item, .. }
+                        | koushi_protocol::event::TimelineDiff::Set { item, .. } => {
+                            is_last_burst(item)
+                        }
+                        koushi_protocol::event::TimelineDiff::Reset { items } => {
+                            items.iter().any(is_last_burst)
+                        }
+                        _ => false,
+                    });
+                    if saw_last {
+                        return;
+                    }
+                }
+                Ok(_) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    panic!("event stream closed before burst settled");
+                }
+            }
+        }
+    })
+    .await
+    .expect("busy burst diff batches must reach TimelineActor");
+
+    // Enqueue a `LiveTailSnapshot` inspection alongside a gated `LiveEdge`
+    // trigger (no `GlobalResponseCommitted` yet): the first `Complete` verdict
+    // sees `has_pending_live_edge_gap_work() == true`, discards `Complete`, and
+    // must NOT emit `unresolved=false` yet.
+    while room_rx.try_recv().is_ok() {}
+    while action_rx.try_recv().is_ok() {}
+    actor
+        .send(TimelineActorMessage::InspectTimelineGaps {
+            trigger: TimelineGapRepairTrigger::LiveTailSnapshot,
+        })
+        .await;
+    actor
+        .send(TimelineActorMessage::InspectTimelineGaps {
+            trigger: TimelineGapRepairTrigger::LiveEdge,
+        })
+        .await;
+
+    let first_complete_gen = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let actions = action_rx.recv().await.expect("actor action stream");
+            for action in actions {
+                if let AppAction::TimelineContinuityInspected {
+                    generation,
+                    inspection: TimelineContinuityInspection::Complete,
+                    ..
+                } = action
+                {
+                    return generation;
+                }
+            }
+        }
+    })
+    .await
+    .expect("first Complete inspection must finish");
+
+    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+    actor
+        .send(TimelineActorMessage::TestInjectDiff {
+            diffs: Vec::new(),
+            projections: BTreeSet::new(),
+            acknowledged: ack_tx,
+        })
+        .await;
+    ack_rx.await.expect("post-first-inspection barrier");
+    assert!(
+        room_rx.try_recv().is_err(),
+        "Complete verdict must be deferred while LiveEdge work is still pending"
+    );
+
+    // Once the live-edge commit arrives and the pending `LiveEdge` inspection
+    // finishes `Complete` with no remaining live-edge work, `unresolved=false`
+    // is emitted and closes the recovery window.
+    actor
+        .send(TimelineActorMessage::GlobalResponseCommitted(
+            crate::timeline::gap_repair::GlobalResponseCommit::new(1, 1),
+        ))
+        .await;
+
+    let second_complete_gen = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let actions = action_rx.recv().await.expect("actor action stream");
+            for action in actions {
+                if let AppAction::TimelineContinuityInspected {
+                    generation,
+                    inspection: TimelineContinuityInspection::Complete,
+                    ..
+                } = action
+                    && generation > first_complete_gen
+                {
+                    return generation;
+                }
+            }
+        }
+    })
+    .await
+    .expect("follow-up LiveEdge Complete inspection must finish");
+    assert!(second_complete_gen > first_complete_gen);
+
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let RoomMessage::HistoryUndecryptableObserved { unresolved, .. } =
+                room_rx.recv().await.expect("room recovery stream")
+            {
+                return unresolved;
+            }
+        }
+    })
+    .await
+    .expect("busy healthy room must eventually emit HistoryUndecryptableObserved");
+    assert!(
+        !closed,
+        "busy healthy room must emit unresolved=false once Complete inspection finishes idle"
+    );
+
+    actor.stop().await;
+}
