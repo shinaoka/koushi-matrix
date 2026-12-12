@@ -52,6 +52,8 @@ pub(super) const TIMELINE_RECONNECT_MIN_INITIAL_BODIES: usize = 20;
 
 pub(super) const TIMELINE_RECONNECT_PAGINATE_EVENT_COUNT: u16 = 64;
 
+pub(super) const THREAD_ROOT_BODY: &str = "Phase 11 QA thread root from A";
+
 pub(super) const THREAD_REPLY_BODY: &str = "Phase 11 QA thread reply from B";
 
 pub(super) const E2EE_KEY_BACKUP_SEED_BODY: &str = "Koushi E2EE key backup seed";

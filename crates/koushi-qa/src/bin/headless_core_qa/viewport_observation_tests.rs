@@ -195,3 +195,108 @@ async fn replay_boundary_skips_metadata_row_without_activity_identity() {
     .unwrap();
     assert_eq!(observed.display_window_revision, Some(7));
 }
+
+fn room_row(event_id: &str) -> TimelineItem {
+    withheld_projection_test_item(event_id, "Synthetic")
+}
+fn hidden_room_row(event_id: &str) -> TimelineItem {
+    let mut item = room_row(event_id);
+    item.is_hidden = true;
+    item
+}
+
+#[test]
+fn live_end_observation_reports_the_latest_displayed_row_at_the_bottom() {
+    let items = [
+        room_row("$older:example.invalid"),
+        room_row("$latest:example.invalid"),
+        hidden_room_row("$hidden:example.invalid"),
+    ];
+    let observation = live_end_observation(&items).expect("a displayed row exists");
+    assert!(
+        observation.at_bottom,
+        "a resident room is reported at the bottom so Core shows its live appends"
+    );
+    assert_eq!(
+        observation.first_visible_event_id.as_deref(),
+        Some("$latest:example.invalid")
+    );
+    assert_eq!(
+        observation.last_visible_event_id.as_deref(),
+        Some("$latest:example.invalid")
+    );
+}
+
+#[test]
+fn live_end_observation_refuses_a_window_without_a_displayed_row() {
+    let items = [hidden_room_row("$hidden:example.invalid")];
+    assert!(live_end_observation(&items).is_err());
+}
+
+#[test]
+fn thread_root_premise_refuses_a_root_buried_under_newer_rows() {
+    let mut items = vec![room_row("$root:example.invalid")];
+    items.extend((0..200).map(|index| room_row(&format!("$seed{index}:example.invalid"))));
+    assert!(
+        thread_root_is_latest_row(&items, "$root:example.invalid").is_err(),
+        "a root behind 200 newer rows is outside the bottom window that shows the live reply"
+    );
+}
+
+#[test]
+fn thread_root_premise_accepts_the_latest_displayed_row() {
+    let items = [
+        room_row("$older:example.invalid"),
+        room_row("$root:example.invalid"),
+        hidden_room_row("$hidden:example.invalid"),
+    ];
+    assert_eq!(
+        thread_root_is_latest_row(&items, "$root:example.invalid"),
+        Ok(())
+    );
+}
+
+fn window_reaching(revision: u64, reaches_live_end: bool) -> TimelineDisplayWindow {
+    TimelineDisplayWindow {
+        reaches_live_end,
+        ..window(revision)
+    }
+}
+
+#[tokio::test]
+async fn return_to_live_waits_past_windows_published_before_the_jump() {
+    let mut source = ScriptedQaEventSource {
+        events: [
+            navigation(Some(window_reaching(7, false))),
+            navigation(None),
+            navigation(Some(window_reaching(8, true))),
+        ]
+        .into(),
+    };
+    assert_eq!(
+        wait_for_live_end_window(&mut source, &key(), cause()).await,
+        Ok(())
+    );
+    assert!(source.events.is_empty());
+}
+
+#[tokio::test]
+async fn return_to_live_reports_its_failed_request() {
+    let mut source = ScriptedQaEventSource {
+        events: [
+            navigation(Some(window_reaching(7, false))),
+            CoreEvent::OperationFailed {
+                request_id: cause(),
+                failure: koushi_protocol::failure::CoreFailure::TimelineOperationFailed {
+                    kind: koushi_protocol::failure::TimelineFailureKind::NotSubscribed,
+                },
+            },
+        ]
+        .into(),
+    };
+    assert!(
+        wait_for_live_end_window(&mut source, &key(), cause())
+            .await
+            .is_err()
+    );
+}

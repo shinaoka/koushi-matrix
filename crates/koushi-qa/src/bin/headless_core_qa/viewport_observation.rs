@@ -12,6 +12,16 @@ pub(super) async fn fresh_viewport_observation_for_qa(
     observation: TimelineViewportObservation,
 ) -> Result<TimelineViewportObservation, String> {
     let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
+    let cause = admit_replay(conn, key, &deadline).await?;
+    observation_from_replay(conn, key, cause, observation, deadline).await
+}
+
+/// Requests the replay of the window a renderer would observe.
+async fn admit_replay(
+    conn: &mut CoreConnection,
+    key: &TimelineKey,
+    deadline: &QaEventDeadline,
+) -> Result<RequestId, String> {
     let cause = conn.next_request_id();
     tokio::time::timeout_at(
         deadline.instant,
@@ -24,7 +34,138 @@ pub(super) async fn fresh_viewport_observation_for_qa(
     .await
     .map_err(|_| "QA viewport replay admission timed out".to_owned())?
     .map_err(|_| "QA viewport replay admission failed".to_owned())?;
-    observation_from_replay(conn, key, cause, observation, deadline).await
+    Ok(cause)
+}
+
+async fn live_end_observation_for_qa(
+    conn: &mut CoreConnection,
+    key: &TimelineKey,
+) -> Result<TimelineViewportObservation, String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
+    let cause = admit_replay(conn, key, &deadline).await?;
+    observation_from_replay_with(conn, key, cause, deadline, live_end_observation).await
+}
+
+/// #2374: a room draws a thread reply as its own row at its chronological
+/// position, and Core shows a live appended row only to a renderer that
+/// reported the room at the bottom (#1654). A headless participant that keeps
+/// a room resident reports it at the live end as the app's renderer does: the
+/// latest displayed row is the visible span.
+pub(super) fn live_end_observation(
+    room_items: &[TimelineItem],
+) -> Result<TimelineViewportObservation, String> {
+    let latest = latest_displayed_event_id(room_items)
+        .ok_or_else(|| "QA live-end viewport: the room window has no displayed row".to_owned())?;
+    Ok(TimelineViewportObservation {
+        first_visible_event_id: Some(latest.to_owned()),
+        last_visible_event_id: Some(latest.to_owned()),
+        at_bottom: true,
+        ..Default::default()
+    })
+}
+
+/// Brings `key` to its live end the way the app's jump-to-latest does, then
+/// reports it there through the same replayed window React observes (see
+/// [`live_end_observation`]). A window that earlier pages extended backward no
+/// longer reaches the live end, so the report alone would be refused; a room
+/// actor this replay first creates, or rows that arrive before the jump took
+/// effect, can leave the window short of the live end once, so the jump is
+/// repeated a bounded number of times.
+pub(super) async fn report_live_end_viewport_for_qa(
+    conn: &mut CoreConnection,
+    key: &TimelineKey,
+    label: &str,
+) -> Result<(), String> {
+    const ATTEMPTS: usize = 3;
+    for _ in 0..ATTEMPTS {
+        let request_id = conn.next_request_id();
+        conn.command(CoreCommand::Timeline(TimelineCommand::ReturnToLive {
+            request_id,
+            key: key.clone(),
+        }))
+        .await
+        .map_err(|_| format!("{label}: return to live submission failed"))?;
+        wait_for_live_end_window(conn, key, request_id)
+            .await
+            .map_err(|error| format!("{label}: {error}"))?;
+        let observation = live_end_observation_for_qa(conn, key)
+            .await
+            .map_err(|error| format!("{label}: {error}"))?;
+        if !observation.at_bottom {
+            continue;
+        }
+        let request_id = conn.next_request_id();
+        return conn
+            .command(CoreCommand::Timeline(TimelineCommand::ObserveViewport {
+                request_id,
+                key: key.clone(),
+                observation,
+            }))
+            .await
+            .map_err(|_| format!("{label}: live-end viewport submission failed"));
+    }
+    Err(format!(
+        "{label}: the replayed room window did not reach the live end after {ATTEMPTS} returns to live"
+    ))
+}
+
+/// Waits until the window published for `key` reaches the live end, or the
+/// return to live `request_id` failed. The jump is applied by the room actor
+/// behind its mailbox, so a replay requested right after it can still serve the
+/// window from before the jump.
+async fn wait_for_live_end_window<S: QaEventSource + ?Sized>(
+    source: &mut S,
+    key: &TimelineKey,
+    request_id: RequestId,
+) -> Result<(), String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
+    loop {
+        let event = deadline
+            .recv(source)
+            .await
+            .map_err(|_| "QA return to live timed out".to_owned())?
+            .map_err(|_| "QA return to live stream closed or lagged".to_owned())?;
+        match event {
+            CoreEvent::Timeline(TimelineEvent::NavigationUpdated {
+                key: event_key,
+                snapshot,
+            }) if event_key == *key
+                && snapshot
+                    .display_window
+                    .as_ref()
+                    .is_some_and(|window| window.reaches_live_end) =>
+            {
+                return Ok(());
+            }
+            CoreEvent::OperationFailed {
+                request_id: failed, ..
+            } if failed == request_id => {
+                return Err("QA return to live failed".to_owned());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// #2374: the thread stage asserts the root's summary and the live reply row
+/// in one room window; a reader at the bottom sees both only when the root is
+/// the room's latest displayed row when the thread starts.
+pub(super) fn thread_root_is_latest_row(
+    room_items: &[TimelineItem],
+    root_event_id: &str,
+) -> Result<(), String> {
+    if latest_displayed_event_id(room_items) == Some(root_event_id) {
+        Ok(())
+    } else {
+        Err(
+            "thread_summary premise failed: the thread root is not the latest displayed room row"
+                .to_owned(),
+        )
+    }
+}
+
+fn latest_displayed_event_id(items: &[TimelineItem]) -> Option<&str> {
+    items.iter().rev().find_map(event_id)
 }
 
 fn event_id(item: &TimelineItem) -> Option<&str> {
@@ -44,8 +185,20 @@ async fn observation_from_replay<S: QaEventSource + ?Sized>(
     source: &mut S,
     key: &TimelineKey,
     cause: RequestId,
-    mut observation: TimelineViewportObservation,
+    observation: TimelineViewportObservation,
     deadline: QaEventDeadline,
+) -> Result<TimelineViewportObservation, String> {
+    observation_from_replay_with(source, key, cause, deadline, |_| Ok(observation.clone())).await
+}
+
+/// Like [`observation_from_replay`], with the observation built from the
+/// replayed window itself, so it names rows of the window it is reported on.
+async fn observation_from_replay_with<S: QaEventSource + ?Sized>(
+    source: &mut S,
+    key: &TimelineKey,
+    cause: RequestId,
+    deadline: QaEventDeadline,
+    mut build: impl FnMut(&[TimelineItem]) -> Result<TimelineViewportObservation, String>,
 ) -> Result<TimelineViewportObservation, String> {
     let mut represented = None;
     loop {
@@ -101,6 +254,7 @@ async fn observation_from_replay<S: QaEventSource + ?Sized>(
                 {
                     continue;
                 }
+                let mut observation = build(items)?;
                 if [
                     &observation.first_visible_event_id,
                     &observation.last_visible_event_id,

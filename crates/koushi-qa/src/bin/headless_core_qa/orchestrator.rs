@@ -22,7 +22,7 @@ use super::participants::{
 };
 use super::registry::{
     DEVICE_A, DEVICE_B, EVENT_TIMEOUT, QaConfig, QaScenario, QaStage, THREAD_REPLY_BODY,
-    TimelineStressConfig, scenario_report, should_run_focused_send_queue_route,
+    THREAD_ROOT_BODY, TimelineStressConfig, scenario_report, should_run_focused_send_queue_route,
     should_run_normal_secondary_participant,
 };
 use super::scenario_account_notifications::run_account_notifications_stage;
@@ -38,7 +38,7 @@ use super::scenario_identity::{
     run_native_attention_stage, run_provisional_device_cleanup_qa, run_session_status_stage,
 };
 use super::scenario_mcp_message_actions::run_mcp_message_actions_scenario;
-use super::scenario_read_state::run_read_state_convergence_scenario;
+use super::scenario_read_state::{run_read_state_convergence_scenario, send_text_and_wait_event};
 use super::scenario_rooms::{
     run_directory_stage, run_invites_dm_stage, run_room_management_stage,
     run_room_people_projection_stage, wait_for_pin_event_completed, wait_for_pinned_state,
@@ -60,6 +60,7 @@ use super::scenario_timeline::{
     wait_for_thread_reply_item, wait_for_timeline_navigation,
 };
 use super::scenario_user_verification::run_user_verification_stage;
+use super::viewport_observation::{report_live_end_viewport_for_qa, thread_root_is_latest_row};
 use super::{
     AccountCommand, AppCommand, AppState, AuthSecret, ComposerDocument, CoreCommand,
     CoreConnection, CoreFailure, CoreRuntime, PaginationDirection, ReplyQuoteState, RoomCommand,
@@ -1270,17 +1271,50 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         run_link_preview_stage(&mut conn_a, &mut conn_b, &key_a, &key_b).await?;
     }
 
-    let mut thread_summary_restore_expectation: Option<(String, String, u32)> = None;
+    let mut thread_summary_restore_expectation: Option<(String, String, String, u32)> = None;
     if scenario.should_run_stage(QaStage::Thread) {
         // -------------------------------------------------------------------
         // --- Phase 5c: Thread timeline QA ---
         // -------------------------------------------------------------------
 
+        // #2374: the room draws B's reply as its own row at its chronological
+        // position, and Core shows a live appended row only to a renderer that
+        // reported the room at the bottom (#1654). Both participants keep the
+        // room resident at its live end, as the app does, and the thread roots
+        // on a fresh latest message: the timeline stage's first message sits
+        // behind the reply stage's seeded history, outside the bottom window
+        // that shows the live reply.
+        report_live_end_viewport_for_qa(&mut conn_a, &key_a, "A room at live end before thread")
+            .await?;
+        report_live_end_viewport_for_qa(&mut conn_b, &key_b, "B room at live end before thread")
+            .await?;
+        let thread_root_event_id = send_text_and_wait_event(
+            &mut conn_a,
+            &key_a,
+            "qa-phase11-txn-a-thread-root",
+            THREAD_ROOT_BODY,
+            "A sends thread root",
+        )
+        .await?;
+        let b_thread_root = wait_for_item_with_body(
+            &mut conn_b,
+            &key_b,
+            THREAD_ROOT_BODY,
+            "B receives thread root",
+        )
+        .await?;
+        if !matches!(
+            &b_thread_root.id,
+            super::TimelineItemId::Event { event_id } if *event_id == thread_root_event_id
+        ) {
+            return Err("thread root identity mismatch on B".to_owned());
+        }
+
         let thread_key_b = TimelineKey {
             account_key: account_key_b.clone(),
             kind: TimelineKind::Thread {
                 room_id: room_id.clone(),
-                root_event_id: event1_id.clone(),
+                root_event_id: thread_root_event_id.clone(),
             },
         };
         let subscribe_thread_b_id = conn_b.next_request_id();
@@ -1313,13 +1347,14 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             }))
             .await
             .map_err(|e| format!("submit pre-thread room subscribe A: {e}"))?;
-        let _ = wait_for_initial_items(
+        let pre_thread_room_items = wait_for_initial_items(
             &mut conn_a,
             &key_a,
             pre_thread_room_subscribe_id,
             "pre-thread room subscribe A",
         )
         .await?;
+        thread_root_is_latest_row(&pre_thread_room_items, &thread_root_event_id)?;
         // #1238: anchor A's own main-timeline read receipt before the remote thread
         // reply. With a client receipt anchored in the loaded timeline the SDK's room
         // counters are authoritative, and those are computed by
@@ -1329,7 +1364,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         send_main_timeline_read_receipt(
             &mut conn_a,
             &key_a,
-            &event1_id,
+            &thread_root_event_id,
             "A main read receipt before B thread reply",
         )
         .await?;
@@ -1345,7 +1380,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
                 request_id: send_b_thread_reply_id,
                 key: thread_key_b.clone(),
                 transaction_id: txn_b_thread_reply.clone(),
-                in_reply_to_event_id: event1_id.clone(),
+                in_reply_to_event_id: thread_root_event_id.clone(),
                 document: koushi_state::ComposerDocument::from_plain_text(
                     THREAD_REPLY_BODY.to_owned(),
                 ),
@@ -1360,7 +1395,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             &thread_key_b,
             send_b_thread_reply_id,
             THREAD_REPLY_BODY,
-            &event1_id,
+            &thread_root_event_id,
             "B thread reply quote lifecycle",
         )
         .await?;
@@ -1394,7 +1429,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             THREAD_REPLY_BODY,
             &thread_b_reply_event_id,
             1,
-            &event1_id,
+            &thread_root_event_id,
             "wait for A room live thread summary",
             "chip dot after B thread reply",
             |conn_a| {
@@ -1463,7 +1498,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         send_main_timeline_read_receipt(
             &mut conn_a,
             &key_a,
-            &event1_id,
+            &thread_root_event_id,
             "A main read receipt after B thread reply",
         )
         .await?;
@@ -1514,7 +1549,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
                 &mut conn_a,
                 &key_a,
                 &[],
-                &event1_id,
+                &thread_root_event_id,
                 "chip dot after reading the reply in the room",
                 |unread| unread == 0,
             )
@@ -1525,7 +1560,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             account_key: account_key_a.clone(),
             kind: TimelineKind::Thread {
                 room_id: room_id.clone(),
-                root_event_id: event1_id.clone(),
+                root_event_id: thread_root_event_id.clone(),
             },
         };
         let subscribe_thread_a_id = conn_a.next_request_id();
@@ -1563,7 +1598,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             find_timeline_item_with_body(&thread_initial_items, THREAD_REPLY_BODY)
                 .expect("thread reply present after initial scan")
         };
-        assert_thread_reply_relation(&thread_item, &event1_id)?;
+        assert_thread_reply_relation(&thread_item, &thread_root_event_id)?;
         println!("thread_recv=ok");
 
         // #1259: reading the thread must clear the dot without waiting for new room
@@ -1592,7 +1627,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
                 &mut conn_a,
                 &key_a,
                 &[],
-                &event1_id,
+                &thread_root_event_id,
                 "chip dot after threaded read",
                 |unread| unread == 0,
             )
@@ -1623,7 +1658,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
                     request_id: live_send_id,
                     key: thread_key_b.clone(),
                     transaction_id: "qa-thread-summary-live-b".to_owned(),
-                    in_reply_to_event_id: event1_id.clone(),
+                    in_reply_to_event_id: thread_root_event_id.clone(),
                     document: ComposerDocument::from_plain_text(LIVE_THREAD_BODY),
                 }))
                 .await
@@ -1644,7 +1679,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
                 LIVE_THREAD_BODY,
                 &live_reply_event_id,
                 2,
-                &event1_id,
+                &thread_root_event_id,
                 "live thread summary",
             )
             .await?;
@@ -1677,7 +1712,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
                 EDITED_LIVE_THREAD_BODY,
                 &live_reply_event_id,
                 2,
-                &event1_id,
+                &thread_root_event_id,
                 "edited live thread summary",
             )
             .await?;
@@ -1707,11 +1742,12 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
                 THREAD_REPLY_BODY,
                 &thread_b_reply_event_id,
                 1,
-                &event1_id,
+                &thread_root_event_id,
                 "redacted live thread summary",
             )
             .await?;
             thread_summary_restore_expectation = Some((
+                thread_root_event_id.clone(),
                 thread_b_reply_event_id.clone(),
                 THREAD_REPLY_BODY.to_owned(),
                 1,
@@ -1762,7 +1798,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             &mut conn_a,
             &account_key_a,
             &room_id,
-            &event1_id,
+            &thread_root_event_id,
             &thread_b_reply_event_id,
             THREAD_REPLY_BODY,
         )
@@ -2106,7 +2142,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     wait_for_session_restored(&mut conn_a2, restore_a_id, &account_key_a, "restore A").await?;
     wait_for_ready_snapshot(&mut conn_a2, "restored session A Ready").await?;
 
-    if let Some((latest_event_id, latest_body, reply_count)) =
+    if let Some((thread_root_event_id, latest_event_id, latest_body, reply_count)) =
         thread_summary_restore_expectation.as_ref()
     {
         let restored_room_key = TimelineKey::room(account_key_a.clone(), room_id.clone());
@@ -2133,7 +2169,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             latest_body,
             latest_event_id,
             *reply_count,
-            &event1_id,
+            thread_root_event_id,
             "restored thread summary",
         )
         .await?;
