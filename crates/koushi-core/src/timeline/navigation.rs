@@ -870,6 +870,11 @@ impl TimelineManagerActor {
         // never anchor over the committed foreground.
         self.retire_undesired_focused_timelines(demand.focused.as_ref())
             .await;
+        // #1634: apply the hold before the room part, so a selection admitted
+        // together with its hold is already held, and a released hold begins
+        // the deferred demand before any newer room is projected.
+        self.apply_gap_repair_hold(demand.gap_repair_hold.clone())
+            .await;
         let Some(intent) = demand.room else {
             self.account_work.set_selected_room(None);
             return;
@@ -974,13 +979,8 @@ impl TimelineManagerActor {
             Some(selection_generation),
         ))
         .await;
-        if let Some(handle) = self.timelines.get(&key) {
-            let deadline = executor::Instant::now() + LIVE_TAIL_CANCELLATION_DEADLINE;
-            let _ = executor::timeout_at(
-                deadline,
-                handle.send_control(TimelineActorControl::BeginGapRepairDemand),
-            )
-            .await;
+        if self.timelines.contains_key(&key) {
+            self.begin_or_hold_foreground_gap_demand(&key).await;
             self.apply_live_tail_scheduler_actions(starts).await;
             return;
         }
@@ -1008,6 +1008,31 @@ impl TimelineManagerActor {
         if self.live_tail_refreshes.active_key() != Some(key) {
             return;
         }
+        self.begin_or_hold_foreground_gap_demand(key).await;
+    }
+
+    /// #1634: an event navigation selects its target room before the focused
+    /// view is built, and the SDK seeds that build from the gap-free run of
+    /// the room event cache around the target. Foreground gap repair of the
+    /// live room back-fills exactly that cache, so while the navigation is
+    /// opening it would decide the anchored view's first window (it could
+    /// open already holding the history its first backward page must fetch).
+    ///
+    /// Invariant: no `BeginGapRepairDemand` reaches the live timeline of the
+    /// room named by `gap_repair_hold`. Every begin of a foreground demand
+    /// (selection or actor replacement) passes through here; a held one is
+    /// parked in `held_gap_repair_demand` and begins only when the hold
+    /// releases (the navigation settled: focused projection committed, in
+    /// place, live fallback, failed, superseded) and the room is still the
+    /// foreground.
+    async fn begin_or_hold_foreground_gap_demand(&mut self, key: &TimelineKey) {
+        if self.gap_repair_hold.as_deref() == Some(key.room_id()) {
+            self.held_gap_repair_demand = Some(key.clone());
+            return;
+        }
+        if self.held_gap_repair_demand.as_ref() == Some(key) {
+            self.held_gap_repair_demand = None;
+        }
         if let Some(handle) = self.timelines.get(key) {
             let deadline = executor::Instant::now() + LIVE_TAIL_CANCELLATION_DEADLINE;
             let _ = executor::timeout_at(
@@ -1015,6 +1040,22 @@ impl TimelineManagerActor {
                 handle.send_control(TimelineActorControl::BeginGapRepairDemand),
             )
             .await;
+        }
+    }
+
+    /// #1634: mirror the retained hold. A release begins the demand it
+    /// deferred, provided that room is still the live-tail foreground; a
+    /// room the user has since left stays without demand.
+    pub(super) async fn apply_gap_repair_hold(&mut self, hold: Option<String>) {
+        if self.gap_repair_hold == hold {
+            return;
+        }
+        self.gap_repair_hold = hold;
+        let Some(held) = self.held_gap_repair_demand.take() else {
+            return;
+        };
+        if self.live_tail_refreshes.active_key() == Some(&held) {
+            self.begin_or_hold_foreground_gap_demand(&held).await;
         }
     }
 }

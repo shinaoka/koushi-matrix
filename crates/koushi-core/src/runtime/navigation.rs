@@ -1496,6 +1496,19 @@ impl AppActor {
         }
     }
 
+    /// #1634: the hold names the room of the event navigation Core still
+    /// owns (from `NavigateToEvent` until it settles or is superseded). It
+    /// is re-published at the top of every AppActor turn and just before a
+    /// room projection is admitted, so the manager sees the hold no later
+    /// than the selection it governs.
+    pub(super) fn sync_gap_repair_hold(&self) {
+        self.account_actor.set_gap_repair_hold(
+            self.pending_event_navigation
+                .as_ref()
+                .map(|pending| pending.room_id.clone()),
+        );
+    }
+
     /// #1060: the one main-pane focused timeline AppActor still wants: an
     /// in-flight focused navigation, else the reducer's open focused context.
     pub(super) fn desired_focused_foreground(&self) -> Option<TimelineKey> {

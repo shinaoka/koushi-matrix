@@ -1254,6 +1254,123 @@ fn replacement_thread_helper_preserves_same_key_and_unsubscribes_different_key()
     );
 }
 
+/// #1634 (anchored backward premise): the AppActor names the room an event
+/// navigation is opening in the retained navigation demand together with the
+/// internal selection of that room, and clears it once the navigation
+/// settles, so TimelineManager holds that live room's foreground gap repair
+/// exactly while the focused build may still seed from its cache.
+#[tokio::test(start_paused = true)]
+async fn event_navigation_publishes_gap_repair_hold_with_its_room_selection() {
+    let data_dir = tempfile::tempdir().expect("runtime data directory");
+    let away_room = "!away:example.invalid";
+    let target_room = "!anchored:example.invalid";
+    let mut state = AppState {
+        session: SessionState::Ready(SessionInfo {
+            homeserver: "https://example.invalid".to_owned(),
+            user_id: "@synthetic:example.invalid".to_owned(),
+            device_id: "SYNTHETIC".to_owned(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        }),
+        ..AppState::default()
+    };
+    state.rooms = vec![
+        unread_diagnostic_room(away_room),
+        unread_diagnostic_room(target_room),
+    ];
+    state.navigation.active_room_id = Some(away_room.to_owned());
+    state.timeline.room_id = Some(away_room.to_owned());
+    let (
+        actor,
+        command_tx,
+        _action_tx,
+        mut account_rx,
+        _event_rx,
+        _snapshot_rx,
+        mut navigation_projection_rx,
+        _event_navigation_prepared_tx,
+        _focused_projection_tx,
+    ) = app_actor_event_navigation_fixture(data_dir.path(), state);
+    let actor_task = tokio::spawn(actor.run());
+    command_tx
+        .send(CoreCommandEnvelope::Public {
+            command: CoreCommand::App(AppCommand::NavigateToEvent {
+                request_id: RequestId {
+                    connection_id: RuntimeConnectionId(1634),
+                    sequence: 1,
+                },
+                room_id: target_room.to_owned(),
+                event_id: "$anchor:example.invalid".to_owned(),
+                source: koushi_state::EventNavigationSource::ReplyQuote,
+                missing_target_policy:
+                    koushi_protocol::command::EventNavigationMissingTargetPolicy::Fail,
+            }),
+            composer_permit: None,
+            admission: None,
+        })
+        .await
+        .expect("event navigation command");
+
+    let demand = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            navigation_projection_rx
+                .changed()
+                .await
+                .expect("navigation demand channel");
+            let demand = navigation_projection_rx.borrow_and_update().clone();
+            if demand
+                .room
+                .as_ref()
+                .is_some_and(|room| room.key.room_id() == target_room)
+            {
+                break demand;
+            }
+        }
+    })
+    .await
+    .expect("the event navigation selects its target room");
+    assert_eq!(
+        demand.gap_repair_hold.as_deref(),
+        Some(target_room),
+        "the target room's selection is admitted held"
+    );
+
+    // Nothing holds the target: the navigation fails and settles.
+    loop {
+        if let AccountMessage::FindCachedRoomEvent { response_tx, .. } =
+            tokio::time::timeout(Duration::from_secs(1), account_rx.recv())
+                .await
+                .expect("lookup should be routed")
+                .expect("lookup message")
+        {
+            assert_eq!(
+                navigation_projection_rx.borrow().gap_repair_hold.as_deref(),
+                Some(target_room),
+                "the hold lasts while the navigation is still opening"
+            );
+            response_tx
+                .send(crate::account::RoomEventLookupResult::Missing)
+                .expect("missing lookup response");
+            break;
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while navigation_projection_rx
+            .borrow_and_update()
+            .gap_repair_hold
+            .is_some()
+        {
+            navigation_projection_rx
+                .changed()
+                .await
+                .expect("navigation demand channel");
+        }
+    })
+    .await
+    .expect("a settled navigation releases the gap-repair hold");
+
+    actor_task.abort();
+}
+
 #[tokio::test]
 async fn committed_room_cleanup_bypasses_a_saturated_account_mailbox() {
     let data_dir = tempfile::tempdir().expect("runtime data directory");

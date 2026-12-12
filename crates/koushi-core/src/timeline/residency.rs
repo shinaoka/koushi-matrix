@@ -406,6 +406,8 @@ impl TimelineManagerActor {
             navigation_projection_rx: None,
             last_navigation_projection_generation: 0,
             applied_room_projection: None,
+            gap_repair_hold: None,
+            held_gap_repair_demand: None,
             cold_rooms: Default::default(),
             terminal_ingress,
             terminal_rx,

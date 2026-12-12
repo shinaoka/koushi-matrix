@@ -1227,7 +1227,7 @@ async fn event_navigation_holds_live_room_gap_repair_until_the_focused_view_sett
     ]));
     manager.navigation_projection_rx = Some(navigation_projection_rx);
     manager
-        .handle_committed_room_selection(fake_rid(1_634_1), away.clone(), false, false)
+        .handle_committed_room_selection(fake_rid(16_341), away.clone(), false, false)
         .await;
     tokio::task::yield_now().await;
     assert_eq!(gap_demand_log(&log), ["begin:away"]);
@@ -1239,7 +1239,7 @@ async fn event_navigation_holds_live_room_gap_repair_until_the_focused_view_sett
         NavigationProjectionIntent {
             generation: 1,
             key: target.clone(),
-            cause_request_id: fake_rid(1_634_2),
+            cause_request_id: fake_rid(16_342),
             replay_existing: true,
             cleanup: NavigationProjectionCleanup::default(),
         },
@@ -1299,7 +1299,7 @@ async fn gap_repair_hold_is_scoped_to_the_room_the_event_navigation_opens() {
         NavigationProjectionIntent {
             generation: 1,
             key: target.clone(),
-            cause_request_id: fake_rid(1_634_3),
+            cause_request_id: fake_rid(16_343),
             replay_existing: true,
             cleanup: NavigationProjectionCleanup::default(),
         },
@@ -1312,7 +1312,7 @@ async fn gap_repair_hold_is_scoped_to_the_room_the_event_navigation_opens() {
         NavigationProjectionIntent {
             generation: 2,
             key: other.clone(),
-            cause_request_id: fake_rid(1_634_4),
+            cause_request_id: fake_rid(16_344),
             replay_existing: true,
             cleanup: NavigationProjectionCleanup::default(),
         },

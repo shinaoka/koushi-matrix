@@ -699,6 +699,12 @@ pub struct TimelineManagerActor {
     /// The room projection last applied from the retained demand, so a
     /// focused-only update does not replay an unchanged room (#1060).
     pub(super) applied_room_projection: Option<u64>,
+    /// #1634: room whose foreground gap repair is held while an event
+    /// navigation opens it (mirrors `NavigationProjectionDemand`).
+    pub(super) gap_repair_hold: Option<String>,
+    /// #1634: the foreground room key whose `BeginGapRepairDemand` the hold
+    /// deferred; begun once the hold releases if it is still foreground.
+    pub(super) held_gap_repair_demand: Option<TimelineKey>,
     pub(super) cold_rooms: super::cold_room::ColdRooms,
     /// Non-evicting active terminal-delivery state. Admission is synchronous
     /// under the shared send tracker lock, so its FIFO is bounded logically by
@@ -807,6 +813,8 @@ impl TimelineManagerActor {
             navigation_projection_rx,
             last_navigation_projection_generation: 0,
             applied_room_projection: None,
+            gap_repair_hold: None,
+            held_gap_repair_demand: None,
             cold_rooms: Default::default(),
             terminal_ingress: terminal_ingress.clone(),
             terminal_rx,
@@ -919,6 +927,8 @@ impl TimelineManagerActor {
             navigation_projection_rx,
             last_navigation_projection_generation: 0,
             applied_room_projection: None,
+            gap_repair_hold: None,
+            held_gap_repair_demand: None,
             cold_rooms: Default::default(),
             terminal_ingress: terminal_ingress.clone(),
             terminal_rx,
