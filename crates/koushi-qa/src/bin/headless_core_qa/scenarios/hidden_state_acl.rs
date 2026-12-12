@@ -22,7 +22,7 @@
 //! `crates/koushi-core/src/timeline/actor/fresh_room_hydration_tests.rs`
 //! (`cargo test -p koushi-core --lib -- --ignored fresh_room_subscription`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use koushi_state::RoomSummary;
@@ -51,6 +51,12 @@ use matrix_sdk::ruma::{
 /// More hidden updates than the live-edge replay capacity (120 rows), so a
 /// capacity that counted hidden rows would evict the message.
 const ACL_UPDATE_COUNT: usize = 125;
+/// Bounded settle window when waiting for a post-burst `RoomListUpdated`
+/// publication. Hidden `m.room.server_acl` timeline events do not mutate
+/// room-list entries in `list_observer.rs`, so Core may legitimately emit no
+/// room-list publication during or after the burst while keeping the room list
+/// anchored on the unread message.
+const POST_BURST_ROOM_LIST_SETTLE_TIMEOUT: Duration = Duration::from_secs(2);
 const MESSAGE_BODY: &str = "Synthetic hidden-state message";
 const FOLLOW_UP_BODY: &str = "Synthetic message after hidden state";
 
@@ -232,6 +238,13 @@ async fn run_hidden_state_acl_flow(
     {
         return Err("hidden-state acl: replay exported an ACL update as a visible row".to_owned());
     }
+    wait_for_room(
+        reader,
+        &room_id,
+        |room| room_summary_has_message(room, &message_event_id),
+        "hidden-state acl room list after replay",
+    )
+    .await?;
 
     // A message after the burst reaches the timeline and the room list.
     let follow_up_event_id = send_text_and_wait_event(
@@ -293,7 +306,44 @@ async fn run_acl_burst_and_observe_reader(
     key: &TimelineKey,
     burst: impl std::future::Future<Output = Result<Vec<String>, String>>,
 ) -> Result<(Vec<String>, AclObservation, ReaderItemWait), String> {
-    let acl_event_ids = burst.await?;
+    let mut wait = ReaderItemWait::default();
+    let mut observed_visible_by_id: HashMap<String, bool> = HashMap::new();
+    tokio::pin!(burst);
+    // Drain the reader broadcast stream concurrently while the 125-event ACL
+    // burst is written so queued `RoomListUpdated` / timeline diffs do not
+    // overflow the receiver and get dropped as `EventStreamLag`.
+    let acl_event_ids = loop {
+        tokio::select! {
+            biased;
+            event = reader.recv_event() => {
+                match event {
+                    Ok(event) => {
+                        observe_reader_event(&event, key, &mut wait, |item| {
+                            if let Some(id) = item_event_id(item) {
+                                let entry = observed_visible_by_id
+                                    .entry(id.to_owned())
+                                    .or_insert(false);
+                                *entry |= !item.is_hidden;
+                            }
+                        })?;
+                    }
+                    Err(lag) if lag.skipped == 0 => {
+                        return Err(
+                            "hidden-state acl reader receives updates: event stream closed during burst"
+                                .to_owned(),
+                        );
+                    }
+                    Err(lag) => {
+                        wait.skipped += lag.skipped;
+                    }
+                }
+            }
+            result = &mut burst => {
+                break result?;
+            }
+        }
+    };
+
     let acl_set: HashSet<&str> = acl_event_ids.iter().map(String::as_str).collect();
     if acl_set.len() != ACL_UPDATE_COUNT {
         return Err("hidden-state acl: ACL writes did not produce 125 distinct events".to_owned());
@@ -302,21 +352,63 @@ async fn run_acl_burst_and_observe_reader(
         .last()
         .ok_or_else(|| "hidden-state acl: no ACL update was sent".to_owned())?
         .clone();
-    // Every observed ACL item must stay hidden; the last one proves arrival.
-    // A lagged stream is re-observed through a replay inside the wait.
+
     let mut acl_observation = AclObservation::default();
-    let wait = wait_for_reader_items(
-        reader,
-        key,
-        "hidden-state acl reader receives updates",
-        |item| {
-            acl_observation.observe(item, &acl_set);
-            item_event_id(item) == Some(last_acl.as_str())
-        },
-    )
-    .await?;
+    for (id, was_visible) in &observed_visible_by_id {
+        if acl_set.contains(id.as_str()) {
+            acl_observation.seen.insert(id.clone());
+            if *was_visible {
+                acl_observation.visible.insert(id.clone());
+            }
+        }
+    }
+
+    let mut saw_last_acl = observed_visible_by_id.contains_key(&last_acl);
+    if !saw_last_acl && wait.skipped > 0 {
+        // Lag during the burst may have skipped `last_acl` before the post-burst
+        // waiter starts; re-observe the Core-held timeline authoritatively first.
+        let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
+        let (matched, _) = reobserve_replay_snapshot(
+            reader,
+            key,
+            "hidden-state acl reader receives updates",
+            deadline,
+            &mut wait,
+            &mut |item| {
+                acl_observation.observe(item, &acl_set);
+                item_event_id(item) == Some(last_acl.as_str())
+            },
+        )
+        .await?;
+        saw_last_acl = matched;
+    }
+
+    if !saw_last_acl {
+        // Every observed ACL item must stay hidden; the last one proves arrival.
+        // A lagged stream is re-observed through a replay inside the wait.
+        let post_burst = wait_for_reader_items(
+            reader,
+            key,
+            "hidden-state acl reader receives updates",
+            |item| {
+                acl_observation.observe(item, &acl_set);
+                item_event_id(item) == Some(last_acl.as_str())
+            },
+        )
+        .await?;
+        wait.room_list_publications += post_burst.room_list_publications;
+        wait.skipped += post_burst.skipped;
+    }
     acl_observation.require_all_hidden()?;
     Ok((acl_event_ids, acl_observation, wait))
+}
+
+fn room_summary_has_message(room: &RoomSummary, message_event_id: &str) -> bool {
+    room.unread_count > 0
+        && room
+            .latest_event
+            .as_ref()
+            .is_some_and(|latest| latest.event_id == message_event_id)
 }
 
 async fn verify_room_list_after_acl_burst(
@@ -325,27 +417,27 @@ async fn verify_room_list_after_acl_burst(
     message_event_id: &str,
     observed_room_list_publications: u64,
 ) -> Result<(), String> {
-    let summary_has_message = |room: &RoomSummary| {
-        room.unread_count > 0
-            && room
-                .latest_event
-                .as_ref()
-                .is_some_and(|latest| latest.event_id == message_event_id)
-    };
+    let summary_has_message = |room: &RoomSummary| room_summary_has_message(room, message_event_id);
     let snapshot_has_message = |snapshot: &koushi_state::AppState| {
         snapshot
             .rooms
             .iter()
             .any(|room| room.room_id == room_id && summary_has_message(room))
     };
-    wait_for_room_list_publication_from_source(
+    if let Err(error) = wait_for_room_list_publication_from_source(
         reader,
         observed_room_list_publications,
         snapshot_has_message,
         "hidden-state acl room list after updates",
-        EVENT_TIMEOUT,
+        POST_BURST_ROOM_LIST_SETTLE_TIMEOUT,
     )
-    .await?;
+    .await
+    {
+        if !snapshot_has_message(&reader.snapshot()) {
+            return Err(error);
+        }
+        return Ok(());
+    }
     wait_for_room(
         reader,
         room_id,
@@ -683,18 +775,43 @@ async fn wait_for_synced_read(
     key: &TimelineKey,
     event_id: &str,
 ) -> Result<(), String> {
-    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
+    let mut skipped = 0u64;
     loop {
-        let event = match tokio::time::timeout_at(deadline, conn.recv_event())
-            .await
-            .map_err(|_| "hidden-state acl: read boundary did not converge".to_owned())?
-        {
+        let event = match deadline.recv(conn).await.map_err(|_| {
+            format!("hidden-state acl: read boundary did not converge (skipped={skipped})")
+        })? {
             Ok(event) => event,
+            Err(lag) if lag.skipped == 0 => {
+                return Err("hidden-state acl: read boundary event stream closed".to_owned());
+            }
             Err(lag) => {
-                return Err(format!(
-                    "hidden-state acl: read boundary event stream lagged (skipped={})",
-                    lag.skipped
-                ));
+                // Lag may have dropped the `NavigationUpdated` carrying `Synced`.
+                // Re-subscribe under the same deadline so the actor replays the
+                // current authoritative navigation snapshot.
+                skipped += lag.skipped;
+                let request_id = conn.next_request_id();
+                tokio::time::timeout_at(
+                    deadline.instant,
+                    conn.command(CoreCommand::Timeline(TimelineCommand::Subscribe {
+                        request_id,
+                        key: key.clone(),
+                        initial_backfill:
+                            koushi_protocol::command::InitialBackfillPolicy::Disabled,
+                    })),
+                )
+                .await
+                .map_err(|_| {
+                    format!(
+                        "hidden-state acl: read boundary replay subscribe timed out (skipped={skipped})"
+                    )
+                })?
+                .map_err(|_| {
+                    format!(
+                        "hidden-state acl: read boundary replay subscribe failed (skipped={skipped})"
+                    )
+                })?;
+                continue;
             }
         };
         if let CoreEvent::Timeline(TimelineEvent::NavigationUpdated {

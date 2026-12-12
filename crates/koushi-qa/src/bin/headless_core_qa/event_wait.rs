@@ -394,7 +394,10 @@ pub(super) async fn wait_for_room_in_room_list(
 }
 
 /// #1259: whether a room window item is the given thread root.
-fn is_root_thread_item(item: &koushi_protocol::event::TimelineItem, root_event_id: &str) -> bool {
+pub(super) fn is_root_thread_item(
+    item: &koushi_protocol::event::TimelineItem,
+    root_event_id: &str,
+) -> bool {
     matches!(
         &item.id,
         koushi_protocol::event::TimelineItemId::Event { event_id } if event_id == root_event_id
@@ -482,21 +485,41 @@ where
                 diffs,
                 ..
             }) if event_key == key => {
+                // Evaluate the settled root state across the batch so a
+                // `TimelineDiff::Reset` carrying the root is observed and a
+                // transient earlier diff in the same batch cannot mask a later
+                // update or clear.
+                let mut latest_root_unread = None;
                 for diff in &diffs {
-                    let item = match diff {
-                        koushi_protocol::event::TimelineDiff::PushFront { item }
-                        | koushi_protocol::event::TimelineDiff::PushBack { item }
-                        | koushi_protocol::event::TimelineDiff::Insert { item, .. }
-                        | koushi_protocol::event::TimelineDiff::Set { item, .. } => item,
-                        _ => continue,
-                    };
-                    if !is_root_thread_item(item, root_event_id) {
-                        continue;
+                    match diff {
+                        TimelineDiff::PushFront { item }
+                        | TimelineDiff::PushBack { item }
+                        | TimelineDiff::Insert { item, .. }
+                        | TimelineDiff::Set { item, .. } => {
+                            if is_root_thread_item(item, root_event_id) {
+                                latest_root_unread = Some(root_thread_unread(
+                                    std::slice::from_ref(item),
+                                    root_event_id,
+                                ));
+                            }
+                        }
+                        TimelineDiff::Reset { items } => {
+                            latest_root_unread = if contains_root_thread(items, root_event_id) {
+                                Some(root_thread_unread(items, root_event_id))
+                            } else {
+                                None
+                            };
+                        }
+                        TimelineDiff::Clear => {
+                            latest_root_unread = None;
+                        }
+                        TimelineDiff::Remove { .. } | TimelineDiff::Truncate { .. } => {}
                     }
-                    let value = root_thread_unread(std::slice::from_ref(item), root_event_id);
-                    if predicate(value) {
-                        return Ok(value);
-                    }
+                }
+                if let Some(value) = latest_root_unread
+                    && predicate(value)
+                {
+                    return Ok(value);
                 }
             }
             _ => {}

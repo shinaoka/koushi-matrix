@@ -1346,3 +1346,82 @@ async fn thread_summary_then_chip_unread_observes_settled_root_from_summary_diff
     assert!(summary_callback_ran);
     assert_eq!(unread, 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn thread_summary_then_chip_unread_waits_for_delayed_unread_update() {
+    let timeline_key = key();
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    let initial_items = vec![synthetic_timeline_item(
+        "$root:test",
+        Some("root message"),
+        None,
+        None,
+        None,
+    )];
+
+    let root_with_unread = |unread_count| {
+        synthetic_timeline_item(
+            "$root:test",
+            Some("root message"),
+            None,
+            None,
+            Some(ThreadSummaryDto {
+                reply_count: 1,
+                unread_count,
+                latest_event_id: Some("$reply:test".to_owned()),
+                latest_sender: Some("@b:test".to_owned()),
+                latest_sender_label: None,
+                latest_body_preview: Some("Phase 11 QA thread reply from B".to_owned()),
+                latest_timestamp_ms: Some(200),
+            }),
+        )
+    };
+    let room_reply = synthetic_timeline_item(
+        "$reply:test",
+        Some("Phase 11 QA thread reply from B"),
+        Some("$root:test"),
+        Some("$root:test"),
+        None,
+    );
+
+    // First diff lands summary with unread_count=0; second diff repaints unread_count=1 via Reset.
+    control.send_event(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+        key: timeline_key.clone(),
+        generation: TimelineGeneration(1),
+        batch_id: koushi_protocol::TimelineBatchId(1),
+        diffs: vec![
+            TimelineDiff::Set {
+                index: 0,
+                item: root_with_unread(0),
+            },
+            TimelineDiff::PushBack {
+                item: room_reply.clone(),
+            },
+        ],
+    }));
+    control.send_event(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+        key: timeline_key.clone(),
+        generation: TimelineGeneration(1),
+        batch_id: koushi_protocol::TimelineBatchId(2),
+        diffs: vec![TimelineDiff::Reset {
+            items: vec![root_with_unread(1), room_reply],
+        }],
+    }));
+
+    let unread = wait_for_room_thread_summary_and_chip_unread(
+        &mut conn,
+        &timeline_key,
+        &initial_items,
+        "Phase 11 QA thread reply from B",
+        "$reply:test",
+        1,
+        "$root:test",
+        "wait for A room live thread summary",
+        "chip dot after B thread reply",
+        |_| {},
+    )
+    .await
+    .expect("chip dot waiter must still wait for a subsequent unread repaint when summary had 0");
+
+    assert_eq!(unread, 1);
+}

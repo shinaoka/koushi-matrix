@@ -4979,6 +4979,7 @@ struct RoomThreadSummaryObserver<'a> {
     latest_identity_matches: bool,
     latest_body_matches: bool,
     summary_count_sequence: Vec<u32>,
+    latest_root_item: Option<TimelineItem>,
 }
 
 impl<'a> RoomThreadSummaryObserver<'a> {
@@ -5000,10 +5001,14 @@ impl<'a> RoomThreadSummaryObserver<'a> {
             latest_identity_matches: false,
             latest_body_matches: false,
             summary_count_sequence: Vec::new(),
+            latest_root_item: None,
         }
     }
 
     fn observe_item(&mut self, item: &TimelineItem) -> Result<(), String> {
+        if super::event_wait::is_root_thread_item(item, self.root_event_id) {
+            self.latest_root_item = Some(item.clone());
+        }
         if !item.is_hidden
             && timeline_item_event_id(item) == Some(self.expected_latest_event_id)
             && item.thread_root.as_deref() == Some(self.root_event_id)
@@ -5042,6 +5047,10 @@ impl<'a> RoomThreadSummaryObserver<'a> {
         self.saw_summary
     }
 
+    fn into_latest_root_item(self) -> Option<TimelineItem> {
+        self.latest_root_item
+    }
+
     fn diagnostic(&self) -> String {
         format!(
             "room_reply={} root_summary={} reply_count={} expected_count={} latest_matches={} body_matches={} count_sequence={:?}",
@@ -5063,8 +5072,30 @@ impl<'a> RoomThreadSummaryObserver<'a> {
         Ok(self.is_complete())
     }
 
+    fn observe_initial_items(&mut self, items: &[TimelineItem]) -> Result<bool, String> {
+        self.latest_root_item = None;
+        self.observe_items(items)
+    }
+
     fn observe_diffs(&mut self, diffs: &[TimelineDiff]) -> Result<bool, String> {
-        visit_timeline_diff_items(diffs, |item| self.observe_item(item))?;
+        for diff in diffs {
+            match diff {
+                TimelineDiff::PushBack { item }
+                | TimelineDiff::PushFront { item }
+                | TimelineDiff::Insert { item, .. }
+                | TimelineDiff::Set { item, .. } => self.observe_item(item)?,
+                TimelineDiff::Reset { items } => {
+                    self.latest_root_item = None;
+                    for item in items {
+                        self.observe_item(item)?;
+                    }
+                }
+                TimelineDiff::Clear => {
+                    self.latest_root_item = None;
+                }
+                TimelineDiff::Remove { .. } | TimelineDiff::Truncate { .. } => {}
+            }
+        }
         Ok(self.is_complete())
     }
 }
@@ -5082,15 +5113,15 @@ pub(super) async fn wait_for_room_timeline_thread_summary(
     expected_reply_count: u32,
     root_event_id: &str,
     label: &str,
-) -> Result<(), String> {
+) -> Result<Option<TimelineItem>, String> {
     let mut observer = RoomThreadSummaryObserver::new(
         expected_thread_body,
         expected_latest_event_id,
         expected_reply_count,
         root_event_id,
     );
-    if observer.observe_items(initial_items)? {
-        return Ok(());
+    if observer.observe_initial_items(initial_items)? {
+        return Ok(observer.into_latest_root_item());
     }
 
     let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
@@ -5116,8 +5147,8 @@ pub(super) async fn wait_for_room_timeline_thread_summary(
                 items,
                 ..
             }) if ev_key == key => {
-                if observer.observe_items(&items)? {
-                    return Ok(());
+                if observer.observe_initial_items(&items)? {
+                    return Ok(observer.into_latest_root_item());
                 }
             }
             CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
@@ -5125,7 +5156,7 @@ pub(super) async fn wait_for_room_timeline_thread_summary(
                 diffs,
                 ..
             }) if ev_key == key && observer.observe_diffs(&diffs)? => {
-                return Ok(());
+                return Ok(observer.into_latest_root_item());
             }
             _ => {}
         }
@@ -5148,7 +5179,7 @@ pub(super) async fn wait_for_room_thread_summary_and_chip_unread(
     chip_label: &str,
     on_summary_observed: impl FnOnce(&CoreConnection),
 ) -> Result<u32, String> {
-    wait_for_room_timeline_thread_summary(
+    let settled_root = wait_for_room_timeline_thread_summary(
         conn,
         key,
         initial_items,
@@ -5163,7 +5194,7 @@ pub(super) async fn wait_for_room_thread_summary_and_chip_unread(
     super::event_wait::wait_for_root_thread_unread(
         conn,
         key,
-        initial_items,
+        settled_root.as_slice(),
         root_event_id,
         chip_label,
         |unread| unread > 0,

@@ -1134,3 +1134,86 @@ async fn root_thread_unread_observes_reset_diff() {
 
     assert_eq!(unread, 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn root_thread_unread_does_not_satisfy_clear_predicate_on_reset_without_root() {
+    let key = TimelineKey::room(AccountKey("@qa:example.invalid".to_owned()), "!room:test");
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    let unrelated = synthetic_timeline_item("$other:test", Some("other"), None, None, None);
+
+    control.send_event(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+        key: key.clone(),
+        generation: koushi_protocol::ids::TimelineGeneration(1),
+        batch_id: koushi_protocol::TimelineBatchId(1),
+        diffs: vec![TimelineDiff::Reset {
+            items: vec![unrelated],
+        }],
+    }));
+
+    let error = wait_for_root_thread_unread(
+        &mut conn,
+        &key,
+        &[],
+        "$root:test",
+        "chip dot after threaded read",
+        |unread| unread == 0,
+    )
+    .await
+    .expect_err("a Reset without the root must never satisfy unread == 0 vacuously");
+
+    assert!(error.contains("timed out waiting for the root's thread unread"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn root_thread_unread_observes_settled_batch_value_not_transient_diff() {
+    let key = TimelineKey::room(AccountKey("@qa:example.invalid".to_owned()), "!room:test");
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    let root_with_unread = |unread_count| {
+        synthetic_timeline_item(
+            "$root:test",
+            Some("root message"),
+            None,
+            None,
+            Some(koushi_protocol::event::ThreadSummaryDto {
+                reply_count: 1,
+                unread_count,
+                latest_event_id: Some("$reply:test".to_owned()),
+                latest_sender: Some("@b:test".to_owned()),
+                latest_sender_label: None,
+                latest_body_preview: Some("reply".to_owned()),
+                latest_timestamp_ms: Some(200),
+            }),
+        )
+    };
+
+    // A batch that transiently raises unread to 1 and then settles to 0 must
+    // not satisfy `unread > 0`.
+    control.send_event(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+        key: key.clone(),
+        generation: koushi_protocol::ids::TimelineGeneration(1),
+        batch_id: koushi_protocol::TimelineBatchId(1),
+        diffs: vec![
+            TimelineDiff::Set {
+                index: 0,
+                item: root_with_unread(1),
+            },
+            TimelineDiff::Set {
+                index: 0,
+                item: root_with_unread(0),
+            },
+        ],
+    }));
+
+    let error = wait_for_root_thread_unread(
+        &mut conn,
+        &key,
+        &[],
+        "$root:test",
+        "chip dot after B thread reply",
+        |unread| unread > 0,
+    )
+    .await
+    .expect_err("settled value 0 in the batch must not match unread > 0");
+
+    assert!(error.contains("timed out waiting for the root's thread unread"));
+}

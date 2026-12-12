@@ -388,3 +388,110 @@ async fn wait_for_synced_read_recovers_from_event_stream_lag() {
     recover.abort();
     result.expect("wait_for_synced_read must recover cleanly from broadcast lag");
 }
+
+#[tokio::test(start_paused = true)]
+async fn room_list_after_updates_rejects_drifted_summary_when_no_room_list_publication_arrives() {
+    let (mut reader, control) = CoreConnection::new_for_testing(32);
+    control.send_snapshot(room_snapshot("$acl-124:example.invalid", 1));
+
+    let error = verify_room_list_after_acl_burst(&mut reader, ROOM_ID, MESSAGE_ID, 0)
+        .await
+        .expect_err("a room summary that drifted off the message must still fail");
+    assert!(error.contains("summary_matches=false"), "{error}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn acl_burst_rejects_visible_acl_observed_during_concurrent_drain() {
+    let ids = acl_ids();
+    let (mut reader, control) = CoreConnection::new_for_testing(16);
+    let timeline_key = key();
+
+    let burst_ids = ids.clone();
+    let (burst_done_tx, mut burst_done_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let publisher = tokio::spawn(async move {
+        for (index, id) in ids.iter().enumerate() {
+            let mut item = if index == 7 {
+                withheld_projection_test_item(id, "Synthetic incorrectly visible ACL")
+            } else {
+                withheld_projection_test_item(id, "")
+            };
+            item.is_hidden = index != 7;
+            control.send_event(withheld_projection_items_updated(key(), item));
+            tokio::task::yield_now().await;
+        }
+        let _ = burst_done_tx.send(());
+        std::future::pending::<()>().await;
+    });
+
+    let burst = async move {
+        let _ = (&mut burst_done_rx).await;
+        Ok(burst_ids)
+    };
+
+    let error = match run_acl_burst_and_observe_reader(&mut reader, &timeline_key, burst).await {
+        Ok((_, obs, wait)) => panic!(
+            "visible ACL item during concurrent burst drain must fail (seen={} visible={} skipped={})",
+            obs.seen.len(),
+            obs.visible.len(),
+            wait.skipped
+        ),
+        Err(error) => error,
+    };
+    publisher.abort();
+    assert!(error.contains("exported as visible rows"), "{error}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_for_synced_read_rejects_closed_stream() {
+    let (mut reader, control) = CoreConnection::new_for_testing(4);
+    let timeline_key = key();
+    drop(control);
+
+    let started = tokio::time::Instant::now();
+    let error = wait_for_synced_read(&mut reader, &timeline_key, FOLLOW_UP_ID)
+        .await
+        .expect_err("a closed stream must fail immediately");
+    assert!(error.contains("event stream closed"), "{error}");
+    assert!(started.elapsed() < EVENT_TIMEOUT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn acl_burst_recovers_via_replay_when_lag_during_burst_skips_last_acl() {
+    let ids = acl_ids();
+    let (mut reader, mut control) = CoreConnection::new_for_testing(4);
+    let timeline_key = key();
+
+    let burst_ids = ids.clone();
+    let replay_ids = ids.clone();
+    let (burst_done_tx, mut burst_done_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let publisher = tokio::spawn(async move {
+        // Send all 125 ACLs without yielding so the 4-slot buffer overflows
+        // during the burst and skips `last_acl` before the reader polls again.
+        for id in &replay_ids {
+            let mut item = withheld_projection_test_item(id, "");
+            item.is_hidden = true;
+            control.send_event(withheld_projection_items_updated(key(), item));
+        }
+        // Push 5 extra non-ACL events so `last_acl` itself is evicted by lag.
+        for _ in 0..5 {
+            control.send_event(CoreEvent::Room(RoomEvent::RoomListUpdated));
+        }
+        let _ = burst_done_tx.send(());
+        reply(&mut control, snapshot(&replay_ids, true)).await;
+    });
+
+    let burst = async move {
+        let _ = (&mut burst_done_rx).await;
+        Ok(burst_ids)
+    };
+
+    let (_ids, observation, wait) =
+        run_acl_burst_and_observe_reader(&mut reader, &timeline_key, burst)
+            .await
+            .expect("burst lag that skipped last_acl must recover via authoritative replay");
+    publisher.abort();
+    assert!(wait.skipped > 0);
+    observation.require_all_hidden().unwrap();
+}

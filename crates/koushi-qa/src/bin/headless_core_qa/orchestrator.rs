@@ -2101,7 +2101,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             "restored thread-summary room",
         )
         .await?;
-        wait_for_room_timeline_thread_summary(
+        let _ = wait_for_room_timeline_thread_summary(
             &mut conn_a2,
             &restored_room_key,
             &restored_items,
