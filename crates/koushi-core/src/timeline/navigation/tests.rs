@@ -1669,12 +1669,195 @@ async fn stale_anchored_page_expiry_does_not_end_a_newer_extension() {
 /// only visible gaps (its live-tail snapshot queues the unlocated repair), but
 /// the snapshot of a held room settled while its demand was off and queued
 /// nothing, so a resume must inspect on its own.
-#[test]
-fn resumed_gap_demand_inspects_without_visible_gaps() {
-    use super::super::actor::gap_demand_begin_inspects;
-    assert!(!gap_demand_begin_inspects(false, 0));
-    assert!(gap_demand_begin_inspects(false, 1));
-    assert!(gap_demand_begin_inspects(true, 0));
+#[tokio::test]
+async fn resumed_gap_demand_inspects_without_visible_gaps() {
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use matrix_sdk_test::{JoinedRoomBuilder, User, event_factory::EventFactory};
+
+    let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = matrix_sdk::ruma::room_id!("!resumed-gap-demand:example.org");
+    let room = server.sync_joined_room(&client, room_id).await;
+    let factory = EventFactory::new().room(room_id).sender(User::Alice);
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(
+                factory
+                    .text_msg("latest")
+                    .event_id(matrix_sdk::ruma::event_id!("$latest:example.org"))
+                    .into_raw_sync(),
+            ),
+        )
+        .await;
+    server.mock_get_members().ok(vec![]).mount().await;
+
+    let timeline = Arc::new(
+        koushi_timeline_builder(
+            &room,
+            TimelineFocus::Live {
+                hide_threaded_events: false,
+            },
+        )
+        .build()
+        .await
+        .expect("room timeline"),
+    );
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client,
+        SessionInfo {
+            homeserver: "http://example.invalid".to_owned(),
+            user_id: User::Alice.to_string(),
+            device_id: "DEVICE".to_owned(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let target = TimelineKey::room(AccountKey(User::Alice.to_string()), room_id.to_string());
+    let (navigation_projection, navigation_projection_rx) = NavigationProjectionIngress::channel();
+    let mut manager = live_tail_test_manager(HashMap::new());
+    manager.navigation_projection_rx = Some(navigation_projection_rx);
+    let (action_tx, mut action_rx) = mpsc::channel(64);
+    manager.action_tx = action_tx;
+
+    let generation = manager
+        .timeline_actor_generations
+        .activate_after_quiescence(&target)
+        .await
+        .generation;
+    let actor = TimelineActor::spawn_unclaimed(
+        target.clone(),
+        timeline,
+        session,
+        fake_rid(16_349),
+        true,
+        manager.action_tx.clone(),
+        manager.event_tx.clone(),
+        None,
+        Default::default(),
+        None,
+        LinkPreviewContext::default(),
+        manager.account_work.clone(),
+        Arc::clone(&manager.thread_root_projection_service),
+        false,
+        true,
+        Arc::clone(&manager.timeline_actor_generations),
+        generation,
+        None,
+        Default::default(),
+        manager.terminal_ingress.clone(),
+        manager.msg_tx.clone(),
+        None,
+        Default::default(),
+    )
+    .await;
+    let actor_tx = actor.tx.clone();
+    manager.timelines.insert(target.clone(), actor);
+
+    let sync_actor = |tx: &mpsc::Sender<TimelineActorMessage>| {
+        let tx = tx.clone();
+        async move {
+            let (barrier_tx, barrier_rx) = oneshot::channel();
+            tx.send(TimelineActorMessage::Barrier(barrier_tx))
+                .await
+                .expect("actor mailbox");
+            barrier_rx.await.expect("actor barrier");
+        }
+    };
+    let take_inspection_started = |rx: &mut mpsc::Receiver<Vec<AppAction>>| {
+        let mut started = 0usize;
+        while let Ok(actions) = rx.try_recv() {
+            started += actions
+                .iter()
+                .filter(|action| {
+                    matches!(
+                        action,
+                        AppAction::TimelineContinuityInspectionStarted {
+                            room_id: started_room_id,
+                            ..
+                        } if started_room_id == room_id.as_str()
+                    )
+                })
+                .count();
+        }
+        started
+    };
+
+    sync_actor(&actor_tx).await;
+    // Pause time after mock-server HTTP sync completes so manager/actor hold
+    // transitions run under paused Tokio time without timing out reqwest.
+    tokio::time::pause();
+    let _ = take_inspection_started(&mut action_rx);
+    let diagnostic_start = koushi_diagnostics::test_support::detail_cursor();
+
+    // Plain selection with no visible gaps begins demand without inspecting.
+    manager
+        .handle_committed_room_selection(fake_rid(16_350), target.clone(), false, false)
+        .await;
+    sync_actor(&actor_tx).await;
+    assert_eq!(
+        take_inspection_started(&mut action_rx),
+        0,
+        "a plain room selection with no visible gaps must not start a gap inspection"
+    );
+
+    // Park foreground gap demand under a hold, then release the hold.
+    navigation_projection.set_gap_repair_hold(Some(target.room_id().to_owned()));
+    apply_retained_navigation_projection(&mut manager).await;
+    sync_actor(&actor_tx).await;
+
+    navigation_projection.set_gap_repair_hold(None);
+    apply_retained_navigation_projection(&mut manager).await;
+    sync_actor(&actor_tx).await;
+
+    let demand_log: Vec<(&'static str, u64, bool)> =
+        koushi_diagnostics::test_support::detail_records_since(diagnostic_start)
+            .into_iter()
+            .filter(|record| {
+                record.event.source == "core.timeline_gap_demand"
+                    && record.event.stage == "activate"
+            })
+            .map(|record| {
+                let reason = record
+                    .event
+                    .fields
+                    .iter()
+                    .find_map(|field| match (field.key, &field.value) {
+                        ("reason", DiagnosticValue::Token(token)) => Some(*token),
+                        _ => None,
+                    })
+                    .expect("gap demand reason");
+                let visible_gap_count = record
+                    .event
+                    .fields
+                    .iter()
+                    .find_map(|field| match (field.key, &field.value) {
+                        ("visible_gap_count", DiagnosticValue::Count(count)) => Some(*count),
+                        _ => None,
+                    })
+                    .expect("gap demand visible_gap_count");
+                let inspection_requested = record
+                    .event
+                    .fields
+                    .iter()
+                    .find_map(|field| match (field.key, &field.value) {
+                        ("inspection_requested", DiagnosticValue::Boolean(flag)) => Some(*flag),
+                        _ => None,
+                    })
+                    .expect("gap demand inspection_requested");
+                (reason, visible_gap_count, inspection_requested)
+            })
+            .collect();
+    assert_eq!(
+        demand_log,
+        vec![("room_selected", 0, false), ("hold_released", 0, true)],
+        "releasing a gap-repair hold must resume foreground demand with an inspection even when no gaps are visible"
+    );
+    assert_eq!(
+        take_inspection_started(&mut action_rx),
+        1,
+        "resuming a held gap demand with no visible gaps must start a continuity inspection"
+    );
 }
 
 #[tokio::test]
