@@ -637,16 +637,19 @@ impl Recovery {
         request_id: Option<RequestId>,
         trigger: &'static str,
     ) {
-        if automatic
-            && (executor::Instant::now() > self.startup_deadline
+        if automatic {
+            let timestamp = now();
+            let due = self.ledger.rooms.get(&room).is_none_or(|p| {
+                let interrupted_receipt =
+                    trigger == "startup" && p.has_interrupted_receipt(timestamp);
+                automatic_request_due(p.auto_at, p.sent_at, interrupted_receipt, timestamp)
+            });
+            if executor::Instant::now() > self.startup_deadline
+                || !due
                 || !self.automatic_attempted.insert(room.clone())
-                || self
-                    .ledger
-                    .rooms
-                    .get(&room)
-                    .is_some_and(|p| !automatic_due(p.auto_at, now())))
-        {
-            return;
+            {
+                return;
+            }
         }
         if self.ledger.rooms.len() >= 16 && !self.ledger.rooms.contains_key(&room) {
             self.failed(request_id, Failure::TooLarge);
@@ -674,6 +677,11 @@ impl Recovery {
                     }));
             }
             return;
+        }
+        if !automatic {
+            // A manual request covers all eligible peers (including admins);
+            // suppress same-session automatic follow-ups for this room.
+            self.automatic_attempted.insert(room.clone());
         }
         self.ledger.generation = self.ledger.generation.saturating_add(1);
         let generation = self.ledger.generation;

@@ -255,6 +255,20 @@ async fn gapped_live_edge_does_not_emit_unresolved_false_before_gap_inspection_p
     actor
         .send(TimelineActorMessage::BindHistoryRecovery(room_tx))
         .await;
+    // Before gap inspection completes, no premature unresolved=false may be emitted.
+    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+    actor
+        .send(TimelineActorMessage::TestInjectDiff {
+            diffs: Vec::new(),
+            projections: BTreeSet::new(),
+            acknowledged: ack_tx,
+        })
+        .await;
+    ack_rx.await.expect("actor barrier before inspection");
+    assert!(
+        room_rx.try_recv().is_err(),
+        "complete room must not emit unresolved=false before gap inspection proves completeness"
+    );
     actor
         .send(TimelineActorMessage::InspectTimelineGaps {
             trigger: TimelineGapRepairTrigger::LiveTailSnapshot,
@@ -399,6 +413,20 @@ async fn complete_room_without_utds_emits_unresolved_false_after_gap_inspection(
     actor
         .send(TimelineActorMessage::BindHistoryRecovery(room_tx))
         .await;
+    // Before gap inspection completes, no premature unresolved=false may be emitted.
+    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+    actor
+        .send(TimelineActorMessage::TestInjectDiff {
+            diffs: Vec::new(),
+            projections: BTreeSet::new(),
+            acknowledged: ack_tx,
+        })
+        .await;
+    ack_rx.await.expect("actor barrier before inspection");
+    assert!(
+        room_rx.try_recv().is_err(),
+        "complete room must not emit unresolved=false before gap inspection proves completeness"
+    );
     actor
         .send(TimelineActorMessage::InspectTimelineGaps {
             trigger: TimelineGapRepairTrigger::LiveTailSnapshot,
@@ -553,4 +581,36 @@ async fn gapped_live_edge_with_utd_emits_unresolved_true_immediately() {
     );
     actor.stop().await;
     drain.abort();
+}
+
+#[test]
+fn history_decryption_observation_requires_complete_continuity_without_pending_live_edge_work_to_close()
+ {
+    use koushi_sdk::MatrixTimelineContinuity as C;
+    // Visible UTD always opens/maintains the window regardless of continuity or gap work.
+    for continuity in [C::Unknown, C::Gapped, C::Complete] {
+        for pending in [false, true] {
+            assert_eq!(
+                history_decryption_observation(true, continuity, pending),
+                Some(true)
+            );
+        }
+    }
+    // No UTDs: only proven Complete with no pending live-edge gap work may close the window.
+    assert_eq!(
+        history_decryption_observation(false, C::Unknown, false),
+        None
+    );
+    assert_eq!(
+        history_decryption_observation(false, C::Gapped, false),
+        None
+    );
+    assert_eq!(
+        history_decryption_observation(false, C::Complete, true),
+        None
+    );
+    assert_eq!(
+        history_decryption_observation(false, C::Complete, false),
+        Some(false)
+    );
 }

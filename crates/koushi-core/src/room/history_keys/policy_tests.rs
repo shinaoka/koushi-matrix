@@ -70,3 +70,32 @@ fn restart_cooldown_fails_closed_for_clock_rollback() {
     assert!(!automatic_due(100, 100 + AUTO_COOLDOWN - 1));
     assert!(automatic_due(100, 100 + AUTO_COOLDOWN));
 }
+
+#[test]
+fn automatic_request_cooldown_respects_manual_sent_at_except_startup_interrupted_receipt() {
+    let now = 1_796_979_857;
+    // Same-second manual dispatch blocks automatic request even when auto_at == 0.
+    assert!(!automatic_request_due(0, now, false, now));
+    assert!(!automatic_request_due(
+        0,
+        now - AUTO_COOLDOWN + 1,
+        false,
+        now
+    ));
+    // Clock rollback on sent_at fails closed.
+    assert!(!automatic_request_due(0, now + 1, false, now));
+    // Once cooldown elapses since both auto_at and sent_at, automatic retry is due.
+    assert!(automatic_request_due(0, now - AUTO_COOLDOWN, false, now));
+    assert!(automatic_request_due(0, 0, false, now));
+    // Startup crash-recovery of an interrupted durable chunk reservation bypasses
+    // recent sent_at once while auto_at == 0, then obeys auto_at cooldown.
+    assert!(automatic_request_due(0, now, true, now));
+    assert!(!automatic_request_due(now, now, true, now));
+    assert!(!automatic_request_due(
+        now - AUTO_COOLDOWN + 1,
+        now,
+        true,
+        now
+    ));
+    assert!(automatic_request_due(now - AUTO_COOLDOWN, now, true, now));
+}

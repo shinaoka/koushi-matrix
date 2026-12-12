@@ -77,3 +77,50 @@ fn unsolicited_stale_and_wrong_peer_chunks_are_rejected_before_identity_queries(
     assert!(ledger.correlated(room, &nonce, &peer.user, 99));
     assert!(!ledger.correlated(room, &nonce, &peer.user, 100));
 }
+
+#[test]
+fn interrupted_receipt_detects_only_live_uncompleted_reserved_chunks() {
+    let peer = pin();
+    let mut pending = Pending {
+        pins: vec![peer.clone()],
+        attempts: BTreeMap::from([(peer.key(), attempt())]),
+        ..Default::default()
+    };
+    // No reserved chunks yet.
+    assert!(!pending.has_interrupted_receipt(99));
+
+    // Reserve chunk 0 without completing import (crash mid-import).
+    let entry = pending.attempts.get_mut(&peer.key()).unwrap();
+    entry.receipt.id = "r".repeat(48);
+    entry.receipt.count = 1;
+    entry.receipt.chunks.insert(0, "digest".to_owned());
+    assert!(pending.has_interrupted_receipt(99));
+    // Expired attempt is not interrupted.
+    assert!(!pending.has_interrupted_receipt(100));
+
+    // Terminal refusal is not interrupted.
+    pending.attempts.get_mut(&peer.key()).unwrap().terminal = true;
+    assert!(!pending.has_interrupted_receipt(99));
+    pending.attempts.get_mut(&peer.key()).unwrap().terminal = false;
+
+    // Completed receipt is not interrupted.
+    pending
+        .attempts
+        .get_mut(&peer.key())
+        .unwrap()
+        .receipt
+        .completed
+        .insert(0);
+    assert!(!pending.has_interrupted_receipt(99));
+
+    // Revoked pin is not interrupted even if uncompleted.
+    pending
+        .attempts
+        .get_mut(&peer.key())
+        .unwrap()
+        .receipt
+        .completed
+        .clear();
+    pending.pins.clear();
+    assert!(!pending.has_interrupted_receipt(99));
+}

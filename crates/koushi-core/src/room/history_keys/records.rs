@@ -81,6 +81,15 @@ impl Pending {
     pub fn chunk_count(&self) -> usize {
         self.attempts.values().map(|a| a.receipt.chunks.len()).sum()
     }
+    pub fn has_interrupted_receipt(&self, now: u64) -> bool {
+        self.attempts.values().any(|attempt| {
+            attempt.expires > now
+                && !attempt.terminal
+                && !attempt.complete()
+                && !attempt.receipt.chunks.is_empty()
+                && self.pins.contains(&attempt.pin)
+        })
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]

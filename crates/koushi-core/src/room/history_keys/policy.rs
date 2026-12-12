@@ -84,6 +84,18 @@ pub(super) fn automatic_due(last: u64, now: u64) -> bool {
         .is_some_and(|elapsed| elapsed >= AUTO_COOLDOWN)
 }
 
+/// An automatic request must respect both `auto_at` and any recent manual
+/// dispatch (`sent_at`), except on startup crash-recovery when a chunk was
+/// durably reserved before import completed and `auto_at` has not yet run.
+pub(super) fn automatic_request_due(
+    auto_at: u64,
+    sent_at: u64,
+    interrupted_receipt: bool,
+    now: u64,
+) -> bool {
+    automatic_due(auto_at, now) && (interrupted_receipt || automatic_due(sent_at, now))
+}
+
 #[cfg(test)]
 #[path = "policy_tests.rs"]
 mod tests;

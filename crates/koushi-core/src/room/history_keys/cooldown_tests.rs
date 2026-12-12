@@ -74,7 +74,10 @@ fn seeded_manual_episode(sent_at: u64, auto_at: u64, admin_receipt: Receipt) -> 
     let regular = pin("@regular:example.invalid", "REGULARDEV");
     let expires = episode_expiry(now());
     let attempts = BTreeMap::from([
-        (admin.key(), attempt(admin.clone(), 'a', expires, admin_receipt)),
+        (
+            admin.key(),
+            attempt(admin.clone(), 'a', expires, admin_receipt),
+        ),
         (
             regular.key(),
             attempt(regular.clone(), 'b', expires, Receipt::default()),

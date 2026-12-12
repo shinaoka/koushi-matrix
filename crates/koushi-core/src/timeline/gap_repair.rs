@@ -1767,6 +1767,7 @@ pub(super) struct TimelineGapRepairTracker {
     live_edge_target: Option<String>,
     live_edge_batches_processed: u32,
     last_live_edge_selection: Option<LiveEdgeGapSelection>,
+    continuity: Option<MatrixTimelineContinuity>,
 }
 
 impl TimelineGapRepairTracker {
@@ -1802,6 +1803,18 @@ impl TimelineGapRepairTracker {
     pub(super) fn clear_projected_gaps(&mut self) {
         self.projected_gaps.clear();
         self.last_projected_candidate = None;
+    }
+
+    pub(super) fn continuity(&self) -> MatrixTimelineContinuity {
+        self.continuity.unwrap_or(MatrixTimelineContinuity::Unknown)
+    }
+
+    pub(super) fn set_continuity(&mut self, continuity: MatrixTimelineContinuity) {
+        self.continuity = Some(continuity);
+    }
+
+    pub(super) fn invalidate_continuity(&mut self) {
+        self.continuity = Some(MatrixTimelineContinuity::Unknown);
     }
 
     pub(super) fn observe_live_edge_target(&mut self, target: Option<String>) -> bool {
@@ -2271,6 +2284,14 @@ impl TimelineActor {
                 .await;
         }));
     }
+    pub(super) fn has_pending_live_edge_gap_work(&self) -> bool {
+        matches!(
+            self.gap_repair.pending_trigger,
+            Some(TimelineGapRepairTrigger::LiveEdge)
+        ) || self.global_commit_fence.has_pending_inspection()
+            || self.gap_projection_correlation.is_pending()
+            || self.pending_gap_projection.is_some()
+    }
     pub(super) fn live_catchup_gate(&self) -> LiveCatchupGate {
         if self.global_commit_fence.has_pending_inspection() {
             return LiveCatchupGate::InspectCommittedLiveEdge;
@@ -2369,6 +2390,8 @@ impl TimelineActor {
                     .await;
                 match inspection.continuity {
                     MatrixTimelineContinuity::Gapped => {
+                        self.gap_repair
+                            .set_continuity(MatrixTimelineContinuity::Gapped);
                         self.gap_repair.gap_count = known_gap_count;
                         let mut committed_descriptor = None;
                         let mut selection = if global_commit.is_some() {
@@ -2676,10 +2699,24 @@ impl TimelineActor {
                         )
                         .await;
                     }
-                    MatrixTimelineContinuity::Unknown | MatrixTimelineContinuity::Complete => {
+                    MatrixTimelineContinuity::Unknown => {
+                        self.gap_repair
+                            .set_continuity(MatrixTimelineContinuity::Unknown);
                         self.gap_repair.gap_count = 0;
                         self.gap_repair.live_edge_batches_processed = 0;
                         self.gap_repair.last_live_edge_selection = None;
+                    }
+                    MatrixTimelineContinuity::Complete => {
+                        self.gap_repair.gap_count = 0;
+                        self.gap_repair.live_edge_batches_processed = 0;
+                        self.gap_repair.last_live_edge_selection = None;
+                        if self.has_pending_live_edge_gap_work() {
+                            self.gap_repair.invalidate_continuity();
+                        } else {
+                            self.gap_repair
+                                .set_continuity(MatrixTimelineContinuity::Complete);
+                            self.report_history_decryption().await;
+                        }
                     }
                 }
             }
@@ -2694,6 +2731,7 @@ impl TimelineActor {
                 );
                 let known_gap_count = self.gap_repair.gap_count;
                 if known_gap_count == 0 {
+                    self.gap_repair.invalidate_continuity();
                     let _ = self
                         .emit_action_reliable(AppAction::TimelineContinuityInspected {
                             room_id,
