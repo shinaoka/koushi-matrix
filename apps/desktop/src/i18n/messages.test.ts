@@ -590,7 +590,16 @@ const japaneseIdenticalMessageAllowlist = new Set<MessageId>([
   // Templates combine a localized reply count with user-provided sender/body text.
   "timeline.threadSummaryWithBody",
   "timeline.threadSummaryWithPreview",
-  "timeline.threadSummaryWithSender"
+  "timeline.threadSummaryWithSender",
+  // #2202: provider brand name, required Giphy attribution, GIF format badge,
+  // and MPAA rating codes stay identical across locales.
+  "settings.gifPickerProviderGiphy",
+  "settings.gifPickerRatingPg",
+  "settings.gifPickerRatingPg13",
+  "settings.gifPickerRatingR",
+  "composer.gifPoweredByGiphy",
+  "timeline.gifRemoteLabel",
+  "timeline.gifPausedBadge"
 ]);
 
 describe("Chinese and Korean catalogs (#1461)", () => {
@@ -704,7 +713,16 @@ const translatedLocaleIdenticalAllowlist = new Set<MessageId>([
   "upload.resizeEighth",
   "upload.resizeHalf",
   "upload.resizeQuarter",
-  "window.title"
+  "window.title",
+  // #2202: provider brand name, required Giphy attribution, GIF format badge,
+  // and MPAA rating codes stay identical across locales.
+  "settings.gifPickerProviderGiphy",
+  "settings.gifPickerRatingPg",
+  "settings.gifPickerRatingPg13",
+  "settings.gifPickerRatingR",
+  "composer.gifPoweredByGiphy",
+  "timeline.gifRemoteLabel",
+  "timeline.gifPausedBadge"
 ]);
 
 function lineNumberAt(sourceFile: ts.SourceFile, node: ts.Node): number {

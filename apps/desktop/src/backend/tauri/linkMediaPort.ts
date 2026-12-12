@@ -11,7 +11,8 @@ import type {
 import {
   MEDIA_PLAYER_TOO_LARGE_ERROR,
   MediaPlayerTooLargeError,
-  renderableMediaDownloadSourceUrl
+  renderableMediaDownloadSourceUrl,
+  renderableMediaDownloadStillSourceUrl
 } from "../linkMediaPort";
 import { isRendererSelectedAccountTabId } from "../client";
 
@@ -75,6 +76,12 @@ export const tauriLinkMediaPort: LinkMediaPort = {
       return sourceRef;
     }
   },
+  mediaStillSourceUrl(sourceRef) {
+    if (sourceRef.startsWith("download/")) {
+      return renderableMediaDownloadStillSourceUrl(sourceRef, mediaDownloadProtocolBase());
+    }
+    return null;
+  },
   renderableMediaDownloadSourceUrl(sourceRef, mimeType) {
     return renderableMediaDownloadSourceUrl(
       sourceRef,
@@ -86,10 +93,16 @@ export const tauriLinkMediaPort: LinkMediaPort = {
     if (sourceRef.startsWith("data:") || sourceRef.startsWith("blob:")) {
       return sourceRef;
     }
-    if (!/^(?:avatar|link-preview|image-pack)\/[0-9a-f]{16}$/.test(sourceRef)) {
+    if (!/^(?:avatar|link-preview|image-pack|gif-remote)\/[0-9a-f]{16}$/.test(sourceRef)) {
       return null;
     }
     return `${renderableThumbnailProtocolBase()}${sourceRef}`;
+  },
+  renderableThumbnailStillSourceUrl(sourceRef) {
+    if (!/^(?:avatar|link-preview|image-pack|gif-remote)\/[0-9a-f]{16}$/.test(sourceRef)) {
+      return null;
+    }
+    return `${renderableThumbnailProtocolBase()}gif-still/${sourceRef}`;
   },
   async saveMediaFile(sourceRef, filename, saveName, accountTabId) {
     if (accountTabId !== undefined && !isRendererSelectedAccountTabId(accountTabId)) {

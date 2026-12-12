@@ -25,6 +25,7 @@ mod e2ee_trust_state;
 mod event_navigation;
 mod focused_context_state;
 mod frontend_preferences;
+mod gif_picker_state;
 mod history_export_state;
 mod history_key_recovery_state;
 mod image_packs_state;

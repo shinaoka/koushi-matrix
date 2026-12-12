@@ -651,19 +651,22 @@ impl TimelineActor {
         unencrypted_global_enabled: bool,
         encrypted_global_enabled: bool,
         room_enabled: Option<bool>,
+        gif_picker: koushi_state::GifPickerSettings,
     ) {
         self.link_preview_policy.apply_policy_delta(
             unencrypted_global_enabled,
             encrypted_global_enabled,
             room_enabled,
+            gif_picker,
         );
         let context = self.link_preview_policy.for_room(self.key.room_id());
 
         let mut core_diffs = Vec::new();
         for (index, item) in self.navigation_items.iter_mut().enumerate() {
-            let old = item.link_previews.clone();
+            let old_previews = item.link_previews.clone();
+            let old_remote_gifs = item.remote_gifs.clone();
             apply_link_previews_to_item(item, self.key.room_id(), &context, &self.session).await;
-            if item.link_previews != old {
+            if item.link_previews != old_previews || item.remote_gifs != old_remote_gifs {
                 core_diffs.push(TimelineDiff::Set {
                     index,
                     item: item.clone(),
@@ -1098,6 +1101,26 @@ pub(super) async fn apply_link_previews_to_item(
     context: &LinkPreviewContext,
     session: &Arc<MatrixClientSession>,
 ) {
+    // #2202: remote GIF projection is governed by the opt-in gif_picker setting
+    // and the configured provider's domain allowlist, independent of link
+    // previews, and applies to both settled events and local echoes.
+    if !item.is_redacted && item.media.is_none() && item.poll.is_none() {
+        if context.gif_picker.enabled {
+            let provider = crate::gif_provider::shared_gif_provider(context.gif_picker.provider);
+            item.remote_gifs = item
+                .body
+                .as_deref()
+                .map(|body| {
+                    crate::gif_provider::extract_allowed_remote_gifs(body, true, provider.as_ref())
+                })
+                .unwrap_or_default();
+        } else {
+            item.remote_gifs.clear();
+        }
+    } else {
+        item.remote_gifs.clear();
+    }
+
     let TimelineItemId::Event { event_id } = &item.id else {
         return;
     };
@@ -1127,7 +1150,17 @@ pub(super) async fn apply_link_previews_to_item(
         event_id,
         is_encrypted,
         context,
-    );
+    )
+    .map(|previews| {
+        if item.remote_gifs.is_empty() {
+            previews
+        } else {
+            previews
+                .into_iter()
+                .filter(|preview| !item.remote_gifs.iter().any(|gif| gif.url == preview.url))
+                .collect()
+        }
+    });
 }
 
 fn reset_loading_link_previews_to_pending(item: &mut TimelineItem) -> bool {
@@ -2543,6 +2576,7 @@ pub(super) fn sdk_item_to_timeline_item_with_send_states(
                 media,
                 poll,
                 link_previews: None,
+                remote_gifs: Vec::new(),
                 link_ranges,
                 mentioned_user_ids,
                 mentions_room,
@@ -2587,6 +2621,7 @@ pub(super) fn sdk_item_to_timeline_item_with_send_states(
                 media: None,
                 poll: None,
                 link_previews: None,
+                remote_gifs: Vec::new(),
                 link_ranges: Vec::new(),
                 mentioned_user_ids: Vec::new(),
                 mentions_room: false,

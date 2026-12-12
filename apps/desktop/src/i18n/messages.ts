@@ -1553,6 +1553,50 @@ export type MessageId =
   | "composer.stickerSearch"
   | "composer.stickerEmpty"
   | "composer.stickerNoResults"
+  | "settings.gifPicker"
+  | "settings.gifPickerDescription"
+  | "settings.gifPickerEnabled"
+  | "settings.gifPickerEnabledHint"
+  | "settings.gifPickerProvider"
+  | "settings.gifPickerProviderGiphy"
+  | "settings.gifPickerRating"
+  | "settings.gifPickerRatingG"
+  | "settings.gifPickerRatingPg"
+  | "settings.gifPickerRatingPg13"
+  | "settings.gifPickerRatingR"
+  | "settings.gifPickerApiKey"
+  | "settings.gifPickerApiKeyHint"
+  | "settings.gifPickerApiKeySet"
+  | "settings.gifPickerApiKeyMissing"
+  | "settings.gifPickerApiKeySave"
+  | "settings.gifPickerApiKeyRemove"
+  | "settings.gifPickerApiKeySaving"
+  | "settings.gifPickerApiKeyClearing"
+  | "settings.gifPickerErrorInvalidSecret"
+  | "settings.gifPickerErrorStoreUnavailable"
+  | "composer.gifPicker"
+  | "composer.gifButton"
+  | "composer.gifSearch"
+  | "composer.gifTrending"
+  | "composer.gifLoading"
+  | "composer.gifNoResults"
+  | "composer.gifLoadMore"
+  | "composer.gifRetry"
+  | "composer.gifPoweredByGiphy"
+  | "composer.gifErrorMissingKey"
+  | "composer.gifErrorOpenSettings"
+  | "composer.gifErrorInvalidKey"
+  | "composer.gifErrorRateLimited"
+  | "composer.gifErrorOffline"
+  | "composer.gifErrorGeneric"
+  | "composer.gifSelect"
+  | "composer.gifPendingLabel"
+  | "composer.gifPendingRemove"
+  | "timeline.gifRemoteLabel"
+  | "timeline.gifRemoteLoading"
+  | "timeline.gifRemoteOpenLink"
+  | "timeline.gifPausedBadge"
+  | "upload.gifAnimationPreserved"
   | "composer.stickerSend"
   | "composer.customEmojiResolved"
   | "emoji.customPacks"
@@ -4291,6 +4335,50 @@ const en: Catalog = {
   "composer.stickerSearch": "Search stickers",
   "composer.stickerEmpty": "No sticker packs yet. Create or import a pack in Settings.",
   "composer.stickerNoResults": "No matching stickers found.",
+  "settings.gifPicker": "GIF picker",
+  "settings.gifPickerDescription": "Search and insert GIFs from an external provider using your own API key. Sending a GIF posts the provider's link without uploading the file to your homeserver.",
+  "settings.gifPickerEnabled": "Enable GIF picker",
+  "settings.gifPickerEnabledHint": "Off by default. Enabling allows Koushi to query the selected provider and render GIFs hosted on that provider's domain.",
+  "settings.gifPickerProvider": "Provider",
+  "settings.gifPickerProviderGiphy": "Giphy",
+  "settings.gifPickerRating": "Content rating",
+  "settings.gifPickerRatingG": "G (Everyone)",
+  "settings.gifPickerRatingPg": "PG",
+  "settings.gifPickerRatingPg13": "PG-13",
+  "settings.gifPickerRatingR": "R",
+  "settings.gifPickerApiKey": "Giphy API key",
+  "settings.gifPickerApiKeyHint": "Stored in your system credential store. Koushi never ships or logs a provider key.",
+  "settings.gifPickerApiKeySet": "Saved. Enter a new key to replace it.",
+  "settings.gifPickerApiKeyMissing": "Not set. Enter your own Giphy API key to search GIFs.",
+  "settings.gifPickerApiKeySave": "Save key",
+  "settings.gifPickerApiKeyRemove": "Remove key",
+  "settings.gifPickerApiKeySaving": "Saving key…",
+  "settings.gifPickerApiKeyClearing": "Removing key…",
+  "settings.gifPickerErrorInvalidSecret": "Enter a valid API key without control characters.",
+  "settings.gifPickerErrorStoreUnavailable": "Could not access the system credential store.",
+  "composer.gifPicker": "GIF picker",
+  "composer.gifButton": "Insert GIF",
+  "composer.gifSearch": "Search Giphy…",
+  "composer.gifTrending": "Trending",
+  "composer.gifLoading": "Loading GIFs…",
+  "composer.gifNoResults": "No GIFs found.",
+  "composer.gifLoadMore": "Load more",
+  "composer.gifRetry": "Retry",
+  "composer.gifPoweredByGiphy": "Powered by GIPHY",
+  "composer.gifErrorMissingKey": "Add your Giphy API key in App Settings to browse GIFs.",
+  "composer.gifErrorOpenSettings": "Open App Settings",
+  "composer.gifErrorInvalidKey": "Your Giphy API key was rejected. Check it in App Settings.",
+  "composer.gifErrorRateLimited": "Giphy rate limit reached. Try again shortly.",
+  "composer.gifErrorOffline": "Could not reach Giphy. Check your connection and try again.",
+  "composer.gifErrorGeneric": "Could not load GIFs right now.",
+  "composer.gifSelect": "Select GIF {title}",
+  "composer.gifPendingLabel": "GIF ready to send",
+  "composer.gifPendingRemove": "Remove GIF",
+  "timeline.gifRemoteLabel": "GIF",
+  "timeline.gifRemoteLoading": "Loading GIF…",
+  "timeline.gifRemoteOpenLink": "Open GIF link",
+  "timeline.gifPausedBadge": "GIF",
+  "upload.gifAnimationPreserved": "Animation preserved (original GIF)",
   "composer.stickerSend": "Send sticker {name}",
   "composer.customEmojiResolved": "Custom emoji in draft",
   "emoji.customPacks": "Custom emoji",
@@ -6918,6 +7006,50 @@ const ja: Catalog = {
   "composer.stickerSearch": "スタンプを検索",
   "composer.stickerEmpty": "スタンプパックがまだありません。設定から作成またはインポートできます。",
   "composer.stickerNoResults": "一致するスタンプが見つかりません。",
+  "settings.gifPicker": "GIF ピッカー",
+  "settings.gifPickerDescription": "ご自身の API キーを使って外部プロバイダーから GIF を検索・挿入します。送信時はホームサーバーへアップロードせず、プロバイダーの URL を投稿します。",
+  "settings.gifPickerEnabled": "GIF ピッカーを有効にする",
+  "settings.gifPickerEnabledHint": "既定ではオフです。有効にすると、選択したプロバイダーへの検索と、そのプロバイダーのドメイン上の GIF のインライン表示を許可します。",
+  "settings.gifPickerProvider": "プロバイダー",
+  "settings.gifPickerProviderGiphy": "Giphy",
+  "settings.gifPickerRating": "コンテンツレーティング",
+  "settings.gifPickerRatingG": "G（全年齢）",
+  "settings.gifPickerRatingPg": "PG",
+  "settings.gifPickerRatingPg13": "PG-13",
+  "settings.gifPickerRatingR": "R",
+  "settings.gifPickerApiKey": "Giphy API キー",
+  "settings.gifPickerApiKeyHint": "OS の資格情報ストアに保存されます。Koushi がプロバイダーキーを同梱したりログに記録したりすることはありません。",
+  "settings.gifPickerApiKeySet": "保存済みです。新しいキーを入力すると置き換わります。",
+  "settings.gifPickerApiKeyMissing": "未設定です。GIF を検索するにはご自身の Giphy API キーを入力してください。",
+  "settings.gifPickerApiKeySave": "キーを保存",
+  "settings.gifPickerApiKeyRemove": "キーを削除",
+  "settings.gifPickerApiKeySaving": "キーを保存しています…",
+  "settings.gifPickerApiKeyClearing": "キーを削除しています…",
+  "settings.gifPickerErrorInvalidSecret": "制御文字を含まない有効な API キーを入力してください。",
+  "settings.gifPickerErrorStoreUnavailable": "システムの資格情報ストアにアクセスできませんでした。",
+  "composer.gifPicker": "GIF ピッカー",
+  "composer.gifButton": "GIF を挿入",
+  "composer.gifSearch": "Giphy を検索…",
+  "composer.gifTrending": "トレンド",
+  "composer.gifLoading": "GIF を読み込み中…",
+  "composer.gifNoResults": "GIF が見つかりませんでした。",
+  "composer.gifLoadMore": "さらに読み込む",
+  "composer.gifRetry": "再試行",
+  "composer.gifPoweredByGiphy": "Powered by GIPHY",
+  "composer.gifErrorMissingKey": "GIF を閲覧するにはアプリ設定で Giphy API キーを追加してください。",
+  "composer.gifErrorOpenSettings": "アプリ設定を開く",
+  "composer.gifErrorInvalidKey": "Giphy API キーが拒否されました。アプリ設定で確認してください。",
+  "composer.gifErrorRateLimited": "Giphy のレート制限に達しました。しばらくしてから再試行してください。",
+  "composer.gifErrorOffline": "Giphy に接続できませんでした。ネットワーク接続を確認して再試行してください。",
+  "composer.gifErrorGeneric": "現在 GIF を読み込めませんでした。",
+  "composer.gifSelect": "GIF「{title}」を選択",
+  "composer.gifPendingLabel": "送信準備完了の GIF",
+  "composer.gifPendingRemove": "GIF を取り消す",
+  "timeline.gifRemoteLabel": "GIF",
+  "timeline.gifRemoteLoading": "GIF を読み込み中…",
+  "timeline.gifRemoteOpenLink": "GIF のリンクを開く",
+  "timeline.gifPausedBadge": "GIF",
+  "upload.gifAnimationPreserved": "アニメーションを維持（元の GIF）",
   "composer.stickerSend": "スタンプ {name} を送信",
   "composer.customEmojiResolved": "下書き内のカスタム絵文字",
   "emoji.customPacks": "カスタム絵文字",

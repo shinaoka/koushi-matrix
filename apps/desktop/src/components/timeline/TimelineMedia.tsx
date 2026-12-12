@@ -23,7 +23,7 @@ import { useOutsidePressDismissal } from "../popupDismissal";
 import type { MediaTransferProgress, TimelineItem } from "../../domain/coreEvents";
 import type { TimelineMediaDownloadState } from "../../domain/types";
 import { useImageDecodeSupport } from "../../backend/imageDecodeSupport";
-import { mediaSourceUrl, readDownloadedMarkdown, readDownloadedMediaBytes, readDownloadedPdf, readDownloadedText } from "../../backend/linkMediaRuntime";
+import { mediaSourceUrl, mediaStillSourceUrl, readDownloadedMarkdown, readDownloadedMediaBytes, readDownloadedPdf, readDownloadedText } from "../../backend/linkMediaRuntime";
 import { mediaDownloadMimeToken, type MediaSaveNameFacts } from "../../backend/linkMediaPort";
 import type { TimelineTransport } from "./TimelineTransport";
 import { type FileTypeCategory, fileTypeCategory } from "./fileTypeCategory";
@@ -51,6 +51,7 @@ import { InlineMediaPlayer } from "./InlineMediaPlayer";
 import { MediaTextPreviewDialog } from "./MediaTextPreviewDialog";
 import { formatDimensions } from "../../app/uiShared";
 import { saveMediaSource, type MediaViewerEntry } from "../mediaViewer";
+import { AnimatedGifImage, isGifMimeType } from "../AnimatedGifImage";
 
 /** Top-level blocks of a document the card draws before the reader opens it. */
 const DOCUMENT_PREVIEW_BLOCKS = 4;
@@ -508,20 +509,38 @@ export function TimelineMediaAttachment({
         data-download-state={downloadState?.kind ?? "notRequested"}
       >
         {readyImagePreview && readyImageDownload ? (
-          <img
-            className="message-media-sticker-image"
-            src={readyImagePreview.sourceUrl}
-            alt={media.filename}
-            title={media.filename}
-            width={readyImagePreview.width ?? media.width ?? undefined}
-            height={readyImagePreview.height ?? media.height ?? undefined}
-            loading="lazy"
-            onError={() => {
-              if (imageAttemptKey !== null) {
-                setFailedImageAttemptKey(imageAttemptKey);
-              }
-            }}
-          />
+          isGifMimeType(readyImageMimeType) ? (
+            <AnimatedGifImage
+              className="message-media-sticker-image"
+              src={readyImagePreview.sourceUrl}
+              stillSrc={mediaStillSourceUrl(readyImageDownload.source_ref)}
+              alt={media.filename}
+              title={media.filename}
+              width={readyImagePreview.width ?? media.width ?? undefined}
+              height={readyImagePreview.height ?? media.height ?? undefined}
+              byteSize={media.size}
+              onError={() => {
+                if (imageAttemptKey !== null) {
+                  setFailedImageAttemptKey(imageAttemptKey);
+                }
+              }}
+            />
+          ) : (
+            <img
+              className="message-media-sticker-image"
+              src={readyImagePreview.sourceUrl}
+              alt={media.filename}
+              title={media.filename}
+              width={readyImagePreview.width ?? media.width ?? undefined}
+              height={readyImagePreview.height ?? media.height ?? undefined}
+              loading="lazy"
+              onError={() => {
+                if (imageAttemptKey !== null) {
+                  setFailedImageAttemptKey(imageAttemptKey);
+                }
+              }}
+            />
+          )
         ) : (
           <ImageAttachmentPlaceholder
             filename={media.filename}
@@ -588,19 +607,36 @@ export function TimelineMediaAttachment({
                       action, and the attachment name stays in `alt` and in the
                       media details popover. A native filename popup would paint
                       over the styled bubble. */}
-                  <img
-                    className="message-media-image"
-                    src={readyImagePreview.sourceUrl}
-                    alt={media.filename}
-                    width={readyImagePreview.width ?? undefined}
-                    height={readyImagePreview.height ?? undefined}
-                    loading="lazy"
-                    onError={() => {
-                      if (imageAttemptKey !== null) {
-                        setFailedImageAttemptKey(imageAttemptKey);
-                      }
-                    }}
-                  />
+                  {isGifMimeType(readyImageMimeType) ? (
+                    <AnimatedGifImage
+                      className="message-media-image"
+                      src={readyImagePreview.sourceUrl}
+                      stillSrc={mediaStillSourceUrl(readyImageDownload.source_ref)}
+                      alt={media.filename}
+                      width={readyImagePreview.width ?? media.width ?? undefined}
+                      height={readyImagePreview.height ?? media.height ?? undefined}
+                      byteSize={media.size}
+                      onError={() => {
+                        if (imageAttemptKey !== null) {
+                          setFailedImageAttemptKey(imageAttemptKey);
+                        }
+                      }}
+                    />
+                  ) : (
+                    <img
+                      className="message-media-image"
+                      src={readyImagePreview.sourceUrl}
+                      alt={media.filename}
+                      width={readyImagePreview.width ?? undefined}
+                      height={readyImagePreview.height ?? undefined}
+                      loading="lazy"
+                      onError={() => {
+                        if (imageAttemptKey !== null) {
+                          setFailedImageAttemptKey(imageAttemptKey);
+                        }
+                      }}
+                    />
+                  )}
                 </button>
               )}
             </Tooltip>

@@ -752,6 +752,11 @@ test("keyboard settings update composer send shortcut through Rust-owned command
 test("typography profile applies bundled font and emoji tokens from Rust snapshot", async ({
   page
 }) => {
+  // Raise Chromium's 250-entry Resource Timing buffer cap so fonts loaded after
+  // Vite's unbundled dev-server ESM graph are never dropped from resource entries.
+  await page.addInitScript(() => {
+    performance.setResourceTimingBufferSize(4096);
+  });
   await gotoReadyShell(page);
 
   await page.evaluate(() => {

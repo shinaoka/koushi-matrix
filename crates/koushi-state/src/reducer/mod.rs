@@ -21,6 +21,7 @@ mod basic_operation;
 mod contact_security;
 mod directory;
 mod e2ee;
+mod gif_picker;
 mod history_export;
 mod image_packs;
 mod invite_workflow;
@@ -685,6 +686,50 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
         } => image_packs::handle_thumbnail_requested(state, request_id, mxc_uri),
         AppAction::ImagePackThumbnailUpdated { mxc_uri, thumbnail } => {
             image_packs::handle_thumbnail_updated(state, mxc_uri, thumbnail)
+        }
+        AppAction::GifPickerApiKeyHydrated { configured } => {
+            gif_picker::handle_api_key_hydrated(state, configured)
+        }
+        AppAction::GifPickerApiKeyMutationRequested { request_id, saving } => {
+            gif_picker::handle_api_key_mutation_requested(state, request_id, saving)
+        }
+        AppAction::GifPickerApiKeyMutationSucceeded {
+            request_id,
+            configured,
+        } => gif_picker::handle_api_key_mutation_succeeded(state, request_id, configured),
+        AppAction::GifPickerApiKeyMutationFailed {
+            request_id,
+            failure_kind,
+        } => gif_picker::handle_api_key_mutation_failed(state, request_id, failure_kind),
+        AppAction::GifPickerQueryRequested {
+            request_id,
+            query_kind,
+        } => gif_picker::handle_query_requested(state, request_id, query_kind),
+        AppAction::GifPickerQuerySucceeded {
+            request_id,
+            query_kind,
+            results,
+            has_more,
+            next_offset,
+        } => gif_picker::handle_query_succeeded(
+            state,
+            request_id,
+            query_kind,
+            results,
+            has_more,
+            next_offset,
+        ),
+        AppAction::GifPickerQueryFailed {
+            request_id,
+            query_kind,
+            failure_kind,
+        } => gif_picker::handle_query_failed(state, request_id, query_kind, failure_kind),
+        AppAction::GifPickerSearchReset => gif_picker::handle_search_reset(state),
+        AppAction::GifRemoteMediaRequested { url } => {
+            gif_picker::handle_remote_media_requested(state, url)
+        }
+        AppAction::GifRemoteMediaUpdated { url, media_state } => {
+            gif_picker::handle_remote_media_updated(state, url, media_state)
         }
         AppAction::AccountNotificationsLoaded {
             request_id,

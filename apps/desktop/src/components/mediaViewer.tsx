@@ -34,7 +34,8 @@ import { ViewerIconButton, arrowPagingStep } from "./viewerControls";
 import { onMenuKeyDown } from "./ContextMenuSurface";
 import { t } from "../i18n/messages";
 import { useImageDecodeSupport } from "../backend/imageDecodeSupport";
-import { mediaSourceUrl } from "../backend/linkMediaRuntime";
+import { mediaSourceUrl, mediaStillSourceUrl } from "../backend/linkMediaRuntime";
+import { AnimatedGifImage, isGifMimeType } from "./AnimatedGifImage";
 import type { MediaSaveNameFacts } from "../backend/linkMediaPort";
 import { ImageAttachmentPlaceholder } from "./timeline/ImageAttachmentPlaceholder";
 import {
@@ -722,21 +723,43 @@ export function MediaViewer({
               playsInline
             />
           ) : canShowImage && sourceUrl ? (
-            <img
-              ref={imageRef}
-              className="media-viewer-image"
-              src={sourceUrl}
-              alt={label}
-              draggable={false}
-              onError={() => {
-                if (imageAttemptKey !== null) {
-                  setFailedImageAttemptKey(imageAttemptKey);
+            isGifMimeType(readyMimeType) ? (
+              <AnimatedGifImage
+                ref={imageRef}
+                className="media-viewer-image"
+                src={sourceUrl}
+                stillSrc={
+                  download?.kind === "ready" ? mediaStillSourceUrl(download.source_ref) : null
                 }
-              }}
-              style={{
-                transform: `translate(${pan.x + swipeX}px, ${pan.y}px) scale(${zoom})`
-              }}
-            />
+                alt={label}
+                alwaysVisible
+                draggable={false}
+                onError={() => {
+                  if (imageAttemptKey !== null) {
+                    setFailedImageAttemptKey(imageAttemptKey);
+                  }
+                }}
+                style={{
+                  transform: `translate(${pan.x + swipeX}px, ${pan.y}px) scale(${zoom})`
+                }}
+              />
+            ) : (
+              <img
+                ref={imageRef}
+                className="media-viewer-image"
+                src={sourceUrl}
+                alt={label}
+                draggable={false}
+                onError={() => {
+                  if (imageAttemptKey !== null) {
+                    setFailedImageAttemptKey(imageAttemptKey);
+                  }
+                }}
+                style={{
+                  transform: `translate(${pan.x + swipeX}px, ${pan.y}px) scale(${zoom})`
+                }}
+              />
+            )
           ) : showImageFallback && download?.kind === "ready" ? (
             <ImageAttachmentPlaceholder
               className="media-viewer-image-placeholder"

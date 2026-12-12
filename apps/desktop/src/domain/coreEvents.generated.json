@@ -868,7 +868,7 @@
           },
           "session_epoch": 42
         },
-        "schema_version": 16
+        "schema_version": 17
       }
     },
     "generation": 1,
@@ -1911,6 +1911,13 @@
             "mentions_room": false,
             "message_kind": "text",
             "reactions": [],
+            "remote_gifs": [
+              {
+                "provider": "giphy",
+                "standalone": false,
+                "url": "https://media.giphy.com/media/fixture123/giphy.gif"
+              }
+            ],
             "sender": "@u:example.test",
             "sender_label": null,
             "spoiler_spans": [],

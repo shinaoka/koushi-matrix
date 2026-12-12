@@ -420,6 +420,7 @@ pub(super) enum TimelineActorMessage {
         unencrypted_global_enabled: bool,
         encrypted_global_enabled: bool,
         room_enabled: Option<bool>,
+        gif_picker: koushi_state::GifPickerSettings,
     },
     /// Internal: send completed (from send queue monitor task).
     SendQueueUpdate(RoomSendQueueUpdate),
@@ -3555,11 +3556,13 @@ impl TimelineActor {
                 unencrypted_global_enabled,
                 encrypted_global_enabled,
                 room_enabled,
+                gif_picker,
             } => {
                 Box::pin(self.handle_link_preview_policy_changed(
                     unencrypted_global_enabled,
                     encrypted_global_enabled,
                     room_enabled,
+                    gif_picker,
                 ))
                 .await;
             }

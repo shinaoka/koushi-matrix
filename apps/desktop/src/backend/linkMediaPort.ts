@@ -81,10 +81,28 @@ export function renderableMediaDownloadSourceUrl(
   return `${protocolBase}download/${token}/${match[1]}/${match[2]}${size}`;
 }
 
+/**
+ * Build a `koushi-media` URL that asks Rust to serve only the static first
+ * frame of a cached GIF for reduced-motion or offscreen pausing (#2202).
+ */
+export function renderableMediaDownloadStillSourceUrl(
+  sourceRef: string,
+  protocolBase: string
+): string | null {
+  const match = DOWNLOAD_SOURCE_REF.exec(sourceRef);
+  if (!match) {
+    return null;
+  }
+  const size = match[3] ? `/${match[3]}` : "";
+  return `${protocolBase}download/gif-still/${match[1]}/${match[2]}${size}`;
+}
+
 export interface LinkMediaPort {
   openHttpUrl(url: string): Promise<void>;
   mediaSourceUrl(sourceRef: string, mimeType?: string | null): string;
+  mediaStillSourceUrl(sourceRef: string): string | null;
   renderableThumbnailSourceUrl(sourceRef: string): string | null;
+  renderableThumbnailStillSourceUrl(sourceRef: string): string | null;
   renderableMediaDownloadSourceUrl(
     sourceRef: string,
     mimeType: string | null | undefined

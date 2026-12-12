@@ -3041,6 +3041,7 @@ pub(super) fn projection_timeline_item(event_id: &str, is_redacted: bool) -> Tim
         media: None,
         poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,

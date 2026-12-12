@@ -142,7 +142,13 @@ describe("DesktopApi command contract", () => {
         // #50: MSC3381 polls.
         "startPoll",
         "castPollVote",
-        "endPoll"
+        "endPoll",
+        // #2202: opt-in GIF picker and remote GIF media fetch.
+        "setGifProviderApiKey",
+        "clearGifProviderApiKey",
+        "queryGifPicker",
+        "fetchRemoteGifMedia",
+        "resetGifPickerSearch"
       )
       .sort();
     expect(new Set(current).size).toBe(current.length);

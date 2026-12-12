@@ -721,7 +721,11 @@ pub(crate) fn app_data_dir() -> Result<PathBuf, String> {
 fn renderable_thumbnail_protocol_response(
     request: tauri::http::Request<Vec<u8>>,
 ) -> tauri::http::Response<Vec<u8>> {
-    let source_ref = request.uri().path().strip_prefix('/').unwrap_or_default();
+    let raw_ref = request.uri().path().strip_prefix('/').unwrap_or_default();
+    let (is_gif_still, source_ref) = match raw_ref.strip_prefix("gif-still/") {
+        Some(inner) => (true, inner),
+        None => (false, raw_ref),
+    };
     let Some(content) = lookup_renderable_thumbnail(source_ref) else {
         return tauri::http::Response::builder()
             .status(tauri::http::StatusCode::NOT_FOUND)
@@ -730,21 +734,35 @@ fn renderable_thumbnail_protocol_response(
             .body(Vec::new())
             .expect("thumbnail 404 response");
     };
-
-    tauri::http::Response::builder()
-        .status(tauri::http::StatusCode::OK)
-        .header(
-            tauri::http::header::CONTENT_TYPE,
+    let (mime_type, body) = if is_gif_still {
+        let Some(first_frame) = koushi_core::gif_provider::extract_gif_first_frame(&content.bytes)
+        else {
+            return tauri::http::Response::builder()
+                .status(tauri::http::StatusCode::UNSUPPORTED_MEDIA_TYPE)
+                .header(tauri::http::header::CACHE_CONTROL, "no-store")
+                .header("X-Content-Type-Options", "nosniff")
+                .body(Vec::new())
+                .expect("thumbnail 415 response");
+        };
+        ("image/gif", first_frame)
+    } else {
+        (
             content
                 .mime_type
                 .as_deref()
                 .unwrap_or("application/octet-stream"),
+            content.bytes,
         )
-        // Decrypted avatar/link-preview bytes stay out of the WebView HTTP
-        // cache; the residual re-decode cost is measured and accepted (#1450).
+    };
+
+    tauri::http::Response::builder()
+        .status(tauri::http::StatusCode::OK)
+        .header(tauri::http::header::CONTENT_TYPE, mime_type)
+        // Decrypted avatar/link-preview/remote-GIF bytes stay out of the WebView
+        // HTTP cache; the residual re-decode cost is measured and accepted (#1450).
         .header(tauri::http::header::CACHE_CONTROL, "no-store")
         .header("X-Content-Type-Options", "nosniff")
-        .body(content.bytes)
+        .body(body)
         .expect("thumbnail response")
 }
 
@@ -1848,6 +1866,11 @@ pub fn run() {
             commands::settings::clear_notification_delivery_secret,
             commands::settings::preview_notification_delivery,
             commands::settings::test_notification_delivery,
+            commands::settings::set_gif_provider_api_key,
+            commands::settings::clear_gif_provider_api_key,
+            commands::settings::query_gif_picker,
+            commands::settings::fetch_remote_gif_media,
+            commands::settings::reset_gif_picker_search,
             commands::session_access_token::current_session_access_token,
             desktop_menu::set_native_editor_history_availability,
             desktop_menu::native_menu_label_keys,

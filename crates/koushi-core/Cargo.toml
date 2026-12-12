@@ -25,6 +25,7 @@ futures-util = "0.3"
 getrandom = "0.3"
 sha2 = "0.10"
 regex = "1"
+reqwest = { version = "0.13.1", default-features = false, features = ["json", "rustls"] }
 # CommonMark source ranges for mention links and HTML rendering for Markdown attachments.
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 matrix-sdk = { workspace = true }

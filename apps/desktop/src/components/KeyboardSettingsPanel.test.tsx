@@ -22,6 +22,7 @@ describe("KeyboardSettingsPanel", () => {
             keyboard: { composer_send_shortcut: "enter" },
             composer: { math_mode: true, recent_emojis: [] },
             quick_reactions: { reactions: null },
+            gif_picker: { enabled: false, provider: "giphy", rating: "pg" },
             notifications: {
               desktop_notifications: true,
               sound: true,
@@ -91,6 +92,7 @@ describe("KeyboardSettingsPanel", () => {
             keyboard: { composer_send_shortcut: "modEnter" },
             composer: { math_mode: true, recent_emojis: [] },
             quick_reactions: { reactions: null },
+            gif_picker: { enabled: false, provider: "giphy", rating: "pg" },
             notifications: {
               desktop_notifications: true,
               sound: true,

@@ -2162,10 +2162,12 @@ impl TimelineManagerActor {
                 unencrypted_global_enabled,
                 encrypted_global_enabled,
                 room_overrides,
+                gif_picker,
             } => {
                 self.link_preview_policy.unencrypted_global_enabled = unencrypted_global_enabled;
                 self.link_preview_policy.encrypted_global_enabled = encrypted_global_enabled;
                 self.link_preview_policy.room_overrides = room_overrides;
+                self.link_preview_policy.gif_picker = gif_picker;
                 for (key, handle) in &self.timelines {
                     let room_enabled = self
                         .link_preview_policy
@@ -2176,6 +2178,7 @@ impl TimelineManagerActor {
                         unencrypted_global_enabled,
                         encrypted_global_enabled,
                         room_enabled,
+                        gif_picker,
                     }))
                     .await;
                 }

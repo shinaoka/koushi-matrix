@@ -241,6 +241,7 @@ function snapshotForPanelMode(
             keyboard: { composer_send_shortcut: "enter" },
             composer: { math_mode: true, recent_emojis: [] },
             quick_reactions: { reactions: null },
+            gif_picker: { enabled: false, provider: "giphy", rating: "pg" },
             notifications: {
               desktop_notifications: true,
               sound: true,
@@ -362,6 +363,12 @@ function snapshotForPanelMode(
             default: { emoticon_sections: [], sticker_sections: [], mxc_lookup: {} },
             by_room: {}
           }
+        },
+        gif_picker: {
+          api_key_configured: false,
+          key_mutation: { kind: "idle" },
+          search: { kind: "idle" },
+          media_cache: {}
         },
         notification_delivery: { sinks: [], presets: [] },
         contact_security: { user_id: null, load: { kind: "idle" }, summary: null, verification_busy: false },

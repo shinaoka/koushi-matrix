@@ -87,7 +87,12 @@ impl CoreCommand {
                 | AppCommand::StartNativeAttentionDispatch { request_id, .. }
                 | AppCommand::SettleNativeAttentionDispatch { request_id, .. }
                 | AppCommand::UpdateJapaneseCatalogProfile { request_id, .. }
-                | AppCommand::SelectRoomListFilter { request_id, .. },
+                | AppCommand::SelectRoomListFilter { request_id, .. }
+                | AppCommand::SetGifProviderApiKey { request_id, .. }
+                | AppCommand::ClearGifProviderApiKey { request_id, .. }
+                | AppCommand::QueryGifPicker { request_id, .. }
+                | AppCommand::FetchRemoteGifMedia { request_id, .. }
+                | AppCommand::ResetGifPickerSearch { request_id },
             ) => *request_id,
             Self::Account(command) => match command {
                 AccountCommand::LoginPassword { request_id, .. }

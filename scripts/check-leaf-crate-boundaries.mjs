@@ -60,6 +60,7 @@ export const testkitTargets = [
 
 export const coreLocalIntegrationTargets = [
   "emoji_picker_size.rs",
+  "gif_picker.rs",
   "link_preview.rs",
   "local_upload.rs",
   "media_save.rs",

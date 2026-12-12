@@ -142,6 +142,15 @@ export const HEADLESS_LOCAL_QA_SCENARIO_TOKENS = Object.freeze({
     "poll_undisclosed=ok",
     "polls=ok"
   ]),
+  gif_picker: Object.freeze([
+    "gif_default_off=ok",
+    "gif_key_configured=ok",
+    "gif_provider_query=ok",
+    "gif_remote_media_fetch=ok",
+    "gif_send_provider_url=ok",
+    "gif_upload_animated=ok",
+    "gif_picker=ok"
+  ]),
   notification_delivery: Object.freeze([
     "notification_delivery_file_credential_store=ok",
     "notification_delivery_unfocused=ok",

@@ -25,6 +25,7 @@ mod direct_message_classification;
 pub mod direct_operations;
 mod event_projection;
 pub mod executor;
+pub mod gif_provider;
 pub mod link_preview;
 mod live_catchup;
 mod live_tail_freshness;

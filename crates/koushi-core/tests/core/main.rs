@@ -1,4 +1,5 @@
 mod emoji_picker_size;
+mod gif_picker;
 mod link_preview;
 mod local_upload;
 mod media_save;

@@ -54,6 +54,7 @@ pub struct LinkPreviewContext {
     pub hidden_event_ids: BTreeSet<String>,
     pub cache: HashMap<String, LinkPreview>,
     pub room_overrides: BTreeMap<String, bool>,
+    pub gif_picker: koushi_state::GifPickerSettings,
 }
 
 impl Default for LinkPreviewContext {
@@ -66,6 +67,7 @@ impl Default for LinkPreviewContext {
             hidden_event_ids: BTreeSet::new(),
             cache: HashMap::new(),
             room_overrides: BTreeMap::new(),
+            gif_picker: koushi_state::GifPickerSettings::default(),
         }
     }
 }
@@ -81,6 +83,7 @@ impl LinkPreviewContext {
             hidden_event_ids: BTreeSet::new(),
             cache: HashMap::new(),
             room_overrides: BTreeMap::new(),
+            gif_picker: values.gif_picker,
         }
     }
 
@@ -94,6 +97,7 @@ impl LinkPreviewContext {
             hidden_event_ids: self.hidden_event_ids.clone(),
             cache: self.cache.clone(),
             room_overrides: self.room_overrides.clone(),
+            gif_picker: self.gif_picker,
         }
     }
 
@@ -104,10 +108,12 @@ impl LinkPreviewContext {
         unencrypted_global_enabled: bool,
         encrypted_global_enabled: bool,
         room_enabled: Option<bool>,
+        gif_picker: koushi_state::GifPickerSettings,
     ) {
         self.unencrypted_global_enabled = unencrypted_global_enabled;
         self.encrypted_global_enabled = encrypted_global_enabled;
         self.room_enabled = room_enabled;
+        self.gif_picker = gif_picker;
     }
 }
 
@@ -124,6 +130,7 @@ impl fmt::Debug for LinkPreviewContext {
             .field("room_override_count", &self.room_overrides.len())
             .field("hidden_event_ids_count", &self.hidden_event_ids.len())
             .field("cache_entry_count", &self.cache.len())
+            .field("gif_picker", &self.gif_picker)
             .finish()
     }
 }

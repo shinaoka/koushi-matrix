@@ -230,6 +230,45 @@ pub enum AppAction {
         mxc_uri: String,
         thumbnail: crate::state::AvatarThumbnailState,
     },
+    GifPickerApiKeyHydrated {
+        configured: bool,
+    },
+    GifPickerApiKeyMutationRequested {
+        request_id: u64,
+        saving: bool,
+    },
+    GifPickerApiKeyMutationSucceeded {
+        request_id: u64,
+        configured: bool,
+    },
+    GifPickerApiKeyMutationFailed {
+        request_id: u64,
+        failure_kind: crate::state::GifPickerFailureKind,
+    },
+    GifPickerQueryRequested {
+        request_id: u64,
+        query_kind: crate::state::GifQueryKind,
+    },
+    GifPickerQuerySucceeded {
+        request_id: u64,
+        query_kind: crate::state::GifQueryKind,
+        results: Vec<crate::state::GifSearchResult>,
+        has_more: bool,
+        next_offset: u32,
+    },
+    GifPickerQueryFailed {
+        request_id: u64,
+        query_kind: crate::state::GifQueryKind,
+        failure_kind: crate::state::GifPickerFailureKind,
+    },
+    GifPickerSearchReset,
+    GifRemoteMediaRequested {
+        url: String,
+    },
+    GifRemoteMediaUpdated {
+        url: String,
+        media_state: crate::state::GifRemoteMediaState,
+    },
     AccountNotificationsLoaded {
         request_id: u64,
         snapshot: crate::state::AccountNotificationsSnapshot,
@@ -2667,6 +2706,73 @@ impl fmt::Debug for AppAction {
                 .debug_struct("ImagePackThumbnailUpdated")
                 .field("mxc_uri", &"MxcUri(..)")
                 .field("thumbnail", thumbnail)
+                .finish(),
+            Self::GifPickerApiKeyHydrated { configured } => formatter
+                .debug_struct("GifPickerApiKeyHydrated")
+                .field("configured", configured)
+                .finish(),
+            Self::GifPickerApiKeyMutationRequested { request_id, saving } => formatter
+                .debug_struct("GifPickerApiKeyMutationRequested")
+                .field("request_id", request_id)
+                .field("saving", saving)
+                .finish(),
+            Self::GifPickerApiKeyMutationSucceeded {
+                request_id,
+                configured,
+            } => formatter
+                .debug_struct("GifPickerApiKeyMutationSucceeded")
+                .field("request_id", request_id)
+                .field("configured", configured)
+                .finish(),
+            Self::GifPickerApiKeyMutationFailed {
+                request_id,
+                failure_kind,
+            } => formatter
+                .debug_struct("GifPickerApiKeyMutationFailed")
+                .field("request_id", request_id)
+                .field("failure_kind", failure_kind)
+                .finish(),
+            Self::GifPickerQueryRequested {
+                request_id,
+                query_kind,
+            } => formatter
+                .debug_struct("GifPickerQueryRequested")
+                .field("request_id", request_id)
+                .field("query_kind", query_kind)
+                .finish(),
+            Self::GifPickerQuerySucceeded {
+                request_id,
+                query_kind,
+                results,
+                has_more,
+                next_offset,
+            } => formatter
+                .debug_struct("GifPickerQuerySucceeded")
+                .field("request_id", request_id)
+                .field("query_kind", query_kind)
+                .field("result_count", &results.len())
+                .field("has_more", has_more)
+                .field("next_offset", next_offset)
+                .finish(),
+            Self::GifPickerQueryFailed {
+                request_id,
+                query_kind,
+                failure_kind,
+            } => formatter
+                .debug_struct("GifPickerQueryFailed")
+                .field("request_id", request_id)
+                .field("query_kind", query_kind)
+                .field("failure_kind", failure_kind)
+                .finish(),
+            Self::GifPickerSearchReset => formatter.write_str("GifPickerSearchReset"),
+            Self::GifRemoteMediaRequested { .. } => formatter
+                .debug_struct("GifRemoteMediaRequested")
+                .field("url", &"GifUrl(..)")
+                .finish(),
+            Self::GifRemoteMediaUpdated { media_state, .. } => formatter
+                .debug_struct("GifRemoteMediaUpdated")
+                .field("url", &"GifUrl(..)")
+                .field("media_state", media_state)
                 .finish(),
             _ => formatter.write_str("AppAction(..)"),
         }

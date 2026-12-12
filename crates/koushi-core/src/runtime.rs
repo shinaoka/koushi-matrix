@@ -12,6 +12,7 @@ mod avatar_diagnostics;
 mod composer;
 mod connection;
 mod deferred_dispatch;
+mod gif_picker;
 mod navigation;
 mod notification_delivery;
 mod profile_display_diagnostics;
@@ -949,6 +950,7 @@ impl CoreRuntime {
         let view_scopes = crate::view_scope_lifecycle::ViewScopeRegistry::default();
         let (notification_delivery_outcome_tx, notification_delivery_outcome_rx) =
             mpsc::channel(notification_delivery::MAX_INFLIGHT_NOTIFICATION_DELIVERY_SENDS);
+        let (gif_picker_outcome_tx, gif_picker_outcome_rx) = mpsc::unbounded_channel();
         // Each lane arms its dwell from its own destination's timing on its first observation,
         // so the channel itself starts empty, with a fresh idempotency nonce for this run.
         let notification_delivery =
@@ -1013,6 +1015,9 @@ impl CoreRuntime {
             notification_delivery_sends: Vec::new(),
             notification_delivery_outcome_tx,
             notification_delivery_outcome_rx,
+            gif_picker_tasks: Vec::new(),
+            gif_picker_outcome_tx,
+            gif_picker_outcome_rx,
         };
         let view_lifetime = crate::view_scope_lifecycle::ViewRuntimeLifetime(view_scopes.clone());
         let (actor_completion_tx, actor_completion_rx) = watch::channel(None);
@@ -1594,6 +1599,10 @@ struct AppActor {
         mpsc::Sender<notification_delivery::NotificationDeliverySendResult>,
     notification_delivery_outcome_rx:
         mpsc::Receiver<notification_delivery::NotificationDeliverySendResult>,
+    /// #2202: retained async tasks for GIF provider queries and remote GIF fetches.
+    gif_picker_tasks: Vec<AbortOnDrop<()>>,
+    gif_picker_outcome_tx: mpsc::UnboundedSender<gif_picker::GifPickerAsyncOutcome>,
+    gif_picker_outcome_rx: mpsc::UnboundedReceiver<gif_picker::GifPickerAsyncOutcome>,
 }
 
 #[derive(Clone, Copy)]
@@ -1778,6 +1787,9 @@ impl AppActor {
     }
 
     async fn run(mut self) -> Result<(), CoreShutdownError> {
+        if self.state.settings.values.gif_picker.enabled {
+            self.spawn_gif_provider_key_hydration();
+        }
         loop {
             // #1427: the attention projection this iteration sees is the one the previous one
             // published, so the delivery channel observes the same rooms the badge and the unread
@@ -1843,8 +1855,15 @@ impl AppActor {
                         }
                     }
                 }
+                Some(gif_outcome) = self.gif_picker_outcome_rx.recv() => {
+                    let before_state = self.snapshot_tx.borrow().state.clone();
+                    if Box::pin(self.handle_gif_picker_async_outcome(gif_outcome)).await {
+                        self.publish_state_change(&before_state);
+                    }
+                }
                 settings_changed = receive_app_settings_update(&mut self.settings_updates) => {
                     if let Some(values) = settings_changed {
+                        let prev_gif_picker = self.state.settings.values.gif_picker;
                         self.account_actor
                             .set_search_crawler_speed(values.search_crawler_speed);
                         let before_state = self.state.clone();
@@ -1852,6 +1871,12 @@ impl AppActor {
                             .reduce_app_action(AppAction::AppSettingsSynchronized { values })
                             .await;
                         self.handle_ui_event_effects(&effects).await;
+                        if self.state.settings.values.gif_picker != prev_gif_picker {
+                            self.dispatch_settings_policy();
+                            if self.state.settings.values.gif_picker.enabled {
+                                self.spawn_gif_provider_key_hydration();
+                            }
+                        }
                         if self.state != before_state {
                             self.publish_state_change(&before_state);
                         }
@@ -4727,6 +4752,7 @@ impl AppActor {
                                     });
                                     return false;
                                 }
+                                let prev_gif_picker = self.state.settings.values.gif_picker;
                                 let effects = Box::pin(self.reduce_app_action(
                                     AppAction::SettingsUpdateRequested {
                                         request_id: request_id.sequence,
@@ -4735,6 +4761,12 @@ impl AppActor {
                                 ))
                                 .await;
                                 Box::pin(self.handle_app_effects(request_id, effects)).await;
+                                if self.state.settings.values.gif_picker != prev_gif_picker {
+                                    self.dispatch_settings_policy();
+                                    if self.state.settings.values.gif_picker.enabled {
+                                        self.spawn_gif_provider_key_hydration();
+                                    }
+                                }
                                 true
                             })
                             .await
@@ -4820,6 +4852,43 @@ impl AppActor {
                                 false
                             })
                             .await
+                        }
+                        AppCommand::SetGifProviderApiKey {
+                            request_id,
+                            provider,
+                            api_key,
+                        } => {
+                            Box::pin(
+                                self.handle_set_gif_provider_api_key(request_id, provider, api_key),
+                            )
+                            .await
+                        }
+                        AppCommand::ClearGifProviderApiKey {
+                            request_id,
+                            provider,
+                        } => {
+                            Box::pin(self.handle_clear_gif_provider_api_key(request_id, provider))
+                                .await
+                        }
+                        AppCommand::QueryGifPicker {
+                            request_id,
+                            kind,
+                            query,
+                            offset,
+                            limit,
+                        } => {
+                            Box::pin(
+                                self.handle_query_gif_picker(
+                                    request_id, kind, query, offset, limit,
+                                ),
+                            )
+                            .await
+                        }
+                        AppCommand::FetchRemoteGifMedia { request_id, url } => {
+                            Box::pin(self.handle_fetch_remote_gif_media(request_id, url)).await
+                        }
+                        AppCommand::ResetGifPickerSearch { .. } => {
+                            Box::pin(self.handle_reset_gif_picker_search()).await
                         }
                         AppCommand::ImportLegacySettings {
                             request_id,

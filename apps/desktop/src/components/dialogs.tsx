@@ -20,6 +20,7 @@ import {
   X
 } from "lucide-react";
 import { type MessageId, t, tCount } from "../i18n/messages";
+import { AnimatedGifImage, isGifMimeType } from "./AnimatedGifImage";
 import { uiNumberFormat } from "../domain/intlFormatCache";
 import type {
   CreateRoomVisibility,
@@ -1782,56 +1783,63 @@ function UploadOutputToolbar({
       variant.resize === selected.resize && variant.format_choice === selected.format
   );
   const recompressing = preparation.pending != null && prepared === undefined;
+  const isGif = isGifMimeType(item.mime_type);
   return (
     <div className="upload-output-toolbar">
-      <div
-        className="upload-output-group"
-        role="radiogroup"
-        aria-label={t("upload.resizeChoice")}
-      >
-        <span className="upload-output-group-label">{t("upload.resizeChoice")}</span>
-        {UPLOAD_RESIZE_OPTIONS.map((option) => (
-          <button
-            className="upload-output-option"
-            type="button"
-            key={option.value}
-            role="radio"
-            aria-checked={selected.resize === option.value}
-            onClick={() =>
-              void onSelectOutput(item.staged_id, {
-                resize: option.value,
-                format: selected.format
-              })
-            }
+      {isGif ? (
+        <span className="upload-output-group-label">{t("upload.gifAnimationPreserved")}</span>
+      ) : (
+        <>
+          <div
+            className="upload-output-group"
+            role="radiogroup"
+            aria-label={t("upload.resizeChoice")}
           >
-            {t(option.labelId)}
-          </button>
-        ))}
-      </div>
-      <div
-        className="upload-output-group"
-        role="radiogroup"
-        aria-label={t("upload.formatChoice")}
-      >
-        <span className="upload-output-group-label">{t("upload.formatChoice")}</span>
-        {UPLOAD_FORMAT_OPTIONS.map((option) => (
-          <button
-            className="upload-output-option"
-            type="button"
-            key={option.value}
-            role="radio"
-            aria-checked={selected.format === option.value}
-            onClick={() =>
-              void onSelectOutput(item.staged_id, {
-                resize: selected.resize,
-                format: option.value
-              })
-            }
+            <span className="upload-output-group-label">{t("upload.resizeChoice")}</span>
+            {UPLOAD_RESIZE_OPTIONS.map((option) => (
+              <button
+                className="upload-output-option"
+                type="button"
+                key={option.value}
+                role="radio"
+                aria-checked={selected.resize === option.value}
+                onClick={() =>
+                  void onSelectOutput(item.staged_id, {
+                    resize: option.value,
+                    format: selected.format
+                  })
+                }
+              >
+                {t(option.labelId)}
+              </button>
+            ))}
+          </div>
+          <div
+            className="upload-output-group"
+            role="radiogroup"
+            aria-label={t("upload.formatChoice")}
           >
-            {t(option.labelId)}
-          </button>
-        ))}
-      </div>
+            <span className="upload-output-group-label">{t("upload.formatChoice")}</span>
+            {UPLOAD_FORMAT_OPTIONS.map((option) => (
+              <button
+                className="upload-output-option"
+                type="button"
+                key={option.value}
+                role="radio"
+                aria-checked={selected.format === option.value}
+                onClick={() =>
+                  void onSelectOutput(item.staged_id, {
+                    resize: selected.resize,
+                    format: option.value
+                  })
+                }
+              >
+                {t(option.labelId)}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
       <div
         className="upload-output-summary"
         role="status"
@@ -1958,7 +1966,15 @@ function PreparedUploadPreview({
                 onClick={() => setActualSizeOpen(true)}
                 {...tooltipProps}
               >
-                <img className="upload-staging-preview" src={previewUrl} alt={t("upload.previewAlt")} />
+                {isGifMimeType(item.mime_type) ? (
+                  <AnimatedGifImage
+                    className="upload-staging-preview"
+                    src={previewUrl}
+                    alt={t("upload.previewAlt")}
+                  />
+                ) : (
+                  <img className="upload-staging-preview" src={previewUrl} alt={t("upload.previewAlt")} />
+                )}
               </button>
             )}
           </Tooltip>

@@ -499,3 +499,48 @@ fn refuses_an_oversized_media_file_by_size_before_reading_it() {
     );
     drop(temp);
 }
+
+#[test]
+fn serves_static_first_frame_for_gif_still_token_and_rejects_non_gif() {
+    #[rustfmt::skip]
+    let animated_gif: &[u8] = &[
+        b'G', b'I', b'F', b'8', b'9', b'a',
+        2, 0, 2, 0, 0x80, 0x00, 0x00,
+        0xff, 0x00, 0x00, 0x00, 0x00, 0xff,
+        0x21, 0xff, 0x0b,
+        b'N', b'E', b'T', b'S', b'C', b'A', b'P', b'E', b'2', b'.', b'0',
+        0x03, 0x01, 0x00, 0x00, 0x00,
+        0x21, 0xf9, 0x04, 0x04, 0x0a, 0x00, 0x00, 0x00,
+        0x2c, 0x00, 0x00, 0x00, 0x00, 2, 0, 2, 0, 0x00,
+        0x02, 0x02, 0x44, 0x01, 0x00,
+        0x21, 0xf9, 0x04, 0x04, 0x0a, 0x00, 0x00, 0x00,
+        0x2c, 0x00, 0x00, 0x00, 0x00, 2, 0, 2, 0, 0x00,
+        0x02, 0x02, 0x4c, 0x01, 0x00,
+        0x3b,
+    ];
+    let (temp, root) = cache_with_file("6543210987654321.bin", animated_gif);
+    let response = protocol_response(
+        &request("/download/gif-still/1234567890123456/6543210987654321"),
+        std::slice::from_ref(&root),
+    );
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(tauri::http::header::CONTENT_TYPE),
+        Some(&"image/gif".parse().expect("header value"))
+    );
+    assert!(response.body().starts_with(b"GIF89a"));
+    assert!(
+        !koushi_core::gif_provider::is_animated_gif(response.body()),
+        "gif-still response must be a single static frame"
+    );
+    drop(temp);
+
+    let (temp_png, root_png) = cache_with_file("6543210987654321.bin", b"\x89PNG\r\n\x1a\nrest");
+    let rejected = protocol_response(
+        &request("/download/gif-still/1234567890123456/6543210987654321"),
+        std::slice::from_ref(&root_png),
+    );
+    assert_eq!(rejected.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert!(rejected.body().is_empty());
+    drop(temp_png);
+}

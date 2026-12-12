@@ -350,6 +350,12 @@ function readySnapshot(
               by_room: {}
             }
           },
+          gif_picker: {
+            api_key_configured: false,
+            key_mutation: { kind: "idle" },
+            search: { kind: "idle" },
+            media_cache: {}
+          },
           notification_delivery: { sinks: [], presets: defaultNotificationDeliveryPresets() },
           contact_security: { user_id: null, load: { kind: "idle" }, summary: null, verification_busy: false },
           sender_device_advisories: { rooms: {} },
@@ -406,6 +412,7 @@ function defaultSettingsState(): DesktopSnapshot["state"]["domain"]["settings"] 
       keyboard: { composer_send_shortcut: "enter" },
       composer: { math_mode: true, recent_emojis: [] },
       quick_reactions: { reactions: null },
+      gif_picker: { enabled: false, provider: "giphy", rating: "pg" },
       notifications: {
         desktop_notifications: true,
         sound: true,
@@ -580,6 +587,7 @@ function applySettingsPatch(
     keyboard: patch.keyboard ?? values.keyboard,
     composer: patch.composer ?? values.composer,
     quick_reactions: patch.quick_reactions ?? values.quick_reactions,
+    gif_picker: patch.gif_picker ?? values.gif_picker,
     notifications: patch.notifications ?? values.notifications,
     delivery: patch.delivery ?? values.delivery,
     display: patch.display ?? values.display,
@@ -2153,7 +2161,14 @@ mock.setCommandResponse("update_settings", ({ patch }: { patch: SettingsPatch })
         },
         locale_profile: resolveLocaleDisplayProfile(values.locale),
         typography_profile: resolveTypographyDisplayProfile(values.typography),
-        quick_reactions_profile: resolveQuickReactionsProfile(values)
+        quick_reactions_profile: resolveQuickReactionsProfile(values),
+        gif_picker: values.gif_picker.enabled
+          ? currentSnapshot.state.domain.gif_picker
+          : {
+              ...currentSnapshot.state.domain.gif_picker,
+              search: { kind: "idle" },
+              media_cache: {}
+            }
       }
     }
   });
@@ -4051,6 +4066,152 @@ mock.setCommandResponse("export_image_pack", () => currentSnapshot);
 mock.setCommandResponse("download_image_pack_thumbnail", () => currentSnapshot);
 mock.setCommandResponse("resolve_composer_shortcodes", () => []);
 mock.setCommandResponse("send_sticker", () => currentSnapshot);
+let harnessGifRequestSeq = 1;
+const HARNESS_GIF_CATALOG = [
+  {
+    id: "harness-gif-1",
+    title: "Synthetic Celebration",
+    preview_url: "https://media.giphy.com/media/harness1/200w.gif",
+    media_url: "https://media.giphy.com/media/harness1/giphy.gif",
+    width: 320,
+    height: 240,
+    preview_width: 200,
+    preview_height: 150
+  },
+  {
+    id: "harness-gif-2",
+    title: "Synthetic Wave",
+    preview_url: "https://media.giphy.com/media/harness2/200w.gif",
+    media_url: "https://media.giphy.com/media/harness2/giphy.gif",
+    width: 280,
+    height: 200,
+    preview_width: 200,
+    preview_height: 142
+  }
+];
+const HARNESS_ANIMATED_GIF_DATA_URL =
+  "data:image/gif;base64,R0lGODlhAgACAIAHAP8AAAD/ACH5BAkKAAEALAAAAAACAAIAAgIElI+pBwA7";
+mock.setCommandResponse("set_gif_provider_api_key", ({ apiKey }: { apiKey: string }) => {
+  const valid = apiKey.trim().length > 0;
+  return setCurrentSnapshot({
+    ...currentSnapshot,
+    state: {
+      ...currentSnapshot.state,
+      domain: {
+        ...currentSnapshot.state.domain,
+        gif_picker: {
+          ...currentSnapshot.state.domain.gif_picker,
+          api_key_configured: valid ? true : currentSnapshot.state.domain.gif_picker.api_key_configured,
+          key_mutation: valid ? { kind: "idle" } : { kind: "failed", failure_kind: "invalid_secret" }
+        }
+      }
+    }
+  });
+});
+mock.setCommandResponse("clear_gif_provider_api_key", () =>
+  setCurrentSnapshot({
+    ...currentSnapshot,
+    state: {
+      ...currentSnapshot.state,
+      domain: {
+        ...currentSnapshot.state.domain,
+        gif_picker: {
+          ...currentSnapshot.state.domain.gif_picker,
+          api_key_configured: false,
+          key_mutation: { kind: "idle" },
+          search: { kind: "idle" }
+        }
+      }
+    }
+  })
+);
+mock.setCommandResponse(
+  "query_gif_picker",
+  ({ kind, query }: { kind: "trending" | "search"; query: string }) => {
+    const reqId = harnessGifRequestSeq++;
+    const gp = currentSnapshot.state.domain.gif_picker;
+    const enabled = currentSnapshot.state.domain.settings.values.gif_picker.enabled;
+    let search: DesktopSnapshot["state"]["domain"]["gif_picker"]["search"];
+    if (!enabled) {
+      search = { kind: "failed", request_id: reqId, query_kind: kind, failure_kind: "disabled" };
+    } else if (!gp.api_key_configured) {
+      search = { kind: "failed", request_id: reqId, query_kind: kind, failure_kind: "missing_api_key" };
+    } else if (query.trim().toLowerCase() === "__offline__") {
+      search = { kind: "failed", request_id: reqId, query_kind: kind, failure_kind: "offline_or_unreachable" };
+    } else {
+      const term = query.trim().toLowerCase();
+      const filtered =
+        kind === "search" && term
+          ? HARNESS_GIF_CATALOG.filter((item) => item.title.toLowerCase().includes(term))
+          : HARNESS_GIF_CATALOG;
+      search = {
+        kind: "ready",
+        request_id: reqId,
+        query_kind: kind,
+        results: filtered,
+        has_more: false,
+        next_offset: filtered.length
+      };
+    }
+    return setCurrentSnapshot({
+      ...currentSnapshot,
+      state: {
+        ...currentSnapshot.state,
+        domain: {
+          ...currentSnapshot.state.domain,
+          gif_picker: {
+            ...gp,
+            search
+          }
+        }
+      }
+    });
+  }
+);
+mock.setCommandResponse("fetch_remote_gif_media", ({ url }: { url: string }) => {
+  const gp = currentSnapshot.state.domain.gif_picker;
+  const enabled = currentSnapshot.state.domain.settings.values.gif_picker.enabled;
+  const nextEntry: DesktopSnapshot["state"]["domain"]["gif_picker"]["media_cache"][string] = !enabled
+    ? { kind: "failed", failure_kind: "disabled" }
+    : {
+        kind: "ready",
+        source_ref: HARNESS_ANIMATED_GIF_DATA_URL,
+        width: 320,
+        height: 240,
+        byte_count: 1024
+      };
+  return setCurrentSnapshot({
+    ...currentSnapshot,
+    state: {
+      ...currentSnapshot.state,
+      domain: {
+        ...currentSnapshot.state.domain,
+        gif_picker: {
+          ...gp,
+          media_cache: {
+            ...gp.media_cache,
+            [url]: nextEntry
+          }
+        }
+      }
+    }
+  });
+});
+mock.setCommandResponse("reset_gif_picker_search", () =>
+  setCurrentSnapshot({
+    ...currentSnapshot,
+    state: {
+      ...currentSnapshot.state,
+      domain: {
+        ...currentSnapshot.state.domain,
+        gif_picker: {
+          ...currentSnapshot.state.domain.gif_picker,
+          search: { kind: "idle" }
+        }
+      }
+    }
+  })
+);
 mock.setCommandResponse("stage_upload_bytes", ({ target, items }: {
   target: ComposerTarget;
   items: StageUploadBytesRequestItem[];

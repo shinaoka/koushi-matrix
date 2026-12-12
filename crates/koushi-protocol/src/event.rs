@@ -31,8 +31,8 @@ pub use timeline::{
     TimelineMediaThumbnail, TimelineMegolmSessionReason, TimelineMessageActions,
     TimelineMessageKind, TimelineMessageSource, TimelineNavigationSnapshot, TimelineNoticeCategory,
     TimelineNoticeI18n, TimelineNoticeI18nKey, TimelinePendingSendTransaction,
-    TimelineReadStateSync, TimelineResyncReason, TimelineSendFailureReason, TimelineSendState,
-    TimelineSpoilerSpan, TimelineUnableToDecrypt, TimelineUnableToDecryptReason,
+    TimelineReadStateSync, TimelineRemoteGif, TimelineResyncReason, TimelineSendFailureReason,
+    TimelineSendState, TimelineSpoilerSpan, TimelineUnableToDecrypt, TimelineUnableToDecryptReason,
     TimelineUnreadPosition, TimelineViewportObservation,
 };
 
