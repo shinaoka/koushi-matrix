@@ -27,6 +27,29 @@ pub(super) async fn fresh_viewport_observation_for_qa(
     observation_from_replay(conn, key, cause, observation, deadline).await
 }
 
+/// #2374: a room draws a thread reply as its own row at its chronological
+/// position, and Core shows a live appended row only to a renderer that
+/// reported the room at the bottom (#1654). A headless participant that keeps
+/// a room resident reports it at the live end as the app's renderer does: the
+/// latest displayed row is the visible span.
+pub(super) fn live_end_observation(
+    _room_items: &[TimelineItem],
+) -> Result<TimelineViewportObservation, String> {
+    // RED (#2374 thread_summary): origin/main reports nothing for a resident
+    // room, so Core keeps its default, not-at-bottom observation.
+    Ok(TimelineViewportObservation::default())
+}
+
+/// #2374: the thread stage asserts the root's summary and the live reply row
+/// in one room window; a reader at the bottom sees both only when the root is
+/// the room's latest displayed row when the thread starts.
+pub(super) fn thread_root_is_latest_row(
+    _room_items: &[TimelineItem],
+    _root_event_id: &str,
+) -> Result<(), String> {
+    Ok(())
+}
+
 fn event_id(item: &TimelineItem) -> Option<&str> {
     if item.is_hidden {
         return None;
