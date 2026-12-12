@@ -113,6 +113,11 @@ pub(crate) struct NavigationProjectionDemand {
     /// build; any other subscribe for the key (a renderer recovery/replay) is
     /// an observer. Cleared whenever `focused` changes without a new owner.
     pub(crate) focused_owner: Option<RequestId>,
+    /// #1634: the room an event navigation is still opening (selected, not
+    /// yet settled). Foreground gap repair of that room's live timeline is
+    /// held until this clears, so the cache the focused build seeds from is
+    /// not back-filled under it while the build is in flight.
+    pub(crate) gap_repair_hold: Option<String>,
 }
 
 impl NavigationProjectionDemand {
@@ -194,6 +199,18 @@ impl NavigationProjectionIngress {
     #[cfg(test)]
     pub(crate) fn admit_focused(&self, focused: Option<TimelineKey>) {
         self.admit_focused_with_owner(focused, None);
+    }
+
+    /// #1634: publish the room an event navigation is opening (or `None`
+    /// once it settled). Wakes the manager only when the hold changes.
+    pub(crate) fn set_gap_repair_hold(&self, room_id: Option<String>) {
+        self.tx.send_if_modified(|demand| {
+            if demand.gap_repair_hold == room_id {
+                return false;
+            }
+            demand.gap_repair_hold = room_id;
+            true
+        });
     }
 
     /// #1465: replace the desired focused foreground together with the
