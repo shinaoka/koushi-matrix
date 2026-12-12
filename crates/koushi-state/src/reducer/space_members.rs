@@ -615,13 +615,16 @@ pub(crate) fn handle_invite_settled(
         return Vec::new();
     }
 
-    let entry = remove_entry(&mut state.space_members, &user_id).unwrap_or_else(|| {
-        fallback_entry(
-            &user_id,
-            SpaceMemberMembership::ChildRoomOnly,
-            &state.profile,
-        )
-    });
+    let target_membership = match &outcome {
+        SpaceMemberInviteOutcome::Invited
+        | SpaceMemberInviteOutcome::AlreadyInvited
+        | SpaceMemberInviteOutcome::Cancelled
+        | SpaceMemberInviteOutcome::NotInvited => SpaceMemberMembership::SpaceInvited,
+        SpaceMemberInviteOutcome::AlreadyJoined => SpaceMemberMembership::SpaceJoined,
+        SpaceMemberInviteOutcome::Failed(_) => SpaceMemberMembership::ChildRoomOnly,
+    };
+    let entry = remove_entry(&mut state.space_members, &user_id)
+        .unwrap_or_else(|| fallback_entry(&user_id, target_membership, &state.profile));
     match outcome {
         SpaceMemberInviteOutcome::Invited | SpaceMemberInviteOutcome::AlreadyInvited => {
             let mut entry = entry;
@@ -981,6 +984,8 @@ fn fallback_entry(
     membership: SpaceMemberMembership,
     profiles: &ProfileState,
 ) -> SpaceMemberEntry {
+    // Because `display_name` is `None`, `resolve_space_member_entry` resolves
+    // the label solely from `user_id` and `profiles`.
     resolve_space_member_entry(
         SpaceMemberEntry {
             user_id: user_id.to_owned(),

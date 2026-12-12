@@ -1,8 +1,8 @@
 use koushi_state::{
-    AppAction, AppState, OperationFailureKind, SessionInfo, SessionState, SpaceMemberEntry,
-    SpaceMemberInviteOutcome, SpaceMemberMembership, SpaceMembersOperationState,
-    SpaceMembersProjection, UserProfile, admit_space_member_cancellation,
-    admit_space_member_invite, admit_space_members_load, reduce,
+    AppAction, AppState, AvatarImage, AvatarThumbnailState, OperationFailureKind, SessionInfo,
+    SessionState, SpaceMemberEntry, SpaceMemberInviteOutcome, SpaceMemberMembership,
+    SpaceMembersOperationState, SpaceMembersProjection, UserProfile,
+    admit_space_member_cancellation, admit_space_member_invite, admit_space_members_load, reduce,
 };
 
 const SPACE_ID: &str = "!space:example.invalid";
@@ -1693,7 +1693,10 @@ fn failed_cancellation_fallback_uses_cached_profile_and_keeps_unknown_for_unusab
             display_label: "Frank Cached".to_owned(),
             original_display_label: "Frank Cached".to_owned(),
             mention_search_terms: Vec::new(),
-            avatar: None,
+            avatar: Some(AvatarImage {
+                mxc_uri: "mxc://example.invalid/cached".to_owned(),
+                thumbnail: AvatarThumbnailState::NotRequested,
+            }),
         },
     );
     aliased_state
@@ -1747,6 +1750,8 @@ fn failed_cancellation_fallback_uses_cached_profile_and_keeps_unknown_for_unusab
             profiles: Vec::new(),
         },
     );
+    assert!(aliased_state.space_members.space_invited.is_empty());
+    assert!(aliased_state.space_members.child_room_only.is_empty());
     reduce(
         &mut aliased_state,
         AppAction::SpaceMemberInviteCancellationSettled {
@@ -1764,6 +1769,12 @@ fn failed_cancellation_fallback_uses_cached_profile_and_keeps_unknown_for_unusab
     assert_eq!(
         aliased_state.space_members.space_invited[0].original_display_label,
         "Frank Cached"
+    );
+    assert_eq!(
+        aliased_state.space_members.space_invited[0]
+            .avatar_url
+            .as_deref(),
+        Some("mxc://example.invalid/cached")
     );
 
     let unusable_user_id = "@frank";
@@ -1815,6 +1826,8 @@ fn failed_cancellation_fallback_uses_cached_profile_and_keeps_unknown_for_unusab
             profiles: Vec::new(),
         },
     );
+    assert!(unusable_state.space_members.space_invited.is_empty());
+    assert!(unusable_state.space_members.child_room_only.is_empty());
     reduce(
         &mut unusable_state,
         AppAction::SpaceMemberInviteCancellationSettled {
