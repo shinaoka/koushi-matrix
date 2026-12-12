@@ -342,17 +342,43 @@ async fn thread_root_wait_follows_the_local_echo_to_the_synced_root() {
 async fn thread_root_wait_ignores_an_earlier_replay() {
     let mut earlier = cause();
     earlier.sequence -= 1;
-    let items = wait_root(vec![
-        room_initial(earlier, vec![room_row("$root:example.invalid")]),
-        room_initial(cause(), vec![room_row("$root:example.invalid")]),
-    ])
+    let mut source = ScriptedQaEventSource {
+        events: [
+            room_initial(
+                earlier,
+                vec![
+                    room_row("$root:example.invalid"),
+                    room_row("$newer:example.invalid"),
+                ],
+            ),
+            room_initial(cause(), vec![room_row("$root:example.invalid")]),
+        ]
+        .into(),
+    };
+    let items = wait_for_thread_root_latest_row(
+        &mut source,
+        &key(),
+        cause(),
+        "$root:example.invalid",
+        Duration::from_secs(1),
+        Duration::from_secs(1),
+    )
     .await
     .expect("the replay for the request is the window under test");
+    assert!(
+        source.events.is_empty(),
+        "the earlier replay was skipped and the causal replay was consumed"
+    );
     assert_eq!(items.len(), 1);
+    assert_eq!(
+        latest_displayed_event_id(&items),
+        Some("$root:example.invalid")
+    );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn thread_root_wait_refuses_a_synced_root_behind_a_newer_row() {
+    let began = tokio::time::Instant::now();
     let error = wait_root(vec![room_initial(
         cause(),
         vec![
@@ -362,14 +388,20 @@ async fn thread_root_wait_refuses_a_synced_root_behind_a_newer_row() {
     )])
     .await
     .expect_err("a present root that is not the latest row fails the premise");
-    assert!(
-        error.starts_with("thread_summary premise failed"),
-        "{error}"
+    assert_eq!(
+        tokio::time::Instant::now() - began,
+        Duration::ZERO,
+        "NotLatest fails immediately without waiting for the settle timeout"
+    );
+    assert_eq!(
+        error,
+        "thread_summary premise failed: the thread root is not the latest displayed room row"
     );
 }
 
 #[tokio::test(start_paused = true)]
 async fn thread_root_wait_fails_when_the_root_never_syncs() {
+    let began = tokio::time::Instant::now();
     let error = wait_root(vec![room_initial(
         cause(),
         vec![
@@ -379,11 +411,17 @@ async fn thread_root_wait_fails_when_the_root_never_syncs() {
     )])
     .await
     .expect_err("the wait is bounded");
+    assert_eq!(tokio::time::Instant::now() - began, Duration::from_secs(1));
     assert!(
         error.starts_with("thread_summary premise failed"),
         "{error}"
     );
-    assert!(error.contains("$older:example.invalid"), "{error}");
+    assert!(
+        error.contains("latest displayed row: position 0 of 2"),
+        "{error}"
+    );
+    assert!(!error.contains("example.invalid"), "{error}");
+    assert!(!error.contains("txn-root"), "{error}");
 }
 
 fn window_reaching(revision: u64, reaches_live_end: bool) -> TimelineDisplayWindow {

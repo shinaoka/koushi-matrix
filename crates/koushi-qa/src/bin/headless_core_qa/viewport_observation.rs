@@ -214,10 +214,15 @@ pub(super) async fn wait_for_thread_root_latest_row<S: QaEventSource + ?Sized>(
                 );
             }
             Err(_) => {
-                let latest = represented
-                    .as_ref()
-                    .and_then(|(_, items)| latest_displayed_event_id(items))
-                    .unwrap_or("<none>");
+                let latest = match represented.as_ref() {
+                    Some((_, items)) => {
+                        match items.iter().rposition(|item| event_id(item).is_some()) {
+                            Some(index) => format!("position {index} of {}", items.len()),
+                            None => format!("none (window_rows={})", items.len()),
+                        }
+                    }
+                    None => "none (no active window)".to_owned(),
+                };
                 return Err(format!(
                     "thread_summary premise failed: A's room window did not show the synced \
                      thread root within {}s (latest displayed row: {latest})",
