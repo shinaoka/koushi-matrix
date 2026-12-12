@@ -87,6 +87,23 @@ pub struct HistoryKeyRecoveryDiagnostics {
     pub cached_bytes: u64,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RequestTrigger {
+    Manual,
+    Startup,
+    RecoveryWindow,
+}
+
+impl RequestTrigger {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Startup => "startup",
+            Self::RecoveryWindow => "recovery_window",
+        }
+    }
+}
+
 enum Message {
     #[cfg(any(test, feature = "test-hooks"))]
     PauseImport {
@@ -312,7 +329,8 @@ impl Recovery {
             .map(|(r, _)| r.clone())
             .collect();
         for room in rooms {
-            self.request(room, false, true, None, "startup").await;
+            self.request(room, false, true, None, RequestTrigger::Startup)
+                .await;
         }
         loop {
             if self.poisoned.load(Ordering::Acquire) {
@@ -357,8 +375,14 @@ impl Recovery {
                     force_all,
                     request_id,
                 } => {
-                    self.request(room, force_all, false, Some(request_id), "manual")
-                        .await
+                    self.request(
+                        room,
+                        force_all,
+                        false,
+                        Some(request_id),
+                        RequestTrigger::Manual,
+                    )
+                    .await
                 }
                 Message::Incoming { info, raw } => {
                     #[cfg(any(test, feature = "test-hooks"))]
@@ -408,8 +432,14 @@ impl Recovery {
                         if self.save().await.is_ok() {
                             diagnostics::record_window(if unresolved { "open" } else { "close" });
                             if unresolved {
-                                self.request(room, false, true, None, "recovery_window")
-                                    .await;
+                                self.request(
+                                    room,
+                                    false,
+                                    true,
+                                    None,
+                                    RequestTrigger::RecoveryWindow,
+                                )
+                                .await;
                             }
                         }
                     }
@@ -635,18 +665,21 @@ impl Recovery {
         force_all: bool,
         automatic: bool,
         request_id: Option<RequestId>,
-        trigger: &'static str,
+        trigger: RequestTrigger,
     ) {
-        if automatic
-            && (executor::Instant::now() > self.startup_deadline
+        if automatic {
+            let timestamp = now();
+            let due = self.ledger.rooms.get(&room).is_none_or(|p| {
+                let interrupted_receipt =
+                    trigger == RequestTrigger::Startup && p.has_interrupted_receipt(timestamp);
+                automatic_request_due(p.auto_at, p.sent_at, interrupted_receipt, timestamp)
+            });
+            if executor::Instant::now() > self.startup_deadline
+                || !due
                 || !self.automatic_attempted.insert(room.clone())
-                || self
-                    .ledger
-                    .rooms
-                    .get(&room)
-                    .is_some_and(|p| !automatic_due(p.auto_at, now())))
-        {
-            return;
+            {
+                return;
+            }
         }
         if self.ledger.rooms.len() >= 16 && !self.ledger.rooms.contains_key(&room) {
             self.failed(request_id, Failure::TooLarge);
@@ -726,7 +759,7 @@ impl Recovery {
                 self.publish(&room, generation, Self::status(&self.ledger.rooms[&room]))
                     .await;
                 diagnostics::record_requested(
-                    trigger,
+                    trigger.as_str(),
                     recipients,
                     dispatched_at.elapsed().as_millis(),
                 );
@@ -763,7 +796,7 @@ impl Recovery {
         generation: u64,
         force_all: bool,
         automatic: bool,
-        trigger: &'static str,
+        trigger: RequestTrigger,
     ) -> Result<u16, Failure> {
         self.prune().await?;
         let facts = self.facts(room).await?;
@@ -890,9 +923,15 @@ impl Recovery {
             .attempts
             .retain(|_, a| pending.pins.contains(&a.pin));
         pending.sent = false;
-        // A fixed dispatch anchor prevents repeated clicks from sliding the
-        // coalescing window. Per-device absolute expiry never moves.
-        pending.sent_at = now();
+        // Capture a fixed dispatch anchor before sending so repeated clicks
+        // cannot slide the 60s coalescing window, and commit it to
+        // `pending.sent_at` only once all to-device sends complete
+        // (`pending.sent = true`). A failed first manual dispatch therefore
+        // leaves `sent_at == 0` (so automatic retry is not blocked), while a
+        // failed manual retry after a completed dispatch preserves the earlier
+        // `sent_at` anchor so `recovery_window` cannot clobber it. Per-device
+        // absolute expiry never moves.
+        let dispatch_at = now();
         self.ledger.rooms.insert(room.to_owned(), pending);
         self.save().await?;
         for completed in acknowledgements {
@@ -938,9 +977,10 @@ impl Recovery {
         }
         let pending = self.ledger.rooms.get_mut(room).ok_or(Failure::Storage)?;
         pending.sent = true;
+        pending.sent_at = dispatch_at;
         let recipients = pending.recipients();
         self.save().await?;
-        diagnostics::record_issued(trigger, recipients);
+        diagnostics::record_issued(trigger.as_str(), recipients);
         Ok(recipients)
     }
     async fn send(&self, devices: &[Device], wire: &Wire) -> Result<(), Failure> {
@@ -1283,3 +1323,7 @@ fn random_id() -> Result<String, Failure> {
 fn valid_id(id: &str) -> bool {
     id.len() == 48 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
+
+#[cfg(test)]
+#[path = "history_keys/cooldown_tests.rs"]
+mod cooldown_tests;

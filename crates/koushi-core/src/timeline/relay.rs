@@ -291,6 +291,31 @@ impl TimelineRelayBatch {
     }
 }
 
+/// Decide whether the room timeline can report a history-decryption observation.
+///
+/// Any visible UTD event immediately opens/keeps the recovery window (`Some(true)`).
+/// Closing the window (`Some(false)`) requires continuity proven `Complete` with no
+/// pending live-edge gap work, so a gapped live edge never closes an active episode
+/// before older encrypted history behind the gap is inspected. If an older gap
+/// remains permanently unrepaired (`NoProgress`, `UnsupportedAnchor`, or
+/// `budget_exhausted`), `Recovery::prune` bounds the window by the 30-day episode
+/// lifetime (`REQUEST_LIFETIME`) rather than retrying indefinitely.
+pub(super) fn history_decryption_observation(
+    has_utd: bool,
+    continuity: koushi_sdk::MatrixTimelineContinuity,
+    live_edge_gap_work_pending: bool,
+) -> Option<bool> {
+    if has_utd {
+        Some(true)
+    } else if continuity == koushi_sdk::MatrixTimelineContinuity::Complete
+        && !live_edge_gap_work_pending
+    {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 impl TimelineActor {
     pub(super) async fn handle_relay_control(&mut self, control: TimelineRelayControl) {
         match control {
@@ -345,10 +370,17 @@ impl TimelineActor {
             return;
         }
         let items = self.timeline.items().await;
-        let unresolved = items
+        let has_utd = items
             .iter()
             .filter_map(|item| item.as_event())
             .any(|event| event.content().as_unable_to_decrypt().is_some());
+        let Some(unresolved) = history_decryption_observation(
+            has_utd,
+            self.gap_repair.continuity(),
+            self.has_pending_live_edge_gap_work(),
+        ) else {
+            return;
+        };
         let _ = tx
             .send(crate::room::RoomMessage::HistoryUndecryptableObserved {
                 room_id: self.key.room_id().to_owned(),
@@ -365,6 +397,16 @@ impl TimelineActor {
     ) {
         if diffs.is_empty() {
             return;
+        }
+        // Any non-empty room diff batch can arrive before the matching
+        // `RoomSubscriptionCheckpoint` (for example, a sync batch that appends a
+        // live-edge event alongside an inserted gap). Invalidate cached
+        // continuity so `report_history_decryption()` never emits a premature
+        // `unresolved=false` from a stale `Complete` snapshot; post-diff gap
+        // inspection re-establishes `Complete` (and emits `unresolved=false`)
+        // once the event cache is verified healthy.
+        if matches!(self.key.kind, TimelineKind::Room { .. }) {
+            self.gap_repair.invalidate_continuity();
         }
         self.report_history_decryption().await;
         // #478: start/join standard-only recovery for genuine missing-session
@@ -1354,6 +1396,7 @@ impl TimelineActor {
                     super::receipt_endpoints::ReceiptEndpointMirror::new(current_items.iter());
                 self.next_batch_id = TimelineBatchId(0);
                 self.gap_repair.clear_projected_gaps();
+                self.gap_repair.invalidate_continuity();
                 replace_authoritative_cache(&mut self.media_sources, replacement_media_sources);
             },
         ) {

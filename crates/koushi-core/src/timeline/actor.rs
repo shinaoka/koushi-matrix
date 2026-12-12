@@ -2895,6 +2895,8 @@ impl TimelineActor {
                             .is_some_and(|current| current.has_inserted_gap())
                     {
                         self.gap_repair
+                            .set_continuity(koushi_sdk::MatrixTimelineContinuity::Gapped);
+                        self.gap_repair
                             .queue_inspection(TimelineGapRepairTrigger::LiveEdge);
                     }
                     record_live_catchup_gate(
