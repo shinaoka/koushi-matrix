@@ -219,6 +219,19 @@ export const HEADLESS_LOCAL_QA_SCENARIO_TOKENS = Object.freeze({
     "pinned_state=ok",
     "unpin_event=ok"
   ]),
+  // #2413: the `thread` (thread_summary) stage, in the order `QaStage::Thread`
+  // prints it in orchestrator.rs; thread_room_read=ok is ThreadRoomRead-only.
+  thread: Object.freeze([
+    "thread_reply_quote_lifecycle=ok",
+    "thread_summary=ok",
+    "thread_chip_dot=ok",
+    "thread_room_badge=ok",
+    "thread_room_badge_main_read_kept=ok",
+    "thread_recv=ok",
+    "thread_chip_dot_cleared=ok",
+    "thread_room_badge_cleared=ok",
+    "thread_search_select=ok"
+  ]),
   scroll_back_cached_history: Object.freeze([
     "scroll_back_seeded=ok",
     "scroll_back_restored=ok",
