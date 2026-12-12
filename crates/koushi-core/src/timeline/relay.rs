@@ -296,7 +296,10 @@ impl TimelineRelayBatch {
 /// Any visible UTD event immediately opens/keeps the recovery window (`Some(true)`).
 /// Closing the window (`Some(false)`) requires continuity proven `Complete` with no
 /// pending live-edge gap work, so a gapped live edge never closes an active episode
-/// before older encrypted history behind the gap is inspected.
+/// before older encrypted history behind the gap is inspected. If an older gap
+/// remains permanently unrepaired (`NoProgress`, `UnsupportedAnchor`, or
+/// `budget_exhausted`), `Recovery::prune` bounds the window by the 30-day episode
+/// lifetime (`REQUEST_LIFETIME`) rather than retrying indefinitely.
 pub(super) fn history_decryption_observation(
     has_utd: bool,
     continuity: koushi_sdk::MatrixTimelineContinuity,
@@ -395,14 +398,14 @@ impl TimelineActor {
         if diffs.is_empty() {
             return;
         }
-        if matches!(self.key.kind, TimelineKind::Room { .. })
-            && diffs.iter().any(|diff| {
-                matches!(
-                    diff,
-                    eyeball_im::VectorDiff::Clear | eyeball_im::VectorDiff::Reset { .. }
-                )
-            })
-        {
+        // Any non-empty room diff batch can arrive before the matching
+        // `RoomSubscriptionCheckpoint` (for example, a sync batch that appends a
+        // live-edge event alongside an inserted gap). Invalidate cached
+        // continuity so `report_history_decryption()` never emits a premature
+        // `unresolved=false` from a stale `Complete` snapshot; post-diff gap
+        // inspection re-establishes `Complete` (and emits `unresolved=false`)
+        // once the event cache is verified healthy.
+        if matches!(self.key.kind, TimelineKind::Room { .. }) {
             self.gap_repair.invalidate_continuity();
         }
         self.report_history_decryption().await;

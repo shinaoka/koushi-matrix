@@ -121,7 +121,13 @@ async fn manual_request_cooldown_blocks_same_second_recovery_window_clobber() {
     );
 
     recovery
-        .request(room.to_owned(), false, true, None, "recovery_window")
+        .request(
+            room.to_owned(),
+            false,
+            true,
+            None,
+            RequestTrigger::RecoveryWindow,
+        )
         .await;
 
     let pending = &recovery.ledger.rooms[room];
@@ -155,7 +161,7 @@ async fn recent_manual_request_blocks_startup_automatic_retry_without_interrupte
     );
 
     recovery
-        .request(room.to_owned(), false, true, None, "startup")
+        .request(room.to_owned(), false, true, None, RequestTrigger::Startup)
         .await;
 
     let pending = &recovery.ledger.rooms[room];
@@ -188,7 +194,13 @@ async fn startup_automatic_retry_admits_interrupted_chunk_receipt_once() {
         seeded_manual_episode(now().saturating_sub(1), 0, interrupted.clone()),
     );
     same_session
-        .request(room.to_owned(), false, true, None, "recovery_window")
+        .request(
+            room.to_owned(),
+            false,
+            true,
+            None,
+            RequestTrigger::RecoveryWindow,
+        )
         .await;
     assert_eq!(same_session.ledger.generation, 1);
     assert_eq!(same_session.ledger.rooms[room].auto_at, 0);
@@ -202,7 +214,7 @@ async fn startup_automatic_retry_admits_interrupted_chunk_receipt_once() {
         seeded_manual_episode(now().saturating_sub(1), 0, interrupted.clone()),
     );
     restarted
-        .request(room.to_owned(), false, true, None, "startup")
+        .request(room.to_owned(), false, true, None, RequestTrigger::Startup)
         .await;
     assert_eq!(restarted.ledger.generation, 2);
     let recorded_auto_at = restarted.ledger.rooms[room].auto_at;
@@ -216,7 +228,7 @@ async fn startup_automatic_retry_admits_interrupted_chunk_receipt_once() {
         seeded_manual_episode(now().saturating_sub(1), recorded_auto_at, interrupted),
     );
     restarted_again
-        .request(room.to_owned(), false, true, None, "startup")
+        .request(room.to_owned(), false, true, None, RequestTrigger::Startup)
         .await;
     assert_eq!(restarted_again.ledger.generation, 2);
     assert_eq!(restarted_again.ledger.rooms[room].auto_at, recorded_auto_at);
@@ -237,9 +249,105 @@ async fn startup_automatic_retry_admits_after_manual_cooldown_elapsed() {
     );
 
     recovery
-        .request(room.to_owned(), false, true, None, "startup")
+        .request(room.to_owned(), false, true, None, RequestTrigger::Startup)
         .await;
 
     assert_eq!(recovery.ledger.generation, 2);
+    assert!(recovery.ledger.rooms[room].auto_at > 0);
+}
+
+/// A manual request that failed with `Failure::Network` (`sent == false`) wrote `sent_at`
+/// before attempting to-device sends, so it must NOT block automatic retry once online or
+/// on startup.
+#[tokio::test(start_paused = true)]
+async fn failed_manual_request_does_not_block_automatic_retry() {
+    let room = "!offline-manual:example.invalid";
+    let timestamp = now();
+
+    // Same-session recovery_window retries when prior manual dispatch failed to send.
+    let (mut same_session, _actions_rx) = test_recovery().await;
+    same_session.ledger.generation = 1;
+    let mut failed_manual = seeded_manual_episode(timestamp, 0, Receipt::default());
+    failed_manual.sent = false;
+    failed_manual.partial_reason = Some(Failure::Network);
+    same_session
+        .ledger
+        .rooms
+        .insert(room.to_owned(), failed_manual.clone());
+    same_session
+        .request(
+            room.to_owned(),
+            false,
+            true,
+            None,
+            RequestTrigger::RecoveryWindow,
+        )
+        .await;
+    assert_eq!(
+        same_session.ledger.generation, 2,
+        "failed manual request (sent=false) must not suppress same-session recovery_window retry"
+    );
+    assert!(same_session.ledger.rooms[room].auto_at > 0);
+
+    // Startup retry also admits after restart when prior manual dispatch failed to send.
+    let (mut restarted, _actions_rx) = test_recovery().await;
+    restarted.ledger.generation = 1;
+    restarted
+        .ledger
+        .rooms
+        .insert(room.to_owned(), failed_manual);
+    restarted
+        .request(room.to_owned(), false, true, None, RequestTrigger::Startup)
+        .await;
+    assert_eq!(
+        restarted.ledger.generation, 2,
+        "failed manual request (sent=false) must not suppress startup automatic retry"
+    );
+    assert!(restarted.ledger.rooms[room].auto_at > 0);
+}
+
+/// A not-due automatic request must not consume the per-session `automatic_attempted` slot,
+/// so once cooldown elapses a later automatic trigger in the same session still admits once.
+#[tokio::test(start_paused = true)]
+async fn not_due_automatic_request_does_not_consume_automatic_attempted_slot() {
+    let room = "!not-due-slot:example.invalid";
+    let (mut recovery, mut actions_rx) = test_recovery().await;
+    let timestamp = now();
+    recovery.ledger.generation = 1;
+    recovery.ledger.rooms.insert(
+        room.to_owned(),
+        seeded_manual_episode(timestamp, 0, Receipt::default()),
+    );
+
+    // First automatic call is within manual cooldown -> blocked without consuming the slot.
+    recovery
+        .request(
+            room.to_owned(),
+            false,
+            true,
+            None,
+            RequestTrigger::RecoveryWindow,
+        )
+        .await;
+    assert_eq!(recovery.ledger.generation, 1);
+    assert!(
+        !recovery.automatic_attempted.contains(room),
+        "not-due automatic request must not consume automatic_attempted"
+    );
+    assert!(actions_rx.try_recv().is_err());
+
+    // Once sent_at ages past AUTO_COOLDOWN, a later trigger in the same session admits once.
+    recovery.ledger.rooms.get_mut(room).unwrap().sent_at = timestamp.saturating_sub(AUTO_COOLDOWN);
+    recovery
+        .request(
+            room.to_owned(),
+            false,
+            true,
+            None,
+            RequestTrigger::RecoveryWindow,
+        )
+        .await;
+    assert_eq!(recovery.ledger.generation, 2);
+    assert!(recovery.automatic_attempted.contains(room));
     assert!(recovery.ledger.rooms[room].auto_at > 0);
 }

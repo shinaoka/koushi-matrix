@@ -584,8 +584,7 @@ async fn gapped_live_edge_with_utd_emits_unresolved_true_immediately() {
 }
 
 #[test]
-fn history_decryption_observation_requires_complete_continuity_without_pending_live_edge_work_to_close()
- {
+fn history_decryption_observation_closes_only_when_complete_and_idle() {
     use koushi_sdk::MatrixTimelineContinuity as C;
     // Visible UTD always opens/maintains the window regardless of continuity or gap work.
     for continuity in [C::Unknown, C::Gapped, C::Complete] {
@@ -613,4 +612,547 @@ fn history_decryption_observation_requires_complete_continuity_without_pending_l
         history_decryption_observation(false, C::Complete, false),
         Some(false)
     );
+}
+
+/// Regression for review finding #2:
+/// When a previously `Complete` room receives a non-`Clear`/`Reset` diff batch
+/// (`PushBack`) after a gap has been inserted into the event cache (before any
+/// `RoomSubscriptionCheckpoint` arrives), `handle_diff_batch` must invalidate
+/// stale `Complete` continuity and MUST NOT emit a premature `unresolved=false`.
+#[tokio::test]
+async fn complete_room_non_reset_diff_invalidates_continuity_before_checkpoint() {
+    use crate::link_preview::LinkPreviewContext;
+    use crate::room::RoomMessage;
+    use crate::timeline::actor::TimelineActorMessage;
+    use crate::timeline::test_support::{fake_rid, live_tail_test_manager};
+    use koushi_protocol::ids::{AccountKey, TimelineKey};
+    use koushi_state::{AppAction, SessionInfo, TimelineContinuityInspection};
+    use matrix_sdk::{
+        ruma::{event_id, room_id, user_id},
+        test_utils::mocks::MatrixMockServer,
+    };
+    use matrix_sdk_base::event_cache::Gap;
+    use matrix_sdk_base::linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update};
+    use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!history-non-reset-gap:example.invalid");
+    let alice = user_id!("@alice:example.invalid");
+    let factory = EventFactory::new().room(room_id).sender(alice);
+    let initial_id = event_id!("$initial:example.invalid");
+    let newer_id = event_id!("$newer-live-edge:example.invalid");
+
+    let room = server.sync_joined_room(&client, room_id).await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(
+                factory
+                    .text_msg("Initial complete event")
+                    .event_id(initial_id),
+            ),
+        )
+        .await;
+    let timeline = Arc::new(
+        koushi_timeline_builder(
+            &room,
+            TimelineFocus::Live {
+                hide_threaded_events: true,
+            },
+        )
+        .build()
+        .await
+        .unwrap(),
+    );
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        SessionInfo {
+            homeserver: "https://example.invalid".into(),
+            user_id: alice.to_string(),
+            device_id: "SYNTHETIC".into(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let key = TimelineKey::room(AccountKey(alice.to_string()), room_id.to_string());
+    let mut manager = live_tail_test_manager(Default::default());
+    let (action_tx, mut action_rx) = mpsc::channel(128);
+    let (event_tx, _event_rx) = broadcast::channel(128);
+    manager.action_tx = action_tx;
+    manager.event_tx = event_tx;
+    let generation = manager
+        .timeline_actor_generations
+        .activate_after_quiescence(&key)
+        .await
+        .generation;
+    let actor = TimelineActor::spawn_unclaimed(
+        key,
+        timeline.clone(),
+        session,
+        fake_rid(1),
+        true,
+        manager.action_tx.clone(),
+        manager.event_tx.clone(),
+        None,
+        Default::default(),
+        None,
+        LinkPreviewContext::default(),
+        manager.account_work.clone(),
+        manager.thread_root_projection_service.clone(),
+        false,
+        true,
+        manager.timeline_actor_generations.clone(),
+        generation,
+        None,
+        Default::default(),
+        manager.terminal_ingress.clone(),
+        manager.msg_tx.clone(),
+        None,
+        Default::default(),
+    )
+    .await;
+
+    let (room_tx, mut room_rx) = mpsc::channel(16);
+    actor
+        .send(TimelineActorMessage::BindHistoryRecovery(room_tx))
+        .await;
+
+    // Step 1: Establish `Complete` continuity and observe the initial `unresolved=false`.
+    // Send a barrier first so any startup relay diff settles, then run a LiveTailSnapshot
+    // inspection and wait for it to finish so the actor is idle in `Complete` state.
+    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+    actor
+        .send(TimelineActorMessage::TestInjectDiff {
+            diffs: Vec::new(),
+            projections: BTreeSet::new(),
+            acknowledged: ack_tx,
+        })
+        .await;
+    ack_rx.await.expect("startup barrier");
+    actor
+        .send(TimelineActorMessage::InspectTimelineGaps {
+            trigger: TimelineGapRepairTrigger::LiveTailSnapshot,
+        })
+        .await;
+    let (complete_gen, first_inspection) = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let actions = action_rx.recv().await.expect("actor action stream");
+            for action in actions {
+                if let AppAction::TimelineContinuityInspected {
+                    generation,
+                    inspection,
+                    ..
+                } = action
+                {
+                    return (generation, inspection);
+                }
+            }
+        }
+    })
+    .await
+    .expect("initial complete inspection");
+    assert_eq!(first_inspection, TimelineContinuityInspection::Complete);
+    let first_observation = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let RoomMessage::HistoryUndecryptableObserved { unresolved, .. } =
+                room_rx.recv().await.expect("room recovery stream")
+            {
+                return unresolved;
+            }
+        }
+    })
+    .await
+    .expect("initial complete observation");
+    assert!(!first_observation);
+
+    // Run one more LiveTailSnapshot inspection after draining startup work so no
+    // queued startup `cache_gap` inspection remains in flight before we insert the gap.
+    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+    actor
+        .send(TimelineActorMessage::TestInjectDiff {
+            diffs: Vec::new(),
+            projections: BTreeSet::new(),
+            acknowledged: ack_tx,
+        })
+        .await;
+    ack_rx.await.expect("quiesce barrier");
+    actor
+        .send(TimelineActorMessage::InspectTimelineGaps {
+            trigger: TimelineGapRepairTrigger::LiveTailSnapshot,
+        })
+        .await;
+    let pre_gap_gen = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let actions = action_rx.recv().await.expect("actor action stream");
+            for action in actions {
+                if let AppAction::TimelineContinuityInspected {
+                    generation,
+                    inspection,
+                    ..
+                } = action
+                    && generation > complete_gen
+                {
+                    assert_eq!(inspection, TimelineContinuityInspection::Complete);
+                    return generation;
+                }
+            }
+        }
+    })
+    .await
+    .expect("pre-gap complete inspection");
+    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+    actor
+        .send(TimelineActorMessage::TestInjectDiff {
+            diffs: Vec::new(),
+            projections: BTreeSet::new(),
+            acknowledged: ack_tx,
+        })
+        .await;
+    ack_rx.await.expect("post-complete barrier");
+    while room_rx.try_recv().is_ok() {}
+    while action_rx.try_recv().is_ok() {}
+
+    // Step 2: Insert a gap + live-edge event into the persisted event cache store, then
+    // deliver a non-Clear/Reset `PushBack` diff batch to `handle_diff_batch` WITHOUT
+    // sending `RoomSubscriptionCheckpoint`.
+    {
+        let store = client
+            .event_cache_store()
+            .lock()
+            .await
+            .expect("cache store");
+        let persisted = store
+            .as_clean()
+            .expect("clean cache store")
+            .load_all_chunks(LinkedChunkId::Room(room_id))
+            .await
+            .expect("load persisted chunks");
+        let last_chunk_id = persisted
+            .iter()
+            .find(|chunk| chunk.next.is_none())
+            .expect("last chunk")
+            .identifier;
+        let gap_chunk_id = ChunkIdentifier::new(last_chunk_id.index() + 1);
+        let newer_chunk_id = ChunkIdentifier::new(last_chunk_id.index() + 2);
+        store
+            .as_clean()
+            .expect("clean cache store")
+            .handle_linked_chunk_updates(
+                LinkedChunkId::Room(room_id),
+                vec![
+                    Update::NewGapChunk {
+                        previous: Some(last_chunk_id),
+                        new: gap_chunk_id,
+                        next: None,
+                        gap: Gap {
+                            token: "live-edge-gap-token".to_owned(),
+                        },
+                    },
+                    Update::NewItemsChunk {
+                        previous: Some(gap_chunk_id),
+                        new: newer_chunk_id,
+                        next: None,
+                    },
+                    Update::PushItems {
+                        at: Position::new(newer_chunk_id, 0),
+                        items: vec![
+                            factory
+                                .text_msg("Newer live-edge event")
+                                .event_id(newer_id)
+                                .into_event(),
+                        ],
+                    },
+                ],
+            )
+            .await
+            .expect("persist inserted gap and live-edge event");
+    }
+
+    let synthetic_push_item = timeline
+        .items()
+        .await
+        .into_iter()
+        .find(|item| item.as_event().is_some())
+        .expect("timeline has initial event item");
+    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+    actor
+        .send(TimelineActorMessage::TestInjectDiff {
+            diffs: vec![eyeball_im::VectorDiff::PushBack {
+                value: synthetic_push_item,
+            }],
+            projections: BTreeSet::new(),
+            acknowledged: ack_tx,
+        })
+        .await;
+    ack_rx.await.expect("gapped diff batch acknowledged");
+
+    // Wait for the post-diff inspection triggered by the PushBack batch.
+    let gapped_inspection = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let actions = action_rx.recv().await.expect("actor action stream");
+            for action in actions {
+                if let AppAction::TimelineContinuityInspected {
+                    generation,
+                    inspection,
+                    ..
+                } = action
+                    && generation > pre_gap_gen
+                {
+                    return inspection;
+                }
+            }
+        }
+    })
+    .await
+    .expect("post-diff inspection must observe Gapped");
+    assert_eq!(
+        gapped_inspection,
+        TimelineContinuityInspection::Gapped { gap_count: 1 }
+    );
+
+    let mut observed = Vec::new();
+    while let Ok(message) = room_rx.try_recv() {
+        if let RoomMessage::HistoryUndecryptableObserved { unresolved, .. } = message {
+            observed.push(unresolved);
+        }
+    }
+    assert!(
+        !observed.contains(&false),
+        "non-Clear/Reset diff batch on gapped timeline must NOT emit premature unresolved=false; observed={observed:?}"
+    );
+    actor.stop().await;
+}
+
+/// Regression for review finding #3:
+/// Verifies the full `Gapped -> repair -> Complete -> unresolved=false` lifecycle:
+/// while gapped, no `unresolved=false` is emitted; once `/messages` repairs the gap
+/// and post-repair inspection proves `Complete` with no UTDs, `unresolved=false` is emitted.
+#[tokio::test]
+async fn gapped_room_repair_to_complete_emits_unresolved_false() {
+    use crate::link_preview::LinkPreviewContext;
+    use crate::room::RoomMessage;
+    use crate::timeline::actor::TimelineActorMessage;
+    use crate::timeline::test_support::{fake_rid, live_tail_test_manager};
+    use koushi_protocol::ids::{AccountKey, TimelineKey};
+    use koushi_state::{AppAction, SessionInfo, TimelineContinuityInspection};
+    use matrix_sdk::{
+        ruma::{event_id, room_id, user_id},
+        test_utils::mocks::{MatrixMockServer, RoomMessagesResponseTemplate},
+    };
+    use matrix_sdk_base::event_cache::Gap;
+    use matrix_sdk_base::linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update};
+    use matrix_sdk_test::event_factory::EventFactory;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!history-repair-close:example.invalid");
+    let alice = user_id!("@alice:example.invalid");
+    let factory = EventFactory::new().room(room_id).sender(alice);
+    let older_id = event_id!("$repair-older:example.invalid");
+    let missing_id = event_id!("$repair-missing:example.invalid");
+    let newer_id = event_id!("$repair-newer:example.invalid");
+
+    // Seed a persisted gap BEFORE opening the room event cache / timeline, so the
+    // in-memory linked chunk and persistent store share the exact same gap descriptor.
+    {
+        let store = client
+            .event_cache_store()
+            .lock()
+            .await
+            .expect("cache store");
+        store
+            .as_clean()
+            .expect("clean cache store")
+            .handle_linked_chunk_updates(
+                LinkedChunkId::Room(room_id),
+                vec![
+                    Update::NewItemsChunk {
+                        previous: None,
+                        new: ChunkIdentifier::new(0),
+                        next: None,
+                    },
+                    Update::PushItems {
+                        at: Position::new(ChunkIdentifier::new(0), 0),
+                        items: vec![
+                            factory
+                                .text_msg("Older event")
+                                .event_id(older_id)
+                                .into_event(),
+                        ],
+                    },
+                    Update::NewGapChunk {
+                        previous: Some(ChunkIdentifier::new(0)),
+                        new: ChunkIdentifier::new(1),
+                        next: None,
+                        gap: Gap {
+                            token: "repair-gap-token".to_owned(),
+                        },
+                    },
+                    Update::NewItemsChunk {
+                        previous: Some(ChunkIdentifier::new(1)),
+                        new: ChunkIdentifier::new(2),
+                        next: None,
+                    },
+                    Update::PushItems {
+                        at: Position::new(ChunkIdentifier::new(2), 0),
+                        items: vec![
+                            factory
+                                .text_msg("Newer event")
+                                .event_id(newer_id)
+                                .into_event(),
+                        ],
+                    },
+                ],
+            )
+            .await
+            .expect("seed persisted gap");
+    }
+    let room = server.sync_joined_room(&client, room_id).await;
+    let timeline = Arc::new(
+        koushi_timeline_builder(
+            &room,
+            TimelineFocus::Live {
+                hide_threaded_events: true,
+            },
+        )
+        .build()
+        .await
+        .unwrap(),
+    );
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        SessionInfo {
+            homeserver: "https://example.invalid".into(),
+            user_id: alice.to_string(),
+            device_id: "SYNTHETIC".into(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let key = TimelineKey::room(AccountKey(alice.to_string()), room_id.to_string());
+    let mut manager = live_tail_test_manager(Default::default());
+    let (action_tx, mut action_rx) = mpsc::channel(128);
+    let (event_tx, _event_rx) = broadcast::channel(128);
+    manager.action_tx = action_tx;
+    manager.event_tx = event_tx;
+    let generation = manager
+        .timeline_actor_generations
+        .activate_after_quiescence(&key)
+        .await
+        .generation;
+    let actor = TimelineActor::spawn_unclaimed(
+        key,
+        timeline,
+        session,
+        fake_rid(1),
+        true,
+        manager.action_tx.clone(),
+        manager.event_tx.clone(),
+        None,
+        Default::default(),
+        None,
+        LinkPreviewContext::default(),
+        manager.account_work.clone(),
+        manager.thread_root_projection_service.clone(),
+        false,
+        true,
+        manager.timeline_actor_generations.clone(),
+        generation,
+        None,
+        Default::default(),
+        manager.terminal_ingress.clone(),
+        manager.msg_tx.clone(),
+        None,
+        Default::default(),
+    )
+    .await;
+
+    let (room_tx, mut room_rx) = mpsc::channel(16);
+    actor
+        .send(TimelineActorMessage::BindHistoryRecovery(room_tx))
+        .await;
+
+    // Observe-only inspection sees Gapped and emits no unresolved=false.
+    actor
+        .send(TimelineActorMessage::InspectTimelineGaps {
+            trigger: TimelineGapRepairTrigger::LiveTailSnapshot,
+        })
+        .await;
+    let initial_inspection = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let actions = action_rx.recv().await.expect("actor action stream");
+            for action in actions {
+                if let AppAction::TimelineContinuityInspected { inspection, .. } = action {
+                    return inspection;
+                }
+            }
+        }
+    })
+    .await
+    .expect("initial gapped inspection");
+    assert_eq!(
+        initial_inspection,
+        TimelineContinuityInspection::Gapped { gap_count: 1 }
+    );
+    assert!(
+        room_rx.try_recv().is_err(),
+        "gapped room must not emit unresolved=false before gap repair completes"
+    );
+
+    // Mount `/messages` to bridge the gap back to `older_id`, then trigger manual repair.
+    server
+        .mock_room_messages()
+        .match_from("repair-gap-token")
+        .match_limit(64)
+        .ok(RoomMessagesResponseTemplate::default().events(vec![
+            factory
+                .text_msg("Recovered missing history event")
+                .event_id(missing_id),
+            factory.text_msg("Older event").event_id(older_id),
+        ]))
+        .expect(1)
+        .named("repair-gap-to-complete")
+        .mount()
+        .await;
+
+    actor
+        .send(TimelineActorMessage::InspectTimelineGaps {
+            trigger: TimelineGapRepairTrigger::Manual,
+        })
+        .await;
+
+    let repaired_inspection = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let actions = action_rx.recv().await.expect("actor action stream");
+            for action in actions {
+                if let AppAction::TimelineContinuityInspected {
+                    inspection: TimelineContinuityInspection::Complete,
+                    ..
+                } = action
+                {
+                    return TimelineContinuityInspection::Complete;
+                }
+            }
+        }
+    })
+    .await
+    .expect("gap repair must converge to Complete");
+    assert_eq!(repaired_inspection, TimelineContinuityInspection::Complete);
+
+    let closed_after_repair = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let RoomMessage::HistoryUndecryptableObserved { unresolved, .. } =
+                room_rx.recv().await.expect("room recovery stream")
+            {
+                return unresolved;
+            }
+        }
+    })
+    .await
+    .expect("repaired complete timeline must emit HistoryUndecryptableObserved");
+    assert!(
+        !closed_after_repair,
+        "Gapped -> repair -> Complete without UTDs must emit unresolved=false"
+    );
+
+    actor.stop().await;
 }

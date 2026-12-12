@@ -10,9 +10,13 @@ mod tests;
 
 impl Recovery {
     pub(super) async fn prune(&mut self) -> Result<(), Failure> {
+        // Retain active unexpired episodes and newly opened recovery windows
+        // that have not dispatched yet (`expires == 0`). Expired episodes
+        // (`expires > 0 && expires <= now()`) age out even if an unrepaired
+        // historical gap prevented `unresolved=false`, bounding startup retries.
         self.ledger
             .rooms
-            .retain(|_, p| p.unresolved || p.expires > now());
+            .retain(|_, p| (p.unresolved && p.expires == 0) || p.expires > now());
         self.ledger.completed.retain(|_, c| c.expires > now());
         self.ledger
             .responded

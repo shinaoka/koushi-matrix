@@ -87,6 +87,23 @@ pub struct HistoryKeyRecoveryDiagnostics {
     pub cached_bytes: u64,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RequestTrigger {
+    Manual,
+    Startup,
+    RecoveryWindow,
+}
+
+impl RequestTrigger {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Startup => "startup",
+            Self::RecoveryWindow => "recovery_window",
+        }
+    }
+}
+
 enum Message {
     #[cfg(any(test, feature = "test-hooks"))]
     PauseImport {
@@ -312,7 +329,8 @@ impl Recovery {
             .map(|(r, _)| r.clone())
             .collect();
         for room in rooms {
-            self.request(room, false, true, None, "startup").await;
+            self.request(room, false, true, None, RequestTrigger::Startup)
+                .await;
         }
         loop {
             if self.poisoned.load(Ordering::Acquire) {
@@ -357,8 +375,14 @@ impl Recovery {
                     force_all,
                     request_id,
                 } => {
-                    self.request(room, force_all, false, Some(request_id), "manual")
-                        .await
+                    self.request(
+                        room,
+                        force_all,
+                        false,
+                        Some(request_id),
+                        RequestTrigger::Manual,
+                    )
+                    .await
                 }
                 Message::Incoming { info, raw } => {
                     #[cfg(any(test, feature = "test-hooks"))]
@@ -408,8 +432,14 @@ impl Recovery {
                         if self.save().await.is_ok() {
                             diagnostics::record_window(if unresolved { "open" } else { "close" });
                             if unresolved {
-                                self.request(room, false, true, None, "recovery_window")
-                                    .await;
+                                self.request(
+                                    room,
+                                    false,
+                                    true,
+                                    None,
+                                    RequestTrigger::RecoveryWindow,
+                                )
+                                .await;
                             }
                         }
                     }
@@ -635,14 +665,14 @@ impl Recovery {
         force_all: bool,
         automatic: bool,
         request_id: Option<RequestId>,
-        trigger: &'static str,
+        trigger: RequestTrigger,
     ) {
         if automatic {
             let timestamp = now();
             let due = self.ledger.rooms.get(&room).is_none_or(|p| {
                 let interrupted_receipt =
-                    trigger == "startup" && p.has_interrupted_receipt(timestamp);
-                automatic_request_due(p.auto_at, p.sent_at, interrupted_receipt, timestamp)
+                    trigger == RequestTrigger::Startup && p.has_interrupted_receipt(timestamp);
+                automatic_request_due(p.auto_at, p.sent_at, p.sent, interrupted_receipt, timestamp)
             });
             if executor::Instant::now() > self.startup_deadline
                 || !due
@@ -677,11 +707,6 @@ impl Recovery {
                     }));
             }
             return;
-        }
-        if !automatic {
-            // A manual request covers all eligible peers (including admins);
-            // suppress same-session automatic follow-ups for this room.
-            self.automatic_attempted.insert(room.clone());
         }
         self.ledger.generation = self.ledger.generation.saturating_add(1);
         let generation = self.ledger.generation;
@@ -734,7 +759,7 @@ impl Recovery {
                 self.publish(&room, generation, Self::status(&self.ledger.rooms[&room]))
                     .await;
                 diagnostics::record_requested(
-                    trigger,
+                    trigger.as_str(),
                     recipients,
                     dispatched_at.elapsed().as_millis(),
                 );
@@ -771,7 +796,7 @@ impl Recovery {
         generation: u64,
         force_all: bool,
         automatic: bool,
-        trigger: &'static str,
+        trigger: RequestTrigger,
     ) -> Result<u16, Failure> {
         self.prune().await?;
         let facts = self.facts(room).await?;
@@ -948,7 +973,7 @@ impl Recovery {
         pending.sent = true;
         let recipients = pending.recipients();
         self.save().await?;
-        diagnostics::record_issued(trigger, recipients);
+        diagnostics::record_issued(trigger.as_str(), recipients);
         Ok(recipients)
     }
     async fn send(&self, devices: &[Device], wire: &Wire) -> Result<(), Failure> {
