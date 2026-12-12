@@ -127,6 +127,7 @@ pub use manager::{
     TIMELINE_DIFF_QUEUE_CAPACITY, TimelineManagerActor, TimelineManagerHandle,
     TimelineResidencyDiagnostics,
 };
+pub(crate) use navigation::EVENT_NAVIGATION_TIMEOUT;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use navigation::display_projection_reset_fallback_count;
 pub(crate) use navigation::{

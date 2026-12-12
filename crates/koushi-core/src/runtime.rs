@@ -25,9 +25,6 @@ mod secure_backup_admission_tests;
 mod space_order;
 
 pub(crate) use crate::executor::AbortOnDrop;
-/// #1634: the live-room gap-repair hold an anchored navigation extends to its
-/// first backward page is bounded by the same deadline as the navigation.
-pub(crate) use navigation::EVENT_NAVIGATION_TIMEOUT;
 
 pub use composer::COMPOSER_DRAFT_PERSIST_DEBOUNCE;
 use composer::{

@@ -1480,7 +1480,7 @@ async fn anchored_page_hold_is_bounded_by_the_navigation_deadline_and_the_view()
     .await;
     assert!(gap_demand_log(&log).is_empty());
 
-    tokio::time::advance(crate::runtime::EVENT_NAVIGATION_TIMEOUT - Duration::from_millis(1)).await;
+    tokio::time::advance(super::EVENT_NAVIGATION_TIMEOUT - Duration::from_millis(1)).await;
     tokio::task::yield_now().await;
     assert!(manager.msg_rx.try_recv().is_err());
     tokio::time::advance(Duration::from_millis(1)).await;

@@ -53,6 +53,13 @@ pub(super) const INITIAL_EMPTY_ROOM_HYDRATION_MAX_ROUNDS: u8 = 8;
 
 pub(super) const ROOM_REPLAY_INITIAL_ITEMS_MAX: usize = 120;
 
+/// #1848: 45 s. It normally outlasts the 5 s lookup plus the 30 s focused build
+/// budget (`FOCUSED_TIMELINE_BUILD_TIMEOUT`); the selection and admission steps
+/// also run under this deadline. AppActor owns the navigation that it bounds;
+/// it lives here because #1634's anchored-page gap-repair hold is bounded by
+/// the same deadline.
+pub(crate) const EVENT_NAVIGATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct FocusedProjectionCommitted {
     pub(crate) projection_request_id: RequestId,
@@ -1061,7 +1068,7 @@ impl TimelineManagerActor {
     ///   selects nothing new, so no selection would end it) and parks it.
     /// - A hold released while `focused` is an anchored view of that room is
     ///   extended until the view's first backward page settles, bounded by
-    ///   [`crate::runtime::EVENT_NAVIGATION_TIMEOUT`].
+    ///   [`EVENT_NAVIGATION_TIMEOUT`].
     /// - The extension ends early when `focused` no longer names its view.
     /// - Once no hold covers it, the parked demand begins, provided that room
     ///   is still the live-tail foreground; a room the user has since left
@@ -1094,7 +1101,7 @@ impl TimelineManagerActor {
     }
 
     fn start_anchored_page_hold(&mut self, focused: TimelineKey) {
-        let deadline = executor::Instant::now() + crate::runtime::EVENT_NAVIGATION_TIMEOUT;
+        let deadline = executor::Instant::now() + EVENT_NAVIGATION_TIMEOUT;
         let tx = self.msg_tx.clone();
         let key = focused.clone();
         let expiry = executor::AbortOnDrop::new(executor::spawn(async move {

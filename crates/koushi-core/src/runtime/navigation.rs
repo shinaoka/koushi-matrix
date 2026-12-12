@@ -22,10 +22,7 @@ pub(super) enum NavigationPersistenceStatus {
     LoadFailed(koushi_protocol::SessionKeyId),
 }
 
-/// #1848: 45 s. It normally outlasts the 5 s lookup plus the 30 s focused build
-/// budget (`FOCUSED_TIMELINE_BUILD_TIMEOUT`); the selection and admission steps
-/// also run under this deadline.
-pub(crate) const EVENT_NAVIGATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+pub(super) use crate::timeline::EVENT_NAVIGATION_TIMEOUT;
 
 /// #971: a scroll gesture updates the room scroll anchor about ten times a
 /// second, and every distinct anchor changes `NavigationState`. Persisting each
