@@ -1112,6 +1112,25 @@ async fn wait_for_scheduled_send_fired(
     expected_body: &str,
     label: &str,
 ) -> Result<(), String> {
+    wait_for_scheduled_send_fired_with_diagnostic(
+        conn,
+        key,
+        scheduled_id,
+        expected_body,
+        label,
+        |line| eprintln!("{line}"),
+    )
+    .await
+}
+
+pub(super) async fn wait_for_scheduled_send_fired_with_diagnostic(
+    conn: &mut CoreConnection,
+    key: &TimelineKey,
+    scheduled_id: &str,
+    expected_body: &str,
+    label: &str,
+    _on_failure: impl FnOnce(&str),
+) -> Result<(), String> {
     let mut queue_removed = scheduled_item_absent(&conn.snapshot(), scheduled_id);
     let mut timeline_observed = false;
 

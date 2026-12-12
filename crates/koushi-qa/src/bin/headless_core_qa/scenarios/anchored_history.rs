@@ -13,9 +13,41 @@ use super::diagnostics::anchored_seed_stall_line;
 use super::event_wait::{wait_for_initial_items, wait_for_send_completed_with_stall};
 use super::registry::EVENT_TIMEOUT;
 use super::{
-    ComposerDocument, CoreCommand, CoreConnection, PaginationDirection, TimelineCommand,
-    TimelineKey, TimelineKind,
+    ActivityState, AppCommand, ComposerDocument, CoreCommand, CoreConnection, PaginationDirection,
+    SearchCrawlerSettings, SearchCrawlerSpeed, SettingsPatch, TimelineCommand, TimelineKey,
+    TimelineKind,
 };
+
+/// Prior background-backfill settings captured before isolating the anchored
+/// cache gap so they can be restored once the anchored stages finish (#1634).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct AnchoredGapIsolationGuard {
+    pub(super) restore_search_crawler: Option<SearchCrawlerSettings>,
+}
+
+/// Ensures background `RoomEventCache` backfillers (open Activity unread
+/// resolution and automatic search history crawling) cannot close the synthetic
+/// cache gap before `NavigateToEvent` opens the anchored view (#1634).
+pub(super) async fn prepare_anchored_gap_isolation(
+    _conn: &mut CoreConnection,
+) -> Result<AnchoredGapIsolationGuard, String> {
+    // RED placeholder: unwired until the fix commit.
+    let _ = (
+        std::any::type_name::<ActivityState>(),
+        std::any::type_name::<AppCommand>(),
+        std::any::type_name::<SearchCrawlerSpeed>(),
+        std::any::type_name::<SettingsPatch>(),
+    );
+    Ok(AnchoredGapIsolationGuard::default())
+}
+
+/// Restores settings paused by [`prepare_anchored_gap_isolation`].
+pub(super) async fn restore_anchored_gap_isolation(
+    _conn: &mut CoreConnection,
+    _guard: AnchoredGapIsolationGuard,
+) -> Result<(), String> {
+    Ok(())
+}
 
 /// More newer events than Core's foreground gap repair back-fills
 /// (`FOREGROUND_LIVE_TAIL_LIMIT`, 128): a smaller batch is repaired on resume,
@@ -25,7 +57,7 @@ use super::{
 /// over 128: at 130 a couple of synced rows closed the gap and the premise
 /// assertions refused intermittently (#1634, #1636).
 const NEWER_HISTORY_MESSAGES: usize = 200;
-const PAGE_EVENTS: u16 = 20;
+pub(super) const PAGE_EVENTS: u16 = 20;
 /// The forward view crosses both seeded batches (2 x 200 rows) in 20-event pages.
 const MAX_PAGES: usize = 48;
 /// The backward jump target: its `/context` page holds about ten earlier

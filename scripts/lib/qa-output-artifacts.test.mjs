@@ -372,3 +372,35 @@ test("a failed run keeps the allow-listed anchored seed stall line", () => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+// #1636: the scheduled_send fire failure diagnostic line is closed-shape and
+// survives a failed run before the coordinate; any line with private data does not.
+test("a failed run keeps the allow-listed scheduled_send fire failure line", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-qa-artifacts-test-"));
+  const diagnostic =
+    "scheduled_send_fire_failure arm=timeout queue_removed=true " +
+    "timeline_observed=false skipped=0 capability=local_fallback failure_kind=none";
+  const stderr =
+    `${diagnostic}\n` +
+    `${diagnostic} !room:example.org\n` +
+    `scheduled_send_fire_failure arm=timeout /home/user/x\n` +
+    "Headless core QA failed: scheduled_send fire: timed out waiting for scheduled-send dispatch (queue_removed=true timeline_observed=false)\n";
+  try {
+    const coordinate = writeFailedQaCoordinate({
+      directory,
+      label: "core-core",
+      scenario: "all",
+      stdout: "scheduled_create=ok\nscheduled_reschedule=ok\nscheduled_cancel=ok\n",
+      stderr,
+      validate: validatePrivateData
+    });
+    assert.equal(
+      coordinate,
+      "Headless core QA failed: scheduled_send fire: observed=scheduled_cancel=ok"
+    );
+    const written = readFileSync(join(directory, "core-core-stderr.log"), "utf8");
+    assert.equal(written, `${diagnostic}\n${coordinate}\n`);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
