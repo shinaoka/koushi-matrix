@@ -197,67 +197,14 @@ async fn run_hidden_state_acl_flow(
         EVENT_TIMEOUT,
     )
     .await?;
-    let acl_event_ids = send_acl_updates(auditor, &room_id).await?;
+    let (acl_event_ids, mut acl_observation, wait) =
+        run_acl_burst_and_observe_reader(reader, &key, send_acl_updates(auditor, &room_id)).await?;
     let acl_set: HashSet<&str> = acl_event_ids.iter().map(String::as_str).collect();
-    if acl_set.len() != ACL_UPDATE_COUNT {
-        return Err("hidden-state acl: ACL writes did not produce 125 distinct events".to_owned());
-    }
-    let last_acl = acl_event_ids
-        .last()
-        .ok_or_else(|| "hidden-state acl: no ACL update was sent".to_owned())?
-        .clone();
-    // Every observed ACL item must stay hidden; the last one proves arrival.
-    // A lagged stream is re-observed through a replay inside the wait.
-    let mut acl_observation = AclObservation::default();
-    let wait = wait_for_reader_items(
-        reader,
-        &key,
-        "hidden-state acl reader receives updates",
-        |item| {
-            acl_observation.observe(item, &acl_set);
-            item_event_id(item) == Some(last_acl.as_str())
-        },
-    )
-    .await?;
-    acl_observation.require_all_hidden()?;
-    // Hidden updates must not move the room list off the message. The summary
-    // already matched before the burst, so require a room-list publication
-    // observed after the burst before accepting it: the queue was emptied
-    // before the writes and the item wait counts publications instead of
-    // discarding them, so a counted publication was judged after them.
-    //
-    // Limit: this observes that, after the pre-write drain, an explicit
-    // room-list publication arrived and the current summary still points at the
-    // message. Publication causality (the wake could have been produced by an
-    // earlier update in the burst) and applied-projection freshness (Core emits
-    // `RoomListUpdated` when the projection enqueues its reducer actions and
-    // exposes no per-burst revision) are not established.
-    let summary_has_message = |room: &RoomSummary| {
-        room.unread_count > 0
-            && room
-                .latest_event
-                .as_ref()
-                .is_some_and(|latest| latest.event_id == message_event_id)
-    };
-    let snapshot_has_message = |snapshot: &koushi_state::AppState| {
-        snapshot
-            .rooms
-            .iter()
-            .any(|room| room.room_id == room_id && summary_has_message(room))
-    };
-    wait_for_room_list_publication_from_source(
-        reader,
-        wait.room_list_publications,
-        snapshot_has_message,
-        "hidden-state acl room list after updates",
-        EVENT_TIMEOUT,
-    )
-    .await?;
-    wait_for_room(
+    verify_room_list_after_acl_burst(
         reader,
         &room_id,
-        summary_has_message,
-        "hidden-state acl room list after updates",
+        &message_event_id,
+        wait.room_list_publications,
     )
     .await?;
 
@@ -339,6 +286,73 @@ fn room_key(account_key: &koushi_core::AccountKey, room_id: &str) -> TimelineKey
             room_id: room_id.to_owned(),
         },
     }
+}
+
+async fn run_acl_burst_and_observe_reader(
+    reader: &mut CoreConnection,
+    key: &TimelineKey,
+    burst: impl std::future::Future<Output = Result<Vec<String>, String>>,
+) -> Result<(Vec<String>, AclObservation, ReaderItemWait), String> {
+    let acl_event_ids = burst.await?;
+    let acl_set: HashSet<&str> = acl_event_ids.iter().map(String::as_str).collect();
+    if acl_set.len() != ACL_UPDATE_COUNT {
+        return Err("hidden-state acl: ACL writes did not produce 125 distinct events".to_owned());
+    }
+    let last_acl = acl_event_ids
+        .last()
+        .ok_or_else(|| "hidden-state acl: no ACL update was sent".to_owned())?
+        .clone();
+    // Every observed ACL item must stay hidden; the last one proves arrival.
+    // A lagged stream is re-observed through a replay inside the wait.
+    let mut acl_observation = AclObservation::default();
+    let wait = wait_for_reader_items(
+        reader,
+        key,
+        "hidden-state acl reader receives updates",
+        |item| {
+            acl_observation.observe(item, &acl_set);
+            item_event_id(item) == Some(last_acl.as_str())
+        },
+    )
+    .await?;
+    acl_observation.require_all_hidden()?;
+    Ok((acl_event_ids, acl_observation, wait))
+}
+
+async fn verify_room_list_after_acl_burst(
+    reader: &mut CoreConnection,
+    room_id: &str,
+    message_event_id: &str,
+    observed_room_list_publications: u64,
+) -> Result<(), String> {
+    let summary_has_message = |room: &RoomSummary| {
+        room.unread_count > 0
+            && room
+                .latest_event
+                .as_ref()
+                .is_some_and(|latest| latest.event_id == message_event_id)
+    };
+    let snapshot_has_message = |snapshot: &koushi_state::AppState| {
+        snapshot
+            .rooms
+            .iter()
+            .any(|room| room.room_id == room_id && summary_has_message(room))
+    };
+    wait_for_room_list_publication_from_source(
+        reader,
+        observed_room_list_publications,
+        snapshot_has_message,
+        "hidden-state acl room list after updates",
+        EVENT_TIMEOUT,
+    )
+    .await?;
+    wait_for_room(
+        reader,
+        room_id,
+        summary_has_message,
+        "hidden-state acl room list after updates",
+    )
+    .await
 }
 
 fn item_event_id(item: &TimelineItem) -> Option<&str> {

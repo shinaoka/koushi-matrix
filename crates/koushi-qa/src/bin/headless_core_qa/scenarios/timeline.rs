@@ -5134,6 +5134,45 @@ pub(super) async fn wait_for_room_timeline_thread_summary(
 
 #[expect(
     clippy::too_many_arguments,
+    reason = "matches wait_for_room_timeline_thread_summary internal parameters"
+)]
+pub(super) async fn wait_for_room_thread_summary_and_chip_unread(
+    conn: &mut CoreConnection,
+    key: &TimelineKey,
+    initial_items: &[TimelineItem],
+    expected_thread_body: &str,
+    expected_latest_event_id: &str,
+    expected_reply_count: u32,
+    root_event_id: &str,
+    summary_label: &str,
+    chip_label: &str,
+    on_summary_observed: impl FnOnce(&CoreConnection),
+) -> Result<u32, String> {
+    wait_for_room_timeline_thread_summary(
+        conn,
+        key,
+        initial_items,
+        expected_thread_body,
+        expected_latest_event_id,
+        expected_reply_count,
+        root_event_id,
+        summary_label,
+    )
+    .await?;
+    on_summary_observed(conn);
+    super::event_wait::wait_for_root_thread_unread(
+        conn,
+        key,
+        initial_items,
+        root_event_id,
+        chip_label,
+        |unread| unread > 0,
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
     reason = "pre-existing internal signature; grouping its inputs is a separate refactor"
 )]
 pub(super) async fn wait_for_thread_panel_and_room_summary(

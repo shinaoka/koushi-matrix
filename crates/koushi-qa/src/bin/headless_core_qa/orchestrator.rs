@@ -54,9 +54,9 @@ use super::scenario_timeline::{
     run_live_signals_stage, run_media_stage, run_scheduled_send_stage, run_send_queue_stage,
     run_timeline_reconnect_scenario, run_timeline_stress_replay_stage, run_timeline_stress_stage,
     thread_initial_items_need_paginate_backfill, unsubscribe_timeline_for_qa, wait_for_edit_diff,
-    wait_for_redact_diff, wait_for_room_timeline_thread_summary,
-    wait_for_thread_panel_and_room_summary, wait_for_thread_reply_item,
-    wait_for_timeline_navigation,
+    wait_for_redact_diff, wait_for_room_thread_summary_and_chip_unread,
+    wait_for_room_timeline_thread_summary, wait_for_thread_panel_and_room_summary,
+    wait_for_thread_reply_item, wait_for_timeline_navigation,
 };
 use super::scenario_user_verification::run_user_verification_stage;
 use super::{
@@ -1361,7 +1361,8 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             "refresh room timeline A after thread send",
         )
         .await?;
-        wait_for_room_timeline_thread_summary(
+        // #1259: an unopened thread with a new remote reply must show the chip dot.
+        let _chip_unread = wait_for_room_thread_summary_and_chip_unread(
             &mut conn_a,
             &key_a,
             &refreshed_room_items,
@@ -1370,48 +1371,40 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             1,
             &event1_id,
             "wait for A room live thread summary",
-        )
-        .await?;
-        println!("thread_projection_lifecycle=stable");
-        println!("thread_summary=ok");
-
-        // #1238 diagnostic (temporary): name the boundary where an unopened
-        // thread's replies stop being delivered, rather than inferring it from a
-        // room badge. Private-data-free: booleans and counts only.
-        let delivery = conn_a.snapshot().thread_delivery;
-        let tri = |value: Option<bool>| match value {
-            Some(true) => "yes",
-            Some(false) => "no",
-            None => "unknown",
-        };
-        println!(
-            "thread_delivery_detail capability={} subscribe={} subscribed={} cache_read={} unread={} notifications={} mentions={}",
-            tri(delivery.capability_advertised),
-            if delivery.subscribe_attempted {
-                "yes"
-            } else {
-                "no"
-            },
-            tri(delivery.subscribe_succeeded),
-            if delivery.thread_cache_read {
-                "yes"
-            } else {
-                "no"
-            },
-            delivery.thread_cache_unread,
-            delivery.thread_cache_notifications,
-            delivery.thread_cache_mentions,
-        );
-        println!("thread_delivery=recorded");
-
-        // #1259: an unopened thread with a new remote reply must show the chip dot.
-        let _chip_unread = wait_for_root_thread_unread(
-            &mut conn_a,
-            &key_a,
-            &refreshed_room_items,
-            &event1_id,
             "chip dot after B thread reply",
-            |unread| unread > 0,
+            |conn_a| {
+                println!("thread_projection_lifecycle=stable");
+                println!("thread_summary=ok");
+
+                // #1238 diagnostic (temporary): name the boundary where an unopened
+                // thread's replies stop being delivered, rather than inferring it from a
+                // room badge. Private-data-free: booleans and counts only.
+                let delivery = conn_a.snapshot().thread_delivery;
+                let tri = |value: Option<bool>| match value {
+                    Some(true) => "yes",
+                    Some(false) => "no",
+                    None => "unknown",
+                };
+                println!(
+                    "thread_delivery_detail capability={} subscribe={} subscribed={} cache_read={} unread={} notifications={} mentions={}",
+                    tri(delivery.capability_advertised),
+                    if delivery.subscribe_attempted {
+                        "yes"
+                    } else {
+                        "no"
+                    },
+                    tri(delivery.subscribe_succeeded),
+                    if delivery.thread_cache_read {
+                        "yes"
+                    } else {
+                        "no"
+                    },
+                    delivery.thread_cache_unread,
+                    delivery.thread_cache_notifications,
+                    delivery.thread_cache_mentions,
+                );
+                println!("thread_delivery=recorded");
+            },
         )
         .await?;
         println!("thread_chip_dot=ok");

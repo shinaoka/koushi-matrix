@@ -5,7 +5,8 @@ use super::{
     projection_timeline_item, visit_timeline_diff_items, wait_for_initial_items_from_source,
     wait_for_logged_in, wait_for_logged_out, wait_for_operation_failed,
     wait_for_paired_event_until, wait_for_room_list_publication_from_source,
-    wait_for_session_restored, wait_for_withheld_event_projection_from_source,
+    wait_for_root_thread_unread, wait_for_session_restored,
+    wait_for_withheld_event_projection_from_source,
 };
 use crate::contracts::{
     IntervalQaEventSource, IntervalQaSnapshotEventSource, ScriptedQaEventSource,
@@ -1089,4 +1090,47 @@ async fn initial_items_timeout_reports_only_private_safe_causal_category_counts(
     assert!(error.contains("unrelated_events=1"));
     assert!(!error.contains("@qa:"));
     assert!(!error.contains("!room:"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn root_thread_unread_observes_reset_diff() {
+    let key = TimelineKey::room(AccountKey("@qa:example.invalid".to_owned()), "!room:test");
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    let updated_root = synthetic_timeline_item(
+        "$root:test",
+        Some("root message"),
+        None,
+        None,
+        Some(koushi_protocol::event::ThreadSummaryDto {
+            reply_count: 1,
+            unread_count: 1,
+            latest_event_id: Some("$reply:test".to_owned()),
+            latest_sender: Some("@b:test".to_owned()),
+            latest_sender_label: None,
+            latest_body_preview: Some("Phase 11 QA thread reply from B".to_owned()),
+            latest_timestamp_ms: Some(200),
+        }),
+    );
+
+    control.send_event(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+        key: key.clone(),
+        generation: koushi_protocol::ids::TimelineGeneration(1),
+        batch_id: koushi_protocol::TimelineBatchId(1),
+        diffs: vec![TimelineDiff::Reset {
+            items: vec![updated_root],
+        }],
+    }));
+
+    let unread = wait_for_root_thread_unread(
+        &mut conn,
+        &key,
+        &[],
+        "$root:test",
+        "chip dot after B thread reply",
+        |unread| unread > 0,
+    )
+    .await
+    .expect("wait_for_root_thread_unread must inspect TimelineDiff::Reset");
+
+    assert_eq!(unread, 1);
 }

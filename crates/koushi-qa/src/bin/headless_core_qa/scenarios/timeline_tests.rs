@@ -3,7 +3,7 @@ use super::{
     RoomThreadSummaryObserver, assert_thread_reply_relation, diff_reflects_edit,
     select_visible_gap_for_qa, thread_initial_items_need_paginate_backfill,
     thread_reply_should_repaginate_on_idle, timeline_item_has_thread_summary_reply,
-    timeline_item_has_visible_payload,
+    timeline_item_has_visible_payload, wait_for_room_thread_summary_and_chip_unread,
 };
 use crate::contracts::{
     reconnect_test_bodies, reconnect_test_items, reconnect_test_request, synthetic_timeline_item,
@@ -1277,4 +1277,72 @@ fn edit_wait_accepts_the_edited_row_from_a_range_replacement() {
         item: original
     }));
     assert!(!accepts(TimelineDiff::Remove { index: 0 }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn thread_summary_then_chip_unread_observes_settled_root_from_summary_diff() {
+    let timeline_key = key();
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    let initial_items = vec![synthetic_timeline_item(
+        "$root:test",
+        Some("root message"),
+        None,
+        None,
+        None,
+    )];
+
+    let updated_root = synthetic_timeline_item(
+        "$root:test",
+        Some("root message"),
+        None,
+        None,
+        Some(ThreadSummaryDto {
+            reply_count: 1,
+            unread_count: 1,
+            latest_event_id: Some("$reply:test".to_owned()),
+            latest_sender: Some("@b:test".to_owned()),
+            latest_sender_label: None,
+            latest_body_preview: Some("Phase 11 QA thread reply from B".to_owned()),
+            latest_timestamp_ms: Some(200),
+        }),
+    );
+    let room_reply = synthetic_timeline_item(
+        "$reply:test",
+        Some("Phase 11 QA thread reply from B"),
+        Some("$root:test"),
+        Some("$root:test"),
+        None,
+    );
+
+    control.send_event(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+        key: timeline_key.clone(),
+        generation: TimelineGeneration(1),
+        batch_id: koushi_protocol::TimelineBatchId(1),
+        diffs: vec![
+            TimelineDiff::Set {
+                index: 0,
+                item: updated_root,
+            },
+            TimelineDiff::PushBack { item: room_reply },
+        ],
+    }));
+
+    let mut summary_callback_ran = false;
+    let unread = wait_for_room_thread_summary_and_chip_unread(
+        &mut conn,
+        &timeline_key,
+        &initial_items,
+        "Phase 11 QA thread reply from B",
+        "$reply:test",
+        1,
+        "$root:test",
+        "wait for A room live thread summary",
+        "chip dot after B thread reply",
+        |_| summary_callback_ran = true,
+    )
+    .await
+    .expect("chip dot waiter must observe the settled root updated during summary wait");
+
+    assert!(summary_callback_ran);
+    assert_eq!(unread, 1);
 }
