@@ -297,6 +297,29 @@ async fn selected_room_publishes_from_in_flight_same_room_repair_without_second_
         } => {}
     }
 
+    // Queue a deferred background repair while B is parked on its repair; once
+    // B reuses the repair and drops its foreground demand, background progress
+    // must resume.
+    let (bg_entered_tx, mut bg_entered_rx) = oneshot::channel();
+    let deferred_bg = tokio::spawn({
+        let scheduler = scheduler.clone();
+        async move {
+            let _permit = scheduler.acquire(AccountWorkKind::OffscreenGapRepair).await;
+            let _ = bg_entered_tx.send(());
+        }
+    });
+    tokio::time::timeout(TEST_BOUND, async {
+        while scheduler.waiting_count_for_testing() < 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("deferred background repair queues while B is parked on its repair");
+    assert!(
+        bg_entered_rx.try_recv().is_err(),
+        "deferred background repair must wait while B's repair and foreground demand are active"
+    );
+
     // Barrier 3: release the repair. It commits the repaired rows to the
     // shared event cache; the selected actor then re-evaluates and publishes.
     release_tx.send(()).expect("room B repair still paused");
@@ -329,11 +352,17 @@ async fn selected_room_publishes_from_in_flight_same_room_repair_without_second_
             .map(|item| (format!("{:?}", item.id), item.is_hidden))
             .collect::<Vec<_>>()
     );
+    tokio::time::timeout(TEST_BOUND, bg_entered_rx)
+        .await
+        .expect("deferred background progress must resume once repair reuse settles")
+        .expect("background task alive");
+    deferred_bg.await.expect("background task finished");
     assert_eq!(
         scheduler.active_kinds_for_testing(),
         Vec::<AccountWorkKind>::new(),
         "the repair permit is released after settlement"
     );
+    assert_eq!(scheduler.waiting_count_for_testing(), 0);
 
     // Reusing the repair re-subscribes the selected actor's SDK timeline. That
     // subscription must replace the startup one, not run beside it: exactly

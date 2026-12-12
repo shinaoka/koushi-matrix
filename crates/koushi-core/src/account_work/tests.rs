@@ -872,3 +872,73 @@ async fn room_repair_wait_withdraws_when_the_room_is_reselected_after_settlement
         RoomRepairWaitOutcome::Settled
     );
 }
+
+#[tokio::test]
+async fn queued_foreground_initial_history_withdraws_on_same_account_room_switch() {
+    // #2323 / #2328: switching rooms within the same account withdraws a queued
+    // foreground initial-history waiter immediately, without waiting for the
+    // active foreground slot to free, and background work resumes once the
+    // active permit drops.
+    let scheduler = AccountWorkScheduler::default();
+    scheduler.set_selected_account(Some("alice"));
+    let alice = scheduler.for_account("alice");
+    let active_foreground = alice.acquire(AccountWorkKind::InitialRoomHistory).await;
+
+    let gen_b = alice.set_selected_room(Some("!room-b:example.invalid"));
+    let claim_b = alice.for_selected_room_claim("!room-b:example.invalid", gen_b);
+    let queued_b = tokio::spawn(async move {
+        claim_b
+            .acquire_if_claim_current(AccountWorkKind::InitialRoomHistory)
+            .await
+            .is_some()
+    });
+    wait_for_waiting_count(&scheduler, 1).await;
+
+    let (bg_tx, mut bg_rx) = mpsc::unbounded_channel();
+    let background = tokio::spawn({
+        let alice = alice.clone();
+        async move {
+            let _permit = alice.acquire(AccountWorkKind::OffscreenGapRepair).await;
+            bg_tx.send(()).expect("receiver alive");
+        }
+    });
+    wait_for_waiting_count(&scheduler, 2).await;
+
+    // Switching rooms on the same account withdraws B's queued load while the
+    // foreground slot is still occupied.
+    let gen_c = alice.set_selected_room(Some("!room-c:example.invalid"));
+    assert!(gen_c > gen_b);
+    let acquired_b = tokio::time::timeout(TEST_TIMEOUT, queued_b)
+        .await
+        .expect("room switch must withdraw queued foreground load immediately")
+        .expect("task completed");
+    assert!(
+        !acquired_b,
+        "withdrawn foreground load must return None and never be dispatched"
+    );
+    assert_eq!(
+        scheduler.waiting_count(),
+        1,
+        "only the deferred background repair remains queued"
+    );
+    assert_eq!(
+        scheduler.active_kinds(),
+        vec![AccountWorkKind::InitialRoomHistory],
+        "the active foreground holder is still running"
+    );
+    assert!(
+        bg_rx.try_recv().is_err(),
+        "background repair stays deferred while foreground slot is held"
+    );
+
+    // Releasing the active foreground permit lets background progress resume.
+    alice.set_selected_room(None);
+    drop(active_foreground);
+    tokio::time::timeout(TEST_TIMEOUT, bg_rx.recv())
+        .await
+        .expect("deferred background repair must resume after foreground completes")
+        .expect("sender alive");
+    background.await.expect("background task finished");
+    assert!(scheduler.active_kinds().is_empty());
+    assert_eq!(scheduler.waiting_count(), 0);
+}
