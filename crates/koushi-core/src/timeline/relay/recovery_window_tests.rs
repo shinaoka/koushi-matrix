@@ -154,3 +154,403 @@ async fn reset_recovery_rederives_not_sent_instead_of_copying_the_snapshot() {
         "the published window carries the derived state, not the snapshot copy"
     );
 }
+
+/// Regression for #1637 (tuwunel run 48749848724) and #1516 (synapse run 48674985421):
+/// `relay.rs::report_history_decryption` must not emit `unresolved=false` on a gapped
+/// live edge (or before gap inspection proves `Complete`), because doing so prematurely
+/// closes the recovery window (`p.unresolved = false`) and lets a subsequent UTD arrival
+/// re-open it and fire an automatic admin-only `recovery_window` request.
+#[tokio::test]
+async fn gapped_live_edge_does_not_emit_unresolved_false_before_gap_inspection_proves_completeness()
+{
+    use crate::link_preview::LinkPreviewContext;
+    use crate::room::RoomMessage;
+    use crate::timeline::actor::TimelineActorMessage;
+    use crate::timeline::test_support::{fake_rid, live_tail_test_manager};
+    use koushi_protocol::ids::{AccountKey, TimelineKey};
+    use koushi_state::{AppAction, SessionInfo, TimelineContinuityInspection};
+    use matrix_sdk::{
+        ruma::{event_id, room_id, user_id},
+        test_utils::mocks::MatrixMockServer,
+    };
+    use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!history-live-edge:example.invalid");
+    let alice = user_id!("@alice:example.invalid");
+    let factory = EventFactory::new().room(room_id);
+    let live_edge = factory
+        .text_msg("Synthetic live-edge event after join")
+        .sender(alice)
+        .event_id(event_id!("$live-edge:example.invalid"));
+    let room = server.sync_joined_room(&client, room_id).await;
+    // Live-edge slice with a prev_batch gap hiding older encrypted history behind it.
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .set_timeline_prev_batch("synthetic-gap-token")
+                .add_timeline_event(live_edge),
+        )
+        .await;
+    let timeline = Arc::new(
+        koushi_timeline_builder(
+            &room,
+            TimelineFocus::Live {
+                hide_threaded_events: true,
+            },
+        )
+        .build()
+        .await
+        .unwrap(),
+    );
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        SessionInfo {
+            homeserver: "https://example.invalid".into(),
+            user_id: alice.to_string(),
+            device_id: "SYNTHETIC".into(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let key = TimelineKey::room(AccountKey(alice.to_string()), room_id.to_string());
+    let mut manager = live_tail_test_manager(Default::default());
+    let (action_tx, mut action_rx) = mpsc::channel(64);
+    manager.action_tx = action_tx;
+    manager.event_tx = broadcast::channel(64).0;
+    let generation = manager
+        .timeline_actor_generations
+        .activate_after_quiescence(&key)
+        .await
+        .generation;
+    let actor = TimelineActor::spawn_unclaimed(
+        key,
+        timeline,
+        session,
+        fake_rid(1),
+        true,
+        manager.action_tx.clone(),
+        manager.event_tx.clone(),
+        None,
+        Default::default(),
+        None,
+        LinkPreviewContext::default(),
+        manager.account_work.clone(),
+        manager.thread_root_projection_service.clone(),
+        false,
+        true,
+        manager.timeline_actor_generations.clone(),
+        generation,
+        None,
+        Default::default(),
+        manager.terminal_ingress.clone(),
+        manager.msg_tx.clone(),
+        None,
+        Default::default(),
+    )
+    .await;
+
+    let (room_tx, mut room_rx) = mpsc::channel(16);
+    actor
+        .send(TimelineActorMessage::BindHistoryRecovery(room_tx))
+        .await;
+    actor
+        .send(TimelineActorMessage::InspectTimelineGaps {
+            trigger: TimelineGapRepairTrigger::LiveTailSnapshot,
+        })
+        .await;
+
+    // Wait for initial gap inspection to report the live-edge gap (Gapped or Unknown, never Complete).
+    let inspected = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let actions = action_rx.recv().await.expect("actor action stream");
+            for action in actions {
+                if let AppAction::TimelineContinuityInspected { inspection, .. } = action {
+                    return inspection;
+                }
+            }
+        }
+    })
+    .await
+    .expect("initial gap inspection must complete");
+    assert_ne!(
+        inspected,
+        TimelineContinuityInspection::Complete,
+        "room with prev_batch gap must not inspect as Complete"
+    );
+
+    // Barrier: round-trip an empty diff injection so any pending BindHistoryRecovery or
+    // inspection-triggered report has already been delivered to room_rx.
+    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+    actor
+        .send(TimelineActorMessage::TestInjectDiff {
+            diffs: Vec::new(),
+            projections: BTreeSet::new(),
+            acknowledged: ack_tx,
+        })
+        .await;
+    ack_rx.await.expect("actor barrier acknowledged");
+
+    let mut observed = Vec::new();
+    while let Ok(message) = room_rx.try_recv() {
+        if let RoomMessage::HistoryUndecryptableObserved { unresolved, .. } = message {
+            observed.push(unresolved);
+        }
+    }
+    assert!(
+        !observed.contains(&false),
+        "gapped live edge must not emit unresolved=false before continuity is Complete; observed={observed:?}"
+    );
+    actor.stop().await;
+}
+
+/// Companion check: once gap inspection proves `Complete` with no UTD events,
+/// `report_history_decryption` emits `unresolved=false` so the recovery window closes.
+#[tokio::test]
+async fn complete_room_without_utds_emits_unresolved_false_after_gap_inspection() {
+    use crate::link_preview::LinkPreviewContext;
+    use crate::room::RoomMessage;
+    use crate::timeline::actor::TimelineActorMessage;
+    use crate::timeline::test_support::{fake_rid, live_tail_test_manager};
+    use koushi_protocol::ids::{AccountKey, TimelineKey};
+    use koushi_state::{AppAction, SessionInfo, TimelineContinuityInspection};
+    use matrix_sdk::{
+        ruma::{event_id, room_id, user_id},
+        test_utils::mocks::MatrixMockServer,
+    };
+    use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!history-complete:example.invalid");
+    let alice = user_id!("@alice:example.invalid");
+    let factory = EventFactory::new().room(room_id);
+    let only_event = factory
+        .text_msg("Synthetic complete event")
+        .sender(alice)
+        .event_id(event_id!("$complete:example.invalid"));
+    let room = server.sync_joined_room(&client, room_id).await;
+    // Complete room: no prev_batch gap.
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(only_event),
+        )
+        .await;
+    let timeline = Arc::new(
+        koushi_timeline_builder(
+            &room,
+            TimelineFocus::Live {
+                hide_threaded_events: true,
+            },
+        )
+        .build()
+        .await
+        .unwrap(),
+    );
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        SessionInfo {
+            homeserver: "https://example.invalid".into(),
+            user_id: alice.to_string(),
+            device_id: "SYNTHETIC".into(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let key = TimelineKey::room(AccountKey(alice.to_string()), room_id.to_string());
+    let mut manager = live_tail_test_manager(Default::default());
+    let (action_tx, mut action_rx) = mpsc::channel(64);
+    manager.action_tx = action_tx;
+    manager.event_tx = broadcast::channel(64).0;
+    let generation = manager
+        .timeline_actor_generations
+        .activate_after_quiescence(&key)
+        .await
+        .generation;
+    let actor = TimelineActor::spawn_unclaimed(
+        key,
+        timeline,
+        session,
+        fake_rid(1),
+        true,
+        manager.action_tx.clone(),
+        manager.event_tx.clone(),
+        None,
+        Default::default(),
+        None,
+        LinkPreviewContext::default(),
+        manager.account_work.clone(),
+        manager.thread_root_projection_service.clone(),
+        false,
+        true,
+        manager.timeline_actor_generations.clone(),
+        generation,
+        None,
+        Default::default(),
+        manager.terminal_ingress.clone(),
+        manager.msg_tx.clone(),
+        None,
+        Default::default(),
+    )
+    .await;
+
+    let (room_tx, mut room_rx) = mpsc::channel(16);
+    actor
+        .send(TimelineActorMessage::BindHistoryRecovery(room_tx))
+        .await;
+    actor
+        .send(TimelineActorMessage::InspectTimelineGaps {
+            trigger: TimelineGapRepairTrigger::LiveTailSnapshot,
+        })
+        .await;
+
+    let inspected = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let actions = action_rx.recv().await.expect("actor action stream");
+            for action in actions {
+                if let AppAction::TimelineContinuityInspected { inspection, .. } = action {
+                    return inspection;
+                }
+            }
+        }
+    })
+    .await
+    .expect("complete room gap inspection must complete");
+    assert_eq!(inspected, TimelineContinuityInspection::Complete);
+
+    let observed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let message = room_rx.recv().await.expect("room history recovery stream");
+            if let RoomMessage::HistoryUndecryptableObserved { unresolved, .. } = message {
+                return unresolved;
+            }
+        }
+    })
+    .await
+    .expect("complete room must emit HistoryUndecryptableObserved");
+    assert!(
+        !observed,
+        "complete room without UTDs must emit unresolved=false"
+    );
+    actor.stop().await;
+}
+
+/// Companion check: a visible UTD event emits `unresolved=true` immediately even while gapped.
+#[tokio::test]
+async fn gapped_live_edge_with_utd_emits_unresolved_true_immediately() {
+    use crate::link_preview::LinkPreviewContext;
+    use crate::room::RoomMessage;
+    use crate::timeline::actor::TimelineActorMessage;
+    use crate::timeline::test_support::{fake_rid, live_tail_test_manager};
+    use koushi_protocol::ids::{AccountKey, TimelineKey};
+    use koushi_state::SessionInfo;
+    use matrix_sdk::{
+        ruma::{event_id, owned_device_id, room_id, user_id},
+        test_utils::mocks::MatrixMockServer,
+    };
+    use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!history-utd:example.invalid");
+    let alice = user_id!("@alice:example.invalid");
+    let factory = EventFactory::new().room(room_id);
+    let utd_event = factory
+        .encrypted(
+            "synthetic-ciphertext",
+            "synthetic-sender-key",
+            owned_device_id!("SENDERDEV"),
+            "synthetic-session-id",
+        )
+        .sender(alice)
+        .event_id(event_id!("$utd-event:example.invalid"));
+    let room = server.sync_joined_room(&client, room_id).await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .set_timeline_prev_batch("synthetic-gap-token")
+                .add_timeline_event(utd_event),
+        )
+        .await;
+    let timeline = Arc::new(
+        koushi_timeline_builder(
+            &room,
+            TimelineFocus::Live {
+                hide_threaded_events: true,
+            },
+        )
+        .build()
+        .await
+        .unwrap(),
+    );
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        SessionInfo {
+            homeserver: "https://example.invalid".into(),
+            user_id: alice.to_string(),
+            device_id: "SYNTHETIC".into(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let key = TimelineKey::room(AccountKey(alice.to_string()), room_id.to_string());
+    let mut manager = live_tail_test_manager(Default::default());
+    let (action_tx, mut action_rx) = mpsc::channel(64);
+    manager.action_tx = action_tx;
+    let drain = executor::spawn(async move { while action_rx.recv().await.is_some() {} });
+    manager.event_tx = broadcast::channel(64).0;
+    let generation = manager
+        .timeline_actor_generations
+        .activate_after_quiescence(&key)
+        .await
+        .generation;
+    let actor = TimelineActor::spawn_unclaimed(
+        key,
+        timeline,
+        session,
+        fake_rid(1),
+        true,
+        manager.action_tx.clone(),
+        manager.event_tx.clone(),
+        None,
+        Default::default(),
+        None,
+        LinkPreviewContext::default(),
+        manager.account_work.clone(),
+        manager.thread_root_projection_service.clone(),
+        false,
+        true,
+        manager.timeline_actor_generations.clone(),
+        generation,
+        None,
+        Default::default(),
+        manager.terminal_ingress.clone(),
+        manager.msg_tx.clone(),
+        None,
+        Default::default(),
+    )
+    .await;
+
+    let (room_tx, mut room_rx) = mpsc::channel(16);
+    actor
+        .send(TimelineActorMessage::BindHistoryRecovery(room_tx))
+        .await;
+
+    let observed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let message = room_rx.recv().await.expect("room history recovery stream");
+            if let RoomMessage::HistoryUndecryptableObserved { unresolved, .. } = message {
+                return unresolved;
+            }
+        }
+    })
+    .await
+    .expect("visible UTD must immediately emit HistoryUndecryptableObserved");
+    assert!(
+        observed,
+        "visible UTD event on gapped live edge must immediately emit unresolved=true"
+    );
+    actor.stop().await;
+    drain.abort();
+}

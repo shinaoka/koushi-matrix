@@ -1283,3 +1283,7 @@ fn random_id() -> Result<String, Failure> {
 fn valid_id(id: &str) -> bool {
     id.len() == 48 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
+
+#[cfg(test)]
+#[path = "history_keys/cooldown_tests.rs"]
+mod cooldown_tests;
