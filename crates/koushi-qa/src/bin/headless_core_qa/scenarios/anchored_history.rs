@@ -25,27 +25,34 @@ pub(super) struct AnchoredGapIsolationGuard {
     pub(super) restore_search_crawler: Option<SearchCrawlerSettings>,
 }
 
+/// Closes Activity if open and waits for the snapshot to reflect
+/// `ActivityState::Closed` (#1634).
+pub(super) async fn close_activity_for_qa(
+    conn: &mut CoreConnection,
+    label: &str,
+) -> Result<(), String> {
+    if matches!(conn.snapshot().activity, ActivityState::Closed { .. }) {
+        return Ok(());
+    }
+    let close_id = conn.next_request_id();
+    conn.command(CoreCommand::App(AppCommand::CloseActivity {
+        request_id: close_id,
+    }))
+    .await
+    .map_err(|e| format!("{label}: submit close failed: {e}"))?;
+    wait_for_isolation_snapshot(conn, close_id, label, |state| {
+        matches!(state.activity, ActivityState::Closed { .. })
+    })
+    .await
+}
+
 /// Ensures background `RoomEventCache` backfillers (open Activity unread
 /// resolution and automatic search history crawling) cannot close the synthetic
 /// cache gap before `NavigateToEvent` opens the anchored view (#1634).
 pub(super) async fn prepare_anchored_gap_isolation(
     conn: &mut CoreConnection,
 ) -> Result<AnchoredGapIsolationGuard, String> {
-    if !matches!(conn.snapshot().activity, ActivityState::Closed { .. }) {
-        let close_id = conn.next_request_id();
-        conn.command(CoreCommand::App(AppCommand::CloseActivity {
-            request_id: close_id,
-        }))
-        .await
-        .map_err(|e| format!("anchored history: submit close activity: {e}"))?;
-        wait_for_isolation_snapshot(
-            conn,
-            close_id,
-            "anchored history: close activity",
-            |state| matches!(state.activity, ActivityState::Closed { .. }),
-        )
-        .await?;
-    }
+    close_activity_for_qa(conn, "anchored history: close activity").await?;
 
     let prior = conn.snapshot().settings.values.search_crawler.clone();
     if prior.speed == SearchCrawlerSpeed::Paused {
@@ -105,6 +112,24 @@ pub(super) async fn restore_anchored_gap_isolation(
         |state| state.settings.values.search_crawler == prior,
     )
     .await
+}
+
+/// Restores settings paused by [`prepare_anchored_gap_isolation`] regardless of
+/// whether the guarded anchored stage succeeded, preserving the stage's
+/// original error if both fail (#1634).
+pub(super) async fn finish_anchored_gap_isolation<T>(
+    conn: &mut CoreConnection,
+    guard: AnchoredGapIsolationGuard,
+    outcome: Result<T, String>,
+) -> Result<T, String> {
+    let restore = restore_anchored_gap_isolation(conn, guard).await;
+    match outcome {
+        Ok(value) => {
+            restore?;
+            Ok(value)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 async fn wait_for_isolation_snapshot(

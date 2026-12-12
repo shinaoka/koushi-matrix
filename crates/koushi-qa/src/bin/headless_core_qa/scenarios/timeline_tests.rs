@@ -1585,3 +1585,33 @@ async fn scheduled_send_fire_internal_dispatch_failure_emits_allowlisted_diagnos
         "scheduled_send_fire_failure arm=internal_dispatch_failed queue_removed=false timeline_observed=false skipped=0 capability=local_fallback failure_kind=timeline_sdk"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn unsubscribe_timeline_for_qa_is_idempotent_on_already_released_key() {
+    use koushi_protocol::command::{CoreCommand, TimelineCommand};
+
+    let timeline_key = key();
+    let (mut conn, mut control) = crate::CoreConnection::new_for_testing(8);
+    let server = tokio::spawn(async move {
+        let mut unsubscribed = Vec::new();
+        while let Some(command) = control.recv_command().await {
+            if let CoreCommand::Timeline(TimelineCommand::Unsubscribe { key, .. }) = command {
+                unsubscribed.push(key);
+            }
+        }
+        unsubscribed
+    });
+
+    super::unsubscribe_timeline_for_qa(&mut conn, &timeline_key, "first release")
+        .await
+        .expect("first unsubscribe should succeed");
+    super::unsubscribe_timeline_for_qa(&mut conn, &timeline_key, "second release")
+        .await
+        .expect("second unsubscribe on an already-released key should remain idempotent");
+    drop(conn);
+
+    assert_eq!(
+        server.await.unwrap(),
+        vec![timeline_key.clone(), timeline_key]
+    );
+}

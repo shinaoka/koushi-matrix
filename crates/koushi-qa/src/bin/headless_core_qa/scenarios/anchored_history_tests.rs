@@ -479,3 +479,61 @@ async fn anchored_gap_isolation_is_noop_when_activity_closed_and_crawler_paused(
         .await
         .expect("restoring an empty guard should be a no-op");
 }
+
+#[tokio::test(start_paused = true)]
+async fn anchored_gap_isolation_restores_crawler_even_when_stage_fails() {
+    use koushi_protocol::command::{AppCommand, CoreCommand};
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{ActivityState, ActivityTab, AppState, SearchCrawlerSpeed};
+
+    let (mut conn, mut control) = crate::CoreConnection::new_for_testing(16);
+    let mut state = AppState {
+        activity: ActivityState::Closed {
+            last_selected_tab: ActivityTab::Unread,
+        },
+        ..AppState::default()
+    };
+    state.settings.values.search_crawler.speed = SearchCrawlerSpeed::Standard;
+    control.send_snapshot(VersionedAppStateSnapshot {
+        generation: 1,
+        state: state.clone(),
+    });
+
+    let server = tokio::spawn(async move {
+        let mut generation = 1_u64;
+        let mut speeds = Vec::new();
+        while let Some(command) = control.recv_command().await {
+            if let CoreCommand::App(AppCommand::UpdateSettings { patch, .. }) = command
+                && let Some(crawler) = patch.search_crawler
+            {
+                speeds.push(crawler.speed);
+                state.settings.values.search_crawler = crawler;
+                generation += 1;
+                control.send_snapshot(VersionedAppStateSnapshot {
+                    generation,
+                    state: state.clone(),
+                });
+                control.send_event(crate::contracts::qa_state_delta_event());
+            }
+        }
+        speeds
+    });
+
+    let guard = super::prepare_anchored_gap_isolation(&mut conn)
+        .await
+        .expect("gap isolation should pause search crawler");
+    let stage_error = "anchored backward premise: synthetic stage failure".to_owned();
+    let error =
+        super::finish_anchored_gap_isolation(&mut conn, guard, Err::<(), _>(stage_error.clone()))
+            .await
+            .expect_err("original stage error must be preserved");
+    assert_eq!(error, stage_error);
+    drop(conn);
+
+    let speeds = server.await.unwrap();
+    assert_eq!(
+        speeds,
+        vec![SearchCrawlerSpeed::Paused, SearchCrawlerSpeed::Standard],
+        "crawler speed must be restored even when the guarded stage returns Err"
+    );
+}

@@ -404,3 +404,35 @@ test("a failed run keeps the allow-listed scheduled_send fire failure line", () 
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+// Keeping the latest line per diagnostic name ensures repeated lines of one
+// diagnostic cannot evict a different diagnostic name from the failed artifact.
+test("repeated lines of one diagnostic do not evict another diagnostic name", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-qa-artifacts-test-"));
+  const fire =
+    "scheduled_send_fire_failure arm=timeout queue_removed=true " +
+    "timeline_observed=false skipped=0 capability=local_fallback failure_kind=none";
+  const stall1 =
+    "anchored_seed_send_stall batch=backward index=1 reason=timeout send_records=1";
+  const stall2 =
+    "anchored_seed_send_stall batch=backward index=2 reason=timeout send_records=2";
+  const stall3 =
+    "anchored_seed_send_stall batch=backward index=3 reason=timeout send_records=3";
+  const stderr =
+    `${fire}\n${stall1}\n${stall2}\n${stall3}\n` +
+    "Headless core QA failed: scheduled_send fire: timed out\n";
+  try {
+    const coordinate = writeFailedQaCoordinate({
+      directory,
+      label: "core-core",
+      scenario: "all",
+      stdout: "scheduled_cancel=ok\n",
+      stderr,
+      validate: validatePrivateData
+    });
+    const written = readFileSync(join(directory, "core-core-stderr.log"), "utf8");
+    assert.equal(written, `${fire}\n${stall3}\n${coordinate}\n`);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

@@ -185,12 +185,18 @@ const MAX_DIAGNOSTIC_LINES = 3;
 /**
  * Allow-listed child stderr lines that may survive a failed run. Each line must
  * match the closed shape above and pass the caller's private-data validation.
+ * Keeps the most recent line per diagnostic name in order of last appearance so
+ * repeated lines of one diagnostic cannot evict another.
  */
 export function allowListedDiagnostics(stderr, validate) {
-  return String(stderr ?? "")
-    .split(/\r?\n/)
-    .filter((line) => DIAGNOSTIC_LINE.test(line) && privateDataFree(line, validate))
-    .slice(-MAX_DIAGNOSTIC_LINES);
+  const latestByName = new Map();
+  for (const line of String(stderr ?? "").split(/\r?\n/)) {
+    if (!DIAGNOSTIC_LINE.test(line) || !privateDataFree(line, validate)) continue;
+    const name = line.slice(0, line.indexOf(" "));
+    latestByName.delete(name);
+    latestByName.set(name, line);
+  }
+  return [...latestByName.values()].slice(-MAX_DIAGNOSTIC_LINES);
 }
 
 export function writeValidatedQaOutputFiles({

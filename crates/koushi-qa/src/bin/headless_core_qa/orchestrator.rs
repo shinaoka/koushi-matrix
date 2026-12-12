@@ -27,9 +27,9 @@ use super::registry::{
 };
 use super::scenario_account_notifications::run_account_notifications_stage;
 use super::scenario_anchored_history::{
-    BACKWARD_ANCHOR_INDEX, confirm_anchored_live_tail, paginate_anchored_backward_to,
-    paginate_anchored_forward_to_live_end, prepare_anchored_gap_isolation,
-    restore_anchored_gap_isolation, resubscribe_live_timeline, seed_newer_history,
+    BACKWARD_ANCHOR_INDEX, confirm_anchored_live_tail, finish_anchored_gap_isolation,
+    paginate_anchored_backward_to, paginate_anchored_forward_to_live_end,
+    prepare_anchored_gap_isolation, resubscribe_live_timeline, seed_newer_history,
 };
 use super::scenario_history_export::run_room_history_export_stage;
 use super::scenario_identity::{
@@ -1025,165 +1025,173 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         // backfillers (open Activity unread resolution and automatic search
         // history crawling, which wakes after CRAWLER_STARTUP_DELAY in `--scenario=all`).
         let gap_isolation = prepare_anchored_gap_isolation(&mut conn_a).await?;
-        unsubscribe_timeline_for_qa(
-            &mut conn_a,
-            &key_a,
-            "anchored history: release A live timeline",
-        )
-        .await?;
-        stop_sync_for_qa(&mut conn_a, "anchored history: stop A sync").await?;
-        let seeded = seed_newer_history(&mut conn_b, &key_b, "backward").await?;
-        let first_newest_event_id = seeded
-            .last()
-            .map(|message| message.event_id.clone())
-            .unwrap_or_default();
-        start_sync_for_qa(&mut conn_a, "anchored history: restart A sync").await?;
-        wait_for_redact_edit_snapshot(
-            &mut conn_a,
-            "anchored history: A synced the newest",
-            |state| {
-                state.rooms.iter().any(|room| {
-                    room.room_id == room_id
-                        && room
-                            .latest_event
-                            .as_ref()
-                            .is_some_and(|latest| latest.event_id == first_newest_event_id)
-                })
-            },
-        )
-        .await?;
+        let anchored_result: Result<(), String> = async {
+            unsubscribe_timeline_for_qa(
+                &mut conn_a,
+                &key_a,
+                "anchored history: release A live timeline",
+            )
+            .await?;
+            stop_sync_for_qa(&mut conn_a, "anchored history: stop A sync").await?;
+            let seeded = seed_newer_history(&mut conn_b, &key_b, "backward").await?;
+            let first_newest_event_id = seeded
+                .last()
+                .map(|message| message.event_id.clone())
+                .unwrap_or_default();
+            start_sync_for_qa(&mut conn_a, "anchored history: restart A sync").await?;
+            wait_for_redact_edit_snapshot(
+                &mut conn_a,
+                "anchored history: A synced the newest",
+                |state| {
+                    state.rooms.iter().any(|room| {
+                        room.room_id == room_id
+                            && room
+                                .latest_event
+                                .as_ref()
+                                .is_some_and(|latest| latest.event_id == first_newest_event_id)
+                    })
+                },
+            )
+            .await?;
 
-        // #1675: a jump into the seeded history paginates backward until the
-        // first seeded message, which its `/context` page does not hold.
-        let backward_anchor = &seeded[BACKWARD_ANCHOR_INDEX];
-        let backward_jump_id = conn_a.next_request_id();
-        conn_a
-            .command(CoreCommand::App(AppCommand::NavigateToEvent {
-                request_id: backward_jump_id,
-                room_id: room_id.clone(),
-                event_id: backward_anchor.event_id.clone(),
-                source: EventNavigationSource::ReplyQuote,
-                missing_target_policy: EventNavigationMissingTargetPolicy::Fail,
-            }))
-            .await
-            .map_err(|e| format!("submit backward anchor jump: {e}"))?;
-        wait_for_reply_quote_jump(
-            &mut conn_a,
-            &room_id,
-            &backward_anchor.event_id,
-            "backward anchor jump",
-        )
-        .await?;
-        let backward_key = TimelineKey {
-            account_key: key_a.account_key.clone(),
-            kind: TimelineKind::Focused {
-                room_id: room_id.clone(),
-                event_id: backward_anchor.event_id.clone(),
-            },
-        };
-        let backward_pages =
-            paginate_anchored_backward_to(&mut conn_a, &backward_key, &seeded[0].body).await?;
-        println!("anchored_backward_pages={backward_pages}");
-        println!("anchored_backward_history=ok");
-        let close_backward_id = conn_a.next_request_id();
-        conn_a
-            .command(CoreCommand::App(AppCommand::CloseFocusedContext {
-                request_id: close_backward_id,
-            }))
-            .await
-            .map_err(|e| format!("close backward anchor jump: {e}"))?;
+            // #1675: a jump into the seeded history paginates backward until the
+            // first seeded message, which its `/context` page does not hold.
+            let backward_anchor = &seeded[BACKWARD_ANCHOR_INDEX];
+            let backward_jump_id = conn_a.next_request_id();
+            conn_a
+                .command(CoreCommand::App(AppCommand::NavigateToEvent {
+                    request_id: backward_jump_id,
+                    room_id: room_id.clone(),
+                    event_id: backward_anchor.event_id.clone(),
+                    source: EventNavigationSource::ReplyQuote,
+                    missing_target_policy: EventNavigationMissingTargetPolicy::Fail,
+                }))
+                .await
+                .map_err(|e| format!("submit backward anchor jump: {e}"))?;
+            wait_for_reply_quote_jump(
+                &mut conn_a,
+                &room_id,
+                &backward_anchor.event_id,
+                "backward anchor jump",
+            )
+            .await?;
+            let backward_key = TimelineKey {
+                account_key: key_a.account_key.clone(),
+                kind: TimelineKind::Focused {
+                    room_id: room_id.clone(),
+                    event_id: backward_anchor.event_id.clone(),
+                },
+            };
+            let backward_pages =
+                paginate_anchored_backward_to(&mut conn_a, &backward_key, &seeded[0].body).await?;
+            println!("anchored_backward_pages={backward_pages}");
+            println!("anchored_backward_history=ok");
+            let close_backward_id = conn_a.next_request_id();
+            conn_a
+                .command(CoreCommand::App(AppCommand::CloseFocusedContext {
+                    request_id: close_backward_id,
+                }))
+                .await
+                .map_err(|e| format!("close backward anchor jump: {e}"))?;
 
-        // Closing the backward view returned the main pane to the live room, where
-        // the anchor is a live row again (#1981); leave it before jumping.
-        conn_a
-            .select_room_and_wait(away_room_id.clone(), EVENT_TIMEOUT)
-            .await
-            .map_err(|e| format!("reselect away room: {e:?}"))?;
+            // Closing the backward view returned the main pane to the live room, where
+            // the anchor is a live row again (#1981); leave it before jumping.
+            conn_a
+                .select_room_and_wait(away_room_id.clone(), EVENT_TIMEOUT)
+                .await
+                .map_err(|e| format!("reselect away room: {e:?}"))?;
 
-        // The backward pages back-filled the cache gap the forward view needs,
-        // so a second batch recreates it, newer than everything seen so far.
-        unsubscribe_timeline_for_qa(
-            &mut conn_a,
-            &key_a,
-            "anchored history: release A live timeline again",
-        )
-        .await?;
-        stop_sync_for_qa(&mut conn_a, "anchored history: stop A sync again").await?;
-        let seeded_forward = seed_newer_history(&mut conn_b, &key_b, "forward").await?;
-        let newest_body = seeded_forward
-            .last()
-            .map(|message| message.body.clone())
-            .unwrap_or_default();
-        let newest_event_id = seeded_forward
-            .last()
-            .map(|message| message.event_id.clone())
-            .unwrap_or_default();
-        start_sync_for_qa(&mut conn_a, "anchored history: restart A sync again").await?;
-        wait_for_redact_edit_snapshot(
-            &mut conn_a,
-            "anchored history: A synced the newest again",
-            |state| {
-                state.rooms.iter().any(|room| {
-                    room.room_id == room_id
-                        && room
-                            .latest_event
-                            .as_ref()
-                            .is_some_and(|latest| latest.event_id == newest_event_id)
-                })
-            },
-        )
-        .await?;
-        // #1592: activating the quote opens the original through Rust-owned
-        // focused-context navigation, not a React scroll.
-        let jump_id = conn_a.next_request_id();
-        conn_a
-            .command(CoreCommand::App(AppCommand::NavigateToEvent {
-                request_id: jump_id,
-                room_id: room_id.clone(),
-                event_id: event1_id.clone(),
-                source: EventNavigationSource::ReplyQuote,
-                missing_target_policy: EventNavigationMissingTargetPolicy::Fail,
-            }))
-            .await
-            .map_err(|e| format!("submit reply quote jump: {e}"))?;
-        wait_for_reply_quote_jump(&mut conn_a, &room_id, &event1_id, "reply quote jump").await?;
-        println!("reply_quote_jump=ok");
+            // The backward pages back-filled the cache gap the forward view needs,
+            // so a second batch recreates it, newer than everything seen so far.
+            // `unsubscribe_timeline_for_qa` is idempotent even if `key_a` was not
+            // re-subscribed during `CloseFocusedContext`.
+            unsubscribe_timeline_for_qa(
+                &mut conn_a,
+                &key_a,
+                "anchored history: release A live timeline again",
+            )
+            .await?;
+            stop_sync_for_qa(&mut conn_a, "anchored history: stop A sync again").await?;
+            let seeded_forward = seed_newer_history(&mut conn_b, &key_b, "forward").await?;
+            let newest_body = seeded_forward
+                .last()
+                .map(|message| message.body.clone())
+                .unwrap_or_default();
+            let newest_event_id = seeded_forward
+                .last()
+                .map(|message| message.event_id.clone())
+                .unwrap_or_default();
+            start_sync_for_qa(&mut conn_a, "anchored history: restart A sync again").await?;
+            wait_for_redact_edit_snapshot(
+                &mut conn_a,
+                "anchored history: A synced the newest again",
+                |state| {
+                    state.rooms.iter().any(|room| {
+                        room.room_id == room_id
+                            && room
+                                .latest_event
+                                .as_ref()
+                                .is_some_and(|latest| latest.event_id == newest_event_id)
+                    })
+                },
+            )
+            .await?;
+            // #1592: activating the quote opens the original through Rust-owned
+            // focused-context navigation, not a React scroll.
+            let jump_id = conn_a.next_request_id();
+            conn_a
+                .command(CoreCommand::App(AppCommand::NavigateToEvent {
+                    request_id: jump_id,
+                    room_id: room_id.clone(),
+                    event_id: event1_id.clone(),
+                    source: EventNavigationSource::ReplyQuote,
+                    missing_target_policy: EventNavigationMissingTargetPolicy::Fail,
+                }))
+                .await
+                .map_err(|e| format!("submit reply quote jump: {e}"))?;
+            wait_for_reply_quote_jump(&mut conn_a, &room_id, &event1_id, "reply quote jump")
+                .await?;
+            println!("reply_quote_jump=ok");
 
-        let anchored_key = TimelineKey {
-            account_key: key_a.account_key.clone(),
-            kind: TimelineKind::Focused {
-                room_id: room_id.clone(),
-                event_id: event1_id.clone(),
-            },
-        };
-        let (pages, seen_tail) =
-            paginate_anchored_forward_to_live_end(&mut conn_a, &anchored_key, &newest_body).await?;
-        println!("anchored_forward_pages={pages}");
-        println!("anchored_forward_live_end=ok");
-        // #1676: Core latches the live tail; a later live message keeps it.
-        resubscribe_live_timeline(&mut conn_a, &key_a).await?;
-        confirm_anchored_live_tail(
-            &mut conn_a,
-            &anchored_key,
-            &key_a,
-            &newest_event_id,
-            seen_tail,
-        )
-        .await?;
-        println!("anchored_live_tail=ok");
+            let anchored_key = TimelineKey {
+                account_key: key_a.account_key.clone(),
+                kind: TimelineKind::Focused {
+                    room_id: room_id.clone(),
+                    event_id: event1_id.clone(),
+                },
+            };
+            let (pages, seen_tail) =
+                paginate_anchored_forward_to_live_end(&mut conn_a, &anchored_key, &newest_body)
+                    .await?;
+            println!("anchored_forward_pages={pages}");
+            println!("anchored_forward_live_end=ok");
+            // #1676: Core latches the live tail; a later live message keeps it.
+            resubscribe_live_timeline(&mut conn_a, &key_a).await?;
+            confirm_anchored_live_tail(
+                &mut conn_a,
+                &anchored_key,
+                &key_a,
+                &newest_event_id,
+                seen_tail,
+            )
+            .await?;
+            println!("anchored_live_tail=ok");
 
-        let close_focused_id = conn_a.next_request_id();
-        conn_a
-            .command(CoreCommand::App(AppCommand::CloseFocusedContext {
-                request_id: close_focused_id,
-            }))
-            .await
-            .map_err(|e| format!("close reply quote jump: {e}"))?;
+            let close_focused_id = conn_a.next_request_id();
+            conn_a
+                .command(CoreCommand::App(AppCommand::CloseFocusedContext {
+                    request_id: close_focused_id,
+                }))
+                .await
+                .map_err(|e| format!("close reply quote jump: {e}"))?;
 
-        // Later stages send on the live room timeline; closing the focused
-        // view must leave it subscribed.
-        resubscribe_live_timeline(&mut conn_a, &key_a).await?;
-        restore_anchored_gap_isolation(&mut conn_a, gap_isolation).await?;
+            // Later stages send on the live room timeline; closing the focused
+            // view must leave it subscribed.
+            resubscribe_live_timeline(&mut conn_a, &key_a).await?;
+            Ok(())
+        }
+        .await;
+        finish_anchored_gap_isolation(&mut conn_a, gap_isolation, anchored_result).await?;
 
         let pin_id = conn_a.next_request_id();
         conn_a

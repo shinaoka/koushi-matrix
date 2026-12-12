@@ -406,6 +406,18 @@ impl ScheduledSendFireFailureArm {
     }
 }
 
+/// Stable token for a [`ScheduledSendCapability`] value in QA output and
+/// closed-shape failure diagnostics.
+pub(super) fn scheduled_capability_token(
+    capability: crate::ScheduledSendCapability,
+) -> &'static str {
+    match capability {
+        crate::ScheduledSendCapability::Unknown => "unknown",
+        crate::ScheduledSendCapability::ServerDelayedEvents => "server_delayed_events",
+        crate::ScheduledSendCapability::LocalFallback => "local_fallback",
+    }
+}
+
 /// Closed-shape stderr diagnostic line emitted before returning an error from
 /// `wait_for_scheduled_send_fired` (#1636). Carries only fixed vocabulary and
 /// numeric/boolean counters — never bodies, message ids, room ids, or paths.
@@ -417,11 +429,7 @@ pub(super) fn scheduled_send_fire_failure_line(
     capability: crate::ScheduledSendCapability,
     failure: Option<crate::CoreFailure>,
 ) -> String {
-    let capability_token = match capability {
-        crate::ScheduledSendCapability::Unknown => "unknown",
-        crate::ScheduledSendCapability::ServerDelayedEvents => "server_delayed_events",
-        crate::ScheduledSendCapability::LocalFallback => "local_fallback",
-    };
+    let capability_token = scheduled_capability_token(capability);
     let failure_kind = match failure {
         None => "none",
         Some(crate::CoreFailure::SessionRequired) => "session_required",

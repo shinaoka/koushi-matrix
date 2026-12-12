@@ -1,6 +1,7 @@
 use super::cleanup::cleanup_logged_in_runtime;
 use super::diagnostics::{
     QaCannedTimelineEvent, QaTcpProxy, diagnostic_count_field, diagnostic_token_field,
+    scheduled_capability_token,
 };
 use super::event_wait::subscribe_timeline_for_qa;
 use super::event_wait::{
@@ -1001,14 +1002,6 @@ async fn advertised_scheduled_send_capability(
     )
 }
 
-fn scheduled_capability_token(capability: ScheduledSendCapability) -> &'static str {
-    match capability {
-        ScheduledSendCapability::Unknown => "unknown",
-        ScheduledSendCapability::ServerDelayedEvents => "server_delayed_events",
-        ScheduledSendCapability::LocalFallback => "local_fallback",
-    }
-}
-
 fn scheduled_qa_epoch_ms(offset: Duration) -> u64 {
     SystemTime::now()
         .checked_add(offset)
@@ -1560,6 +1553,9 @@ pub(super) fn assert_zero_display_projection_reset_fallback_delta(
     }
 }
 
+/// Releases `key` from Core's timeline manager and lets unsubscribe settle.
+/// Idempotent: `TimelineCommand::Unsubscribe` is a no-op in Core when `key` is
+/// already released.
 pub(super) async fn unsubscribe_timeline_for_qa(
     conn: &mut CoreConnection,
     key: &TimelineKey,
@@ -2842,35 +2838,9 @@ pub(super) async fn run_activity_stage(
     // #1634: close Activity so later stages in `--scenario=all` (notably
     // `QaStage::Reply`'s anchored cache gap) do not inherit an open Activity
     // surface that resolves unread rooms by back-paginating RoomEventCache.
-    close_activity_for_qa(conn_a, "activity close").await?;
+    super::scenario_anchored_history::close_activity_for_qa(conn_a, "activity close").await?;
 
     Ok(())
-}
-
-async fn close_activity_for_qa(conn: &mut CoreConnection, label: &str) -> Result<(), String> {
-    if matches!(conn.snapshot().activity, ActivityState::Closed { .. }) {
-        return Ok(());
-    }
-    let close_id = conn.next_request_id();
-    conn.command(CoreCommand::App(AppCommand::CloseActivity {
-        request_id: close_id,
-    }))
-    .await
-    .map_err(|e| format!("{label}: submit close failed: {e}"))?;
-    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
-    loop {
-        if matches!(conn.snapshot().activity, ActivityState::Closed { .. }) {
-            return Ok(());
-        }
-        match tokio::time::timeout_at(deadline, conn.recv_event()).await {
-            Err(_) => return Err(format!("{label}: timed out waiting for Activity to close")),
-            Ok(Ok(CoreEvent::OperationFailed {
-                request_id: id,
-                failure,
-            })) if id == close_id => return Err(format!("{label}: failed: {failure:?}")),
-            Ok(Ok(_)) | Ok(Err(_)) => {}
-        }
-    }
 }
 
 pub(super) async fn subscribe_active_timeline_projection_for_qa(
