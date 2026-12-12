@@ -1397,15 +1397,21 @@ user Space or room selection supersedes the navigation and keeps the user's
 choice.
 
 While an event navigation is `Opening`, AppActor names its room in the retained
-navigation demand (`gap_repair_hold`), published no later than the internal
-selection of that room and cleared on the AppActor turn after the navigation
-settles or is superseded. TimelineManager never begins foreground gap repair
-(`BeginGapRepairDemand`) on that room's live timeline while it is held, from a
-selection or an actor replacement alike; the deferred demand begins once the
-hold releases, and only if the room is still the foreground. The focused build
-seeds from the room event cache around the target, so live-room repair
-back-filling that cache under the build would decide the anchored view's first
-window (#1634).
+navigation demand (`gap_repair_hold`), published when `NavigateToEvent` is
+accepted (so no later than the internal selection of that room) and cleared on
+the AppActor turn after the navigation settles or is superseded. If the
+navigation settles on an anchored view of that room (the demand's `focused`),
+TimelineManager keeps holding the room until that view's first backward page
+settles, the view stops being the demanded focused timeline, or
+`EVENT_NAVIGATION_TIMEOUT` elapses, whichever is first. While a room is held its
+live timeline has no foreground gap demand: TimelineManager never begins one
+(`BeginGapRepairDemand`), from a selection or an actor replacement alike, and
+ends one already running (`EndGapRepairDemand`: a batch in flight completes, no
+further batch starts; a jump inside the open room selects nothing new). The parked demand begins once no hold covers the room, and
+only if the room is still the foreground. The focused build seeds from the room
+event cache around the target and the anchored view's first backward page reads
+the same cache, so live-room repair back-filling it before that page would
+decide the anchored view's first window (#1634).
 
 A reply quote's open-original activation is the same outer operation with source
 `ReplyQuote`. Rust projects the quote's canonical `matrix.to` permalink and a

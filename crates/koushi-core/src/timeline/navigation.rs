@@ -1079,7 +1079,7 @@ impl TimelineManagerActor {
                     matches!(key.kind, TimelineKind::Focused { .. }) && key.room_id() == released
                 })
             {
-                let _ = anchored; // RED: extension not yet applied
+                self.start_anchored_page_hold(anchored.clone());
             }
         }
         if self
@@ -1090,7 +1090,7 @@ impl TimelineManagerActor {
             self.anchored_page_hold = None;
         }
         self.resume_held_gap_demand().await;
-        // RED: a running demand is not yet ended.
+        self.hold_running_foreground_gap_demand().await;
     }
 
     fn start_anchored_page_hold(&mut self, focused: TimelineKey) {
