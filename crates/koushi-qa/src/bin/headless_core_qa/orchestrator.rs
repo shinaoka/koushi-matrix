@@ -22,8 +22,8 @@ use super::participants::{
 };
 use super::registry::{
     DEVICE_A, DEVICE_B, EVENT_TIMEOUT, QaConfig, QaScenario, QaStage, THREAD_REPLY_BODY,
-    THREAD_ROOT_BODY, TimelineStressConfig, scenario_report, should_run_focused_send_queue_route,
-    should_run_normal_secondary_participant,
+    THREAD_ROOT_BODY, TIMELINE_INITIAL_EVENT_TIMEOUT, TimelineStressConfig, scenario_report,
+    should_run_focused_send_queue_route, should_run_normal_secondary_participant,
 };
 use super::scenario_account_notifications::run_account_notifications_stage;
 use super::scenario_anchored_history::{
@@ -60,7 +60,9 @@ use super::scenario_timeline::{
     wait_for_thread_reply_item, wait_for_timeline_navigation,
 };
 use super::scenario_user_verification::run_user_verification_stage;
-use super::viewport_observation::{report_live_end_viewport_for_qa, thread_root_is_latest_row};
+use super::viewport_observation::{
+    report_live_end_viewport_for_qa, wait_for_thread_root_latest_row,
+};
 use super::{
     AccountCommand, AppCommand, AppState, AuthSecret, ComposerDocument, CoreCommand,
     CoreConnection, CoreFailure, CoreRuntime, PaginationDirection, ReplyQuoteState, RoomCommand,
@@ -1347,14 +1349,19 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             }))
             .await
             .map_err(|e| format!("submit pre-thread room subscribe A: {e}"))?;
-        let pre_thread_room_items = wait_for_initial_items(
+        // #2413: A's send flow completed on its local echo and the HTTP response,
+        // and the wait above synchronized only B. Follow A's room window until A's
+        // own sync loop shows the synced root as the latest displayed row, so the
+        // premise check and the receipt anchored on the root below see it.
+        wait_for_thread_root_latest_row(
             &mut conn_a,
             &key_a,
             pre_thread_room_subscribe_id,
-            "pre-thread room subscribe A",
+            &thread_root_event_id,
+            TIMELINE_INITIAL_EVENT_TIMEOUT,
+            EVENT_TIMEOUT,
         )
         .await?;
-        thread_root_is_latest_row(&pre_thread_room_items, &thread_root_event_id)?;
         // #1238: anchor A's own main-timeline read receipt before the remote thread
         // reply. With a client receipt anchored in the loaded timeline the SDK's room
         // counters are authoritative, and those are computed by

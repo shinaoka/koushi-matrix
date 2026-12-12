@@ -237,8 +237,9 @@ fn live_end_observation_refuses_a_window_without_a_displayed_row() {
 fn thread_root_premise_refuses_a_root_buried_under_newer_rows() {
     let mut items = vec![room_row("$root:example.invalid")];
     items.extend((0..200).map(|index| room_row(&format!("$seed{index}:example.invalid"))));
-    assert!(
-        thread_root_is_latest_row(&items, "$root:example.invalid").is_err(),
+    assert_eq!(
+        thread_root_premise(&items, "$root:example.invalid"),
+        ThreadRootPremise::NotLatest,
         "a root behind 200 newer rows is outside the bottom window that shows the live reply"
     );
 }
@@ -251,9 +252,138 @@ fn thread_root_premise_accepts_the_latest_displayed_row() {
         hidden_room_row("$hidden:example.invalid"),
     ];
     assert_eq!(
-        thread_root_is_latest_row(&items, "$root:example.invalid"),
-        Ok(())
+        thread_root_premise(&items, "$root:example.invalid"),
+        ThreadRootPremise::Latest
     );
+}
+
+#[test]
+fn thread_root_premise_waits_while_the_root_is_a_local_echo() {
+    let items = [
+        room_row("$older:example.invalid"),
+        local_echo_row("txn-root"),
+    ];
+    assert_eq!(
+        thread_root_premise(&items, "$root:example.invalid"),
+        ThreadRootPremise::NotYetSynced,
+        "a local echo has no event id, so the previous synced row is not a verdict"
+    );
+}
+
+fn local_echo_row(transaction_id: &str) -> TimelineItem {
+    let mut item = room_row("$unused:example.invalid");
+    item.id = TimelineItemId::Transaction {
+        transaction_id: transaction_id.to_owned(),
+    };
+    item
+}
+
+fn room_initial(cause_request_id: RequestId, items: Vec<TimelineItem>) -> CoreEvent {
+    CoreEvent::Timeline(TimelineEvent::InitialItems {
+        request_id: Some(cause()),
+        cause_request_id: Some(cause_request_id),
+        key: key(),
+        actor_generation: 1,
+        generation: TimelineGeneration(0),
+        items,
+    })
+}
+
+fn room_diffs(diffs: Vec<koushi_protocol::event::TimelineDiff>) -> CoreEvent {
+    CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+        key: key(),
+        generation: TimelineGeneration(0),
+        batch_id: koushi_protocol::ids::TimelineBatchId(1),
+        diffs,
+    })
+}
+
+async fn wait_root(events: Vec<CoreEvent>) -> Result<Vec<TimelineItem>, String> {
+    let mut source = ScriptedQaEventSource {
+        events: events.into(),
+    };
+    wait_for_thread_root_latest_row(
+        &mut source,
+        &key(),
+        cause(),
+        "$root:example.invalid",
+        Duration::from_secs(1),
+        Duration::from_secs(1),
+    )
+    .await
+}
+
+/// #2413: the sender's replay still holds its root as a local echo; the
+/// premise holds once its sync loop replaces the echo with the synced root.
+#[tokio::test]
+async fn thread_root_wait_follows_the_local_echo_to_the_synced_root() {
+    let items = wait_root(vec![
+        room_initial(
+            cause(),
+            vec![
+                room_row("$older:example.invalid"),
+                local_echo_row("txn-root"),
+            ],
+        ),
+        room_diffs(vec![koushi_protocol::event::TimelineDiff::Set {
+            index: 1,
+            item: room_row("$root:example.invalid"),
+        }]),
+    ])
+    .await
+    .expect("the synced root becomes the latest displayed row");
+    assert_eq!(
+        latest_displayed_event_id(&items),
+        Some("$root:example.invalid")
+    );
+}
+
+#[tokio::test]
+async fn thread_root_wait_ignores_an_earlier_replay() {
+    let mut earlier = cause();
+    earlier.sequence -= 1;
+    let items = wait_root(vec![
+        room_initial(earlier, vec![room_row("$root:example.invalid")]),
+        room_initial(cause(), vec![room_row("$root:example.invalid")]),
+    ])
+    .await
+    .expect("the replay for the request is the window under test");
+    assert_eq!(items.len(), 1);
+}
+
+#[tokio::test]
+async fn thread_root_wait_refuses_a_synced_root_behind_a_newer_row() {
+    let error = wait_root(vec![room_initial(
+        cause(),
+        vec![
+            room_row("$root:example.invalid"),
+            room_row("$newer:example.invalid"),
+        ],
+    )])
+    .await
+    .expect_err("a present root that is not the latest row fails the premise");
+    assert!(
+        error.starts_with("thread_summary premise failed"),
+        "{error}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn thread_root_wait_fails_when_the_root_never_syncs() {
+    let error = wait_root(vec![room_initial(
+        cause(),
+        vec![
+            room_row("$older:example.invalid"),
+            local_echo_row("txn-root"),
+        ],
+    )])
+    .await
+    .expect_err("the wait is bounded");
+    assert!(
+        error.starts_with("thread_summary premise failed"),
+        "{error}"
+    );
+    assert!(error.contains("$older:example.invalid"), "{error}");
 }
 
 fn window_reaching(revision: u64, reaches_live_end: bool) -> TimelineDisplayWindow {
