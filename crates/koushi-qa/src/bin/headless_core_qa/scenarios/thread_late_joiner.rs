@@ -24,10 +24,10 @@ use super::participants::{
 use super::registry::{EVENT_TIMEOUT, QaConfig};
 use super::{
     AccountKey, AppCommand, CoreCommand, CoreConnection, CoreEvent, OperationFailureKind,
-    RoomCommand, RoomEvent, RoomSettingChange, TimelineCommand, TimelineEvent, TimelineItem,
-    TimelineKey, TimelineKind,
+    RoomCommand, RoomEvent, RoomSettingChange, RoomSettingsSnapshot, TimelineCommand,
+    TimelineEvent, TimelineItem, TimelineKey, TimelineKind,
 };
-use koushi_state::RoomHistoryVisibility;
+use koushi_state::{RoomHistoryVisibility, RoomMemberMembership};
 
 const ROOT_BODY: &str = "Synthetic late-joiner thread root";
 const EARLY_REPLY_BODY: &str = "Synthetic late-joiner early reply";
@@ -36,6 +36,11 @@ const FILLER_BODY: &str = "Synthetic late-joiner filler";
 /// More than the SDK's default room-subscription timeline limit (20), so a fresh
 /// device's room sync no longer carries the visible thread reply.
 const FILLER_COUNT: usize = 25;
+/// Bounded wait for a newly created room's creator membership and power levels
+/// to sync before updating `m.room.history_visibility` (#1278).
+const HISTORY_VISIBILITY_READINESS_TIMEOUT: std::time::Duration = EVENT_TIMEOUT;
+const HISTORY_VISIBILITY_READINESS_POLL_INTERVAL: std::time::Duration =
+    std::time::Duration::from_millis(250);
 
 pub(super) async fn run_thread_late_joiner_scenario(config: &QaConfig) -> Result<(), String> {
     let participant_a = login_synced_participant_for_qa(
@@ -72,11 +77,13 @@ pub(super) async fn run_thread_late_joiner_scenario(config: &QaConfig) -> Result
         account_key: account_key_b,
         bootstrap_recovery_secret: recovery_secret_b,
     } = participant_b;
+    let user_a_id = format!("@{}:{}", config.user_a, config.server_name);
     let user_b_id = format!("@{}:{}", config.user_b, config.server_name);
 
     let flow = run_thread_late_joiner_flow(
         &mut conn_a,
         &account_key_a,
+        &user_a_id,
         &mut conn_b,
         &account_key_b,
         &user_b_id,
@@ -112,6 +119,7 @@ pub(super) async fn run_thread_late_joiner_scenario(config: &QaConfig) -> Result
 async fn run_thread_late_joiner_flow(
     conn_a: &mut CoreConnection,
     account_key_a: &AccountKey,
+    user_a_id: &str,
     conn_b: &mut CoreConnection,
     account_key_b: &AccountKey,
     user_b_id: &str,
@@ -123,7 +131,7 @@ async fn run_thread_late_joiner_flow(
         "thread late joiner room",
     )
     .await?;
-    set_history_visibility_joined(conn_a, &room_id).await?;
+    set_history_visibility_joined(conn_a, &room_id, user_a_id).await?;
 
     let room_key_a = TimelineKey {
         account_key: account_key_a.clone(),
@@ -412,11 +420,88 @@ async fn wait_for_snapshot<T>(
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct HistoryVisibilityReadiness {
+    creator_joined: bool,
+    can_update_history_visibility: bool,
+}
+
+impl HistoryVisibilityReadiness {
+    fn is_ready(self) -> bool {
+        self.creator_joined && self.can_update_history_visibility
+    }
+}
+
+fn history_visibility_readiness(
+    settings: &RoomSettingsSnapshot,
+    creator_user_id: &str,
+) -> HistoryVisibilityReadiness {
+    let creator_joined = settings.members.iter().any(|member| {
+        member.user_id == creator_user_id && member.membership == RoomMemberMembership::Joined
+    });
+    let can_update_history_visibility =
+        settings
+            .permissions
+            .allows_setting_change(&RoomSettingChange::HistoryVisibility(
+                RoomHistoryVisibility::Joined,
+            ));
+    HistoryVisibilityReadiness {
+        creator_joined,
+        can_update_history_visibility,
+    }
+}
+
+fn history_visibility_readiness_timeout_error(readiness: HistoryVisibilityReadiness) -> String {
+    format!(
+        "thread late joiner history visibility readiness: timed out after {}s waiting for creator membership and m.room.history_visibility permission (creator_joined={}, can_update_history_visibility={})",
+        HISTORY_VISIBILITY_READINESS_TIMEOUT.as_secs(),
+        readiness.creator_joined,
+        readiness.can_update_history_visibility,
+    )
+}
+
+/// Reload room settings until the creator's own joined membership and synced
+/// power levels permit `m.room.history_visibility` (#1278). Right after
+/// `CreateRoom`, the SDK room stub can still hold default power levels before
+/// `m.room.create` / `m.room.power_levels` arrive via sync, causing an
+/// immediate `UpdateRoomSetting` to fail with `Forbidden`.
+async fn wait_for_history_visibility_readiness(
+    conn: &mut CoreConnection,
+    room_id: &str,
+    creator_user_id: &str,
+) -> Result<RoomSettingsSnapshot, String> {
+    let deadline = tokio::time::Instant::now() + HISTORY_VISIBILITY_READINESS_TIMEOUT;
+    loop {
+        let settings =
+            load_room_settings_for_qa(conn, room_id, "thread late joiner settings").await?;
+        let readiness = history_visibility_readiness(&settings, creator_user_id);
+        if readiness.is_ready() {
+            return Ok(settings);
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err(history_visibility_readiness_timeout_error(readiness));
+        }
+        let wait = (deadline - now).min(HISTORY_VISIBILITY_READINESS_POLL_INTERVAL);
+        match tokio::time::timeout(wait, conn.recv_event()).await {
+            Ok(Ok(_)) | Err(_) => {}
+            Ok(Err(lag)) => {
+                return Err(format!(
+                    "thread late joiner history visibility readiness: event stream lagged ({})",
+                    lag.skipped
+                ));
+            }
+        }
+    }
+}
+
 async fn set_history_visibility_joined(
     conn: &mut CoreConnection,
     room_id: &str,
+    creator_user_id: &str,
 ) -> Result<(), String> {
-    load_room_settings_for_qa(conn, room_id, "thread late joiner settings").await?;
+    wait_for_room_in_room_list(conn, room_id, "thread late joiner A room list").await?;
+    wait_for_history_visibility_readiness(conn, room_id, creator_user_id).await?;
     let request_id = conn.next_request_id();
     conn.command(CoreCommand::Room(RoomCommand::UpdateRoomSetting {
         request_id,
@@ -425,8 +510,9 @@ async fn set_history_visibility_joined(
     }))
     .await
     .map_err(|e| format!("thread late joiner: submit history visibility failed: {e}"))?;
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = tokio::time::timeout_at(deadline, conn.recv_event())
             .await
             .map_err(|_| "thread late joiner: history visibility update timed out".to_owned())?
             .map_err(|lag| format!("thread late joiner: event stream lagged ({})", lag.skipped))?;
@@ -551,5 +637,113 @@ async fn wait_for_visible_thread_reply(
         if found {
             return Ok(());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use koushi_state::{
+        RoomAccessCondition, RoomJoinRule, RoomMemberRole, RoomMemberSummary, RoomPermissionFacts,
+    };
+
+    fn settings_snapshot(
+        members: Vec<RoomMemberSummary>,
+        can_edit_settings: bool,
+    ) -> RoomSettingsSnapshot {
+        RoomSettingsSnapshot {
+            room_id: "!room:example.org".to_owned(),
+            name: Some("Synthetic Late Joiner Room".to_owned()),
+            topic: None,
+            avatar_url: None,
+            canonical_alias: None,
+            alternate_aliases: Vec::new(),
+            share_link: None,
+            join_rule: RoomJoinRule::Invite,
+            history_visibility: RoomHistoryVisibility::Shared,
+            access: RoomAccessCondition::default(),
+            permissions: RoomPermissionFacts {
+                can_edit_settings,
+                ..RoomPermissionFacts::default()
+            },
+            members,
+        }
+    }
+
+    fn member_summary(user_id: &str, membership: RoomMemberMembership) -> RoomMemberSummary {
+        RoomMemberSummary {
+            membership,
+            user_id: user_id.to_owned(),
+            display_name: None,
+            display_label: user_id.to_owned(),
+            original_display_label: user_id.to_owned(),
+            avatar_url: None,
+            power_level: Some(100),
+            role: RoomMemberRole::Administrator,
+            role_options: Vec::new(),
+            user_trust: None,
+        }
+    }
+
+    #[test]
+    fn history_visibility_readiness_requires_creator_joined_and_permission() {
+        let creator = "@alice:example.org";
+
+        let unsynced = settings_snapshot(Vec::new(), false);
+        let readiness = history_visibility_readiness(&unsynced, creator);
+        assert!(!readiness.is_ready());
+        assert!(!readiness.creator_joined);
+        assert!(!readiness.can_update_history_visibility);
+
+        let joined_without_power_levels = settings_snapshot(
+            vec![member_summary(creator, RoomMemberMembership::Joined)],
+            false,
+        );
+        let readiness = history_visibility_readiness(&joined_without_power_levels, creator);
+        assert!(!readiness.is_ready());
+        assert!(readiness.creator_joined);
+        assert!(!readiness.can_update_history_visibility);
+
+        let invited_only = settings_snapshot(
+            vec![member_summary(creator, RoomMemberMembership::Invited)],
+            true,
+        );
+        let readiness = history_visibility_readiness(&invited_only, creator);
+        assert!(!readiness.is_ready());
+        assert!(!readiness.creator_joined);
+        assert!(readiness.can_update_history_visibility);
+
+        let other_member_only = settings_snapshot(
+            vec![member_summary(
+                "@bob:example.org",
+                RoomMemberMembership::Joined,
+            )],
+            true,
+        );
+        assert!(!history_visibility_readiness(&other_member_only, creator).is_ready());
+
+        let ready = settings_snapshot(
+            vec![member_summary(creator, RoomMemberMembership::Joined)],
+            true,
+        );
+        let readiness = history_visibility_readiness(&ready, creator);
+        assert!(readiness.is_ready());
+        assert!(readiness.creator_joined);
+        assert!(readiness.can_update_history_visibility);
+    }
+
+    #[test]
+    fn history_visibility_readiness_timeout_error_is_descriptive_and_identifier_free() {
+        let message = history_visibility_readiness_timeout_error(HistoryVisibilityReadiness {
+            creator_joined: true,
+            can_update_history_visibility: false,
+        });
+        assert!(message.starts_with("thread late joiner history visibility readiness: "));
+        assert!(message.contains("30s"));
+        assert!(message.contains("creator_joined=true"));
+        assert!(message.contains("can_update_history_visibility=false"));
+        assert!(!message.contains('@'));
+        assert!(!message.contains('!'));
+        assert!(!message.contains('$'));
     }
 }
