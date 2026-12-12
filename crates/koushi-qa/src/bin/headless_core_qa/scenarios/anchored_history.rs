@@ -87,11 +87,35 @@ pub(super) async fn prepare_anchored_gap_isolation(
     })
 }
 
-/// Restores settings paused by [`prepare_anchored_gap_isolation`].
-pub(super) async fn restore_anchored_gap_isolation(
+/// Fixed-vocabulary reason why an anchored gap-isolation restore failed (#1634).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum IsolationFailureReason {
+    SubmitFailed,
+    Timeout,
+    OperationFailed,
+}
+
+impl IsolationFailureReason {
+    fn token(self) -> &'static str {
+        match self {
+            Self::SubmitFailed => "submit_failed",
+            Self::Timeout => "timeout",
+            Self::OperationFailed => "operation_failed",
+        }
+    }
+}
+
+fn anchored_gap_isolation_restore_failure_line(reason: IsolationFailureReason) -> String {
+    format!(
+        "anchored_gap_isolation_restore_failed reason={}",
+        reason.token()
+    )
+}
+
+async fn restore_anchored_gap_isolation_with_reason(
     conn: &mut CoreConnection,
     guard: AnchoredGapIsolationGuard,
-) -> Result<(), String> {
+) -> Result<(), (IsolationFailureReason, String)> {
     let Some(prior) = guard.restore_search_crawler else {
         return Ok(());
     };
@@ -104,8 +128,13 @@ pub(super) async fn restore_anchored_gap_isolation(
         },
     }))
     .await
-    .map_err(|e| format!("anchored history: submit restore search crawler: {e}"))?;
-    wait_for_isolation_snapshot(
+    .map_err(|e| {
+        (
+            IsolationFailureReason::SubmitFailed,
+            format!("anchored history: submit restore search crawler: {e}"),
+        )
+    })?;
+    wait_for_isolation_snapshot_with_reason(
         conn,
         restore_id,
         "anchored history: restore search crawler",
@@ -114,18 +143,44 @@ pub(super) async fn restore_anchored_gap_isolation(
     .await
 }
 
+/// Restores settings paused by [`prepare_anchored_gap_isolation`].
+pub(super) async fn restore_anchored_gap_isolation(
+    conn: &mut CoreConnection,
+    guard: AnchoredGapIsolationGuard,
+) -> Result<(), String> {
+    restore_anchored_gap_isolation_with_reason(conn, guard)
+        .await
+        .map_err(|(_, message)| message)
+}
+
 /// Restores settings paused by [`prepare_anchored_gap_isolation`] regardless of
 /// whether the guarded anchored stage succeeded, preserving the stage's
-/// original error if both fail (#1634).
+/// original error if both fail (#1634). When the restore itself fails, emits a
+/// closed-shape stderr line so the secondary failure is not dropped silently.
 pub(super) async fn finish_anchored_gap_isolation<T>(
     conn: &mut CoreConnection,
     guard: AnchoredGapIsolationGuard,
     outcome: Result<T, String>,
 ) -> Result<T, String> {
-    let restore = restore_anchored_gap_isolation(conn, guard).await;
+    finish_anchored_gap_isolation_with_diagnostic(conn, guard, outcome, |line| {
+        eprintln!("{line}");
+    })
+    .await
+}
+
+async fn finish_anchored_gap_isolation_with_diagnostic<T>(
+    conn: &mut CoreConnection,
+    guard: AnchoredGapIsolationGuard,
+    outcome: Result<T, String>,
+    on_restore_failure: impl FnOnce(&str),
+) -> Result<T, String> {
+    let restore = restore_anchored_gap_isolation_with_reason(conn, guard).await;
+    if let Err((reason, _)) = &restore {
+        on_restore_failure(&anchored_gap_isolation_restore_failure_line(*reason));
+    }
     match outcome {
         Ok(value) => {
-            restore?;
+            restore.map_err(|(_, error)| error)?;
             Ok(value)
         }
         Err(error) => Err(error),
@@ -138,18 +193,37 @@ async fn wait_for_isolation_snapshot(
     label: &str,
     predicate: impl Fn(&crate::AppState) -> bool,
 ) -> Result<(), String> {
+    wait_for_isolation_snapshot_with_reason(conn, request_id, label, predicate)
+        .await
+        .map_err(|(_, message)| message)
+}
+
+async fn wait_for_isolation_snapshot_with_reason(
+    conn: &mut CoreConnection,
+    request_id: crate::RequestId,
+    label: &str,
+    predicate: impl Fn(&crate::AppState) -> bool,
+) -> Result<(), (IsolationFailureReason, String)> {
     let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
     loop {
         if predicate(&conn.snapshot()) {
             return Ok(());
         }
         match tokio::time::timeout_at(deadline, conn.recv_event()).await {
-            Err(_) => return Err(format!("{label}: timed out")),
+            Err(_) => {
+                return Err((
+                    IsolationFailureReason::Timeout,
+                    format!("{label}: timed out"),
+                ));
+            }
             Ok(Ok(CoreEvent::OperationFailed {
                 request_id: id,
                 failure,
             })) if id == request_id => {
-                return Err(format!("{label}: failed: {failure:?}"));
+                return Err((
+                    IsolationFailureReason::OperationFailed,
+                    format!("{label}: failed: {failure:?}"),
+                ));
             }
             Ok(Ok(_)) | Ok(Err(_)) => {}
         }

@@ -537,3 +537,160 @@ async fn anchored_gap_isolation_restores_crawler_even_when_stage_fails() {
         "crawler speed must be restored even when the guarded stage returns Err"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn anchored_gap_isolation_emits_restore_failure_without_hiding_stage_error() {
+    use koushi_protocol::command::{AppCommand, CoreCommand};
+    use koushi_protocol::event::CoreEvent;
+    use koushi_protocol::failure::CoreFailure;
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{
+        ActivityState, ActivityTab, AppState, SearchCrawlerSettings, SearchCrawlerSpeed,
+    };
+
+    let guard_for = || super::AnchoredGapIsolationGuard {
+        restore_search_crawler: Some(SearchCrawlerSettings {
+            speed: SearchCrawlerSpeed::Standard,
+            ..SearchCrawlerSettings::default()
+        }),
+    };
+    let paused_state = || {
+        let mut state = AppState {
+            activity: ActivityState::Closed {
+                last_selected_tab: ActivityTab::Unread,
+            },
+            ..AppState::default()
+        };
+        state.settings.values.search_crawler.speed = SearchCrawlerSpeed::Paused;
+        state
+    };
+    let stage_error = "anchored backward premise: synthetic stage failure".to_owned();
+
+    // OperationFailed on restore: preserve stage error verbatim and emit closed-shape line.
+    {
+        let (mut conn, mut control) = crate::CoreConnection::new_for_testing(8);
+        control.send_snapshot(VersionedAppStateSnapshot {
+            generation: 1,
+            state: paused_state(),
+        });
+        let server = tokio::spawn(async move {
+            if let Some(CoreCommand::App(AppCommand::UpdateSettings { request_id, .. })) =
+                control.recv_command().await
+            {
+                control.send_event(CoreEvent::OperationFailed {
+                    request_id,
+                    failure: CoreFailure::SessionRequired,
+                });
+            }
+            let _ = control.recv_command().await;
+        });
+        let mut emitted = Vec::new();
+        let error = super::finish_anchored_gap_isolation_with_diagnostic(
+            &mut conn,
+            guard_for(),
+            Err::<(), _>(stage_error.clone()),
+            |line| emitted.push(line.to_owned()),
+        )
+        .await
+        .expect_err("stage error must be returned when restore fails");
+        assert_eq!(error, stage_error);
+        assert_eq!(
+            emitted,
+            vec!["anchored_gap_isolation_restore_failed reason=operation_failed"]
+        );
+        drop(conn);
+        server.await.unwrap();
+    }
+
+    // Timeout on restore: preserve stage error verbatim and emit closed-shape line.
+    {
+        let (mut conn, mut control) = crate::CoreConnection::new_for_testing(8);
+        control.send_snapshot(VersionedAppStateSnapshot {
+            generation: 1,
+            state: paused_state(),
+        });
+        let server = tokio::spawn(async move {
+            let _ = control.recv_command().await;
+            let _ = control.recv_command().await;
+        });
+        let mut emitted = Vec::new();
+        let error = super::finish_anchored_gap_isolation_with_diagnostic(
+            &mut conn,
+            guard_for(),
+            Err::<(), _>(stage_error.clone()),
+            |line| emitted.push(line.to_owned()),
+        )
+        .await
+        .expect_err("stage error must be returned when restore times out");
+        assert_eq!(error, stage_error);
+        assert_eq!(
+            emitted,
+            vec!["anchored_gap_isolation_restore_failed reason=timeout"]
+        );
+        drop(conn);
+        server.await.unwrap();
+    }
+
+    // Submit failure on restore: preserve stage error verbatim and emit closed-shape line.
+    {
+        let (mut conn, control) = crate::CoreConnection::new_for_testing(8);
+        control.send_snapshot(VersionedAppStateSnapshot {
+            generation: 1,
+            state: paused_state(),
+        });
+        drop(control);
+        let mut emitted = Vec::new();
+        let error = super::finish_anchored_gap_isolation_with_diagnostic(
+            &mut conn,
+            guard_for(),
+            Err::<(), _>(stage_error.clone()),
+            |line| emitted.push(line.to_owned()),
+        )
+        .await
+        .expect_err("stage error must be returned when restore submission fails");
+        assert_eq!(error, stage_error);
+        assert_eq!(
+            emitted,
+            vec!["anchored_gap_isolation_restore_failed reason=submit_failed"]
+        );
+    }
+
+    // Success path: restore succeeds and emits nothing.
+    {
+        let (mut conn, mut control) = crate::CoreConnection::new_for_testing(8);
+        let mut state = paused_state();
+        control.send_snapshot(VersionedAppStateSnapshot {
+            generation: 1,
+            state: state.clone(),
+        });
+        let server = tokio::spawn(async move {
+            if let Some(CoreCommand::App(AppCommand::UpdateSettings { patch, .. })) =
+                control.recv_command().await
+                && let Some(crawler) = patch.search_crawler
+            {
+                state.settings.values.search_crawler = crawler;
+                control.send_snapshot(VersionedAppStateSnapshot {
+                    generation: 2,
+                    state,
+                });
+                control.send_event(crate::contracts::qa_state_delta_event());
+            }
+            let _ = control.recv_command().await;
+        });
+        let mut emitted = Vec::new();
+        super::finish_anchored_gap_isolation_with_diagnostic(
+            &mut conn,
+            guard_for(),
+            Ok::<(), String>(()),
+            |line| emitted.push(line.to_owned()),
+        )
+        .await
+        .expect("success path must succeed");
+        assert!(
+            emitted.is_empty(),
+            "success path must emit nothing: {emitted:?}"
+        );
+        drop(conn);
+        server.await.unwrap();
+    }
+}
