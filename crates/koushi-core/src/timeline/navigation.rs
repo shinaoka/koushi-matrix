@@ -873,7 +873,7 @@ impl TimelineManagerActor {
         // #1634: apply the hold before the room part, so a selection admitted
         // together with its hold is already held, and a released hold begins
         // the deferred demand before any newer room is projected.
-        self.apply_gap_repair_hold(demand.gap_repair_hold.clone())
+        self.apply_gap_repair_hold(demand.gap_repair_hold.clone(), demand.focused.as_ref())
             .await;
         let Some(intent) = demand.room else {
             self.account_work.set_selected_room(None);
@@ -1018,15 +1018,15 @@ impl TimelineManagerActor {
     /// opening it would decide the anchored view's first window (it could
     /// open already holding the history its first backward page must fetch).
     ///
-    /// Invariant: no `BeginGapRepairDemand` reaches the live timeline of the
-    /// room named by `gap_repair_hold`. Every begin of a foreground demand
-    /// (selection or actor replacement) passes through here; a held one is
-    /// parked in `held_gap_repair_demand` and begins only when the hold
-    /// releases (the navigation settled: focused projection committed, in
-    /// place, live fallback, failed, superseded) and the room is still the
+    /// Invariant: while a room is held (`gap_repair_held`), its live timeline
+    /// has no foreground gap demand: no `BeginGapRepairDemand` reaches it, and
+    /// a demand already running when the hold starts is ended. Every begin of
+    /// a foreground demand (selection or actor replacement) passes through
+    /// here; a held one is parked in `held_gap_repair_demand` and begins only
+    /// when every hold of that room has released and the room is still the
     /// foreground.
     async fn begin_or_hold_foreground_gap_demand(&mut self, key: &TimelineKey) {
-        if self.gap_repair_hold.as_deref() == Some(key.room_id()) {
+        if self.gap_repair_held(key.room_id()) {
             self.held_gap_repair_demand = Some(key.clone());
             return;
         }
@@ -1043,21 +1043,145 @@ impl TimelineManagerActor {
         }
     }
 
-    /// #1634: mirror the retained hold. A release begins the demand it
-    /// deferred, provided that room is still the live-tail foreground; a
-    /// room the user has since left stays without demand.
-    pub(super) async fn apply_gap_repair_hold(&mut self, hold: Option<String>) {
-        if self.gap_repair_hold == hold {
-            return;
+    /// #1634: whether foreground gap repair of `room_id` is held: an event
+    /// navigation is opening the room, or the anchored view it opened has not
+    /// yet settled its first backward page.
+    pub(super) fn gap_repair_held(&self, room_id: &str) -> bool {
+        self.gap_repair_hold.as_deref() == Some(room_id)
+            || self
+                .anchored_page_hold
+                .as_ref()
+                .is_some_and(|hold| hold.focused.room_id() == room_id)
+    }
+
+    /// #1634: mirror the retained hold.
+    ///
+    /// - A new hold of the current live-tail foreground ends the demand that
+    ///   is already running there (a reply-quote jump inside the open room
+    ///   selects nothing new, so no selection would end it) and parks it.
+    /// - A hold released while `focused` is an anchored view of that room is
+    ///   extended until the view's first backward page settles, bounded by
+    ///   [`crate::runtime::EVENT_NAVIGATION_TIMEOUT`].
+    /// - The extension ends early when `focused` no longer names its view.
+    /// - Once no hold covers it, the parked demand begins, provided that room
+    ///   is still the live-tail foreground; a room the user has since left
+    ///   stays without demand.
+    pub(super) async fn apply_gap_repair_hold(
+        &mut self,
+        hold: Option<String>,
+        focused: Option<&TimelineKey>,
+    ) {
+        if self.gap_repair_hold != hold {
+            let released = std::mem::replace(&mut self.gap_repair_hold, hold.clone());
+            if let Some(released) = released
+                && hold.as_deref() != Some(released.as_str())
+                && let Some(anchored) = focused.filter(|key| {
+                    matches!(key.kind, TimelineKind::Focused { .. }) && key.room_id() == released
+                })
+            {
+                let _ = anchored; // RED: extension not yet applied
+            }
         }
-        self.gap_repair_hold = hold;
-        let Some(held) = self.held_gap_repair_demand.take() else {
+        if self
+            .anchored_page_hold
+            .as_ref()
+            .is_some_and(|extension| Some(&extension.focused) != focused)
+        {
+            self.anchored_page_hold = None;
+        }
+        self.resume_held_gap_demand().await;
+        // RED: a running demand is not yet ended.
+    }
+
+    fn start_anchored_page_hold(&mut self, focused: TimelineKey) {
+        let deadline = executor::Instant::now() + crate::runtime::EVENT_NAVIGATION_TIMEOUT;
+        let tx = self.msg_tx.clone();
+        let key = focused.clone();
+        let expiry = executor::AbortOnDrop::new(executor::spawn(async move {
+            executor::sleep_until(deadline).await;
+            let _ = tx
+                .send(super::manager::TimelineMessage::AnchoredPageHoldExpired { key, deadline })
+                .await;
+        }));
+        self.anchored_page_hold = Some(AnchoredPageHold {
+            focused,
+            deadline,
+            _expiry: expiry,
+        });
+    }
+
+    /// Ends the live-tail foreground's running demand when a hold now covers
+    /// its room and the demand is not already parked.
+    async fn hold_running_foreground_gap_demand(&mut self) {
+        let Some(active) = self.live_tail_refreshes.active_key().cloned() else {
             return;
         };
+        if !matches!(active.kind, TimelineKind::Room { .. })
+            || !self.gap_repair_held(active.room_id())
+            || self.held_gap_repair_demand.as_ref() == Some(&active)
+        {
+            return;
+        }
+        self.held_gap_repair_demand = Some(active.clone());
+        if let Some(handle) = self.timelines.get(&active) {
+            let deadline = executor::Instant::now() + LIVE_TAIL_CANCELLATION_DEADLINE;
+            let _ = executor::timeout_at(
+                deadline,
+                handle.send_control(TimelineActorControl::EndGapRepairDemand),
+            )
+            .await;
+        }
+    }
+
+    async fn resume_held_gap_demand(&mut self) {
+        let Some(held) = self.held_gap_repair_demand.clone() else {
+            return;
+        };
+        if self.gap_repair_held(held.room_id()) {
+            return;
+        }
+        self.held_gap_repair_demand = None;
         if self.live_tail_refreshes.active_key() == Some(&held) {
             self.begin_or_hold_foreground_gap_demand(&held).await;
         }
     }
+
+    /// #1634: the anchored view's backward page settled: the premise its
+    /// first page is judged by is decided, so live-room repair may resume.
+    pub(super) async fn handle_anchored_backward_page_settled(&mut self, key: &TimelineKey) {
+        if self
+            .anchored_page_hold
+            .as_ref()
+            .is_some_and(|extension| &extension.focused == key)
+        {
+            self.anchored_page_hold = None;
+            self.resume_held_gap_demand().await;
+        }
+    }
+
+    pub(super) async fn handle_anchored_page_hold_expired(
+        &mut self,
+        key: &TimelineKey,
+        deadline: executor::Instant,
+    ) {
+        if self
+            .anchored_page_hold
+            .as_ref()
+            .is_some_and(|extension| &extension.focused == key && extension.deadline == deadline)
+        {
+            self.anchored_page_hold = None;
+            self.resume_held_gap_demand().await;
+        }
+    }
+}
+
+/// #1634: the hold of an anchored view's room, kept after its event
+/// navigation settled until the view's first backward page settles. The
+/// expiry task bounds it; dropping the hold aborts the task.
+pub(super) struct AnchoredPageHold {
+    pub(super) focused: TimelineKey,
+    pub(super) deadline: executor::Instant,
+    _expiry: executor::AbortOnDrop<()>,
 }
 
 /// Wait for channel capacity without publishing, then synchronously validate

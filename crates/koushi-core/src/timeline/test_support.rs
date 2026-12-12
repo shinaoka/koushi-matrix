@@ -213,6 +213,7 @@ pub(super) fn live_tail_test_manager(
         applied_room_projection: None,
         gap_repair_hold: None,
         held_gap_repair_demand: None,
+        anchored_page_hold: None,
         cold_rooms: Default::default(),
         terminal_ingress,
         terminal_rx,

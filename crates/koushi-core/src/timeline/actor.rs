@@ -3027,6 +3027,19 @@ impl TimelineActor {
                     // fails explicitly (`settle_pagination_completion`).
                     let completion = self.settle_pagination_completion(direction, completion);
                     self.emit_pagination_completion(request_id, direction, completion);
+                    if direction == PaginationDirection::Backward
+                        && matches!(self.key.kind, TimelineKind::Focused { .. })
+                    {
+                        // #1634: the page settled after its rows; this ends
+                        // the anchored-page extension of the live-room
+                        // gap-repair hold. Never awaits the manager mailbox;
+                        // a full mailbox leaves the bounded deadline to it.
+                        let _ = self.manager_tx.try_send(
+                            super::manager::TimelineMessage::AnchoredBackwardPageSettled {
+                                key: self.key.clone(),
+                            },
+                        );
+                    }
                     Box::pin(self.start_pending_timeline_gap_inspection()).await;
                 }
             }

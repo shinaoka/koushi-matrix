@@ -25,7 +25,7 @@ pub(super) enum NavigationPersistenceStatus {
 /// #1848: 45 s. It normally outlasts the 5 s lookup plus the 30 s focused build
 /// budget (`FOCUSED_TIMELINE_BUILD_TIMEOUT`); the selection and admission steps
 /// also run under this deadline.
-pub(super) const EVENT_NAVIGATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+pub(crate) const EVENT_NAVIGATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
 
 /// #971: a scroll gesture updates the room scroll anchor about ten times a
 /// second, and every distinct anchor changes `NavigationState`. Persisting each
@@ -697,6 +697,10 @@ impl AppActor {
             generation,
             prior_selection,
         });
+        // #1634: publish the hold now, not only with the selection: a jump
+        // inside the already-open room selects nothing new, and its running
+        // live-room repair must stop before the lookup and focused build.
+        self.sync_gap_repair_hold();
         self.event_navigation_deadline_task = Some(spawn_event_navigation_deadline(
             self.event_navigation_prepared_tx.clone(),
             EventNavigationPrepared {

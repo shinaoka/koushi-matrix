@@ -1326,6 +1326,190 @@ async fn gap_repair_hold_is_scoped_to_the_room_the_event_navigation_opens() {
     assert_eq!(gap_demand_log(&log), ["end:target", "begin:other"]);
 }
 
+/// #1634 (review of #2404): a reply-quote jump into the room that is already
+/// the live foreground selects nothing new, so no selection ends the live
+/// room's running foreground gap repair, which would keep back-filling the
+/// room event cache under the focused build. The hold must end the running
+/// demand, not only gate a new begin, and begin it again once it releases.
+#[tokio::test(start_paused = true)]
+async fn event_navigation_into_the_open_room_ends_its_running_gap_repair() {
+    let account = AccountKey("@anchored-open-room:test".to_owned());
+    let target = TimelineKey::room(account, "!anchored:test");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (navigation_projection, navigation_projection_rx) = NavigationProjectionIngress::channel();
+    let mut manager = live_tail_test_manager(HashMap::from([(
+        target.clone(),
+        gap_demand_test_actor_handle("target", log.clone()),
+    )]));
+    manager.navigation_projection_rx = Some(navigation_projection_rx);
+    manager
+        .handle_committed_room_selection(fake_rid(16_345), target.clone(), false, false)
+        .await;
+    tokio::task::yield_now().await;
+    assert_eq!(gap_demand_log(&log), ["begin:target"]);
+
+    // The jump targets the open room: only the hold is published.
+    navigation_projection.set_gap_repair_hold(Some(target.room_id().to_owned()));
+    apply_retained_navigation_projection(&mut manager).await;
+    assert_eq!(
+        gap_demand_log(&log),
+        ["begin:target", "end:target"],
+        "the hold must end the live room's running repair before the focused build"
+    );
+
+    // Settled without an anchored view (in place / live fallback / failed).
+    navigation_projection.set_gap_repair_hold(None);
+    apply_retained_navigation_projection(&mut manager).await;
+    assert_eq!(
+        gap_demand_log(&log),
+        ["begin:target", "end:target", "begin:target"]
+    );
+}
+
+fn anchored_test_key(account: &AccountKey, room_id: &str) -> TimelineKey {
+    TimelineKey {
+        account_key: account.clone(),
+        kind: TimelineKind::Focused {
+            room_id: room_id.to_owned(),
+            event_id: "$anchor:test".to_owned(),
+        },
+    }
+}
+
+/// Opens `target` held by an event navigation, commits the anchored view
+/// `focused` and settles the navigation (the AppActor hold clears).
+async fn settle_event_navigation_on_anchored_view(
+    manager: &mut TimelineManagerActor,
+    navigation_projection: &NavigationProjectionIngress,
+    target: &TimelineKey,
+    focused: &TimelineKey,
+) {
+    navigation_projection.set_gap_repair_hold(Some(target.room_id().to_owned()));
+    assert!(navigation_projection.admit(
+        NavigationProjectionIntent {
+            generation: 1,
+            key: target.clone(),
+            cause_request_id: fake_rid(16_346),
+            replay_existing: true,
+            cleanup: NavigationProjectionCleanup::default(),
+        },
+        None,
+    ));
+    apply_retained_navigation_projection(manager).await;
+    navigation_projection.admit_focused(Some(focused.clone()));
+    apply_retained_navigation_projection(manager).await;
+    navigation_projection.set_gap_repair_hold(None);
+    apply_retained_navigation_projection(manager).await;
+}
+
+/// #1634 (review of #2404): the anchored premise is judged at the anchored
+/// view's first backward page, which reads the same room event cache the
+/// live room's repair back-fills. Settling the navigation (focused projection
+/// committed) therefore must not yet begin that repair; the first settled
+/// backward page of that anchored view does.
+#[tokio::test(start_paused = true)]
+async fn anchored_view_holds_live_room_gap_repair_until_its_first_backward_page_settles() {
+    let account = AccountKey("@anchored-first-page:test".to_owned());
+    let target = TimelineKey::room(account.clone(), "!anchored:test");
+    let focused = anchored_test_key(&account, "!anchored:test");
+    let other_focused = anchored_test_key(&account, "!other:test");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (navigation_projection, navigation_projection_rx) = NavigationProjectionIngress::channel();
+    let mut manager = live_tail_test_manager(HashMap::from([(
+        target.clone(),
+        gap_demand_test_actor_handle("target", log.clone()),
+    )]));
+    manager.navigation_projection_rx = Some(navigation_projection_rx);
+
+    settle_event_navigation_on_anchored_view(
+        &mut manager,
+        &navigation_projection,
+        &target,
+        &focused,
+    )
+    .await;
+    assert_eq!(manager.live_tail_refreshes.active_key(), Some(&target));
+    assert!(
+        gap_demand_log(&log).is_empty(),
+        "the live room's repair must wait for the anchored view's first backward page"
+    );
+
+    // Another view's page does not release it.
+    manager
+        .handle_anchored_backward_page_settled(&other_focused)
+        .await;
+    tokio::task::yield_now().await;
+    assert!(gap_demand_log(&log).is_empty());
+
+    manager
+        .handle_anchored_backward_page_settled(&focused)
+        .await;
+    tokio::task::yield_now().await;
+    assert_eq!(gap_demand_log(&log), ["begin:target"]);
+
+    // Later pages change nothing.
+    manager
+        .handle_anchored_backward_page_settled(&focused)
+        .await;
+    tokio::task::yield_now().await;
+    assert_eq!(gap_demand_log(&log), ["begin:target"]);
+}
+
+/// #1634: the anchored-page extension cannot stick. It ends at the event
+/// navigation deadline when no backward page settles, and at once when the
+/// anchored view closes.
+#[tokio::test(start_paused = true)]
+async fn anchored_page_hold_is_bounded_by_the_navigation_deadline_and_the_view() {
+    let account = AccountKey("@anchored-first-page-bound:test".to_owned());
+    let target = TimelineKey::room(account.clone(), "!anchored:test");
+    let focused = anchored_test_key(&account, "!anchored:test");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (navigation_projection, navigation_projection_rx) = NavigationProjectionIngress::channel();
+    let mut manager = live_tail_test_manager(HashMap::from([(
+        target.clone(),
+        gap_demand_test_actor_handle("target", log.clone()),
+    )]));
+    manager.navigation_projection_rx = Some(navigation_projection_rx);
+
+    settle_event_navigation_on_anchored_view(
+        &mut manager,
+        &navigation_projection,
+        &target,
+        &focused,
+    )
+    .await;
+    assert!(gap_demand_log(&log).is_empty());
+
+    tokio::time::advance(crate::runtime::EVENT_NAVIGATION_TIMEOUT - Duration::from_millis(1)).await;
+    tokio::task::yield_now().await;
+    assert!(manager.msg_rx.try_recv().is_err());
+    tokio::time::advance(Duration::from_millis(1)).await;
+    tokio::task::yield_now().await;
+    let Ok(TimelineMessage::AnchoredPageHoldExpired { key, deadline }) = manager.msg_rx.try_recv()
+    else {
+        panic!("the anchored-page hold must expire at the navigation deadline");
+    };
+    manager
+        .handle_anchored_page_hold_expired(&key, deadline)
+        .await;
+    tokio::task::yield_now().await;
+    assert_eq!(gap_demand_log(&log), ["begin:target"]);
+
+    // A second navigation onto the anchored view; closing the view releases.
+    let log_len = gap_demand_log(&log).len();
+    navigation_projection.set_gap_repair_hold(Some(target.room_id().to_owned()));
+    apply_retained_navigation_projection(&mut manager).await;
+    navigation_projection.set_gap_repair_hold(None);
+    apply_retained_navigation_projection(&mut manager).await;
+    assert_eq!(gap_demand_log(&log)[log_len..], ["end:target"]);
+    navigation_projection.admit_focused(None);
+    apply_retained_navigation_projection(&mut manager).await;
+    assert_eq!(
+        gap_demand_log(&log)[log_len..],
+        ["end:target", "begin:target"]
+    );
+}
+
 #[tokio::test]
 async fn sync_replacement_restores_foreground_gap_demand_to_the_new_actor() {
     let room = TimelineKey::room(AccountKey("@gap-owner:test".to_owned()), "!gap:test");
