@@ -5174,6 +5174,16 @@ impl<'a> RoomThreadSummaryObserver<'a> {
     }
 }
 
+/// Private-data-free: booleans, counts and reconciliation tokens only, so the
+/// nightly coordinate says which half of the room convergence was missing.
+fn room_thread_summary_timeout(observer: &RoomThreadSummaryObserver<'_>) -> String {
+    format!(
+        "thread_summary failed: root item did not carry a reply summary ({} {})",
+        observer.diagnostic(),
+        thread_summary_reconciliation_diagnostic(),
+    )
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "pre-existing internal signature; grouping its inputs is a separate refactor"
@@ -5202,17 +5212,13 @@ pub(super) async fn wait_for_room_timeline_thread_summary(
     loop {
         let now = tokio::time::Instant::now();
         if now >= deadline {
-            return Err(
-                "thread_summary failed: root item did not carry a reply summary".to_owned(),
-            );
+            return Err(room_thread_summary_timeout(&observer));
         }
 
         let event =
             tokio::time::timeout(deadline.saturating_duration_since(now), conn.recv_event())
                 .await
-                .map_err(|_| {
-                    "thread_summary failed: root item did not carry a reply summary".to_owned()
-                })?
+                .map_err(|_| room_thread_summary_timeout(&observer))?
                 .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
 
         match event {
