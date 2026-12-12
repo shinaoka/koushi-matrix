@@ -6,6 +6,7 @@ import test from "node:test";
 
 import {
   QaRunFailure,
+  allowListedDiagnostics,
   failureCoordinate,
   writeFailedQaCoordinate,
   writeValidatedQaOutputFiles
@@ -432,6 +433,37 @@ test("repeated lines of one diagnostic do not evict another diagnostic name", ()
     });
     const written = readFileSync(join(directory, "core-core-stderr.log"), "utf8");
     assert.equal(written, `${fire}\n${stall3}\n${coordinate}\n`);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+// #1634: the anchored gap-isolation restore-failure line is closed-shape and
+// survives allowListedDiagnostics into core-core-stderr.log; unlisted or
+// private-data-bearing lines are stripped.
+test("a failed run keeps the allow-listed anchored gap-isolation restore failure line", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-qa-artifacts-test-"));
+  const diagnostic = "anchored_gap_isolation_restore_failed reason=timeout";
+  const stderr =
+    `${diagnostic}\n` +
+    "unlisted_diagnostic reason=timeout\n" +
+    `${diagnostic} !room:example.org\n` +
+    "anchored_gap_isolation_restore_failed reason=timeout /tmp/private\n" +
+    "Headless core QA failed: anchored backward premise: the anchored view opened with its message before any page\n";
+  assert.deepEqual(allowListedDiagnostics(stderr, validatePrivateData), [
+    diagnostic
+  ]);
+  try {
+    const coordinate = writeFailedQaCoordinate({
+      directory,
+      label: "core-core",
+      scenario: "all",
+      stdout: "anchored_backward_premise=pending\n",
+      stderr,
+      validate: validatePrivateData
+    });
+    const written = readFileSync(join(directory, "core-core-stderr.log"), "utf8");
+    assert.equal(written, `${diagnostic}\n${coordinate}\n`);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
