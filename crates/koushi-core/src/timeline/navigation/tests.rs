@@ -1665,6 +1665,360 @@ async fn stale_anchored_page_expiry_does_not_end_a_newer_extension() {
     assert_eq!(gap_demand_log(&log)[log_len..], ["resume:target"]);
 }
 
+/// #1634 (review of #2404, finding 1): the `settled_page` latch is bound to
+/// the hold generation it settled for. A page settled for an earlier
+/// navigation N1 of anchored key F must not suppress the extension of a later
+/// navigation N2 to F whose hold opened and closed while the manager was busy.
+#[tokio::test(start_paused = true)]
+async fn stale_settled_page_from_earlier_navigation_does_not_skip_reopening_extension() {
+    let account = AccountKey("@anchored-stale-settled-page:test".to_owned());
+    let target = TimelineKey::room(account.clone(), "!anchored:test");
+    let focused = anchored_test_key(&account, "!anchored:test");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (navigation_projection, navigation_projection_rx) = NavigationProjectionIngress::channel();
+    let mut manager = live_tail_test_manager(HashMap::from([(
+        target.clone(),
+        gap_demand_test_actor_handle("target", log.clone()),
+    )]));
+    manager.navigation_projection_rx = Some(navigation_projection_rx);
+
+    // Navigation N1 opens and settles on `focused`, then its first backward
+    // page settles and latches `settled_page` for N1's hold generation.
+    settle_event_navigation_on_anchored_view(
+        &mut manager,
+        &navigation_projection,
+        &target,
+        &focused,
+    )
+    .await;
+    manager
+        .handle_anchored_backward_page_settled(&focused)
+        .await;
+    tokio::task::yield_now().await;
+    assert!(!manager.gap_repair_held(target.room_id()));
+    assert_eq!(gap_demand_log(&log), ["resume:target"]);
+
+    // Navigation N2 to the same anchored view begins and settles between two
+    // manager polls while `focused` stays unchanged.
+    navigation_projection.set_gap_repair_hold(Some(target.room_id().to_owned()));
+    assert!(navigation_projection.admit(
+        NavigationProjectionIntent {
+            generation: 2,
+            key: target.clone(),
+            cause_request_id: fake_rid(16_351),
+            replay_existing: true,
+            cleanup: NavigationProjectionCleanup::default(),
+        },
+        Some(focused.clone()),
+    ));
+    navigation_projection.set_gap_repair_hold(None);
+    apply_retained_navigation_projection(&mut manager).await;
+
+    assert!(
+        manager.gap_repair_held(target.room_id()),
+        "a settled page from N1 must not skip the anchored-page extension of N2"
+    );
+    assert_eq!(
+        gap_demand_log(&log),
+        ["resume:target", "end:target"],
+        "N2 must park live-room gap repair until N2's own backward page settles"
+    );
+
+    manager
+        .handle_anchored_backward_page_settled(&focused)
+        .await;
+    tokio::task::yield_now().await;
+    assert!(!manager.gap_repair_held(target.room_id()));
+    assert_eq!(
+        gap_demand_log(&log),
+        ["resume:target", "end:target", "resume:target"]
+    );
+}
+
+/// #1634 (review of #2404, finding 4): when one poll both releases a hold on
+/// the current foreground room and moves the foreground to another room, the
+/// manager must not send a spurious `ResumeGapRepairDemand` to the departed
+/// room before `handle_committed_room_selection` ends it.
+#[tokio::test(start_paused = true)]
+async fn releasing_hold_while_moving_foreground_in_one_poll_does_not_resume_departed_room() {
+    let account = AccountKey("@anchored-move-and-release:test".to_owned());
+    let target = TimelineKey::room(account.clone(), "!anchored:test");
+    let other = TimelineKey::room(account, "!other:test");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (navigation_projection, navigation_projection_rx) = NavigationProjectionIngress::channel();
+    let mut manager = live_tail_test_manager(HashMap::from([
+        (
+            target.clone(),
+            gap_demand_test_actor_handle("target", log.clone()),
+        ),
+        (
+            other.clone(),
+            gap_demand_test_actor_handle("other", log.clone()),
+        ),
+    ]));
+    manager.navigation_projection_rx = Some(navigation_projection_rx);
+
+    navigation_projection.set_gap_repair_hold(Some(target.room_id().to_owned()));
+    assert!(navigation_projection.admit(
+        NavigationProjectionIntent {
+            generation: 1,
+            key: target.clone(),
+            cause_request_id: fake_rid(16_352),
+            replay_existing: true,
+            cleanup: NavigationProjectionCleanup::default(),
+        },
+        None,
+    ));
+    apply_retained_navigation_projection(&mut manager).await;
+    assert!(gap_demand_log(&log).is_empty());
+
+    // Release the hold and switch foreground to `other` before the next poll.
+    navigation_projection.set_gap_repair_hold(None);
+    assert!(navigation_projection.admit(
+        NavigationProjectionIntent {
+            generation: 2,
+            key: other.clone(),
+            cause_request_id: fake_rid(16_353),
+            replay_existing: true,
+            cleanup: NavigationProjectionCleanup::default(),
+        },
+        None,
+    ));
+    apply_retained_navigation_projection(&mut manager).await;
+
+    assert_eq!(manager.live_tail_refreshes.active_key(), Some(&other));
+    assert_eq!(
+        gap_demand_log(&log),
+        ["end:target", "begin:other"],
+        "releasing a hold in the same poll that switches rooms must not resume the departed room"
+    );
+}
+
+/// #1634 (review of #2404, finding 2): a `Focused` actor's backward
+/// `PaginationFinished` posts `AnchoredBackwardPageSettled` for its key;
+/// forward pagination and `Room`/`Thread` backward pages do not.
+#[tokio::test]
+async fn focused_backward_pagination_posts_anchored_page_settled_only_for_focused_timelines() {
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use matrix_sdk_test::{JoinedRoomBuilder, User, event_factory::EventFactory};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = matrix_sdk::ruma::room_id!("!anchored-page-settled:example.org");
+    let anchor_event_id = matrix_sdk::ruma::event_id!("$anchor:example.org");
+    let room = server.sync_joined_room(&client, room_id).await;
+    let factory = EventFactory::new().room(room_id).sender(User::Alice);
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(
+                factory
+                    .text_msg("anchor")
+                    .event_id(anchor_event_id)
+                    .into_raw_sync(),
+            ),
+        )
+        .await;
+    server.mock_get_members().ok(vec![]).mount().await;
+
+    let timeline = Arc::new(
+        koushi_timeline_builder(
+            &room,
+            TimelineFocus::Live {
+                hide_threaded_events: false,
+            },
+        )
+        .build()
+        .await
+        .expect("live timeline"),
+    );
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client,
+        SessionInfo {
+            homeserver: "http://example.invalid".to_owned(),
+            user_id: User::Alice.to_string(),
+            device_id: "DEVICE".to_owned(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let account = AccountKey(User::Alice.to_string());
+    let focused_key = TimelineKey {
+        account_key: account.clone(),
+        kind: TimelineKind::Focused {
+            room_id: room_id.to_string(),
+            event_id: anchor_event_id.to_string(),
+        },
+    };
+    let room_key = TimelineKey::room(account.clone(), room_id.to_string());
+    let thread_key = TimelineKey {
+        account_key: account,
+        kind: TimelineKind::Thread {
+            room_id: room_id.to_string(),
+            root_event_id: anchor_event_id.to_string(),
+        },
+    };
+
+    let mut manager = live_tail_test_manager(HashMap::new());
+    let (action_tx, mut action_rx) = mpsc::channel(64);
+    manager.action_tx = action_tx;
+    let _action_drain = executor::spawn(async move { while action_rx.recv().await.is_some() {} });
+    let (manager_tx, mut manager_rx) = mpsc::channel(32);
+    manager.msg_tx = manager_tx;
+    let (event_tx, _) = broadcast::channel(256);
+    manager.event_tx = event_tx;
+    let mut events = manager.event_tx.subscribe();
+
+    let spawn_actor = |manager: &TimelineManagerActor, key: TimelineKey, rid: u64| {
+        let timeline = Arc::clone(&timeline);
+        let session = Arc::clone(&session);
+        let action_tx = manager.action_tx.clone();
+        let event_tx = manager.event_tx.clone();
+        let account_work = manager.account_work.clone();
+        let thread_roots = Arc::clone(&manager.thread_root_projection_service);
+        let generations = Arc::clone(&manager.timeline_actor_generations);
+        let terminal_ingress = manager.terminal_ingress.clone();
+        let manager_tx = manager.msg_tx.clone();
+        async move {
+            let generation = generations.activate_after_quiescence(&key).await.generation;
+            TimelineActor::spawn_unclaimed(
+                key,
+                timeline,
+                session,
+                fake_rid(rid),
+                true,
+                action_tx,
+                event_tx,
+                None,
+                Default::default(),
+                None,
+                LinkPreviewContext::default(),
+                account_work,
+                thread_roots,
+                false,
+                true,
+                generations,
+                generation,
+                None,
+                Default::default(),
+                terminal_ingress,
+                manager_tx,
+                None,
+                Default::default(),
+            )
+            .await
+        }
+    };
+
+    let focused_actor = spawn_actor(&manager, focused_key.clone(), 16_360).await;
+    let room_actor = spawn_actor(&manager, room_key.clone(), 16_361).await;
+    let thread_actor = spawn_actor(&manager, thread_key.clone(), 16_362).await;
+
+    async fn paginate_and_settle(
+        actor: &TimelineActorHandle,
+        key: &TimelineKey,
+        direction: PaginationDirection,
+        rid: u64,
+        events: &mut broadcast::Receiver<CoreEvent>,
+    ) {
+        actor
+            .tx
+            .send(TimelineActorMessage::Paginate {
+                request_id: fake_rid(rid),
+                direction,
+                event_count: 10,
+            })
+            .await
+            .expect("paginate send");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let CoreEvent::Timeline(TimelineEvent::PaginationStateChanged {
+                    key: event_key,
+                    direction: event_dir,
+                    state,
+                    ..
+                }) = events.recv().await.expect("timeline event")
+                    && event_key == *key
+                    && event_dir == direction
+                    && state != PaginationState::Paginating
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("pagination must settle");
+        let (barrier_tx, barrier_rx) = oneshot::channel();
+        actor
+            .tx
+            .send(TimelineActorMessage::Barrier(barrier_tx))
+            .await
+            .expect("actor barrier send");
+        barrier_rx.await.expect("actor barrier");
+    }
+
+    // Focused backward page posts AnchoredBackwardPageSettled for that key.
+    paginate_and_settle(
+        &focused_actor,
+        &focused_key,
+        PaginationDirection::Backward,
+        16_363,
+        &mut events,
+    )
+    .await;
+    let settled_key = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let TimelineMessage::AnchoredBackwardPageSettled { key } =
+                manager_rx.recv().await.expect("manager mailbox")
+            {
+                break key;
+            }
+        }
+    })
+    .await
+    .expect("Focused backward PaginationFinished must post AnchoredBackwardPageSettled");
+    assert_eq!(settled_key, focused_key);
+
+    // Focused forward pagination, Room backward pagination, and Thread
+    // backward pagination must NOT post AnchoredBackwardPageSettled.
+    paginate_and_settle(
+        &focused_actor,
+        &focused_key,
+        PaginationDirection::Forward,
+        16_364,
+        &mut events,
+    )
+    .await;
+    paginate_and_settle(
+        &room_actor,
+        &room_key,
+        PaginationDirection::Backward,
+        16_365,
+        &mut events,
+    )
+    .await;
+    paginate_and_settle(
+        &thread_actor,
+        &thread_key,
+        PaginationDirection::Backward,
+        16_366,
+        &mut events,
+    )
+    .await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    let mut unexpected = Vec::new();
+    while let Ok(msg) = manager_rx.try_recv() {
+        if let TimelineMessage::AnchoredBackwardPageSettled { key } = msg {
+            unexpected.push(key);
+        }
+    }
+    assert!(
+        unexpected.is_empty(),
+        "only Focused backward pagination may post AnchoredBackwardPageSettled, got {unexpected:?}"
+    );
+}
+
 /// #1634 (second review of #2404, finding 5): a selection's begin inspects
 /// only visible gaps (its live-tail snapshot queues the unlocated repair), but
 /// the snapshot of a held room settled while its demand was off and queued

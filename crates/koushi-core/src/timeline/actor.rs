@@ -3311,6 +3311,14 @@ impl TimelineActor {
                 }
             }
             TimelineActorMessage::EndGapRepairDemand => {
+                // `repair_timeline_gap_with_projection` has no SDK cancellation
+                // handle, and aborting `gap_work_task` mid-batch would orphan
+                // the room-tagged permit and `TimelineGapRepairStarted` state
+                // (#2323/#2328). Cross-room navigations publish the hold before
+                // selection so no batch is in flight there; for an in-room jump
+                // any already-admitted worker is bounded to one batch per
+                // permit, and clearing demand + `pending_trigger` ensures its
+                // continuation inspection queues no further unlocated repair.
                 self.foreground_gap_demand_active = false;
                 self.gap_repair.pending_trigger = None;
             }
