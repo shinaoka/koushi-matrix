@@ -1128,7 +1128,7 @@ impl TimelineManagerActor {
                 // so an earlier page of the same view must not count.
                 self.anchored_page_hold.settled_page = None;
             } else {
-                let _ = room; // RED: a navigation missed between polls is not derived
+                ended.push(room.clone());
             }
         }
         let state = &mut self.anchored_page_hold;
@@ -1149,11 +1149,12 @@ impl TimelineManagerActor {
         if let Some(anchored) = focused.filter(|key| {
             matches!(key.kind, TimelineKind::Focused { .. })
                 && ended.iter().any(|room| room == key.room_id())
-        }) && self
-            .anchored_page_hold
-            .current
-            .as_ref()
-            .is_none_or(|extension| &extension.focused != anchored)
+        }) && self.anchored_page_hold.settled_page.as_ref() != Some(anchored)
+            && self
+                .anchored_page_hold
+                .current
+                .as_ref()
+                .is_none_or(|extension| &extension.focused != anchored)
         {
             self.start_anchored_page_hold(anchored.clone());
         }
@@ -1217,7 +1218,7 @@ impl TimelineManagerActor {
         if self.live_tail_refreshes.active_key() == Some(&held) {
             self.begin_or_hold_foreground_gap_demand_as(
                 &held,
-                TimelineActorControl::BeginGapRepairDemand, // RED: resume does not inspect
+                TimelineActorControl::ResumeGapRepairDemand,
             )
             .await;
         }
