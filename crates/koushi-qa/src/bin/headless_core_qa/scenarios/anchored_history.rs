@@ -144,7 +144,8 @@ async fn restore_anchored_gap_isolation_with_reason(
 }
 
 /// Restores settings paused by [`prepare_anchored_gap_isolation`].
-pub(super) async fn restore_anchored_gap_isolation(
+#[cfg(test)]
+async fn restore_anchored_gap_isolation(
     conn: &mut CoreConnection,
     guard: AnchoredGapIsolationGuard,
 ) -> Result<(), String> {
