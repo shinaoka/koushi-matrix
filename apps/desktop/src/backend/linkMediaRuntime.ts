@@ -29,8 +29,16 @@ export function mediaSourceUrl(sourceRef: string, mimeType?: string | null): str
   return activePort().mediaSourceUrl(sourceRef, mimeType);
 }
 
+export function mediaStillSourceUrl(sourceRef: string): string | null {
+  return activePort().mediaStillSourceUrl(sourceRef);
+}
+
 export function renderableThumbnailSourceUrl(sourceRef: string): string | null {
   return activePort().renderableThumbnailSourceUrl(sourceRef);
+}
+
+export function renderableThumbnailStillSourceUrl(sourceRef: string): string | null {
+  return activePort().renderableThumbnailStillSourceUrl(sourceRef);
 }
 
 export async function saveReadyMediaFile(

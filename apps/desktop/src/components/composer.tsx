@@ -40,11 +40,16 @@ import type {
   AssistantDraftMarker,
   ComposerDocument,
   ComposerSurface,
+  GifSearchResult,
   ResolveComposerKeyAction,
   ResolvedCustomEmoji,
   TimelineMediaDownloadState
 } from "../domain/types";
 import { useAppStore } from "../domain/appStore";
+import {
+  renderableThumbnailSourceUrl,
+  renderableThumbnailStillSourceUrl
+} from "../backend/linkMediaRuntime";
 import type { ReplyQuote } from "../domain/coreEvents";
 import {
   ReplyQuoteThumbnail,
@@ -69,6 +74,9 @@ import {
   type StickerSelection
 } from "./CustomEmojiImage";
 import { StickerPicker } from "./StickerPicker";
+import { AnimatedGifImage } from "./AnimatedGifImage";
+import { GifPicker } from "./GifPicker";
+import { useGifPickerRuntime } from "./GifPickerRuntimeContext";
 import {
   ImeInlineMentionEditor,
   type ImeInlineMentionEditorHandle,
@@ -269,8 +277,18 @@ export const Composer = memo(function Composer({
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
+  const [gifPickerOpen, setGifPickerOpen] = useState(false);
+  const [pendingGif, setPendingGif] = useState<GifSearchResult | null>(null);
   const stickerButtonRef = useRef<HTMLButtonElement>(null);
+  const gifButtonRef = useRef<HTMLButtonElement>(null);
   const imagePacks = useAppStore((state) => state.snapshot?.state.domain.image_packs);
+  const gifPickerEnabled = useAppStore(
+    (state) => state.snapshot?.state.domain.settings.values.gif_picker.enabled ?? false
+  );
+  const gifMediaCache = useAppStore(
+    (state) => state.snapshot?.state.domain.gif_picker?.media_cache
+  );
+  const gifPickerRuntime = useGifPickerRuntime();
   const activeRoomId = useAppStore(
     (state) => state.snapshot?.state.ui.navigation.active_room_id ?? null
   );
@@ -290,10 +308,19 @@ export const Composer = memo(function Composer({
   );
   const toggleStickerPicker = useCallback(() => {
     setEmojiPickerOpen(false);
+    setGifPickerOpen(false);
     setStickerPickerOpen((open) => !open);
   }, []);
   const closeStickerPicker = useCallback(() => {
     setStickerPickerOpen(false);
+  }, []);
+  const toggleGifPicker = useCallback(() => {
+    setEmojiPickerOpen(false);
+    setStickerPickerOpen(false);
+    setGifPickerOpen((open) => !open);
+  }, []);
+  const closeGifPicker = useCallback(() => {
+    setGifPickerOpen(false);
   }, []);
   const [resolvedCustomEmojis, setResolvedCustomEmojis] = useState<ResolvedCustomEmoji[]>([]);
   const uniqueResolvedCustomEmojis = useMemo(() => {
@@ -345,6 +372,7 @@ export const Composer = memo(function Composer({
       emojiInsertionSelectionRef.current = selectionRange();
     }
     setStickerPickerOpen(false);
+    setGifPickerOpen(false);
     setEmojiPickerOpen((open) => !open);
   }, [emojiPickerOpen]);
   const closeEmojiPicker = useCallback(() => {
@@ -356,10 +384,20 @@ export const Composer = memo(function Composer({
     if (!canEdit) {
       closeEmojiPicker();
       closeStickerPicker();
+      closeGifPicker();
       setPlusMenuOpen(false);
       setPollCreatorOpen(false);
     }
-  }, [canEdit, closeEmojiPicker, closeStickerPicker]);
+  }, [canEdit, closeEmojiPicker, closeGifPicker, closeStickerPicker]);
+  useEffect(() => {
+    if (!gifPickerEnabled) {
+      closeGifPicker();
+      setPendingGif(null);
+    }
+  }, [gifPickerEnabled, closeGifPicker]);
+  useEffect(() => {
+    setPendingGif(null);
+  }, [draftKey]);
   const [scheduleValue, setScheduleValue] = useState(() => defaultScheduleDateTimeValue());
   const [localDocument, setLocalDocument] = useState(document);
   const previousDocumentRef = useRef(document);
@@ -381,8 +419,11 @@ export const Composer = memo(function Composer({
   const canInsert = canEdit && !previewing;
   // #2341: the preview hides the editor, so the picker has nowhere to insert.
   useEffect(() => {
-    if (previewing) closeEmojiPicker();
-  }, [previewing, closeEmojiPicker]);
+    if (previewing) {
+      closeEmojiPicker();
+      closeGifPicker();
+    }
+  }, [previewing, closeEmojiPicker, closeGifPicker]);
   // A surface that hosts the editor (the upload staging dialog) owns the
   // decision of when its editor takes focus, so it can hand in its own handle
   // instead of the composer keeping the only reference.
@@ -460,7 +501,8 @@ export const Composer = memo(function Composer({
     autocompleteOpen && activeMentionOption
       ? `${autocompleteListboxId}-option-${Math.min(activeMentionIndex, activeMentionSuggestions.length - 1)}`
       : undefined;
-  const sendEnabled = canEdit && !isSending && localValue.trim().length > 0;
+  const sendEnabled =
+    canEdit && !isSending && (localValue.trim().length > 0 || pendingGif !== null);
   // #1904: editor-only surfaces cannot carry attachments, so none of them may
   // draw the drop target or swallow a drop/paste it cannot act on. A composer
   // without an attach handler is attachment-free in the same way.
@@ -639,14 +681,32 @@ export const Composer = memo(function Composer({
       appendSubmitDiagnostic("blocked", `trigger=${trigger} reason=already_sending`);
       return;
     }
-    if (!intentValue.trim()) {
+    if (!intentValue.trim() && pendingGif === null) {
       appendSubmitDiagnostic("blocked", `trigger=${trigger} reason=empty_body`);
       return;
+    }
+    let documentToSend = intentDocument;
+    if (pendingGif !== null) {
+      if (intentValue.trim().length === 0) {
+        documentToSend = {
+          version: 2,
+          inlines: [{ kind: "text", text: pendingGif.media_url }]
+        };
+      } else {
+        const endOffset = documentLength(intentDocument);
+        documentToSend = pasteDocumentText(
+          intentDocument,
+          endOffset,
+          endOffset,
+          `\n${pendingGif.media_url}`
+        ).document;
+      }
+      setPendingGif(null);
     }
     appendSubmitDiagnostic("handoff", `trigger=${trigger} target=text`);
     // #2341: as on GitHub, sending returns the composer to writing.
     setPreviewOpen(false);
-    void Promise.resolve(onSend(intentDocument)).then(
+    void Promise.resolve(onSend(documentToSend)).then(
       () => appendSubmitDiagnostic("callback_settled", `trigger=${trigger} outcome=resolved`),
       () => appendSubmitDiagnostic("callback_settled", `trigger=${trigger} outcome=rejected`)
     );
@@ -1151,6 +1211,65 @@ export const Composer = memo(function Composer({
       </span>
     ) : null;
 
+  const handleSelectGif = useCallback(
+    (gif: GifSearchResult) => {
+      setPendingGif(gif);
+      void gifPickerRuntime.fetchRemoteGifMedia(gif.media_url);
+      requestAnimationFrame(() => {
+        editorRef.current?.focus();
+      });
+    },
+    [editorRef, gifPickerRuntime]
+  );
+
+  const gifControl =
+    !editorOnly && gifPickerEnabled ? (
+      <span className="composer-gif-control">
+        <Tooltip label={t("composer.gifButton")} placement="above">
+          {(tooltipProps) => (
+            <button
+              ref={gifButtonRef}
+              className="icon-button composer-gif-button"
+              type="button"
+              aria-label={t("composer.gifButton")}
+              aria-expanded={gifPickerOpen}
+              aria-haspopup="dialog"
+              data-testid="composer-gif-button"
+              disabled={!canInsert || isSending}
+              onClick={toggleGifPicker}
+              {...tooltipProps}
+            >
+              <span className="composer-gif-badge" aria-hidden="true">
+                {t("timeline.gifRemoteLabel")}
+              </span>
+            </button>
+          )}
+        </Tooltip>
+        {gifPickerOpen ? (
+          <GifPicker
+            anchorRef={gifButtonRef}
+            onQueryGifPicker={gifPickerRuntime.queryGifPicker}
+            onFetchRemoteGifMedia={gifPickerRuntime.fetchRemoteGifMedia}
+            onSelectGif={handleSelectGif}
+            onOpenSettings={gifPickerRuntime.openGifSettings}
+            onClose={closeGifPicker}
+          />
+        ) : null}
+      </span>
+    ) : null;
+
+  const pendingGifMediaEntry = pendingGif
+    ? gifMediaCache?.[pendingGif.media_url] ?? gifMediaCache?.[pendingGif.preview_url]
+    : undefined;
+  const pendingGifSrc =
+    pendingGifMediaEntry?.kind === "ready"
+      ? renderableThumbnailSourceUrl(pendingGifMediaEntry.source_ref)
+      : null;
+  const pendingGifStillSrc =
+    pendingGifMediaEntry?.kind === "ready"
+      ? renderableThumbnailStillSourceUrl(pendingGifMediaEntry.source_ref)
+      : null;
+
   // The count is part of the clock's accessible name as well as its badge: the
   // badge itself is presentation-only, so assistive technology still learns how
   // many messages this room already has waiting.
@@ -1225,6 +1344,7 @@ export const Composer = memo(function Composer({
         </Tooltip>
       ) : null}
       {stickerControl}
+      {gifControl}
       {onStartPoll ? (
         <span ref={plusMenuRef} className="composer-plus-anchor">
           <Tooltip label={t("composer.moreActions")} placement="above">
@@ -1569,6 +1689,50 @@ export const Composer = memo(function Composer({
           renderPreview={renderPreview}
           onExit={closePreview}
         />
+      ) : null}
+      {pendingGif && !editorOnly ? (
+        <div
+          className="composer-pending-gif"
+          role="region"
+          aria-label={t("composer.gifPendingLabel")}
+          data-testid="composer-pending-gif"
+        >
+          <div className="composer-pending-gif-media">
+            {pendingGifSrc ? (
+              <AnimatedGifImage
+                className="composer-pending-gif-image"
+                src={pendingGifSrc}
+                stillSrc={pendingGifStillSrc}
+                alt={pendingGif.title || t("composer.gifPendingLabel")}
+                width={pendingGif.preview_width || undefined}
+                height={pendingGif.preview_height || undefined}
+                byteSize={
+                  pendingGifMediaEntry?.kind === "ready"
+                    ? pendingGifMediaEntry.byte_count
+                    : null
+                }
+              />
+            ) : (
+              <span className="composer-pending-gif-loading">
+                {t("timeline.gifRemoteLoading")}
+              </span>
+            )}
+          </div>
+          <div className="composer-pending-gif-meta">
+            <span className="composer-pending-gif-title">
+              {pendingGif.title || t("composer.gifPendingLabel")}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="icon-button composer-pending-gif-remove"
+            aria-label={t("composer.gifPendingRemove")}
+            data-testid="composer-pending-gif-remove"
+            onClick={() => setPendingGif(null)}
+          >
+            <X size={ICON_SIZE.compact} aria-hidden="true" />
+          </button>
+        </div>
       ) : null}
       <ImeInlineMentionEditor
         ref={editorRef}

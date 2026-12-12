@@ -148,6 +148,10 @@ import {
   ImagePacksRuntimeContext,
   type ImagePacksRuntimeContextValue
 } from "./components/CustomEmojiImage";
+import {
+  GifPickerRuntimeContext,
+  type GifPickerRuntimeContextValue
+} from "./components/GifPickerRuntimeContext";
 import { writeClipboardText } from "./components/timeline/TimelineMessageBody";
 import { SenderDeviceAdvisoryDialog } from "./components/timeline/SenderDeviceAdvisoryDialog";
 import { StartDirectMessageDialog } from "./components/StartDirectMessageDialog";
@@ -892,10 +896,17 @@ function AppContent({ onShowHelp }: { onShowHelp: () => void }) {
   const [pendingNotificationActivation, setPendingNotificationActivation] =
     useState<DesktopNotificationActivation | null>(null);
   const [settingsScope, setSettingsScope] = useState<"account" | "app" | null>(null);
+  const [appSettingsInitialCategory, setAppSettingsInitialCategory] = useState<
+    "appearance" | "preferences"
+  >("appearance");
   const [accountScopedContentReady, setAccountScopedContentReady] = useState(false);
   const selectedSnapshot = useAppStore(selectSnapshot);
   const openDiagnosticsRef = useRef<() => void>(() => undefined);
   const appSettingsUpdateRef = useRef<(patch: SettingsPatch) => Promise<void>>(async () => undefined);
+  const gifPickerCommandRunnerRef = useRef<
+    (<T extends CommandReceipt>(operation: Promise<T>) => Promise<T>) | null
+  >(null);
+  const requestedRemoteGifUrlsRef = useRef<Map<string, Promise<void>>>(new Map());
   const beforeAccountSwitchRef = useRef<() => Promise<boolean>>(async () => true);
   const registerOpenDiagnostics = useCallback((handler: (() => void) | null) => {
     openDiagnosticsRef.current = handler ?? (() => undefined);
@@ -903,6 +914,79 @@ function AppContent({ onShowHelp }: { onShowHelp: () => void }) {
   const registerAppSettingsUpdater = useCallback((handler: ((patch: SettingsPatch) => Promise<void>) | null) => {
     appSettingsUpdateRef.current = handler ?? (async () => undefined);
   }, []);
+  const registerGifPickerCommandRunner = useCallback(
+    (handler: (<T extends CommandReceipt>(operation: Promise<T>) => Promise<T>) | null) => {
+      gifPickerCommandRunnerRef.current = handler;
+    },
+    []
+  );
+  const gifPickerRuntime = useMemo<GifPickerRuntimeContextValue>(
+    () => ({
+      async setGifProviderApiKey(provider, apiKey) {
+        const op = desktopApi.setGifProviderApiKey(provider, apiKey);
+        if (gifPickerCommandRunnerRef.current) {
+          await gifPickerCommandRunnerRef.current(op);
+        } else {
+          await op;
+        }
+      },
+      async clearGifProviderApiKey(provider) {
+        const op = desktopApi.clearGifProviderApiKey(provider);
+        if (gifPickerCommandRunnerRef.current) {
+          await gifPickerCommandRunnerRef.current(op);
+        } else {
+          await op;
+        }
+      },
+      async queryGifPicker(kind, query, offset, limit) {
+        const op = desktopApi.queryGifPicker(kind, query, offset, limit);
+        if (gifPickerCommandRunnerRef.current) {
+          await gifPickerCommandRunnerRef.current(op);
+        } else {
+          await op;
+        }
+      },
+      async fetchRemoteGifMedia(url) {
+        if (!url.startsWith("https://") || requestedRemoteGifUrlsRef.current.has(url)) {
+          return;
+        }
+        const existing =
+          useAppStore.getState().snapshot?.state.domain.gif_picker?.media_cache?.[url];
+        if (
+          existing &&
+          (existing.kind === "ready" || existing.kind === "pending" || existing.kind === "failed")
+        ) {
+          return;
+        }
+        const op = desktopApi.fetchRemoteGifMedia(url);
+        const request = (
+          gifPickerCommandRunnerRef.current ? gifPickerCommandRunnerRef.current(op) : op
+        )
+          .then(() => undefined)
+          .catch(() => undefined);
+        requestedRemoteGifUrlsRef.current.set(url, request);
+        void request.finally(() => {
+          if (requestedRemoteGifUrlsRef.current.get(url) === request) {
+            requestedRemoteGifUrlsRef.current.delete(url);
+          }
+        });
+        await request;
+      },
+      async resetGifPickerSearch() {
+        const op = desktopApi.resetGifPickerSearch();
+        if (gifPickerCommandRunnerRef.current) {
+          await gifPickerCommandRunnerRef.current(op);
+        } else {
+          await op;
+        }
+      },
+      openGifSettings() {
+        setAppSettingsInitialCategory("preferences");
+        setSettingsScope("app");
+      }
+    }),
+    []
+  );
   const registerBeforeAccountSwitch = useCallback((handler: (() => Promise<boolean>) | null) => {
     beforeAccountSwitchRef.current = handler ?? (async () => true);
   }, []);
@@ -1132,6 +1216,7 @@ function AppContent({ onShowHelp }: { onShowHelp: () => void }) {
 
   const selectedTabId = accountTabs?.selectedTabId ?? null;
   return (
+    <GifPickerRuntimeContext.Provider value={gifPickerRuntime}>
     <PersistentAccountShell
       accountTabs={accountTabs}
       selectedAccountTabId={selectedTabId}
@@ -1141,7 +1226,10 @@ function AppContent({ onShowHelp }: { onShowHelp: () => void }) {
       onAddAccountTab={addAccountTab}
       onRemoveSignedOutAccountTab={removeSignedOutAccountTab}
       onAccountTabAction={handleAccountTabAction}
-      onOpenAppSettings={() => setSettingsScope("app")}
+      onOpenAppSettings={() => {
+        setAppSettingsInitialCategory("appearance");
+        setSettingsScope("app");
+      }}
       onOpenDiagnostics={() => openDiagnosticsRef.current()}
     >
       <>
@@ -1165,11 +1253,13 @@ function AppContent({ onShowHelp }: { onShowHelp: () => void }) {
           onShowHelp={onShowHelp}
           onRegisterOpenDiagnostics={registerOpenDiagnostics}
           onRegisterAppSettingsUpdater={registerAppSettingsUpdater}
+          onRegisterGifPickerCommandRunner={registerGifPickerCommandRunner}
           onAccountScopedContentReadyChange={setAccountScopedContentReady}
         /> : null}
         {settingsScope === "app" && selectedSnapshot ? (
           <AppSettingsDialog
             snapshot={selectedSnapshot}
+            initialCategory={appSettingsInitialCategory}
             accountTabs={accountTabs?.tabs ?? []}
             onSettingsScopeChange={(scope) => setSettingsScope(scope)}
             onOpenAccountSettings={(tabId) => {
@@ -1184,6 +1274,7 @@ function AppContent({ onShowHelp }: { onShowHelp: () => void }) {
         <McpApprovalDialog accountTabs={accountTabs?.tabs ?? []} />
       </>
     </PersistentAccountShell>
+    </GifPickerRuntimeContext.Provider>
   );
 }
 
@@ -1203,6 +1294,7 @@ function AccountContent({
   onShowHelp,
   onRegisterOpenDiagnostics,
   onRegisterAppSettingsUpdater,
+  onRegisterGifPickerCommandRunner,
   onAccountScopedContentReadyChange
 }: {
   accountTabId: string | null;
@@ -1221,6 +1313,9 @@ function AccountContent({
   onRegisterOpenDiagnostics: (handler: (() => void) | null) => void;
   onRegisterAppSettingsUpdater: (
     handler: ((patch: SettingsPatch) => Promise<void>) | null
+  ) => void;
+  onRegisterGifPickerCommandRunner: (
+    handler: (<T extends CommandReceipt>(operation: Promise<T>) => Promise<T>) | null
   ) => void;
   onAccountScopedContentReadyChange: (ready: boolean) => void;
 }) {
@@ -2716,11 +2811,13 @@ function AccountContent({
     const updateSettings = (patch: SettingsPatch) => appSettingsUpdateRef.current(patch);
     onRegisterOpenDiagnostics(openDiagnostics);
     onRegisterAppSettingsUpdater(updateSettings);
+    onRegisterGifPickerCommandRunner(settleCommand);
     return () => {
       onRegisterOpenDiagnostics(null);
       onRegisterAppSettingsUpdater(null);
+      onRegisterGifPickerCommandRunner(null);
     };
-  }, [onRegisterAppSettingsUpdater, onRegisterOpenDiagnostics]);
+  }, [onRegisterAppSettingsUpdater, onRegisterGifPickerCommandRunner, onRegisterOpenDiagnostics, settleCommand]);
 
   useEffect(() => {
     return () => {

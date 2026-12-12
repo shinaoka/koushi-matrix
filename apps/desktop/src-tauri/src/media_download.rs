@@ -38,6 +38,12 @@ const MIME_TOKENS: &[(&str, &str)] = &[
 /// into the process. Saving such a file still works.
 const MAX_PROTOCOL_BODY_BYTES: u64 = 128 * 1024 * 1024;
 
+/// Upper bound on a cached GIF file when extracting a static first frame for
+/// reduced-motion or offscreen pausing (#2202).
+const MAX_GIF_STILL_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
+
+const GIF_STILL_TOKEN: &str = "gif-still";
+
 fn mime_for_token(token: &str) -> Option<&'static str> {
     MIME_TOKENS
         .iter()
@@ -53,8 +59,14 @@ pub(crate) fn protocol_response(
     let Some((token, source_ref)) = parse_protocol_path(path) else {
         return error_response(StatusCode::NOT_FOUND);
     };
-    let Some(mime_type) = mime_for_token(token) else {
-        return error_response(StatusCode::NOT_FOUND);
+    let is_gif_still = token == GIF_STILL_TOKEN;
+    let mime_type = if is_gif_still {
+        "image/gif"
+    } else {
+        let Some(mime_type) = mime_for_token(token) else {
+            return error_response(StatusCode::NOT_FOUND);
+        };
+        mime_type
     };
     let Some(file) = resolve_managed_file(cache_roots, &source_ref) else {
         return error_response(StatusCode::NOT_FOUND);
@@ -62,11 +74,25 @@ pub(crate) fn protocol_response(
     let Ok(metadata) = std::fs::metadata(&file) else {
         return error_response(StatusCode::NOT_FOUND);
     };
-    if metadata.len() > MAX_PROTOCOL_BODY_BYTES {
+    let max_bytes = if is_gif_still {
+        MAX_GIF_STILL_SOURCE_BYTES
+    } else {
+        MAX_PROTOCOL_BODY_BYTES
+    };
+    if metadata.len() > max_bytes {
         return error_response(StatusCode::PAYLOAD_TOO_LARGE);
     }
-    let Ok(bytes) = std::fs::read(&file) else {
+    let Ok(raw_bytes) = std::fs::read(&file) else {
         return error_response(StatusCode::NOT_FOUND);
+    };
+    let bytes = if is_gif_still {
+        let Some(first_frame) = koushi_core::gif_provider::extract_gif_first_frame(&raw_bytes)
+        else {
+            return error_response(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        };
+        first_frame
+    } else {
+        raw_bytes
     };
     let total = bytes.len() as u64;
     // #2096: a media element expects to seek. Answering only whole bodies makes

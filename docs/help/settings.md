@@ -37,7 +37,7 @@ translated app.
 | Scope and category | Settings and actions |
 | --- | --- |
 | App Settings → Appearance (外観) | Language (English, 日本語, 简体中文, 繁體中文, or 한국어); theme; display density; UI font and emoji style. |
-| App Settings → Preferences (環境設定) | Code-block wrapping; hiding removed messages; showing room and member changes; close to tray where configurable; on macOS, clearing the WebKit in-memory website cache hourly (on by default); the saved emoji picker size with **Reset to default**; **Quick reactions** (reorder, remove, add emojis or custom text reactions, or **Reset to default** to follow frequently used emoji). |
+| App Settings → Preferences (環境設定) | Code-block wrapping; hiding removed messages; showing room and member changes; close to tray where configurable; on macOS, clearing the WebKit in-memory website cache hourly (on by default); the saved emoji picker size with **Reset to default**; **Quick reactions** (reorder, remove, add emojis or custom text reactions, or **Reset to default** to follow frequently used emoji); **GIF picker** (opt-in, off by default: enable Giphy search and allowlisted remote GIF rendering, pick a content rating, and save or remove your own Giphy API key). |
 | App Settings → Keyboard (キーボード) | Send-message shortcut (Enter or the platform modifier+Enter); reference list of keyboard shortcuts and their availability. |
 | App Settings → Search history (検索履歴) | Shared background-work speed and pause/resume control. Search crawling and media prefetch use this budget across all accounts. **Off** pauses both. |
 | App Settings → AI assistants (AI アシスタント) | Switch that lets AI assistants on this computer connect; each assistant's five permissions (Read, Send, Attachments, Change messages, Write drafts) as separate per-account grants, with **Remove access**; **Agent accounts**, which marks an account as an agent account so it raises no notifications and adds nothing to the badge count, with an option to hide its tab while it is not selected; **Who an agent answers**, the sender allow-list for `wait_for_mentions`, which holds your signed-in accounts by default and can be narrowed or extended by Matrix user ID; **Register** buttons that run Claude Code's, Codex's, or pi's own registration command; **Create Claude Desktop extension** on macOS and Windows; registration text to copy for every client, including DeepSeek Harness and other MCP clients. See [Connect an AI assistant](ai-assistants.md). |
@@ -597,6 +597,16 @@ those, and Koushi does not probe a server to guess them. Choose **TLS from the
 first byte (usually port 465)** or **STARTTLS after connecting (usually port
 587)** exactly as the relay documents, and use a **From address** the relay is
 allowed to send as.
+
+## GIF picker
+
+Open **App Settings → Preferences → GIF picker** to turn on the opt-in GIF picker. It is **off by default**: while off, no GIF button appears in the composer, Koushi makes no requests to any GIF provider, and remote GIF URLs in messages stay plain links.
+
+To browse and search GIFs, supply your own **Giphy API key** and choose **Save key**. Koushi does not ship an API key and never writes your key into settings files, logs, or diagnostic exports; it stores the key only in your operating system's credential store and offers **Remove key** to delete it. You can also choose a **Content rating** (`G`, `PG`, `PG-13`, or `R`) for search and trending results.
+
+Choosing a GIF in the composer shows a live preview before you send. Sending posts the provider's HTTPS link as a normal text message — Koushi does not upload provider GIFs to your homeserver, so other Matrix clients show a standard clickable link. When the GIF picker is enabled, Koushi fetches and renders remote GIFs inline only when the URL host belongs to the configured provider's media domain (never arbitrary third-party URLs).
+
+Animated `.gif` files uploaded as regular attachments (via the attach button, paste, or drag-and-drop) keep their animation and play inline in the timeline and media viewer regardless of whether the GIF picker is enabled. When your operating system's **Reduce motion** preference (`prefers-reduced-motion`) is turned on, animated GIFs display their first frame only; offscreen or very large inline GIFs also pause to bound memory and scroll cost.
 
 ## Ask for help
 

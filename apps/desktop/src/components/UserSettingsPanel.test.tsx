@@ -32,6 +32,7 @@ describe("UserSettingsPanel", () => {
       keyboard: { composer_send_shortcut: "enter" },
       composer: { math_mode: true, recent_emojis: [] as string[] },
       quick_reactions: { reactions: null as string[] | null },
+      gif_picker: { enabled: false, provider: "giphy" as const, rating: "pg" as const },
       notifications: {
         desktop_notifications: true,
         sound: true,

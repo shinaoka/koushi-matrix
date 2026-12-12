@@ -43,8 +43,10 @@ import { TrustSection } from "./user-settings/TrustSection";
 import { AppearanceControls, LanguageControls } from "./user-settings/AppearanceControls";
 import { EmojiPickerSizeRow } from "./user-settings/EmojiPickerSizeRow";
 import { QuickReactionsSection } from "./user-settings/QuickReactionsSection";
+import { GifPickerSection } from "./user-settings/GifPickerSection";
 import { ImagePacksSection } from "./user-settings/ImagePacksSection";
 import { useImagePacksRuntime } from "./CustomEmojiImage";
+import { useGifPickerRuntime } from "./GifPickerRuntimeContext";
 import { useAppStore } from "../domain/appStore";
 import { DetailRow } from "./user-settings/SettingsStatusPrimitives";
 import type { DeviceTrustSummary, DisplayDensity } from "../domain/types";
@@ -269,6 +271,7 @@ export function UserSettingsPanel({
 }) {
   const [signOutTargets, setSignOutTargets] = useState<DeviceTrustSummary[] | null>(null);
   const imagePacksRuntime = useImagePacksRuntime();
+  const gifPickerRuntime = useGifPickerRuntime();
   const storeImagePacks = useAppStore((state) => state.snapshot?.state.domain.image_packs);
   const effectiveImagePacks = storeImagePacks ?? {
     load: { kind: "idle" as const },
@@ -986,6 +989,13 @@ export function UserSettingsPanel({
             isSaving={isSaving}
             onUpdateSettings={onUpdateSettings}
           />
+          <GifPickerSection
+            settings={settings}
+            isSaving={isSaving}
+            onUpdateSettings={onUpdateSettings}
+            onSetGifProviderApiKey={gifPickerRuntime.setGifProviderApiKey}
+            onClearGifProviderApiKey={gifPickerRuntime.clearGifProviderApiKey}
+          />
         </div>
         <div id="settings-page-keyboard" role="tabpanel" aria-labelledby="settings-tab-keyboard" className="settings-category" hidden={activeCategory !== "keyboard"} tabIndex={0}>
           <section id="settings-keyboard" className="settings-section" aria-label={t("settings.keyboard")}>
@@ -1160,6 +1170,7 @@ export function UserSettingsPanel({
 
 export function AppSettingsDialog({
   snapshot,
+  initialCategory = "appearance",
   onUpdateSettings,
   accountTabs = [],
   onSettingsScopeChange,
@@ -1167,6 +1178,7 @@ export function AppSettingsDialog({
   onClose
 }: {
   snapshot: DesktopSnapshot;
+  initialCategory?: "appearance" | "preferences";
   onUpdateSettings: (patch: SettingsPatch) => void;
   accountTabs?: readonly AccountTabSummary[];
   /** Same scope transition the account menu uses. */
@@ -1184,7 +1196,7 @@ export function AppSettingsDialog({
       onClose={onClose}
     >
       <UserSettingsPanel
-        initialCategory="appearance"
+        initialCategory={initialCategory}
         settingsScope="app"
         onSettingsScopeChange={onSettingsScopeChange}
         onOpenAccountSettings={onOpenAccountSettings}

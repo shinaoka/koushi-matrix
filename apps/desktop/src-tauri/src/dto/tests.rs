@@ -1646,6 +1646,11 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
     };
     state.settings.values.quick_reactions.reactions =
         Some(vec!["\u{1f44d}\u{fe0f}".to_owned(), "LGTM".to_owned()]);
+    state.settings.values.gif_picker = koushi_state::GifPickerSettings {
+        enabled: true,
+        provider: koushi_state::GifProviderKind::Giphy,
+        rating: koushi_state::GifContentRating::Pg,
+    };
     state.current_session_status = koushi_state::CurrentSessionStatusState::Ready {
         request_id: 369,
         details: koushi_state::CurrentSessionStatusDetails::new(
@@ -2196,6 +2201,39 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
             request_id: 95,
             operation: koushi_state::ImagePacksOperation::AddImage,
         }],
+    };
+
+    // gif_picker (#2202) — opt-in GIF picker state with configured key flag
+    // (never the key value), one synthetic search result, and one cached
+    // remote GIF ref.
+    state.gif_picker = koushi_state::GifPickerState {
+        api_key_configured: true,
+        key_mutation: koushi_state::GifPickerKeyMutation::Idle,
+        search: koushi_state::GifPickerSearchState::Ready {
+            request_id: 96,
+            query_kind: koushi_state::GifQueryKind::Search,
+            results: vec![koushi_state::GifSearchResult {
+                id: "fixture-gif-1".to_owned(),
+                title: "Fixture Celebration".to_owned(),
+                preview_url: "https://media.giphy.com/media/fixture123/200w.gif".to_owned(),
+                media_url: "https://media.giphy.com/media/fixture123/giphy.gif".to_owned(),
+                width: 320,
+                height: 240,
+                preview_width: 200,
+                preview_height: 150,
+            }],
+            has_more: false,
+            next_offset: 1,
+        },
+        media_cache: BTreeMap::from([(
+            "https://media.giphy.com/media/fixture123/giphy.gif".to_owned(),
+            koushi_state::GifRemoteMediaState::Ready {
+                source_ref: "gif-remote/0123456789abcdef".to_owned(),
+                width: Some(320),
+                height: Some(240),
+                byte_count: 4096,
+            },
+        )]),
     };
 
     // contact_security (#1024) — a verified contact who added an unconfirmed
@@ -3123,5 +3161,33 @@ fn image_packs_failure_kinds_and_resolved_custom_emoji_match_wire_contract() {
             "body": "Wave",
             "pack_scope": { "kind": "account" }
         })
+    );
+}
+
+#[test]
+fn unrelated_delta_omits_gif_picker_slice_and_changed_delta_includes_it() {
+    let previous = booted_app_state();
+    let mut unrelated = previous.clone();
+    unrelated.navigation.active_room_id = Some("!room:example.invalid".to_owned());
+    let unrelated_delta = koushi_core::build_state_delta(1, &previous, &unrelated)
+        .expect("navigation change produces a delta");
+    let unrelated_json = serde_json::to_value(FrontendDesktopSnapshotDelta::from(unrelated_delta))
+        .expect("delta serializes");
+    assert!(
+        unrelated_json["changed"]["state"]["domain"]
+            .get("gif_picker")
+            .is_none(),
+        "unrelated delta must omit gif_picker"
+    );
+
+    let mut changed = previous.clone();
+    changed.gif_picker.api_key_configured = true;
+    let changed_delta = koushi_core::build_state_delta(2, &previous, &changed)
+        .expect("gif_picker change produces a delta");
+    let changed_json = serde_json::to_value(FrontendDesktopSnapshotDelta::from(changed_delta))
+        .expect("delta serializes");
+    assert_eq!(
+        changed_json["changed"]["state"]["domain"]["gif_picker"]["api_key_configured"],
+        json!(true)
     );
 }

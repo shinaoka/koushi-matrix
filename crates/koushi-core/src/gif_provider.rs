@@ -14,11 +14,12 @@
 use std::{
     fmt,
     future::Future,
-    net::IpAddr,
     pin::Pin,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, OnceLock},
     time::Duration,
 };
+#[cfg(any(debug_assertions, test, feature = "test-hooks"))]
+use std::{net::IpAddr, sync::Mutex};
 
 use koushi_key::GifProviderApiKey;
 use koushi_media::image_kind;
@@ -292,6 +293,7 @@ fn build_allowlisted_media_client(
         .expect("default rustls reqwest client for GIF media")
 }
 
+#[cfg(any(debug_assertions, test, feature = "test-hooks"))]
 fn is_loopback_host(host: &str) -> bool {
     if host.eq_ignore_ascii_case("localhost") {
         return true;

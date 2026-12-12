@@ -121,8 +121,10 @@ export type ComposerDraftAccountOwner = SavedSessionInfo;
  * messages slice (#60).
  * Version 16 adds `domain.image_packs`, the Rust-owned custom emoji and
  * sticker image-packs slice (#52).
+ * Version 17 adds `domain.gif_picker` and `settings.values.gif_picker` for
+ * the opt-in GIF picker and provider-allowlisted remote GIF rendering (#2202).
  */
-export const SNAPSHOT_SCHEMA_VERSION = 16;
+export const SNAPSHOT_SCHEMA_VERSION = 17;
 
 /**
  * Snapshot state. #87 Phase 4 sectioned this into domain (Matrix/product, Rust-owned,
@@ -157,6 +159,8 @@ export interface AppDomainState {
   saved_messages: SavedMessagesState;
   /** Custom emoji and sticker image packs (`im.ponies.user_emotes` / `m.image_pack`, #52). */
   image_packs: ImagePacksState;
+  /** Opt-in GIF picker runtime state and cached remote GIF refs (#2202). */
+  gif_picker: GifPickerState;
   /**
    * #1427: the account-scoped runtime half of this device's own notification delivery. The
    * settings half is `settings.values.delivery`; a sink's credential is never here, only
@@ -239,6 +243,7 @@ export interface SettingsValues {
   keyboard: KeyboardSettings;
   composer: ComposerSettings;
   quick_reactions: QuickReactionsSettings;
+  gif_picker: GifPickerSettings;
   notifications: NotificationSettings;
   delivery: NotificationDeliverySettings;
   display: DisplaySettings;
@@ -264,6 +269,7 @@ export interface SettingsPatch {
   keyboard?: KeyboardSettings;
   composer?: ComposerSettings;
   quick_reactions?: QuickReactionsSettings;
+  gif_picker?: GifPickerSettings;
   notifications?: NotificationSettings;
   delivery?: NotificationDeliverySettings;
   display?: DisplaySettings;
@@ -1277,6 +1283,87 @@ export interface ResolvedRoomImagePacks {
   emoticon_sections: ResolvedImagePackSection[];
   sticker_sections: ResolvedImagePackSection[];
   mxc_lookup: Record<string, ResolvedMxcEmoji>;
+}
+
+// Mirrors koushi_state::state::gif_picker (#2202).
+export type GifProviderKind = "giphy";
+
+export type GifContentRating = "g" | "pg" | "pg13" | "r";
+
+export interface GifPickerSettings {
+  enabled: boolean;
+  provider: GifProviderKind;
+  rating: GifContentRating;
+}
+
+export type GifQueryKind = "trending" | "search";
+
+export type GifPickerFailureKind =
+  | "disabled"
+  | "missing_api_key"
+  | "invalid_api_key"
+  | "rate_limited"
+  | "offline_or_unreachable"
+  | "timeout"
+  | "provider_error"
+  | "invalid_response"
+  | "disallowed_host"
+  | "too_large"
+  | "invalid_media"
+  | "store_unavailable"
+  | "invalid_secret";
+
+export type GifPickerKeyMutation =
+  | { kind: "idle" }
+  | { kind: "saving"; request_id: number }
+  | { kind: "clearing"; request_id: number }
+  | { kind: "failed"; failure_kind: GifPickerFailureKind };
+
+export interface GifSearchResult {
+  id: string;
+  title: string;
+  media_url: string;
+  preview_url: string;
+  width: number;
+  height: number;
+  preview_width: number;
+  preview_height: number;
+}
+
+export type GifPickerSearchState =
+  | { kind: "idle" }
+  | { kind: "loading"; request_id: number; query_kind: GifQueryKind }
+  | {
+      kind: "ready";
+      request_id: number;
+      query_kind: GifQueryKind;
+      results: GifSearchResult[];
+      has_more: boolean;
+      next_offset: number;
+    }
+  | {
+      kind: "failed";
+      request_id: number;
+      query_kind: GifQueryKind;
+      failure_kind: GifPickerFailureKind;
+    };
+
+export type GifRemoteMediaState =
+  | { kind: "pending" }
+  | {
+      kind: "ready";
+      source_ref: string;
+      width: number | null;
+      height: number | null;
+      byte_count: number;
+    }
+  | { kind: "failed"; failure_kind: GifPickerFailureKind };
+
+export interface GifPickerState {
+  api_key_configured: boolean;
+  key_mutation: GifPickerKeyMutation;
+  search: GifPickerSearchState;
+  media_cache: Record<string, GifRemoteMediaState>;
 }
 
 export interface ImagePacksResolvedView {

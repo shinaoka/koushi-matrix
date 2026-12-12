@@ -295,6 +295,8 @@ pub struct FrontendDomainStateChangedSlices {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_packs: Option<FrontendImagePacksState>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub gif_picker: Option<koushi_state::GifPickerState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub contact_security: Option<koushi_state::ContactSecurityState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sender_device_advisories: Option<koushi_state::SenderDeviceAdvisoriesState>,
@@ -424,6 +426,7 @@ impl FrontendDomainStateChangedSlices {
             && self.account_notifications.is_none()
             && self.saved_messages.is_none()
             && self.image_packs.is_none()
+            && self.gif_picker.is_none()
             && self.contact_security.is_none()
             && self.sender_device_advisories.is_none()
             && self.soft_logout_reauth.is_none()
@@ -547,6 +550,7 @@ impl From<StateDelta> for FrontendDesktopSnapshotDelta {
         domain.account_notifications = changed.account_notifications;
         domain.saved_messages = changed.saved_messages;
         domain.image_packs = changed.image_packs.map(FrontendImagePacksState::from);
+        domain.gif_picker = changed.gif_picker;
         domain.contact_security = changed.contact_security;
         domain.sender_device_advisories = changed.sender_device_advisories;
         domain.soft_logout_reauth = changed.soft_logout_reauth;
@@ -686,6 +690,8 @@ pub struct FrontendDomainState {
     pub saved_messages: koushi_state::SavedMessagesState,
     /// Custom emoji and sticker image packs (`im.ponies.user_emotes` / `m.image_pack`, #52).
     pub image_packs: FrontendImagePacksState,
+    /// Opt-in GIF picker runtime state and cached remote GIF refs (#2202).
+    pub gif_picker: koushi_state::GifPickerState,
     /// Security details of the contact whose User info is open (#1024).
     pub contact_security: koushi_state::ContactSecurityState,
     /// Senders with devices they never confirmed, per open room (#1494).
@@ -777,6 +783,7 @@ fn frontend_app_state_for_platform(state: AppState, platform: DisplayPlatform) -
             account_notifications: state.account_notifications,
             saved_messages: state.saved_messages,
             image_packs: FrontendImagePacksState::from(state.image_packs),
+            gif_picker: state.gif_picker,
             contact_security: state.contact_security,
             sender_device_advisories: state.sender_device_advisories,
             soft_logout_reauth: state.soft_logout_reauth,
@@ -839,8 +846,10 @@ fn frontend_app_state_for_platform(state: AppState, platform: DisplayPlatform) -
 /// lands even while the open conversation sits past the bound (#1939).
 /// Version 15 adds `domain.saved_messages`, the Rust-owned personal saved
 /// messages slice (#60). Version 16 adds `domain.image_packs`, the Rust-owned
-/// custom emoji and sticker image-packs slice (#52).
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 16;
+/// custom emoji and sticker image-packs slice (#52). Version 17 adds
+/// `domain.gif_picker` and `settings.values.gif_picker` for the opt-in GIF
+/// picker and provider-allowlisted remote GIF rendering (#2202).
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 17;
 
 pub(crate) fn frontend_display_platform() -> DisplayPlatform {
     #[cfg(target_os = "macos")]

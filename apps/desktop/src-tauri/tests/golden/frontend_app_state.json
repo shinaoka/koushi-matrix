@@ -610,6 +610,40 @@
           "kind": "idle"
         }
       },
+      "gif_picker": {
+        "api_key_configured": true,
+        "key_mutation": {
+          "kind": "idle"
+        },
+        "media_cache": {
+          "https://media.giphy.com/media/fixture123/giphy.gif": {
+            "byte_count": 4096,
+            "height": 240,
+            "kind": "ready",
+            "source_ref": "gif-remote/0123456789abcdef",
+            "width": 320
+          }
+        },
+        "search": {
+          "has_more": false,
+          "kind": "ready",
+          "next_offset": 1,
+          "query_kind": "search",
+          "request_id": 96,
+          "results": [
+            {
+              "height": 240,
+              "id": "fixture-gif-1",
+              "media_url": "https://media.giphy.com/media/fixture123/giphy.gif",
+              "preview_height": 150,
+              "preview_url": "https://media.giphy.com/media/fixture123/200w.gif",
+              "preview_width": 200,
+              "title": "Fixture Celebration",
+              "width": 320
+            }
+          ]
+        }
+      },
       "image_packs": {
         "account_pack": {
           "images": {
@@ -1518,6 +1552,11 @@
             "show_room_and_member_changes": true,
             "url_previews_enabled": true
           },
+          "gif_picker": {
+            "enabled": true,
+            "provider": "giphy",
+            "rating": "pg"
+          },
           "keyboard": {
             "composer_send_shortcut": "enter"
           },
@@ -1723,7 +1762,7 @@
         "platform": "linux"
       }
     },
-    "schema_version": 16,
+    "schema_version": 17,
     "ui": {
       "basic_operation": {
         "kind": "creatingRoom",

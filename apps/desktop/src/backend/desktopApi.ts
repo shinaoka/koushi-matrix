@@ -40,6 +40,8 @@ import type {
   AccountTabsSnapshot,
   DesktopSnapshot,
   DesktopUpdateState,
+  GifProviderKind,
+  GifQueryKind,
   McpAssistantsState,
   McpExtensionOutcome,
   McpNeed,
@@ -302,6 +304,20 @@ export interface DesktopApi {
     sink: NotificationSinkSettings,
     sample: NotificationDeliveryPreviewSample
   ): Promise<NotificationDeliveryPreview>;
+  /**
+   * #2202: store the user's GIF provider API key in Rust's credential store.
+   * Write-only; never echoed back in snapshots, events, or logs.
+   */
+  setGifProviderApiKey(provider: GifProviderKind, apiKey: string): Promise<CommandAdmission>;
+  clearGifProviderApiKey(provider: GifProviderKind): Promise<CommandAdmission>;
+  queryGifPicker(
+    kind: GifQueryKind,
+    query: string,
+    offset: number,
+    limit: number
+  ): Promise<CommandAdmission>;
+  fetchRemoteGifMedia(url: string): Promise<CommandAdmission>;
+  resetGifPickerSearch(): Promise<CommandAdmission>;
   changePassword(newPassword: string): Promise<CommandAdmission>;
   deactivateAccount(eraseData: boolean, password: string): Promise<CommandAdmission>;
   signOutOtherSessions(deviceIds: string[], password?: string): Promise<CommandAdmission>;

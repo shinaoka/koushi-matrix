@@ -28,6 +28,7 @@
 import type {
   AppDomainState,
   AppUiState,
+  GifProviderKind,
   AttachmentResult,
   LiveEventReceiptSummary,
   UserProfile,
@@ -408,6 +409,8 @@ export interface TimelineItem {
   media?: TimelineMedia | null;
   poll?: TimelinePoll | null;
   link_previews?: LinkPreview[];
+  /** Provider-allowlisted remote GIF URLs projected by Rust (#2202). */
+  remote_gifs?: TimelineRemoteGif[];
   link_ranges?: TimelineLinkRange[];
   /** User ids this message's `m.mentions` named (#874). Absent when none. */
   mentioned_user_ids?: string[];
@@ -425,6 +428,12 @@ export interface TimelineItem {
   unable_to_decrypt?: TimelineUnableToDecrypt | null;
   request_state?: RoomKeyRequestStateDto | null;
   display_metadata?: TimelineDisplayMetadata | null;
+}
+
+export interface TimelineRemoteGif {
+  url: string;
+  provider: GifProviderKind;
+  standalone: boolean;
 }
 
 export interface RoomKeyRequestStateDto {

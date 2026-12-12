@@ -65,6 +65,7 @@ export { reactionKeyDisplayText };
 import { Tooltip } from "../Tooltip";
 import { HistoryKeyRecoveryControl } from "../HistoryKeyRecoveryControl";
 import { PollBubble } from "./PollBubble";
+import { TimelineRemoteGifCard } from "./TimelineRemoteGifCard";
 import type { HistoryKeyRecoveryState } from "../../domain/types";
 
 import {
@@ -542,11 +543,21 @@ function TimelineItemRowView({
   // slot and no separate sender column, and it offers no message actions.
   const isNoticeRow = messageKind === "notice";
   const imagePacks = useAppStore((state) => state.snapshot?.state.domain.image_packs);
+  const gifMediaCache = useAppStore(
+    (state) => state.snapshot?.state.domain.gif_picker?.media_cache
+  );
+  const remoteGifs = item.remote_gifs ?? [];
   const customEmojiPacks = useMemo(
     () => collectCustomPackSections(imagePacks, "emoticon", roomId),
     [imagePacks, roomId]
   );
   const [isEditing, setEditing] = useState(false);
+  const hideStandaloneRemoteGifBody =
+    !isRedacted &&
+    !isEditing &&
+    remoteGifs.length === 1 &&
+    remoteGifs[0].standalone &&
+    gifMediaCache?.[remoteGifs[0].url]?.kind === "ready";
   const [editDocument, setEditDocument] = useState(() => documentFromText(item.body ?? ""));
   const [reactionPopoverMode, setReactionPopoverMode] = useState<
     "closed" | "quick-bar" | "full-picker"
@@ -1900,14 +1911,24 @@ function TimelineItemRowView({
             }}
           >
             {mediaContent}
-            {bodyContent}
+            {hideStandaloneRemoteGifBody ? null : bodyContent}
             {eventId && hasReadableContent ? (
               <span className="thread-reply-end" aria-hidden="true" data-thread-reply-end={eventId} />
             ) : null}
           </div>
         ) : (
-          <>{mediaContent}{bodyContent}</>
+          <>
+            {mediaContent}
+            {hideStandaloneRemoteGifBody ? null : bodyContent}
+          </>
         )}
+        {!isRedacted && remoteGifs.length > 0 ? (
+          <div className="timeline-remote-gif-list">
+            {remoteGifs.map((gif) => (
+              <TimelineRemoteGifCard key={gif.url} gif={gif} />
+            ))}
+          </div>
+        ) : null}
         {isRoomThreadReply && !isEditing ? (
           <button
             type="button"

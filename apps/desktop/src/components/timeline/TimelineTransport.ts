@@ -66,6 +66,8 @@ export interface TimelineTransport {
   castPollVote?(roomId: string, pollEventId: string, optionIds: string[]): Promise<void>;
   /** End an MSC3381 poll (creator-only, #50). */
   endPoll?(roomId: string, pollEventId: string): Promise<void>;
+  /** Fetch a Rust-allowlisted remote GIF URL into the bounded cache (#2202). */
+  fetchRemoteGifMedia?(url: string): Promise<void>;
   /** Download an event-backed media attachment. */
   downloadMedia(roomId: string, eventId: string, timelineKey?: TimelineKey): Promise<void>;
   /** Request the 96×96 thumbnail for a quoted original. */

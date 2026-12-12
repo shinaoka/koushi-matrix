@@ -1,7 +1,11 @@
 import type { LinkMediaPort } from "../linkMediaPort";
-import { renderableMediaDownloadSourceUrl } from "../linkMediaPort";
+import {
+  renderableMediaDownloadSourceUrl,
+  renderableMediaDownloadStillSourceUrl
+} from "../linkMediaPort";
 
 const BROWSER_MEDIA_PROTOCOL_BASE = "koushi-media://localhost/";
+const BROWSER_THUMBNAIL_PROTOCOL_BASE = "koushi-thumbnail://localhost/";
 
 export const browserLinkMediaPort: LinkMediaPort = {
   async openHttpUrl(url) {
@@ -19,8 +23,23 @@ export const browserLinkMediaPort: LinkMediaPort = {
     }
     return sourceRef;
   },
+  mediaStillSourceUrl(sourceRef) {
+    if (sourceRef.startsWith("download/")) {
+      return renderableMediaDownloadStillSourceUrl(sourceRef, BROWSER_MEDIA_PROTOCOL_BASE);
+    }
+    return null;
+  },
   renderableThumbnailSourceUrl(sourceRef) {
+    if (/^gif-remote\/[0-9a-f]{16}$/.test(sourceRef)) {
+      return `${BROWSER_THUMBNAIL_PROTOCOL_BASE}${sourceRef}`;
+    }
     return /^(?:data:|blob:|asset:|https?:\/\/)/.test(sourceRef) ? sourceRef : null;
+  },
+  renderableThumbnailStillSourceUrl(sourceRef) {
+    if (/^(?:avatar|link-preview|image-pack|gif-remote)\/[0-9a-f]{16}$/.test(sourceRef)) {
+      return `${BROWSER_THUMBNAIL_PROTOCOL_BASE}gif-still/${sourceRef}`;
+    }
+    return null;
   },
   renderableMediaDownloadSourceUrl(sourceRef, mimeType) {
     return renderableMediaDownloadSourceUrl(

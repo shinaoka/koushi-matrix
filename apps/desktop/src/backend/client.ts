@@ -18,6 +18,8 @@ import type {
   AccountTabsSnapshot,
   DesktopSnapshot,
   DesktopUpdateState,
+  GifProviderKind,
+  GifQueryKind,
   McpAssistantsState,
   McpExtensionOutcome,
   McpNeed,
@@ -643,6 +645,50 @@ export class TauriDesktopApi implements DesktopApi {
       partnerAlias: sample.partnerAlias,
       messageText: sample.messageText
     });
+  }
+
+  /**
+   * #2202: store the user's GIF provider API key in Rust's credential store.
+   * Write-only: the value never appears in snapshots, events, or logs.
+   */
+  async setGifProviderApiKey(
+    provider: GifProviderKind,
+    apiKey: string
+  ): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("set_gif_provider_api_key", {
+      provider,
+      apiKey
+    });
+  }
+
+  async clearGifProviderApiKey(provider: GifProviderKind): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("clear_gif_provider_api_key", {
+      provider
+    });
+  }
+
+  async queryGifPicker(
+    kind: GifQueryKind,
+    query: string,
+    offset: number,
+    limit: number
+  ): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("query_gif_picker", {
+      kind,
+      query,
+      offset,
+      limit
+    });
+  }
+
+  async fetchRemoteGifMedia(url: string): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("fetch_remote_gif_media", {
+      url
+    });
+  }
+
+  async resetGifPickerSearch(): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("reset_gif_picker_search");
   }
 
   async loadAccountManagementCapabilities(): Promise<CommandAdmission> {
