@@ -1129,25 +1129,70 @@ pub(super) async fn wait_for_scheduled_send_fired_with_diagnostic(
     scheduled_id: &str,
     expected_body: &str,
     label: &str,
-    _on_failure: impl FnOnce(&str),
+    on_failure: impl FnOnce(&str),
 ) -> Result<(), String> {
+    use super::diagnostics::{ScheduledSendFireFailureArm, scheduled_send_fire_failure_line};
+
     let mut queue_removed = scheduled_item_absent(&conn.snapshot(), scheduled_id);
     let mut timeline_observed = false;
+    let mut on_failure = Some(on_failure);
+    let mut emit_failure = |arm: ScheduledSendFireFailureArm,
+                            queue_removed: bool,
+                            timeline_observed: bool,
+                            skipped: u64,
+                            capability: ScheduledSendCapability,
+                            failure: Option<crate::CoreFailure>| {
+        if let Some(callback) = on_failure.take() {
+            let line = scheduled_send_fire_failure_line(
+                arm,
+                queue_removed,
+                timeline_observed,
+                skipped,
+                capability,
+                failure,
+            );
+            callback(&line);
+        }
+    };
 
     loop {
         if queue_removed && timeline_observed {
             return Ok(());
         }
 
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
-            .await
-            .map_err(|_| {
-                format!(
+        let event = match tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event()).await {
+            Ok(Ok(event)) => event,
+            Err(_) => {
+                let capability = conn.snapshot().timeline.scheduled_send_capability;
+                emit_failure(
+                    ScheduledSendFireFailureArm::Timeout,
+                    queue_removed,
+                    timeline_observed,
+                    0,
+                    capability,
+                    None,
+                );
+                return Err(format!(
                     "{label}: timed out waiting for scheduled-send dispatch \
                      (queue_removed={queue_removed} timeline_observed={timeline_observed})"
-                )
-            })?
-            .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
+                ));
+            }
+            Ok(Err(lag)) => {
+                let capability = conn.snapshot().timeline.scheduled_send_capability;
+                emit_failure(
+                    ScheduledSendFireFailureArm::Lagged,
+                    queue_removed,
+                    timeline_observed,
+                    lag.skipped,
+                    capability,
+                    None,
+                );
+                return Err(format!(
+                    "{label}: event stream lagged (skipped={})",
+                    lag.skipped
+                ));
+            }
+        };
 
         match event {
             CoreEvent::StateDelta(_) => {
@@ -1169,6 +1214,15 @@ pub(super) async fn wait_for_scheduled_send_fired_with_diagnostic(
                 request_id,
                 failure,
             } if request_id.connection_id.0 == 0 => {
+                let capability = conn.snapshot().timeline.scheduled_send_capability;
+                emit_failure(
+                    ScheduledSendFireFailureArm::InternalDispatchFailed,
+                    queue_removed,
+                    timeline_observed,
+                    0,
+                    capability,
+                    Some(failure),
+                );
                 return Err(format!(
                     "{label}: internal scheduled-send dispatch failed: {failure:?}"
                 ));
@@ -2785,7 +2839,38 @@ pub(super) async fn run_activity_stage(
     wait_for_activity_unread_empty(conn_a, "activity unread cleared").await?;
     println!("activity_markread=ok");
 
+    // #1634: close Activity so later stages in `--scenario=all` (notably
+    // `QaStage::Reply`'s anchored cache gap) do not inherit an open Activity
+    // surface that resolves unread rooms by back-paginating RoomEventCache.
+    close_activity_for_qa(conn_a, "activity close").await?;
+
     Ok(())
+}
+
+async fn close_activity_for_qa(conn: &mut CoreConnection, label: &str) -> Result<(), String> {
+    if matches!(conn.snapshot().activity, ActivityState::Closed { .. }) {
+        return Ok(());
+    }
+    let close_id = conn.next_request_id();
+    conn.command(CoreCommand::App(AppCommand::CloseActivity {
+        request_id: close_id,
+    }))
+    .await
+    .map_err(|e| format!("{label}: submit close failed: {e}"))?;
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    loop {
+        if matches!(conn.snapshot().activity, ActivityState::Closed { .. }) {
+            return Ok(());
+        }
+        match tokio::time::timeout_at(deadline, conn.recv_event()).await {
+            Err(_) => return Err(format!("{label}: timed out waiting for Activity to close")),
+            Ok(Ok(CoreEvent::OperationFailed {
+                request_id: id,
+                failure,
+            })) if id == close_id => return Err(format!("{label}: failed: {failure:?}")),
+            Ok(Ok(_)) | Ok(Err(_)) => {}
+        }
+    }
 }
 
 pub(super) async fn subscribe_active_timeline_projection_for_qa(

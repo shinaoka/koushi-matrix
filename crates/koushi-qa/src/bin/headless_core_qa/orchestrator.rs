@@ -28,7 +28,8 @@ use super::registry::{
 use super::scenario_account_notifications::run_account_notifications_stage;
 use super::scenario_anchored_history::{
     BACKWARD_ANCHOR_INDEX, confirm_anchored_live_tail, paginate_anchored_backward_to,
-    paginate_anchored_forward_to_live_end, resubscribe_live_timeline, seed_newer_history,
+    paginate_anchored_forward_to_live_end, prepare_anchored_gap_isolation,
+    restore_anchored_gap_isolation, resubscribe_live_timeline, seed_newer_history,
 };
 use super::scenario_history_export::run_room_history_export_stage;
 use super::scenario_identity::{
@@ -1020,6 +1021,10 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         // the older history and the present, as for a client that was away.
         // Core back-fills a gap of up to 128 events on resume, so the batch
         // is larger than that and the gap survives.
+        // #1634: isolate the synthetic cache gap from background RoomEventCache
+        // backfillers (open Activity unread resolution and automatic search
+        // history crawling, which wakes after CRAWLER_STARTUP_DELAY in `--scenario=all`).
+        let gap_isolation = prepare_anchored_gap_isolation(&mut conn_a).await?;
         unsubscribe_timeline_for_qa(
             &mut conn_a,
             &key_a,
@@ -1097,6 +1102,12 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
 
         // The backward pages back-filled the cache gap the forward view needs,
         // so a second batch recreates it, newer than everything seen so far.
+        unsubscribe_timeline_for_qa(
+            &mut conn_a,
+            &key_a,
+            "anchored history: release A live timeline again",
+        )
+        .await?;
         stop_sync_for_qa(&mut conn_a, "anchored history: stop A sync again").await?;
         let seeded_forward = seed_newer_history(&mut conn_b, &key_b, "forward").await?;
         let newest_body = seeded_forward
@@ -1172,6 +1183,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         // Later stages send on the live room timeline; closing the focused
         // view must leave it subscribed.
         resubscribe_live_timeline(&mut conn_a, &key_a).await?;
+        restore_anchored_gap_isolation(&mut conn_a, gap_isolation).await?;
 
         let pin_id = conn_a.next_request_id();
         conn_a

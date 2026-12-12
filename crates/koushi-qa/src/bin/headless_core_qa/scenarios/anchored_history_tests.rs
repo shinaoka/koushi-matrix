@@ -271,10 +271,10 @@ async fn anchored_backward_rejects_initial_page_that_already_contains_target() {
 
 #[tokio::test(start_paused = true)]
 async fn anchored_backward_paginates_with_small_page_limit_when_background_backfill_is_isolated() {
-    use koushi_protocol::state_update::VersionedAppStateSnapshot;
-    use koushi_protocol::{TimelineBatchId, TimelineGeneration};
     use koushi_protocol::command::{AppCommand, CoreCommand, TimelineCommand};
     use koushi_protocol::event::{CoreEvent, PaginationState, TimelineEvent};
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_protocol::{TimelineBatchId, TimelineGeneration};
     use koushi_state::{
         ActivityMarkReadState, ActivityState, ActivityStream, ActivityTab, AppState,
         SearchCrawlerSpeed,
@@ -286,12 +286,14 @@ async fn anchored_backward_paginates_with_small_page_limit_when_background_backf
     // Aggregate `--scenario=all` state right before `QaStage::Reply`:
     // `run_activity_stage` left Activity open, and `search_crawler` is at its
     // default `Standard` speed after `CRAWLER_STARTUP_DELAY`.
-    let mut state = AppState::default();
-    state.activity = ActivityState::Open {
-        active_tab: ActivityTab::Unread,
-        recent: ActivityStream::default(),
-        unread: ActivityStream::default(),
-        mark_read: ActivityMarkReadState::Idle,
+    let mut state = AppState {
+        activity: ActivityState::Open {
+            active_tab: ActivityTab::Unread,
+            recent: ActivityStream::default(),
+            unread: ActivityStream::default(),
+            mark_read: ActivityMarkReadState::Idle,
+        },
+        ..AppState::default()
     };
     state.settings.values.search_crawler.speed = SearchCrawlerSpeed::Standard;
     let initial_state = state.clone();
@@ -348,11 +350,10 @@ async fn anchored_backward_paginates_with_small_page_limit_when_background_backf
                     // still open or SearchCrawler is still active, background
                     // backfill has already closed the cache gap so page 1 opens
                     // with `seeded-0` already visible.
-                    let background_backfill_closed_gap = !matches!(
-                        state.activity,
-                        ActivityState::Closed { .. }
-                    ) || state.settings.values.search_crawler.speed
-                        != SearchCrawlerSpeed::Paused;
+                    let background_backfill_closed_gap =
+                        !matches!(state.activity, ActivityState::Closed { .. })
+                            || state.settings.values.search_crawler.speed
+                                != SearchCrawlerSpeed::Paused;
                     let initial_items = if background_backfill_closed_gap {
                         vec![row("seeded-0"), row("seeded-100"), row("seeded-195")]
                     } else {
@@ -422,7 +423,10 @@ async fn anchored_backward_paginates_with_small_page_limit_when_background_backf
     let pages = super::paginate_anchored_backward_to(&mut conn, &key, "seeded-0")
         .await
         .expect("isolated anchored view must open without seeded-0 and reach it via pagination");
-    assert_eq!(pages, 2, "target must be absent on initial/page 1 and added on page 2");
+    assert_eq!(
+        pages, 2,
+        "target must be absent on initial/page 1 and added on page 2"
+    );
     super::restore_anchored_gap_isolation(&mut conn, guard)
         .await
         .expect("restoring search crawler settings should succeed");
@@ -430,12 +434,48 @@ async fn anchored_backward_paginates_with_small_page_limit_when_background_backf
 
     let (close_activity_seen, pause_crawler_seen, restore_crawler_seen, requested_page_limits) =
         server.await.unwrap();
-    assert!(close_activity_seen, "open Activity must be closed before seeding the gap");
-    assert!(pause_crawler_seen, "SearchCrawler must be paused before seeding the gap");
-    assert!(restore_crawler_seen, "SearchCrawler speed must be restored afterwards");
+    assert!(
+        close_activity_seen,
+        "open Activity must be closed before seeding the gap"
+    );
+    assert!(
+        pause_crawler_seen,
+        "SearchCrawler must be paused before seeding the gap"
+    );
+    assert!(
+        restore_crawler_seen,
+        "SearchCrawler speed must be restored afterwards"
+    );
     assert_eq!(
         requested_page_limits,
         vec![super::PAGE_EVENTS, super::PAGE_EVENTS],
         "each backward page must request the explicit small page limit"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn anchored_gap_isolation_is_noop_when_activity_closed_and_crawler_paused() {
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{ActivityState, ActivityTab, AppState, SearchCrawlerSpeed};
+
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(8);
+    let mut state = AppState {
+        activity: ActivityState::Closed {
+            last_selected_tab: ActivityTab::Recent,
+        },
+        ..AppState::default()
+    };
+    state.settings.values.search_crawler.speed = SearchCrawlerSpeed::Paused;
+    control.send_snapshot(VersionedAppStateSnapshot {
+        generation: 1,
+        state,
+    });
+
+    let guard = super::prepare_anchored_gap_isolation(&mut conn)
+        .await
+        .expect("already-isolated state should return without issuing commands");
+    assert_eq!(guard.restore_search_crawler, None);
+    super::restore_anchored_gap_isolation(&mut conn, guard)
+        .await
+        .expect("restoring an empty guard should be a no-op");
 }

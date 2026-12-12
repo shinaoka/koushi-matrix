@@ -29,24 +29,106 @@ pub(super) struct AnchoredGapIsolationGuard {
 /// resolution and automatic search history crawling) cannot close the synthetic
 /// cache gap before `NavigateToEvent` opens the anchored view (#1634).
 pub(super) async fn prepare_anchored_gap_isolation(
-    _conn: &mut CoreConnection,
+    conn: &mut CoreConnection,
 ) -> Result<AnchoredGapIsolationGuard, String> {
-    // RED placeholder: unwired until the fix commit.
-    let _ = (
-        std::any::type_name::<ActivityState>(),
-        std::any::type_name::<AppCommand>(),
-        std::any::type_name::<SearchCrawlerSpeed>(),
-        std::any::type_name::<SettingsPatch>(),
-    );
-    Ok(AnchoredGapIsolationGuard::default())
+    if !matches!(conn.snapshot().activity, ActivityState::Closed { .. }) {
+        let close_id = conn.next_request_id();
+        conn.command(CoreCommand::App(AppCommand::CloseActivity {
+            request_id: close_id,
+        }))
+        .await
+        .map_err(|e| format!("anchored history: submit close activity: {e}"))?;
+        wait_for_isolation_snapshot(
+            conn,
+            close_id,
+            "anchored history: close activity",
+            |state| matches!(state.activity, ActivityState::Closed { .. }),
+        )
+        .await?;
+    }
+
+    let prior = conn.snapshot().settings.values.search_crawler.clone();
+    if prior.speed == SearchCrawlerSpeed::Paused {
+        return Ok(AnchoredGapIsolationGuard {
+            restore_search_crawler: None,
+        });
+    }
+
+    let pause_id = conn.next_request_id();
+    conn.command(CoreCommand::App(AppCommand::UpdateSettings {
+        request_id: pause_id,
+        patch: SettingsPatch {
+            search_crawler: Some(SearchCrawlerSettings {
+                speed: SearchCrawlerSpeed::Paused,
+                ..prior.clone()
+            }),
+            ..SettingsPatch::default()
+        },
+    }))
+    .await
+    .map_err(|e| format!("anchored history: submit pause search crawler: {e}"))?;
+    wait_for_isolation_snapshot(
+        conn,
+        pause_id,
+        "anchored history: pause search crawler",
+        |state| state.settings.values.search_crawler.speed == SearchCrawlerSpeed::Paused,
+    )
+    .await?;
+
+    Ok(AnchoredGapIsolationGuard {
+        restore_search_crawler: Some(prior),
+    })
 }
 
 /// Restores settings paused by [`prepare_anchored_gap_isolation`].
 pub(super) async fn restore_anchored_gap_isolation(
-    _conn: &mut CoreConnection,
-    _guard: AnchoredGapIsolationGuard,
+    conn: &mut CoreConnection,
+    guard: AnchoredGapIsolationGuard,
 ) -> Result<(), String> {
-    Ok(())
+    let Some(prior) = guard.restore_search_crawler else {
+        return Ok(());
+    };
+    let restore_id = conn.next_request_id();
+    conn.command(CoreCommand::App(AppCommand::UpdateSettings {
+        request_id: restore_id,
+        patch: SettingsPatch {
+            search_crawler: Some(prior.clone()),
+            ..SettingsPatch::default()
+        },
+    }))
+    .await
+    .map_err(|e| format!("anchored history: submit restore search crawler: {e}"))?;
+    wait_for_isolation_snapshot(
+        conn,
+        restore_id,
+        "anchored history: restore search crawler",
+        |state| state.settings.values.search_crawler == prior,
+    )
+    .await
+}
+
+async fn wait_for_isolation_snapshot(
+    conn: &mut CoreConnection,
+    request_id: crate::RequestId,
+    label: &str,
+    predicate: impl Fn(&crate::AppState) -> bool,
+) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    loop {
+        if predicate(&conn.snapshot()) {
+            return Ok(());
+        }
+        match tokio::time::timeout_at(deadline, conn.recv_event()).await {
+            Err(_) => return Err(format!("{label}: timed out")),
+            Ok(Ok(CoreEvent::OperationFailed {
+                request_id: id,
+                failure,
+            })) if id == request_id => {
+                return Err(format!("{label}: failed: {failure:?}"));
+            }
+            Ok(Ok(_)) | Ok(Err(_)) => {}
+        }
+    }
 }
 
 /// More newer events than Core's foreground gap repair back-fills

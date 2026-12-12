@@ -1433,9 +1433,7 @@ async fn thread_summary_then_chip_unread_waits_for_delayed_unread_update() {
 #[tokio::test(start_paused = true)]
 async fn scheduled_send_fire_timeout_emits_allowlisted_diagnostic_with_counters() {
     use koushi_protocol::state_update::VersionedAppStateSnapshot;
-    use koushi_state::{
-        AppState, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem,
-    };
+    use koushi_state::{AppState, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem};
 
     let timeline_key = key();
     let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
@@ -1486,9 +1484,7 @@ async fn scheduled_send_fire_timeout_emits_allowlisted_diagnostic_with_counters(
 #[tokio::test(start_paused = true)]
 async fn scheduled_send_fire_lagged_emits_allowlisted_diagnostic_with_skipped_count() {
     use koushi_protocol::state_update::VersionedAppStateSnapshot;
-    use koushi_state::{
-        AppState, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem,
-    };
+    use koushi_state::{AppState, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem};
 
     let timeline_key = key();
     let (mut conn, control) = crate::CoreConnection::new_for_testing(2);
@@ -1534,12 +1530,10 @@ async fn scheduled_send_fire_lagged_emits_allowlisted_diagnostic_with_skipped_co
 
 #[tokio::test(start_paused = true)]
 async fn scheduled_send_fire_internal_dispatch_failure_emits_allowlisted_diagnostic() {
-    use koushi_protocol::state_update::VersionedAppStateSnapshot;
     use koushi_protocol::failure::{CoreFailure, TimelineFailureKind};
     use koushi_protocol::ids::{RequestId, RuntimeConnectionId};
-    use koushi_state::{
-        AppState, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem,
-    };
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{AppState, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem};
 
     let timeline_key = key();
     let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
@@ -1580,7 +1574,10 @@ async fn scheduled_send_fire_internal_dispatch_failure_emits_allowlisted_diagnos
     .await
     .expect_err("internal dispatch failure arm must fail");
 
-    assert!(error.contains("internal scheduled-send dispatch failed"), "{error}");
+    assert!(
+        error.contains("internal scheduled-send dispatch failed"),
+        "{error}"
+    );
     let line =
         diagnostic.expect("internal dispatch failure arm must emit diagnostic before returning");
     assert_eq!(
