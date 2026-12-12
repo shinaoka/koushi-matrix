@@ -1146,6 +1146,7 @@ async fn committed_navigation_projection_failure_does_not_emit_a_second_terminal
             focused: None,
             focused_owner: None,
             gap_repair_hold: None,
+            last_gap_repair_hold: None,
         })
         .await;
 
@@ -1268,7 +1269,7 @@ async fn event_navigation_holds_live_room_gap_repair_until_the_focused_view_sett
     apply_retained_navigation_projection(&mut manager).await;
     assert_eq!(
         gap_demand_log(&log),
-        ["begin:away", "end:away", "begin:target-replacement"],
+        ["begin:away", "end:away", "resume:target-replacement"],
     );
 }
 
@@ -1362,7 +1363,7 @@ async fn event_navigation_into_the_open_room_ends_its_running_gap_repair() {
     apply_retained_navigation_projection(&mut manager).await;
     assert_eq!(
         gap_demand_log(&log),
-        ["begin:target", "end:target", "begin:target"]
+        ["begin:target", "end:target", "resume:target"]
     );
 }
 
@@ -1445,14 +1446,14 @@ async fn anchored_view_holds_live_room_gap_repair_until_its_first_backward_page_
         .handle_anchored_backward_page_settled(&focused)
         .await;
     tokio::task::yield_now().await;
-    assert_eq!(gap_demand_log(&log), ["begin:target"]);
+    assert_eq!(gap_demand_log(&log), ["resume:target"]);
 
     // Later pages change nothing.
     manager
         .handle_anchored_backward_page_settled(&focused)
         .await;
     tokio::task::yield_now().await;
-    assert_eq!(gap_demand_log(&log), ["begin:target"]);
+    assert_eq!(gap_demand_log(&log), ["resume:target"]);
 }
 
 /// #1634: the anchored-page extension cannot stick. It ends at the event
@@ -1485,15 +1486,15 @@ async fn anchored_page_hold_is_bounded_by_the_navigation_deadline_and_the_view()
     assert!(manager.msg_rx.try_recv().is_err());
     tokio::time::advance(Duration::from_millis(1)).await;
     tokio::task::yield_now().await;
-    let Ok(TimelineMessage::AnchoredPageHoldExpired { key, deadline }) = manager.msg_rx.try_recv()
+    let Ok(TimelineMessage::AnchoredPageHoldExpired { key, hold_id }) = manager.msg_rx.try_recv()
     else {
         panic!("the anchored-page hold must expire at the navigation deadline");
     };
     manager
-        .handle_anchored_page_hold_expired(&key, deadline)
+        .handle_anchored_page_hold_expired(&key, hold_id)
         .await;
     tokio::task::yield_now().await;
-    assert_eq!(gap_demand_log(&log), ["begin:target"]);
+    assert_eq!(gap_demand_log(&log), ["resume:target"]);
 
     // A second navigation onto the anchored view; closing the view releases.
     let log_len = gap_demand_log(&log).len();
@@ -1506,8 +1507,174 @@ async fn anchored_page_hold_is_bounded_by_the_navigation_deadline_and_the_view()
     apply_retained_navigation_projection(&mut manager).await;
     assert_eq!(
         gap_demand_log(&log)[log_len..],
-        ["end:target", "begin:target"]
+        ["end:target", "resume:target"]
     );
+}
+
+/// #1634 (second review of #2404, finding 1): the hold is latest-wins. A
+/// manager busy for the whole navigation (a long room-subscribe await) polls
+/// only after AppActor already cleared it, and sees `hold: None` with the
+/// anchored view focused. The navigation's end must be derived from the
+/// retained demand, so the live room's repair still waits for the anchored
+/// view's first backward page instead of beginning right after the build.
+#[tokio::test(start_paused = true)]
+async fn anchored_view_holds_live_room_gap_repair_when_the_manager_polls_after_the_navigation() {
+    let account = AccountKey("@anchored-late-poll:test".to_owned());
+    let target = TimelineKey::room(account.clone(), "!anchored:test");
+    let focused = anchored_test_key(&account, "!anchored:test");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (navigation_projection, navigation_projection_rx) = NavigationProjectionIngress::channel();
+    let mut manager = live_tail_test_manager(HashMap::from([(
+        target.clone(),
+        gap_demand_test_actor_handle("target", log.clone()),
+    )]));
+    manager.navigation_projection_rx = Some(navigation_projection_rx);
+
+    // The whole navigation happens before the manager polls once.
+    navigation_projection.set_gap_repair_hold(Some(target.room_id().to_owned()));
+    assert!(navigation_projection.admit(
+        NavigationProjectionIntent {
+            generation: 1,
+            key: target.clone(),
+            cause_request_id: fake_rid(16_347),
+            replay_existing: true,
+            cleanup: NavigationProjectionCleanup::default(),
+        },
+        None,
+    ));
+    navigation_projection.admit_focused(Some(focused.clone()));
+    navigation_projection.set_gap_repair_hold(None);
+    apply_retained_navigation_projection(&mut manager).await;
+    assert_eq!(manager.live_tail_refreshes.active_key(), Some(&target));
+    assert!(
+        gap_demand_log(&log).is_empty(),
+        "a navigation the manager saw only settled must still hold the live room's repair"
+    );
+
+    manager
+        .handle_anchored_backward_page_settled(&focused)
+        .await;
+    tokio::task::yield_now().await;
+    assert_eq!(gap_demand_log(&log), ["resume:target"]);
+}
+
+/// #1634 (second review of #2404, finding 2): the anchored view's first
+/// backward page can settle, and its report reach the manager, before the
+/// manager applies the demand in which the navigation settled. That page is
+/// remembered, so no extension starts after it and the repair resumes at the
+/// release instead of degrading to the full navigation deadline.
+#[tokio::test(start_paused = true)]
+async fn anchored_page_settled_before_the_release_resumes_live_room_gap_repair_at_once() {
+    let account = AccountKey("@anchored-early-page:test".to_owned());
+    let target = TimelineKey::room(account.clone(), "!anchored:test");
+    let focused = anchored_test_key(&account, "!anchored:test");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (navigation_projection, navigation_projection_rx) = NavigationProjectionIngress::channel();
+    let mut manager = live_tail_test_manager(HashMap::from([(
+        target.clone(),
+        gap_demand_test_actor_handle("target", log.clone()),
+    )]));
+    manager.navigation_projection_rx = Some(navigation_projection_rx);
+
+    navigation_projection.set_gap_repair_hold(Some(target.room_id().to_owned()));
+    assert!(navigation_projection.admit(
+        NavigationProjectionIntent {
+            generation: 1,
+            key: target.clone(),
+            cause_request_id: fake_rid(16_348),
+            replay_existing: true,
+            cleanup: NavigationProjectionCleanup::default(),
+        },
+        Some(focused.clone()),
+    ));
+    apply_retained_navigation_projection(&mut manager).await;
+    assert!(gap_demand_log(&log).is_empty());
+
+    // The first backward page's report overtakes the release.
+    manager
+        .handle_anchored_backward_page_settled(&focused)
+        .await;
+    navigation_projection.set_gap_repair_hold(None);
+    apply_retained_navigation_projection(&mut manager).await;
+    assert_eq!(
+        gap_demand_log(&log),
+        ["resume:target"],
+        "a first page that already settled must not start a 45 s extension"
+    );
+}
+
+/// #1634 (second review of #2404, finding 3): an extension is identified by
+/// a monotonic id, not by its deadline. Two extensions started at the same
+/// (paused) instant have equal deadlines; the first one's expiry must not end
+/// the second.
+#[tokio::test(start_paused = true)]
+async fn stale_anchored_page_expiry_does_not_end_a_newer_extension() {
+    let account = AccountKey("@anchored-expiry-id:test".to_owned());
+    let target = TimelineKey::room(account.clone(), "!anchored:test");
+    let focused = anchored_test_key(&account, "!anchored:test");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (navigation_projection, navigation_projection_rx) = NavigationProjectionIngress::channel();
+    let mut manager = live_tail_test_manager(HashMap::from([(
+        target.clone(),
+        gap_demand_test_actor_handle("target", log.clone()),
+    )]));
+    manager.navigation_projection_rx = Some(navigation_projection_rx);
+
+    settle_event_navigation_on_anchored_view(
+        &mut manager,
+        &navigation_projection,
+        &target,
+        &focused,
+    )
+    .await;
+    let first = manager
+        .anchored_page_hold
+        .current
+        .as_ref()
+        .expect("first extension")
+        .hold_id;
+    // Close and reopen the anchored view at the same instant.
+    navigation_projection.admit_focused(None);
+    apply_retained_navigation_projection(&mut manager).await;
+    navigation_projection.set_gap_repair_hold(Some(target.room_id().to_owned()));
+    navigation_projection.admit_focused(Some(focused.clone()));
+    apply_retained_navigation_projection(&mut manager).await;
+    navigation_projection.set_gap_repair_hold(None);
+    apply_retained_navigation_projection(&mut manager).await;
+    let second = manager
+        .anchored_page_hold
+        .current
+        .as_ref()
+        .expect("second extension")
+        .hold_id;
+    assert_ne!(first, second);
+    tokio::task::yield_now().await;
+    let log_len = gap_demand_log(&log).len();
+
+    manager
+        .handle_anchored_page_hold_expired(&focused, first)
+        .await;
+    tokio::task::yield_now().await;
+    assert!(manager.gap_repair_held(target.room_id()));
+    assert_eq!(gap_demand_log(&log).len(), log_len);
+    manager
+        .handle_anchored_page_hold_expired(&focused, second)
+        .await;
+    tokio::task::yield_now().await;
+    assert!(!manager.gap_repair_held(target.room_id()));
+    assert_eq!(gap_demand_log(&log)[log_len..], ["resume:target"]);
+}
+
+/// #1634 (second review of #2404, finding 5): a selection's begin inspects
+/// only visible gaps (its live-tail snapshot queues the unlocated repair), but
+/// the snapshot of a held room settled while its demand was off and queued
+/// nothing, so a resume must inspect on its own.
+#[test]
+fn resumed_gap_demand_inspects_without_visible_gaps() {
+    use super::super::actor::gap_demand_begin_inspects;
+    assert!(!gap_demand_begin_inspects(false, 0));
+    assert!(gap_demand_begin_inspects(false, 1));
+    assert!(gap_demand_begin_inspects(true, 0));
 }
 
 #[tokio::test]
@@ -3606,6 +3773,7 @@ async fn navigation_demand_retires_only_undesired_focused_timelines() {
             focused: Some(focused_key()),
             focused_owner: None,
             gap_repair_hold: None,
+            last_gap_repair_hold: None,
         })
         .await;
     assert!(manager.timelines.contains_key(&focused_key()));
@@ -3620,6 +3788,7 @@ async fn navigation_demand_retires_only_undesired_focused_timelines() {
             focused: None,
             focused_owner: None,
             gap_repair_hold: None,
+            last_gap_repair_hold: None,
         })
         .await;
     assert!(!manager.timelines.contains_key(&focused_key()));

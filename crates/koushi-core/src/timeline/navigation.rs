@@ -125,6 +125,11 @@ pub(crate) struct NavigationProjectionDemand {
     /// held until this clears, so the cache the focused build seeds from is
     /// not back-filled under it while the build is in flight.
     pub(crate) gap_repair_hold: Option<String>,
+    /// #1634: the latest hold that began, with a generation bumped each time
+    /// a hold begins. Never cleared, so a manager that polls only after the
+    /// navigation already settled (and `gap_repair_hold` cleared) still sees
+    /// that an event navigation opened that room.
+    pub(crate) last_gap_repair_hold: Option<(u64, String)>,
 }
 
 impl NavigationProjectionDemand {
@@ -214,6 +219,13 @@ impl NavigationProjectionIngress {
         self.tx.send_if_modified(|demand| {
             if demand.gap_repair_hold == room_id {
                 return false;
+            }
+            if let Some(room) = room_id.as_ref() {
+                let generation = demand
+                    .last_gap_repair_hold
+                    .as_ref()
+                    .map_or(1, |(generation, _)| generation.wrapping_add(1));
+                demand.last_gap_repair_hold = Some((generation, room.clone()));
             }
             demand.gap_repair_hold = room_id;
             true
@@ -880,8 +892,12 @@ impl TimelineManagerActor {
         // #1634: apply the hold before the room part, so a selection admitted
         // together with its hold is already held, and a released hold begins
         // the deferred demand before any newer room is projected.
-        self.apply_gap_repair_hold(demand.gap_repair_hold.clone(), demand.focused.as_ref())
-            .await;
+        self.apply_gap_repair_hold(
+            demand.gap_repair_hold.clone(),
+            demand.last_gap_repair_hold.as_ref(),
+            demand.focused.as_ref(),
+        )
+        .await;
         let Some(intent) = demand.room else {
             self.account_work.set_selected_room(None);
             return;
@@ -1033,6 +1049,18 @@ impl TimelineManagerActor {
     /// when every hold of that room has released and the room is still the
     /// foreground.
     async fn begin_or_hold_foreground_gap_demand(&mut self, key: &TimelineKey) {
+        self.begin_or_hold_foreground_gap_demand_as(
+            key,
+            TimelineActorControl::BeginGapRepairDemand,
+        )
+        .await;
+    }
+
+    async fn begin_or_hold_foreground_gap_demand_as(
+        &mut self,
+        key: &TimelineKey,
+        control: TimelineActorControl,
+    ) {
         if self.gap_repair_held(key.room_id()) {
             self.held_gap_repair_demand = Some(key.clone());
             return;
@@ -1042,11 +1070,7 @@ impl TimelineManagerActor {
         }
         if let Some(handle) = self.timelines.get(key) {
             let deadline = executor::Instant::now() + LIVE_TAIL_CANCELLATION_DEADLINE;
-            let _ = executor::timeout_at(
-                deadline,
-                handle.send_control(TimelineActorControl::BeginGapRepairDemand),
-            )
-            .await;
+            let _ = executor::timeout_at(deadline, handle.send_control(control)).await;
         }
     }
 
@@ -1057,6 +1081,7 @@ impl TimelineManagerActor {
         self.gap_repair_hold.as_deref() == Some(room_id)
             || self
                 .anchored_page_hold
+                .current
                 .as_ref()
                 .is_some_and(|hold| hold.focused.room_id() == room_id)
     }
@@ -1066,53 +1091,91 @@ impl TimelineManagerActor {
     /// - A new hold of the current live-tail foreground ends the demand that
     ///   is already running there (a reply-quote jump inside the open room
     ///   selects nothing new, so no selection would end it) and parks it.
-    /// - A hold released while `focused` is an anchored view of that room is
-    ///   extended until the view's first backward page settles, bounded by
-    ///   [`EVENT_NAVIGATION_TIMEOUT`].
+    /// - An event navigation of a room that ended while `focused` is an
+    ///   anchored view of that room extends the hold until the view's first
+    ///   backward page settles, bounded by [`EVENT_NAVIGATION_TIMEOUT`]. The
+    ///   end is derived from the retained demand, not only from an observed
+    ///   `Some -> None` edge: a hold generation this manager has not applied
+    ///   whose room is no longer held is a navigation that began and settled
+    ///   between two polls (the manager was busy for all of it).
+    /// - A first backward page that settled before the extension would start
+    ///   (its report can overtake the demand) means no extension.
     /// - The extension ends early when `focused` no longer names its view.
-    /// - Once no hold covers it, the parked demand begins, provided that room
-    ///   is still the live-tail foreground; a room the user has since left
-    ///   stays without demand.
+    /// - Once no hold covers it, the parked demand resumes, provided that
+    ///   room is still the live-tail foreground; a room the user has since
+    ///   left stays without demand.
     pub(super) async fn apply_gap_repair_hold(
         &mut self,
         hold: Option<String>,
+        last_hold: Option<&(u64, String)>,
         focused: Option<&TimelineKey>,
     ) {
+        let mut ended = Vec::new();
         if self.gap_repair_hold != hold {
             let released = std::mem::replace(&mut self.gap_repair_hold, hold.clone());
             if let Some(released) = released
                 && hold.as_deref() != Some(released.as_str())
-                && let Some(anchored) = focused.filter(|key| {
-                    matches!(key.kind, TimelineKind::Focused { .. }) && key.room_id() == released
-                })
             {
-                self.start_anchored_page_hold(anchored.clone());
+                ended.push(released);
             }
         }
-        if self
-            .anchored_page_hold
+        if let Some((generation, room)) = last_hold
+            && *generation != self.anchored_page_hold.applied_hold_generation
+        {
+            self.anchored_page_hold.applied_hold_generation = *generation;
+            if hold.as_deref() == Some(room.as_str()) {
+                // Still opening: no page of its view can have settled yet,
+                // so an earlier page of the same view must not count.
+                self.anchored_page_hold.settled_page = None;
+            } else {
+                let _ = room; // RED: a navigation missed between polls is not derived
+            }
+        }
+        let state = &mut self.anchored_page_hold;
+        if state
+            .settled_page
+            .as_ref()
+            .is_some_and(|settled| Some(settled) != focused)
+        {
+            state.settled_page = None;
+        }
+        if state
+            .current
             .as_ref()
             .is_some_and(|extension| Some(&extension.focused) != focused)
         {
-            self.anchored_page_hold = None;
+            state.current = None;
+        }
+        if let Some(anchored) = focused.filter(|key| {
+            matches!(key.kind, TimelineKind::Focused { .. })
+                && ended.iter().any(|room| room == key.room_id())
+        }) && self
+            .anchored_page_hold
+            .current
+            .as_ref()
+            .is_none_or(|extension| &extension.focused != anchored)
+        {
+            self.start_anchored_page_hold(anchored.clone());
         }
         self.resume_held_gap_demand().await;
         self.hold_running_foreground_gap_demand().await;
     }
 
     fn start_anchored_page_hold(&mut self, focused: TimelineKey) {
-        let deadline = executor::Instant::now() + EVENT_NAVIGATION_TIMEOUT;
+        let state = &mut self.anchored_page_hold;
+        state.next_hold_id = state.next_hold_id.wrapping_add(1);
+        let hold_id = state.next_hold_id;
         let tx = self.msg_tx.clone();
         let key = focused.clone();
         let expiry = executor::AbortOnDrop::new(executor::spawn(async move {
-            executor::sleep_until(deadline).await;
+            executor::sleep(EVENT_NAVIGATION_TIMEOUT).await;
             let _ = tx
-                .send(super::manager::TimelineMessage::AnchoredPageHoldExpired { key, deadline })
+                .send(super::manager::TimelineMessage::AnchoredPageHoldExpired { key, hold_id })
                 .await;
         }));
-        self.anchored_page_hold = Some(AnchoredPageHold {
+        state.current = Some(AnchoredPageHold {
             focused,
-            deadline,
+            hold_id,
             _expiry: expiry,
         });
     }
@@ -1140,6 +1203,9 @@ impl TimelineManagerActor {
         }
     }
 
+    /// Resumes the parked demand once no hold covers its room. It resumes
+    /// with a gap inspection: a live-tail snapshot that settled while the
+    /// demand was held queued no repair of the newest unlocated gap.
     async fn resume_held_gap_demand(&mut self) {
         let Some(held) = self.held_gap_repair_demand.clone() else {
             return;
@@ -1149,19 +1215,26 @@ impl TimelineManagerActor {
         }
         self.held_gap_repair_demand = None;
         if self.live_tail_refreshes.active_key() == Some(&held) {
-            self.begin_or_hold_foreground_gap_demand(&held).await;
+            self.begin_or_hold_foreground_gap_demand_as(
+                &held,
+                TimelineActorControl::BeginGapRepairDemand, // RED: resume does not inspect
+            )
+            .await;
         }
     }
 
-    /// #1634: the anchored view's backward page settled: the premise its
-    /// first page is judged by is decided, so live-room repair may resume.
+    /// #1634: a backward page of `key` settled. It ends the extension of
+    /// that view, and is remembered so an extension that would start after
+    /// the report (the report overtook the demand) does not start.
     pub(super) async fn handle_anchored_backward_page_settled(&mut self, key: &TimelineKey) {
-        if self
-            .anchored_page_hold
+        let state = &mut self.anchored_page_hold;
+        state.settled_page = Some(key.clone());
+        if state
+            .current
             .as_ref()
             .is_some_and(|extension| &extension.focused == key)
         {
-            self.anchored_page_hold = None;
+            state.current = None;
             self.resume_held_gap_demand().await;
         }
     }
@@ -1169,14 +1242,15 @@ impl TimelineManagerActor {
     pub(super) async fn handle_anchored_page_hold_expired(
         &mut self,
         key: &TimelineKey,
-        deadline: executor::Instant,
+        hold_id: u64,
     ) {
-        if self
-            .anchored_page_hold
+        let state = &mut self.anchored_page_hold;
+        if state
+            .current
             .as_ref()
-            .is_some_and(|extension| &extension.focused == key && extension.deadline == deadline)
+            .is_some_and(|extension| &extension.focused == key && extension.hold_id == hold_id)
         {
-            self.anchored_page_hold = None;
+            state.current = None;
             self.resume_held_gap_demand().await;
         }
     }
@@ -1187,8 +1261,22 @@ impl TimelineManagerActor {
 /// expiry task bounds it; dropping the hold aborts the task.
 pub(super) struct AnchoredPageHold {
     pub(super) focused: TimelineKey,
-    pub(super) deadline: executor::Instant,
+    pub(super) hold_id: u64,
     _expiry: executor::AbortOnDrop<()>,
+}
+
+/// #1634: TimelineManager's anchored-page hold state.
+#[derive(Default)]
+pub(super) struct AnchoredPageHoldState {
+    pub(super) current: Option<AnchoredPageHold>,
+    /// Monotonic id of the latest extension; an expiry names the one it
+    /// bounds, so a stale expiry never ends a newer extension.
+    next_hold_id: u64,
+    /// The hold generation of the retained demand last applied.
+    applied_hold_generation: u64,
+    /// The focused view whose backward page last settled, kept while it is
+    /// the demanded focused timeline.
+    settled_page: Option<TimelineKey>,
 }
 
 /// Wait for channel capacity without publishing, then synchronously validate
