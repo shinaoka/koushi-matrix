@@ -1855,12 +1855,10 @@ impl AppActor {
                         }
                     }
                 }
-                gif_outcome = self.gif_picker_outcome_rx.recv() => {
-                    if let Some(gif_outcome) = gif_outcome {
-                        let before_state = self.snapshot_tx.borrow().state.clone();
-                        if Box::pin(self.handle_gif_picker_async_outcome(gif_outcome)).await {
-                            self.publish_state_change(&before_state);
-                        }
+                Some(gif_outcome) = self.gif_picker_outcome_rx.recv() => {
+                    let before_state = self.snapshot_tx.borrow().state.clone();
+                    if Box::pin(self.handle_gif_picker_async_outcome(gif_outcome)).await {
+                        self.publish_state_change(&before_state);
                     }
                 }
                 settings_changed = receive_app_settings_update(&mut self.settings_updates) => {

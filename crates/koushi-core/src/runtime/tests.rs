@@ -1312,6 +1312,7 @@ async fn committed_room_cleanup_bypasses_a_saturated_account_mailbox() {
     let notification_delivery =
         crate::notification_delivery::channel::NotificationDeliveryChannel::new();
     let (notification_delivery_outcome_tx, notification_delivery_outcome_rx) = mpsc::channel(1);
+    let (gif_picker_outcome_tx, gif_picker_outcome_rx) = mpsc::unbounded_channel();
     let actor = AppActor {
         view_scopes: crate::view_scope_lifecycle::ViewScopeRegistry::default(),
         sliding_sync_diagnostics: crate::SlidingSyncDiagnostics::default(),
@@ -1371,8 +1372,8 @@ async fn committed_room_cleanup_bypasses_a_saturated_account_mailbox() {
         notification_delivery_outcome_tx,
         notification_delivery_outcome_rx,
         gif_picker_tasks: Vec::new(),
-        gif_picker_outcome_tx: mpsc::unbounded_channel().0,
-        gif_picker_outcome_rx: mpsc::unbounded_channel().1,
+        gif_picker_outcome_tx,
+        gif_picker_outcome_rx,
     };
     let actor_task = executor::spawn(actor.run());
 
@@ -1754,6 +1755,7 @@ async fn same_batch_select_room_settles_only_final_selection() {
     let notification_delivery =
         crate::notification_delivery::channel::NotificationDeliveryChannel::new();
     let (notification_delivery_outcome_tx, notification_delivery_outcome_rx) = mpsc::channel(1);
+    let (gif_picker_outcome_tx, gif_picker_outcome_rx) = mpsc::unbounded_channel();
     let actor = AppActor {
         view_scopes: crate::view_scope_lifecycle::ViewScopeRegistry::default(),
         sliding_sync_diagnostics: crate::SlidingSyncDiagnostics::default(),
@@ -1813,8 +1815,8 @@ async fn same_batch_select_room_settles_only_final_selection() {
         notification_delivery_outcome_tx,
         notification_delivery_outcome_rx,
         gif_picker_tasks: Vec::new(),
-        gif_picker_outcome_tx: mpsc::unbounded_channel().0,
-        gif_picker_outcome_rx: mpsc::unbounded_channel().1,
+        gif_picker_outcome_tx,
+        gif_picker_outcome_rx,
     };
     let actor_task = executor::spawn(actor.run());
 
@@ -3638,6 +3640,7 @@ fn app_actor_fixture_with_work(
     let notification_delivery =
         crate::notification_delivery::channel::NotificationDeliveryChannel::new();
     let (notification_delivery_outcome_tx, notification_delivery_outcome_rx) = mpsc::channel(1);
+    let (gif_picker_outcome_tx, gif_picker_outcome_rx) = mpsc::unbounded_channel();
     let actor = AppActor {
         view_scopes: crate::view_scope_lifecycle::ViewScopeRegistry::default(),
         sliding_sync_diagnostics: crate::SlidingSyncDiagnostics::default(),
@@ -3697,8 +3700,8 @@ fn app_actor_fixture_with_work(
         notification_delivery_outcome_tx,
         notification_delivery_outcome_rx,
         gif_picker_tasks: Vec::new(),
-        gif_picker_outcome_tx: mpsc::unbounded_channel().0,
-        gif_picker_outcome_rx: mpsc::unbounded_channel().1,
+        gif_picker_outcome_tx,
+        gif_picker_outcome_rx,
     };
     (
         actor,
