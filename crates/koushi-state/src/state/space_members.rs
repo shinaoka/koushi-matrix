@@ -425,7 +425,10 @@ pub fn refresh_space_member_display_projection(
     changed
 }
 
-fn resolve_entry(mut entry: SpaceMemberEntry, profiles: &ProfileState) -> SpaceMemberEntry {
+pub(crate) fn resolve_entry(
+    mut entry: SpaceMemberEntry,
+    profiles: &ProfileState,
+) -> SpaceMemberEntry {
     let cached = profiles.users.get(&entry.user_id).and_then(|profile| {
         profile
             .display_name
