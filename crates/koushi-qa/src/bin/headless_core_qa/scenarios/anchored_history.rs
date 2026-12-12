@@ -13,9 +13,223 @@ use super::diagnostics::anchored_seed_stall_line;
 use super::event_wait::{wait_for_initial_items, wait_for_send_completed_with_stall};
 use super::registry::EVENT_TIMEOUT;
 use super::{
-    ComposerDocument, CoreCommand, CoreConnection, PaginationDirection, TimelineCommand,
-    TimelineKey, TimelineKind,
+    ActivityState, AppCommand, ComposerDocument, CoreCommand, CoreConnection, PaginationDirection,
+    SearchCrawlerSettings, SearchCrawlerSpeed, SettingsPatch, TimelineCommand, TimelineKey,
+    TimelineKind,
 };
+
+/// Prior background-backfill settings captured before isolating the anchored
+/// cache gap so they can be restored once the anchored stages finish (#1634).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct AnchoredGapIsolationGuard {
+    pub(super) restore_search_crawler: Option<SearchCrawlerSettings>,
+}
+
+/// Closes Activity if open and waits for the snapshot to reflect
+/// `ActivityState::Closed` (#1634).
+pub(super) async fn close_activity_for_qa(
+    conn: &mut CoreConnection,
+    label: &str,
+) -> Result<(), String> {
+    if matches!(conn.snapshot().activity, ActivityState::Closed { .. }) {
+        return Ok(());
+    }
+    let close_id = conn.next_request_id();
+    conn.command(CoreCommand::App(AppCommand::CloseActivity {
+        request_id: close_id,
+    }))
+    .await
+    .map_err(|e| format!("{label}: submit close failed: {e}"))?;
+    wait_for_isolation_snapshot(conn, close_id, label, |state| {
+        matches!(state.activity, ActivityState::Closed { .. })
+    })
+    .await
+}
+
+/// Ensures background `RoomEventCache` backfillers (open Activity unread
+/// resolution and automatic search history crawling) cannot close the synthetic
+/// cache gap before `NavigateToEvent` opens the anchored view (#1634).
+pub(super) async fn prepare_anchored_gap_isolation(
+    conn: &mut CoreConnection,
+) -> Result<AnchoredGapIsolationGuard, String> {
+    close_activity_for_qa(conn, "anchored history: close activity").await?;
+
+    let prior = conn.snapshot().settings.values.search_crawler.clone();
+    if prior.speed == SearchCrawlerSpeed::Paused {
+        return Ok(AnchoredGapIsolationGuard {
+            restore_search_crawler: None,
+        });
+    }
+
+    let pause_id = conn.next_request_id();
+    conn.command(CoreCommand::App(AppCommand::UpdateSettings {
+        request_id: pause_id,
+        patch: SettingsPatch {
+            search_crawler: Some(SearchCrawlerSettings {
+                speed: SearchCrawlerSpeed::Paused,
+                ..prior.clone()
+            }),
+            ..SettingsPatch::default()
+        },
+    }))
+    .await
+    .map_err(|e| format!("anchored history: submit pause search crawler: {e}"))?;
+    wait_for_isolation_snapshot(
+        conn,
+        pause_id,
+        "anchored history: pause search crawler",
+        |state| state.settings.values.search_crawler.speed == SearchCrawlerSpeed::Paused,
+    )
+    .await?;
+
+    Ok(AnchoredGapIsolationGuard {
+        restore_search_crawler: Some(prior),
+    })
+}
+
+/// Fixed-vocabulary reason why an anchored gap-isolation restore failed (#1634).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum IsolationFailureReason {
+    SubmitFailed,
+    Timeout,
+    OperationFailed,
+}
+
+impl IsolationFailureReason {
+    fn token(self) -> &'static str {
+        match self {
+            Self::SubmitFailed => "submit_failed",
+            Self::Timeout => "timeout",
+            Self::OperationFailed => "operation_failed",
+        }
+    }
+}
+
+fn anchored_gap_isolation_restore_failure_line(reason: IsolationFailureReason) -> String {
+    format!(
+        "anchored_gap_isolation_restore_failed reason={}",
+        reason.token()
+    )
+}
+
+async fn restore_anchored_gap_isolation_with_reason(
+    conn: &mut CoreConnection,
+    guard: AnchoredGapIsolationGuard,
+) -> Result<(), (IsolationFailureReason, String)> {
+    let Some(prior) = guard.restore_search_crawler else {
+        return Ok(());
+    };
+    let restore_id = conn.next_request_id();
+    conn.command(CoreCommand::App(AppCommand::UpdateSettings {
+        request_id: restore_id,
+        patch: SettingsPatch {
+            search_crawler: Some(prior.clone()),
+            ..SettingsPatch::default()
+        },
+    }))
+    .await
+    .map_err(|e| {
+        (
+            IsolationFailureReason::SubmitFailed,
+            format!("anchored history: submit restore search crawler: {e}"),
+        )
+    })?;
+    wait_for_isolation_snapshot_with_reason(
+        conn,
+        restore_id,
+        "anchored history: restore search crawler",
+        |state| state.settings.values.search_crawler == prior,
+    )
+    .await
+}
+
+/// Restores settings paused by [`prepare_anchored_gap_isolation`].
+#[cfg(test)]
+async fn restore_anchored_gap_isolation(
+    conn: &mut CoreConnection,
+    guard: AnchoredGapIsolationGuard,
+) -> Result<(), String> {
+    restore_anchored_gap_isolation_with_reason(conn, guard)
+        .await
+        .map_err(|(_, message)| message)
+}
+
+/// Restores settings paused by [`prepare_anchored_gap_isolation`] regardless of
+/// whether the guarded anchored stage succeeded, preserving the stage's
+/// original error if both fail (#1634). When the restore itself fails, emits a
+/// closed-shape stderr line so the secondary failure is not dropped silently.
+pub(super) async fn finish_anchored_gap_isolation<T>(
+    conn: &mut CoreConnection,
+    guard: AnchoredGapIsolationGuard,
+    outcome: Result<T, String>,
+) -> Result<T, String> {
+    finish_anchored_gap_isolation_with_diagnostic(conn, guard, outcome, |line| {
+        eprintln!("{line}");
+    })
+    .await
+}
+
+async fn finish_anchored_gap_isolation_with_diagnostic<T>(
+    conn: &mut CoreConnection,
+    guard: AnchoredGapIsolationGuard,
+    outcome: Result<T, String>,
+    on_restore_failure: impl FnOnce(&str),
+) -> Result<T, String> {
+    let restore = restore_anchored_gap_isolation_with_reason(conn, guard).await;
+    if let Err((reason, _)) = &restore {
+        on_restore_failure(&anchored_gap_isolation_restore_failure_line(*reason));
+    }
+    match outcome {
+        Ok(value) => {
+            restore.map_err(|(_, error)| error)?;
+            Ok(value)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn wait_for_isolation_snapshot(
+    conn: &mut CoreConnection,
+    request_id: crate::RequestId,
+    label: &str,
+    predicate: impl Fn(&crate::AppState) -> bool,
+) -> Result<(), String> {
+    wait_for_isolation_snapshot_with_reason(conn, request_id, label, predicate)
+        .await
+        .map_err(|(_, message)| message)
+}
+
+async fn wait_for_isolation_snapshot_with_reason(
+    conn: &mut CoreConnection,
+    request_id: crate::RequestId,
+    label: &str,
+    predicate: impl Fn(&crate::AppState) -> bool,
+) -> Result<(), (IsolationFailureReason, String)> {
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    loop {
+        if predicate(&conn.snapshot()) {
+            return Ok(());
+        }
+        match tokio::time::timeout_at(deadline, conn.recv_event()).await {
+            Err(_) => {
+                return Err((
+                    IsolationFailureReason::Timeout,
+                    format!("{label}: timed out"),
+                ));
+            }
+            Ok(Ok(CoreEvent::OperationFailed {
+                request_id: id,
+                failure,
+            })) if id == request_id => {
+                return Err((
+                    IsolationFailureReason::OperationFailed,
+                    format!("{label}: failed: {failure:?}"),
+                ));
+            }
+            Ok(Ok(_)) | Ok(Err(_)) => {}
+        }
+    }
+}
 
 /// More newer events than Core's foreground gap repair back-fills
 /// (`FOREGROUND_LIVE_TAIL_LIMIT`, 128): a smaller batch is repaired on resume,
@@ -25,7 +239,7 @@ use super::{
 /// over 128: at 130 a couple of synced rows closed the gap and the premise
 /// assertions refused intermittently (#1634, #1636).
 const NEWER_HISTORY_MESSAGES: usize = 200;
-const PAGE_EVENTS: u16 = 20;
+pub(super) const PAGE_EVENTS: u16 = 20;
 /// The forward view crosses both seeded batches (2 x 200 rows) in 20-event pages.
 const MAX_PAGES: usize = 48;
 /// The backward jump target: its `/context` page holds about ten earlier

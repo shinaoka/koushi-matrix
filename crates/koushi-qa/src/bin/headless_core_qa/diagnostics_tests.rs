@@ -1,7 +1,8 @@
 use super::{
     QaMessagesProxyDecision, QaMessagesProxyExpectation, QaMessagesProxyState,
-    QaRoomMessagesRequestMetadata, anchored_seed_stall_line, invite_observer_diagnostic_summary,
-    qa_room_messages_request_metadata, rewrite_http_request_connection_close,
+    QaRoomMessagesRequestMetadata, ScheduledSendFireFailureArm, anchored_seed_stall_line,
+    invite_observer_diagnostic_summary, qa_room_messages_request_metadata,
+    rewrite_http_request_connection_close, scheduled_send_fire_failure_line,
     send_lifecycle_diagnostic_summary, trust_admission_diagnostic_summary,
 };
 
@@ -1036,5 +1037,47 @@ fn anchored_seed_stall_line_uses_none_placeholders_without_send_records() {
     assert_eq!(
         anchored_seed_stall_line("forward", 0, "timeout", &unrelated),
         expected
+    );
+}
+
+#[test]
+fn scheduled_send_fire_failure_line_is_closed_shape_for_all_arms() {
+    use koushi_protocol::failure::{CoreFailure, TimelineFailureKind};
+    use koushi_state::ScheduledSendCapability;
+
+    assert_eq!(
+        scheduled_send_fire_failure_line(
+            ScheduledSendFireFailureArm::Timeout,
+            true,
+            false,
+            0,
+            ScheduledSendCapability::LocalFallback,
+            None,
+        ),
+        "scheduled_send_fire_failure arm=timeout queue_removed=true timeline_observed=false skipped=0 capability=local_fallback failure_kind=none"
+    );
+    assert_eq!(
+        scheduled_send_fire_failure_line(
+            ScheduledSendFireFailureArm::Lagged,
+            false,
+            false,
+            5,
+            ScheduledSendCapability::ServerDelayedEvents,
+            None,
+        ),
+        "scheduled_send_fire_failure arm=lagged queue_removed=false timeline_observed=false skipped=5 capability=server_delayed_events failure_kind=none"
+    );
+    assert_eq!(
+        scheduled_send_fire_failure_line(
+            ScheduledSendFireFailureArm::InternalDispatchFailed,
+            false,
+            false,
+            0,
+            ScheduledSendCapability::Unknown,
+            Some(CoreFailure::TimelineOperationFailed {
+                kind: TimelineFailureKind::Sdk,
+            }),
+        ),
+        "scheduled_send_fire_failure arm=internal_dispatch_failed queue_removed=false timeline_observed=false skipped=0 capability=unknown failure_kind=timeline_sdk"
     );
 }

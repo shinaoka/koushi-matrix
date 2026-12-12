@@ -1,6 +1,7 @@
 use super::cleanup::cleanup_logged_in_runtime;
 use super::diagnostics::{
     QaCannedTimelineEvent, QaTcpProxy, diagnostic_count_field, diagnostic_token_field,
+    scheduled_capability_token,
 };
 use super::event_wait::subscribe_timeline_for_qa;
 use super::event_wait::{
@@ -1001,14 +1002,6 @@ async fn advertised_scheduled_send_capability(
     )
 }
 
-fn scheduled_capability_token(capability: ScheduledSendCapability) -> &'static str {
-    match capability {
-        ScheduledSendCapability::Unknown => "unknown",
-        ScheduledSendCapability::ServerDelayedEvents => "server_delayed_events",
-        ScheduledSendCapability::LocalFallback => "local_fallback",
-    }
-}
-
 fn scheduled_qa_epoch_ms(offset: Duration) -> u64 {
     SystemTime::now()
         .checked_add(offset)
@@ -1112,23 +1105,87 @@ async fn wait_for_scheduled_send_fired(
     expected_body: &str,
     label: &str,
 ) -> Result<(), String> {
+    wait_for_scheduled_send_fired_with_diagnostic(
+        conn,
+        key,
+        scheduled_id,
+        expected_body,
+        label,
+        |line| eprintln!("{line}"),
+    )
+    .await
+}
+
+pub(super) async fn wait_for_scheduled_send_fired_with_diagnostic(
+    conn: &mut CoreConnection,
+    key: &TimelineKey,
+    scheduled_id: &str,
+    expected_body: &str,
+    label: &str,
+    on_failure: impl FnOnce(&str),
+) -> Result<(), String> {
+    use super::diagnostics::{ScheduledSendFireFailureArm, scheduled_send_fire_failure_line};
+
     let mut queue_removed = scheduled_item_absent(&conn.snapshot(), scheduled_id);
     let mut timeline_observed = false;
+    let mut on_failure = Some(on_failure);
+    let mut emit_failure = |arm: ScheduledSendFireFailureArm,
+                            queue_removed: bool,
+                            timeline_observed: bool,
+                            skipped: u64,
+                            capability: ScheduledSendCapability,
+                            failure: Option<crate::CoreFailure>| {
+        if let Some(callback) = on_failure.take() {
+            let line = scheduled_send_fire_failure_line(
+                arm,
+                queue_removed,
+                timeline_observed,
+                skipped,
+                capability,
+                failure,
+            );
+            callback(&line);
+        }
+    };
 
     loop {
         if queue_removed && timeline_observed {
             return Ok(());
         }
 
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
-            .await
-            .map_err(|_| {
-                format!(
+        let event = match tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event()).await {
+            Ok(Ok(event)) => event,
+            Err(_) => {
+                let capability = conn.snapshot().timeline.scheduled_send_capability;
+                emit_failure(
+                    ScheduledSendFireFailureArm::Timeout,
+                    queue_removed,
+                    timeline_observed,
+                    0,
+                    capability,
+                    None,
+                );
+                return Err(format!(
                     "{label}: timed out waiting for scheduled-send dispatch \
                      (queue_removed={queue_removed} timeline_observed={timeline_observed})"
-                )
-            })?
-            .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
+                ));
+            }
+            Ok(Err(lag)) => {
+                let capability = conn.snapshot().timeline.scheduled_send_capability;
+                emit_failure(
+                    ScheduledSendFireFailureArm::Lagged,
+                    queue_removed,
+                    timeline_observed,
+                    lag.skipped,
+                    capability,
+                    None,
+                );
+                return Err(format!(
+                    "{label}: event stream lagged (skipped={})",
+                    lag.skipped
+                ));
+            }
+        };
 
         match event {
             CoreEvent::StateDelta(_) => {
@@ -1150,6 +1207,15 @@ async fn wait_for_scheduled_send_fired(
                 request_id,
                 failure,
             } if request_id.connection_id.0 == 0 => {
+                let capability = conn.snapshot().timeline.scheduled_send_capability;
+                emit_failure(
+                    ScheduledSendFireFailureArm::InternalDispatchFailed,
+                    queue_removed,
+                    timeline_observed,
+                    0,
+                    capability,
+                    Some(failure),
+                );
                 return Err(format!(
                     "{label}: internal scheduled-send dispatch failed: {failure:?}"
                 ));
@@ -1487,6 +1553,9 @@ pub(super) fn assert_zero_display_projection_reset_fallback_delta(
     }
 }
 
+/// Releases `key` from Core's timeline manager and lets unsubscribe settle.
+/// Idempotent: `TimelineCommand::Unsubscribe` is a no-op in Core when `key` is
+/// already released.
 pub(super) async fn unsubscribe_timeline_for_qa(
     conn: &mut CoreConnection,
     key: &TimelineKey,
@@ -2765,6 +2834,11 @@ pub(super) async fn run_activity_stage(
         .map_err(|e| format!("activity: submit mark read failed: {e}"))?;
     wait_for_activity_unread_empty(conn_a, "activity unread cleared").await?;
     println!("activity_markread=ok");
+
+    // #1634: close Activity so later stages in `--scenario=all` (notably
+    // `QaStage::Reply`'s anchored cache gap) do not inherit an open Activity
+    // surface that resolves unread rooms by back-paginating RoomEventCache.
+    super::scenario_anchored_history::close_activity_for_qa(conn_a, "activity close").await?;
 
     Ok(())
 }

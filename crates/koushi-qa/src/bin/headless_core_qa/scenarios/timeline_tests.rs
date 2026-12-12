@@ -1429,3 +1429,189 @@ async fn thread_summary_then_chip_unread_waits_for_delayed_unread_update() {
 
     assert_eq!(unread, 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn scheduled_send_fire_timeout_emits_allowlisted_diagnostic_with_counters() {
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{AppState, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem};
+
+    let timeline_key = key();
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    let mut state = AppState::default();
+    state.timeline.scheduled_send_capability = ScheduledSendCapability::LocalFallback;
+    state.timeline.scheduled_sends = vec![ScheduledSendItem {
+        scheduled_id: "sched-private-id-1".to_owned(),
+        room_id: "!private-room:example.invalid".to_owned(),
+        thread_root_event_id: None,
+        body: "secret scheduled fire body".to_owned(),
+        send_at_ms: 1000,
+        handle: ScheduledSendHandle::Local,
+        is_dispatching: false,
+    }];
+    control.send_snapshot(VersionedAppStateSnapshot {
+        generation: 1,
+        state: state.clone(),
+    });
+    // Item leaves queue, but timeline never observes the message.
+    state.timeline.scheduled_sends.clear();
+    control.send_snapshot(VersionedAppStateSnapshot {
+        generation: 2,
+        state,
+    });
+    control.send_event(crate::contracts::qa_state_delta_event());
+
+    let mut diagnostic = None;
+    let error = super::wait_for_scheduled_send_fired_with_diagnostic(
+        &mut conn,
+        &timeline_key,
+        "sched-private-id-1",
+        "secret scheduled fire body",
+        "scheduled_send fire",
+        |line| diagnostic = Some(line.to_owned()),
+    )
+    .await
+    .expect_err("timeout arm must fail");
+
+    assert!(error.contains("timed out"), "{error}");
+    let line = diagnostic.expect("timeout arm must emit scheduled_send_fire_failure diagnostic");
+    assert_eq!(
+        line,
+        "scheduled_send_fire_failure arm=timeout queue_removed=true timeline_observed=false skipped=0 capability=local_fallback failure_kind=none"
+    );
+    assert!(!line.contains("secret") && !line.contains("sched-private"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn scheduled_send_fire_lagged_emits_allowlisted_diagnostic_with_skipped_count() {
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{AppState, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem};
+
+    let timeline_key = key();
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(2);
+    let mut state = AppState::default();
+    state.timeline.scheduled_send_capability = ScheduledSendCapability::LocalFallback;
+    state.timeline.scheduled_sends = vec![ScheduledSendItem {
+        scheduled_id: "sched-private-id-2".to_owned(),
+        room_id: "!private-room:example.invalid".to_owned(),
+        thread_root_event_id: None,
+        body: "secret scheduled fire body".to_owned(),
+        send_at_ms: 1000,
+        handle: ScheduledSendHandle::Local,
+        is_dispatching: false,
+    }];
+    control.send_snapshot(VersionedAppStateSnapshot {
+        generation: 1,
+        state,
+    });
+    // Overflow capacity-2 broadcast channel so recv_event returns EventStreamLag { skipped: 2 }.
+    for _ in 0..4 {
+        control.send_event(CoreEvent::Sync(crate::SyncEvent::Running));
+    }
+
+    let mut diagnostic = None;
+    let error = super::wait_for_scheduled_send_fired_with_diagnostic(
+        &mut conn,
+        &timeline_key,
+        "sched-private-id-2",
+        "secret scheduled fire body",
+        "scheduled_send fire",
+        |line| diagnostic = Some(line.to_owned()),
+    )
+    .await
+    .expect_err("lagged arm must fail");
+
+    assert!(error.contains("lagged"), "{error}");
+    let line = diagnostic.expect("lagged arm must emit scheduled_send_fire_failure diagnostic");
+    assert_eq!(
+        line,
+        "scheduled_send_fire_failure arm=lagged queue_removed=false timeline_observed=false skipped=2 capability=local_fallback failure_kind=none"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn scheduled_send_fire_internal_dispatch_failure_emits_allowlisted_diagnostic() {
+    use koushi_protocol::failure::{CoreFailure, TimelineFailureKind};
+    use koushi_protocol::ids::{RequestId, RuntimeConnectionId};
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{AppState, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem};
+
+    let timeline_key = key();
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    let mut state = AppState::default();
+    state.timeline.scheduled_send_capability = ScheduledSendCapability::LocalFallback;
+    state.timeline.scheduled_sends = vec![ScheduledSendItem {
+        scheduled_id: "sched-private-id-3".to_owned(),
+        room_id: "!private-room:example.invalid".to_owned(),
+        thread_root_event_id: None,
+        body: "secret scheduled fire body".to_owned(),
+        send_at_ms: 1000,
+        handle: ScheduledSendHandle::Local,
+        is_dispatching: false,
+    }];
+    control.send_snapshot(VersionedAppStateSnapshot {
+        generation: 1,
+        state,
+    });
+    control.send_event(CoreEvent::OperationFailed {
+        request_id: RequestId {
+            connection_id: RuntimeConnectionId(0),
+            sequence: 7,
+        },
+        failure: CoreFailure::TimelineOperationFailed {
+            kind: TimelineFailureKind::Sdk,
+        },
+    });
+
+    let mut diagnostic = None;
+    let error = super::wait_for_scheduled_send_fired_with_diagnostic(
+        &mut conn,
+        &timeline_key,
+        "sched-private-id-3",
+        "secret scheduled fire body",
+        "scheduled_send fire",
+        |line| diagnostic = Some(line.to_owned()),
+    )
+    .await
+    .expect_err("internal dispatch failure arm must fail");
+
+    assert!(
+        error.contains("internal scheduled-send dispatch failed"),
+        "{error}"
+    );
+    let line =
+        diagnostic.expect("internal dispatch failure arm must emit diagnostic before returning");
+    assert_eq!(
+        line,
+        "scheduled_send_fire_failure arm=internal_dispatch_failed queue_removed=false timeline_observed=false skipped=0 capability=local_fallback failure_kind=timeline_sdk"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn unsubscribe_timeline_for_qa_is_idempotent_on_already_released_key() {
+    use koushi_protocol::command::{CoreCommand, TimelineCommand};
+
+    let timeline_key = key();
+    let (mut conn, mut control) = crate::CoreConnection::new_for_testing(8);
+    let server = tokio::spawn(async move {
+        let mut unsubscribed = Vec::new();
+        while let Some(command) = control.recv_command().await {
+            if let CoreCommand::Timeline(TimelineCommand::Unsubscribe { key, .. }) = command {
+                unsubscribed.push(key);
+            }
+        }
+        unsubscribed
+    });
+
+    super::unsubscribe_timeline_for_qa(&mut conn, &timeline_key, "first release")
+        .await
+        .expect("first unsubscribe should succeed");
+    super::unsubscribe_timeline_for_qa(&mut conn, &timeline_key, "second release")
+        .await
+        .expect("second unsubscribe on an already-released key should remain idempotent");
+    drop(conn);
+
+    assert_eq!(
+        server.await.unwrap(),
+        vec![timeline_key.clone(), timeline_key]
+    );
+}
