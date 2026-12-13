@@ -683,6 +683,7 @@ jobs:
     if: needs.prepare.outputs.prerelease != 'true'
     permissions:
       contents: write
+      issues: write
       pages: write
       id-token: write
       pull-requests: write
