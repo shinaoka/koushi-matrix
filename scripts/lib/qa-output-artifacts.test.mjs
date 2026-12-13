@@ -5,9 +5,12 @@ import { join } from "node:path";
 import test from "node:test";
 
 import {
+  QA_ERROR_CLASSES,
   QaRunFailure,
   allowListedDiagnostics,
   failureCoordinate,
+  formatErrorClassLine,
+  normalizeErrorClass,
   writeFailedQaCoordinate,
   writeValidatedQaOutputFiles
 } from "./qa-output-artifacts.mjs";
@@ -102,7 +105,10 @@ test("an aggregate anchored failure names the reply scenario and its next token"
         "expected=anchored_forward_live_end=ok " +
         "observed=reply_quote_jump=ok"
     );
-    assert.equal(readFileSync(paths.stderr, "utf8"), `${coordinate}\n`);
+    assert.equal(
+      readFileSync(paths.stderr, "utf8"),
+      `error_class=unknown lane=aggregate stage=reply_quote_jump\n${coordinate}\n`
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -148,7 +154,10 @@ test("a thread scenario failure names the thread scenario and its next token", (
         "expected=thread_summary=ok " +
         "observed=thread_reply_quote_lifecycle=ok"
     );
-    assert.equal(readFileSync(paths.stderr, "utf8"), `${coordinate}\n`);
+    assert.equal(
+      readFileSync(paths.stderr, "utf8"),
+      `error_class=unknown lane=thread stage=thread_summary_premise_failed\n${coordinate}\n`
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -251,7 +260,7 @@ test("a non-zero child writes exactly the validated coordinate, not its raw outp
     });
     assert.equal(
       readFileSync(paths.stderr, "utf8"),
-      `${coordinate}\n`
+      `error_class=unknown lane=history_key_recovery_window stage=history_recovery_crash_replay\n${coordinate}\n`
     );
     assert.equal(
       coordinate,
@@ -415,7 +424,10 @@ test("a failed run keeps the allow-listed stall line before the coordinate", () 
       validate: validatePrivateData
     });
     const written = readFileSync(join(directory, "core-core-stderr.log"), "utf8");
-    assert.equal(written, `${stall}\n${coordinate}\n`);
+    assert.equal(
+      written,
+      `${stall}\nerror_class=unknown lane=history_key_recovery_window stage=history_window\n${coordinate}\n`
+    );
     assert.equal(written.includes("/home/user"), false);
   } finally {
     rmSync(directory, { recursive: true, force: true });
@@ -440,7 +452,10 @@ test("a failed run keeps the allow-listed anchored seed stall line", () => {
       validate: validatePrivateData
     });
     const written = readFileSync(join(directory, "core-core-stderr.log"), "utf8");
-    assert.equal(written, `${stall}\n${coordinate}\n`);
+    assert.equal(
+      written,
+      `${stall}\nerror_class=unknown lane=reply stage=anchored_forward\n${coordinate}\n`
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -472,7 +487,10 @@ test("a failed run keeps the allow-listed scheduled_send fire failure line", () 
       "Headless core QA failed: scheduled_send fire: observed=scheduled_cancel=ok"
     );
     const written = readFileSync(join(directory, "core-core-stderr.log"), "utf8");
-    assert.equal(written, `${diagnostic}\n${coordinate}\n`);
+    assert.equal(
+      written,
+      `${diagnostic}\nerror_class=unknown lane=aggregate stage=scheduled_send_fire\n${coordinate}\n`
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -504,7 +522,10 @@ test("repeated lines of one diagnostic do not evict another diagnostic name", ()
       validate: validatePrivateData
     });
     const written = readFileSync(join(directory, "core-core-stderr.log"), "utf8");
-    assert.equal(written, `${fire}\n${stall3}\n${coordinate}\n`);
+    assert.equal(
+      written,
+      `${fire}\n${stall3}\nerror_class=unknown lane=aggregate stage=scheduled_send_fire\n${coordinate}\n`
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -535,7 +556,138 @@ test("a failed run keeps the allow-listed anchored gap-isolation restore failure
       validate: validatePrivateData
     });
     const written = readFileSync(join(directory, "core-core-stderr.log"), "utf8");
-    assert.equal(written, `${diagnostic}\n${coordinate}\n`);
+    assert.equal(
+      written,
+      `${diagnostic}\nerror_class=unknown lane=aggregate stage=anchored_backward_premise\n${coordinate}\n`
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+// #2336: closed-set error-class line contract.
+test("QA_ERROR_CLASSES defines the exact closed set and maps absent or foreign classes to unknown", () => {
+  assert.deepEqual(
+    [...QA_ERROR_CLASSES],
+    ["timeout", "crash", "assertion", "transport", "unknown"]
+  );
+  for (const errorClass of QA_ERROR_CLASSES) {
+    assert.equal(normalizeErrorClass(errorClass), errorClass);
+    assert.equal(
+      formatErrorClassLine({
+        errorClass,
+        lane: "mcp_message_actions",
+        stage: "mcp message actions root send",
+        validate: validatePrivateData
+      }),
+      `error_class=${errorClass} lane=mcp_message_actions stage=mcp_message_actions_root_send`
+    );
+  }
+
+  for (const foreign of [
+    undefined,
+    null,
+    "",
+    "TIMEOUT",
+    "panic",
+    "http_500",
+    "timeout crash",
+    "https://hs.example/_matrix/client/v3/sync?access_token=syt_secret",
+    "/home/runner/work/koushi-matrix/log.txt",
+    42
+  ]) {
+    assert.equal(normalizeErrorClass(foreign), "unknown");
+    assert.equal(
+      formatErrorClassLine({
+        errorClass: foreign,
+        lane: "aggregate",
+        stage: "reply_quote_jump",
+        validate: validatePrivateData
+      }),
+      "error_class=unknown lane=aggregate stage=reply_quote_jump"
+    );
+  }
+});
+
+test("formatErrorClassLine rejects unsafe or private lane and stage values to unknown", () => {
+  assert.equal(
+    formatErrorClassLine(),
+    "error_class=unknown lane=unknown stage=unknown"
+  );
+  assert.equal(
+    formatErrorClassLine({
+      errorClass: "transport",
+      lane: "https://hs.example/?access_token=syt_tok",
+      stage: "/etc/passwd",
+      validate: validatePrivateData
+    }),
+    "error_class=transport lane=unknown stage=unknown"
+  );
+  assert.equal(
+    formatErrorClassLine({
+      errorClass: "assertion",
+      lane: "@alice:example.org",
+      stage: "M_FORBIDDEN",
+      validate: validatePrivateData
+    }),
+    "error_class=assertion lane=unknown stage=unknown"
+  );
+  assert.equal(
+    formatErrorClassLine({
+      errorClass: "crash",
+      lane: "s3cret-password",
+      stage: "s3cret-password",
+      validate: validatePrivateData
+    }),
+    "error_class=crash lane=unknown stage=unknown"
+  );
+});
+
+test("writeFailedQaCoordinate writes exactly one error_class line and never guesses from logs", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-qa-artifacts-test-"));
+  const label = "core-core";
+  const paths = artifactPaths(directory, label);
+  const stderr = [
+    "error_class=crash lane=forged stage=forged",
+    "panicked at /home/runner/work/koushi-matrix/src/main.rs:10:5",
+    "connection refused https://hs.example/_matrix?access_token=syt_secret",
+    "Headless core QA failed: mcp message actions root send: timed out waiting for SendCompleted"
+  ].join("\n");
+  try {
+    const coordinate = writeFailedQaCoordinate({
+      directory,
+      label,
+      scenario: "mcp_message_actions",
+      errorClass: "foreign_class",
+      stdout: "safety=ok\n",
+      stderr,
+      validate: validatePrivateData
+    });
+    const written = readFileSync(paths.stderr, "utf8");
+    const lines = written.trimEnd().split("\n");
+    const errorClassLines = lines.filter((line) => line.startsWith("error_class="));
+    assert.deepEqual(errorClassLines, [
+      "error_class=unknown lane=mcp_message_actions stage=mcp_message_actions_root_send"
+    ]);
+    assert.equal(
+      written,
+      `error_class=unknown lane=mcp_message_actions stage=mcp_message_actions_root_send\n${coordinate}\n`
+    );
+    assert.doesNotMatch(written, /forged|access_token|\/home\/runner|panicked/);
+
+    const explicitCoordinate = writeFailedQaCoordinate({
+      directory,
+      label,
+      scenario: "mcp_message_actions",
+      errorClass: "timeout",
+      stdout: "safety=ok\n",
+      stderr,
+      validate: validatePrivateData
+    });
+    assert.equal(
+      readFileSync(paths.stderr, "utf8"),
+      `error_class=timeout lane=mcp_message_actions stage=mcp_message_actions_root_send\n${explicitCoordinate}\n`
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

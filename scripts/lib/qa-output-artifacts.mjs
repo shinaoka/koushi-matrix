@@ -11,6 +11,17 @@ import {
 const FAILURE_PREFIX = "Headless core QA failed: ";
 const MAX_STAGE_LENGTH = 80;
 const SAFE_NAME = /^[a-z0-9_]+$/;
+const SAFE_FIELD_TOKEN = /^[a-z0-9][a-z0-9_-]{0,79}$/;
+const SAFE_RAW_STAGE = /^[A-Za-z0-9 _-]+$/;
+
+export const QA_ERROR_CLASSES = Object.freeze([
+  "timeout",
+  "crash",
+  "assertion",
+  "transport",
+  "unknown"
+]);
+const QA_ERROR_CLASS_SET = new Set(QA_ERROR_CLASSES);
 
 // Map a progress token back to the scenarios that require it, so an aggregate
 // `all` run can still name the scenario whose checkpoint was last observed.
@@ -117,6 +128,71 @@ function expectedToken(scenario, stdout) {
 }
 
 /**
+ * Map a structured error class onto the closed set (`timeout`, `crash`,
+ * `assertion`, `transport`, `unknown`). Missing or unrecognized values always
+ * map to `unknown` — never guessed from free-form log output.
+ */
+export function normalizeErrorClass(value) {
+  return typeof value === "string" && QA_ERROR_CLASS_SET.has(value)
+    ? value
+    : "unknown";
+}
+
+function normalizeLaneToken(value, validate) {
+  if (typeof value !== "string") return "unknown";
+  const candidate = value.trim();
+  if (!SAFE_FIELD_TOKEN.test(candidate)) return "unknown";
+  return privateDataFree(candidate, validate) &&
+    privateDataFree(`lane=${candidate}`, validate)
+    ? candidate
+    : "unknown";
+}
+
+function normalizeStageToken(value, validate) {
+  if (typeof value !== "string") return "unknown";
+  const trimmed = value.trim();
+  if (trimmed === "" || !SAFE_RAW_STAGE.test(trimmed)) return "unknown";
+  if (!privateDataFree(trimmed, validate)) return "unknown";
+  const candidate = trimmed
+    .toLowerCase()
+    .replace(/\s+/g, "_")
+    .slice(0, MAX_STAGE_LENGTH)
+    .replace(/^_+|_+$/g, "");
+  if (!SAFE_FIELD_TOKEN.test(candidate)) return "unknown";
+  return privateDataFree(candidate, validate) &&
+    privateDataFree(`stage=${candidate}`, validate)
+    ? candidate
+    : "unknown";
+}
+
+/**
+ * #2336: format the single machine-readable error-class line written to a
+ * failed QA scenario artifact (`error_class=<class> lane=<lane> stage=<stage>`).
+ * Every field is bounded, private-data-free, and maps missing or unrecognized
+ * inputs to `unknown`.
+ */
+export function formatErrorClassLine({ errorClass, lane, stage, validate } = {}) {
+  const resolvedClass = normalizeErrorClass(errorClass);
+  const resolvedLane = normalizeLaneToken(lane, validate);
+  const resolvedStage = normalizeStageToken(stage, validate);
+  const line = `error_class=${resolvedClass} lane=${resolvedLane} stage=${resolvedStage}`;
+  if (privateDataFree(line, validate)) return line;
+  return `error_class=${resolvedClass} lane=unknown stage=unknown`;
+}
+
+function resolveNamedScenario(scenario, stdout) {
+  const concreteScenario =
+    typeof scenario === "string" && scenario !== "all" && SAFE_NAME.test(scenario)
+      ? scenario
+      : undefined;
+  const observed = lastProgressToken(stdout);
+  return {
+    observed,
+    namedScenario: concreteScenario ?? scenarioForToken(observed)
+  };
+}
+
+/**
  * #2274: a private-data-free failure coordinate for a non-zero child exit. It
  * carries the child's stage when that line validates, the concrete or inferred
  * scenario, and the next expected / last observed progress token. Every field
@@ -124,12 +200,7 @@ function expectedToken(scenario, stdout) {
  * value cannot suppress the whole coordinate. Never returns raw child output.
  */
 export function failureCoordinate({ scenario, stdout = "", stderr = "", validate } = {}) {
-  const concreteScenario =
-    typeof scenario === "string" && scenario !== "all" && SAFE_NAME.test(scenario)
-      ? scenario
-      : undefined;
-  const observed = lastProgressToken(stdout);
-  const namedScenario = concreteScenario ?? scenarioForToken(observed);
+  const { observed, namedScenario } = resolveNamedScenario(scenario, stdout);
   const stage =
     failureStageFromStderr(stderr, validate) ?? namedScenario ?? "failed";
 
@@ -159,25 +230,44 @@ export function failureCoordinate({ scenario, stdout = "", stderr = "", validate
 }
 
 /**
- * Write the #2274 coordinate to the same stderr artifact the lane scrapes.
- * Returns the line written, or undefined when no field survived validation.
+ * Write the #2274 coordinate and #2336 error-class line to the same stderr
+ * artifact the lane scrapes. Returns the coordinate line written, or undefined
+ * when no coordinate field survived validation.
  */
 export function writeFailedQaCoordinate({
   directory,
   label,
   scenario,
+  lane,
+  stage,
+  errorClass,
   stdout = "",
   stderr = "",
   validate
 }) {
   const coordinate = failureCoordinate({ scenario, stdout, stderr, validate });
-  if (coordinate === undefined) return undefined;
-  // #1516: the diagnostic line goes before the coordinate so the coordinate
-  // stays the last `Headless core QA failed: ` line the lane scrapers read.
+  const { namedScenario } = resolveNamedScenario(scenario, stdout);
+  const resolvedLane =
+    lane !== undefined ? lane : scenario === "all" ? "aggregate" : scenario;
+  const resolvedStage =
+    stage !== undefined
+      ? stage
+      : (failureStageFromStderr(stderr, validate) ?? namedScenario);
+  const errorLine = formatErrorClassLine({
+    errorClass,
+    lane: resolvedLane,
+    stage: resolvedStage,
+    validate
+  });
+  // #1516 / #2336: allow-listed diagnostics and the error-class line go before
+  // the coordinate so the coordinate stays the last `Headless core QA failed: `
+  // line the lane scrapers read.
   const diagnostics = allowListedDiagnostics(stderr, validate);
+  const lines = [...diagnostics, errorLine];
+  if (coordinate !== undefined) lines.push(coordinate);
   writeFileSync(
     join(directory, `${label}-stderr.log`),
-    `${diagnostics.map((line) => `${line}\n`).join("")}${coordinate}\n`
+    `${lines.join("\n")}\n`
   );
   return coordinate;
 }
