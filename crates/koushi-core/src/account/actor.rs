@@ -1498,6 +1498,10 @@ pub struct AccountActor {
     /// ThreadsListActor handle. Present only while the threads list view is
     /// open. Dropping the handle cancels the actor and its SDK subscriptions.
     pub(super) threads_list_actor: Option<crate::threads_list::ThreadsListActorHandle>,
+    /// Latest AppState snapshot receiver so child actors (e.g. ThreadsListActor)
+    /// resolve display names against the real ProfileState.
+    pub(super) snapshot_rx:
+        tokio::sync::watch::Receiver<koushi_protocol::state_update::VersionedAppStateSnapshot>,
     /// Recovery-state observer task for the active store-backed session.
     pub(super) recovery_observer: Option<RecoveryStateObservation>,
     /// Pending SDK identity reset continuation, held only inside AccountActor.
@@ -1659,6 +1663,12 @@ impl AccountActor {
         initial_send_read_receipts: bool,
         sliding_sync_diagnostics: crate::SlidingSyncDiagnostics,
     ) -> AccountActorHandle {
+        let (_snapshot_tx, snapshot_rx) = tokio::sync::watch::channel(
+            koushi_protocol::state_update::VersionedAppStateSnapshot {
+                generation: 0,
+                state: koushi_state::AppState::default(),
+            },
+        );
         Self::spawn_with_diagnostics_and_native_artifacts(
             store_actor,
             action_tx,
@@ -1669,6 +1679,7 @@ impl AccountActor {
             sliding_sync_diagnostics,
             Arc::new(crate::native_artifact::RejectingNativeArtifactPort),
             crate::account_work::AccountWorkScheduler::default(),
+            snapshot_rx,
         )
     }
 
@@ -1686,6 +1697,9 @@ impl AccountActor {
         sliding_sync_diagnostics: crate::SlidingSyncDiagnostics,
         native_artifacts: Arc<dyn NativeArtifactPort>,
         account_work: crate::account_work::AccountWorkScheduler,
+        snapshot_rx: tokio::sync::watch::Receiver<
+            koushi_protocol::state_update::VersionedAppStateSnapshot,
+        >,
     ) -> AccountActorHandle {
         // AppActor forwards every Room/Timeline/Sync command here via send().await;
         // sized so heavy sync does not block the AppActor's forwarding.
@@ -1838,6 +1852,7 @@ impl AccountActor {
             send_read_receipts: initial_send_read_receipts,
             search_actor: None,
             threads_list_actor: None,
+            snapshot_rx,
             recovery_observer: None,
             identity_reset_handle: None,
             identity_reset_flow_id: None,

@@ -19,12 +19,13 @@ use matrix_sdk_ui::timeline::thread_list_service::{
     ThreadListItem as SdkThreadListItem, ThreadListServiceError, ThreadRelationAggregate,
 };
 use matrix_sdk_ui::timeline::{ThreadListPaginationState, ThreadListService, TimelineDetails};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::executor;
 use crate::timeline::record_thread_summary_reconciliation;
 use koushi_protocol::event::{CoreEvent, ThreadsListEvent, TimelineItem, TimelineItemId};
 use koushi_protocol::ids::RequestId;
+use koushi_protocol::state_update::VersionedAppStateSnapshot;
 
 pub(crate) const THREAD_SUMMARY_PROJECTION_MAX_ROOTS: usize = 120;
 
@@ -1588,6 +1589,8 @@ pub struct ThreadsListActor {
     session: Arc<koushi_sdk::MatrixClientSession>,
     action_tx: mpsc::Sender<Vec<AppAction>>,
     event_tx: broadcast::Sender<CoreEvent>,
+    #[expect(dead_code, reason = "wired for RED test before fix")]
+    snapshot_rx: watch::Receiver<VersionedAppStateSnapshot>,
     msg_rx: mpsc::Receiver<ThreadsListMessage>,
 }
 
@@ -1596,12 +1599,14 @@ impl ThreadsListActor {
         session: Arc<koushi_sdk::MatrixClientSession>,
         action_tx: mpsc::Sender<Vec<AppAction>>,
         event_tx: broadcast::Sender<CoreEvent>,
+        snapshot_rx: watch::Receiver<VersionedAppStateSnapshot>,
     ) -> ThreadsListActorHandle {
         let (tx, msg_rx) = mpsc::channel(16);
         let actor = ThreadsListActor {
             session,
             action_tx,
             event_tx,
+            snapshot_rx,
             msg_rx,
         };
         let task = executor::spawn(actor.run());

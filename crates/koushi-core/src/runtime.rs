@@ -938,6 +938,7 @@ impl CoreRuntime {
                 sliding_sync_diagnostics.clone(),
                 Arc::clone(&native_artifacts),
                 account_work.clone(),
+                snapshot_rx.clone(),
             );
 
         let focused_projection_rx = account_actor

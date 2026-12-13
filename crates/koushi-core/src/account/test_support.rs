@@ -759,6 +759,12 @@ pub(crate) fn spawn_actor_with_native_artifacts(
     );
     let (action_tx, action_rx) = mpsc::channel(16);
     let (event_tx, event_rx) = broadcast::channel(16);
+    let (_snapshot_tx, snapshot_rx) = tokio::sync::watch::channel(
+        koushi_protocol::state_update::VersionedAppStateSnapshot {
+            generation: 0,
+            state: koushi_state::AppState::default(),
+        },
+    );
     let handle = AccountActor::spawn_with_diagnostics_and_native_artifacts(
         store,
         action_tx,
@@ -769,6 +775,7 @@ pub(crate) fn spawn_actor_with_native_artifacts(
         crate::SlidingSyncDiagnostics::default(),
         native_artifacts,
         crate::account_work::AccountWorkScheduler::default(),
+        snapshot_rx,
     );
     (handle, action_rx, event_rx)
 }
