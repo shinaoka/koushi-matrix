@@ -114,16 +114,26 @@ which is not parsed directly. Instead the adapter asks Element's own web app:
    `https://app.element.io/`). Any other target is ignored, and a
    `webSocketDebuggerUrl` that is not loopback on that exact port is refused —
    arbitrary pages are never evaluated.
-4. `Runtime.evaluate` with `awaitPromise`, calling
+4. In the same CDP WebSocket session, `Runtime.evaluate` reads
+   `mxMatrixClientPeg.get().getUserId()` and compares it against the signed-in
+   Koushi session's user id before requesting any keys. A different Matrix user
+   id fails with `migration_element_desktop_account_mismatch`, and a missing
+   `mxMatrixClientPeg`, null/blank user id, or exception fails closed with
+   `migration_element_desktop_export_unavailable`; `exportRoomKeys()` is never
+   evaluated on either path.
+5. Only after the account matches, `Runtime.evaluate` with `awaitPromise` calls
    `mxMatrixClientPeg.get().getCrypto().exportRoomKeys()`, then
    `mxMatrixClientPeg.get().exportRoomKeys()` if the first fails. An empty result
    or an exception is a failure, never a partial success.
-5. Quit Element, and relaunch it without the debugging port if it was running
+6. Quit Element, and relaunch it without the debugging port if it was running
    before step 1. Both that final quit and the relaunch are reported: an Element
    that ignored the quit, a launcher that refused, and a process that never
    reappeared all fail the import instead of passing for a success. A launch or
    port failure before the export reopens Element, and the whole sequence is
-   single-flight, so two windows cannot interleave quit and launch.
+   single-flight, so two windows cannot interleave quit and launch. Before
+   submitting the staged file to Core, the adapter also re-checks that the
+   target tab's Ready session still belongs to the same user id, discarding the
+   staging file if the session changed while Element was exporting.
 
 What is *not* solved: closing the debugging page is not closing the app. The
 adapter asks Element to quit and gives up after the deadline, leaving the port
@@ -135,12 +145,17 @@ whether Electron honours it while a debugging page is open, has not been
 observed on a real signed build and stays open on `#1879`.
 
 While that instance runs, `<port>` is a local attack surface: any same-user
-process can reach it. The export itself is bounded — the adapter waits at most
-90 s for the webapp target and the DevTools round trip, and 10 s per quit
-request — but the port closes only when that Element process exits. This is the
-mechanism the issue prescribes for a local tool, and it is why the port binds
-loopback only and the target allowlist rejects anything that is not the Element
-webapp.
+process can reach it. The ephemeral port chosen by `free_port()` is also briefly
+unowned between releasing the probe listener and Chromium binding it (`#1879`
+P1). The export itself is bounded — the adapter waits at most 90 s for the
+webapp target and the DevTools round trip, and 10 s per quit request — but the
+port closes only when that Element process exits. This is the mechanism the
+issue prescribes for a local tool, and it is why the port binds loopback only,
+the target allowlist rejects anything that is not the Element webapp, and the
+account check fails closed whenever `mxMatrixClientPeg.get().getUserId()` is
+missing or does not match the active Koushi session (a same-user process
+impersonating both the webapp target URL and `mxMatrixClientPeg` on the raced
+port remains a local residual risk).
 
 New dependencies for this path: `tokio-tungstenite` (WebSocket frames) and
 `futures-util` (already in the workspace lock).
@@ -186,9 +201,10 @@ Reported numbers, which the surface must not conflate:
 - Key material stays inside the adapter's staging file and the SDK import; it
   never reaches the webview, the diagnostics event stream, logs, or an error
   string.
-- Detection returns counts, booleans, and stable codes
+- Detection and import errors return counts, booleans, and stable codes
   (`migration_element_desktop_import_disabled`,
   `migration_element_desktop_platform_unsupported`,
+  `migration_element_desktop_account_mismatch`,
   `migration_element_x_unreadable`, …) — no filesystem paths, no user id, no
   port, no key material.
 - Tests build synthetic session directories and staging files in a temp

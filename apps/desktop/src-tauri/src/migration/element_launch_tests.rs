@@ -327,6 +327,30 @@ async fn a_failed_export_still_reopens_element_and_reports_the_export() {
     );
 }
 
+/// #1879 P0-3: an account mismatch refuses the export, closes the debugging
+/// instance, and reopens Element as the user had it.
+#[tokio::test]
+async fn an_account_mismatch_still_quits_debugging_element_and_reopens_it() {
+    let host = FakeElement::running();
+
+    let error = run(&host, Err(ElementDesktopError::AccountMismatch))
+        .await
+        .expect_err("account mismatch");
+
+    assert_eq!(error, ElementDesktopError::AccountMismatch);
+    assert_eq!(
+        host.events(),
+        [
+            Event::Quit,
+            Event::FreePort,
+            Event::Launch,
+            Event::Export,
+            Event::Quit,
+            Event::Open,
+        ]
+    );
+}
+
 /// #1879: two windows importing at once must not interleave their sequences —
 /// one window's relaunch between the other's quit and launch leaves Element
 /// closed, or starts two debugging instances on one port.
