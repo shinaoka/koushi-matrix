@@ -324,3 +324,68 @@ fn start_settle_waits_for_media_rows_but_not_for_their_edits() {
         "only the media message becomes a browser row; its edit does not"
     );
 }
+
+fn shown(event_id: &str) -> super::BrowserEntry {
+    super::BrowserEntry {
+        event_id: Some(event_id.to_owned()),
+        row: None,
+    }
+}
+
+/// #2415: the held start is released by the diff batch that shows the last
+/// awaited media event, and only then.
+#[test]
+fn start_settle_reports_the_start_once_the_awaited_rows_are_shown() {
+    let mut pending = Some(super::PendingStart::new(
+        std::iter::once("$media".to_owned()).collect(),
+    ));
+    let without: eyeball_im::Vector<_> = std::iter::once(shown("$filler")).collect();
+    assert!(super::start_settle_on_rows(&mut pending, &without).is_none());
+    assert!(pending.is_some(), "the start stays held until the row shows");
+
+    let with: eyeball_im::Vector<_> = [shown("$filler"), shown("$media")].into_iter().collect();
+    let update = super::start_settle_on_rows(&mut pending, &with);
+    assert!(
+        matches!(
+            update,
+            Some(MediaBrowserUpdate::PageFinished {
+                reached_start: true
+            })
+        ),
+        "{update:?}"
+    );
+    assert!(pending.is_none());
+}
+
+/// #2415 review: `ReachedStart` is terminal (every later request is
+/// absorbed), so a settle bound that expires with media rows still missing
+/// must not report the start: that would publish the gallery as complete
+/// without the last page's rows and remove every retry. It fails the page
+/// instead, which settles `Failed`; the browser accepts the next request and
+/// `Failed -> Loading` pages again.
+#[test]
+fn start_settle_expiry_fails_the_page_and_admits_a_retry() {
+    let mut pending = Some(super::PendingStart::new(
+        std::iter::once("$media".to_owned()).collect(),
+    ));
+
+    let update = super::start_settle_on_expiry(&mut pending);
+
+    assert!(
+        matches!(update, MediaBrowserUpdate::PageFailed),
+        "settle expiry must fail the page, not report the start: {update:?}"
+    );
+    assert!(
+        pending.is_none(),
+        "expiry releases the hold, so the browser task accepts the next page request"
+    );
+    assert_eq!(
+        media_gallery_pagination_on_update(MediaGalleryPagination::Loading, &update),
+        Some(MediaGalleryPagination::Failed)
+    );
+    assert_eq!(
+        media_gallery_pagination_on_request(MediaGalleryPagination::Failed),
+        Some(MediaGalleryPagination::Loading),
+        "a later request pages again"
+    );
+}

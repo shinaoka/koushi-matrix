@@ -217,6 +217,49 @@ fn remove_shown_events(missing: &mut HashSet<String>, entries: &Vector<BrowserEn
     }
 }
 
+/// #2415: a page that reached the start, held until the browser timeline
+/// shows these cached media events or the settle bound passes. While one is
+/// held the browser requests no further page.
+struct PendingStart {
+    missing: HashSet<String>,
+    deadline: tokio::time::Instant,
+}
+
+impl PendingStart {
+    fn new(missing: HashSet<String>) -> Self {
+        Self {
+            missing,
+            deadline: tokio::time::Instant::now() + MEDIA_BROWSER_START_SETTLE_TIMEOUT,
+        }
+    }
+}
+
+/// The report once a diff batch was applied: the start, when the timeline now
+/// shows every awaited media event (which releases the hold).
+fn start_settle_on_rows(
+    pending: &mut Option<PendingStart>,
+    entries: &Vector<BrowserEntry>,
+) -> Option<MediaBrowserUpdate> {
+    let held = pending.as_mut()?;
+    remove_shown_events(&mut held.missing, entries);
+    if !held.missing.is_empty() {
+        return None;
+    }
+    *pending = None;
+    Some(MediaBrowserUpdate::PageFinished {
+        reached_start: true,
+    })
+}
+
+/// The report once the settle bound passed with media events still missing.
+/// Releases the hold, so the browser accepts the next page request.
+fn start_settle_on_expiry(pending: &mut Option<PendingStart>) -> MediaBrowserUpdate {
+    *pending = None;
+    MediaBrowserUpdate::PageFinished {
+        reached_start: true,
+    }
+}
+
 async fn post(
     actor_tx: &mpsc::Sender<TimelineActorMessage>,
     serial: u64,
@@ -271,9 +314,7 @@ async fn run_media_browser(
 
     let mut stream = std::pin::pin!(stream);
     let mut page: Option<BoxFuture<'static, Result<bool, ()>>> = None;
-    // #2415: a page that reached the start, held until the timeline shows
-    // these cached media events (or the settle bound passes).
-    let mut pending_start: Option<(HashSet<String>, tokio::time::Instant)> = None;
+    let mut pending_start: Option<PendingStart> = None;
     loop {
         let update = tokio::select! {
             batch = stream.next() => {
@@ -288,15 +329,10 @@ async fn run_media_browser(
                 if !post(&actor_tx, serial, MediaBrowserUpdate::Rows(present_rows(&entries))).await {
                     return;
                 }
-                let Some((missing, _)) = pending_start.as_mut() else {
+                let Some(update) = start_settle_on_rows(&mut pending_start, &entries) else {
                     continue;
                 };
-                remove_shown_events(missing, &entries);
-                if !missing.is_empty() {
-                    continue;
-                }
-                pending_start = None;
-                MediaBrowserUpdate::PageFinished { reached_start: true }
+                update
             }
             request = paginate_rx.recv(), if page.is_none() && pending_start.is_none() => {
                 if request.is_none() {
@@ -316,10 +352,7 @@ async fn run_media_browser(
                 match outcome {
                     Ok(true) => match media_events_missing_from_timeline(&room, &entries).await {
                         Some(missing) if !missing.is_empty() => {
-                            pending_start = Some((
-                                missing,
-                                tokio::time::Instant::now() + MEDIA_BROWSER_START_SETTLE_TIMEOUT,
-                            ));
+                            pending_start = Some(PendingStart::new(missing));
                             continue;
                         }
                         _ => MediaBrowserUpdate::PageFinished { reached_start: true },
@@ -329,11 +362,8 @@ async fn run_media_browser(
                 }
             }
             () = tokio::time::sleep_until(
-                pending_start.as_ref().map_or_else(tokio::time::Instant::now, |(_, deadline)| *deadline)
-            ), if pending_start.is_some() => {
-                pending_start = None;
-                MediaBrowserUpdate::PageFinished { reached_start: true }
-            }
+                pending_start.as_ref().map_or_else(tokio::time::Instant::now, |held| held.deadline)
+            ), if pending_start.is_some() => start_settle_on_expiry(&mut pending_start),
         };
         if !post(&actor_tx, serial, update).await {
             return;
