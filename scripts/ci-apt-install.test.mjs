@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 const repoRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const script = join(repoRoot, "scripts", "ci-apt-install.sh");
 const ciWorkflow = join(repoRoot, ".github", "workflows", "ci.yml");
+const nightlyQaWorkflow = join(repoRoot, ".github", "workflows", "nightly-qa.yml");
 
 function createStubApt(root) {
   const logFile = join(root, "apt.log");
@@ -123,6 +124,15 @@ test("exits 2 with usage without invoking apt-get when no packages are given", (
 test("CI ubuntu-latest jobs install apt packages through scripts/ci-apt-install.sh instead of bare apt-get update", () => {
   const workflow = readFileSync(ciWorkflow, "utf8");
   for (const jobName of ["desktop-clean-install", "rust", "core-invites", "core-homeserver", "rust-lint"]) {
+    const job = workflowJobSource(workflow, jobName);
+    assert.doesNotMatch(job, /\bapt-get\s+update\b/, `${jobName} should not run bare apt-get update`);
+    assert.match(job, /scripts\/ci-apt-install\.sh\b/, `${jobName} should use scripts/ci-apt-install.sh`);
+  }
+});
+
+test("nightly QA ubuntu-latest jobs install apt packages through scripts/ci-apt-install.sh instead of bare apt-get update", () => {
+  const workflow = readFileSync(nightlyQaWorkflow, "utf8");
+  for (const jobName of ["prepare", "aggregate", "focused"]) {
     const job = workflowJobSource(workflow, jobName);
     assert.doesNotMatch(job, /\bapt-get\s+update\b/, `${jobName} should not run bare apt-get update`);
     assert.match(job, /scripts\/ci-apt-install\.sh\b/, `${jobName} should use scripts/ci-apt-install.sh`);
