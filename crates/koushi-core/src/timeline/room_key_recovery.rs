@@ -4,14 +4,13 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
 use matrix_sdk_ui::timeline::{
     EncryptedMessage, TimelineItem as SdkTimelineItem, TimelineItemKind,
 };
 use tokio::sync::mpsc;
 
 use crate::executor;
-use koushi_protocol::event::{CoreEvent, TimelineEvent};
+use koushi_protocol::event::CoreEvent;
 use koushi_protocol::failure::TimelineFailureKind;
 use koushi_protocol::ids::RequestId;
 
@@ -1075,68 +1074,6 @@ impl TimelineActor {
                     .map(|op| op.attempts())
                     .unwrap_or(0);
                 self.schedule_recovery_tick(session_id, attempts);
-            }
-        }
-    }
-    pub(super) async fn handle_forward_message(
-        &mut self,
-        request_id: RequestId,
-        source_event_id: String,
-        destination_room_id: String,
-        transaction_id: String,
-    ) {
-        let Some(source) = self
-            .project_message_source_for_event(&source_event_id)
-            .await
-        else {
-            self.emit_timeline_failure(request_id, TimelineFailureKind::InvalidSendTarget);
-            return;
-        };
-        let Some(body) = source
-            .body
-            .as_deref()
-            .filter(|body| !body.trim().is_empty())
-        else {
-            self.emit_timeline_failure(request_id, TimelineFailureKind::InvalidSendState);
-            return;
-        };
-        if source.is_redacted {
-            self.emit_timeline_failure(request_id, TimelineFailureKind::InvalidSendState);
-            return;
-        }
-
-        let destination_room_id_parsed = match matrix_sdk::ruma::RoomId::parse(&destination_room_id)
-        {
-            Ok(room_id) => room_id,
-            Err(_) => {
-                self.emit_timeline_failure(request_id, TimelineFailureKind::InvalidSendTarget);
-                return;
-            }
-        };
-        let Some(destination_room) = self.session.client().get_room(&destination_room_id_parsed)
-        else {
-            self.emit_timeline_failure(request_id, TimelineFailureKind::InvalidSendTarget);
-            return;
-        };
-
-        let txn_id = matrix_sdk::ruma::OwnedTransactionId::from(transaction_id.clone());
-        let content = RoomMessageEventContent::text_plain(body);
-        match destination_room
-            .send(content)
-            .with_transaction_id(txn_id)
-            .await
-        {
-            Ok(result) => {
-                self.emit(CoreEvent::Timeline(TimelineEvent::MessageForwarded {
-                    request_id,
-                    key: self.key.clone(),
-                    destination_room_id,
-                    transaction_id,
-                    event_id: result.response.event_id.to_string(),
-                }));
-            }
-            Err(_) => {
-                self.emit_timeline_failure(request_id, TimelineFailureKind::Sdk);
             }
         }
     }

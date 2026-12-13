@@ -1836,17 +1836,16 @@ impl TimelineManagerActor {
                 destination_room_id,
                 transaction_id,
             } => {
-                Box::pin(self.route_to_actor_or_fail(
+                trace_timeline_route("manager_received", "forward_message", request_id, &key);
+                self.route_mutation(
                     request_id,
                     &key,
-                    TimelineActorMessage::ForwardMessage {
-                        request_id,
+                    super::mutation::Mutation::Forward {
                         source_event_id,
                         destination_room_id,
                         transaction_id,
                     },
-                ))
-                .await;
+                );
             }
             TimelineCommand::LoadMessageSource {
                 request_id,
