@@ -1368,3 +1368,88 @@ async fn room_list_filter_selected_while_navigation_is_pending_survives_cancel()
         "cancel must still restore prior legacy Space room memory"
     );
 }
+
+/// A room-list filter chosen while an event navigation is pending is preserved
+/// across a superseding navigation and survives a subsequent cancel/restore.
+#[tokio::test(start_paused = true)]
+async fn room_list_filter_selected_while_navigation_is_pending_survives_supersession_and_cancel() {
+    let mut in_space = unread_diagnostic_room(SPACE_ROOM);
+    in_space.parent_space_ids = vec![SPACE.to_owned()];
+    let mut dm_in_space = unread_diagnostic_room(ROOM);
+    dm_in_space.is_dm = true;
+    dm_in_space.dm_space_ids = vec![SPACE.to_owned()];
+    let mut state = state_with(
+        vec![in_space, dm_in_space, unread_diagnostic_room(OTHER_ROOM)],
+        vec![koushi_state::SpaceSummary {
+            space_id: SPACE.to_owned(),
+            raw_name: None,
+            display_name: "Synthetic space".to_owned(),
+            avatar: None,
+            join_rule: None,
+            topic: None,
+            child_room_ids: vec![SPACE_ROOM.to_owned()],
+            parent_side_child_room_ids: vec![SPACE_ROOM.to_owned()],
+            order: None,
+        }],
+        Some(SPACE_ROOM),
+    );
+    state.room_list.active_filter = koushi_state::RoomListFilter::Rooms;
+    let prior_memory = state.navigation.last_selection_by_space_id.clone();
+    let prior_legacy = state.navigation.last_room_by_space_id.clone();
+    let mut harness = start_with(state);
+
+    harness.navigate(request(1)).await;
+    let _first = harness.manager.build_started().await;
+
+    harness
+        .select_room_list_filter(request(2), koushi_state::RoomListFilter::Unread)
+        .await;
+    harness
+        .wait_for_state(
+            "selecting a room-list filter while pending must apply it",
+            |state| state.room_list.active_filter == koushi_state::RoomListFilter::Unread,
+        )
+        .await;
+
+    // A second navigation supersedes the first and leaves SPACE for OTHER_ROOM in Home.
+    harness
+        .navigate_in(OTHER_ROOM, EventNavigationSource::Search, request(3))
+        .await;
+    let _second = harness.manager.build_started().await;
+
+    while harness.event_rx.try_recv().is_ok() {}
+    harness.close_focused_context(request(4)).await;
+    let (_published, published_filters) = harness
+        .wait_for_close_committed_with_filters(request(4))
+        .await;
+
+    let final_state = harness
+        .wait_for_state(
+            "cancel must restore the original Space and room while keeping the user's filter",
+            |state| {
+                state.navigation.active_space_id.as_deref() == Some(SPACE)
+                    && state.navigation.active_room_id.as_deref() == Some(SPACE_ROOM)
+                    && matches!(
+                        state.navigation.event_navigation,
+                        EventNavigationState::Idle
+                    )
+            },
+        )
+        .await;
+    assert_eq!(
+        final_state.room_list.active_filter,
+        koushi_state::RoomListFilter::Unread,
+        "a filter selected while pending must survive supersession and cancel"
+    );
+    assert!(
+        published_filters
+            .iter()
+            .all(|filter| *filter == koushi_state::RoomListFilter::Unread),
+        "cancel/restore must not transiently overwrite the user's filter: {published_filters:?}"
+    );
+    assert_eq!(
+        final_state.navigation.last_selection_by_space_id,
+        prior_memory
+    );
+    assert_eq!(final_state.navigation.last_room_by_space_id, prior_legacy);
+}

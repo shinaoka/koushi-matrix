@@ -1398,7 +1398,9 @@ Space memory is ever published half-restored or persisted (when the room list
 is authoritative, restored memory is pruned against live Spaces and rooms).
 `SelectSpace` instead opens the Space's preferred optional room, and an
 unchanged Space keeps the room the navigation selected. A user Space or room
-selection supersedes the navigation and keeps the user's choice.
+selection supersedes the navigation and keeps the user's choice. A room-list
+filter chosen while the navigation is pending does not supersede it and
+survives cancel.
 
 While an event navigation is `Opening`, AppActor names its room in the retained
 navigation demand (`gap_repair_hold`), published when `NavigateToEvent` is
