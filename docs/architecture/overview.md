@@ -1619,24 +1619,18 @@ contract.
 
 ### Desktop Window Lifecycle And Tray
 
-The tray (system tray on Linux, notification area on Windows, status item on
-macOS) is a platform capability owned by the Tauri adapter. The adapter attempts
+The tray (notification area on Windows, status item on macOS) is a platform
+capability owned by the Tauri adapter. On macOS and Windows the adapter attempts
 to create exactly one process-wide tray icon during `setup`, and the outcome is
 recorded so it can be resolved truthfully into
-`NativeAttentionCapabilities.tray`. Tray creation is best-effort: a desktop
-environment without a status-notifier host is a NORMAL outcome, the adapter
-records the failure as a diagnostic, reports the capability as unavailable, and
-the app must still run as an ordinary windowed application. The Linux tray uses
-the StatusNotifierItem protocol, served by the adapter itself through ksni
-rather than by Tauri's tray, which builds
-even when no host can display it, so on Linux the tray is available only while
-the session's StatusNotifierWatcher reports a registered host
-(`IsStatusNotifierHostRegistered`); the adapter asks at startup and again at
-every close request. A primary click on the tray icon shows the `main` window;
-the menu opens on the secondary click. On Wayland the window comes to the front
-only with the XDG activation token the host sends with the click or menu item;
-Tauri 2.13's tray drops it, which is why Linux serves its own tray and hands
-the token to GDK before showing the window. The tray carries no
+`NativeAttentionCapabilities.tray`. Tray creation is best-effort: a failed
+creation is a NORMAL outcome, the adapter records the failure as a diagnostic,
+reports the capability as unavailable, and the app must still run as an ordinary
+windowed application. On Linux tray installation is a no-op: no tray icon is
+created, the capability is reported as unavailable, close-to-hide stays off, and
+the app runs as an ordinary windowed application. On macOS and Windows a primary
+click on the tray icon shows the `main` window and the menu opens on the
+secondary click. The tray carries no
 Matrix data — only a static tooltip and two commands, Show and Quit — so it is
 not an attention rendering surface and must not display room labels, counts, or
 message content. Its Show and Quit labels are catalog message ids that ride the

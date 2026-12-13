@@ -1,35 +1,16 @@
 //! Tray icon ownership for the desktop shell.
 //!
 //! The tray is a platform capability owned by this adapter (overview.md,
-//! "Desktop Window Lifecycle And Tray"). Exactly one tray icon is created
-//! during `setup`, it carries no Matrix data — a static tooltip plus Show and
-//! Quit — and its creation outcome is recorded so
+//! "Desktop Window Lifecycle And Tray"). On macOS and Windows, exactly one
+//! tray icon is created during `setup`, it carries no Matrix data — a static
+//! tooltip plus Show and Quit — and its creation outcome is recorded so
 //! `NativeAttentionCapabilities.tray` can be resolved truthfully instead of
 //! claiming a tray that does not exist.
 //!
-//! A missing tray is a NORMAL outcome: a Linux session without a
-//! StatusNotifierItem host has no tray to show. The Linux tray builds even
-//! then, so its availability also requires a host registered with the
-//! session's StatusNotifierWatcher (`status_notifier`). Either failure is
-//! recorded as a diagnostic, the capability becomes `Unavailable`,
-//! close-to-hide stays off, and the app keeps running as an ordinary windowed
-//! application.
-//!
-//! On Linux Koushi serves the StatusNotifierItem itself (`linux_tray`) instead
-//! of Tauri's tray, so a primary click can raise the window on Wayland with
-//! the activation token the host sends with it (`wayland_activation`).
+//! On Linux, tray installation is a no-op: no tray icon is created,
+//! `NativeAttentionCapabilities.tray` becomes `Unavailable`, close-to-hide
+//! stays off, and the app runs as an ordinary windowed application.
 
-#[cfg(target_os = "linux")]
-mod linux_tray;
-#[cfg(target_os = "linux")]
-mod status_notifier;
-#[cfg(all(test, target_os = "linux"))]
-mod test_bus;
-#[cfg(target_os = "linux")]
-mod wayland_activation;
-
-#[cfg(target_os = "linux")]
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel};
@@ -43,7 +24,9 @@ use tauri::{
 
 use crate::desktop_menu::MenuLabels;
 
+#[cfg(any(not(target_os = "linux"), test))]
 pub(crate) const TRAY_ID: &str = "koushi-main-tray";
+#[cfg(not(target_os = "linux"))]
 pub(crate) const TRAY_TOOLTIP: &str = "Koushi";
 pub(crate) const TRAY_MENU_ID_SHOW: &str = "tray_show_main_window";
 pub(crate) const TRAY_MENU_ID_QUIT: &str = "tray_quit";
@@ -68,12 +51,6 @@ const TRAY_UNAVAILABLE: u8 = 2;
 /// the DTO projection without a new transport. It stays `Unknown` until
 /// `setup` has attempted the build.
 static TRAY_AVAILABILITY: AtomicU8 = AtomicU8::new(TRAY_UNKNOWN);
-
-/// Whether the Linux StatusNotifierItem tray was built. Building succeeds
-/// without a host to display it (see `status_notifier`), so availability is
-/// this AND a registered host, and the host is asked again at each close.
-#[cfg(target_os = "linux")]
-static TRAY_BUILT: AtomicBool = AtomicBool::new(false);
 
 fn record_tray_availability(available: bool) {
     TRAY_AVAILABILITY.store(
@@ -109,34 +86,32 @@ fn tray_capability_from_observation(observation: u8) -> NativeAttentionCapabilit
 /// unconditionally and never reads it.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn tray_is_available() -> bool {
-    // A panel can restart and an extension can be toggled after startup, so
-    // the close gate asks the watcher again instead of trusting the startup
-    // answer. That also keeps the DTO capability current.
-    #[cfg(target_os = "linux")]
-    if TRAY_BUILT.load(Ordering::Acquire) {
-        record_tray_availability(status_notifier::session_host_registered());
-    }
     matches!(
         observed_tray_capability(),
         NativeAttentionCapability::Available
     )
 }
 
+/// Create the process-wide tray icon. Best-effort by contract; Linux is a
+/// no-op that records the tray as unavailable.
+#[cfg(target_os = "linux")]
+pub(crate) fn install_tray_icon(_app: &tauri::App) {
+    record_tray_availability(false);
+    koushi_diagnostics::record(
+        DiagnosticEvent::new(
+            DiagnosticLevel::Info,
+            "desktop.lifecycle",
+            "tray_unavailable",
+        )
+        .field(DiagnosticField::boolean("available", false))
+        .field(DiagnosticField::token("reason", "unsupported_platform")),
+    );
+}
+
 /// Create the process-wide tray icon. Best-effort by contract.
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn install_tray_icon(app: &tauri::App) {
-    match build_tray_icon(app) {
-        Ok(()) if !tray_host_registered() => {
-            record_tray_availability(false);
-            koushi_diagnostics::record(
-                DiagnosticEvent::new(
-                    DiagnosticLevel::Warn,
-                    "desktop.lifecycle",
-                    "tray_unavailable",
-                )
-                .field(DiagnosticField::boolean("available", false))
-                .field(DiagnosticField::token("reason", "no_status_notifier_host")),
-            );
-        }
+    match build_tauri_tray_icon(app) {
         Ok(()) => {
             record_tray_availability(true);
             koushi_diagnostics::record(
@@ -154,26 +129,13 @@ pub(crate) fn install_tray_icon(app: &tauri::App) {
                     "tray_unavailable",
                 )
                 .field(DiagnosticField::boolean("available", false))
-                .field(DiagnosticField::token("reason", error)),
+                .field(DiagnosticField::token("reason", tray_failure_token(&error))),
             );
         }
     }
 }
 
-/// Whether a built tray is visible. On Linux this records the build and asks
-/// the StatusNotifierWatcher; elsewhere the platform always shows a built tray.
-#[cfg(target_os = "linux")]
-fn tray_host_registered() -> bool {
-    TRAY_BUILT.store(true, Ordering::Release);
-    status_notifier::session_host_registered()
-}
-
 #[cfg(not(target_os = "linux"))]
-fn tray_host_registered() -> bool {
-    true
-}
-
-#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn tray_failure_token(error: &tauri::Error) -> &'static str {
     match error {
         tauri::Error::Menu(_) => "menu_build_failed",
@@ -189,6 +151,7 @@ pub(crate) fn tray_menu_label_keys() -> impl Iterator<Item = &'static str> {
 
 /// Resolved `(menu id, label)` pairs; English stays the fallback for any key
 /// the webview has not resolved.
+#[cfg(any(not(target_os = "linux"), test))]
 fn tray_menu_labels(labels: &MenuLabels) -> [(&'static str, &str); 2] {
     TRAY_MENU_LABELS
         .map(|(id, key, fallback)| (id, labels.get(key).map(String::as_str).unwrap_or(fallback)))
@@ -208,30 +171,25 @@ fn build_tray_menu<R: tauri::Runtime, M: Manager<R>>(
 
 /// Re-label the tray menu with catalog strings the webview resolved. A process
 /// with no tray has nothing to re-label.
+#[cfg(target_os = "linux")]
+pub(crate) fn apply_tray_menu_labels<R: tauri::Runtime>(
+    _app: &tauri::AppHandle<R>,
+    _labels: &MenuLabels,
+) -> tauri::Result<()> {
+    Ok(())
+}
+
+/// Re-label the tray menu with catalog strings the webview resolved. A process
+/// with no tray has nothing to re-label.
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn apply_tray_menu_labels<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     labels: &MenuLabels,
 ) -> tauri::Result<()> {
-    #[cfg(target_os = "linux")]
-    linux_tray::apply_labels(app, labels);
-    #[cfg(not(target_os = "linux"))]
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         tray.set_menu(Some(build_tray_menu(app, labels)?))?;
     }
     Ok(())
-}
-
-/// Build the tray, or say why not with a diagnostic token. Linux serves its
-/// own StatusNotifierItem (`linux_tray`) so a click can raise the window on
-/// Wayland; elsewhere Tauri's tray does.
-#[cfg(target_os = "linux")]
-fn build_tray_icon(app: &tauri::App) -> Result<(), &'static str> {
-    linux_tray::spawn(app).map_err(|_| "tray_build_failed")
-}
-
-#[cfg(not(target_os = "linux"))]
-fn build_tray_icon(app: &tauri::App) -> Result<(), &'static str> {
-    build_tauri_tray_icon(app).map_err(|error| tray_failure_token(&error))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -274,7 +232,7 @@ fn handle_tray_menu_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, menu_id:
 
 /// Only a completed primary click activates the window; press-down, secondary
 /// clicks (which open the menu), and hover/move events must not.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(any(not(target_os = "linux"), test))]
 fn tray_icon_event_activates_window(event: &tauri::tray::TrayIconEvent) -> bool {
     matches!(
         event,
@@ -363,6 +321,12 @@ mod tests {
             tray_capability_from_observation(TRAY_UNAVAILABLE),
             NativeAttentionCapability::Unavailable
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_tray_is_unavailable() {
+        assert!(!tray_is_available());
     }
 
     #[test]

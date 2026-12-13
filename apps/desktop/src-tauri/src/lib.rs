@@ -1057,6 +1057,7 @@ fn quit_request_action(stage: QuitStage) -> QuitRequestAction {
 /// Request application exit. Menu Quit, tray Quit, and this helper all end up
 /// in the same `RunEvent::ExitRequested` barrier, so shutdown ordering has one
 /// owner.
+#[cfg(not(target_os = "linux"))]
 fn request_application_exit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     app.exit(0);
 }
@@ -1635,8 +1636,8 @@ pub fn run() {
             // localized labels arrive through set_native_menu_labels.
             let menu = build_desktop_menu(app, &Default::default())?;
             app.set_menu(menu)?;
-            // Best-effort by contract: a session with no status-notifier host
-            // simply has no tray, and close-to-hide stays off there.
+            // Best-effort by contract: Linux is a no-op, and platforms without
+            // a tray leave close-to-hide off.
             tray::install_tray_icon(app);
             let _ = restore_main_window_state(app);
             ensure_main_window_visible(app);
@@ -1761,8 +1762,7 @@ pub fn run() {
                                 .close_to_tray
                         })
                         .unwrap_or(false);
-                    // Read once: on Linux it asks the session bus, and the
-                    // decision and its diagnostic must agree.
+                    // Read once so the decision and its diagnostic agree.
                     let tray_available = tray::tray_is_available();
                     let action = close_requested_action(tray_available, close_to_tray);
                     koushi_diagnostics::record(
