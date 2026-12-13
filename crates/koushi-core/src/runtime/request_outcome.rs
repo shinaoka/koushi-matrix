@@ -536,7 +536,7 @@ impl CoreConnection {
         correlation: OutcomeCorrelation,
         expectation: RequestOutcomeExpectation,
         baseline_generation: u64,
-        deadline: tokio::time::Instant,
+        deadline: crate::executor::Instant,
     ) -> Result<RequestOutcome, RequestOutcomeError> {
         if !correlation_matches(&correlation, &expectation) {
             return Err(RequestOutcomeError::InvalidOutcome);
@@ -570,7 +570,7 @@ impl CoreConnection {
             }) {
                 return Ok(outcome);
             }
-            if tokio::time::Instant::now() >= deadline {
+            if crate::executor::Instant::now() >= deadline {
                 return final_result(
                     &expectation,
                     &self.versioned_snapshot(),
@@ -580,7 +580,7 @@ impl CoreConnection {
                 );
             }
 
-            let received = tokio::time::timeout_at(deadline, async {
+            let received = crate::executor::timeout_at(deadline, async {
                 tokio::select! {
                     biased;
                     changed = self.snapshot_rx.changed() => SnapshotWake::from_changed(changed),

@@ -229,14 +229,14 @@ fn remove_shown_events(missing: &mut HashSet<String>, entries: &Vector<BrowserEn
 /// held the browser requests no further page.
 struct PendingStart {
     missing: HashSet<String>,
-    deadline: tokio::time::Instant,
+    deadline: executor::Instant,
 }
 
 impl PendingStart {
     fn new(missing: HashSet<String>) -> Self {
         Self {
             missing,
-            deadline: tokio::time::Instant::now() + MEDIA_BROWSER_START_SETTLE_TIMEOUT,
+            deadline: executor::Instant::now() + MEDIA_BROWSER_START_SETTLE_TIMEOUT,
         }
     }
 }
@@ -369,8 +369,8 @@ async fn run_media_browser(
                     Err(()) => MediaBrowserUpdate::PageFailed,
                 }
             }
-            () = tokio::time::sleep_until(
-                pending_start.as_ref().map_or_else(tokio::time::Instant::now, |held| held.deadline)
+            () = executor::sleep_until(
+                pending_start.as_ref().map_or_else(executor::Instant::now, |held| held.deadline)
             ), if pending_start.is_some() => start_settle_on_expiry(&mut pending_start),
         };
         if !post(&actor_tx, serial, update).await {

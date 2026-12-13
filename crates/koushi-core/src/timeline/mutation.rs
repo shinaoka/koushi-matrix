@@ -118,10 +118,10 @@ struct Request {
     request_id: RequestId,
     correlation: u64,
     kind: &'static str,
-    admitted_at: tokio::time::Instant,
+    admitted_at: executor::Instant,
     context: MutationContext,
     mutation: Option<Mutation>,
-    deadline: tokio::time::Instant,
+    deadline: executor::Instant,
     events: broadcast::Sender<CoreEvent>,
     settled: bool,
     permit: Option<OwnedSemaphorePermit>,
@@ -263,10 +263,10 @@ impl MutationLane {
             request_id,
             correlation: NEXT_MUTATION_CORRELATION.fetch_add(1, Ordering::Relaxed),
             kind: mutation.kind(),
-            admitted_at: tokio::time::Instant::now(),
+            admitted_at: executor::Instant::now(),
             context,
             mutation: Some(mutation),
-            deadline: tokio::time::Instant::now() + self.deadline,
+            deadline: executor::Instant::now() + self.deadline,
             events,
             settled: false,
             permit: Some(permit),
@@ -323,17 +323,17 @@ fn start(request: &mut Request, target: Target, tasks: &FuturesUnordered<Mutatio
         (target, correlation, result)
     }));
 }
-fn next_deadline(states: &HashMap<Target, TargetState>) -> tokio::time::Instant {
+fn next_deadline(states: &HashMap<Target, TargetState>) -> executor::Instant {
     states
         .values()
         .flat_map(|state| std::iter::once(&state.active).chain(state.queue.iter()))
         .filter(|request| !request.settled)
         .map(|request| request.deadline)
         .min()
-        .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(86400))
+        .unwrap_or_else(|| executor::Instant::now() + Duration::from_secs(86400))
 }
 fn expire(states: &mut HashMap<Target, TargetState>) {
-    let now = tokio::time::Instant::now();
+    let now = executor::Instant::now();
     for state in states.values_mut() {
         if state.active.deadline <= now {
             state.active.settle(Err(TimelineFailureKind::Sdk));
@@ -374,7 +374,7 @@ async fn run(mut ingress: mpsc::Receiver<Request>, mut stop: watch::Receiver<boo
                 let Some(mut request) = request else { break; };
                 let target = request.target();
                 if !request.context.is_current() { request.settle(Err(TimelineFailureKind::NotSubscribed)); continue; }
-                if request.deadline <= tokio::time::Instant::now() { request.settle(Err(TimelineFailureKind::Sdk)); continue; }
+                if request.deadline <= executor::Instant::now() { request.settle(Err(TimelineFailureKind::Sdk)); continue; }
                 if let Some(state) = states.get_mut(&target) {
                     if state.queue.len() >= MUTATION_QUEUE_CAPACITY { request.settle(Err(TimelineFailureKind::QueueOverflow)); }
                     else { state.queue.push_back(request); }
@@ -388,21 +388,21 @@ async fn run(mut ingress: mpsc::Receiver<Request>, mut stop: watch::Receiver<boo
                 if states.get(&target).is_none_or(|state| state.active.correlation != correlation) { continue; }
                 let Some(mut state) = states.remove(&target) else { continue; };
                 state.active.trace("execution_finished", if result.is_ok() { "success" } else { "failed" });
-                if state.active.deadline <= tokio::time::Instant::now() {
+                if state.active.deadline <= executor::Instant::now() {
                     state.active.settle(Err(TimelineFailureKind::Sdk));
                 } else {
                     state.active.settle(result);
                 }
                 drop(state.active);
                 while let Some(mut next) = state.queue.pop_front() {
-                    if next.deadline <= tokio::time::Instant::now() { next.settle(Err(TimelineFailureKind::Sdk)); continue; }
+                    if next.deadline <= executor::Instant::now() { next.settle(Err(TimelineFailureKind::Sdk)); continue; }
                     if !next.context.is_current() { next.settle(Err(TimelineFailureKind::NotSubscribed)); continue; }
                     start(&mut next, target.clone(), &tasks);
                     states.insert(target, TargetState { active: next, queue: state.queue });
                     break;
                 }
             }
-            _ = tokio::time::sleep_until(deadline), if !states.is_empty() => { expire(&mut states); }
+            _ = executor::sleep_until(deadline), if !states.is_empty() => { expire(&mut states); }
         }
         if stopping && tasks.is_empty() {
             break;
