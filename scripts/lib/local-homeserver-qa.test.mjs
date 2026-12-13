@@ -73,6 +73,36 @@ test("minimalEnvironment forwards the kache miss-diagnostics switch unchanged", 
   );
 });
 
+test("minimalEnvironment forwards Docker daemon selection variables unchanged", (t) => {
+  const keys = ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"];
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  });
+
+  process.env.DOCKER_HOST = "unix:///synthetic/rootless/docker.sock";
+  process.env.DOCKER_CONTEXT = "synthetic-rootless";
+  process.env.DOCKER_CONFIG = "/synthetic/docker-config";
+  const forwarded = minimalEnvironment();
+  assert.equal(forwarded.DOCKER_HOST, "unix:///synthetic/rootless/docker.sock");
+  assert.equal(forwarded.DOCKER_CONTEXT, "synthetic-rootless");
+  assert.equal(forwarded.DOCKER_CONFIG, "/synthetic/docker-config");
+
+  for (const key of keys) {
+    delete process.env[key];
+  }
+  const omitted = minimalEnvironment();
+  for (const key of keys) {
+    assert.equal(key in omitted, false, `unset ${key} must not appear in minimalEnvironment`);
+  }
+});
+
 test("Synapse readiness waits for its native membership-table migrations", async (t) => {
   const runPython = spawnSync;
   let probes = 0;

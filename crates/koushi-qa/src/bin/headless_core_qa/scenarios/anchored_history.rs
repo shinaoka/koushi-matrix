@@ -245,6 +245,29 @@ const MAX_PAGES: usize = 48;
 /// The backward jump target: its `/context` page holds about ten earlier
 /// events, so the first seeded message is out of reach without paginating.
 pub(super) const BACKWARD_ANCHOR_INDEX: usize = NEWER_HISTORY_MESSAGES - 5;
+/// The seeded history (200 rows) and anchor (`N - 5`) place `seeded[0]` well
+/// beyond one `PAGE_EVENTS` (20) backward page, so reaching it must cross at
+/// least two accepted backward pages (#2297).
+pub(super) const MIN_BACKWARD_ACCEPTED_PAGES: usize = 2;
+
+/// Proof returned by [`paginate_anchored_backward_to`] establishing that real
+/// backward pagination pages — not the initial seeded projection or a
+/// pre-pagination background update — fetched and added the target row
+/// (#1675, #2297).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct AnchoredBackwardProof {
+    /// Total pagination loop attempts (accepted + declined).
+    pub(super) attempts: usize,
+    /// Pages where Core entered `PaginationState::Paginating` for the request.
+    pub(super) accepted_pages: usize,
+    /// Pages Core declined immediately (`Idle` without `Paginating`, e.g. gap repair).
+    pub(super) declined_pages: usize,
+    /// Rows added by backward `PushFront`/`Insert` diffs after pagination began.
+    pub(super) prepended_rows: usize,
+    /// 1-based accepted backward page index during/after which the target row
+    /// was added by `PushFront`/`Insert`.
+    pub(super) target_origin_page: usize,
+}
 
 /// One seeded message: its body and its event id.
 pub(super) struct SeededMessage {
@@ -376,9 +399,37 @@ struct Observed<'a> {
     body: &'a str,
     mirror: ProjectionMirror,
     projected: bool,
+    /// Accepted pages (`PaginationState::Paginating` seen) so far.
+    accepted_pages: usize,
+    /// Rows added by backward `PushFront` / `Insert` diffs after pagination began.
+    prepended_rows: usize,
+    /// 1-based accepted page index during/after which a backward page diff
+    /// first added `body` (`PushFront` / `Insert`).
+    target_origin_page: Option<usize>,
+    /// Whether `body` entered the backward projection before any accepted
+    /// backward page began paginating (e.g. during a gap-repair decline wait).
+    contaminated_before_pagination: bool,
 }
 
-impl Observed<'_> {
+impl<'a> Observed<'a> {
+    fn new(direction: PaginationDirection, body: &'a str) -> Self {
+        Self {
+            direction,
+            body,
+            mirror: ProjectionMirror::default(),
+            projected: false,
+            accepted_pages: 0,
+            prepended_rows: 0,
+            target_origin_page: None,
+            contaminated_before_pagination: false,
+        }
+    }
+
+    /// Marks that Core accepted a `Paginate` command (`PaginationState::Paginating`).
+    fn on_page_accepted(&mut self) {
+        self.accepted_pages += 1;
+    }
+
     /// Feeds one event of the anchored key; returns whether it was a
     /// projection event.
     fn observe(&mut self, event: &TimelineEvent, anchored_key: &TimelineKey) -> bool {
@@ -397,9 +448,17 @@ impl Observed<'_> {
     fn reset_to(&mut self, items: &[koushi_protocol::event::TimelineItem]) {
         self.mirror.reset_to(items);
         // Forward: the row being in the projection is the proof. Backward: an
-        // `InitialItems` replay never proves a page added the row.
-        if self.direction == PaginationDirection::Forward {
-            self.projected = self.mirror.contains(self.body);
+        // `InitialItems` replay never proves a page added the row, and seeing
+        // the target before any accepted backward page invalidates the premise.
+        match self.direction {
+            PaginationDirection::Forward => {
+                self.projected = self.mirror.contains(self.body);
+            }
+            PaginationDirection::Backward => {
+                if self.accepted_pages == 0 && self.mirror.contains(self.body) {
+                    self.contaminated_before_pagination = true;
+                }
+            }
         }
     }
 
@@ -412,10 +471,34 @@ impl Observed<'_> {
             // row must un-project it, so EndReached sees the final projection.
             PaginationDirection::Forward => self.projected = self.mirror.contains(self.body),
             PaginationDirection::Backward => {
-                self.projected |= diffs.iter().any(|diff| diff_adds_body(diff, self.body));
+                if self.accepted_pages == 0 {
+                    // Diffs arriving before any accepted backward page (for
+                    // example during a gap-repair decline wait) must never
+                    // count as backward-page proof (#2297).
+                    if self.mirror.contains(self.body)
+                        || diffs.iter().any(|diff| diff_contains_body(diff, self.body))
+                    {
+                        self.contaminated_before_pagination = true;
+                    }
+                    return;
+                }
+                self.prepended_rows += diffs.iter().filter(|diff| diff_adds_row(diff)).count();
+                if !self.projected && diffs.iter().any(|diff| diff_adds_body(diff, self.body)) {
+                    self.projected = true;
+                    self.target_origin_page = Some(self.accepted_pages);
+                }
             }
         }
     }
+}
+
+/// Whether a diff adds an older row (prepend/insert), as opposed to a reset
+/// that could replay the initial `/context` page.
+fn diff_adds_row(diff: &TimelineDiff) -> bool {
+    matches!(
+        diff,
+        TimelineDiff::PushFront { .. } | TimelineDiff::Insert { .. }
+    )
 }
 
 /// Whether a diff adds a row carrying `body`. A backward page proves itself
@@ -430,21 +513,77 @@ fn diff_adds_body(diff: &TimelineDiff, body: &str) -> bool {
     }
 }
 
-/// Paginates the anchored focused timeline backward until a page adds the
-/// row carrying `oldest_body`, which its `/context` page does not hold.
+struct PaginateOutcome {
+    attempts: usize,
+    accepted_pages: usize,
+    declined_pages: usize,
+    prepended_rows: usize,
+    target_origin_page: Option<usize>,
+}
+
+/// Paginates the anchored focused timeline backward until a real backward page
+/// adds the row carrying `oldest_body`, which its initial projection does not
+/// hold (#1675, #2297).
 pub(super) async fn paginate_anchored_backward_to(
     conn: &mut CoreConnection,
     anchored_key: &TimelineKey,
     oldest_body: &str,
-) -> Result<usize, String> {
-    paginate_anchored(
+) -> Result<AnchoredBackwardProof, String> {
+    let outcome = paginate_anchored(
         conn,
         anchored_key,
         PaginationDirection::Backward,
         oldest_body,
         &mut None,
     )
-    .await
+    .await?;
+    require_backward_pagination_proof(outcome)
+}
+
+/// Verifies that the backward pagination loop actually fetched the target row
+/// via accepted, multi-page backward pagination rather than passing on a
+/// seeded projection or declined attempts (#2297).
+fn require_backward_pagination_proof(
+    outcome: PaginateOutcome,
+) -> Result<AnchoredBackwardProof, String> {
+    let Some(target_origin_page) = outcome.target_origin_page else {
+        return Err(format!(
+            "anchored backward page origin: completed without a page-origin diff for its message \
+             (attempts={} accepted={} declined={} prepended_rows={})",
+            outcome.attempts,
+            outcome.accepted_pages,
+            outcome.declined_pages,
+            outcome.prepended_rows
+        ));
+    };
+    if outcome.accepted_pages < MIN_BACKWARD_ACCEPTED_PAGES
+        || target_origin_page < MIN_BACKWARD_ACCEPTED_PAGES
+    {
+        return Err(format!(
+            "anchored backward page count: reached its message on accepted page \
+             {target_origin_page} (accepted={}), expected at least {MIN_BACKWARD_ACCEPTED_PAGES} \
+             (declined={} prepended_rows={})",
+            outcome.accepted_pages, outcome.declined_pages, outcome.prepended_rows
+        ));
+    }
+    if outcome.prepended_rows < MIN_BACKWARD_ACCEPTED_PAGES {
+        return Err(format!(
+            "anchored backward prepend: added only {} row(s), expected at least \
+             {MIN_BACKWARD_ACCEPTED_PAGES} \
+             (attempts={} accepted={} declined={} target_page={target_origin_page})",
+            outcome.prepended_rows,
+            outcome.attempts,
+            outcome.accepted_pages,
+            outcome.declined_pages
+        ));
+    }
+    Ok(AnchoredBackwardProof {
+        attempts: outcome.attempts,
+        accepted_pages: outcome.accepted_pages,
+        declined_pages: outcome.declined_pages,
+        prepended_rows: outcome.prepended_rows,
+        target_origin_page,
+    })
 }
 
 /// Paginates the anchored focused timeline forward until `EndReached` and
@@ -456,7 +595,7 @@ pub(super) async fn paginate_anchored_forward_to_live_end(
     newest_body: &str,
 ) -> Result<(usize, Option<String>), String> {
     let mut live_tail = None;
-    let pages = paginate_anchored(
+    let outcome = paginate_anchored(
         conn,
         anchored_key,
         PaginationDirection::Forward,
@@ -464,7 +603,7 @@ pub(super) async fn paginate_anchored_forward_to_live_end(
         &mut live_tail,
     )
     .await?;
-    Ok((pages, live_tail))
+    Ok((outcome.attempts, live_tail))
 }
 
 /// Forward pages run to `EndReached` and need `body` in the mirrored (seeded)
@@ -476,7 +615,7 @@ async fn paginate_anchored(
     direction: PaginationDirection,
     body: &str,
     live_tail: &mut Option<String>,
-) -> Result<usize, String> {
+) -> Result<PaginateOutcome, String> {
     let label = match direction {
         PaginationDirection::Forward => "forward",
         PaginationDirection::Backward => "backward",
@@ -484,12 +623,7 @@ async fn paginate_anchored(
     if !matches!(anchored_key.kind, TimelineKind::Focused { .. }) {
         return Err(format!("anchored {label} pagination needs a focused key"));
     }
-    let mut observed = Observed {
-        direction,
-        body,
-        mirror: ProjectionMirror::default(),
-        projected: false,
-    };
+    let mut observed = Observed::new(direction, body);
     if direction == PaginationDirection::Forward {
         // Rows delivered before this loop (the jump wait discards its events)
         // never reappear as diffs; replay the current projection to seed.
@@ -498,12 +632,7 @@ async fn paginate_anchored(
     } else {
         // Backward is never seeded: a page must add the row itself. The
         // replay goes to a separate mirror that only checks the premise.
-        let mut premise = Observed {
-            direction: PaginationDirection::Forward,
-            body,
-            mirror: ProjectionMirror::default(),
-            projected: false,
-        };
+        let mut premise = Observed::new(PaginationDirection::Forward, body);
         seed_projection(conn, anchored_key, &mut premise, live_tail).await?;
         require_unpaginated_premise(label, &premise.mirror, body)?;
     }
@@ -523,7 +652,17 @@ async fn paginate_anchored(
         let state = tokio::time::timeout(EVENT_TIMEOUT, async {
             loop {
                 match conn.recv_event().await {
-                    Ok(CoreEvent::Timeline(event)) if observed.observe(&event, anchored_key) => {}
+                    Ok(CoreEvent::Timeline(event)) if observed.observe(&event, anchored_key) => {
+                        if direction == PaginationDirection::Backward
+                            && observed.contaminated_before_pagination
+                        {
+                            return Err(
+                                "anchored backward premise: target entered the projection before \
+                                 any accepted backward page, so pagination is not measured"
+                                    .to_owned(),
+                            );
+                        }
+                    }
                     Ok(CoreEvent::Timeline(TimelineEvent::FocusedLiveTailReached {
                         key,
                         tail_event_id,
@@ -540,7 +679,10 @@ async fn paginate_anchored(
                         && event_direction == direction =>
                     {
                         if state == PaginationState::Paginating {
-                            paginating = true;
+                            if !paginating {
+                                paginating = true;
+                                observed.on_page_accepted();
+                            }
                         } else {
                             return Ok(state);
                         }
@@ -560,15 +702,33 @@ async fn paginate_anchored(
         })
         .await
         .map_err(|_| format!("anchored {label} page {page}: timed out"))??;
+        if direction == PaginationDirection::Backward && observed.contaminated_before_pagination {
+            return Err(
+                "anchored backward premise: target entered the projection before any \
+                 accepted backward page, so pagination is not measured"
+                    .to_owned(),
+            );
+        }
         match state {
             PaginationState::EndReached => {
+                if direction == PaginationDirection::Backward && observed.accepted_pages == 0 {
+                    return Err(format!(
+                        "anchored {label} accepted pages: reached the end without any accepted page"
+                    ));
+                }
                 // The final page's diffs may follow the terminal event.
                 if !observed.projected {
                     wait_for_projection(conn, anchored_key, &mut observed, label, live_tail)
                         .await?;
                 }
                 println!("anchored_{label}_declined_pages={skipped_pages}");
-                return Ok(page);
+                return Ok(PaginateOutcome {
+                    attempts: page,
+                    accepted_pages: observed.accepted_pages,
+                    declined_pages: skipped_pages,
+                    prepended_rows: observed.prepended_rows,
+                    target_origin_page: observed.target_origin_page,
+                });
             }
             PaginationState::Idle
                 if paginating
@@ -576,7 +736,13 @@ async fn paginate_anchored(
                     && observed.projected =>
             {
                 println!("anchored_{label}_declined_pages={skipped_pages}");
-                return Ok(page);
+                return Ok(PaginateOutcome {
+                    attempts: page,
+                    accepted_pages: observed.accepted_pages,
+                    declined_pages: skipped_pages,
+                    prepended_rows: observed.prepended_rows,
+                    target_origin_page: observed.target_origin_page,
+                });
             }
             // An Idle terminal without Paginating is Core declining the page
             // while gap repair owns the timeline; retry after its release.
@@ -585,6 +751,15 @@ async fn paginate_anchored(
                 if wait_for_gap_repair_release(conn, anchored_key, &mut observed, live_tail).await {
                     released_waits += 1;
                 }
+                if direction == PaginationDirection::Backward
+                    && observed.contaminated_before_pagination
+                {
+                    return Err(
+                        "anchored backward premise: target entered the projection before any \
+                         accepted backward page, so pagination is not measured"
+                            .to_owned(),
+                    );
+                }
             }
             PaginationState::Idle => {}
             other => return Err(format!("anchored {label} page {page}: {other:?}")),
@@ -592,8 +767,9 @@ async fn paginate_anchored(
     }
     Err(format!(
         "anchored {label} pagination did not finish in {MAX_PAGES} pages \
-         (skipped={skipped_pages} released={released_waits} projected={})",
-        observed.projected
+         (skipped={skipped_pages} accepted={} prepended_rows={} \
+          released={released_waits} projected={})",
+        observed.accepted_pages, observed.prepended_rows, observed.projected
     ))
 }
 
@@ -705,7 +881,11 @@ async fn wait_for_gap_repair_release(
                 {
                     return true;
                 }
-                Ok(CoreEvent::Timeline(event)) if observed.observe(&event, anchored_key) => {}
+                Ok(CoreEvent::Timeline(event)) if observed.observe(&event, anchored_key) => {
+                    if observed.contaminated_before_pagination {
+                        return false;
+                    }
+                }
                 Ok(CoreEvent::Timeline(TimelineEvent::FocusedLiveTailReached {
                     key,
                     tail_event_id,

@@ -1435,4 +1435,137 @@ describe("styles.css token system", () => {
     expect(output).toContain("min-block-size: 0;");
     expect(output).toContain("overflow: auto;");
   });
+
+  test("mention pills unify timeline and composer geometry and clear 4.5:1 in both themes", () => {
+    const timelinePill = selectorBlock(".message-mention-pill");
+    const composerPill = selectorBlock(".composer-inline-mention");
+    for (const shared of [
+      "font-size: 0.92em;",
+      "font-weight: var(--font-weight-semibold);",
+      "border: 0;",
+      "border-radius: var(--r-pill);",
+      "color: var(--mention-pill-text);",
+      "background: var(--mention-pill-bg);",
+      "vertical-align: text-top;"
+    ]) {
+      expect(timelinePill, `.message-mention-pill missing ${shared}`).toContain(shared);
+      expect(composerPill, `.composer-inline-mention missing ${shared}`).toContain(shared);
+    }
+
+    const linkHover = selectorBlock("a.message-mention-pill:hover");
+    expect(linkHover).toContain("background: var(--mention-pill-bg-hover);");
+    expect(selectorBlock("a.message-mention-pill:focus-visible")).toContain("outline:");
+    const roomPill = selectorBlock('.message-mention-pill[data-mention-room="true"]');
+    expectBlockUses(roomPill, ["--room-mention-pill-text", "--room-mention-pill-bg"]);
+
+    const lum = (hex: string) => {
+      const [r, g, b] = [1, 3, 5].map((i) => {
+        const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const ratio = (a: string, b: string) => {
+      const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+      return (hi! + 0.05) / (lo! + 0.05);
+    };
+    const themeBlocks = [
+      ["light", blockFor(/:root\s*\{(?<body>[^}]*)\}/, ":root")],
+      ["dark", blockFor(/:root\[data-theme="dark"\]\s*\{(?<body>[^}]*)\}/, "dark")],
+      ["OS dark", blockFor(/:root:not\(\[data-theme="light"\]\)\s*\{(?<body>[^}]*)\}/, "OS dark")]
+    ] as const;
+    for (const [themeName, block] of themeBlocks) {
+      const token = (name: string) => {
+        const match = block.match(new RegExp(`${escapeRegExp(name)}:\\s*(#[0-9a-fA-F]{6});`));
+        expect(match, `${themeName} ${name}`).not.toBeNull();
+        return match![1]!;
+      };
+      expect(
+        ratio(token("--mention-pill-text"), token("--mention-pill-bg")),
+        `${themeName} mention pill rest`
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        ratio(token("--mention-pill-text"), token("--mention-pill-bg-hover")),
+        `${themeName} mention pill hover`
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        ratio(token("--room-mention-pill-text"), token("--room-mention-pill-bg")),
+        `${themeName} @room pill rest`
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        ratio(token("--room-mention-pill-text"), token("--room-mention-pill-bg-hover")),
+        `${themeName} @room pill hover`
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  test("bubbles, reaction pills, and floating tooltips share consistent surface and elevation tokens", () => {
+    const reaction = selectorBlock(".reaction-pill");
+    expect(reaction).toContain("background: var(--surface);");
+    expect(reaction).toContain("border-radius: var(--r-pill);");
+    expect(selectorBlock(".reaction-pill:hover:not(:disabled)")).toContain(
+      "background: var(--surface-hover);"
+    );
+    const activeReaction = selectorBlock('.reaction-pill[data-reacted-by-me="true"]');
+    expect(activeReaction).toContain("background: var(--mention-pill-bg);");
+    expect(activeReaction).toContain("color: var(--mention-pill-text);");
+    expect(selectorBlock('.reaction-pill[data-reacted-by-me="true"]:hover:not(:disabled)')).toContain(
+      "background: var(--mention-pill-bg-hover);"
+    );
+
+    const threadChip = selectorBlock(".thread-summary-chip");
+    expect(threadChip).toContain("background: var(--surface);");
+    expect(threadChip).toContain("border-radius: var(--r-pill);");
+    expect(selectorBlock(".thread-summary-chip:hover")).toContain("background: var(--surface-hover);");
+
+    const tooltip = selectorBlock(".tooltip-bubble");
+    expect(tooltip).toContain("background: var(--surface-raised);");
+    expect(tooltip).toContain("border-radius: var(--r-md);");
+    expect(tooltip).toContain("box-shadow: var(--bubble-shadow);");
+    expect(tooltip).toContain("font-weight: var(--font-weight-medium);");
+
+    const receiptTooltip = selectorBlock(".receipt-tooltip");
+    expect(receiptTooltip).toContain("background: var(--surface-raised);");
+    expect(receiptTooltip).toContain("border-radius: var(--r-md);");
+    expect(receiptTooltip).toContain("box-shadow: var(--bubble-shadow);");
+
+    expect(css).not.toMatch(/var\(--(?:radius-|surface-muted|bg\b)/);
+  });
+
+  test("numeric unread and invite badges keep circular single-digit proportions without breaking existing color semantics", () => {
+    expect(css).toMatch(/\*\s*,\s*\*::before\s*,\s*\*::after\s*\{\s*box-sizing:\s*border-box;\s*\}/);
+
+    for (const selector of [
+      ".workspace-button[data-count]::after",
+      ".workspace-home-button[data-invite-count]::before",
+      ".workspace-header-badge",
+      ".channel-actions .icon-button[data-count]::after"
+    ]) {
+      const block = selectorBlock(selector);
+      expect(block, selector).toContain("display: inline-grid;");
+      expect(block, selector).toContain("place-items: center;");
+      expect(block, selector).toContain("font-variant-numeric: tabular-nums;");
+      expect(block, selector).toContain("line-height: 1;");
+    }
+
+    expect(selectorBlock(".workspace-button[data-count]::after")).toContain("background: var(--danger);");
+    expect(selectorBlock(".channel-actions .icon-button[data-count]::after")).toContain("background: var(--danger);");
+    expect(selectorBlock(".account-tab-unread")).toContain("background: var(--danger);");
+    expect(selectorBlock(".thread-summary-chip .thread-summary-unread-badge")).toContain(
+      "background: var(--danger);"
+    );
+
+    const roomCount = selectorBlock(".room-count:not(:empty)");
+    expect(roomCount).toContain("display: inline-flex;");
+    expect(roomCount).toContain("font-variant-numeric: tabular-nums;");
+    expect(roomCount).toContain("line-height: 1;");
+    expect(roomCount).toContain("background: var(--danger);");
+
+    const sectionCount = selectorBlock(".section-unread-count");
+    expect(sectionCount).toContain("display: inline-flex;");
+    expect(sectionCount).toContain("line-height: 1;");
+    expect(sectionCount).toContain("background: var(--danger);");
+
+    expect(css).not.toMatch(/\.workspace-access-badge\s*,\s*\.workspace-header-badge\s*\{[^}]*border:\s*1px solid var\(--line\)/);
+  });
 });

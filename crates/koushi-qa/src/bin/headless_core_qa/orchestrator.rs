@@ -1085,9 +1085,22 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
                     event_id: backward_anchor.event_id.clone(),
                 },
             };
-            let backward_pages =
+            let backward =
                 paginate_anchored_backward_to(&mut conn_a, &backward_key, &seeded[0].body).await?;
-            println!("anchored_backward_pages={backward_pages}");
+            println!(
+                "anchored_backward_accepted_pages={}",
+                backward.accepted_pages
+            );
+            println!(
+                "anchored_backward_prepended_rows={}",
+                backward.prepended_rows
+            );
+            println!(
+                "anchored_backward_target_page={}",
+                backward.target_origin_page
+            );
+            println!("anchored_backward_page_origin=backward_page_diff");
+            println!("anchored_backward_pages={}", backward.attempts);
             println!("anchored_backward_history=ok");
             let close_backward_id = conn_a.next_request_id();
             conn_a
@@ -1258,7 +1271,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         let proxy = media_proxy.as_ref().expect("media stage uses media proxy");
         run_media_stage(&mut conn_a, &mut conn_b, &key_a, &key_b, proxy).await?;
         let recovery_secret = bootstrap_recovery_secret_a.as_ref().ok_or_else(|| {
-            "media gallery history: primary recovery secret unavailable".to_owned()
+            "media gallery history recovery secret: primary recovery secret unavailable".to_owned()
         })?;
         super::scenario_media_gallery_history::run_media_gallery_history_stage(
             &config,
