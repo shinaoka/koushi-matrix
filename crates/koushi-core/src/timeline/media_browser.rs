@@ -44,10 +44,17 @@ use super::relay::{koushi_timeline_builder, koushi_timeline_subscribe};
 pub(super) const MEDIA_BROWSER_PAGE_EVENTS: u16 = 100;
 
 /// #2415: the longest a page that reached the room start waits for the
-/// browser timeline to apply that page before it reports the start anyway.
-/// The wait normally ends on the next diff batch; this bound only keeps an
-/// unforeseen cache/timeline disagreement from leaving the gallery `Loading`.
-const MEDIA_BROWSER_START_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
+/// browser timeline to apply that page. The wait normally ends on the next
+/// diff batch; this bound only keeps an unforeseen cache/timeline
+/// disagreement from leaving the gallery `Loading`. On expiry the page fails
+/// (retryable `Failed`), never `ReachedStart`, which is terminal.
+///
+/// The SDK gives no bound for the timeline to apply a stored page, so this is
+/// a budget, not a guarantee. It is public so the headless QA scenario can
+/// assert at compile time that it stays at most a third of its per-event
+/// `EVENT_TIMEOUT` (30 s), so an expiry surfaces as the scenario's
+/// `page failed` clause instead of its pagination deadline.
+pub const MEDIA_BROWSER_START_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A projected media row: the public gallery DTO plus its private source,
 /// which may hold encrypted media keys and must never be logged.
@@ -251,13 +258,14 @@ fn start_settle_on_rows(
     })
 }
 
-/// The report once the settle bound passed with media events still missing.
-/// Releases the hold, so the browser accepts the next page request.
+/// The report once the settle bound passed with media events still missing:
+/// the page fails, because `ReachedStart` is terminal and would publish the
+/// gallery as complete without the last page's rows. Releases the hold, so
+/// the browser accepts the next page request (`Failed -> Loading`), which
+/// pages again and re-reads the cache against the rows shown by then.
 fn start_settle_on_expiry(pending: &mut Option<PendingStart>) -> MediaBrowserUpdate {
     *pending = None;
-    MediaBrowserUpdate::PageFinished {
-        reached_start: true,
-    }
+    MediaBrowserUpdate::PageFailed
 }
 
 async fn post(

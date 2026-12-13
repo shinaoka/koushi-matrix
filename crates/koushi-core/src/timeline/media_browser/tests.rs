@@ -341,7 +341,10 @@ fn start_settle_reports_the_start_once_the_awaited_rows_are_shown() {
     ));
     let without: eyeball_im::Vector<_> = std::iter::once(shown("$filler")).collect();
     assert!(super::start_settle_on_rows(&mut pending, &without).is_none());
-    assert!(pending.is_some(), "the start stays held until the row shows");
+    assert!(
+        pending.is_some(),
+        "the start stays held until the row shows"
+    );
 
     let with: eyeball_im::Vector<_> = [shown("$filler"), shown("$media")].into_iter().collect();
     let update = super::start_settle_on_rows(&mut pending, &with);

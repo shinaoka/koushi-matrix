@@ -72,6 +72,7 @@ mod item_projection;
 mod manager;
 mod media;
 mod media_browser;
+pub use media_browser::MEDIA_BROWSER_START_SETTLE_TIMEOUT;
 mod mutation;
 pub(crate) use direct_attachment::{AttachmentFailure, fetch_attachment};
 pub(crate) use direct_message::run_direct_message_action;
