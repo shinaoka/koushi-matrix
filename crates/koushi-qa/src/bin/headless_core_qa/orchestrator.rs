@@ -1085,9 +1085,22 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
                     event_id: backward_anchor.event_id.clone(),
                 },
             };
-            let backward_pages =
+            let backward =
                 paginate_anchored_backward_to(&mut conn_a, &backward_key, &seeded[0].body).await?;
-            println!("anchored_backward_pages={backward_pages}");
+            println!(
+                "anchored_backward_accepted_pages={}",
+                backward.accepted_pages
+            );
+            println!(
+                "anchored_backward_prepended_rows={}",
+                backward.prepended_rows
+            );
+            println!(
+                "anchored_backward_target_page={}",
+                backward.target_origin_page
+            );
+            println!("anchored_backward_page_origin=backward_page_diff");
+            println!("anchored_backward_pages={}", backward.attempts);
             println!("anchored_backward_history=ok");
             let close_backward_id = conn_a.next_request_id();
             conn_a
