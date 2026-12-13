@@ -35,6 +35,10 @@ export function minimalEnvironment() {
     "RUSTFLAGS",
     // kache records dependency digests for `kache why-miss` when this is set (AGENTS.md).
     "KACHE_EXPLAIN_MISS",
+    // Rootless Docker daemons are commonly selected via DOCKER_HOST, DOCKER_CONTEXT, or DOCKER_CONFIG.
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CONFIG",
     "TERM"
   ]) {
     if (process.env[key] !== undefined) {
@@ -280,13 +284,38 @@ function startSynapseHomeserver(
   return child;
 }
 
+/**
+ * Whether `docker info --format '{{json .SecurityOptions}}'` (or plain
+ * `{{.SecurityOptions}}`) reports a rootless Docker daemon.
+ * @param {string | null | undefined} securityOptionsOutput
+ * @returns {boolean}
+ */
+export function isRootlessDockerSecurityOptions(securityOptionsOutput) {
+  const trimmed = String(securityOptionsOutput ?? "").trim();
+  if (!trimmed) return false;
+  let options;
+  try {
+    const parsed = JSON.parse(trimmed);
+    options = Array.isArray(parsed) ? parsed : [];
+  } catch {
+    if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) return false;
+    options = trimmed.slice(1, -1).trim().split(/\s+/).filter(Boolean);
+  }
+  return options.some(
+    (entry) =>
+      typeof entry === "string" &&
+      entry.split(",").some((part) => part.trim() === "name=rootless")
+  );
+}
+
 /** @returns {boolean} whether the Docker daemon runs rootless. */
 export function dockerIsRootless() {
   const info = spawnSync("docker", ["info", "--format", "{{json .SecurityOptions}}"], {
+    cwd: repoRoot,
     encoding: "utf8",
     env: minimalEnvironment()
   });
-  return info.status === 0 && /name=rootless/.test(info.stdout ?? "");
+  return info.status === 0 && isRootlessDockerSecurityOptions(info.stdout);
 }
 
 /** Docker's numeric identity preserves ownership of retained host fixtures. */
