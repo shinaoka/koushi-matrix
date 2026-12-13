@@ -556,11 +556,13 @@ fn require_backward_pagination_proof(
             outcome.prepended_rows
         ));
     };
-    if outcome.accepted_pages < MIN_BACKWARD_ACCEPTED_PAGES || target_origin_page == 0 {
+    if outcome.accepted_pages < MIN_BACKWARD_ACCEPTED_PAGES
+        || target_origin_page < MIN_BACKWARD_ACCEPTED_PAGES
+    {
         return Err(format!(
-            "anchored backward page count: reached its message in {} accepted page(s), \
-             expected at least {MIN_BACKWARD_ACCEPTED_PAGES} \
-             (declined={} prepended_rows={} target_page={target_origin_page})",
+            "anchored backward page count: reached its message on accepted page \
+             {target_origin_page} (accepted={}), expected at least {MIN_BACKWARD_ACCEPTED_PAGES} \
+             (declined={} prepended_rows={})",
             outcome.accepted_pages, outcome.declined_pages, outcome.prepended_rows
         ));
     }

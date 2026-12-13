@@ -1200,3 +1200,108 @@ async fn anchored_backward_counts_declined_and_accepted_pages_separately() {
     drop(conn);
     server.await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn anchored_backward_rejects_delayed_page_one_target_even_after_second_accepted_page() {
+    use koushi_protocol::command::{CoreCommand, TimelineCommand};
+    use koushi_protocol::event::{CoreEvent, PaginationState, TimelineEvent};
+    use koushi_protocol::{TimelineBatchId, TimelineGeneration};
+
+    let key = focused_key();
+    let (mut conn, mut control) = crate::CoreConnection::new_for_testing(16);
+    let server_key = key.clone();
+    let server = tokio::spawn(async move {
+        let mut page = 0_usize;
+        while let Some(command) = control.recv_command().await {
+            match command {
+                CoreCommand::Timeline(TimelineCommand::EnsureSubscribed {
+                    request_id,
+                    key,
+                    ..
+                }) if key == server_key => {
+                    control.send_event(CoreEvent::Timeline(TimelineEvent::InitialItems {
+                        request_id: Some(request_id),
+                        cause_request_id: Some(request_id),
+                        key,
+                        actor_generation: 1,
+                        generation: TimelineGeneration(1),
+                        items: vec![row("seeded-190"), row("seeded-195")],
+                    }));
+                }
+                CoreCommand::Timeline(TimelineCommand::Paginate {
+                    request_id,
+                    key,
+                    direction: PaginationDirection::Backward,
+                    ..
+                }) if key == server_key => {
+                    page += 1;
+                    if page == 1 {
+                        control.send_event(CoreEvent::Timeline(
+                            TimelineEvent::PaginationStateChanged {
+                                request_id: Some(request_id),
+                                key: key.clone(),
+                                direction: PaginationDirection::Backward,
+                                state: PaginationState::Paginating,
+                                prepend_expected: None,
+                            },
+                        ));
+                        // Page 1 returns Idle before its diff arrives; the diff
+                        // delivers the target before page 2 enters Paginating.
+                        control.send_event(CoreEvent::Timeline(
+                            TimelineEvent::PaginationStateChanged {
+                                request_id: Some(request_id),
+                                key: key.clone(),
+                                direction: PaginationDirection::Backward,
+                                state: PaginationState::Idle,
+                                prepend_expected: Some(true),
+                            },
+                        ));
+                        control.send_event(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+                            key,
+                            generation: TimelineGeneration(1),
+                            batch_id: TimelineBatchId(1),
+                            diffs: vec![
+                                TimelineDiff::PushFront {
+                                    item: row("seeded-100"),
+                                },
+                                TimelineDiff::PushFront {
+                                    item: row("seeded-0"),
+                                },
+                            ],
+                        }));
+                    } else {
+                        control.send_event(CoreEvent::Timeline(
+                            TimelineEvent::PaginationStateChanged {
+                                request_id: Some(request_id),
+                                key: key.clone(),
+                                direction: PaginationDirection::Backward,
+                                state: PaginationState::Paginating,
+                                prepend_expected: None,
+                            },
+                        ));
+                        control.send_event(CoreEvent::Timeline(
+                            TimelineEvent::PaginationStateChanged {
+                                request_id: Some(request_id),
+                                key,
+                                direction: PaginationDirection::Backward,
+                                state: PaginationState::Idle,
+                                prepend_expected: Some(false),
+                            },
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+
+    let error = super::paginate_anchored_backward_to(&mut conn, &key, "seeded-0")
+        .await
+        .expect_err("target originating on accepted page 1 must fail even after page 2");
+    assert!(
+        error.contains("accepted page 1") && error.contains("expected at least 2"),
+        "unexpected error: {error}"
+    );
+    drop(conn);
+    server.await.unwrap();
+}
