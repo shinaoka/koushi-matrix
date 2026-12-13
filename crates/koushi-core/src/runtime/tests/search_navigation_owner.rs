@@ -243,6 +243,21 @@ impl Harness {
             .expect("close focused context command");
     }
 
+    async fn select_room_list_filter(
+        &mut self,
+        request_id: RequestId,
+        filter: koushi_state::RoomListFilter,
+    ) {
+        self.command_tx
+            .send(CoreCommandEnvelope::Public {
+                command: CoreCommand::App(AppCommand::SelectRoomListFilter { request_id, filter }),
+                composer_permit: None,
+                admission: None,
+            })
+            .await
+            .expect("select room list filter command");
+    }
+
     /// The close is complete once its request-correlated `Committed` is
     /// published, which follows the restore and the close. Returns the selection
     /// of every published navigation slice, so a half-applied restore is visible
@@ -1273,4 +1288,83 @@ async fn cancelling_a_superseded_navigation_restores_prior_filter_and_space_memo
         .expect("persisted navigation loads cleanly");
     assert_eq!(persisted.last_selection_by_space_id, prior_memory);
     assert_eq!(persisted.last_room_by_space_id, prior_legacy);
+}
+
+/// A room-list filter chosen by the user while an event navigation is pending
+/// does not supersede the navigation and must survive a subsequent cancel/restore
+/// without rolling back to the pre-navigation snapshot filter.
+#[tokio::test(start_paused = true)]
+async fn room_list_filter_selected_while_navigation_is_pending_survives_cancel() {
+    let mut state = space_only_prior_state();
+    for room in &mut state.rooms {
+        if room.room_id == ROOM {
+            room.is_dm = true;
+            room.dm_space_ids = vec![SPACE.to_owned()];
+        }
+    }
+    state.room_list.active_filter = koushi_state::RoomListFilter::Rooms;
+    let prior_memory = state.navigation.last_selection_by_space_id.clone();
+    let prior_legacy = state.navigation.last_room_by_space_id.clone();
+    let mut harness = start_with(state);
+
+    harness.navigate(request(1)).await;
+    let _held = harness.manager.build_started().await;
+    assert!(harness.is_opening());
+
+    harness
+        .select_room_list_filter(request(2), koushi_state::RoomListFilter::Unread)
+        .await;
+    let after_filter = harness
+        .wait_for_state(
+            "selecting a room-list filter while pending must apply it",
+            |state| state.room_list.active_filter == koushi_state::RoomListFilter::Unread,
+        )
+        .await;
+    assert!(
+        matches!(
+            after_filter.navigation.event_navigation,
+            EventNavigationState::Opening {
+                source: EventNavigationSource::Search,
+                ..
+            }
+        ),
+        "choosing a sidebar filter must keep the pending event navigation alive"
+    );
+
+    // Drain earlier deltas so `published_filters` records only the cancel/restore.
+    while harness.event_rx.try_recv().is_ok() {}
+    harness.close_focused_context(request(3)).await;
+    let (_published, published_filters) = harness
+        .wait_for_close_committed_with_filters(request(3))
+        .await;
+
+    let final_state = harness
+        .wait_for_state("cancel must restore the Space with no open room", |state| {
+            state.navigation.active_space_id.as_deref() == Some(SPACE)
+                && state.navigation.active_room_id.is_none()
+                && matches!(
+                    state.navigation.event_navigation,
+                    EventNavigationState::Idle
+                )
+        })
+        .await;
+    assert_eq!(
+        final_state.room_list.active_filter,
+        koushi_state::RoomListFilter::Unread,
+        "a room-list filter selected while navigation was pending must survive cancel"
+    );
+    assert!(
+        published_filters
+            .iter()
+            .all(|filter| *filter == koushi_state::RoomListFilter::Unread),
+        "cancel/restore must not transiently overwrite the user's filter: {published_filters:?}"
+    );
+    assert_eq!(
+        final_state.navigation.last_selection_by_space_id, prior_memory,
+        "cancel must still restore prior Space selection memory"
+    );
+    assert_eq!(
+        final_state.navigation.last_room_by_space_id, prior_legacy,
+        "cancel must still restore prior legacy Space room memory"
+    );
 }
