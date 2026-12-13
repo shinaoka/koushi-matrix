@@ -58,9 +58,14 @@ Upgrading to Tauri 2.13.0 (`tauri-bundler` 2.11.0,
 caused Linux `deb`, `rpm`, and `pacman`
 ([PR #2331](https://github.com/shinaoka/koushi-matrix/pull/2331), 2026-12-10)
 bundles to ship `/usr/lib/Koushi/gstreamer-1.0/libgsttauriasset.so` (from
-`tauri-apps/tauri-gstreamer-plugin`). At runtime, Tauri adds that directory to
-`GST_PLUGIN_PATH` whenever `protocol-asset` and
-`app.security.assetProtocol.enable` are active.
+`tauri-apps/tauri-gstreamer-plugin`). On Linux in Tauri 2.13.1, the startup
+runtime gate is `cfg!(feature = "protocol-asset")` alone: when compiled with
+`protocol-asset`, Tauri prepends that plugin directory to `GST_PLUGIN_PATH` (for
+`deb`, `rpm`, and `pacman` bundles, or `~/.cache/tauri/gstreamer-1.0/<arch>` in
+`dev` builds) and adds `asset` to `WEBKIT_GST_ALLOWED_URI_PROTOCOLS`.
+`app.security.assetProtocol.enable` is not checked at runtime; instead,
+`tauri-build` enforces at compile time that `Cargo.toml`'s `tauri` features
+match `tauri.conf.json` (requiring `protocol-asset` when `enable: true`).
 
 - **Scope bypass in the GStreamer plugin:** As documented upstream and recorded
   in [#2327](https://github.com/shinaoka/koushi-matrix/issues/2327),
@@ -149,7 +154,7 @@ names vary by distribution
 | Date | Reference | Recorded decision or fact |
 | --- | --- | --- |
 | 2026-06-20 | `dea189dac`, `3c4e69bc3` | Enabled Tauri `assetProtocol` for local media/avatar display. |
-| 2026-06-23 | `59e0dacd6` | Introduced `koushi-thumbnail:` and narrowed static `assetProtocol.scope` to `$LOCALDATA/koushi-desktop/media_downloads/**`. |
+| 2026-06-23 | `75521b0ab`, `59e0dacd6` | Introduced the `koushi-thumbnail:` protocol and narrowed runtime asset cache directories (`75521b0ab`); hardened `koushi-thumbnail:` and narrowed static `assetProtocol.scope` to `$LOCALDATA/koushi-desktop/media_downloads/**` (`59e0dacd6`). |
 | 2026-08-28 | `622555142` | Added Linux x64 AppImage, deb, and RPM release packaging without `bundleMediaFramework`. |
 | 2026-10-03 | `e0e81d1df` | Narrowed static `assetProtocol.scope` to `$LOCALDATA/koushi-desktop/accounts/v2/*/media-downloads/**` and added runtime `allow_account_media_cache_dirs`. |
 | 2026-12-08 | [#2315](https://github.com/shinaoka/koushi-matrix/issues/2315), [PR #2322](https://github.com/shinaoka/koushi-matrix/pull/2322) | Switched inline audio/video to IPC bytes → `blob:` URL (64 MiB cap) and added `blob:` to `media-src` instead of relying on `koushi-media://` or `asset://` on WebKitGTK. |
@@ -189,9 +194,11 @@ names vary by distribution
   remaining callers can be removed so `protocol-asset` / `assetProtocol` can be
   disabled has not been audited or decided.
 - **Unconfirmed — runtime containment of `libgsttauriasset.so` via `media-src` CSP:**
-  Because `protocol-asset` and `assetProtocol.enable: true` remain enabled,
-  Linux `deb`, `rpm`, and `pacman` packages still ship `libgsttauriasset.so` and
-  add its directory to `GST_PLUGIN_PATH`. Whether WebKitGTK's `media-src` CSP
+  Because the `protocol-asset` Cargo feature remains enabled (required at compile
+  time by `assetProtocol.enable: true`), Linux `deb`, `rpm`, and `pacman`
+  packages still ship `libgsttauriasset.so`, prepend its directory to
+  `GST_PLUGIN_PATH`, and add `asset` to `WEBKIT_GST_ALLOWED_URI_PROTOCOLS` at
+  startup. Whether WebKitGTK's `media-src` CSP
   completely prevents a compromised renderer from invoking `libgsttauriasset.so`
   against arbitrary user-readable paths has not been verified by a security test
   in this repository.
