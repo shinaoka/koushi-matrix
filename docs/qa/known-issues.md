@@ -27,7 +27,7 @@ worker failure must not silently fall back to main-thread parsing.
 | --- | --- | --- |
 | macOS / WKWebView | **PASS** | 2026-12-13, macOS 26.7.2 (Build 25G332), commit `565d75ca`; [runtime evidence](https://github.com/shinaoka/koushi-matrix/issues/2096#issuecomment-7674510484). A three-page synthetic PDF from a disposable local Tuwunel homeserver produced a thumbnail and rendered viewer pages 1 and 2. Worker ready/data/render messages were observed with the real Tauri CSP. |
 | Linux / WebKitGTK | **Untested** | Ubuntu 24.04 host: the native build failed because pkg-config could not find `glib-2.0.pc` / `gobject-2.0.pc` (required GLib/GObject >= 2.70); no built app was available to launch under a headless display, so its CSP could not be exercised. |
-| Windows / WebView2 | **Untested** | This attempt ran on Linux; no Windows/WebView2 host was available in this worker slot. |
+| Windows / WebView2 | **Untested** | This attempt ran on Linux; no Windows/WebView2 host was available on this host. |
 
 ### macOS evidence
 
@@ -37,7 +37,7 @@ Build command (run from the repository root):
 CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4 npm --prefix apps/desktop run tauri -- build --debug --bundles app --no-sign
 ```
 
-The bundle contained `dist/assets/pdf.worker.min-CIqJB0yW.mjs`, **1,271,915
+The built app carried the embedded asset `assets/pdf.worker.min-CIqJB0yW.mjs` (Vite emits it into `apps/desktop/dist/assets/`), **1,271,915
 bytes**, served as `text/javascript`. The linked run used an isolated app
 identifier and a temporary read-only native page-load observer, reverted
 afterward; it did not modify the CSP, Worker implementation, or frontend assets.
