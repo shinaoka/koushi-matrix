@@ -6,6 +6,23 @@ an explicit decision or recorded runtime measurement are marked **Unconfirmed**.
 
 ## Linux `assetProtocol` handling and scope
 
+### Decision: retain the narrow scope; do not use `asset://` for playback
+
+The chosen playback path is IPC bytes → `blob:`, not Linux `asset://`
+([PR #2322](https://github.com/shinaoka/koushi-matrix/pull/2322), locked by
+[PR #2351](https://github.com/shinaoka/koushi-matrix/pull/2351)). Keep the
+existing account-media allow-list for the asset protocol handler; it is not
+an allow-list for `libgsttauriasset.so`.
+
+The custom-scheme playback path was replaced because WebKitGTK refuses it.
+Switching to Tauri's GStreamer `asset://` path is not an approved substitute:
+it bypasses that allow-list, and
+[#2327](https://github.com/shinaoka/koushi-matrix/issues/2327) requires an
+explicit security policy decision before relying on it. Contributors must not
+treat the Tauri upgrade or the issue's closure as that approval, nor broaden
+the filesystem scope to fix playback. Disabling the asset protocol entirely
+remains a separate, unaudited question below.
+
 ### Current configuration and scope
 
 - **Tauri feature and config:** `apps/desktop/src-tauri/Cargo.toml` enables the
@@ -86,6 +103,22 @@ match `tauri.conf.json` (requiring `protocol-asset` when `enable: true`).
   embeds the plugin in the bundler (`tauri-apps/tauri#16711`).
 
 ## AppImage media framework (WebKitGTK / GStreamer) and known constraints
+
+### Decision status: host media framework today; permanent policy unresolved
+
+The shipped configuration leaves `bundleMediaFramework` unset (`false`) and
+uses the host media framework. Inline playback uses `blob:` and therefore does
+not require bundling Tauri's `asset://` plugin.
+
+Enabling `bundleMediaFramework` was considered in
+[#2327](https://github.com/shinaoka/koushi-matrix/issues/2327), with an estimated
+15–35 MB size cost, but the public record contains **no explicit permanent
+approval or rejection**. [PR #2351](https://github.com/shinaoka/koushi-matrix/pull/2351)
+covered the `blob:` regression and expressly left the other items untouched;
+closing the issue did not settle this packaging choice. Do not describe size
+as a recorded reason for rejecting bundling, or reopen the settled playback
+transport choice merely to obtain the plugin. A future bundling decision must
+address the unmeasured codec, licensing, size, and runtime questions below.
 
 ### Current AppImage configuration
 
