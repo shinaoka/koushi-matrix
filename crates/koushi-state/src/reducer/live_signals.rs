@@ -46,7 +46,19 @@ pub(crate) fn handle_live_room_profiles_observed(
             &state.profile,
             own_user_id.as_deref(),
         );
-        vec![AppEffect::EmitUiEvent(UiEvent::LiveSignalsChanged)]
+        let room_list_changed =
+            super::refresh_open_room_summary_display_projection(state, own_user_id.as_deref());
+        let native_attention_changed = room_list_changed
+            && super::refresh_native_attention_candidate_display_projection(state);
+        let mut effects = vec![AppEffect::EmitUiEvent(UiEvent::LiveSignalsChanged)];
+        if room_list_changed {
+            super::recompute_room_list_projection(state);
+            effects.push(AppEffect::EmitUiEvent(UiEvent::RoomListChanged));
+        }
+        if native_attention_changed {
+            effects.push(AppEffect::EmitUiEvent(UiEvent::NativeAttentionChanged));
+        }
+        effects
     } else {
         Vec::new()
     }

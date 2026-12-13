@@ -391,12 +391,11 @@ async fn reset_local_data_clears_current_account_persistence_and_signs_out_local
         Some(navigation_projection_rx),
         Some(focused_projection_tx.clone()),
     );
-    let (_snapshot_tx, snapshot_rx) = tokio::sync::watch::channel(
-        koushi_protocol::state_update::VersionedAppStateSnapshot {
+    let (_snapshot_tx, snapshot_rx) =
+        tokio::sync::watch::channel(koushi_protocol::state_update::VersionedAppStateSnapshot {
             generation: 0,
             state: koushi_state::AppState::default(),
-        },
-    );
+        });
     let mut actor = AccountActor {
         snapshot_rx,
         mention_registered_user: None,

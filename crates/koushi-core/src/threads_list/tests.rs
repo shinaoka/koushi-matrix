@@ -1608,7 +1608,13 @@ fn sender_label_falls_back_to_the_matrix_account_name() {
     // member who never set a display name must not become "Unknown user".
     let profile = TimelineDetails::Ready(Profile::default());
     assert_eq!(
-        super::sender_label(&profile, "@builder-bot:example.invalid"),
+        super::sender_label(
+            &koushi_state::ProfileState::default(),
+            "!room:example.invalid",
+            &profile,
+            "@builder-bot:example.invalid",
+            None,
+        ),
         Some("builder-bot".to_owned())
     );
 }

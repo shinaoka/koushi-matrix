@@ -1663,12 +1663,11 @@ impl AccountActor {
         initial_send_read_receipts: bool,
         sliding_sync_diagnostics: crate::SlidingSyncDiagnostics,
     ) -> AccountActorHandle {
-        let (_snapshot_tx, snapshot_rx) = tokio::sync::watch::channel(
-            koushi_protocol::state_update::VersionedAppStateSnapshot {
+        let (_snapshot_tx, snapshot_rx) =
+            tokio::sync::watch::channel(koushi_protocol::state_update::VersionedAppStateSnapshot {
                 generation: 0,
                 state: koushi_state::AppState::default(),
-            },
-        );
+            });
         Self::spawn_with_diagnostics_and_native_artifacts(
             store_actor,
             action_tx,

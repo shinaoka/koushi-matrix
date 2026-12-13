@@ -686,11 +686,23 @@ fn projected_room_summary_display_labels(
         && let Some(user_id) = room.dm_user_ids.first()
     {
         // #1050: the SDK's English empty-room name is not a member name; let
-        // the member's profile or identity fallback label the DM instead.
+        // the member's profile (room-scoped first, then account-wide) or
+        // identity fallback label the DM instead.
         let upstream = room
             .display_name_placeholder
             .is_none()
-            .then_some(room.display_name.as_str());
+            .then_some(room.display_name.as_str())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                profiles
+                    .room_users
+                    .get(&room.room_id)
+                    .and_then(|users| users.get(user_id))
+                    .and_then(|profile| profile.display_name.as_deref())
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+            });
         return (
             resolve_user_display_name(profiles, user_id, upstream, own_user_id),
             original_user_display_name(profiles, user_id, upstream, own_user_id),

@@ -15,7 +15,10 @@ use super::errors::OperationFailureKind;
 use super::notification_delivery::{
     BoundedNotificationDeliveryText, bounded_notification_delivery_message_source,
 };
-use super::profile::AvatarThumbnailState;
+use super::profile::{
+    AvatarThumbnailState, ProfileState, genuine_sender_name_hint,
+    resolve_optional_user_display_name_in_room,
+};
 #[cfg(test)]
 use super::room::RoomLatestEventSummary;
 use super::room::{
@@ -310,7 +313,7 @@ pub fn native_attention_state_from_rooms(
 pub fn native_attention_projection_from_rooms(
     input: NativeAttentionProjectionInput<'_>,
 ) -> NativeAttentionProjection {
-    native_attention_projection_from_rooms_with_live_room(input, None, None, false)
+    native_attention_projection_from_rooms_with_live_room(input, None, None, false, None)
 }
 
 /// Production projection: a transient alert may only target the room whose
@@ -324,6 +327,7 @@ pub(crate) fn native_attention_projection_from_rooms_with_live_room(
     live_room_id: Option<&str>,
     preview_room_id: Option<&str>,
     require_live_room: bool,
+    profiles: Option<&ProfileState>,
 ) -> NativeAttentionProjection {
     let mut unread_count = 0;
     let mut highlight_count = 0;
@@ -473,6 +477,7 @@ pub(crate) fn native_attention_projection_from_rooms_with_live_room(
             candidate,
             input.message_previews && input.observation == NativeAttentionObservationKind::Live,
             input.locale,
+            profiles,
         )),
         _ => None,
     };
@@ -766,13 +771,14 @@ fn native_notification_payload(
     candidate: &NativeAttentionCandidate,
     previews_allowed: bool,
     locale: CatalogLocale,
+    profiles: Option<&ProfileState>,
 ) -> NativeNotificationPayload {
     let verified = previews_allowed
         .then(|| verified_native_preview(entry))
         .flatten();
     let (body, sender_avatar) = match verified {
         Some(preview) => (
-            native_notification_preview_body(entry, &preview, locale),
+            native_notification_preview_body(entry, &preview, locale, profiles),
             verified_native_sender_avatar(entry),
         ),
         None => (native_notification_count_body(candidate, locale), None),
@@ -797,11 +803,12 @@ fn native_notification_preview_body(
     entry: &NativeAttentionCandidateEntry<'_>,
     preview: &str,
     locale: CatalogLocale,
+    profiles: Option<&ProfileState>,
 ) -> String {
     if entry.room.is_dm {
         return preview.to_owned();
     }
-    let Some(sender) = verified_native_sender_label(entry) else {
+    let Some(sender) = verified_native_sender_label(entry, profiles) else {
         return preview.to_owned();
     };
     format!("{sender}{}{preview}", notification_label_separator(locale))
@@ -809,11 +816,40 @@ fn native_notification_preview_body(
 
 /// The display label of the sender of the verified event, as one line.
 ///
-/// It is the room list's own label, never a Matrix user id, and it is flattened
-/// the way the preview is, because a display name may carry any whitespace. It
-/// is not length-truncated: a name is the user's own label, not message text.
-fn verified_native_sender_label(entry: &NativeAttentionCandidateEntry<'_>) -> Option<String> {
-    let label = flattened_single_line(entry.room.latest_event.as_ref()?.sender_label.as_deref()?);
+/// Resolves through local aliases, a genuine (non-MXID) upstream label,
+/// room-scoped member profiles, and account-wide profiles — never a Matrix user
+/// id — and is flattened the way the preview is, because a display name may
+/// carry any whitespace. It is not length-truncated: a name is the user's own
+/// label, not message text.
+fn verified_native_sender_label(
+    entry: &NativeAttentionCandidateEntry<'_>,
+    profiles: Option<&ProfileState>,
+) -> Option<String> {
+    let event = entry.room.latest_event.as_ref()?;
+    let raw_hint = event.sender_label.as_deref().map(flattened_single_line);
+    let raw_hint = raw_hint.as_deref().filter(|label| !label.is_empty());
+    let resolved = match event
+        .sender_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        Some(sender_id) => {
+            let hint = genuine_sender_name_hint(sender_id, raw_hint);
+            match profiles {
+                Some(profiles) => resolve_optional_user_display_name_in_room(
+                    profiles,
+                    entry.room_id,
+                    sender_id,
+                    hint,
+                    None,
+                ),
+                None => hint.map(str::to_owned),
+            }
+        }
+        None => raw_hint.map(str::to_owned),
+    }?;
+    let label = flattened_single_line(&resolved);
     (!label.is_empty()).then_some(label)
 }
 
