@@ -187,6 +187,9 @@ async fn run_fresh_device_flow(
     }
     println!("media_gallery_history_window_excludes_media=ok");
 
+    // #2415: each failure below names its assertion in the stage clause (the
+    // text before the first `:`), the only part of the message a failed run's
+    // coordinate keeps.
     let mut requests = 0;
     let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT * 4;
     loop {
@@ -194,13 +197,15 @@ async fn run_fresh_device_flow(
         match state.timeline.media_gallery_pagination {
             MediaGalleryPagination::ReachedStart => break,
             MediaGalleryPagination::Failed => {
-                return Err("media gallery history: media browser page failed".to_owned());
+                return Err(
+                    "media gallery history page failed: the media browser page failed".to_owned(),
+                );
             }
             MediaGalleryPagination::Loading => {}
             MediaGalleryPagination::Idle => {
                 if requests == MAX_PAGINATE_REQUESTS {
                     return Err(format!(
-                        "media gallery history: no room start after {requests} page request(s)"
+                        "media gallery history no room start: {requests} page request(s)"
                     ));
                 }
                 requests += 1;
@@ -219,7 +224,10 @@ async fn run_fresh_device_flow(
         next_event(conn, deadline, "media gallery history pagination").await?;
     }
     if !gallery_has(&conn.snapshot(), media_event_id) {
-        return Err("media gallery history: room start reached without the attachment".to_owned());
+        return Err(
+            "media gallery history start without attachment: the gallery lacks the attachment"
+                .to_owned(),
+        );
     }
     println!("media_gallery_history_requests={requests}");
     println!("media_gallery_history_reached_start=ok");
