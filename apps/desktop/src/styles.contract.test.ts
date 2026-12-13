@@ -506,15 +506,20 @@ describe("styles.css token system", () => {
       "--nav-badge-font-size",
       "--nav-dot-size",
       "--nav-dot-margin-inline-start",
+      "--avatar-label-ratio",
       "--room-count-min-inline-size",
       "--room-count-block-size",
       "--room-count-padding-inline",
       "--room-count-font-size",
+      "--room-font-size",
+      "--room-row-min-height",
       "--room-avatar-size",
       "--room-avatar-font-size",
       "--message-avatar-column-inline-size",
       "--message-avatar-size",
       "--message-avatar-font-size",
+      "--channel-title-font-size",
+      "--header-avatar-size",
       "--avatar-compact-size",
       "--avatar-compact-radius",
       "--avatar-compact-font-size",
@@ -849,6 +854,100 @@ describe("styles.css token system", () => {
     }
   });
 
+  test("keeps avatar circle sizes proportional to adjacent label text across densities", () => {
+    const ratioMatch = css.match(/--avatar-label-ratio:\s*([\d.]+);/);
+    expect(ratioMatch, "Expected --avatar-label-ratio").not.toBeNull();
+    const ratio = Number(ratioMatch![1]);
+    expect(ratio).toBeGreaterThanOrEqual(1.5);
+    expect(ratio).toBeLessThanOrEqual(2.0);
+
+    const fontSizes = new Map<string, number>();
+    for (const match of css.matchAll(/(--font-size-[0-9a-z]+):\s*(\d+)px;/g)) {
+      fontSizes.set(match[1], Number(match[2]));
+    }
+    const resolveFontSize = (tokenOrExpr: string): number => {
+      const tokenMatch = tokenOrExpr.match(/var\((--font-size-[0-9a-z]+)\)/);
+      expect(tokenMatch, `Expected --font-size-* token in ${tokenOrExpr}`).not.toBeNull();
+      const px = fontSizes.get(tokenMatch![1]);
+      expect(px, `Unknown font-size token ${tokenMatch![1]}`).toBeDefined();
+      return px!;
+    };
+    const roundNearestEven = (px: number): number => Math.ceil((px - 1) / 2) * 2;
+
+    expect(css).toContain(
+      "--room-avatar-size: round(nearest, calc(var(--room-font-size) * var(--avatar-label-ratio)), 2px);"
+    );
+    expect(css).toContain(
+      "--header-avatar-size: round(nearest, calc(var(--channel-title-font-size) * var(--avatar-label-ratio)), 2px);"
+    );
+
+    const roomItem = lastSelectorBlock(".room-item");
+    expect(roomItem).toContain("font-size: var(--room-font-size);");
+    expect(roomItem).toContain("min-height: var(--room-row-min-height);");
+    expect(roomItem).toContain("var(--room-avatar-size)");
+    expect(selectorBlock(".channel-title")).toContain("font-size: var(--channel-title-font-size);");
+    expect(selectorBlock(".channel-avatar")).toContain("var(--header-avatar-size)");
+
+    const densityOrder: number[] = [];
+    for (const density of ["compact", "default", "comfortable"] as const) {
+      const block = selectorBlock(`.desktop[data-density="${density}"]`);
+      const roomFontMatch = block.match(/--room-font-size:\s*([^;]+);/);
+      expect(roomFontMatch, `${density} --room-font-size`).not.toBeNull();
+      const roomFontPx = resolveFontSize(roomFontMatch![1]);
+      densityOrder.push(roomFontPx);
+      const roomAvatarPx = roundNearestEven(roomFontPx * ratio);
+      expect(roomAvatarPx / roomFontPx, `room-item (${density})`).toBeGreaterThanOrEqual(1.5);
+      expect(roomAvatarPx / roomFontPx, `room-item (${density})`).toBeLessThanOrEqual(2.5);
+
+      const messageAvatarMatch = block.match(/--message-avatar-size:\s*(\d+)px;/);
+      expect(messageAvatarMatch, `${density} --message-avatar-size`).not.toBeNull();
+      const messageAvatarPx = Number(messageAvatarMatch![1]);
+      const bodyPx = fontSizes.get("--font-size-md")!;
+      expect(messageAvatarPx / bodyPx, `message (${density})`).toBeGreaterThanOrEqual(1.5);
+      expect(messageAvatarPx / bodyPx, `message (${density})`).toBeLessThanOrEqual(2.5);
+    }
+    expect(densityOrder[0]).toBeLessThan(densityOrder[1]);
+    expect(densityOrder[1]).toBeLessThan(densityOrder[2]);
+
+    const rootTitleMatch = css.match(/--channel-title-font-size:\s*([^;]+);/);
+    expect(rootTitleMatch).not.toBeNull();
+    const headerFontPx = resolveFontSize(rootTitleMatch![1]);
+    const headerAvatarPx = roundNearestEven(headerFontPx * ratio);
+    expect(headerAvatarPx / headerFontPx, "channel-title").toBeGreaterThanOrEqual(1.5);
+    expect(headerAvatarPx / headerFontPx, "channel-title").toBeLessThanOrEqual(2.5);
+
+    const narrowChannelTitle = blockFor(
+      /@media\s+\(max-width:\s*760px\)\s*\{[\s\S]*?\.channel-title\s*\{(?<body>[^}]*)\}/,
+      "narrow channel-title"
+    );
+    const narrowTitleMatch = narrowChannelTitle.match(/--channel-title-font-size:\s*([^;]+);/);
+    expect(narrowTitleMatch).not.toBeNull();
+    expect(narrowChannelTitle).toContain(
+      "--header-avatar-size: round(nearest, calc(var(--channel-title-font-size) * var(--avatar-label-ratio)), 2px);"
+    );
+    const narrowHeaderFontPx = resolveFontSize(narrowTitleMatch![1]);
+    const narrowHeaderAvatarPx = roundNearestEven(narrowHeaderFontPx * ratio);
+    expect(narrowHeaderAvatarPx / narrowHeaderFontPx, "channel-title (<=760px)").toBeGreaterThanOrEqual(1.5);
+    expect(narrowHeaderAvatarPx / narrowHeaderFontPx, "channel-title (<=760px)").toBeLessThanOrEqual(2.5);
+
+    for (const [label, labelSelector, avatarSelector, explicitSizePx] of [
+      ["account-tab", ".account-tab-label", ".account-tab-avatar", 22],
+      ["pinned-event", ".pinned-event-main", ".pinned-event-avatar", 24],
+      ["people-list", null, ".people-list-avatar", 32],
+      ["space-members", null, ".space-members-avatar", 32],
+      ["mention-option", null, ".mention-option-avatar", 28]
+    ] as const) {
+      const labelPx = labelSelector
+        ? resolveFontSize(selectorBlock(labelSelector).match(/font-size:\s*([^;]+);/)![1])
+        : fontSizes.get("--font-size-md")!;
+      const avatarBlock = selectorBlock(avatarSelector);
+      expect(avatarBlock, avatarSelector).toMatch(new RegExp(`${explicitSizePx}px`));
+      const surfaceRatio = explicitSizePx / labelPx;
+      expect(surfaceRatio, label).toBeGreaterThanOrEqual(1.5);
+      expect(surfaceRatio, label).toBeLessThanOrEqual(2.5);
+    }
+  });
+
   test("text sizes and weights come from the type scale", () => {
     // 42 font sizes and 11 weights (up to 850) had grown one rule at a time,
     // so neighbouring labels differed by a pixel or by 50 units of weight and
@@ -880,12 +979,17 @@ describe("styles.css token system", () => {
     const textSizeTokens = [
       "--nav-badge-font-size",
       "--room-count-font-size",
+      "--room-font-size",
+      "--channel-title-font-size",
       "--tooltip-font-size",
       "--receipt-row-font-size",
       "--receipt-tooltip-font-size"
     ];
     for (const token of textSizeTokens) {
       expect(css, token).toMatch(new RegExp(`${escapeRegExp(token)}: var\\(--font-size-[0-9a-z]+\\);`));
+      for (const match of css.matchAll(new RegExp(`${escapeRegExp(token)}:\\s*([^;]+);`, "g"))) {
+        expect(match[1], token).toMatch(/^var\(--font-size-[0-9a-z]+\)$/);
+      }
     }
     const offScale: string[] = [];
     for (const match of css.matchAll(/(?<sel>[^{}]+)\{(?<body>[^{}]*)\}/g)) {

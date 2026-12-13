@@ -92,6 +92,9 @@
   --avatar-initial-scale: 0.44;
   --avatar-initial-min: 9px;
   --avatar-initial-weight: 700;
+  /* Circle-to-label scale factor so chrome avatars never shrink below or
+     crowd their adjacent text across densities and breakpoints. */
+  --avatar-label-ratio: 1.62;
   --avatar-contrast: #46505e;
   --avatar-1: #e5eeff;
   --avatar-1-text: #1f4fbf;
@@ -170,13 +173,16 @@
   --room-count-block-size: 18px;
   --room-count-padding-inline: 6px;
   --room-count-font-size: var(--font-size-xs);
-  --room-avatar-size: 22px;
+  --room-font-size: var(--font-size-sm);
+  --room-row-min-height: 34px;
+  --room-avatar-size: round(nearest, calc(var(--room-font-size) * var(--avatar-label-ratio)), 2px);
   --room-avatar-font-size: max(var(--avatar-initial-min), calc(var(--room-avatar-size) * var(--avatar-initial-scale)));
   --room-member-row-height: 92px;
   --message-avatar-column-inline-size: 36px;
   --message-avatar-size: 32px;
   --message-avatar-font-size: calc(var(--message-avatar-size) * var(--avatar-initial-scale));
-  --header-avatar-size: 28px;
+  --channel-title-font-size: var(--font-size-xl);
+  --header-avatar-size: round(nearest, calc(var(--channel-title-font-size) * var(--avatar-label-ratio)), 2px);
   --timeline-navigation-gap: 8px;
   --timeline-navigation-padding-block: 8px;
   --timeline-navigation-padding-inline: 20px;
@@ -240,10 +246,15 @@
   font-family: var(--font-ui);
 }
 
-.desktop[data-density="compact"] {
+.desktop {
+  --room-avatar-size: round(nearest, calc(var(--room-font-size) * var(--avatar-label-ratio)), 2px);
   --room-avatar-font-size: max(var(--avatar-initial-min), calc(var(--room-avatar-size) * var(--avatar-initial-scale)));
   --message-avatar-font-size: calc(var(--message-avatar-size) * var(--avatar-initial-scale));
-  --room-avatar-size: 20px;
+}
+
+.desktop[data-density="compact"] {
+  --room-font-size: var(--font-size-xs);
+  --room-row-min-height: 32px;
   --message-avatar-size: 28px;
   --message-avatar-column-inline-size: 32px;
   --timeline-navigation-padding-block: 6px;
@@ -251,25 +262,18 @@
 }
 
 .desktop[data-density="default"] {
-  --room-avatar-font-size: max(var(--avatar-initial-min), calc(var(--room-avatar-size) * var(--avatar-initial-scale)));
-  --message-avatar-font-size: calc(var(--message-avatar-size) * var(--avatar-initial-scale));
-  --room-avatar-size: 22px;
+  --room-font-size: var(--font-size-sm);
+  --room-row-min-height: 34px;
   --message-avatar-size: 32px;
   --message-avatar-column-inline-size: 36px;
 }
 
 .desktop[data-density="comfortable"] {
-  --room-avatar-font-size: max(var(--avatar-initial-min), calc(var(--room-avatar-size) * var(--avatar-initial-scale)));
-  --message-avatar-font-size: calc(var(--message-avatar-size) * var(--avatar-initial-scale));
-  --room-avatar-size: 26px;
+  --room-font-size: var(--font-size-md);
+  --room-row-min-height: 39px;
   --message-avatar-size: 36px;
   --message-avatar-column-inline-size: 40px;
   --timeline-navigation-control-block-size: 36px;
-}
-
-.desktop[data-density="comfortable"] .room-item {
-  min-height: 39px;
-  font-size: 15px;
 }
 
 .desktop[data-density="comfortable"] .message-body {
@@ -1943,15 +1947,16 @@ button:disabled {
 
 .room-item {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) auto;
+  grid-template-columns: max(24px, var(--room-avatar-size)) minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 34px;
+  min-height: var(--room-row-min-height);
   padding: 5px 8px;
   border-inline-start: 3px solid transparent;
   border-radius: 6px;
   color: var(--text-muted);
+  font-size: var(--room-font-size);
   text-align: start;
   background: transparent;
 }
@@ -2567,7 +2572,7 @@ button:disabled {
   min-width: 0;
   align-items: center;
   gap: 10px;
-  font-size: var(--font-size-xl);
+  font-size: var(--channel-title-font-size);
   font-weight: var(--font-weight-bold);
   /* #1327: this cell shares one grid row with the timeline controls, so it may
      give way but never paint over them. With Linux font metrics the two status
@@ -11397,7 +11402,8 @@ kbd {
   }
 
   .channel-title {
-    font-size: var(--font-size-lg);
+    --channel-title-font-size: var(--font-size-lg);
+    --header-avatar-size: round(nearest, calc(var(--channel-title-font-size) * var(--avatar-label-ratio)), 2px);
   }
 
   /* #1327: at the smallest width both status icons and their accessible

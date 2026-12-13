@@ -112,8 +112,11 @@ Non-color tokens (theme-independent):
   1.125–1.2 per step). Weights `--font-weight-regular` / `-medium` /
   `-semibold` / `-bold`: 400 / 500 / 600 / 700, the four bundled Inter faces.
   Reading text is regular, names and labels semibold, titles bold; nothing is
-  heavier than bold. `styles.contract.test.ts` rejects literal sizes and
-  weights outside the exempt glyph/avatar rules.
+  heavier than bold. Chrome avatars pair with their adjacent label size via
+  `--avatar-label-ratio` (`1.62`, rounded to `2px`), so room rows (`12 / 13 / 16`
+  by density -> `20 / 22 / 26` avatars) and the room header (`20` -> `32`, `18` -> `30`
+  narrow) scale together. `styles.contract.test.ts` rejects literal sizes,
+  weights, or out-of-range avatar-to-label ratios outside the exempt rules.
 
 ## 3. Theming mechanism
 
@@ -196,7 +199,7 @@ Search results / Settings as modes (Rust-owned `thread` + right-panel mode).
   `--r-md`. Focus: 2px `--brand` outline offset 2px.
 - **Inputs / search**: `--surface`, 1px `--line`, focus border `--brand`;
   placeholder `--text-faint`; logical padding.
-- **Room-list item**: hash-colored avatar (22) · name (`600`) + optional preview/time
+- **Room-list item**: hash-colored avatar (`--room-avatar-size`, `22` default / `20` compact / `26` comfortable derived from `--room-font-size`) · name (`600`) + optional preview/time
   (`--text-muted`) · trailing badge/dot. States: default / hover / selected /
   muted (low-priority = `--text-muted`, no count, mention still shows).
 - **Message row**: hash-colored avatar (32) · sender (`600`) + time (`--text-muted`) · body
