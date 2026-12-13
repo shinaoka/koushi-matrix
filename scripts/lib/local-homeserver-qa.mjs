@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { chmodSync, createWriteStream, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, openSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import net from "node:net";
 import { dirname, resolve } from "node:path";
@@ -196,12 +196,17 @@ export function selectedServers(value) {
 }
 
 export function startHomeserver(serverKind, configPath, logPath, options = {}) {
-  const log = createWriteStream(logPath, { flags: "a" });
-  const child = startHomeserverProcess(serverKind, configPath, options);
-  child.stdout.on("data", (chunk) => log.write(chunk));
-  child.stderr.on("data", (chunk) => log.write(chunk));
-  child.once("exit", () => log.end());
-  return child;
+  // Redirect child stdout/stderr directly to the log file descriptor instead of
+  // piping through Node's event loop: desktop-headless-local-qa runs cargo via
+  // spawnSync, which blocks the event loop and otherwise fills the OS pipe /
+  // container stdio buffer (~1.3 MiB on Synapse --scenario=all) and deadlocks
+  // the homeserver mid-run (#2422).
+  const logFd = openSync(logPath, "a");
+  try {
+    return startHomeserverProcess(serverKind, configPath, { ...options, logFd });
+  } finally {
+    closeSync(logFd);
+  }
 }
 
 function startHomeserverProcess(serverKind, configPath, options) {
@@ -209,7 +214,7 @@ function startHomeserverProcess(serverKind, configPath, options) {
     return spawn("tuwunel", ["--config", configPath], {
       cwd: repoRoot,
       env: minimalEnvironment(),
-      stdio: ["ignore", "pipe", "pipe"]
+      stdio: ["ignore", options.logFd, options.logFd]
     });
   }
   if (serverKind === "synapse") {
@@ -220,7 +225,7 @@ function startHomeserverProcess(serverKind, configPath, options) {
 
 function startSynapseHomeserver(
   configPath,
-  { serverName, port, dataDir, slidingSyncEnabled = true }
+  { serverName, port, dataDir, slidingSyncEnabled = true, logFd }
 ) {
   if (!serverName || !port || !dataDir) {
     throw new Error("Synapse local QA requires serverName, port, and dataDir");
@@ -276,7 +281,7 @@ function startSynapseHomeserver(
     {
       cwd: repoRoot,
       env: minimalEnvironment(),
-      stdio: ["ignore", "pipe", "pipe"]
+      stdio: ["ignore", logFd, logFd]
     }
   );
   child.koushiDockerContainerName = containerName;
