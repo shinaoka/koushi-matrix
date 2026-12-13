@@ -31,9 +31,15 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
     container:
       image: mcr.microsoft.com/playwright:v1.60.0-noble
       options: --user 0:0
+    outputs:
+      app_ref: ${{ steps.refs.outputs.app_ref }}
+      readme_changed: ${{ steps.readme.outputs.changed }}
+      readme_sha256: ${{ steps.readme.outputs.sha256 }}
     steps:
       - name: Check out site sources (main)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -79,14 +85,45 @@ jobs:
             exit 1
           fi
 
-      - name: Prepare CJK fonts
-        run: bash site/prepare-screenshot-fonts.sh
-
-      - name: Generate screenshots
+      - name: Install desktop dependencies
         run: |
           npm --prefix app/apps/desktop ci
           node -e 'const p=require("./app/apps/desktop/node_modules/@playwright/test/package.json"); if (p.version !== "1.60.0") throw new Error(`Unexpected @playwright/test ${p.version}`);'
-          npm --prefix app/apps/desktop run site:screenshots
+
+      - name: Generate README screenshot
+        id: readme
+        run: |
+          generated="app/assets/screenshots/koushi-main.png"
+          checked_in="assets/screenshots/koushi-main.png"
+          if [ ! -f app/apps/desktop/e2e-docs/readme-screenshot.spec.ts ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "sha256=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          npm --prefix app/apps/desktop run docs:screenshot
+          test -s "$generated"
+          sha256="$(sha256sum "$generated" | awk '{print $1}')"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+          if cmp -s "$generated" "$checked_in"; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload updated README screenshot
+        if: steps.readme.outputs.changed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: readme-screenshot
+          path: app/assets/screenshots/koushi-main.png
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Prepare CJK fonts
+        run: bash site/prepare-screenshot-fonts.sh
+
+      - name: Generate website screenshots
+        run: npm --prefix app/apps/desktop run site:screenshots
 
       - name: Build site
         env:
@@ -112,3 +149,81 @@ jobs:
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  sync-readme-pr:
+    name: Sync README screenshot PR
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      APP_REF: ${{ needs.build.outputs.app_ref }}
+      README_CHANGED: ${{ needs.build.outputs.readme_changed }}
+      README_SHA256: ${{ needs.build.outputs.readme_sha256 }}
+      TARGET_BRANCH: automation/refresh-readme-screenshot
+    steps:
+      - name: Check out main when an update is needed
+        if: needs.build.outputs.readme_changed == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Download updated README screenshot
+        if: needs.build.outputs.readme_changed == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: readme-screenshot
+          path: assets/screenshots
+
+      - name: Create, update, or close README screenshot PR
+        run: |
+          open_pr="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$TARGET_BRANCH" --state open --json number --jq '.[0].number // ""')"
+
+          if [ "$README_CHANGED" != "true" ]; then
+            if [ -n "$open_pr" ]; then
+              gh pr close "$open_pr" --repo "$GITHUB_REPOSITORY" --delete-branch \
+                --comment "Closing: \`assets/screenshots/koushi-main.png\` on \`main\` already matches \`$APP_REF\` (\`$README_SHA256\`)."
+            fi
+            exit 0
+          fi
+
+          if [ -n "$open_pr" ] && git fetch --depth=1 origin "$TARGET_BRANCH" 2>/dev/null; then
+            existing_sha256="$(git show "origin/$TARGET_BRANCH:assets/screenshots/koushi-main.png" 2>/dev/null | sha256sum | awk '{print $1}')"
+            if [ "$existing_sha256" = "$README_SHA256" ]; then
+              echo "PR #$open_pr already holds matching screenshot $README_SHA256."
+              exit 0
+            fi
+          fi
+
+          git checkout -B "$TARGET_BRANCH"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/screenshots/koushi-main.png
+          git commit -m "docs: refresh README screenshot for $APP_REF"
+          git push --force origin "$TARGET_BRANCH"
+
+          if [ -z "$open_pr" ]; then
+            gh pr create \
+              --repo "$GITHUB_REPOSITORY" \
+              --base main \
+              --head "$TARGET_BRANCH" \
+              --title "docs: refresh README screenshot for $APP_REF" \
+              --body "$(cat <<EOF
+          ## Change
+
+          Regenerates \`assets/screenshots/koushi-main.png\` from \`${APP_REF}\` inside the \`Publish website\` workflow so the README screenshot stays aligned with the latest stable release.
+
+          ## Validation
+
+          - \`npm --prefix app/apps/desktop run docs:screenshot\` (passed in \`mcr.microsoft.com/playwright:v1.60.0-noble\`; SHA-256: \`${README_SHA256}\`)
+
+          > [!NOTE]
+          > Pull requests opened with \`GITHUB_TOKEN\` do not trigger \`on: pull_request\` CI workflows automatically. Close and reopen this PR (or push a commit) if required checks need to run.
+          EOF
+          )"
+          fi
