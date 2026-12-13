@@ -16,6 +16,11 @@ on:
         description: "Stable release tag that was just published"
         required: true
         type: string
+      sync_readme:
+        description: "Whether to regenerate and sync the README screenshot"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: pages
@@ -92,7 +97,7 @@ jobs:
 
       - name: Generate README screenshot
         id: readme
-        if: github.event_name == 'workflow_call'
+        if: inputs.sync_readme == true
         env:
           GH_TOKEN: ${{ github.token }}
           APP_REF: ${{ steps.refs.outputs.app_ref }}
@@ -209,7 +214,7 @@ jobs:
     needs: build
     if: >-
       github.ref == 'refs/heads/main' &&
-      github.event_name == 'workflow_call' &&
+      inputs.sync_readme == true &&
       (needs.build.outputs.readme_status == 'changed' || needs.build.outputs.readme_status == 'unchanged')
     runs-on: ubuntu-latest
     timeout-minutes: 10
