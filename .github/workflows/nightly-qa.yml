@@ -107,9 +107,7 @@ jobs:
       - name: Install build dependencies
         if: steps.rust-cache.outputs.cache-hit != 'true' || steps.sdk-cache.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev
+          bash scripts/ci-apt-install.sh build-essential pkg-config libssl-dev
       - name: Build QA binaries
         if: steps.rust-cache.outputs.cache-hit != 'true' || steps.sdk-cache.outputs.cache-hit != 'true'
         timeout-minutes: 30
@@ -174,9 +172,7 @@ jobs:
         run: node scripts/ci-rust-cache-report.mjs --target-dir "$CARGO_TARGET_DIR" --profile ci --rust-cache-hit "${{ steps.rust-cache.outputs.cache-hit }}" --sdk-cache-hit "${{ steps.sdk-cache.outputs.cache-hit }}" --label "nightly-aggregate-${{ matrix.server }}"
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev
+          bash scripts/ci-apt-install.sh build-essential pkg-config libssl-dev
       - name: Submodule sync guard
         run: node scripts/check-sdk-submodule.mjs
       - name: Cache Tuwunel v2.0.0 download
@@ -353,9 +349,7 @@ jobs:
         run: node scripts/ci-rust-cache-report.mjs --target-dir "$CARGO_TARGET_DIR" --profile ci --rust-cache-hit "${{ steps.rust-cache.outputs.cache-hit }}" --sdk-cache-hit "${{ steps.sdk-cache.outputs.cache-hit }}" --label "nightly-focused-${{ matrix.server }}"
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev
+          bash scripts/ci-apt-install.sh build-essential pkg-config libssl-dev
       - name: Submodule sync guard
         run: node scripts/check-sdk-submodule.mjs
       - name: Cache Tuwunel v2.0.0 download
