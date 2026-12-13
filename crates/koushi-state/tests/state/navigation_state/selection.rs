@@ -42,6 +42,17 @@ fn navigation_actions_are_ignored_without_ready_session() {
     assert_eq!(
         reduce(
             &mut state,
+            AppAction::RestorePriorNavigationSnapshot {
+                active_filter: RoomListFilter::People,
+                last_selection_by_space_id: std::collections::BTreeMap::new(),
+                last_room_by_space_id: std::collections::BTreeMap::new(),
+            },
+        ),
+        Vec::new()
+    );
+    assert_eq!(
+        reduce(
+            &mut state,
             AppAction::SelectRoom {
                 room_id: "room-a".to_owned(),
             },
@@ -829,5 +840,144 @@ fn selecting_a_space_without_a_room_resolves_a_gone_space_to_home() {
             .iter()
             .any(|effect| matches!(effect, AppEffect::SubscribeTimeline { .. })),
         "Home opens no room: {effects:?}"
+    );
+}
+
+/// #1850/#1879: restoring the prior navigation snapshot puts back the room-list
+/// filter, recomputes the sidebar projection for that filter, and restores both
+/// per-Space memory maps.
+#[test]
+fn restoring_prior_navigation_snapshot_puts_back_filter_projection_and_space_memory() {
+    let mut state = AppState {
+        session: SessionState::Ready(session_info()),
+        spaces: spaces(),
+        rooms: rooms(),
+        navigation: koushi_state::NavigationState {
+            active_space_id: Some("space-a".to_owned()),
+            active_room_id: None,
+            last_selection_by_space_id: std::collections::BTreeMap::from([(
+                "space-a".to_owned(),
+                koushi_state::SpaceNavigationSelection {
+                    surface: koushi_state::SpaceConversationSurface::Dms,
+                    room_id: Some("dm-a".to_owned()),
+                },
+            )]),
+            last_room_by_space_id: std::collections::BTreeMap::from([(
+                "space-a".to_owned(),
+                "room-b".to_owned(),
+            )]),
+            ..Default::default()
+        },
+        ..AppState::default()
+    };
+    state.room_list.active_filter = RoomListFilter::People;
+
+    let prior_selections = std::collections::BTreeMap::from([(
+        "space-a".to_owned(),
+        koushi_state::SpaceNavigationSelection {
+            surface: koushi_state::SpaceConversationSurface::Rooms,
+            room_id: Some("room-a".to_owned()),
+        },
+    )]);
+    let prior_legacy =
+        std::collections::BTreeMap::from([("space-a".to_owned(), "room-a".to_owned())]);
+
+    let effects = reduce(
+        &mut state,
+        AppAction::RestorePriorNavigationSnapshot {
+            active_filter: RoomListFilter::Rooms,
+            last_selection_by_space_id: prior_selections.clone(),
+            last_room_by_space_id: prior_legacy.clone(),
+        },
+    );
+
+    assert_eq!(state.room_list.active_filter, RoomListFilter::Rooms);
+    assert_eq!(
+        state.navigation.last_selection_by_space_id,
+        prior_selections
+    );
+    assert_eq!(state.navigation.last_room_by_space_id, prior_legacy);
+    assert_eq!(
+        state
+            .room_list
+            .items
+            .iter()
+            .map(|item| item.room_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["room-a"],
+        "the room list projection must match the restored Rooms filter"
+    );
+    assert_eq!(
+        effects,
+        vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
+    );
+}
+
+/// #1850/#1879: when the room list is authoritative (live), restoring prior
+/// navigation memory prunes Spaces and rooms that departed while the navigation
+/// was pending instead of resurrecting them.
+#[test]
+fn restoring_prior_navigation_snapshot_prunes_departed_spaces_and_rooms_when_live() {
+    let mut state = AppState {
+        session: SessionState::Ready(session_info()),
+        spaces: spaces(),
+        rooms: rooms(),
+        ..AppState::default()
+    };
+    state.room_list.readiness = koushi_state::RoomListReadiness::Ready {
+        source: koushi_state::RoomListSource::Live,
+        generation: 1,
+    };
+    state.room_list.active_filter = RoomListFilter::Rooms;
+
+    let effects = reduce(
+        &mut state,
+        AppAction::RestorePriorNavigationSnapshot {
+            active_filter: RoomListFilter::Rooms,
+            last_selection_by_space_id: std::collections::BTreeMap::from([
+                (
+                    "space-gone".to_owned(),
+                    koushi_state::SpaceNavigationSelection {
+                        surface: koushi_state::SpaceConversationSurface::Rooms,
+                        room_id: Some("room-gone".to_owned()),
+                    },
+                ),
+                (
+                    "space-a".to_owned(),
+                    koushi_state::SpaceNavigationSelection {
+                        surface: koushi_state::SpaceConversationSurface::Dms,
+                        room_id: Some("dm-gone".to_owned()),
+                    },
+                ),
+            ]),
+            last_room_by_space_id: std::collections::BTreeMap::from([
+                ("space-gone".to_owned(), "room-gone".to_owned()),
+                ("space-a".to_owned(), "room-gone".to_owned()),
+            ]),
+        },
+    );
+
+    assert!(
+        !state
+            .navigation
+            .last_selection_by_space_id
+            .contains_key("space-gone"),
+        "a Space that left the live list must not be resurrected"
+    );
+    assert_eq!(
+        state.navigation.last_selection_by_space_id.get("space-a"),
+        Some(&koushi_state::SpaceNavigationSelection {
+            surface: koushi_state::SpaceConversationSurface::Dms,
+            room_id: None,
+        }),
+        "a live Space keeps its surface memory while its departed room is cleared"
+    );
+    assert!(
+        state.navigation.last_room_by_space_id.is_empty(),
+        "departed legacy room entries must be pruned on a live room list"
+    );
+    assert!(
+        effects.is_empty(),
+        "no RoomListChanged is needed when the filter did not change"
     );
 }

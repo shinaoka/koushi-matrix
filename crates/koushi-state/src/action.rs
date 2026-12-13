@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::{
@@ -26,7 +27,7 @@ use crate::state::{
     SasEmoji, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem, SearchResult,
     SearchScope, SessionInfo, SessionStatusRefreshTrigger, SettingsPatch, SettingsValues,
     SpaceChildLinkOutcome, SpaceChildSummary, SpaceMemberInviteOutcome,
-    SpaceMemberRoleUpdateOutcome, SpaceMembersProjection, SpaceSummary,
+    SpaceMemberRoleUpdateOutcome, SpaceMembersProjection, SpaceNavigationSelection, SpaceSummary,
     StagedUploadCompressionChoice, StagedUploadItem, StagedUploadOutputSelection,
     SyncLifecycleStatus, TimelineContinuityInspection, TimelineGapRepairFailureKind,
     TimelineMediaDownloadState, TimelineMediaGalleryItem, TimelineScrollAnchor,
@@ -1492,6 +1493,15 @@ pub enum AppAction {
     /// half-restored. `SelectSpace` instead opens the Space's preferred room.
     SelectSpaceWithoutRoom {
         space_id: String,
+    },
+    /// #1850/#1879: put back the room-list filter and per-Space selection
+    /// memory displaced by a cancelled event navigation. Batched after the
+    /// Space/room restore action so neither a switched filter nor the
+    /// cancelled room's Space memory is ever published or persisted.
+    RestorePriorNavigationSnapshot {
+        active_filter: RoomListFilter,
+        last_selection_by_space_id: BTreeMap<String, SpaceNavigationSelection>,
+        last_room_by_space_id: BTreeMap<String, String>,
     },
     /// The complete visible Space order a drag produced; the reducer plans the
     /// `m.space_order` writes (state-machine canon, "Space rail order").

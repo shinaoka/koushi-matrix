@@ -248,6 +248,7 @@ impl super::AppActor {
             &self.pending_select,
             &action,
         );
+        let room_list_filter_selected = matches!(&action, AppAction::RoomListFilterSelected { .. });
         let previous_receipt_locale = koushi_protocol::view::ReceiptTimestampLocale::from(
             koushi_state::resolve_catalog_locale(&self.state.settings.values.locale),
         );
@@ -350,6 +351,13 @@ impl super::AppActor {
             // Room selection owns the room/timeline projection, but its ordinary
             // reducer transition must not close the outer event-navigation owner.
             self.state.navigation.event_navigation = previous_event_navigation.clone();
+        }
+        if room_list_filter_selected && let Some(pending) = self.pending_event_navigation.as_mut() {
+            // A sidebar filter the user picked while an event navigation is
+            // pending does not supersede the navigation and must survive a
+            // subsequent cancel/restore instead of rolling back to the
+            // pre-navigation snapshot.
+            pending.prior_selection.active_filter = self.state.room_list.active_filter;
         }
         if composer_draft_session_key(&self.state) != previous_session {
             self.view_scopes.retire_session();

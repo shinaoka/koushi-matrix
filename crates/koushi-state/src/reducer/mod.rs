@@ -1663,6 +1663,16 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
         AppAction::SelectSpaceWithoutRoom { space_id } => {
             navigation::handle_select_space_without_room(state, space_id)
         }
+        AppAction::RestorePriorNavigationSnapshot {
+            active_filter,
+            last_selection_by_space_id,
+            last_room_by_space_id,
+        } => navigation::handle_restore_prior_navigation_snapshot(
+            state,
+            active_filter,
+            last_selection_by_space_id,
+            last_room_by_space_id,
+        ),
         AppAction::ReorderSpaces { space_ids } => {
             navigation::handle_reorder_spaces(state, space_ids)
         }
