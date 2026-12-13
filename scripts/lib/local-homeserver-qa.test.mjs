@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import childProcess, { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -10,6 +11,7 @@ import {
   homeserverFixtureCapabilities,
   minimalEnvironment,
   selectedServers,
+  startHomeserver,
   synapseDockerfile,
   synapseEntrypoint,
   tuwunelConfig,
@@ -394,3 +396,101 @@ test("server selection rejects unknown values", () => {
     /--server must be tuwunel, synapse, or both/
   );
 });
+
+for (const serverKind of ["synapse", "tuwunel"]) {
+  test(`startHomeserver (${serverKind}) logs >256 KiB without deadlocking while spawnSync blocks the event loop`, async () => {
+    const directory = mkdtempSync(join(tmpdir(), `koushi-log-deadlock-${serverKind}-`));
+    const previousPath = process.env.PATH;
+    let child;
+    try {
+      const donePath = join(directory, "done.txt");
+      const logPath = join(directory, "homeserver.log");
+      const chunkBytes = 256 * 1024;
+      const emitLogs = `
+const { writeFileSync, writeSync } = require("node:fs");
+const outChunk = Buffer.from("S".repeat(${chunkBytes - 1}) + "\\n");
+const errChunk = Buffer.from("E".repeat(${chunkBytes - 1}) + "\\n");
+function writeAll(fd, buf) {
+  let offset = 0;
+  while (offset < buf.length) {
+    offset += writeSync(fd, buf, offset, buf.length - offset);
+  }
+}
+writeAll(1, outChunk);
+writeAll(2, errChunk);
+writeFileSync(${JSON.stringify(donePath)}, "ok");
+`;
+      if (serverKind === "synapse") {
+        const docker = join(directory, "docker");
+        writeFileSync(
+          docker,
+          `#!${process.execPath}
+if (process.argv[2] === 'info') {
+  process.stdout.write('["name=seccomp,profile=builtin","name=rootless"]\\n');
+  process.exit(0);
+}
+if (process.argv[2] === 'build') {
+  process.exit(0);
+}
+if (process.argv[2] === 'run') {
+${emitLogs}
+}
+`
+        );
+        chmodSync(docker, 0o700);
+      } else {
+        const tuwunel = join(directory, "tuwunel");
+        writeFileSync(tuwunel, `#!${process.execPath}\n${emitLogs}`);
+        chmodSync(tuwunel, 0o700);
+      }
+      process.env.PATH = `${directory}:${previousPath}`;
+      child = startHomeserver(
+        serverKind,
+        join(directory, "config"),
+        logPath,
+        serverKind === "synapse"
+          ? { serverName: "deadlock.localhost", port: 18008, dataDir: join(directory, "data") }
+          : {}
+      );
+      // Mirror desktop-headless-local-qa.mjs calling spawnSync("cargo", ...):
+      // while this synchronous child runs, the parent Node event loop cannot
+      // drain piped stdout/stderr from the homeserver child.
+      const blocker = spawnSync(
+        process.execPath,
+        [
+          "-e",
+          `const { existsSync } = require("node:fs");
+const deadline = Date.now() + 3000;
+while (!existsSync(${JSON.stringify(donePath)})) {
+  if (Date.now() >= deadline) process.exit(1);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+}`
+        ],
+        { encoding: "utf8", timeout: 5000 }
+      );
+      assert.equal(
+        blocker.status,
+        0,
+        `${serverKind} homeserver deadlocked on stdout/stderr while spawnSync blocked the Node event loop`
+      );
+      if (child.exitCode === null) {
+        await once(child, "exit");
+      }
+      assert.equal(child.exitCode, 0);
+      const logged = readFileSync(logPath, "utf8");
+      assert.ok(
+        logged.length >= chunkBytes * 2,
+        `expected at least ${chunkBytes * 2} logged bytes, got ${logged.length}`
+      );
+      assert.ok(logged.includes("S".repeat(64)), "expected stdout output in homeserver log");
+      assert.ok(logged.includes("E".repeat(64)), "expected stderr output in homeserver log");
+    } finally {
+      if (child && child.exitCode === null) {
+        child.kill("SIGKILL");
+        await once(child, "exit");
+      }
+      process.env.PATH = previousPath;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+}
