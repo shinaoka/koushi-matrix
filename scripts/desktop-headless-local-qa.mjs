@@ -29,6 +29,7 @@ import {
 } from "./lib/local-homeserver-qa.mjs";
 import {
   coreRequiredScenarios,
+  headlessStageTimeoutMs,
   registeredScenarios,
   sdkSkippedScenarios
 } from "./lib/headless-qa-lanes.mjs";
@@ -95,7 +96,8 @@ const checks = [
 
 const args = new Set(process.argv.slice(2));
 const serverOption = optionValue("--server") ?? "both";
-const timeoutMs = Number(optionValue("--timeout-ms") ?? "90000");
+const timeoutOverride = optionValue("--timeout-ms");
+const timeoutMs = headlessStageTimeoutMs("startup", timeoutOverride);
 const scenarioOption = optionValue("--scenario") ?? "all";
 const cargoProfileOption = optionValue("--cargo-profile") ?? "dev";
 const fixtureRunOption = optionValue("--fixture-run");
@@ -486,7 +488,7 @@ function runCoreHeadlessQa({
       encoding: "utf8",
       env,
       maxBuffer: 10 * 1024 * 1024,
-      timeout: timeoutMs
+      timeout: headlessStageTimeoutMs("core", timeoutOverride)
     }
   );
   let failedCoordinate;
@@ -723,6 +725,7 @@ function printUsage() {
   console.log("  --server=synapse  Runs local Synapse in Docker.");
   console.log("  --core  Also run the headless-core-qa binary (Phase 2+ core runtime QA).");
   console.log("  --cargo-profile  Cargo profile for headless QA binaries: dev, ci, or release.");
+  console.log("  --timeout-ms  Override each stage's budget: default 90000 for startup/SDK, 240000 for Core (including cargo compilation).");
   console.log("  --fixture-run  Replay a saved local Synapse fixture by copying its data dir.");
   console.log(
     "  --e2ee-recipient-second-device  Require encrypted sends to decrypt on the recipient's second verified device."
