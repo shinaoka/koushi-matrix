@@ -60,7 +60,7 @@
   "devDependencies": {
     "@playwright/test": "^1.60.0",
     "@puppeteer/browsers": "file:./puppeteer-browsers-2.13.3.tgz",
-    "@tauri-apps/cli": "^2.13.0",
+    "@tauri-apps/cli": "^2.13.1",
     "@testing-library/react": "^16.3.2",
     "@types/node": "^25.9.2",
     "@types/react": "^19.2.17",
