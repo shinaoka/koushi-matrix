@@ -348,6 +348,12 @@ pub(super) enum TimelineActorMessage {
         operation: u64,
         actor_generation: u64,
     },
+    DecryptRetryNetworkFinished {
+        operation: u64,
+        actor_generation: u64,
+        request_id: Option<RequestId>,
+        outcome: super::room_key_recovery::DecryptRetryNetworkOutcome,
+    },
     RetrySend {
         request_id: RequestId,
         transaction_id: String,
@@ -1164,6 +1170,7 @@ pub(super) struct TimelineActor {
     /// It deliberately does not affect repair admission or actor lifecycle.
     pub(super) foreground_gap_demand_active: bool,
     pub(super) decrypt_retry: DecryptRetryController,
+    pub(super) decrypt_retry_network_task: Option<executor::JoinHandle<()>>,
     pub(super) decrypt_retry_timeout_task: Option<executor::JoinHandle<()>>,
     /// Standard-only room-key recovery operations (issue #478), keyed by the
     /// Megolm session id internally (never exported).
@@ -1206,6 +1213,7 @@ impl TimelineActor {
             self.pagination_task.take().map(|active| active.task),
             self.gap_work_task.take(),
             self.gap_relay_settlement_task.take(),
+            self.decrypt_retry_network_task.take(),
             self.decrypt_retry_timeout_task.take(),
             self.media_browser
                 .take()
@@ -2614,6 +2622,7 @@ impl TimelineActor {
             last_gap_repair_evaluation_diagnostic: None,
             foreground_gap_demand_active: false,
             decrypt_retry: DecryptRetryController::default(),
+            decrypt_retry_network_task: None,
             decrypt_retry_timeout_task: None,
             room_key_recovery: Default::default(),
             next_session_alias: 0,
@@ -3444,6 +3453,19 @@ impl TimelineActor {
                 {
                     self.settle_decrypt_retry(operation, DecryptRetrySettledResult::Timeout);
                 }
+            }
+            TimelineActorMessage::DecryptRetryNetworkFinished {
+                operation,
+                actor_generation,
+                request_id,
+                outcome,
+            } => {
+                self.handle_decrypt_retry_network_finished(
+                    operation,
+                    actor_generation,
+                    request_id,
+                    outcome,
+                );
             }
             TimelineActorMessage::RetrySend {
                 request_id,

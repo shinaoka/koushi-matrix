@@ -7,9 +7,10 @@ use std::time::Duration;
 use koushi_protocol::{
     command::KeyRequestOrigin,
     event::{
-        CoreEvent, RoomEvent, RoomKeyRequestStage, TimelineDiff, TimelineEvent, TimelineItem,
-        TimelineItemId,
+        CoreEvent, RoomEvent, RoomKeyRequestStage, RoomKeyRequestWithheldCode, TimelineDiff,
+        TimelineEvent, TimelineItem, TimelineItemId,
     },
+    failure::{CoreFailure, TimelineFailureKind},
     ids::{AccountKey, TimelineKey},
 };
 use koushi_sdk::MatrixClientSession;
@@ -394,5 +395,138 @@ async fn held_request_room_key_publishes_pending_items_and_diffs() {
         .await;
 
     drop(held);
+    fixture.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn held_request_room_key_http_failure_settles_with_sdk_error_and_send_failed() {
+    let mut fixture = RequestRoomKeyFixture::new().await;
+    let mut held = HeldHttp::response(
+        &fixture.server,
+        "PUT",
+        "/sendToDevice/m\\.room_key_request/",
+        serde_json::json!({ "errcode": "M_FORBIDDEN", "error": "Synthetic refusal" }),
+        403,
+    )
+    .await;
+
+    assert!(
+        fixture
+            .actor()
+            .send(TimelineActorMessage::RequestRoomKey {
+                request_id: Some(fake_rid(11)),
+                event_id: UTD_EVENT_ID.to_owned(),
+                origin: KeyRequestOrigin::User,
+            })
+            .await
+    );
+    held.wait().await;
+    drop(held);
+
+    let mut saw_send_failed = false;
+    let mut saw_operation_failed = false;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !(saw_send_failed && saw_operation_failed) {
+            match fixture.events.recv().await.expect("event stream open") {
+                CoreEvent::Room(RoomEvent::RoomKeyRequestStateChanged {
+                    event_id,
+                    stage: RoomKeyRequestStage::SendFailed,
+                    ..
+                }) if event_id == UTD_EVENT_ID => saw_send_failed = true,
+                CoreEvent::OperationFailed {
+                    request_id,
+                    failure:
+                        CoreFailure::TimelineOperationFailed {
+                            kind: TimelineFailureKind::Sdk,
+                        },
+                } if request_id == fake_rid(11) => saw_operation_failed = true,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("released HTTP failure must settle SendFailed and OperationFailed");
+
+    fixture.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn held_request_room_key_withheld_settles_early_and_ignores_late_failure() {
+    let mut fixture = RequestRoomKeyFixture::new().await;
+    let mut held = HeldHttp::response(
+        &fixture.server,
+        "PUT",
+        "/sendToDevice/m\\.room_key_request/",
+        serde_json::json!({ "errcode": "M_FORBIDDEN", "error": "Synthetic late refusal" }),
+        403,
+    )
+    .await;
+
+    assert!(
+        fixture
+            .actor()
+            .send(TimelineActorMessage::RequestRoomKey {
+                request_id: Some(fake_rid(12)),
+                event_id: UTD_EVENT_ID.to_owned(),
+                origin: KeyRequestOrigin::User,
+            })
+            .await
+    );
+    held.wait().await;
+
+    // While HTTP is still held, a to-device withheld observation settles immediately.
+    assert!(
+        fixture
+            .actor()
+            .send(TimelineActorMessage::RoomKeyWithheldObserved {
+                room_id: fixture.key.room_id().to_owned(),
+                session_id: UTD_SESSION_ID.to_owned(),
+                code: "unverified",
+            })
+            .await
+    );
+    fixture
+        .wait_for(LIVENESS, "early_withheld_settlement", |event| {
+            matches!(
+                event,
+                CoreEvent::Room(RoomEvent::RoomKeyRequestStateChanged {
+                    event_id,
+                    stage: RoomKeyRequestStage::Withheld,
+                    withheld_code: Some(RoomKeyRequestWithheldCode::Unverified),
+                    ..
+                }) if event_id == UTD_EVENT_ID
+            )
+        })
+        .await;
+
+    // Releasing the failing HTTP response afterwards must not regress Withheld or fail.
+    drop(held);
+    let (barrier_tx, barrier_rx) = oneshot::channel();
+    assert!(
+        fixture
+            .actor()
+            .send(TimelineActorMessage::Barrier(barrier_tx))
+            .await
+    );
+    tokio::time::timeout(LIVENESS, barrier_rx)
+        .await
+        .expect("barrier completes")
+        .unwrap();
+    while let Ok(event) = fixture.events.try_recv() {
+        assert!(
+            !matches!(
+                event,
+                CoreEvent::Room(RoomEvent::RoomKeyRequestStateChanged {
+                    stage: RoomKeyRequestStage::SendFailed,
+                    ..
+                })
+            ) && !matches!(
+                event,
+                CoreEvent::OperationFailed { request_id, .. } if request_id == fake_rid(12)
+            ),
+            "late HTTP failure after early withheld settlement must be ignored: {event:?}"
+        );
+    }
+
     fixture.stop().await;
 }
