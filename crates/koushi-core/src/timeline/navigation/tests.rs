@@ -2045,7 +2045,17 @@ async fn resumed_gap_demand_inspects_without_visible_gaps() {
             ),
         )
         .await;
-    server.mock_get_members().ok(vec![]).mount().await;
+    server
+        .mock_get_members()
+        .ok(vec![factory.member(User::Alice).into_raw()])
+        .expect(1)
+        .mount()
+        .await;
+    // Pre-sync members with Alice's profile before building the timeline so the
+    // actor's auxiliary `timeline.fetch_members()` task sees Ready sender
+    // profiles and already-synced members instead of racing a background diff
+    // (and extra Automatic gap inspection) against the hold-release assertions.
+    room.sync_members().await.expect("sync room members");
 
     let timeline = Arc::new(
         koushi_timeline_builder(
@@ -2141,7 +2151,11 @@ async fn resumed_gap_demand_inspects_without_visible_gaps() {
     // Pause time after mock-server HTTP sync completes so manager/actor hold
     // transitions run under paused Tokio time without timing out reqwest.
     tokio::time::pause();
-    let _ = take_inspection_started(&mut action_rx);
+    assert_eq!(
+        take_inspection_started(&mut action_rx),
+        0,
+        "pre-synced startup must not start an unsolicited gap inspection"
+    );
     let diagnostic_start = koushi_diagnostics::test_support::detail_cursor();
 
     // Plain selection with no visible gaps begins demand without inspecting.
