@@ -2037,15 +2037,35 @@ async fn resumed_gap_demand_inspects_without_visible_gaps() {
     server
         .sync_room(
             &client,
-            JoinedRoomBuilder::new(room_id).add_timeline_event(
-                factory
-                    .text_msg("latest")
-                    .event_id(matrix_sdk::ruma::event_id!("$latest:example.org"))
-                    .into_raw_sync(),
-            ),
+            JoinedRoomBuilder::new(room_id)
+                .add_state_event(
+                    factory
+                        .member(User::Alice)
+                        .membership(matrix_sdk::ruma::events::room::member::MembershipState::Join),
+                )
+                .add_timeline_event(
+                    factory
+                        .text_msg("latest")
+                        .event_id(matrix_sdk::ruma::event_id!("$latest:example.org"))
+                        .into_raw_sync(),
+                ),
         )
         .await;
-    server.mock_get_members().ok(vec![]).mount().await;
+    server
+        .mock_get_members()
+        .ok(vec![
+            factory
+                .member(User::Alice)
+                .membership(matrix_sdk::ruma::events::room::member::MembershipState::Join)
+                .into_raw(),
+        ])
+        .mount()
+        .await;
+    // Complete member sync and seed the sender profile before spawning the
+    // actor so its background `timeline.fetch_members()` task does not emit
+    // async profile-update diffs that wake an extra `cache_gap` inspection
+    // during the hold/resume assertions below.
+    room.sync_members().await.expect("sync room members");
 
     let timeline = Arc::new(
         koushi_timeline_builder(
