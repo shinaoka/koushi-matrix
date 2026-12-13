@@ -395,6 +395,54 @@ pub(crate) fn handle_select_space_without_room(
     select_space(state, Some(space_id), SpaceRoomChoice::NoRoom)
 }
 
+/// #1850/#1879: put back the room-list filter and per-Space selection memory
+/// displaced by a cancelled event navigation. When the room list is live
+/// (authoritative), restored memory is pruned against the current Spaces and
+/// rooms so a room or Space that departed while the navigation was pending is
+/// not resurrected.
+pub(crate) fn handle_restore_prior_navigation_snapshot(
+    state: &mut AppState,
+    active_filter: RoomListFilter,
+    last_selection_by_space_id: std::collections::BTreeMap<
+        String,
+        crate::state::SpaceNavigationSelection,
+    >,
+    last_room_by_space_id: std::collections::BTreeMap<String, String>,
+) -> Vec<AppEffect> {
+    if !is_session_ready(state) {
+        return Vec::new();
+    }
+
+    let previous_filter = state.room_list.active_filter;
+    let previous_selections = state.navigation.last_selection_by_space_id.clone();
+    let previous_legacy = state.navigation.last_room_by_space_id.clone();
+
+    state.navigation.last_selection_by_space_id = last_selection_by_space_id;
+    state.navigation.last_room_by_space_id = last_room_by_space_id;
+    let live = matches!(
+        state.room_list.readiness,
+        RoomListReadiness::Ready {
+            source: RoomListSource::Live,
+            ..
+        }
+    );
+    super::retain_navigation_room_memory(state, live);
+    state.room_list.active_filter = active_filter;
+
+    let filter_changed = state.room_list.active_filter != previous_filter;
+    let memory_changed = state.navigation.last_selection_by_space_id != previous_selections
+        || state.navigation.last_room_by_space_id != previous_legacy;
+    if !filter_changed && !memory_changed {
+        return Vec::new();
+    }
+    if filter_changed {
+        recompute_room_list_projection(state);
+        vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
+    } else {
+        Vec::new()
+    }
+}
+
 fn select_space(
     state: &mut AppState,
     space_id: Option<String>,
