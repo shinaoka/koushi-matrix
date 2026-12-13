@@ -1258,7 +1258,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         let proxy = media_proxy.as_ref().expect("media stage uses media proxy");
         run_media_stage(&mut conn_a, &mut conn_b, &key_a, &key_b, proxy).await?;
         let recovery_secret = bootstrap_recovery_secret_a.as_ref().ok_or_else(|| {
-            "media gallery history: primary recovery secret unavailable".to_owned()
+            "media gallery history recovery secret: primary recovery secret unavailable".to_owned()
         })?;
         super::scenario_media_gallery_history::run_media_gallery_history_stage(
             &config,
