@@ -474,6 +474,13 @@ async fn wait_until(wait: Wait, mut condition: impl FnMut() -> bool) -> bool {
 
 /// Binds port 0 for the debugging port: the OS hands out an ephemeral port from
 /// 49152 upwards, and the listener is dropped so Element can take it.
+///
+/// Residual risk (#1879 P1): the port is unowned between dropping this listener
+/// and Chromium binding it. `webapp_target` restricts targets to the Element
+/// webapp URL, `check_endpoint` restricts the WebSocket to loopback on this
+/// exact port, and `export_from_devtools` evaluates
+/// `mxMatrixClientPeg.get().getUserId()` before exporting and fails closed on
+/// a missing `mxMatrixClientPeg` or mismatched account.
 async fn free_port() -> Option<u16> {
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
@@ -483,23 +490,49 @@ async fn free_port() -> Option<u16> {
 
 pub(super) async fn export_from_devtools(
     port: u16,
-    _expected_user_id: &str,
+    expected_user_id: &str,
     timeout: Duration,
 ) -> Result<Vec<Value>, ElementDesktopError> {
     let deadline = Instant::now() + timeout;
     let url = webapp_socket_url(port, deadline).await?;
     let mut socket = connect(check_endpoint(&url, port)?, deadline).await?;
+    let mut next_id = 1_u64;
+
+    // #1879 P0-3 & P1: read Element's signed-in account in the same CDP session
+    // before reading any keys. A missing `mxMatrixClientPeg` or signed-out
+    // Element fails closed as `ExportUnavailable`; a different account fails as
+    // `AccountMismatch`, and `exportRoomKeys()` is never evaluated.
+    let element_user_id =
+        evaluate_string(&mut socket, next_id, USER_ID_EXPRESSION, deadline).await?;
+    next_id += 1;
+    match check_account_match(element_user_id.as_deref(), expected_user_id) {
+        AccountMatch::Matched => {}
+        AccountMatch::Mismatch => return Err(ElementDesktopError::AccountMismatch),
+        AccountMatch::Unavailable => return Err(ElementDesktopError::ExportUnavailable),
+    }
+
     for expression in EXPRESSIONS {
-        let request = evaluate_request(expression);
-        socket
-            .send(request)
-            .await
-            .map_err(|_| ElementDesktopError::ExportUnavailable)?;
-        if let Some(keys) = parse_keys(reply(&mut socket, deadline).await?) {
+        let raw = evaluate_string(&mut socket, next_id, expression, deadline).await?;
+        next_id += 1;
+        if let Some(keys) = parse_keys(raw) {
             return Ok(keys);
         }
     }
     Err(ElementDesktopError::ExportUnavailable)
+}
+
+async fn evaluate_string(
+    socket: &mut Socket,
+    id: u64,
+    expression: &str,
+    deadline: Instant,
+) -> Result<Option<String>, ElementDesktopError> {
+    let request = evaluate_request(id, expression);
+    socket
+        .send(request)
+        .await
+        .map_err(|_| ElementDesktopError::ExportUnavailable)?;
+    reply(socket, id, deadline).await
 }
 
 /// The target URL comes from Element's own HTTP surface, so only the loopback
@@ -533,9 +566,9 @@ async fn connect(url: &str, deadline: Instant) -> Result<Socket, ElementDesktopE
         .map_err(|_| ElementDesktopError::ExportUnavailable)
 }
 
-fn evaluate_request(expression: &str) -> Message {
+fn evaluate_request(id: u64, expression: &str) -> Message {
     let request = serde_json::json!({
-        "id": 1,
+        "id": id,
         "method": "Runtime.evaluate",
         "params": {
             "expression": expression,
@@ -547,9 +580,10 @@ fn evaluate_request(expression: &str) -> Message {
 }
 
 /// Reads frames until the response to our own request: CDP events on the same
-/// socket carry no `id`.
+/// socket carry no `id`, and responses to earlier requests carry a different `id`.
 async fn reply(
     socket: &mut Socket,
+    id: u64,
     deadline: Instant,
 ) -> Result<Option<String>, ElementDesktopError> {
     loop {
@@ -566,7 +600,7 @@ async fn reply(
         let Ok(message) = serde_json::from_str::<Value>(&frame) else {
             continue;
         };
-        if message.get("id").and_then(Value::as_u64) != Some(1) {
+        if message.get("id").and_then(Value::as_u64) != Some(id) {
             continue;
         }
         let Some(result) = message.get("result") else {

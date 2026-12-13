@@ -114,16 +114,22 @@ fn ready_session_user_id_only_accepts_a_ready_session_with_a_user_id() {
     let signed_out = koushi_state::AppState::default();
     assert!(ready_session_user_id(&signed_out).is_err());
 
-    let mut locked = koushi_state::AppState::default();
-    locked.session = koushi_state::SessionState::Locked(session("@alice:example.invalid"));
+    let locked = koushi_state::AppState {
+        session: koushi_state::SessionState::Locked(session("@alice:example.invalid")),
+        ..Default::default()
+    };
     assert!(ready_session_user_id(&locked).is_err());
 
-    let mut blank_ready = koushi_state::AppState::default();
-    blank_ready.session = koushi_state::SessionState::Ready(session("   "));
+    let blank_ready = koushi_state::AppState {
+        session: koushi_state::SessionState::Ready(session("   ")),
+        ..Default::default()
+    };
     assert!(ready_session_user_id(&blank_ready).is_err());
 
-    let mut ready = koushi_state::AppState::default();
-    ready.session = koushi_state::SessionState::Ready(session("@alice:example.invalid"));
+    let ready = koushi_state::AppState {
+        session: koushi_state::SessionState::Ready(session("@alice:example.invalid")),
+        ..Default::default()
+    };
     assert_eq!(
         ready_session_user_id(&ready).expect("ready user id"),
         "@alice:example.invalid"
