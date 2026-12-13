@@ -682,9 +682,12 @@ jobs:
     needs: [prepare, publish-release]
     if: needs.prepare.outputs.prerelease != 'true'
     permissions:
-      contents: read
+      contents: write
+      issues: write
       pages: write
       id-token: write
+      pull-requests: write
     uses: ./.github/workflows/site.yml
     with:
       tag: ${{ needs.prepare.outputs.tag }}
+      sync_readme: true

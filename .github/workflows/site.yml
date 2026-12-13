@@ -16,6 +16,11 @@ on:
         description: "Stable release tag that was just published"
         required: true
         type: string
+      sync_readme:
+        description: "Whether to regenerate and sync the README screenshot"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: pages
@@ -31,9 +36,15 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
     container:
       image: mcr.microsoft.com/playwright:v1.60.0-noble
       options: --user 0:0
+    outputs:
+      app_ref: ${{ steps.refs.outputs.app_ref }}
+      readme_status: ${{ steps.readme.outputs.status }}
+      readme_sha256: ${{ steps.readme.outputs.sha256 }}
     steps:
       - name: Check out site sources (main)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -79,14 +90,99 @@ jobs:
             exit 1
           fi
 
-      - name: Prepare CJK fonts
-        run: bash site/prepare-screenshot-fonts.sh
-
-      - name: Generate screenshots
+      - name: Install desktop dependencies
         run: |
           npm --prefix app/apps/desktop ci
           node -e 'const p=require("./app/apps/desktop/node_modules/@playwright/test/package.json"); if (p.version !== "1.60.0") throw new Error(`Unexpected @playwright/test ${p.version}`);'
-          npm --prefix app/apps/desktop run site:screenshots
+
+      - name: Generate README screenshot
+        id: readme
+        if: inputs.sync_readme == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_REF: ${{ steps.refs.outputs.app_ref }}
+        run: |
+          spec="app/apps/desktop/e2e-docs/readme-screenshot.spec.ts"
+          generated="app/assets/screenshots/koushi-main.png"
+          checked_in="assets/screenshots/koushi-main.png"
+
+          skip_sync() {
+            echo "$1"
+            echo "status=skipped" >> "$GITHUB_OUTPUT"
+            echo "sha256=" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          if [ ! -f "$spec" ] || [ ! -r "$spec" ]; then
+            skip_sync "README screenshot spec is missing or unreadable ($spec); skipping README screenshot sync."
+          fi
+
+          # Never open a revert PR from an older release tag (for example on a rerun).
+          if latest_json="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" 2>/dev/null)"; then
+            latest_tag="$(printf '%s' "$latest_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).tag_name||"")}catch{console.log("")}})')"
+            if printf '%s' "$latest_tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' && \
+               printf '%s' "$APP_REF" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+              is_older="$(node -e '
+                const parse = (t) => t.slice(1).split(".").map(Number);
+                const a = parse(process.argv[1]);
+                const b = parse(process.argv[2]);
+                for (let i = 0; i < 3; i++) {
+                  if (a[i] !== b[i]) { console.log(a[i] < b[i] ? "true" : "false"); process.exit(0); }
+                }
+                console.log("false");
+              ' "$APP_REF" "$latest_tag")"
+              if [ "$is_older" = "true" ]; then
+                skip_sync "Skipping README screenshot sync: $APP_REF is older than latest stable release $latest_tag."
+              fi
+            fi
+          else
+            skip_sync "Skipping README screenshot sync: could not verify latest stable release tag."
+          fi
+
+          # Never overwrite a newer README screenshot already committed on main.
+          if commits_json="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/commits?sha=main&path=assets/screenshots/koushi-main.png&per_page=1" 2>/dev/null)"; then
+            latest_png_sha="$(printf '%s' "$commits_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const a=JSON.parse(s);console.log((a[0]&&a[0].sha)||"")}catch{console.log("")}})')"
+            if [ -n "$latest_png_sha" ]; then
+              if compare_json="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+                "https://api.github.com/repos/$GITHUB_REPOSITORY/compare/${latest_png_sha}...${APP_REF}" 2>/dev/null)"; then
+                compare_status="$(printf '%s' "$compare_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).status||"")}catch{console.log("")}})')"
+                if [ "$compare_status" != "ahead" ] && [ "$compare_status" != "identical" ]; then
+                  skip_sync "Skipping README screenshot sync: $APP_REF is $compare_status relative to main's latest screenshot commit $latest_png_sha."
+                fi
+              else
+                skip_sync "Skipping README screenshot sync: could not compare $APP_REF against $latest_png_sha."
+              fi
+            fi
+          else
+            skip_sync "Skipping README screenshot sync: could not query main screenshot history."
+          fi
+
+          npm --prefix app/apps/desktop run docs:screenshot
+          test -s "$generated"
+          sha256="$(sha256sum "$generated" | awk '{print $1}')"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+          if [ -f "$checked_in" ] && cmp -s "$generated" "$checked_in"; then
+            echo "status=unchanged" >> "$GITHUB_OUTPUT"
+          else
+            echo "status=changed" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload updated README screenshot
+        if: steps.readme.outputs.status == 'changed'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: readme-screenshot
+          path: app/assets/screenshots/koushi-main.png
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Prepare CJK fonts
+        run: bash site/prepare-screenshot-fonts.sh
+
+      - name: Generate website screenshots
+        run: npm --prefix app/apps/desktop run site:screenshots
 
       - name: Build site
         env:
@@ -112,3 +208,221 @@ jobs:
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  sync-readme-pr:
+    name: Sync README screenshot PR
+    needs: build
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      inputs.sync_readme == true &&
+      (needs.build.outputs.readme_status == 'changed' || needs.build.outputs.readme_status == 'unchanged')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      APP_REF: ${{ needs.build.outputs.app_ref }}
+      README_STATUS: ${{ needs.build.outputs.readme_status }}
+      README_SHA256: ${{ needs.build.outputs.readme_sha256 }}
+      TARGET_BRANCH: automation/refresh-readme-screenshot
+    steps:
+      - name: Check out main when an update is needed
+        if: needs.build.outputs.readme_status == 'changed'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Download updated README screenshot
+        if: needs.build.outputs.readme_status == 'changed'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: readme-screenshot
+          path: assets/screenshots
+
+      - name: Create, update, or close README screenshot PR
+        run: |
+          ISSUE_MARKER="<!-- koushi-readme-screenshot-sync -->"
+
+          open_pr_json="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$TARGET_BRANCH" --state open --json number,title,body \
+            | jq -c '.[0] // empty')"
+          open_pr=""
+          open_pr_title=""
+          open_pr_body=""
+          if [ -n "$open_pr_json" ]; then
+            open_pr="$(printf '%s' "$open_pr_json" | jq -r '.number // empty')"
+            open_pr_title="$(printf '%s' "$open_pr_json" | jq -r '.title // empty')"
+            open_pr_body="$(printf '%s' "$open_pr_json" | jq -r '.body // empty' | tr -d '\r')"
+          fi
+
+          open_issue_json="$(gh issue list --repo "$GITHUB_REPOSITORY" --label documentation --state open --limit 100 --json number,title,body \
+            | jq -c --arg marker "$ISSUE_MARKER" '[.[] | select((.body // "") | contains($marker))][0] // empty')"
+          open_issue=""
+          open_issue_title=""
+          open_issue_body=""
+          if [ -n "$open_issue_json" ]; then
+            open_issue="$(printf '%s' "$open_issue_json" | jq -r '.number // empty')"
+            open_issue_title="$(printf '%s' "$open_issue_json" | jq -r '.title // empty')"
+            open_issue_body="$(printf '%s' "$open_issue_json" | jq -r '.body // empty' | tr -d '\r')"
+          fi
+
+          close_tracking_issue() {
+            local comment="$1"
+            if [ -n "$open_issue" ]; then
+              gh issue close "$open_issue" --repo "$GITHUB_REPOSITORY" --comment "$comment"
+              open_issue=""
+            fi
+          }
+
+          cleanup_matching_main() {
+            local reason="$1"
+            if [ -n "$open_pr" ]; then
+              gh pr close "$open_pr" --repo "$GITHUB_REPOSITORY" --delete-branch --comment "$reason"
+            elif gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$TARGET_BRANCH" >/dev/null 2>&1; then
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$TARGET_BRANCH"
+            fi
+            close_tracking_issue "$reason"
+          }
+
+          if [ "$README_STATUS" = "unchanged" ]; then
+            if [ -z "$README_SHA256" ]; then
+              echo "Missing README_SHA256 for unchanged status; skipping without modifying open PRs."
+              exit 0
+            fi
+            cleanup_matching_main "Closing: \`assets/screenshots/koushi-main.png\` on \`main\` already matches \`$APP_REF\` (\`$README_SHA256\`)."
+            exit 0
+          fi
+
+          if [ "$README_STATUS" != "changed" ] || [ -z "$README_SHA256" ]; then
+            echo "README screenshot sync skipped (status='${README_STATUS}'); leaving any open PR untouched."
+            exit 0
+          fi
+
+          # Guard against main catching up between build and sync-readme-pr.
+          if [ -z "$(git status --porcelain -- assets/screenshots/koushi-main.png)" ]; then
+            echo "main already matches $APP_REF ($README_SHA256); skipping commit."
+            cleanup_matching_main "Closing: \`assets/screenshots/koushi-main.png\` on \`main\` already matches \`$APP_REF\` (\`$README_SHA256\`)."
+            exit 0
+          fi
+
+          pr_title="docs: refresh README screenshot for $APP_REF"
+          pr_body="$(cat <<EOF
+          ## Change
+
+          Regenerates \`assets/screenshots/koushi-main.png\` from \`${APP_REF}\` inside the \`Publish website\` workflow so the README screenshot stays aligned with the latest stable release.
+
+          ## Validation
+
+          - \`npm --prefix app/apps/desktop run docs:screenshot\` (passed in \`mcr.microsoft.com/playwright:v1.60.0-noble\`; SHA-256: \`${README_SHA256}\`)
+
+          > [!NOTE]
+          > Pull requests opened with \`GITHUB_TOKEN\` do not trigger \`on: pull_request\` CI workflows automatically. Close and reopen this PR (or push a commit) if required checks need to run.
+          EOF
+          )"
+
+          needs_push="true"
+          if git fetch --depth=1 origin "$TARGET_BRANCH" 2>/dev/null; then
+            if git cat-file -e "FETCH_HEAD:assets/screenshots/koushi-main.png" 2>/dev/null; then
+              existing_sha256="$(git show "FETCH_HEAD:assets/screenshots/koushi-main.png" | sha256sum | awk '{print $1}')"
+              if [ "$existing_sha256" = "$README_SHA256" ]; then
+                needs_push="false"
+                echo "Branch $TARGET_BRANCH already holds matching screenshot $README_SHA256."
+              fi
+            fi
+          fi
+
+          if [ "$needs_push" = "true" ]; then
+            git checkout -B "$TARGET_BRANCH"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add assets/screenshots/koushi-main.png
+            if git diff --cached --quiet -- assets/screenshots/koushi-main.png; then
+              echo "No staged screenshot diff after add; skipping commit."
+              cleanup_matching_main "Closing: \`assets/screenshots/koushi-main.png\` on \`main\` already matches \`$APP_REF\` (\`$README_SHA256\`)."
+              exit 0
+            fi
+            git commit -m "$pr_title"
+            git push --force origin "$TARGET_BRANCH"
+          fi
+
+          if [ -n "$open_pr" ]; then
+            if [ "$open_pr_title" != "$pr_title" ] || [ "$open_pr_body" != "$pr_body" ]; then
+              gh pr edit "$open_pr" \
+                --repo "$GITHUB_REPOSITORY" \
+                --title "$pr_title" \
+                --body "$pr_body"
+            else
+              echo "PR #$open_pr title and body are already up to date."
+            fi
+            close_tracking_issue "Closing: PR #$open_pr tracks the README screenshot refresh for \`$APP_REF\`."
+            exit 0
+          fi
+
+          pr_create_out=""
+          if pr_create_out="$(gh pr create \
+            --repo "$GITHUB_REPOSITORY" \
+            --base main \
+            --head "$TARGET_BRANCH" \
+            --title "$pr_title" \
+            --body "$pr_body" 2>&1)"; then
+            echo "$pr_create_out"
+            close_tracking_issue "Closing: opened PR for \`$APP_REF\` ($pr_create_out)."
+            exit 0
+          fi
+
+          if printf '%s' "$pr_create_out" | grep -Eiq 'not permitted to create or approve pull requests|HTTP 403|Resource not accessible by integration'; then
+            compare_url="https://github.com/${GITHUB_REPOSITORY}/compare/main...${TARGET_BRANCH}?expand=1"
+            issue_body="$(cat <<EOF
+          ${ISSUE_MARKER}
+
+          ## Change
+
+          \`Publish website\` regenerated \`assets/screenshots/koushi-main.png\` from \`${APP_REF}\` (SHA-256: \`${README_SHA256}\`) and pushed branch \`${TARGET_BRANCH}\`, but \`GITHUB_TOKEN\` cannot open pull requests because this repository has \`can_approve_pull_request_reviews=false\`.
+
+          ## Next step
+
+          - Open the PR in the browser: ${compare_url}
+          - Or from the CLI:
+
+          \`\`\`bash
+          gh pr create --repo ${GITHUB_REPOSITORY} --base main --head ${TARGET_BRANCH} --title "${pr_title}"
+          \`\`\`
+
+          Once that PR is opened, subsequent \`Publish website\` runs will update it in place (including title/body) and close this issue automatically.
+          EOF
+          )"
+
+            if [ -n "$open_issue" ]; then
+              if [ "$open_issue_title" != "$pr_title" ] || [ "$open_issue_body" != "$issue_body" ]; then
+                gh issue edit "$open_issue" \
+                  --repo "$GITHUB_REPOSITORY" \
+                  --title "$pr_title" \
+                  --body "$issue_body"
+              else
+                echo "Tracking issue #$open_issue is already up to date."
+              fi
+            else
+              gh issue create \
+                --repo "$GITHUB_REPOSITORY" \
+                --label documentation \
+                --title "$pr_title" \
+                --body "$issue_body"
+            fi
+
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              {
+                echo "### README screenshot branch updated"
+                echo ""
+                echo "- Branch: \`${TARGET_BRANCH}\` (\`${APP_REF}\`, SHA-256: \`${README_SHA256}\`)"
+                echo "- Open pull request: ${compare_url}"
+                echo "- \`gh pr create\` is blocked by \`can_approve_pull_request_reviews=false\`, so a tracking issue was synced instead."
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 0
+          fi
+
+          echo "$pr_create_out" >&2
+          exit 1
