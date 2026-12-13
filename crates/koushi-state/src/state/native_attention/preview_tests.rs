@@ -70,6 +70,7 @@ fn banner_body(
         live_room_id,
         live_room_id,
         true,
+        None,
     )
     .state
     .notification
@@ -210,6 +211,7 @@ fn the_preview_is_one_bounded_line_and_never_printed() {
         Some(ROOM),
         Some(ROOM),
         true,
+        None,
     );
     assert!(!format!("{projection:?}").contains("private banner text"));
 }

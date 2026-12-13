@@ -86,6 +86,16 @@ Do not store post-login real-account screenshots: they can contain room names,
 Matrix IDs, message bodies, or attachment names. Rely on private-data-free QA
 window-title tokens instead.
 
+Failed headless QA runs never persist or upload raw child `stdout` or `stderr`
+because unvalidated failure output can carry local paths, Matrix identifiers,
+server text, or raw SDK errors (#2278). Instead,
+`scripts/lib/qa-output-artifacts.mjs` writes `${label}-stderr.log` with only
+the allow-listed closed-shape stall diagnostics, one machine-readable
+`error_class=<class> lane=<lane> stage=<stage>` line whose class comes from
+the closed set `timeout | crash | assertion | transport | unknown` (missing or
+unrecognized values map to `unknown`, never guessed from logs; #2336), and the
+validated failure coordinate.
+
 ## Headless core lane
 
 The primary functional gate. The binary and orchestration live in the

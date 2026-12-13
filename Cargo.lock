@@ -4107,6 +4107,7 @@ name = "matrix-sdk-search"
 version = "0.20.0"
 dependencies = [
  "aes",
+ "async-trait",
  "byteorder",
  "ctr",
  "hkdf 0.13.0",

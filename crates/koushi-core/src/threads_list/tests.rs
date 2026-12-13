@@ -1608,7 +1608,13 @@ fn sender_label_falls_back_to_the_matrix_account_name() {
     // member who never set a display name must not become "Unknown user".
     let profile = TimelineDetails::Ready(Profile::default());
     assert_eq!(
-        super::sender_label(&profile, "@builder-bot:example.invalid"),
+        super::sender_label(
+            &koushi_state::ProfileState::default(),
+            "!room:example.invalid",
+            &profile,
+            "@builder-bot:example.invalid",
+            None,
+        ),
         Some("builder-bot".to_owned())
     );
 }
@@ -1729,4 +1735,163 @@ fn stale_summaries_and_refreshes_keep_the_sdk_latest_reply() {
             "a stale aggregate refresh regressed the latest reply"
         );
     }
+}
+
+#[tokio::test]
+async fn threads_list_actor_resolves_sender_labels_from_profile_state() {
+    use koushi_protocol::event::{CoreEvent, ThreadsListEvent};
+    use koushi_protocol::ids::{RequestId, RuntimeConnectionId};
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{
+        AppAction, AppState, SessionAuthenticationMethod, SessionInfo, SessionState,
+        ThreadsListScope, UserProfile,
+    };
+    use matrix_sdk::ruma::room_id;
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use matrix_sdk_test::event_factory::EventFactory;
+    use tokio::sync::{broadcast, watch};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!room:example.invalid");
+    let alice = user_id!("@alice:example.invalid");
+    let bob = user_id!("@bob:example.invalid");
+    let root_id = event_id!("$root:example.invalid");
+    let reply_id = event_id!("$reply:example.invalid");
+
+    let reply_event = EventFactory::new()
+        .room(room_id)
+        .sender(bob)
+        .text_msg("Reply in thread")
+        .event_id(reply_id)
+        .into_raw_sync()
+        .cast_unchecked();
+    let thread_root = EventFactory::new()
+        .room(room_id)
+        .sender(alice)
+        .text_msg("Thread root")
+        .event_id(root_id)
+        .with_bundled_thread_summary(reply_event, 1, false)
+        .into_raw();
+
+    server
+        .mock_room_threads()
+        .ok(vec![thread_root], None)
+        .mock_once()
+        .mount()
+        .await;
+    let _room = server.sync_joined_room(&client, room_id).await;
+
+    let session = Arc::new(koushi_sdk::MatrixClientSession::from_client_for_testing(
+        client,
+        SessionInfo {
+            homeserver: server.uri(),
+            user_id: "@viewer:example.invalid".to_owned(),
+            device_id: "VIEWER".to_owned(),
+            authentication_method: SessionAuthenticationMethod::Password,
+        },
+    ));
+
+    let mut state = AppState {
+        session: SessionState::Ready(SessionInfo {
+            homeserver: server.uri(),
+            user_id: "@viewer:example.invalid".to_owned(),
+            device_id: "VIEWER".to_owned(),
+            authentication_method: SessionAuthenticationMethod::Password,
+        }),
+        ..AppState::default()
+    };
+    state
+        .profile
+        .local_aliases
+        .insert(alice.to_string(), "Alice Alias".to_owned());
+    state.profile.users.insert(
+        bob.to_string(),
+        UserProfile {
+            user_id: bob.to_string(),
+            display_name: Some("Bob Global".to_owned()),
+            display_label: "Bob Global".to_owned(),
+            original_display_label: "Bob Global".to_owned(),
+            mention_search_terms: Vec::new(),
+            avatar: None,
+        },
+    );
+    state
+        .profile
+        .room_users
+        .entry(room_id.to_string())
+        .or_default()
+        .insert(
+            bob.to_string(),
+            UserProfile {
+                user_id: bob.to_string(),
+                display_name: Some("Bob in Room".to_owned()),
+                display_label: "Bob in Room".to_owned(),
+                original_display_label: "Bob in Room".to_owned(),
+                mention_search_terms: Vec::new(),
+                avatar: None,
+            },
+        );
+    let (_snapshot_tx, snapshot_rx) = watch::channel(VersionedAppStateSnapshot {
+        generation: 1,
+        state,
+    });
+
+    let (action_tx, mut action_rx) = mpsc::channel(16);
+    let (event_tx, mut event_rx) = broadcast::channel(16);
+    let actor = super::ThreadsListActor::spawn(session, action_tx, event_tx, snapshot_rx);
+
+    let request_id = RequestId {
+        connection_id: RuntimeConnectionId(1),
+        sequence: 1,
+    };
+    assert!(
+        actor
+            .open(
+                request_id,
+                ThreadsListScope::Room {
+                    room_id: room_id.to_string(),
+                },
+                vec![room_id.to_string()],
+            )
+            .await
+    );
+
+    let actions = crate::executor::timeout(Duration::from_secs(10), action_rx.recv())
+        .await
+        .expect("timed out waiting for ThreadsListOpened action")
+        .expect("action channel closed");
+    let action_items = match actions.as_slice() {
+        [AppAction::ThreadsListOpened { items, .. }] => items,
+        other => panic!("expected ThreadsListOpened action, got {other:?}"),
+    };
+    assert_eq!(action_items.len(), 1);
+    assert_eq!(
+        action_items[0].root_sender_label.as_deref(),
+        Some("Alice Alias")
+    );
+    assert_eq!(
+        action_items[0].latest_sender_label.as_deref(),
+        Some("Bob in Room")
+    );
+
+    let event = crate::executor::timeout(Duration::from_secs(10), event_rx.recv())
+        .await
+        .expect("timed out waiting for ThreadsListEvent::Opened")
+        .expect("event channel closed");
+    let event_items = match event {
+        CoreEvent::ThreadsList(ThreadsListEvent::Opened { items, .. }) => items,
+        other => panic!("expected ThreadsListEvent::Opened, got {other:?}"),
+    };
+    assert_eq!(event_items.len(), 1);
+    assert_eq!(
+        event_items[0].root_sender_label.as_deref(),
+        Some("Alice Alias")
+    );
+    assert_eq!(
+        event_items[0].latest_sender_label.as_deref(),
+        Some("Bob in Room")
+    );
+
+    assert!(actor.shutdown().await);
 }

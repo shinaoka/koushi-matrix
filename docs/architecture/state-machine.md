@@ -1386,15 +1386,21 @@ presentation, ownership, or the waiter. Rust publishes every terminal or clear
 state before releasing its public waiter. The operation is transient and is not
 persisted with navigation preferences. A cancel from the pending banner
 (`CloseFocusedContext`) restores the selection the navigation displaced — the
-Space, the room, or a Space with no open room — and a prior Space that has since
-left the room list resolves to Home; the close completes only after that restore
-is published (#1848, #1850). A Space-without-a-room prior is
+Space, the room, or a Space with no open room — together with the prior
+`room_list.active_filter` and per-Space selection memory
+(`last_selection_by_space_id` / `last_room_by_space_id`), and a prior Space
+that has since left the room list resolves to Home; the close completes only
+after that restore is published (#1848, #1850). A Space-without-a-room prior is
 restored by one action that selects the Space and opens no room
-(`SelectSpaceWithoutRoom`), so the displaced navigation's room is never
-published half-restored. `SelectSpace` instead opens the Space's preferred
-optional room, and an unchanged Space keeps the room the navigation selected. A
-user Space or room selection supersedes the navigation and keeps the user's
-choice.
+(`SelectSpaceWithoutRoom`), batched with `RestorePriorNavigationSnapshot`, so
+neither the displaced navigation's room nor a switched filter or cancelled-room
+Space memory is ever published half-restored or persisted (when the room list
+is authoritative, restored memory is pruned against live Spaces and rooms).
+`SelectSpace` instead opens the Space's preferred optional room, and an
+unchanged Space keeps the room the navigation selected. A user Space or room
+selection supersedes the navigation and keeps the user's choice. A room-list
+filter chosen while the navigation is pending does not supersede it and
+survives cancel.
 
 While an event navigation is `Opening`, AppActor names its room in the retained
 navigation demand (`gap_repair_hold`), published when `NavigateToEvent` is

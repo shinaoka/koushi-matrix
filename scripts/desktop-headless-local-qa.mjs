@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import {
-  appendFileSync,
   cpSync,
   createWriteStream,
   existsSync,
@@ -42,6 +41,7 @@ import {
 } from "./lib/qa-token-contract.mjs";
 import {
   QaRunFailure,
+  formatErrorClassLine,
   writeFailedQaCoordinate,
   writeValidatedQaOutputFiles
 } from "./lib/qa-output-artifacts.mjs";
@@ -386,6 +386,23 @@ function runHeadlessQa({
         ])
     });
   } catch (error) {
+    if (error instanceof QaRunFailure) {
+      // #2336: record the closed-set error-class line for a failed SDK stage
+      // without writing unvalidated child output.
+      writeFileSync(
+        join(dirname(logPath), "sdk-stderr.log"),
+        `${formatErrorClassLine({
+          errorClass: error.reason === "timeout" ? "timeout" : undefined,
+          lane: "sdk",
+          stage: error.reason === "timeout" ? "timeout" : "sdk",
+          validate: (output) =>
+            assertQaOutputIsPrivate("headless SDK QA", output, [
+              ["passwordA", passwordA],
+              ["passwordB", passwordB]
+            ])
+        })}\n`
+      );
+    }
     throw qaRunFailure("headless SDK QA", serverKind, error);
   }
   appendQaOutput(logPath, result.stdout, result.stderr);
@@ -509,22 +526,37 @@ function runCoreHeadlessQa({
     });
   } catch (error) {
     if (error instanceof QaRunFailure && error.reason === "timeout") {
-      // #1191: the outer runner deadline killed the scenario before it could
-      // report its own stage. Record a validated, identifier-free coordinate so
-      // the lane can tell a stalled scenario from the outer deadline.
-      appendFileSync(
+      // #1191 / #2336: the outer runner deadline killed the scenario before it
+      // could report its own stage. Record the closed-set error-class line and
+      // a validated, identifier-free coordinate so the lane can tell a stalled
+      // scenario from the outer deadline.
+      const errorLine = formatErrorClassLine({
+        errorClass: "timeout",
+        lane: scenario === "all" ? "aggregate" : scenario,
+        stage: `timeout ${scenario}`,
+        validate: (output) =>
+          assertQaOutputIsPrivate("headless core QA", output, [
+            ["passwordA", passwordA],
+            ["passwordB", passwordB],
+            ["passwordC", passwordC]
+          ])
+      });
+      writeFileSync(
         join(dirname(logPath), `core-${qaLabel}-stderr.log`),
-        `Headless core QA failed: timeout ${scenario}: ${lastQaProgressToken(result.stdout)}\n`
+        `${errorLine}\nHeadless core QA failed: timeout ${scenario}: ${lastQaProgressToken(result.stdout)}\n`
       );
     } else if (error instanceof QaRunFailure && error.reason === "failed") {
-      // #2274: a non-zero exit used to leave no artifact, so the lane scraped
-      // no stage. Record only the validated coordinate — never the raw child
-      // output — with the stage and progress checkpoint the run reached.
+      // #2274 / #2336: a non-zero exit used to leave no artifact, so the lane
+      // scraped no stage. Record only the allow-listed diagnostics, the
+      // closed-set error-class line, and the validated coordinate — never the
+      // raw child output — with the stage and progress checkpoint the run
+      // reached.
       failedCoordinate =
         writeFailedQaCoordinate({
           directory: dirname(logPath),
           label: `core-${qaLabel}`,
           scenario,
+          lane: scenario === "all" ? "aggregate" : scenario,
           stdout: result.stdout,
           stderr: result.stderr,
           validate: (output) =>

@@ -12,19 +12,20 @@ use std::time::Duration;
 use futures_util::{StreamExt, future::join_all};
 use koushi_state::{
     AppAction, OperationFailureKind, ProfileState, ReplyQuoteState, ThreadRootAttention,
-    ThreadsListItem, ThreadsListScope, resolve_timeline_user_display_label,
+    ThreadsListItem, ThreadsListScope, genuine_sender_name_hint, resolve_sender_label,
 };
 use matrix_sdk::ruma::RoomId;
 use matrix_sdk_ui::timeline::thread_list_service::{
     ThreadListItem as SdkThreadListItem, ThreadListServiceError, ThreadRelationAggregate,
 };
 use matrix_sdk_ui::timeline::{ThreadListPaginationState, ThreadListService, TimelineDetails};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::executor;
 use crate::timeline::record_thread_summary_reconciliation;
 use koushi_protocol::event::{CoreEvent, ThreadsListEvent, TimelineItem, TimelineItemId};
 use koushi_protocol::ids::RequestId;
+use koushi_protocol::state_update::VersionedAppStateSnapshot;
 
 pub(crate) const THREAD_SUMMARY_PROJECTION_MAX_ROOTS: usize = 120;
 
@@ -1588,6 +1589,7 @@ pub struct ThreadsListActor {
     session: Arc<koushi_sdk::MatrixClientSession>,
     action_tx: mpsc::Sender<Vec<AppAction>>,
     event_tx: broadcast::Sender<CoreEvent>,
+    snapshot_rx: watch::Receiver<VersionedAppStateSnapshot>,
     msg_rx: mpsc::Receiver<ThreadsListMessage>,
 }
 
@@ -1596,12 +1598,14 @@ impl ThreadsListActor {
         session: Arc<koushi_sdk::MatrixClientSession>,
         action_tx: mpsc::Sender<Vec<AppAction>>,
         event_tx: broadcast::Sender<CoreEvent>,
+        snapshot_rx: watch::Receiver<VersionedAppStateSnapshot>,
     ) -> ThreadsListActorHandle {
         let (tx, msg_rx) = mpsc::channel(16);
         let actor = ThreadsListActor {
             session,
             action_tx,
             event_tx,
+            snapshot_rx,
             msg_rx,
         };
         let task = executor::spawn(actor.run());
@@ -1734,7 +1738,7 @@ impl ThreadsListActor {
                 .await;
             return None;
         }
-        let projected = projected_items(&services);
+        let projected = projected_items_for_snapshot(&services, &self.snapshot_rx);
         let initial_end_reached = end_reached(&services);
         self.emit_opened(&scope, request_id, projected, initial_end_reached)
             .await;
@@ -1743,6 +1747,7 @@ impl ThreadsListActor {
         let event_tx = self.event_tx.clone();
         let update_services = services.clone();
         let update_scope = scope.clone();
+        let update_snapshot_rx = self.snapshot_rx.clone();
         let update_task = executor::spawn(async move {
             let mut current_request_id = request_id;
             let mut failed_pagination_request_id: Option<u64> = None;
@@ -1768,7 +1773,7 @@ impl ThreadsListActor {
                         }));
                     }
                     Some(_) = items_rx.recv() => {
-                        let projected = projected_items(&update_services);
+                        let projected = projected_items_for_snapshot(&update_services, &update_snapshot_rx);
                         let scope_key = update_scope.scope_key();
                         let _ = action_tx.send(vec![AppAction::ThreadsListUpdated {
                             request_id: current_request_id.sequence,
@@ -1786,7 +1791,7 @@ impl ThreadsListActor {
                         }));
                     }
                     Some((_, _state)) = pagination_rx.recv() => {
-                        let projected = projected_items(&update_services);
+                        let projected = projected_items_for_snapshot(&update_services, &update_snapshot_rx);
                         let is_paginating = update_services.values().any(|service| {
                             matches!(service.pagination_state(), ThreadListPaginationState::Loading)
                         });
@@ -1991,23 +1996,36 @@ pub(crate) fn classify_thread_request_error(error: &matrix_sdk::Error) -> Operat
     }
 }
 
-fn project_item(room_id: &str, item: &SdkThreadListItem) -> ThreadsListItem {
+fn project_item(
+    room_id: &str,
+    item: &SdkThreadListItem,
+    profiles: &ProfileState,
+    own_user_id: Option<&str>,
+) -> ThreadsListItem {
     ThreadsListItem {
         room_id: room_id.to_owned(),
         root_event_id: item.root_event.event_id.to_string(),
         root_sender: item.root_event.sender.to_string(),
         root_sender_label: sender_label(
+            profiles,
+            room_id,
             &item.root_event.sender_profile,
             item.root_event.sender.as_str(),
+            own_user_id,
         ),
         root_body_preview: body_preview(item.root_event.content.as_ref()),
         root_timestamp_ms: Some(item.root_event.timestamp.0.into()),
         latest_event_id: item.latest_event.as_ref().map(|e| e.event_id.to_string()),
         latest_sender: item.latest_event.as_ref().map(|e| e.sender.to_string()),
-        latest_sender_label: item
-            .latest_event
-            .as_ref()
-            .and_then(|e| sender_label(&e.sender_profile, e.sender.as_str())),
+        latest_sender_label: item.latest_event.as_ref().and_then(|e| {
+            sender_label(
+                profiles,
+                room_id,
+                &e.sender_profile,
+                e.sender.as_str(),
+                own_user_id,
+            )
+        }),
         latest_body_preview: item
             .latest_event
             .as_ref()
@@ -2020,12 +2038,25 @@ fn project_item(room_id: &str, item: &SdkThreadListItem) -> ThreadsListItem {
     }
 }
 
-fn projected_items(services: &BTreeMap<String, Arc<ThreadListService>>) -> Vec<ThreadsListItem> {
+fn projected_items_for_snapshot(
+    services: &BTreeMap<String, Arc<ThreadListService>>,
+    snapshot_rx: &watch::Receiver<VersionedAppStateSnapshot>,
+) -> Vec<ThreadsListItem> {
+    let snapshot = snapshot_rx.borrow();
+    let own_user_id = crate::event_projection::timeline_projection_own_user_id(&snapshot.state);
+    projected_items(services, &snapshot.state.profile, own_user_id)
+}
+
+fn projected_items(
+    services: &BTreeMap<String, Arc<ThreadListService>>,
+    profiles: &ProfileState,
+    own_user_id: Option<&str>,
+) -> Vec<ThreadsListItem> {
     let mut seen = HashSet::new();
     let mut projected = Vec::new();
     for (room_id, service) in services {
         for item in service.items() {
-            let item = project_item(room_id, &item);
+            let item = project_item(room_id, &item, profiles, own_user_id);
             if seen.insert((item.room_id.clone(), item.root_event_id.clone())) {
                 projected.push(item);
             }
@@ -2044,6 +2075,26 @@ fn end_reached(services: &BTreeMap<String, Arc<ThreadListService>>) -> bool {
 }
 
 fn sender_label(
+    profiles: &ProfileState,
+    room_id: &str,
+    profile: &TimelineDetails<matrix_sdk_ui::timeline::Profile>,
+    user_id: &str,
+    own_user_id: Option<&str>,
+) -> Option<String> {
+    let upstream = match profile {
+        TimelineDetails::Ready(profile) => profile.display_name.as_deref(),
+        _ => None,
+    };
+    resolve_sender_label(
+        profiles,
+        Some(room_id),
+        Some(user_id),
+        upstream,
+        own_user_id,
+    )
+}
+
+fn sdk_sender_name_hint(
     profile: &TimelineDetails<matrix_sdk_ui::timeline::Profile>,
     user_id: &str,
 ) -> Option<String> {
@@ -2051,7 +2102,7 @@ fn sender_label(
         TimelineDetails::Ready(profile) => profile.display_name.as_deref(),
         _ => None,
     };
-    resolve_timeline_user_display_label(&ProfileState::default(), user_id, upstream, None)
+    genuine_sender_name_hint(user_id, upstream).map(str::to_owned)
 }
 
 fn body_preview(content: Option<&matrix_sdk_ui::timeline::TimelineItemContent>) -> Option<String> {
@@ -2080,7 +2131,7 @@ pub(crate) fn authoritative_thread_aggregate_from_sdk(
         latest_event_id: latest.map(|event| event.event_id.to_string()),
         latest_sender: latest.map(|event| event.sender.to_string()),
         latest_sender_label: latest
-            .and_then(|event| sender_label(&event.sender_profile, event.sender.as_str())),
+            .and_then(|event| sdk_sender_name_hint(&event.sender_profile, event.sender.as_str())),
         latest_body_preview: latest.and_then(|event| body_preview(event.content.as_ref())),
         latest_timestamp_ms: latest.map(|event| event.timestamp.0.into()),
     }

@@ -56,12 +56,17 @@ async fn stop_event_navigation_task(task: &mut Option<super::AbortOnDrop<()>>) {
     let _ = task.take().await;
 }
 
-/// #1848: the Space and room a pending event navigation displaced. A cancel
-/// restores it; a superseding navigation keeps the earliest one.
+/// #1848/#1850: the Space, room, room-list filter, and per-Space selection
+/// memory a pending event navigation displaced. A cancel restores them; a
+/// superseding navigation keeps the earliest snapshot.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct PriorSelection {
     pub(super) space_id: Option<String>,
     pub(super) room_id: Option<String>,
+    pub(super) active_filter: koushi_state::RoomListFilter,
+    pub(super) last_selection_by_space_id:
+        std::collections::BTreeMap<String, koushi_state::SpaceNavigationSelection>,
+    pub(super) last_room_by_space_id: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -520,20 +525,30 @@ impl AppActor {
         prior_selection
     }
 
-    /// #1848: put back the Space and room a cancelled navigation displaced,
-    /// through the actions a user selection takes. A room is queued in
-    /// `pending_select` first, or the reducer drops it.
+    /// #1848/#1850: put back the Space, room, room-list filter, and per-Space
+    /// selection memory a cancelled navigation displaced, through one atomic
+    /// local-navigation batch. A room is queued in `pending_select` first, or
+    /// the reducer drops it.
     pub(super) async fn restore_prior_selection(&mut self, prior: PriorSelection) {
-        // #1850: a prior Space with no open room comes back in one action. Two
-        // actions would publish the Space restored over the displaced
-        // navigation's room before the room is cleared.
+        let restore_snapshot = AppAction::RestorePriorNavigationSnapshot {
+            active_filter: prior.active_filter,
+            last_selection_by_space_id: prior.last_selection_by_space_id,
+            last_room_by_space_id: prior.last_room_by_space_id,
+        };
+        // #1850: a prior Space with no open room comes back in one batch with
+        // the prior filter and Space memory, so neither the displaced
+        // navigation's room nor a switched filter is ever published.
         if let Some(space_id) = prior.space_id.clone()
             && prior.room_id.is_none()
         {
-            self.commit_local_navigation(AppAction::SelectSpaceWithoutRoom { space_id })
-                .await;
+            self.commit_local_navigation_batch(vec![
+                AppAction::SelectSpaceWithoutRoom { space_id },
+                restore_snapshot,
+            ])
+            .await;
             return;
         }
+        let mut actions = Vec::new();
         let current_space = self.state.navigation.active_space_id.clone();
         // SelectSpace(None) is the only action that clears an open room in Home,
         // so a prior Home with no room needs it; a prior room is selected directly.
@@ -542,23 +557,23 @@ impl AppActor {
                 && prior.room_id.is_none()
                 && self.state.navigation.active_room_id.is_some());
         if needs_space_select {
-            self.commit_local_navigation(AppAction::SelectSpace {
+            actions.push(AppAction::SelectSpace {
                 space_id: prior.space_id.clone(),
-            })
-            .await;
+            });
         }
-        if prior.room_id == self.state.navigation.active_room_id {
-            return;
-        }
-        if let Some(room_id) = prior.room_id {
+        if let Some(room_id) = prior.room_id
+            && (needs_space_select
+                || self.state.navigation.active_room_id.as_deref() != Some(room_id.as_str()))
+        {
             let select_request_id = self.next_internal_request_id();
             self.pending_select
                 .entry(room_id.clone())
                 .or_default()
                 .push_back(select_request_id);
-            self.commit_local_navigation(AppAction::SelectRoom { room_id })
-                .await;
+            actions.push(AppAction::SelectRoom { room_id });
         }
+        actions.push(restore_snapshot);
+        self.commit_local_navigation_batch(actions).await;
     }
 
     async fn settle_event_navigation_superseded(
@@ -659,6 +674,13 @@ impl AppActor {
             None => PriorSelection {
                 space_id: self.state.navigation.active_space_id.clone(),
                 room_id: self.state.navigation.active_room_id.clone(),
+                active_filter: self.state.room_list.active_filter,
+                last_selection_by_space_id: self
+                    .state
+                    .navigation
+                    .last_selection_by_space_id
+                    .clone(),
+                last_room_by_space_id: self.state.navigation.last_room_by_space_id.clone(),
             },
         };
         let before_state = self.snapshot_tx.borrow().state.clone();
@@ -732,13 +754,17 @@ impl AppActor {
     /// RoomActor mailbox; pinned-event and Space-member network work runs
     /// after the commit and can never gate its publication or terminal.
     pub(super) async fn commit_local_navigation(&mut self, action: AppAction) {
+        self.commit_local_navigation_batch(vec![action]).await;
+    }
+
+    pub(super) async fn commit_local_navigation_batch(&mut self, actions: Vec<AppAction>) {
         // Earlier commands in this coalesced turn may have changed state
         // without publishing it yet; keep their deltas ahead of this commit.
         let published = self.snapshot_tx.borrow().state.clone();
         if self.state != published {
             self.publish_state_change(&published);
         }
-        Box::pin(self.commit_action_batch(vec![action], super::ActionBatchOrigin::LocalNavigation))
+        Box::pin(self.commit_action_batch(actions, super::ActionBatchOrigin::LocalNavigation))
             .await;
     }
 

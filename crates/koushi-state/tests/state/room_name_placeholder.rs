@@ -122,6 +122,78 @@ fn a_former_dm_without_a_cached_profile_uses_the_identity_fallback() {
 }
 
 #[test]
+fn a_former_dm_resolves_to_its_room_scoped_member_profile_before_identity_fallback() {
+    let mut profiles = ProfileState::default();
+    profiles
+        .room_users
+        .entry("!dm:example.invalid".to_owned())
+        .or_default()
+        .insert(
+            "@bob:example.invalid".to_owned(),
+            UserProfile {
+                user_id: "@bob:example.invalid".to_owned(),
+                display_name: Some("Bob in DM".to_owned()),
+                display_label: "Bob in DM".to_owned(),
+                original_display_label: "Bob in DM".to_owned(),
+                mention_search_terms: Vec::new(),
+                avatar: None,
+            },
+        );
+
+    // Room-scoped member profile resolves even when `profiles.users` has no entry.
+    let mut rooms = vec![former_dm("@bob:example.invalid")];
+    refresh_room_summary_display_projection(&mut rooms, &profiles, Some(OWN_USER_ID));
+    assert_eq!(rooms[0].display_label, "Bob in DM");
+    assert_eq!(rooms[0].original_display_label, "Bob in DM");
+    assert_eq!(rooms[0].display_label_placeholder, None);
+
+    // Room-scoped member profile takes precedence over an account-wide profile.
+    profiles.users.insert(
+        "@bob:example.invalid".to_owned(),
+        UserProfile {
+            user_id: "@bob:example.invalid".to_owned(),
+            display_name: Some("Bob Global".to_owned()),
+            display_label: "Bob Global".to_owned(),
+            original_display_label: "Bob Global".to_owned(),
+            mention_search_terms: Vec::new(),
+            avatar: None,
+        },
+    );
+    refresh_room_summary_display_projection(&mut rooms, &profiles, Some(OWN_USER_ID));
+    assert_eq!(rooms[0].display_label, "Bob in DM");
+    assert_eq!(rooms[0].original_display_label, "Bob in DM");
+
+    // Local alias still wins over the room-scoped name while preserving original_display_label.
+    profiles
+        .local_aliases
+        .insert("@bob:example.invalid".to_owned(), "Local Bobby".to_owned());
+    refresh_room_summary_display_projection(&mut rooms, &profiles, Some(OWN_USER_ID));
+    assert_eq!(rooms[0].display_label, "Local Bobby");
+    assert_eq!(rooms[0].original_display_label, "Bob in DM");
+
+    // Another room's member profile must not leak into this DM.
+    let mut other_room_profiles = ProfileState::default();
+    other_room_profiles
+        .room_users
+        .entry("!other:example.invalid".to_owned())
+        .or_default()
+        .insert(
+            "@bob:example.invalid".to_owned(),
+            UserProfile {
+                user_id: "@bob:example.invalid".to_owned(),
+                display_name: Some("Bob Elsewhere".to_owned()),
+                display_label: "Bob Elsewhere".to_owned(),
+                original_display_label: "Bob Elsewhere".to_owned(),
+                mention_search_terms: Vec::new(),
+                avatar: None,
+            },
+        );
+    let mut isolated = vec![former_dm("@bob:example.invalid")];
+    refresh_room_summary_display_projection(&mut isolated, &other_room_profiles, Some(OWN_USER_ID));
+    assert_eq!(isolated[0].display_label, "@bob:example.invalid");
+}
+
+#[test]
 fn a_named_room_has_no_placeholder() {
     let mut rooms = vec![room("!named:example.invalid", None)];
 

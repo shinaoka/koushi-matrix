@@ -406,6 +406,7 @@ impl AccountActor {
                         session,
                         self.action_tx.clone(),
                         self.event_tx.clone(),
+                        self.snapshot_rx.clone(),
                     ));
                 }
                 if let Some(handle) = &self.threads_list_actor {
