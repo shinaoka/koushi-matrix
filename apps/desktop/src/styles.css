@@ -121,6 +121,19 @@
   --space-avatar-text-5: #9f0850;
   --space-avatar-bg-6: #ffefe4;
   --space-avatar-text-6: #9b2200;
+  --bubble-shadow: 0 6px 20px rgb(15 27 45 / 12%), 0 1px 3px rgb(15 27 45 / 6%);
+  /* Mention pills (@气泡): shared across timeline, quotes, threads and composer.
+     Soft tint + dark same-hue ink clears 4.5:1 AA while staying calm in prose. */
+  --mention-pill-bg: #d4e4fe;
+  --mention-pill-bg-hover: #c4dafe;
+  --mention-pill-bg-active: #b5d0fd;
+  --mention-pill-text: #1741a6;
+  --mention-pill-border: rgb(45 111 239 / 22%);
+  --mention-pill-border-hover: rgb(45 111 239 / 42%);
+  --room-mention-pill-bg: #fdf1da;
+  --room-mention-pill-bg-hover: #fae5be;
+  --room-mention-pill-text: #7a4f00;
+  --room-mention-pill-border: rgb(201 138 27 / 26%);
 
   --r-sm: 6px;
   --r-md: 8px;
@@ -154,22 +167,22 @@
   --workspace-avatar-size: 30px;
   --workspace-item-gap: 10px;
   --workspace-badge-size: 18px;
-  --workspace-badge-offset: -2px;
-  --workspace-badge-padding-inline: 5px;
+  --workspace-badge-offset: -3px;
+  --workspace-badge-padding-inline: 3px;
   --workspace-badge-border-width: 2px;
   --workspace-mention-dot-size: 9px;
   --macos-traffic-light-inline-space: 96px;
   --shell-titlebar-block-size: 44px;
   --search-scope-column: 130px;
   --nav-badge-size: 18px;
-  --nav-badge-padding-inline: 5px;
+  --nav-badge-padding-inline: 3px;
   --nav-badge-font-size: var(--font-size-2xs);
   --nav-dot-size: 7px;
   --nav-dot-margin-inline-start: 6px;
-  --room-count-min-inline-size: 20px;
+  --room-count-min-inline-size: 18px;
   --room-count-block-size: 18px;
-  --room-count-padding-inline: 6px;
-  --room-count-font-size: var(--font-size-xs);
+  --room-count-padding-inline: 5px;
+  --room-count-font-size: var(--font-size-2xs);
   --room-avatar-size: 22px;
   --room-avatar-font-size: max(var(--avatar-initial-min), calc(var(--room-avatar-size) * var(--avatar-initial-scale)));
   --room-member-row-height: 92px;
@@ -375,6 +388,17 @@
     --space-avatar-text-5: #fe84a2;
     --space-avatar-bg-6: #470000;
     --space-avatar-text-6: #f6913d;
+    --bubble-shadow: 0 10px 28px rgb(0 0 0 / 48%), 0 0 0 1px rgb(255 255 255 / 6%);
+    --mention-pill-bg: #22365c;
+    --mention-pill-bg-hover: #2a4370;
+    --mention-pill-bg-active: #325085;
+    --mention-pill-text: #a6c4ff;
+    --mention-pill-border: rgb(92 141 246 / 30%);
+    --mention-pill-border-hover: rgb(92 141 246 / 50%);
+    --room-mention-pill-bg: #362810;
+    --room-mention-pill-bg-hover: #453315;
+    --room-mention-pill-text: #ebb85e;
+    --room-mention-pill-border: rgb(224 165 58 / 30%);
   }
 }
 
@@ -443,13 +467,26 @@
   --space-avatar-text-5: #fe84a2;
   --space-avatar-bg-6: #470000;
   --space-avatar-text-6: #f6913d;
+  --bubble-shadow: 0 10px 28px rgb(0 0 0 / 48%), 0 0 0 1px rgb(255 255 255 / 6%);
+  --mention-pill-bg: #22365c;
+  --mention-pill-bg-hover: #2a4370;
+  --mention-pill-bg-active: #325085;
+  --mention-pill-text: #a6c4ff;
+  --mention-pill-border: rgb(92 141 246 / 30%);
+  --mention-pill-border-hover: rgb(92 141 246 / 50%);
+  --room-mention-pill-bg: #362810;
+  --room-mention-pill-bg-hover: #453315;
+  --room-mention-pill-text: #ebb85e;
+  --room-mention-pill-border: rgb(224 165 58 / 30%);
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
 }
 
-* {
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
@@ -1017,25 +1054,35 @@ button:disabled {
 }
 
 .account-tab-unread {
-  min-inline-size: 18px;
-  padding: 1px 5px;
-  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: var(--nav-badge-size);
+  block-size: var(--nav-badge-size);
+  padding: 0 5px 1px;
+  border-radius: var(--r-pill);
   color: var(--brand-contrast);
   background: var(--danger);
-  font-size: var(--font-size-2xs);
-  line-height: 15px;
-  text-align: center;
+  font-size: var(--nav-badge-font-size);
+  font-weight: var(--font-weight-bold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 .account-tab-invite {
-  min-inline-size: 18px;
-  padding: 1px 5px;
-  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: var(--nav-badge-size);
+  block-size: var(--nav-badge-size);
+  padding: 0 5px 1px;
+  border-radius: var(--r-pill);
   color: var(--brand-contrast);
   background: var(--success);
-  font-size: var(--font-size-2xs);
-  line-height: 15px;
-  text-align: center;
+  font-size: var(--nav-badge-font-size);
+  font-weight: var(--font-weight-bold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 /* A fixed, non-shrinking square: as a flex item beside a long account label it
@@ -1131,19 +1178,22 @@ button:disabled {
 
 .channel-actions .icon-button[data-count]::after {
   position: absolute;
-  inset-block-start: -4px;
-  inset-inline-end: -5px;
+  inset-block-start: -3px;
+  inset-inline-end: -3px;
+  display: inline-grid;
+  place-items: center;
   min-inline-size: var(--nav-badge-size);
   block-size: var(--nav-badge-size);
-  padding: 0 var(--nav-badge-padding-inline);
+  padding: 0 var(--nav-badge-padding-inline) 1px;
   border: 2px solid var(--surface);
   border-radius: var(--r-pill);
   content: attr(data-count);
   color: var(--brand-contrast);
   font-size: var(--nav-badge-font-size);
   font-weight: var(--font-weight-bold);
-  line-height: calc(var(--nav-badge-size) - 4px);
-  text-align: center;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
   background: var(--danger);
 }
 
@@ -1532,12 +1582,12 @@ button:disabled {
   );
   padding: var(--tooltip-padding-block) var(--tooltip-padding-inline);
   border: 1px solid var(--line);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-md);
   color: var(--text);
-  background: var(--surface);
-  box-shadow: 0 12px 28px rgb(15 27 45 / 18%);
+  background: var(--surface-raised);
+  box-shadow: var(--bubble-shadow);
   font-size: var(--tooltip-font-size);
-  font-weight: var(--font-weight-bold);
+  font-weight: var(--font-weight-medium);
   line-height: 1.35;
   opacity: 0;
   overflow-wrap: break-word;
@@ -1754,17 +1804,20 @@ button:disabled {
   position: absolute;
   inset-inline-end: var(--workspace-badge-offset);
   inset-block-start: var(--workspace-badge-offset);
+  display: inline-grid;
+  place-items: center;
   min-width: var(--workspace-badge-size);
   height: var(--workspace-badge-size);
-  padding: 0 var(--workspace-badge-padding-inline);
+  padding: 0 var(--workspace-badge-padding-inline) 1px;
   border: var(--workspace-badge-border-width) solid var(--rail);
   border-radius: var(--r-pill);
   content: attr(data-count);
   color: var(--brand-contrast);
   font-size: var(--nav-badge-font-size);
-  line-height: calc(
-    var(--workspace-badge-size) - (var(--workspace-badge-border-width) * 2)
-  );
+  font-weight: var(--font-weight-bold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
   background: var(--danger);
 }
 
@@ -1772,15 +1825,20 @@ button:disabled {
   position: absolute;
   inset-block-end: var(--workspace-badge-offset);
   inset-inline-end: var(--workspace-badge-offset);
+  display: inline-grid;
+  place-items: center;
   min-width: var(--workspace-badge-size);
   height: var(--workspace-badge-size);
-  padding: 0 var(--workspace-badge-padding-inline);
+  padding: 0 var(--workspace-badge-padding-inline) 1px;
   border: var(--workspace-badge-border-width) solid var(--rail);
   border-radius: var(--r-pill);
   content: attr(data-invite-count);
   color: var(--brand-contrast);
   font-size: var(--nav-badge-font-size);
-  line-height: calc(var(--workspace-badge-size) - (var(--workspace-badge-border-width) * 2));
+  font-weight: var(--font-weight-bold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
   background: var(--success);
 }
 
@@ -1871,18 +1929,21 @@ button:disabled {
 
 .workspace-header-badge {
   position: absolute;
-  inset-block-start: -2px;
-  inset-inline-end: -2px;
+  inset-block-start: -3px;
+  inset-inline-end: -3px;
+  display: inline-grid;
+  place-items: center;
   min-inline-size: var(--nav-badge-size);
   block-size: var(--nav-badge-size);
-  padding: 0 var(--nav-badge-padding-inline);
+  padding: 0 var(--nav-badge-padding-inline) 1px;
   border: 2px solid var(--sidebar);
   border-radius: var(--r-pill);
   color: var(--brand-contrast);
   font-size: var(--nav-badge-font-size);
   font-weight: var(--font-weight-bold);
-  line-height: calc(var(--nav-badge-size) - 4px);
-  text-align: center;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
   background: var(--unread);
 }
 
@@ -2241,13 +2302,19 @@ button:disabled {
 }
 
 .room-count:not(:empty) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-inline-size: var(--room-count-min-inline-size);
   block-size: var(--room-count-block-size);
   padding-inline: var(--room-count-padding-inline);
+  padding-block-end: 1px;
   border-radius: var(--r-pill);
   color: var(--brand-contrast);
   font-weight: var(--font-weight-bold);
-  line-height: var(--room-count-block-size);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
   background: var(--danger);
 }
 
@@ -2268,12 +2335,15 @@ button:disabled {
   rooms. Quieter than an unread badge — it is a status, not attention.
 */
 .room-membership-badge {
-  padding-inline: var(--room-count-padding-inline);
+  display: inline-flex;
+  align-items: center;
+  block-size: var(--room-count-block-size);
+  padding-inline: 7px;
   border-radius: var(--r-pill);
   border: 1px solid var(--line);
   color: var(--text-muted);
-  font-size: var(--room-count-font-size);
-  line-height: var(--room-count-block-size);
+  font-size: var(--font-size-xs);
+  line-height: 1;
   white-space: nowrap;
 }
 
@@ -2464,14 +2534,19 @@ button:disabled {
    so the sidebar keeps one badge size, and it carries an accessible name with
    the exact count because color alone must not convey the meaning. */
 .section-unread-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-inline-size: var(--room-count-min-inline-size);
   block-size: var(--room-count-block-size);
   padding-inline: var(--room-count-padding-inline);
+  padding-block-end: 1px;
   border-radius: var(--r-pill);
   font-size: var(--room-count-font-size);
   font-weight: var(--font-weight-bold);
   font-variant-numeric: tabular-nums;
-  line-height: var(--room-count-block-size);
+  line-height: 1;
+  white-space: nowrap;
   text-align: center;
   color: var(--brand-contrast);
   background: var(--danger);
@@ -2938,17 +3013,22 @@ button:disabled {
   justify-content: center;
   gap: 6px;
   min-height: var(--timeline-navigation-control-block-size);
-  padding: 0 11px;
-  border: 1px solid var(--brand);
+  padding: 0 12px;
+  border: 1px solid var(--mention-pill-border-hover);
   border-radius: var(--r-pill);
-  color: var(--brand);
-  background: var(--surface);
+  color: var(--mention-pill-text);
+  background: var(--mention-pill-bg);
   font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-bold);
+  font-weight: var(--font-weight-semibold);
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
 }
 
 .timeline-navigation-pill:hover,
 .timeline-navigation-pill:focus-visible {
+  border-color: var(--brand);
   color: var(--brand-contrast);
   background: var(--brand);
 }
@@ -3845,13 +3925,15 @@ button:disabled {
 .message-edited {
   display: inline-flex;
   align-items: center;
-  min-height: 18px;
-  padding: 0 6px;
-  border-radius: 999px;
+  block-size: 18px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
   color: var(--text-muted);
-  background: var(--surface-hover);
+  background: var(--surface);
   font-size: var(--font-size-2xs);
-  font-weight: var(--font-weight-bold);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1;
   letter-spacing: 0;
 }
 
@@ -4508,18 +4590,21 @@ button:disabled {
 
 .composer-schedule-badge {
   position: absolute;
-  inset-block-start: -2px;
-  inset-inline-end: -2px;
+  inset-block-start: -3px;
+  inset-inline-end: -3px;
+  display: inline-grid;
+  place-items: center;
   min-inline-size: var(--nav-badge-size);
   block-size: var(--nav-badge-size);
-  padding: 0 var(--nav-badge-padding-inline);
+  padding: 0 var(--nav-badge-padding-inline) 1px;
   border: 2px solid var(--surface);
   border-radius: var(--r-pill);
   color: var(--brand-contrast);
   font-size: var(--nav-badge-font-size);
   font-weight: var(--font-weight-bold);
-  line-height: calc(var(--nav-badge-size) - 4px);
-  text-align: center;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
   background: var(--brand);
 }
 
@@ -4650,21 +4735,26 @@ button:disabled {
 .message-send-state {
   display: inline-flex;
   align-items: center;
-  min-height: 18px;
-  padding: 0 6px;
-  border-radius: 999px;
+  block-size: 18px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
   color: var(--text-muted);
-  background: var(--surface-hover);
+  background: var(--surface);
   font-size: var(--font-size-2xs);
-  font-weight: var(--font-weight-bold);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1;
   letter-spacing: 0;
 }
 
 .message-send-state[data-send-state="notSent"] {
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
   color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
 }
 
 .message-send-state[data-send-state="sent"] {
+  border-color: transparent;
   color: var(--success);
   background: transparent;
   padding: 0;
@@ -4752,6 +4842,7 @@ button:disabled {
 .message-body.message-formatted-body > blockquote {
   padding: 6px 10px;
   border-inline-start: 3px solid var(--brand);
+  border-radius: var(--r-sm);
   color: var(--text-muted);
   background: var(--surface-hover);
 }
@@ -4924,11 +5015,9 @@ button:disabled {
   line-height: 1.3;
 }
 
-/* #1328: a mention must read as a pill everywhere it appears. The composer's
-   chip is tuned for the composer's own surface; on a message row and in the
-   thread pane a 12% brand fill is invisible, because the thread pane surface is
-   itself a 12% brand tint. The pill therefore takes a stronger tint, which stays
-   distinct from the white row, the thread pane and `--surface-hover`. */
+/* #1328: a mention must read as a pill everywhere it appears, matching the
+   composer's inline mention token. Soft tint + high-contrast same-hue ink keeps
+   running prose legible across white rows, row hovers, and thread panes. */
 /* #1950: laid out like Element's pill: an inline-block capped only by its line
    (`max-width: 100%`), which ends a name that cannot fit in an ellipsis.
    `text-overflow` paints only for a block container's own inline content, so
@@ -4938,14 +5027,15 @@ button:disabled {
   display: inline-block;
   box-sizing: border-box;
   max-width: 100%;
-  padding: 0 6px;
+  padding: 0.06em 0.52em 0.04em;
   overflow: hidden;
-  line-height: 18px;
-  border: 1px solid color-mix(in srgb, var(--brand) 45%, var(--line));
-  border-radius: 999px;
-  color: var(--brand);
-  background: color-mix(in srgb, var(--brand) 22%, var(--surface));
+  border: 0;
+  border-radius: var(--r-pill);
+  color: var(--mention-pill-text);
+  background: var(--mention-pill-bg);
+  font-size: 0.92em;
   font-weight: var(--font-weight-semibold);
+  line-height: 1.38;
   text-overflow: ellipsis;
   /* #1328, #1960: in a formatted body the pill is an `<a>`, so the engine's own
      link rule underlines it wherever no author rule removes that. The pill
@@ -4957,13 +5047,40 @@ button:disabled {
   white-space: nowrap;
 }
 
+a.message-mention-pill {
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+a.message-mention-pill:hover {
+  background: var(--mention-pill-bg-hover);
+  box-shadow: inset 0 0 0 1px var(--mention-pill-border-hover);
+}
+
+a.message-mention-pill:active {
+  background: var(--mention-pill-bg-active);
+}
+
+a.message-mention-pill:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+
+.message-mention-pill[data-mention-room="true"] {
+  color: var(--room-mention-pill-text);
+  background: var(--room-mention-pill-bg);
+}
+
 .reply-quote {
   display: grid;
   gap: 2px;
   max-width: min(560px, 100%);
   margin-top: 6px;
-  padding: 6px 9px;
+  padding: 7px 10px;
   border-inline-start: 3px solid var(--brand);
+  border-radius: var(--r-sm);
   background: var(--surface-hover);
 }
 
@@ -5389,10 +5506,10 @@ button.reply-quote-thumbnail:focus-visible {
   padding-inline: var(--receipt-tooltip-padding-inline);
   padding-inline-end: 28px;
   border: 1px solid var(--line);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-md);
   color: var(--text);
-  background: var(--surface);
-  box-shadow: 0 12px 28px rgb(15 27 45 / 18%);
+  background: var(--surface-raised);
+  box-shadow: var(--bubble-shadow);
   font-size: var(--receipt-tooltip-font-size);
   font-weight: var(--font-weight-semibold);
   line-height: 1.35;
@@ -5455,28 +5572,41 @@ button.reply-quote-thumbnail:focus-visible {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-height: 24px;
-  padding: 0 9px;
+  padding: 0 8px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   color: var(--text-muted);
-  background: var(--surface-hover);
+  background: var(--surface);
   appearance: none;
   text-align: start;
   font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-bold);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1;
   white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.reaction-pill:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--text) 22%, var(--line));
+  color: var(--text);
+  background: var(--surface-hover);
 }
 
 .reaction-pill[data-reacted-by-me="true"] {
-  border-color: var(--brand);
-  background: var(--brand-weak);
-  color: var(--text);
+  border-color: var(--mention-pill-border-hover);
+  background: var(--mention-pill-bg);
+  color: var(--mention-pill-text);
 }
 
-.reaction-pill:hover {
-  background: var(--surface-hover);
+.reaction-pill[data-reacted-by-me="true"]:hover:not(:disabled) {
+  border-color: var(--brand);
+  background: var(--mention-pill-bg-hover);
+  color: var(--mention-pill-text);
 }
 
 .reaction-pill:focus-visible {
@@ -5491,17 +5621,21 @@ button.reply-quote-thumbnail:focus-visible {
 }
 
 .reaction-pill-key {
+  display: inline-flex;
+  align-items: center;
   min-width: 0;
   max-width: 9rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-emoji);
+  line-height: 1;
 }
 
 .reaction-pill-count {
-  color: var(--brand);
+  color: inherit;
   font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
 
 .thread-summary-chip {
@@ -5513,13 +5647,17 @@ button.reply-quote-thumbnail:focus-visible {
   margin-top: 8px;
   padding: 0 10px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   color: var(--text-muted);
-  background: var(--surface-hover);
+  background: var(--surface);
   appearance: none;
   font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-bold);
+  font-weight: var(--font-weight-semibold);
   text-align: start;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
 }
 
 .thread-summary-chip span {
@@ -5536,27 +5674,36 @@ button.reply-quote-thumbnail:focus-visible {
 
 .thread-summary-chip .thread-summary-unread-badge {
   position: absolute;
-  inset-block-start: -8px;
-  inset-inline-end: -10px;
-  min-inline-size: 20px;
-  height: 20px;
-  padding-inline: 6px;
+  inset-block-start: -7px;
+  inset-inline-end: -9px;
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 18px;
+  height: 18px;
+  padding-inline: 5px;
+  padding-block-end: 1px;
   overflow: visible;
   /* A speech bubble: the tail corner points back at the chip. */
-  border-radius: 10px;
+  border-radius: var(--r-pill);
   border-end-start-radius: 3px;
   color: var(--brand-contrast);
   background: var(--danger);
   box-shadow: 0 0 0 2px var(--surface);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-2xs);
   font-weight: var(--font-weight-bold);
   font-variant-numeric: tabular-nums;
-  line-height: 20px;
+  line-height: 1;
   text-align: center;
 }
 
 .thread-summary-chip:hover {
+  border-color: color-mix(in srgb, var(--brand) 38%, var(--line));
+  color: var(--text);
   background: var(--surface-hover);
+}
+
+.thread-summary-chip:hover svg {
+  color: var(--brand);
 }
 
 .thread-summary-chip:focus-visible {
@@ -7052,19 +7199,20 @@ mark {
 
 .composer-inline-mention {
   display: inline-block;
+  box-sizing: border-box;
   max-inline-size: 100%;
-  margin-inline: 0.08em;
-  padding-inline: 0.4em;
+  margin-inline: 0.06em;
+  padding: 0.11em 0.52em 0.15em;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--brand) 45%, var(--line));
-  border-radius: 999px;
-  color: var(--brand);
-  background: color-mix(in srgb, var(--brand) 12%, var(--surface));
+  border: 0;
+  border-radius: var(--r-pill);
+  color: var(--mention-pill-text);
+  background: var(--mention-pill-bg);
   font-size: 0.92em;
   font-weight: var(--font-weight-semibold);
   line-height: 1.2;
   text-overflow: ellipsis;
-  vertical-align: text-bottom;
+  vertical-align: text-top;
   white-space: nowrap;
 }
 
@@ -9934,11 +10082,11 @@ kbd {
   min-height: 24px;
   max-width: 160px;
   padding: 3px 8px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   color: var(--text-muted);
   background: var(--surface-hover);
   font-size: var(--font-size-2xs);
-  font-weight: var(--font-weight-bold);
+  font-weight: var(--font-weight-semibold);
   text-align: center;
   overflow-wrap: anywhere;
 }
@@ -10227,7 +10375,7 @@ kbd {
   border: 1px solid var(--line);
   border-radius: 7px;
   color: var(--text);
-  background: var(--bg);
+  background: var(--surface);
 }
 
 .trust-devices {
@@ -10847,13 +10995,13 @@ kbd {
   max-width: 100%;
   align-items: center;
   gap: 4px;
-  padding: 2px 6px;
+  padding: 2px 7px;
   border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--bg);
+  border-radius: var(--r-pill);
+  background: var(--surface);
   color: var(--text-muted);
   font-size: var(--font-size-2xs);
-  font-weight: var(--font-weight-bold);
+  font-weight: var(--font-weight-semibold);
 }
 
 .user-trust-chip.verified {
@@ -12430,14 +12578,15 @@ kbd {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: 4px;
-  padding-inline: var(--room-count-padding-inline);
+  gap: 5px;
+  block-size: 22px;
+  padding-inline: 8px;
   border: 1px solid var(--line);
   border-radius: var(--r-pill);
   color: var(--text-muted);
   font-size: var(--room-count-font-size);
   font-weight: var(--font-weight-semibold);
-  line-height: var(--room-count-block-size);
+  line-height: 1;
   white-space: nowrap;
 }
 
@@ -12511,13 +12660,15 @@ button.channel-access-pill:focus-visible {
   color: var(--text-muted);
 }
 
-.workspace-access-badge,
-.workspace-header-badge {
-  padding-inline: var(--room-count-padding-inline);
+.workspace-access-badge {
+  display: inline-flex;
+  align-items: center;
+  block-size: var(--room-count-block-size);
+  padding-inline: 7px;
   border-radius: var(--r-pill);
   border: 1px solid var(--line);
-  font-size: var(--room-count-font-size);
-  line-height: var(--room-count-block-size);
+  font-size: var(--font-size-xs);
+  line-height: 1;
   white-space: nowrap;
 }
 
@@ -12937,7 +13088,7 @@ button.channel-access-pill:focus-visible {
   gap: 6px;
   padding: 4px 10px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--r-sm);
   background: var(--surface);
   color: var(--text-muted);
   font-size: var(--font-size-xs);
@@ -13020,7 +13171,7 @@ button.channel-access-pill:focus-visible {
   inline-size: 100%;
   padding: 4px 6px;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--text);
   text-align: start;
@@ -13069,7 +13220,7 @@ button.channel-access-pill:focus-visible {
   block-size: 28px;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
@@ -13152,10 +13303,11 @@ button.channel-access-pill:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding-inline: 6px;
+  padding-inline: 7px;
   padding-block: 2px;
-  border-radius: 6px;
-  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--surface-hover);
   font-size: var(--font-size-xs);
 }
 
@@ -13196,7 +13348,7 @@ button.channel-access-pill:focus-visible {
   padding-block: 4px;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: var(--surface-muted);
+  background: var(--surface-hover);
 }
 
 .sticker-picker-search-input {
@@ -13246,7 +13398,7 @@ button.channel-access-pill:focus-visible {
   padding: 6px;
   border: 1px solid transparent;
   border-radius: 6px;
-  background: var(--surface-muted);
+  background: var(--surface-hover);
   cursor: pointer;
 }
 
@@ -13292,7 +13444,7 @@ button.channel-access-pill:focus-visible {
   padding: 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--surface-muted);
+  background: var(--surface-hover);
 }
 
 .image-packs-form h4 {
@@ -13339,12 +13491,14 @@ button.channel-access-pill:focus-visible {
 
 .image-pack-scope-badge {
   margin-inline-start: 8px;
-  padding-inline: 6px;
+  padding-inline: 7px;
   padding-block: 2px;
-  border-radius: 6px;
-  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--surface-hover);
   color: var(--text-muted);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-semibold);
 }
 
 .image-pack-card-actions {
@@ -13368,7 +13522,7 @@ button.channel-access-pill:focus-visible {
   gap: 8px;
   padding: 6px;
   border-radius: 6px;
-  background: var(--surface-muted);
+  background: var(--surface-hover);
 }
 
 .image-pack-item-thumb {
@@ -13425,7 +13579,7 @@ button.channel-access-pill:focus-visible {
   max-block-size: 160px;
   overflow: auto;
   border-radius: 6px;
-  background: var(--surface-muted);
+  background: var(--surface-hover);
   font-family: var(--font-mono);
   font-size: var(--font-size-xs);
   white-space: pre-wrap;
@@ -13448,9 +13602,9 @@ button.channel-access-pill:focus-visible {
   min-inline-size: 168px;
   padding: 4px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-md, 10px);
-  background: var(--surface);
-  box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.16));
+  border-radius: var(--r-md);
+  background: var(--surface-raised);
+  box-shadow: var(--bubble-shadow);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -13464,7 +13618,7 @@ button.channel-access-pill:focus-visible {
   padding-block: 7px;
   padding-inline: 10px;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--text);
   font-size: var(--font-size-sm);
@@ -13485,7 +13639,7 @@ button.channel-access-pill:focus-visible {
   padding-block: 12px;
   padding-inline: 14px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-md, 10px);
+  border-radius: var(--r-lg);
   background: var(--surface);
 }
 
@@ -13523,11 +13677,12 @@ button.channel-access-pill:focus-visible {
   flex: 0 0 auto;
   padding-block: 2px;
   padding-inline: 8px;
-  border-radius: 999px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
   background: var(--surface-hover);
   color: var(--text-muted);
   font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-medium);
+  font-weight: var(--font-weight-semibold);
 }
 
 .poll-options {
@@ -13546,12 +13701,15 @@ button.channel-access-pill:focus-visible {
   padding-block: 8px;
   padding-inline: 10px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--r-md);
   background: transparent;
   color: var(--text);
   font-size: var(--font-size-sm);
   text-align: start;
   cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
 }
 
 .poll-option-button:hover:not(:disabled),
@@ -13635,7 +13793,7 @@ button.channel-access-pill:focus-visible {
   padding-block: 4px;
   padding-inline: 10px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--text);
   font-size: var(--font-size-xs);
@@ -13677,7 +13835,7 @@ button.channel-access-pill:focus-visible {
   padding-block: 8px;
   padding-inline: 10px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--r-sm);
   background: var(--surface);
   color: var(--text);
   font-size: var(--font-size-sm);
@@ -13693,7 +13851,7 @@ button.channel-access-pill:focus-visible {
   padding-block: 8px;
   padding-inline: 10px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--text);
   font-size: var(--font-size-xs);
@@ -13727,7 +13885,7 @@ button.channel-access-pill:focus-visible {
   padding-block: 6px;
   padding-inline: 10px;
   border: 1px dashed var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--text);
   font-size: var(--font-size-xs);
@@ -13788,7 +13946,7 @@ button.channel-access-pill:focus-visible {
   padding-block: 4px;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: var(--surface-muted);
+  background: var(--surface-hover);
 }
 
 .gif-picker-search-input {
@@ -13828,7 +13986,7 @@ button.channel-access-pill:focus-visible {
   padding: 0;
   border: 1px solid transparent;
   border-radius: 6px;
-  background: var(--surface-muted);
+  background: var(--surface-hover);
   overflow: hidden;
   cursor: pointer;
 }
@@ -13882,8 +14040,8 @@ button.channel-access-pill:focus-visible {
   padding-block: 6px;
   padding-inline: 12px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface-muted);
+  border-radius: var(--r-sm);
+  background: var(--surface-hover);
   color: var(--text);
   font-size: var(--font-size-xs);
   cursor: pointer;
@@ -13916,8 +14074,8 @@ button.channel-access-pill:focus-visible {
   padding-inline: 8px;
   margin-block-end: 6px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface-muted);
+  border-radius: var(--r-sm);
+  background: var(--surface-hover);
 }
 
 .composer-pending-gif-media {
@@ -13974,7 +14132,7 @@ button.channel-access-pill:focus-visible {
   max-inline-size: 100%;
   aspect-ratio: var(--media-frame-aspect-ratio, 280 / 200);
   border-radius: 8px;
-  background: var(--surface-muted);
+  background: var(--surface-hover);
   overflow: hidden;
 }
 
@@ -14028,8 +14186,8 @@ button.channel-access-pill:focus-visible {
   padding-block: 4px;
   padding-inline: 8px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface-muted);
+  border-radius: var(--r-sm);
+  background: var(--surface-hover);
   color: var(--text);
   font-size: var(--font-size-xs);
   cursor: pointer;

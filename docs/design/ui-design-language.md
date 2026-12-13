@@ -100,12 +100,19 @@ Tokens live in `apps/desktop/src/styles.css` as CSS custom properties on
 | `--avatar-8` | avatar slate tint | `#E3E7ED` | `#262C36` |
 | `--avatar-8-text` | avatar slate initial | `#46505E` | `#A7B2C2` |
 | `--avatar-contrast` | fallback avatar initial | `#46505E` | `#A7B2C2` |
+| `--mention-pill-bg` | `@` mention pill fill | `#D4E4FE` | `#22365C` |
+| `--mention-pill-text` | `@` mention pill ink | `#1741A6` | `#A6C4FF` |
+| `--room-mention-pill-bg` | `@room` pill fill | `#FDF1DA` | `#362810` |
+| `--room-mention-pill-text` | `@room` pill ink | `#7A4F00` | `#EBB85E` |
 
 Non-color tokens (theme-independent):
 - Radii: `--r-sm 6px`, `--r-md 8px`, `--r-lg 12px`, `--r-pill 999px`.
 - Spacing scale (px): 4 / 8 / 12 / 16 / 20 / 24.
 - Elevation (dialogs/menus): light `0 12px 40px rgb(15 27 45 / 18%)`,
   dark `0 12px 40px rgb(0 0 0 / 50%)`.
+- Floating bubbles (`--bubble-shadow` on `--surface-raised`, `--r-md`): light
+  `0 6px 20px rgb(15 27 45 / 12%), 0 1px 3px rgb(15 27 45 / 6%)`, dark
+  `0 10px 28px rgb(0 0 0 / 48%), 0 0 0 1px rgb(255 255 255 / 6%)`.
 - Type: Inter, bundled and the default UI font (System stays selectable).
   Sizes `--font-size-2xs` … `--font-size-2xl`: 11 / 12 / 13 for chrome
   (badges, metadata, secondary UI), 16 / 18 / 20 / 24 from body text up (about
@@ -201,8 +208,13 @@ Search results / Settings as modes (Rust-owned `thread` + right-panel mode).
   muted (low-priority = `--text-muted`, no count, mention still shows).
 - **Message row**: hash-colored avatar (32) · sender (`600`) + time (`--text-muted`) · body
   (`--text`); hover reveals action bar (reply/react/edit/redact/more) and
-  `--surface-hover`; reactions = pill chips (`--brand-weak`, count); edited tag
-  muted; pending/failed send states use `--text-muted` / `--danger`.
+  `--surface-hover`; `@` mention pills share one proportional `0.92em` / `1.2`
+  lozenge across timeline, quotes, threads, and composer (`--mention-pill-bg` +
+  `--mention-pill-text`, `@room` in warm amber `--room-mention-pill-*`);
+  reactions = pill chips (`--surface` at rest, `--mention-pill-*` when reacted,
+  distinct hover); thread summary chip (`--surface` + speech-bubble unread
+  badge); edited tag muted (`1px` `--line`, `--surface`); pending/failed send
+  states use `--text-muted` / `--danger`.
 - **Composer**: card (`--surface`, 1px `--line`, `--r-lg`); formatting toolbar
   (B/I/link/list/code); textarea (placeholder = `Message {roomName}` via i18n);
   attach/mention/emoji; primary Send. Reply banner above input shows target +
