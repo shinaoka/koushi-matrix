@@ -1084,3 +1084,46 @@ async fn cancelling_a_space_only_prior_in_the_same_space_clears_the_navigation_r
         })
         .await;
 }
+
+/// #1850/#1879 audit item 11: when the prior selection is a Space with no room
+/// open and the pending navigation lands on a DM belonging to that same Space,
+/// cancelling must keep the user's room-list filter (`Rooms`) and must not
+/// leave the cancelled DM recorded as the Space's remembered selection.
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_same_space_dm_navigation_keeps_the_prior_filter_and_space_memory() {
+    let mut state = space_only_prior_state();
+    for room in &mut state.rooms {
+        if room.room_id == ROOM {
+            room.is_dm = true;
+            room.dm_space_ids = vec![SPACE.to_owned()];
+        }
+    }
+    state.room_list.active_filter = koushi_state::RoomListFilter::Rooms;
+    let prior_memory = state.navigation.last_selection_by_space_id.clone();
+    let mut harness = start_with(state);
+
+    harness.navigate(request(1)).await;
+    let _held = harness.manager.build_started().await;
+    harness.close_focused_context(request(2)).await;
+    harness.wait_for_close_committed(request(2)).await;
+
+    let final_state = harness
+        .wait_for_state("cancel must restore the Space with no open room", |state| {
+            state.navigation.active_space_id.as_deref() == Some(SPACE)
+                && state.navigation.active_room_id.is_none()
+                && matches!(
+                    state.navigation.event_navigation,
+                    EventNavigationState::Idle
+                )
+        })
+        .await;
+    assert_eq!(
+        final_state.room_list.active_filter,
+        koushi_state::RoomListFilter::Rooms,
+        "a same-Space cancel must keep the user's prior room-list filter"
+    );
+    assert_eq!(
+        final_state.navigation.last_selection_by_space_id, prior_memory,
+        "a same-Space cancel must not leave the cancelled DM in Space selection memory"
+    );
+}
