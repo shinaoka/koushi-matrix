@@ -11,6 +11,7 @@ import { failureStage, resultLine, skipLine } from "./headless-qa-lane.mjs";
 import {
   NIGHTLY_SCENARIOS,
   coreRequiredScenarios,
+  headlessStageTimeoutMs,
   laneCoverageViolations,
   registeredScenarios,
   scenarioCoverage,
@@ -24,6 +25,20 @@ const registryPath = join(
   "crates/koushi-qa/src/bin/headless_core_qa/registry.rs"
 );
 const runnerPath = join(repoRoot, "scripts/desktop-headless-local-qa.mjs");
+
+test("Core stages (including reply) get four minutes without extending cheap stages", () => {
+  assert.equal(headlessStageTimeoutMs("core"), 240000);
+  assert.equal(headlessStageTimeoutMs("sdk"), 90000);
+  assert.equal(headlessStageTimeoutMs("startup"), 90000);
+});
+
+test("explicit timeout strings override every stage, even below the defaults", () => {
+  for (const override of ["1000", "90000", "240000", "600000"]) {
+    for (const stage of ["startup", "sdk", "core"]) {
+      assert.equal(headlessStageTimeoutMs(stage, override), Number(override));
+    }
+  }
+});
 
 const registryFixture = `
 impl QaScenario {
