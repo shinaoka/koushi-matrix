@@ -49,6 +49,7 @@ override the canon.
 | Detailed policy: security, runtime, UI, tests, concurrency, gates | [engineering rules](docs/policies/engineering-rules.md) |
 | Setup, SDK checkout, builds, or cleanup | [environment](docs/agents/environment.md) |
 | Fixing behavior, testing, or reviewing | [verification](docs/agents/verification.md) |
+| Worker or review briefs | [brief templates](docs/brief-templates.md) |
 | Running QA | [QA lanes](docs/agents/qa-lanes.md) |
 | DTO mirrors or feature ownership | [state ownership](docs/agents/state-ownership.md) |
 | Known failures | [troubleshooting](docs/agents/troubleshooting.md) |
