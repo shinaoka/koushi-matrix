@@ -25,14 +25,18 @@ printf 'FRONTEND=%s ARGS=%s\\n' "\${DEBIAN_FRONTEND:-}" "$*" >> ${JSON.stringify
 }
 
 function runScript(args, { sourcesDir, aptGet }) {
+  const env = {
+    ...process.env,
+    KOUSHI_CI_APT_SOURCES_DIR: sourcesDir,
+    KOUSHI_CI_APT_GET: aptGet,
+    KOUSHI_CI_SUDO: "",
+  };
+  // GitHub-hosted Ubuntu runners export DEBIAN_FRONTEND=noninteractive globally;
+  // clear it so the test proves the script itself sets it for apt-get install.
+  delete env.DEBIAN_FRONTEND;
   return spawnSync("bash", [script, ...args], {
     encoding: "utf8",
-    env: {
-      ...process.env,
-      KOUSHI_CI_APT_SOURCES_DIR: sourcesDir,
-      KOUSHI_CI_APT_GET: aptGet,
-      KOUSHI_CI_SUDO: "",
-    },
+    env,
   });
 }
 
