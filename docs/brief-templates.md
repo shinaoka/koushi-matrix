@@ -7,17 +7,16 @@ Product, architecture, and verification rules remain in
 
 ## Worker brief
 
-- Waiting for CI: push, then end the turn. No `gh` wait loops, no
-  `--watch`/repeated `gh pr checks|gh run view|gh api .../check-runs` on the
-  same PR or commit, no re-checking every few minutes. One gh read per decision
-  — fetch the list once with the fields you need and work from that copy. On
-  'API rate limit exceeded': stop using gh, say so in the final answer and end
-  the turn; never retry.
-- CI waiting ends the turn: after pushing, say in the final answer which PR and
-  commit wait for CI so the lead wakes you with the result. Never run
-  `gh ... --watch`, `gh run watch`, `gh pr checks --watch`, or any `sleep` +
-  `gh` loop. Do not start a rerun of a CI job yourself; report it and let the
-  lead decide.
+- Waiting for CI: push, then end the turn, stating in the final answer which PR
+  and commit wait for CI so the lead wakes you with the result. Make at most one
+  CI status read per turn (no `gh` wait loops, no re-checking every few minutes,
+  no repeated `gh pr checks`, `gh run view`, or `gh api .../check-runs` on the
+  same PR or commit, and never `gh ... --watch`, `gh run watch`,
+  `gh pr checks --watch`, or any `sleep` + `gh` loop). Use one `gh` read per
+  decision — fetch the list once with the fields you need and work from that
+  copy. Do not start a rerun of a CI job yourself; report it and let the lead
+  decide. On `'API rate limit exceeded'`: stop using `gh`, say so in the final
+  answer, and end the turn; never retry.
 - One tool call no longer than ~8 min: run long builds behind `timeout 480 ...`
   or `nohup ... > /tmp/<log> 2>&1 &` plus short `tail` polls. The turn is cut
   after 20 min without streamed output.
@@ -27,32 +26,41 @@ Product, architecture, and verification rules remain in
 - A fresh slot runs `git submodule update --init vendor/matrix-rust-sdk` before
   Cargo (docs-only changes that run no Cargo commands may skip it).
 - Non-blocking findings are fixed on the same branch or get one line of reason
-  as a PR comment (no follow-up PR).
-- Do not touch release version files (`apps/desktop/package.json`,
+  in the final answer (or as a PR comment if the brief allows); no follow-up PR.
+- Never touch release version files (`apps/desktop/package.json`,
   `apps/desktop/src-tauri/Cargo.toml`, `apps/desktop/src-tauri/tauri.conf.json`),
-  tag, publish, or change CI workflows unless explicitly tasked.
+  tag, or publish except with the repository owner's explicit approval — a brief
+  alone never authorises them. Do not change CI workflows unless explicitly
+  tasked.
 
 ## Review brief
 
-- Waiting for CI: push, then end the turn. No `gh` wait loops, no
-  `--watch`/repeated `gh pr checks|gh run view|gh api .../check-runs` on the
-  same PR or commit, no re-checking every few minutes. One gh read per decision
-  — fetch the list once with the fields you need and work from that copy. On
-  'API rate limit exceeded': stop using gh, say so in the final answer and end
-  the turn; never retry. Never run `gh ... --watch`, `gh run watch`,
-  `gh pr checks --watch`, or any `sleep` + `gh` loop, and do not start a rerun
-  of a CI job yourself; report it and let the lead decide.
+- Waiting for CI: read the CI state once (at most one CI status read per turn);
+  if CI is pending, say so in the final answer, end the turn, and hand any
+  further CI wait back to the lead (reviewers do not push). No `gh` wait loops,
+  no re-checking every few minutes, no repeated `gh pr checks`, `gh run view`,
+  or `gh api .../check-runs` on the same PR or commit, and never
+  `gh ... --watch`, `gh run watch`, `gh pr checks --watch`, or any `sleep` +
+  `gh` loop. Use one `gh` read per decision — fetch the list once with the
+  fields you need and work from that copy. Do not start a rerun of a CI job
+  yourself; report it and let the lead decide. On `'API rate limit exceeded'`:
+  stop using `gh`, say so in the final answer, and end the turn; never retry.
 - One tool call no longer than ~8 min: run long checks behind `timeout 480 ...`
   or `nohup ... > /tmp/<log> 2>&1 &` plus short `tail` polls. The turn is cut
   after 20 min without streamed output.
+- Set `CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=4` for Cargo builds and tests.
+- A fresh slot runs `git submodule update --init vendor/matrix-rust-sdk` before
+  Cargo (docs-only reviews that run no Cargo commands may skip it).
 - A review verdict is three plain undecorated lines (no bullets, bold, or extra
-  text on those lines):
+  text on those lines), using `APPROVE`, `CHANGES_REQUESTED`, or `REJECT`:
 
 ```text
-Verdict: APPROVE (<sha>)
+Verdict: APPROVE (<short-sha>)
 Reviewed head: <full 40-hex sha>
 Blocking: <n>
 ```
 
-- Non-blocking findings are fixed on the same branch or get one line of reason
-  as a PR comment (no follow-up PR).
+- Reviewers do not edit the branch: report non-blocking findings in the final
+  answer (or as a PR comment if the brief allows). The worker fixes them on the
+  same branch or gives one line of reason each in the final answer (or as a PR
+  comment if the brief allows); no follow-up PR.
