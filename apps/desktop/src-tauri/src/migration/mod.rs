@@ -126,7 +126,9 @@ pub(crate) fn detect_sources() -> MigrationSources {
     }
 }
 
-pub(crate) async fn stage_element_desktop() -> Result<StagedRoomKeys, MigrationError> {
+pub(crate) async fn stage_element_desktop(
+    expected_user_id: &str,
+) -> Result<StagedRoomKeys, MigrationError> {
     if !cfg!(target_os = "macos") {
         return Err(MigrationError::UnsupportedPlatform);
     }
@@ -137,7 +139,7 @@ pub(crate) async fn stage_element_desktop() -> Result<StagedRoomKeys, MigrationE
     ) {
         return Err(MigrationError::ImportDisabled);
     }
-    let keys = element_desktop::export_room_keys().await?;
+    let keys = element_desktop::export_room_keys(expected_user_id).await?;
     stage(keys)
 }
 

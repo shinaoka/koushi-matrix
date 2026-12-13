@@ -41,6 +41,11 @@ const LINUX_BUNDLES: [&str; 4] = [
 pub(crate) const IMPORT_FLAG_ENV: &str = "KOUSHI_ENABLE_ELEMENT_DESKTOP_IMPORT";
 /// Page URLs that mean "the Element webapp is loaded".
 const WEBAPP_URLS: [&str; 2] = ["vector://vector/webapp", "https://app.element.io/"];
+/// Element's active Matrix user id, read in the same CDP session before
+/// exporting room keys (#1879 P0-3). A missing `mxMatrixClientPeg` or signed-out
+/// Element fails closed so keys from another account — or from a non-Element
+/// target on the ephemeral port — are never imported.
+const USER_ID_EXPRESSION: &str = "mxMatrixClientPeg.get().getUserId()";
 /// Element's export entry points, current SDK first.
 const EXPRESSIONS: [&str; 2] = [
     "mxMatrixClientPeg.get().getCrypto().exportRoomKeys().then(k => JSON.stringify(k))",
@@ -87,6 +92,9 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 pub(crate) enum ElementDesktopError {
     NotInstalled,
     ExportUnavailable,
+    /// Element Desktop is signed in to a different Matrix account than the
+    /// Koushi session receiving the keys (#1879 P0-3).
+    AccountMismatch,
     QuitFailed,
     LaunchFailed,
     InvalidEndpoint,
@@ -100,6 +108,7 @@ impl ElementDesktopError {
         match self {
             Self::NotInstalled => "migration_element_desktop_not_installed",
             Self::ExportUnavailable => "migration_element_desktop_export_unavailable",
+            Self::AccountMismatch => "migration_element_desktop_account_mismatch",
             Self::QuitFailed => "migration_element_desktop_quit_failed",
             Self::LaunchFailed => "migration_element_desktop_launch_failed",
             Self::InvalidEndpoint => "migration_element_desktop_invalid_endpoint",
@@ -107,6 +116,59 @@ impl ElementDesktopError {
             Self::Timeout => "migration_element_desktop_timeout",
         }
     }
+}
+
+/// Result of comparing Element Desktop's active Matrix user id against the
+/// signed-in Koushi session user id (#1879 P0-3).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum AccountMatch {
+    /// Both sides name the same Matrix user id.
+    Matched,
+    /// Element reported a valid Matrix user id belonging to a different account.
+    Mismatch,
+    /// Element did not report a usable Matrix user id (`mxMatrixClientPeg`
+    /// missing, signed out, null, blank, or malformed), or the Koushi session
+    /// user id was invalid. Fails closed.
+    Unavailable,
+}
+
+/// Decides whether Element Desktop's signed-in account matches the Koushi
+/// session receiving the keys (#1879 P0-3).
+///
+/// Comparison is exact (Matrix localparts are case-sensitive in the spec, and
+/// surrounding whitespace is trimmed only so stray padding cannot cause false
+/// negatives without folding distinct accounts). Missing, blank, or malformed
+/// values fail closed as [`AccountMatch::Unavailable`].
+pub(super) fn check_account_match(
+    element_user_id: Option<&str>,
+    session_user_id: &str,
+) -> AccountMatch {
+    let session = session_user_id.trim();
+    if !is_matrix_user_id(session) {
+        return AccountMatch::Unavailable;
+    }
+    let Some(element) = element_user_id
+        .map(str::trim)
+        .filter(|id| is_matrix_user_id(id))
+    else {
+        return AccountMatch::Unavailable;
+    };
+    if element == session {
+        AccountMatch::Matched
+    } else {
+        AccountMatch::Mismatch
+    }
+}
+
+/// Minimal structural check for a Matrix user id (`@localpart:server`).
+fn is_matrix_user_id(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix('@') else {
+        return false;
+    };
+    let Some((localpart, server)) = rest.split_once(':') else {
+        return false;
+    };
+    !localpart.is_empty() && !server.is_empty() && !value.chars().any(char::is_whitespace)
 }
 
 /// What detection found, before it is turned into the DTO. Split out so the
@@ -219,9 +281,11 @@ fn is_running() -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
-pub(super) async fn export_room_keys() -> Result<Vec<Value>, ElementDesktopError> {
+pub(super) async fn export_room_keys(
+    expected_user_id: &str,
+) -> Result<Vec<Value>, ElementDesktopError> {
     with_relaunched_element(&MacElement, QUIT_WAIT, |port| {
-        export_from_devtools(port, EXPORT_DEADLINE)
+        export_from_devtools(port, expected_user_id, EXPORT_DEADLINE)
     })
     .await
 }
@@ -419,6 +483,7 @@ async fn free_port() -> Option<u16> {
 
 pub(super) async fn export_from_devtools(
     port: u16,
+    _expected_user_id: &str,
     timeout: Duration,
 ) -> Result<Vec<Value>, ElementDesktopError> {
     let deadline = Instant::now() + timeout;

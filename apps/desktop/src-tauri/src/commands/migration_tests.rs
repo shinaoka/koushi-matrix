@@ -1,7 +1,9 @@
 //! The IPC half of the local-app key import (#1871, #1879): what happens when
 //! Core refuses the staged keys. Synthetic staging only.
 
-use crate::commands::migration::import_staged_keys;
+use crate::commands::migration::{
+    import_staged_keys, ready_session_user_id, request_id_and_ready_user_id,
+};
 use koushi_core::{
     NativeArtifactPort, NativeArtifactRegistry,
     account_runtime_manager::AccountRuntimeManager,
@@ -94,6 +96,51 @@ async fn a_rejected_import_deletes_the_staged_keys_and_does_not_return_an_admiss
     // reason the app itself releases the cached connections before shutting
     // Core down (`stop_core_state_for_exit`). Bound the wait so a teardown that
     // regresses fails here instead of wedging CI for hours.
+    state.connection.clear_cached_connections().await;
+    tokio::time::timeout(crate::CORE_EXIT_TIMEOUT, runtime.shutdown_all())
+        .await
+        .expect("Core shutdown must finish once the test releases its connection");
+}
+
+#[test]
+fn ready_session_user_id_only_accepts_a_ready_session_with_a_user_id() {
+    let session = |user_id: &str| koushi_state::SessionInfo {
+        homeserver: "https://example.invalid".to_owned(),
+        user_id: user_id.to_owned(),
+        device_id: "DEVICE1".to_owned(),
+        authentication_method: koushi_state::SessionAuthenticationMethod::default(),
+    };
+
+    let signed_out = koushi_state::AppState::default();
+    assert!(ready_session_user_id(&signed_out).is_err());
+
+    let mut locked = koushi_state::AppState::default();
+    locked.session = koushi_state::SessionState::Locked(session("@alice:example.invalid"));
+    assert!(ready_session_user_id(&locked).is_err());
+
+    let mut blank_ready = koushi_state::AppState::default();
+    blank_ready.session = koushi_state::SessionState::Ready(session("   "));
+    assert!(ready_session_user_id(&blank_ready).is_err());
+
+    let mut ready = koushi_state::AppState::default();
+    ready.session = koushi_state::SessionState::Ready(session("@alice:example.invalid"));
+    assert_eq!(
+        ready_session_user_id(&ready).expect("ready user id"),
+        "@alice:example.invalid"
+    );
+}
+
+#[tokio::test]
+async fn a_signed_out_window_is_rejected_before_launching_element() {
+    let data_dir = tempfile::tempdir().expect("data directory");
+    let registry = Arc::new(NativeArtifactRegistry::new());
+    let (runtime, state) = runtime_state(data_dir.path(), &registry);
+
+    let error = request_id_and_ready_user_id(&state, None)
+        .await
+        .expect_err("a signed-out window must be rejected before relaunching Element");
+
+    assert_eq!(error, "migration_element_desktop_import_rejected");
     state.connection.clear_cached_connections().await;
     tokio::time::timeout(crate::CORE_EXIT_TIMEOUT, runtime.shutdown_all())
         .await
