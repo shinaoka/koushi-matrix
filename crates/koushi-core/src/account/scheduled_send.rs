@@ -277,17 +277,24 @@ impl AccountActor {
         .await;
     }
 
-    /// #1973: the homeserver fires a server-handle item itself, so Core only
-    /// confirms delivery. A sent item is retired only when the delayed-event listing
-    /// shows its `delay_id` finalised without error with an `event_id` AND that id
-    /// is visible in the room timeline; a cancel from another device retires into
-    /// its own `ScheduledSendServerCancelledElsewhere`, never a delivery. Otherwise
-    /// (absent, scheduled, errored, not yet visible, or unreadable) the check is
-    /// deferred. Nothing is sent here.
+    /// #1973 / #2337: the homeserver fires a server-handle item itself, so Core
+    /// only confirms delivery. A sent item is retired only when delivery is
+    /// confirmed in the room/thread timeline: either the delayed-event listing
+    /// shows its `delay_id` finalised without error with an `event_id` AND that
+    /// id is visible in the timeline, or the listing has already pruned the
+    /// entry (as Tuwunel 2.0.0 does once a delayed event fires) AND the
+    /// timeline shows a self-authored delivered event tagged with
+    /// `unsigned.org.matrix.msc4140.delay_id == delay_id`. A cancel from
+    /// another device retires into `ScheduledSendServerCancelledElsewhere`,
+    /// never a delivery. Otherwise (scheduled, errored, absent without timeline
+    /// evidence, not yet visible, or unreadable) the check is deferred. Nothing
+    /// is sent here.
     pub(super) async fn handle_check_server_scheduled_send(
         &self,
         origin_session_key: SessionKeyId,
         scheduled_id: String,
+        room_id: String,
+        thread_root_event_id: Option<String>,
         delay_id: String,
     ) {
         use crate::scheduled_send::ServerSendOutcome;
@@ -299,7 +306,13 @@ impl AccountActor {
                     &origin_session_key,
                 ) =>
             {
-                self.server_delayed_event_outcome(session, &delay_id).await
+                self.server_delayed_event_outcome(
+                    session,
+                    &room_id,
+                    thread_root_event_id.as_deref(),
+                    &delay_id,
+                )
+                .await
             }
             _ => None,
         };
@@ -324,11 +337,16 @@ impl AccountActor {
     }
 
     /// `None` when the homeserver cannot be asked. A listing entry finalised as
-    /// sent retires only when its event id is visible in the room timeline
-    /// projection right now; otherwise the check defers.
+    /// sent retires only when its event id is visible in the room/thread
+    /// timeline projection; an entry pruned from the listing retires only when
+    /// the room/thread timeline projection shows a self-authored event tagged
+    /// with `unsigned.org.matrix.msc4140.delay_id == delay_id`. Otherwise the
+    /// check defers.
     async fn server_delayed_event_outcome(
         &self,
         session: &MatrixClientSession,
+        room_id: &str,
+        thread_root_event_id: Option<&str>,
         delay_id: &str,
     ) -> Option<crate::scheduled_send::ServerSendOutcome> {
         use crate::scheduled_send::{DelayedEventListing, classify_delayed_event};
@@ -342,9 +360,14 @@ impl AccountActor {
         let listing = classify_delayed_event(&response.delayed_events, delay_id);
         let event_visible = match &listing {
             DelayedEventListing::Sent { room_id, event_id } => {
-                self.timeline_shows_event(room_id, event_id).await
+                self.timeline_shows_event(room_id, thread_root_event_id, event_id)
+                    .await
             }
-            _ => false,
+            DelayedEventListing::Absent => {
+                self.timeline_shows_delayed_event(room_id, thread_root_event_id, delay_id)
+                    .await
+            }
+            DelayedEventListing::NotRetirable | DelayedEventListing::CancelledElsewhere => false,
         };
         Some(crate::scheduled_send::server_send_outcome(
             &listing,
@@ -352,12 +375,18 @@ impl AccountActor {
         ))
     }
 
-    /// Whether the active account's room timeline projection shows `event_id`
-    /// (the same lookup the reply-quote navigation uses, #1981). A timeline
-    /// that is not retained, or that does not answer in time, reads as absent.
-    /// Intended: a sent item in a room that was never opened stays pending on
-    /// the 10 s recheck until its timeline is retained; this is not a bug.
-    async fn timeline_shows_event(&self, room_id: &str, event_id: &str) -> bool {
+    /// Whether the active account's room (or matching thread) timeline
+    /// projection shows `event_id` (the same lookup the reply-quote navigation
+    /// uses, #1981). A timeline that is not retained, or that does not answer
+    /// in time, reads as absent. Intended: a sent item in a room that was never
+    /// opened stays pending on the 10 s recheck until its timeline is retained;
+    /// this is not a bug.
+    async fn timeline_shows_event(
+        &self,
+        room_id: &str,
+        thread_root_event_id: Option<&str>,
+        event_id: &str,
+    ) -> bool {
         #[cfg(test)]
         if let Some(shown) = &self.timeline_shown_events_for_testing {
             return shown.contains(event_id);
@@ -365,19 +394,104 @@ impl AccountActor {
         let Some(account_key) = self.active_account_key() else {
             return false;
         };
+        let room_key = koushi_protocol::ids::TimelineKey {
+            account_key: account_key.clone(),
+            kind: koushi_protocol::ids::TimelineKind::Room {
+                room_id: room_id.to_owned(),
+            },
+        };
+        if self.timeline_key_shows_event(room_key, event_id).await {
+            return true;
+        }
+        let Some(root_event_id) = thread_root_event_id else {
+            return false;
+        };
+        let thread_key = koushi_protocol::ids::TimelineKey {
+            account_key,
+            kind: koushi_protocol::ids::TimelineKind::Thread {
+                room_id: room_id.to_owned(),
+                root_event_id: root_event_id.to_owned(),
+            },
+        };
+        self.timeline_key_shows_event(thread_key, event_id).await
+    }
+
+    async fn timeline_key_shows_event(
+        &self,
+        key: koushi_protocol::ids::TimelineKey,
+        event_id: &str,
+    ) -> bool {
         let (response_tx, response_rx) = tokio::sync::oneshot::channel();
         let sent = self
             .timeline_manager
             .send(crate::timeline::TimelineMessage::TimelineShowsEvent {
-                key: koushi_protocol::ids::TimelineKey {
-                    account_key,
-                    kind: koushi_protocol::ids::TimelineKind::Room {
-                        room_id: room_id.to_owned(),
-                    },
-                },
+                key,
                 event_id: event_id.to_owned(),
                 response: response_tx,
             })
+            .await;
+        sent && crate::executor::timeout(std::time::Duration::from_secs(2), response_rx)
+            .await
+            .is_ok_and(|shown| shown.unwrap_or(false))
+    }
+
+    /// #1634: whether the active account's room (or matching thread) timeline
+    /// projection displays a self-authored event tagged with
+    /// `unsigned.org.matrix.msc4140.delay_id == delay_id`.
+    async fn timeline_shows_delayed_event(
+        &self,
+        room_id: &str,
+        thread_root_event_id: Option<&str>,
+        delay_id: &str,
+    ) -> bool {
+        #[cfg(test)]
+        if let Some(shown) = &self.timeline_shown_delayed_events_for_testing {
+            return shown.contains(delay_id);
+        }
+        let Some(account_key) = self.active_account_key() else {
+            return false;
+        };
+        let room_key = koushi_protocol::ids::TimelineKey {
+            account_key: account_key.clone(),
+            kind: koushi_protocol::ids::TimelineKind::Room {
+                room_id: room_id.to_owned(),
+            },
+        };
+        if self
+            .timeline_key_shows_delayed_event(room_key, delay_id)
+            .await
+        {
+            return true;
+        }
+        let Some(root_event_id) = thread_root_event_id else {
+            return false;
+        };
+        let thread_key = koushi_protocol::ids::TimelineKey {
+            account_key,
+            kind: koushi_protocol::ids::TimelineKind::Thread {
+                room_id: room_id.to_owned(),
+                root_event_id: root_event_id.to_owned(),
+            },
+        };
+        self.timeline_key_shows_delayed_event(thread_key, delay_id)
+            .await
+    }
+
+    async fn timeline_key_shows_delayed_event(
+        &self,
+        key: koushi_protocol::ids::TimelineKey,
+        delay_id: &str,
+    ) -> bool {
+        let (response_tx, response_rx) = tokio::sync::oneshot::channel();
+        let sent = self
+            .timeline_manager
+            .send(
+                crate::timeline::TimelineMessage::TimelineShowsDelayedEvent {
+                    key,
+                    delay_id: delay_id.to_owned(),
+                    response: response_tx,
+                },
+            )
             .await;
         sent && crate::executor::timeout(std::time::Duration::from_secs(2), response_rx)
             .await

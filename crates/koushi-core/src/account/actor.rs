@@ -365,6 +365,8 @@ pub(crate) enum AccountMessage {
     CheckServerScheduledSend {
         origin_session_key: SessionKeyId,
         scheduled_id: String,
+        room_id: String,
+        thread_root_event_id: Option<String>,
         delay_id: String,
     },
     RescheduleServerDelayedSend {
@@ -408,6 +410,10 @@ pub(crate) enum AccountMessage {
     #[cfg(test)]
     ConfigureTimelineShownEventsForTesting {
         event_ids: std::collections::HashSet<String>,
+    },
+    #[cfg(test)]
+    ConfigureTimelineShownDelayedEventsForTesting {
+        delay_ids: std::collections::HashSet<String>,
     },
     #[cfg(test)]
     ConfigureEventCacheFetchForTesting {
@@ -1594,6 +1600,8 @@ pub struct AccountActor {
     #[cfg(test)]
     pub(super) timeline_shown_events_for_testing: Option<std::collections::HashSet<String>>,
     #[cfg(test)]
+    pub(super) timeline_shown_delayed_events_for_testing: Option<std::collections::HashSet<String>>,
+    #[cfg(test)]
     pub(super) event_cache_fetch_override: Option<oneshot::Receiver<super::RoomEventLookupResult>>,
     /// In-flight fetches: mxc_uri -> waiting request_ids (single-flight dedup).
     /// Entries cover both active and queued distinct resources, so this map is
@@ -1894,6 +1902,8 @@ impl AccountActor {
             avatar_cache: HashMap::new(),
             #[cfg(test)]
             timeline_shown_events_for_testing: None,
+            #[cfg(test)]
+            timeline_shown_delayed_events_for_testing: None,
             #[cfg(test)]
             event_cache_fetch_override: None,
             avatar_inflight: HashMap::new(),
@@ -2392,11 +2402,15 @@ impl AccountActor {
                 AccountMessage::CheckServerScheduledSend {
                     origin_session_key,
                     scheduled_id,
+                    room_id,
+                    thread_root_event_id,
                     delay_id,
                 } => {
                     Box::pin(self.handle_check_server_scheduled_send(
                         origin_session_key,
                         scheduled_id,
+                        room_id,
+                        thread_root_event_id,
                         delay_id,
                     ))
                     .await;
@@ -2450,6 +2464,10 @@ impl AccountActor {
                 #[cfg(test)]
                 AccountMessage::ConfigureTimelineShownEventsForTesting { event_ids } => {
                     self.timeline_shown_events_for_testing = Some(event_ids);
+                }
+                #[cfg(test)]
+                AccountMessage::ConfigureTimelineShownDelayedEventsForTesting { delay_ids } => {
+                    self.timeline_shown_delayed_events_for_testing = Some(delay_ids);
                 }
                 #[cfg(test)]
                 AccountMessage::ConfigureEventCacheFetchForTesting { fetch } => {

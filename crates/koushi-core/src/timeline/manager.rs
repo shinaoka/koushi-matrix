@@ -296,6 +296,13 @@ pub(crate) enum TimelineMessage {
         event_id: String,
         response: oneshot::Sender<bool>,
     },
+    /// #1634 / #1973: whether the retained timeline for `key` displays a
+    /// self-authored event tagged with `unsigned.org.matrix.msc4140.delay_id`.
+    TimelineShowsDelayedEvent {
+        key: TimelineKey,
+        delay_id: String,
+        response: oneshot::Sender<bool>,
+    },
     Command(TimelineCommand),
     SyncImagePacks(Arc<koushi_state::ImagePacksState>),
     CommandWithComposerFormatting {
@@ -1188,6 +1195,22 @@ impl TimelineManagerActor {
                             handle.send(TimelineActorMessage::ShowsEvent { event_id, response }),
                         )
                         .await;
+                    } else {
+                        let _ = response.send(false);
+                    }
+                }
+                TimelineMessage::TimelineShowsDelayedEvent {
+                    key,
+                    delay_id,
+                    response,
+                } => {
+                    if let Some(handle) = self.timelines.get(&key) {
+                        let _ =
+                            Box::pin(handle.send(TimelineActorMessage::ShowsDelayedEvent {
+                                delay_id,
+                                response,
+                            }))
+                            .await;
                     } else {
                         let _ = response.send(false);
                     }

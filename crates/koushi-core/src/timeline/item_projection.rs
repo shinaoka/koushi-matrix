@@ -952,6 +952,33 @@ impl TimelineActor {
             |item| matches!(&item.id, TimelineItemId::Event { event_id: id } if id == event_id),
         )
     }
+
+    pub(super) async fn shows_delayed_event(&self, delay_id: &str) -> bool {
+        let Some(own_user_id) = self.own_user_id.as_deref() else {
+            return false;
+        };
+        let items = self.timeline.items().await;
+        let display_items = self.display_projection.display_items();
+        items.iter().rev().any(|item| {
+            let TimelineItemKind::Event(event_item) = item.kind() else {
+                return false;
+            };
+            if event_item.sender() != own_user_id {
+                return false;
+            }
+            let Some(event_id) = event_item.event_id() else {
+                return false;
+            };
+            let Some(original_json) = original_json_for_event_item(event_item) else {
+                return false;
+            };
+            crate::scheduled_send::delay_id_from_original_json(&original_json) == Some(delay_id)
+                && super::display_projection::display_items_show_event(
+                    display_items,
+                    event_id.as_str(),
+                )
+        })
+    }
     pub(super) async fn project_message_source_for_event(
         &self,
         event_id: &str,

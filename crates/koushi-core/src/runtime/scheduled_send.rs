@@ -158,6 +158,8 @@ impl super::AppActor {
             .send(AccountMessage::CheckServerScheduledSend {
                 origin_session_key,
                 scheduled_id: scheduled_id.clone(),
+                room_id: item.room_id,
+                thread_root_event_id: item.thread_root_event_id,
                 delay_id: delay_id.clone(),
             })
             .await

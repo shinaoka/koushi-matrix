@@ -226,6 +226,12 @@ pub(super) enum TimelineActorMessage {
         event_id: String,
         response: oneshot::Sender<bool>,
     },
+    /// #1634 / #1973: whether the published display window shows a self-authored
+    /// delivered event carrying `unsigned.org.matrix.msc4140.delay_id`.
+    ShowsDelayedEvent {
+        delay_id: String,
+        response: oneshot::Sender<bool>,
+    },
     RoomSubscriptionCheckpoint(MatrixRoomSubscriptionCheckpoint),
     /// Ordered generation advance for a retained room whose subscription set
     /// changed because another room was added/removed (issue #518). The actor
@@ -3075,6 +3081,10 @@ impl TimelineActor {
                     self.display_projection.display_items(),
                     &event_id,
                 ));
+            }
+            TimelineActorMessage::ShowsDelayedEvent { delay_id, response } => {
+                let shown = Box::pin(self.shows_delayed_event(&delay_id)).await;
+                let _ = response.send(shown);
             }
             TimelineActorMessage::ReadReceiptWindow {
                 source,

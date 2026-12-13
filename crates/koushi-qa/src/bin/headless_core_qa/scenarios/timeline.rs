@@ -856,19 +856,28 @@ pub(super) async fn run_scheduled_send_stage(
     conn.release_composer_draft_lease(composer_generation, fire_lease)
         .map_err(|error| format!("scheduled_send: release fire lease failed: {error:?}"))?;
     fire_result.map_err(|error| format!("scheduled_send: submit fire schedule failed: {error}"))?;
-    let fire_created = wait_for_scheduled_send_count(conn, 1, "scheduled_send fire create").await?;
+    let (fire_created, fire_timeline_observed) = wait_for_scheduled_send_count_observing_timeline(
+        conn,
+        key,
+        1,
+        SCHEDULED_FIRE_BODY,
+        "scheduled_send fire create",
+    )
+    .await?;
     let fire_scheduled_id = fire_created
         .timeline
         .scheduled_sends
         .first()
         .map(|item| item.scheduled_id.clone())
         .ok_or_else(|| "scheduled_send: fire item was missing from projection".to_owned())?;
-    wait_for_scheduled_send_fired(
+    wait_for_scheduled_send_fired_with_initial_observation(
         conn,
         key,
         &fire_scheduled_id,
         SCHEDULED_FIRE_BODY,
+        fire_timeline_observed,
         "scheduled_send fire",
+        |line| eprintln!("{line}"),
     )
     .await?;
     println!("scheduled_fire=ok");
@@ -941,8 +950,15 @@ pub(super) async fn run_scheduled_send_stage(
     thread_schedule
         .map_err(|error| format!("scheduled_send thread: submit schedule failed: {error}"))?;
 
-    let thread_created =
-        wait_for_scheduled_send_count(conn, 1, "scheduled_send thread create").await?;
+    let (thread_created, thread_timeline_observed) =
+        wait_for_scheduled_send_count_observing_timeline(
+            conn,
+            &thread_key,
+            1,
+            SCHEDULED_THREAD_REPLY_BODY,
+            "scheduled_send thread create",
+        )
+        .await?;
     let thread_scheduled_id = thread_created
         .timeline
         .scheduled_sends
@@ -953,13 +969,14 @@ pub(super) async fn run_scheduled_send_stage(
             "scheduled_send thread: the thread reservation never reached the room projection"
                 .to_owned()
         })?;
-
-    wait_for_scheduled_send_fired(
+    wait_for_scheduled_send_fired_with_initial_observation(
         conn,
         &thread_key,
         &thread_scheduled_id,
         SCHEDULED_THREAD_REPLY_BODY,
+        thread_timeline_observed,
         "scheduled_send thread fire",
+        |line| eprintln!("{line}"),
     )
     .await?;
     // The fire wait above already consumed the reply's own diff, so read the
@@ -1020,8 +1037,9 @@ async fn wait_for_selected_room(
         return Ok(());
     }
 
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = tokio::time::timeout_at(deadline, conn.recv_event())
             .await
             .map_err(|_| format!("{label}: timed out waiting for selected room"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1048,8 +1066,9 @@ async fn wait_for_scheduled_send_count(
         return Ok(snapshot);
     }
 
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = tokio::time::timeout_at(deadline, conn.recv_event())
             .await
             .map_err(|_| format!("{label}: timed out waiting for scheduled-send projection"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1064,6 +1083,51 @@ async fn wait_for_scheduled_send_count(
                 return Ok(conn.snapshot());
             }
             _ => {}
+        }
+    }
+}
+
+/// Wait for `scheduled_sends.len() == expected_count` while observing any
+/// `ItemsUpdated` diff for `expected_body` on `key`, so an early fire whose
+/// timeline diff arrives during the create wait is never discarded (#1636).
+pub(super) async fn wait_for_scheduled_send_count_observing_timeline(
+    conn: &mut CoreConnection,
+    key: &TimelineKey,
+    expected_count: usize,
+    expected_body: &str,
+    label: &str,
+) -> Result<(AppState, bool), String> {
+    let snapshot = conn.snapshot();
+    if snapshot.timeline.scheduled_sends.len() == expected_count {
+        return Ok((snapshot, false));
+    }
+
+    let mut timeline_observed = false;
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    loop {
+        let event = tokio::time::timeout_at(deadline, conn.recv_event())
+            .await
+            .map_err(|_| format!("{label}: timed out waiting for scheduled-send projection"))?
+            .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
+
+        if let CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+            key: ref ev_key,
+            diffs,
+            ..
+        }) = event
+            && ev_key == key
+        {
+            visit_timeline_diff_items(&diffs, |item| {
+                if timeline_item_body_matches(item, expected_body) {
+                    timeline_observed = true;
+                }
+                Ok(())
+            })?;
+        }
+
+        let current = conn.snapshot();
+        if current.timeline.scheduled_sends.len() == expected_count {
+            return Ok((current, timeline_observed));
         }
     }
 }
@@ -1084,8 +1148,9 @@ async fn wait_for_scheduled_send_due(
         return Ok(());
     }
 
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = tokio::time::timeout_at(deadline, conn.recv_event())
             .await
             .map_err(|_| format!("{label}: timed out waiting for scheduled-send reschedule"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1098,24 +1163,7 @@ async fn wait_for_scheduled_send_due(
     }
 }
 
-async fn wait_for_scheduled_send_fired(
-    conn: &mut CoreConnection,
-    key: &TimelineKey,
-    scheduled_id: &str,
-    expected_body: &str,
-    label: &str,
-) -> Result<(), String> {
-    wait_for_scheduled_send_fired_with_diagnostic(
-        conn,
-        key,
-        scheduled_id,
-        expected_body,
-        label,
-        |line| eprintln!("{line}"),
-    )
-    .await
-}
-
+#[cfg(test)]
 pub(super) async fn wait_for_scheduled_send_fired_with_diagnostic(
     conn: &mut CoreConnection,
     key: &TimelineKey,
@@ -1124,10 +1172,31 @@ pub(super) async fn wait_for_scheduled_send_fired_with_diagnostic(
     label: &str,
     on_failure: impl FnOnce(&str),
 ) -> Result<(), String> {
+    wait_for_scheduled_send_fired_with_initial_observation(
+        conn,
+        key,
+        scheduled_id,
+        expected_body,
+        false,
+        label,
+        on_failure,
+    )
+    .await
+}
+
+pub(super) async fn wait_for_scheduled_send_fired_with_initial_observation(
+    conn: &mut CoreConnection,
+    key: &TimelineKey,
+    scheduled_id: &str,
+    expected_body: &str,
+    initial_timeline_observed: bool,
+    label: &str,
+    on_failure: impl FnOnce(&str),
+) -> Result<(), String> {
     use super::diagnostics::{ScheduledSendFireFailureArm, scheduled_send_fire_failure_line};
 
     let mut queue_removed = scheduled_item_absent(&conn.snapshot(), scheduled_id);
-    let mut timeline_observed = false;
+    let mut timeline_observed = initial_timeline_observed;
     let mut on_failure = Some(on_failure);
     let mut emit_failure = |arm: ScheduledSendFireFailureArm,
                             queue_removed: bool,
@@ -1148,12 +1217,13 @@ pub(super) async fn wait_for_scheduled_send_fired_with_diagnostic(
         }
     };
 
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
     loop {
         if queue_removed && timeline_observed {
             return Ok(());
         }
 
-        let event = match tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event()).await {
+        let event = match tokio::time::timeout_at(deadline, conn.recv_event()).await {
             Ok(Ok(event)) => event,
             Err(_) => {
                 let capability = conn.snapshot().timeline.scheduled_send_capability;
