@@ -269,3 +269,58 @@ async fn a_page_reaching_the_start_reports_its_media_rows_before_the_start() {
     );
     task.abort();
 }
+
+/// #2415: the start waits for the cached media events the browser timeline
+/// will show. A media caption edit carries image content, but the SDK folds
+/// it into the original row, so it never becomes a row of its own; it must
+/// stay out of the awaited set (today `default_event_filter` rejects
+/// replacements), or every start of a room with an edited caption would wait
+/// for the settle bound.
+#[test]
+fn start_settle_waits_for_media_rows_but_not_for_their_edits() {
+    let raw = |event_id: &str, content: serde_json::Value| {
+        Raw::new(&json!({
+            "type": "m.room.message",
+            "event_id": event_id,
+            "sender": "@member:example.invalid",
+            "origin_server_ts": 1_900_000_000_000_u64,
+            "content": content,
+        }))
+        .expect("raw event")
+        .cast_unchecked::<AnySyncTimelineEvent>()
+    };
+    let image = raw(
+        "$image:example.invalid",
+        json!({ "msgtype": "m.image", "body": "fixture.png", "url": "mxc://example.invalid/m" }),
+    );
+    let caption_edit = raw(
+        "$caption-edit:example.invalid",
+        json!({
+            "msgtype": "m.image",
+            "body": "* new caption",
+            "url": "mxc://example.invalid/m",
+            "m.new_content": {
+                "msgtype": "m.image",
+                "body": "new caption",
+                "filename": "fixture.png",
+                "url": "mxc://example.invalid/m",
+            },
+            "m.relates_to": { "rel_type": "m.replace", "event_id": "$image:example.invalid" },
+        }),
+    );
+    let text = raw(
+        "$text:example.invalid",
+        json!({ "msgtype": "m.text", "body": "hello" }),
+    );
+
+    let awaited = super::media_event_ids_admitted_by_filter(
+        [&image, &caption_edit, &text].into_iter(),
+        &rules(),
+    );
+
+    assert_eq!(
+        awaited,
+        std::iter::once("$image:example.invalid".to_owned()).collect(),
+        "only the media message becomes a browser row; its edit does not"
+    );
+}
