@@ -3480,7 +3480,12 @@ root fetched from outside the window, a hydrated sent reply), so it projects
   the projected row accumulator that only that stream advances. The request
   asks the task for one `paginate_backwards` page; a request while `Loading`
   coalesces into it and one at `ReachedStart` is absorbed. The page settles
-  `Idle` (more may exist), `ReachedStart`, or `Failed`; a browser that stops
+  `Idle` (more may exist), `ReachedStart`, or `Failed`. `ReachedStart` has a
+  settle guard (#2415): the SDK returns from `paginate_backwards` once the room
+  event cache stored the page, but the browser timeline applies it later, so
+  the task reports the start only after its rows show every cached event the
+  media filter admits (bounded by a 10 s settle timeout), never before the
+  last page's rows; it requests no further page meanwhile. A browser that stops
   (start failure or stream end) while `Loading` settles `Failed` and is
   dropped, so the next request starts a new one. Browser reports carry the
   browser serial and are ignored after it is replaced or dropped. While a

@@ -164,3 +164,108 @@ fn browser_rows_extend_the_window_gallery_beyond_resident_messages() {
         "without a browser the gallery is the window projection unchanged"
     );
 }
+
+/// #2415: the synapse aggregate lane saw `ReachedStart` with the attachment
+/// still missing from the gallery. The SDK returns from `paginate_backwards`
+/// once the event cache stored the page, but the browser's timeline applies
+/// that page later, from its own event-cache subscriber task. A browser that
+/// reports `PageFinished` as soon as the SDK call returns therefore tells its
+/// actor "start reached" before the rows of the last page exist, and the
+/// gallery is published as complete without them.
+#[tokio::test]
+async fn a_page_reaching_the_start_reports_its_media_rows_before_the_start() {
+    use matrix_sdk::test_utils::mocks::{MatrixMockServer, RoomMessagesResponseTemplate};
+    use matrix_sdk_test::{JoinedRoomBuilder, User, event_factory::EventFactory};
+    use tokio::sync::mpsc;
+
+    use koushi_protocol::ids::{AccountKey, TimelineKey};
+
+    use super::super::actor::TimelineActorMessage;
+    use super::run_media_browser;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = matrix_sdk::ruma::room_id!("!media-browser-start:example.org");
+    let media_id = matrix_sdk::ruma::event_id!("$media-browser-attachment:example.org");
+    let factory = EventFactory::new().room(room_id).sender(User::Alice);
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(factory.text_msg("newest filler"))
+                .set_timeline_limited()
+                .set_timeline_prev_batch("media-browser-older"),
+        )
+        .await;
+    // The only older page holds the attachment and has no `end`: the start.
+    server
+        .mock_room_messages()
+        .match_from("media-browser-older")
+        .ok(RoomMessagesResponseTemplate::default().events(vec![
+            factory.text_msg("older filler"),
+            factory
+                .image(
+                    "fixture.png".to_owned(),
+                    matrix_sdk::ruma::OwnedMxcUri::from("mxc://example.org/fixture"),
+                )
+                .event_id(media_id),
+        ]))
+        .mount()
+        .await;
+
+    let key = TimelineKey::room(
+        AccountKey("@media-browser:example.org".to_owned()),
+        room_id.to_string(),
+    );
+    let (actor_tx, mut actor_rx) = mpsc::channel(64);
+    let (paginate_tx, paginate_rx) = mpsc::channel(1);
+    let task = tokio::spawn(run_media_browser(
+        room,
+        key,
+        client.user_id().map(ToOwned::to_owned),
+        1,
+        actor_tx,
+        paginate_rx,
+    ));
+
+    let mut rows_have_media = false;
+    let mut requests = 0;
+    paginate_tx.send(()).await.expect("first page request");
+    loop {
+        // Well inside the browser's settle bound: the start must follow the
+        // page's rows, not the bound.
+        let message = tokio::time::timeout(std::time::Duration::from_secs(3), actor_rx.recv())
+            .await
+            .expect("browser update in time")
+            .expect("browser alive");
+        let TimelineActorMessage::MediaBrowserUpdate { update, .. } = message else {
+            panic!("the browser posts only media browser updates");
+        };
+        match update {
+            MediaBrowserUpdate::Rows(rows) => {
+                rows_have_media = rows
+                    .iter()
+                    .any(|row| row.item.event_id == media_id.as_str());
+            }
+            MediaBrowserUpdate::PageFinished {
+                reached_start: false,
+            } => {
+                requests += 1;
+                assert!(
+                    requests < 10,
+                    "the start must be reached within a few pages"
+                );
+                paginate_tx.send(()).await.expect("next page request");
+            }
+            MediaBrowserUpdate::PageFinished {
+                reached_start: true,
+            } => break,
+            other => panic!("unexpected browser update {other:?}"),
+        }
+    }
+    assert!(
+        rows_have_media,
+        "PageFinished(reached_start) must follow the Rows of the page that reached the start"
+    );
+    task.abort();
+}
