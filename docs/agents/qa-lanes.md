@@ -12,6 +12,13 @@ selection, probing, or forcing, so no lane takes a backend argument.
 
 - `--server` accepts `tuwunel`, `synapse`, or `both` for headless lanes
   (default `both`). Linux GUI lanes accept `tuwunel` only.
+- The headless driver's default stage budget is 90,000 ms for homeserver
+  readiness and the fixed SDK suite, and 240,000 ms for the Core stage
+  (including `reply`, on every Cargo profile). QA stage budgets include
+  `cargo run` compilation, not just binary execution; prebuild for cold runs.
+  `--timeout-ms=<milliseconds>` overrides each stage, including when smaller
+  than its default. The automated lane runner retains its explicit 600,000 ms
+  budget.
 - `--core-backend`, `KOUSHI_QA_FORCE_SYNC_BACKEND`, `conduit`, and
   `timeline_legacy_*` scenarios are rejected by the runners. If you find one in
   a doc, plan, or transcript, it is a historical artifact — see

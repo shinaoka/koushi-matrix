@@ -101,6 +101,11 @@ export const SERVER_EXCLUDED_SCENARIOS = Object.freeze({
 
 export const SCENARIO_TIMEOUT_MS = 600000;
 
+export function headlessStageTimeoutMs(stage, override) {
+  // Core's reply lane exceeds 90 s on slower ci-profile hosts (#2426).
+  return Number(override ?? (stage === "core" ? 240000 : 90000));
+}
+
 const scenarioArm = /^\s*"([a-z0-9_]+)"\s*=>\s*Ok\(Self::([A-Za-z0-9]+)\)/;
 const coverageArm = /^\s*Self::([A-Za-z0-9]+)\s*=>\s*QaCoverage::([A-Za-z0-9]+)\s*,/;
 const coverageRoles = new Set(["SdkSuite", "SdkSuiteRequiringCore", "CoreOnly"]);
