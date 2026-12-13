@@ -175,6 +175,100 @@ async fn held_forward_message_publishes_pending_items() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forward_message_preserves_validation_and_sdk_failure_contract() {
+    use koushi_protocol::{
+        event::CoreEvent,
+        failure::{CoreFailure, TimelineFailureKind},
+    };
+    let mut fixture = Fixture::new(false).await;
+    let dest_room_id = matrix_sdk::ruma::room_id!("!forward-dest:example.invalid");
+    let client = fixture.context.timeline.room().client();
+    fixture.server.sync_joined_room(&client, dest_room_id).await;
+
+    // Missing source event fails locally with InvalidSendTarget.
+    fixture
+        .command(TimelineCommand::ForwardMessage {
+            request_id: fake_rid(14),
+            key: fixture.key.clone(),
+            source_event_id: "$missing:example.invalid".into(),
+            destination_room_id: dest_room_id.to_string(),
+            transaction_id: "fwd-txn-missing".into(),
+        })
+        .await;
+    fixture
+        .wait_for(|event| {
+            matches!(
+                event,
+                CoreEvent::OperationFailed {
+                    request_id,
+                    failure: CoreFailure::TimelineOperationFailed {
+                        kind: TimelineFailureKind::InvalidSendTarget
+                    }
+                } if *request_id == fake_rid(14)
+            )
+        })
+        .await;
+
+    // Unknown destination room fails locally with InvalidSendTarget.
+    fixture
+        .command(TimelineCommand::ForwardMessage {
+            request_id: fake_rid(15),
+            key: fixture.key.clone(),
+            source_event_id: TARGET.into(),
+            destination_room_id: "!unknown-dest:example.invalid".into(),
+            transaction_id: "fwd-txn-unknown-dest".into(),
+        })
+        .await;
+    fixture
+        .wait_for(|event| {
+            matches!(
+                event,
+                CoreEvent::OperationFailed {
+                    request_id,
+                    failure: CoreFailure::TimelineOperationFailed {
+                        kind: TimelineFailureKind::InvalidSendTarget
+                    }
+                } if *request_id == fake_rid(15)
+            )
+        })
+        .await;
+
+    // Homeserver error settles with Sdk.
+    Mock::given(method("PUT"))
+        .and(path_regex(r"/send/m\.room\.message/fwd-txn-err"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+            "errcode": "M_FORBIDDEN",
+            "error": "Synthetic refusal"
+        })))
+        .expect(1)
+        .mount(fixture.server.server())
+        .await;
+    fixture
+        .command(TimelineCommand::ForwardMessage {
+            request_id: fake_rid(16),
+            key: fixture.key.clone(),
+            source_event_id: TARGET.into(),
+            destination_room_id: dest_room_id.to_string(),
+            transaction_id: "fwd-txn-err".into(),
+        })
+        .await;
+    fixture
+        .wait_for(|event| {
+            matches!(
+                event,
+                CoreEvent::OperationFailed {
+                    request_id,
+                    failure: CoreFailure::TimelineOperationFailed {
+                        kind: TimelineFailureKind::Sdk
+                    }
+                } if *request_id == fake_rid(16)
+            )
+        })
+        .await;
+    fixture.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn client_timeout_keeps_sdk_reaction_rollback_alive() {
     use koushi_protocol::{
         event::{CoreEvent, TimelineDiff, TimelineEvent},

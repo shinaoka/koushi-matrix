@@ -306,12 +306,6 @@ pub(super) enum TimelineActorMessage {
     /// settled while the demand was held queued no unlocated-gap repair.
     ResumeGapRepairDemand,
     EndGapRepairDemand,
-    ForwardMessage {
-        request_id: RequestId,
-        source_event_id: String,
-        destination_room_id: String,
-        transaction_id: String,
-    },
     LoadMessageSource {
         request_id: RequestId,
         event_id: String,
@@ -3324,20 +3318,6 @@ impl TimelineActor {
                 // continuation inspection queues no further unlocated repair.
                 self.foreground_gap_demand_active = false;
                 self.gap_repair.pending_trigger = None;
-            }
-            TimelineActorMessage::ForwardMessage {
-                request_id,
-                source_event_id,
-                destination_room_id,
-                transaction_id,
-            } => {
-                Box::pin(self.handle_forward_message(
-                    request_id,
-                    source_event_id,
-                    destination_room_id,
-                    transaction_id,
-                ))
-                .await;
             }
             TimelineActorMessage::LoadMessageSource {
                 request_id,
