@@ -81,7 +81,7 @@ Tokens live in `apps/desktop/src/styles.css` as CSS custom properties on
 | `--line` | borders / dividers | `#E5E8EC` | `#2E3238` |
 | `--unread` | unread count badge | `#2D6FEF` | `#5C8DF6` |
 | `--mention` / `--danger` | mention dot / destructive | `#E5484D` | `#F2575C` |
-| `--success` | presence online / success | `#168359` | `#34B988` |
+| `--success` | presence online / success | `#1A9E6C` | `#34B988` |
 | `--warning` | warning | `#C98A1B` | `#E0A53A` |
 | `--avatar-1` | avatar blue tint | `#E5EEFF` | `#0B2350` |
 | `--avatar-1-text` | avatar blue initial | `#1F4FBF` | `#8DB3FF` |

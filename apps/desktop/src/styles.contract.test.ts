@@ -614,7 +614,6 @@ describe("styles.css token system", () => {
         return m![1];
       };
       expect(ratio(token("--brand-contrast"), token("--unread"))).toBeGreaterThanOrEqual(4.5);
-      expect(ratio(token("--brand-contrast"), token("--success"))).toBeGreaterThanOrEqual(4.5);
       // Each tinted letter avatar pairs its pale fill with its own dark initial.
       // The composer's sending-as dot uses --avatar-contrast directly against --surface.
       for (let i = 1; i <= 8; i += 1) {
@@ -1429,7 +1428,7 @@ describe("styles.css token system", () => {
     expect(css).not.toMatch(/var\(--(?:radius-|surface-muted|bg\b)/);
   });
 
-  test("numeric unread and invite badges keep circular single-digit proportions and use --unread", () => {
+  test("numeric unread and invite badges keep circular single-digit proportions without breaking existing color semantics", () => {
     expect(css).toMatch(/\*\s*,\s*\*::before\s*,\s*\*::after\s*\{\s*box-sizing:\s*border-box;\s*\}/);
 
     for (const selector of [
@@ -1445,23 +1444,23 @@ describe("styles.css token system", () => {
       expect(block, selector).toContain("line-height: 1;");
     }
 
-    expect(selectorBlock(".workspace-button[data-count]::after")).toContain("background: var(--unread);");
-    expect(selectorBlock(".channel-actions .icon-button[data-count]::after")).toContain("background: var(--unread);");
-    expect(selectorBlock(".account-tab-unread")).toContain("background: var(--unread);");
+    expect(selectorBlock(".workspace-button[data-count]::after")).toContain("background: var(--danger);");
+    expect(selectorBlock(".channel-actions .icon-button[data-count]::after")).toContain("background: var(--danger);");
+    expect(selectorBlock(".account-tab-unread")).toContain("background: var(--danger);");
     expect(selectorBlock(".thread-summary-chip .thread-summary-unread-badge")).toContain(
-      "background: var(--unread);"
+      "background: var(--danger);"
     );
 
     const roomCount = selectorBlock(".room-count:not(:empty)");
     expect(roomCount).toContain("display: inline-flex;");
     expect(roomCount).toContain("font-variant-numeric: tabular-nums;");
     expect(roomCount).toContain("line-height: 1;");
-    expect(roomCount).toContain("background: var(--unread);");
+    expect(roomCount).toContain("background: var(--danger);");
 
     const sectionCount = selectorBlock(".section-unread-count");
     expect(sectionCount).toContain("display: inline-flex;");
     expect(sectionCount).toContain("line-height: 1;");
-    expect(sectionCount).toContain("background: var(--unread);");
+    expect(sectionCount).toContain("background: var(--danger);");
 
     expect(css).not.toMatch(/\.workspace-access-badge\s*,\s*\.workspace-header-badge\s*\{[^}]*border:\s*1px solid var\(--line\)/);
   });

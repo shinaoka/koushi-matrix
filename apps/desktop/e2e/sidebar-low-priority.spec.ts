@@ -152,13 +152,13 @@ test("a tag change moves a conversation only when the Rust snapshot says so", as
     t("room.unreadBreakdown", { main: 5, threads: 0 })
   );
   // The tone follows the Rust tag in both themes: neutral for low priority,
-  // the shared unread token for a regular conversation.
+  // the shared danger token for a regular conversation.
   for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme });
     const lowPaint = await badgePaint(lowBadge, "--text-muted");
     expect(lowPaint.actual).toBe(lowPaint.expected);
     expect(lowPaint.actual).not.toBe("rgba(0, 0, 0, 0)");
-    const regularPaint = await badgePaint(regularBadge, "--unread");
+    const regularPaint = await badgePaint(regularBadge, "--danger");
     expect(regularPaint.actual).toBe(regularPaint.expected);
     expect(lowPaint.actual).not.toBe(regularPaint.actual);
   }

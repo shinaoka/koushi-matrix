@@ -2170,12 +2170,12 @@ test("category unread badges keep DMs and Rooms attention visible from Rust side
   await expect(dms.locator(".section-count")).toHaveCount(0);
   await expect(rooms.getByLabel("Rooms unread: 5")).toBeVisible();
   await expect(dms.getByLabel("DMs unread: 3")).toBeVisible();
-  // The badge uses the shared unread token in both themes rather than a
+  // The badge uses the shared danger token in both themes rather than a
   // hard-coded colour, and never conveys the count by colour alone.
-  const badgeMatchesUnreadToken = async () =>
+  const badgeMatchesDangerToken = async () =>
     rooms.locator(".section-unread-count").evaluate((node) => {
       const probe = document.createElement("span");
-      probe.style.backgroundColor = "var(--unread)";
+      probe.style.backgroundColor = "var(--danger)";
       document.body.append(probe);
       const expected = getComputedStyle(probe).backgroundColor;
       probe.remove();
@@ -2184,7 +2184,7 @@ test("category unread badges keep DMs and Rooms attention visible from Rust side
     });
   for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme });
-    const { actual, expected } = await badgeMatchesUnreadToken();
+    const { actual, expected } = await badgeMatchesDangerToken();
     expect(actual).toBe(expected);
     expect(actual).not.toBe("rgba(0, 0, 0, 0)");
   }

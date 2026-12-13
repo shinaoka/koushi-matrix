@@ -72,7 +72,7 @@
   --unread: #2d6fef;
   --mention: #e5484d;
   --danger: #e5484d;
-  --success: #168359;
+  --success: #1a9e6c;
   --warning: #c98a1b;
   --shadow-lg: 0 18px 40px rgb(23 27 33 / 18%);
   /* #1784: file-card type tile hues; the tile background mixes them down. */
@@ -1061,7 +1061,7 @@ button:disabled {
   padding: 0 5px 1px;
   border-radius: var(--r-pill);
   color: var(--brand-contrast);
-  background: var(--unread);
+  background: var(--danger);
   font-size: var(--nav-badge-font-size);
   font-weight: var(--font-weight-bold);
   font-variant-numeric: tabular-nums;
@@ -1194,7 +1194,7 @@ button:disabled {
   font-variant-numeric: tabular-nums;
   line-height: 1;
   white-space: nowrap;
-  background: var(--unread);
+  background: var(--danger);
 }
 
 .channel-actions .icon-button[data-count][data-priority="low"]::after {
@@ -1818,7 +1818,7 @@ button:disabled {
   font-variant-numeric: tabular-nums;
   line-height: 1;
   white-space: nowrap;
-  background: var(--unread);
+  background: var(--danger);
 }
 
 .workspace-home-button[data-invite-count]::before {
@@ -2061,7 +2061,7 @@ button:disabled {
   inline-size: var(--nav-dot-size);
   block-size: var(--nav-dot-size);
   border-radius: var(--r-pill);
-  background: var(--unread);
+  background: var(--danger);
 }
 
 .room-list-controls {
@@ -2315,7 +2315,7 @@ button:disabled {
   font-variant-numeric: tabular-nums;
   line-height: 1;
   white-space: nowrap;
-  background: var(--unread);
+  background: var(--danger);
 }
 
 /* #2218: a low-priority count stays visible but is neutral, because the
@@ -2549,7 +2549,7 @@ button:disabled {
   white-space: nowrap;
   text-align: center;
   color: var(--brand-contrast);
-  background: var(--unread);
+  background: var(--danger);
 }
 
 .room-list-empty {
@@ -5687,7 +5687,7 @@ button.reply-quote-thumbnail:focus-visible {
   border-radius: var(--r-pill);
   border-end-start-radius: 3px;
   color: var(--brand-contrast);
-  background: var(--unread);
+  background: var(--danger);
   box-shadow: 0 0 0 2px var(--surface);
   font-size: var(--font-size-2xs);
   font-weight: var(--font-weight-bold);
