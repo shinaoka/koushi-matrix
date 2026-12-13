@@ -38,6 +38,9 @@ not dated snapshots; they are amended in place through review.
   policy, read by task: secrets, logging, async/runtime, GUI automation, text
   input, localization, test placement, concurrent work, UI presentation, search
   index, crate ownership, and build gates.
+- [security/linux-media-and-asset-protocol.md](security/linux-media-and-asset-protocol.md) —
+  Linux `assetProtocol` scope, Tauri 2.13 `libgsttauriasset.so` security posture,
+  and AppImage WebKitGTK/GStreamer media framework status.
 
 ## Working documents (dated, short-term)
 
