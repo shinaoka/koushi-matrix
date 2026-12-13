@@ -1945,3 +1945,30 @@ Replay and replacement still peaked at 468.52 and up to 600.52 MiB respectively.
 Merges and searches can still open full segments.
 
 [SDK PR 43](https://github.com/shinaoka/matrix-rust-sdk-work/pull/43)
+
+### Reading authenticated ranges for edits and replay
+
+[SDK PR 44](https://github.com/shinaoka/matrix-rust-sdk-work/pull/44)
+opens encrypted postings and positions of at least 1 MiB as range readers.
+The existing ciphertext MAC is verified in full. In-memory SHA-256 hashes
+cover 4 KiB blocks from that same pass. Later reads check the copied blocks
+before decrypting the requested bytes. No migration is needed.
+
+Optimized SDK probes used fresh processes on cloned encrypted macOS room
+snapshots. One million synthetic events produced four segments. Replay and
+edit runs started after adding another 1,000 events. The table reports single
+runs of peak physical footprint in MiB, excluding subsequent search checks.
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| Replay the most recent 1,000 roots after reopening | 547.31 | 37.78 |
+| Edit the first message after replay | 612.24 | 30.58 |
+| Merge all four original segments | 666.50 | 67.58 |
+
+Replay took 2.65 s before and 2.23 s after. Decryption fell from 635.45 to
+31.64 MiB. The full merge took 25.03 s before and 32.58 s after and still
+decrypted about 630 MiB cumulatively. Its sampled RSS reached 668 MiB with
+the change, since the complete encrypted mapping is still scanned.
+Reopening after edit returned 1,001,000 live documents, 1,000 original
+markers and one updated marker. The separate full merge preserved 1,000
+markers. These figures describe the SDK process, not total desktop memory.
