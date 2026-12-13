@@ -379,7 +379,7 @@ impl AccountActor {
                 response: response_tx,
             })
             .await;
-        sent && tokio::time::timeout(std::time::Duration::from_secs(2), response_rx)
+        sent && crate::executor::timeout(std::time::Duration::from_secs(2), response_rx)
             .await
             .is_ok_and(|shown| shown.unwrap_or(false))
     }

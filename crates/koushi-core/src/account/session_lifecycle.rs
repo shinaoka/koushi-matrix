@@ -228,7 +228,7 @@ async fn wait_for_server_logout_best_effort<F>(timeout: Duration, request: F) ->
 where
     F: Future<Output = Result<(), koushi_sdk::PasswordLoginError>>,
 {
-    match tokio::time::timeout(timeout, request).await {
+    match executor::timeout(timeout, request).await {
         Ok(Ok(())) => ServerLogoutOutcome::Completed,
         Ok(Err(_)) => ServerLogoutOutcome::Failed,
         Err(_) => ServerLogoutOutcome::TimedOut,
@@ -867,7 +867,7 @@ impl AccountActor {
             }
         };
 
-        let device_name_outcome = match tokio::time::timeout(
+        let device_name_outcome = match executor::timeout(
             DEVICE_NAME_TIMEOUT,
             apply_login_device_display_name(
                 &login_session,
@@ -1228,7 +1228,7 @@ impl AccountActor {
 
         let info = login_session.info.clone();
         let account_key = account_key_from_info(&info);
-        let device_name_outcome = match tokio::time::timeout(
+        let device_name_outcome = match executor::timeout(
             DEVICE_NAME_TIMEOUT,
             apply_login_device_display_name(
                 &login_session,
