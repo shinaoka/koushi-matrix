@@ -1143,4 +1143,6 @@ impl TimelineActor {
 }
 
 #[cfg(test)]
+mod recovery_tick_liveness_tests;
+#[cfg(test)]
 mod tests;
