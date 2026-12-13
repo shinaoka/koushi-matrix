@@ -309,4 +309,14 @@ mod tests {
             std::time::Duration::from_millis(0)
         );
     }
+
+    #[test]
+    fn absent_from_listing_retires_when_delayed_event_is_visible_in_timeline() {
+        let listing = classify_delayed_event(&[], "delay-1");
+        assert_eq!(server_send_outcome(&listing, false), ServerSendOutcome::Defer);
+        assert_eq!(
+            server_send_outcome(&listing, true),
+            ServerSendOutcome::Delivered
+        );
+    }
 }
