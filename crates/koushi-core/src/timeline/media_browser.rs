@@ -13,8 +13,9 @@
 //! back to the actor, which owns the `MediaGalleryPagination` state machine
 //! and is the sole publisher of `MediaGalleryUpdated`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use eyeball_im::Vector;
 use futures_util::StreamExt;
@@ -41,6 +42,19 @@ use super::relay::{koushi_timeline_builder, koushi_timeline_subscribe};
 /// Events requested from the shared room event cache per page. A page may hold
 /// no media at all; the GUI asks again while the gallery end stays in view.
 pub(super) const MEDIA_BROWSER_PAGE_EVENTS: u16 = 100;
+
+/// #2415: the longest a page that reached the room start waits for the
+/// browser timeline to apply that page. The wait normally ends on the next
+/// diff batch; this bound only keeps an unforeseen cache/timeline
+/// disagreement from leaving the gallery `Loading`. On expiry the page fails
+/// (retryable `Failed`), never `ReachedStart`, which is terminal.
+///
+/// The SDK gives no bound for the timeline to apply a stored page, so this is
+/// a budget, not a guarantee. It is public so the headless QA scenario can
+/// assert at compile time that it stays at most a third of its per-event
+/// `EVENT_TIMEOUT` (30 s), so an expiry surfaces as the scenario's
+/// `page failed` clause instead of its pagination deadline.
+pub const MEDIA_BROWSER_START_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A projected media row: the public gallery DTO plus its private source,
 /// which may hold encrypted media keys and must never be logged.
@@ -140,8 +154,118 @@ pub(super) fn media_browser_row(
     Some(MediaBrowserRow { item, source })
 }
 
-fn present_rows(rows: &Vector<Option<MediaBrowserRow>>) -> Vec<MediaBrowserRow> {
-    rows.iter().flatten().cloned().collect()
+/// One item of the browser's SDK timeline: the event id it shows, if any, and
+/// its projected row, if it has displayable media.
+#[derive(Clone)]
+struct BrowserEntry {
+    event_id: Option<String>,
+    row: Option<MediaBrowserRow>,
+}
+
+fn browser_entry(
+    key: &TimelineKey,
+    room_id: &str,
+    item: &Arc<SdkTimelineItem>,
+    own_user_id: Option<&matrix_sdk::ruma::UserId>,
+) -> BrowserEntry {
+    BrowserEntry {
+        event_id: item
+            .as_event()
+            .and_then(|event| event.event_id())
+            .map(ToString::to_string),
+        row: media_browser_row(key, room_id, item, own_user_id),
+    }
+}
+
+fn present_rows(entries: &Vector<BrowserEntry>) -> Vec<MediaBrowserRow> {
+    entries
+        .iter()
+        .filter_map(|entry| entry.row.clone())
+        .collect()
+}
+
+/// #2415: the media events the browser timeline still has to show before a
+/// page that reached the start may be reported. `paginate_backwards` returns
+/// once the room event cache stored the page, while the timeline applies it
+/// later from its own event-cache subscriber, so the start must wait for every
+/// cached event the media filter admits. `None` when the cache is unreadable.
+async fn media_events_missing_from_timeline(
+    room: &matrix_sdk::Room,
+    entries: &Vector<BrowserEntry>,
+) -> Option<HashSet<String>> {
+    let (cache, _drop_handles) = room
+        .client()
+        .event_cache()?
+        .room(room.room_id())
+        .await
+        .ok()?;
+    let events = cache.events().await.ok()?;
+    let rules = room.clone_info().room_version_rules_or_default();
+    let mut missing =
+        media_event_ids_admitted_by_filter(events.iter().map(|event| event.raw()), &rules);
+    remove_shown_events(&mut missing, entries);
+    Some(missing)
+}
+
+fn media_event_ids_admitted_by_filter<'a>(
+    events: impl Iterator<Item = &'a matrix_sdk::ruma::serde::Raw<AnySyncTimelineEvent>>,
+    rules: &RoomVersionRules,
+) -> HashSet<String> {
+    events
+        .filter_map(|raw| raw.deserialize().ok())
+        .filter(|event| media_event_filter(event, rules))
+        .map(|event| event.event_id().to_string())
+        .collect()
+}
+
+fn remove_shown_events(missing: &mut HashSet<String>, entries: &Vector<BrowserEntry>) {
+    for event_id in entries.iter().filter_map(|entry| entry.event_id.as_deref()) {
+        missing.remove(event_id);
+    }
+}
+
+/// #2415: a page that reached the start, held until the browser timeline
+/// shows these cached media events or the settle bound passes. While one is
+/// held the browser requests no further page.
+struct PendingStart {
+    missing: HashSet<String>,
+    deadline: tokio::time::Instant,
+}
+
+impl PendingStart {
+    fn new(missing: HashSet<String>) -> Self {
+        Self {
+            missing,
+            deadline: tokio::time::Instant::now() + MEDIA_BROWSER_START_SETTLE_TIMEOUT,
+        }
+    }
+}
+
+/// The report once a diff batch was applied: the start, when the timeline now
+/// shows every awaited media event (which releases the hold).
+fn start_settle_on_rows(
+    pending: &mut Option<PendingStart>,
+    entries: &Vector<BrowserEntry>,
+) -> Option<MediaBrowserUpdate> {
+    let held = pending.as_mut()?;
+    remove_shown_events(&mut held.missing, entries);
+    if !held.missing.is_empty() {
+        return None;
+    }
+    *pending = None;
+    Some(MediaBrowserUpdate::PageFinished {
+        reached_start: true,
+    })
+}
+
+/// The report once the settle bound passed with media events still missing:
+/// the page fails, because `ReachedStart` is terminal and would publish the
+/// gallery as complete without the last page's rows. Releases the hold, so
+/// the browser accepts the next page request (`Failed -> Loading`), which
+/// pages again and re-reads the cache against the rows shown by then.
+fn start_settle_on_expiry(pending: &mut Option<PendingStart>) -> MediaBrowserUpdate {
+    *pending = None;
+    MediaBrowserUpdate::PageFailed
 }
 
 async fn post(
@@ -182,14 +306,14 @@ async fn run_media_browser(
     };
     let (initial, stream) = koushi_timeline_subscribe(timeline.clone()).await;
     let own = own_user_id.as_deref();
-    let mut rows: Vector<Option<MediaBrowserRow>> = initial
+    let mut entries: Vector<BrowserEntry> = initial
         .iter()
-        .map(|item| media_browser_row(&key, &room_id, item, own))
+        .map(|item| browser_entry(&key, &room_id, item, own))
         .collect();
     if !post(
         &actor_tx,
         serial,
-        MediaBrowserUpdate::Rows(present_rows(&rows)),
+        MediaBrowserUpdate::Rows(present_rows(&entries)),
     )
     .await
     {
@@ -198,6 +322,7 @@ async fn run_media_browser(
 
     let mut stream = std::pin::pin!(stream);
     let mut page: Option<BoxFuture<'static, Result<bool, ()>>> = None;
+    let mut pending_start: Option<PendingStart> = None;
     loop {
         let update = tokio::select! {
             batch = stream.next() => {
@@ -206,12 +331,18 @@ async fn run_media_browser(
                     return;
                 };
                 for diff in batch {
-                    diff.map(|item| media_browser_row(&key, &room_id, &item, own))
-                        .apply(&mut rows);
+                    diff.map(|item| browser_entry(&key, &room_id, &item, own))
+                        .apply(&mut entries);
                 }
-                MediaBrowserUpdate::Rows(present_rows(&rows))
+                if !post(&actor_tx, serial, MediaBrowserUpdate::Rows(present_rows(&entries))).await {
+                    return;
+                }
+                let Some(update) = start_settle_on_rows(&mut pending_start, &entries) else {
+                    continue;
+                };
+                update
             }
-            request = paginate_rx.recv(), if page.is_none() => {
+            request = paginate_rx.recv(), if page.is_none() && pending_start.is_none() => {
                 if request.is_none() {
                     return;
                 }
@@ -227,10 +358,20 @@ async fn run_media_browser(
             outcome = async { page.as_mut().expect("guarded by is_some").await }, if page.is_some() => {
                 page = None;
                 match outcome {
-                    Ok(reached_start) => MediaBrowserUpdate::PageFinished { reached_start },
+                    Ok(true) => match media_events_missing_from_timeline(&room, &entries).await {
+                        Some(missing) if !missing.is_empty() => {
+                            pending_start = Some(PendingStart::new(missing));
+                            continue;
+                        }
+                        _ => MediaBrowserUpdate::PageFinished { reached_start: true },
+                    },
+                    Ok(false) => MediaBrowserUpdate::PageFinished { reached_start: false },
                     Err(()) => MediaBrowserUpdate::PageFailed,
                 }
             }
+            () = tokio::time::sleep_until(
+                pending_start.as_ref().map_or_else(tokio::time::Instant::now, |held| held.deadline)
+            ), if pending_start.is_some() => start_settle_on_expiry(&mut pending_start),
         };
         if !post(&actor_tx, serial, update).await {
             return;
