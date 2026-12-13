@@ -214,7 +214,12 @@ async fn hydrate_initial_thread(
         });
         Ok(await_initial_thread_projection(outcome.reached_start, counts).await)
     };
-    match executor::timeout(std::time::Duration::from_secs(10), hydrate).await {
+    match Box::pin(executor::timeout(
+        std::time::Duration::from_secs(10),
+        hydrate,
+    ))
+    .await
+    {
         Ok(result) => result,
         Err(_) => {
             record_subscribe_stage("initial_backfill_projection_deadline", None);
