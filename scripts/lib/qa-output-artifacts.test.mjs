@@ -14,7 +14,8 @@ import {
 import {
   assertNoLocalPaths,
   assertNoMatrixIdentifiers,
-  assertNoRawSdkErrors
+  assertNoRawSdkErrors,
+  requiredTokensForHeadlessScenario
 } from "./qa-token-contract.mjs";
 
 function artifactPaths(directory, label) {
@@ -102,6 +103,77 @@ test("an aggregate anchored failure names the reply scenario and its next token"
         "observed=reply_quote_jump=ok"
     );
     assert.equal(readFileSync(paths.stderr, "utf8"), `${coordinate}\n`);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+// #2413: the `thread` (thread_summary) stage token contract, in the order
+// QaStage::Thread prints it in orchestrator.rs.
+const threadTokens = [
+  "thread_reply_quote_lifecycle=ok",
+  "thread_summary=ok",
+  "thread_chip_dot=ok",
+  "thread_room_badge=ok",
+  "thread_room_badge_main_read_kept=ok",
+  "thread_recv=ok",
+  "thread_chip_dot_cleared=ok",
+  "thread_room_badge_cleared=ok",
+  "thread_search_select=ok"
+];
+
+test("the thread scenario requires its nine stage tokens in emission order", () => {
+  assert.deepEqual([...requiredTokensForHeadlessScenario("thread")], threadTokens);
+});
+
+test("a thread scenario failure names the thread scenario and its next token", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-qa-artifacts-test-"));
+  const label = "core-thread";
+  const paths = artifactPaths(directory, label);
+  try {
+    const coordinate = writeFailedQaCoordinate({
+      directory,
+      label,
+      scenario: "thread",
+      stdout: "thread_reply_quote_lifecycle=ok\n",
+      stderr:
+        "Headless core QA failed: thread_summary premise failed: " +
+        "the thread root is not the latest displayed room row\n",
+      validate: validatePrivateData
+    });
+    assert.equal(
+      coordinate,
+      "Headless core QA failed: thread_summary premise failed: " +
+        "scenario=thread " +
+        "expected=thread_summary=ok " +
+        "observed=thread_reply_quote_lifecycle=ok"
+    );
+    assert.equal(readFileSync(paths.stderr, "utf8"), `${coordinate}\n`);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+// #2413: thread_room_badge_cleared=ok is also listed by thread_room_read, a
+// nightly scenario outside `all`; an aggregate run still names `thread`.
+test("an aggregate thread failure after the badge clears names the thread scenario", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-qa-artifacts-test-"));
+  try {
+    const coordinate = writeFailedQaCoordinate({
+      directory,
+      label: "core-all",
+      scenario: "all",
+      stdout: `${threadTokens.slice(0, 8).join("\n")}\n`,
+      stderr: "Headless core QA failed: thread search select: timed out\n",
+      validate: validatePrivateData
+    });
+    assert.equal(
+      coordinate,
+      "Headless core QA failed: thread search select: " +
+        "scenario=thread " +
+        "expected=thread_search_select=ok " +
+        "observed=thread_room_badge_cleared=ok"
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

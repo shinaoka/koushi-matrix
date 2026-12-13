@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { NIGHTLY_SCENARIOS } from "./headless-qa-lanes.mjs";
 import {
   HEADLESS_LOCAL_QA_SCENARIO_TOKENS,
   requiredTokensForHeadlessScenario,
@@ -96,7 +97,12 @@ function lastProgressToken(stdout) {
 function scenarioForToken(token) {
   if (token === undefined) return undefined;
   const owners = tokenScenarios.get(token);
-  return owners?.length === 1 ? owners[0] : undefined;
+  if (owners?.length === 1) return owners[0];
+  // #2413: a token shared by an `all` stage and a focused scenario outside
+  // `all` (thread_room_badge_cleared=ok: thread and thread_room_read) belongs
+  // to the stage the aggregate run actually ran.
+  const inAll = owners?.filter((owner) => !NIGHTLY_SCENARIOS.includes(owner));
+  return inAll?.length === 1 ? inAll[0] : undefined;
 }
 
 function expectedToken(scenario, stdout) {
