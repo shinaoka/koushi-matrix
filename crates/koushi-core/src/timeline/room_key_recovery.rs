@@ -936,7 +936,11 @@ impl TimelineActor {
     /// (issue #478): local store, then trusted backup, then own verified
     /// devices, then a bounded wait for sender re-sharing; finally local
     /// redecryption. Never requests keys from peers and never re-broadcasts.
-    pub(super) async fn handle_room_key_recovery_tick(
+    ///
+    /// Async crypto-store lookups and outbound network steps run in an
+    /// actor-owned child task so pending-send publication and incoming diffs
+    /// keep progressing on the actor loop (#1482).
+    pub(super) fn handle_room_key_recovery_tick(
         &mut self,
         session_id: String,
         attempt: u32,
@@ -951,88 +955,169 @@ impl TimelineActor {
             Some(op) if attempt == op.attempts() && !op.is_terminal() => op.stage(),
             _ => return,
         };
+        if self.recovery_step_tasks.get(&session_id).is_some_and(
+            |(in_flight_attempt, in_flight_stage, _)| {
+                *in_flight_attempt == attempt && *in_flight_stage == stage
+            },
+        ) {
+            return;
+        }
+        if let Some(task) = self.recovery_tick_tasks.remove(&session_id) {
+            task.abort();
+        }
+        if let Some((_, _, task)) = self.recovery_step_tasks.remove(&session_id) {
+            task.abort();
+        }
         let room_id = self.key.room_id().to_owned();
-        let outcome = match stage {
-            RecoveryStage::CheckingLocal => {
-                match koushi_sdk::has_inbound_group_session(&self.session, &room_id, &session_id)
-                    .await
-                {
-                    Ok(true) => Outcome::LocalFound,
-                    Ok(false) | Err(_) => Outcome::LocalAbsent,
-                }
-            }
-            RecoveryStage::CheckingBackup => {
-                match koushi_sdk::download_room_key_from_backup(
-                    &self.session,
-                    &room_id,
-                    &session_id,
-                )
-                .await
-                {
-                    Ok(true) => Outcome::BackupImported,
-                    Ok(false) => Outcome::BackupAbsent,
-                    Err(_) => Outcome::BackupUnavailable,
-                }
-            }
-            RecoveryStage::RequestingOwnDevices => {
-                // Request from own verified devices via the standard
-                // m.room_key_request path using a matching UTD event.
-                let raw = self
-                    .timeline
-                    .items()
-                    .await
-                    .iter()
-                    .find_map(|item| {
-                        let event = item.as_event()?;
-                        let content = event.content();
-                        let utd = content.as_unable_to_decrypt()?;
-                        let EncryptedMessage::MegolmV1AesSha2 {
-                            session_id: sid, ..
-                        } = utd
-                        else {
-                            return None;
-                        };
-                        (sid.as_str() == session_id).then(|| event.original_json().cloned())
-                    })
-                    .flatten();
-                match raw {
-                    Some(raw) => {
-                        match koushi_sdk::request_room_key_for_event(&self.session, &room_id, &raw)
-                            .await
-                        {
-                            Ok(()) => Outcome::OwnDeviceRequestQueued,
-                            Err(_) => Outcome::OwnDeviceRequestFailed,
-                        }
-                    }
-                    None => Outcome::OwnDeviceRequestFailed,
-                }
-            }
+        match stage {
             RecoveryStage::RepairingOlm => {
                 // The standard Olm unwedge work (one-time-key claim and
                 // m.dummy) is flushed by the SDK's outgoing request pump on
                 // the next sync; record the closed stage and transition to
                 // waiting.
-                Outcome::OlmRepairFlushed
-            }
-            RecoveryStage::WaitingForKey => {
-                // The key may have arrived (sender re-sharing incl. #477).
-                match koushi_sdk::has_inbound_group_session(&self.session, &room_id, &session_id)
-                    .await
-                {
-                    Ok(true) => Outcome::KeyArrived,
-                    _ => Outcome::OwnDeviceRequestFailed,
-                }
+                self.apply_room_key_recovery_outcome(session_id, Outcome::OlmRepairFlushed);
             }
             RecoveryStage::KeyReceived | RecoveryStage::RetryingDecryption => {
                 // Key is stored: bounded local redecryption only.
                 koushi_sdk::request_late_decryption(&self.session, &room_id, [session_id.clone()]);
-                Outcome::RedecryptionRequested
+                self.apply_room_key_recovery_outcome(session_id, Outcome::RedecryptionRequested);
+            }
+            RecoveryStage::CheckingLocal
+            | RecoveryStage::CheckingBackup
+            | RecoveryStage::RequestingOwnDevices
+            | RecoveryStage::WaitingForKey => {
+                let session = Arc::clone(&self.session);
+                let timeline = Arc::clone(&self.timeline);
+                let msg_tx = self.msg_tx.clone();
+                let worker_session_id = session_id.clone();
+                let task = executor::spawn(async move {
+                    let outcome = match stage {
+                        RecoveryStage::CheckingLocal => {
+                            match koushi_sdk::has_inbound_group_session(
+                                &session,
+                                &room_id,
+                                &worker_session_id,
+                            )
+                            .await
+                            {
+                                Ok(true) => Outcome::LocalFound,
+                                Ok(false) | Err(_) => Outcome::LocalAbsent,
+                            }
+                        }
+                        RecoveryStage::CheckingBackup => {
+                            match koushi_sdk::download_room_key_from_backup(
+                                &session,
+                                &room_id,
+                                &worker_session_id,
+                            )
+                            .await
+                            {
+                                Ok(true) => Outcome::BackupImported,
+                                Ok(false) => Outcome::BackupAbsent,
+                                Err(_) => Outcome::BackupUnavailable,
+                            }
+                        }
+                        RecoveryStage::RequestingOwnDevices => {
+                            // Request from own verified devices via the standard
+                            // m.room_key_request path using a matching UTD event.
+                            let raw = timeline
+                                .items()
+                                .await
+                                .iter()
+                                .find_map(|item| {
+                                    let event = item.as_event()?;
+                                    let content = event.content();
+                                    let utd = content.as_unable_to_decrypt()?;
+                                    let EncryptedMessage::MegolmV1AesSha2 {
+                                        session_id: sid, ..
+                                    } = utd
+                                    else {
+                                        return None;
+                                    };
+                                    (sid.as_str() == worker_session_id)
+                                        .then(|| event.original_json().cloned())
+                                })
+                                .flatten();
+                            match raw {
+                                Some(raw) => match koushi_sdk::request_room_key_for_event(
+                                    &session, &room_id, &raw,
+                                )
+                                .await
+                                {
+                                    Ok(()) => Outcome::OwnDeviceRequestQueued,
+                                    Err(_) => Outcome::OwnDeviceRequestFailed,
+                                },
+                                None => Outcome::OwnDeviceRequestFailed,
+                            }
+                        }
+                        RecoveryStage::WaitingForKey => {
+                            // The key may have arrived (sender re-sharing incl. #477).
+                            match koushi_sdk::has_inbound_group_session(
+                                &session,
+                                &room_id,
+                                &worker_session_id,
+                            )
+                            .await
+                            {
+                                Ok(true) => Outcome::KeyArrived,
+                                _ => Outcome::OwnDeviceRequestFailed,
+                            }
+                        }
+                        _ => unreachable!("only async recovery stages spawn a worker"),
+                    };
+                    let _ = msg_tx
+                        .send(TimelineActorMessage::RoomKeyRecoveryStepFinished {
+                            session_id: worker_session_id,
+                            attempt,
+                            stage,
+                            actor_generation,
+                            outcome,
+                        })
+                        .await;
+                });
+                self.recovery_step_tasks
+                    .insert(session_id, (attempt, stage, task));
             }
             _ => {
                 // Other stages are not driver steps.
-                return;
             }
-        };
+        }
+    }
+    pub(super) fn handle_room_key_recovery_step_finished(
+        &mut self,
+        session_id: String,
+        attempt: u32,
+        stage: super::recovery_model::RecoveryStage,
+        actor_generation: u64,
+        outcome: super::recovery_model::RecoveryStepOutcome,
+    ) {
+        if self.actor_generation != actor_generation {
+            return;
+        }
+        let matches_in_flight = self.recovery_step_tasks.get(&session_id).is_some_and(
+            |(in_flight_attempt, in_flight_stage, _)| {
+                *in_flight_attempt == attempt && *in_flight_stage == stage
+            },
+        );
+        if !matches_in_flight {
+            return;
+        }
+        self.recovery_step_tasks.remove(&session_id);
+        let still_current = self
+            .room_key_recovery
+            .get(&session_id)
+            .is_some_and(|op| op.attempts() == attempt && op.stage() == stage && !op.is_terminal());
+        if !still_current {
+            return;
+        }
+        self.apply_room_key_recovery_outcome(session_id, outcome);
+    }
+    fn apply_room_key_recovery_outcome(
+        &mut self,
+        session_id: String,
+        outcome: super::recovery_model::RecoveryStepOutcome,
+    ) {
+        use super::recovery_model::RecoveryStage;
         let next = {
             let Some(op) = self.room_key_recovery.get_mut(&session_id) else {
                 return;
