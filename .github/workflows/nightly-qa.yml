@@ -106,6 +106,15 @@ jobs:
       - name: Verify Docker is available for Synapse
         if: matrix.server == 'synapse'
         run: docker version
+      - name: Build aggregate QA binaries
+        timeout-minutes: 30
+        env:
+          CARGO_BUILD_JOBS: 8
+        # Match each runner invocation separately so feature unification cannot
+        # trigger a rebuild inside its 600 s QA budget after a cache miss.
+        run: |
+          cargo build --profile=ci -p koushi-sdk --features smoke --bin headless-local-qa
+          cargo build --profile=ci -p koushi-qa --features qa-bin --bin headless-core-qa
       - name: Aggregate headless lane (Core, every scenario)
         run: |
           node scripts/desktop-headless-local-qa.mjs --run \
