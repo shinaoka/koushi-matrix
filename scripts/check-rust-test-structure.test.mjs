@@ -11,6 +11,7 @@ import {
   checkDesktopTauriCommandRegistrationContract,
   checkDesktopNativeWindowLifecycleContract,
   checkCoreRuntimePersistenceBlockingPort,
+  checkCoreRuntimeExecutorBlockingPort,
   checkCoreRoomActorCommandLoop,
   checkCoreRoomDirectoryJoinOrder,
   checkCoreRoomListKnownBookDelivery,
@@ -54,6 +55,10 @@ import {
   runSourceContractRules,
   scanRepository
 } from "./check-rust-test-structure.mjs";
+
+test("core production blocking tasks use the executor port", () => {
+  assert.deepEqual(checkCoreRuntimeExecutorBlockingPort(), []);
+});
 
 function moduleSource(bodyLines) {
   return `#[cfg(test)]\nmod tests {\n${bodyLines.join("\n")}\n}\n`;

@@ -38,7 +38,8 @@ thiserror = "2"
 unicode-segmentation = "1"
 url = "2"
 vodozemac = { version = "0.11", features = ["insecure-pk-encryption", "experimental-session-config"] }
-# Confined to executor.rs and channel plumbing per Platform Portability rule 2.
+# Blocking task spawning goes through executor.rs per Platform Portability rule 2.
+# Tokio also supplies channel/synchronization plumbing, select!, and task sets.
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 # Test/QA-only: locates the real desktop profile so test stores can refuse it.
 dirs = { version = "6", optional = true }
