@@ -5,8 +5,8 @@ name: Sync README screenshot
 # automation/refresh-readme-screenshot using minimal permissions (contents: write
 # only on the sync job). Kept separate from release-desktop.yml and site.yml so
 # the release workflow never holds widened permissions.
-# A version-bump push resolves the previous stable tag and normally skips in
-# preflight; successful release workflow completion picks up the new stable tag.
+# Triggered on successful completion of "Release desktop installers" on main
+# (workflow_run) or manually via workflow_dispatch.
 # sync force-pushes automation/refresh-readme-screenshot and prints a compare URL;
 # open its PR by hand (no tracking issue is created). On unchanged, branch deletion
 # can close an open PR without a comment.
@@ -14,8 +14,6 @@ on:
   workflow_run:
     workflows: [Release desktop installers]
     types: [completed]
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       app_ref:
