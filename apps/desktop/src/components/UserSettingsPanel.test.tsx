@@ -1906,6 +1906,60 @@ describe("UserSettingsPanel", () => {
     expect(markup).toContain("Continue");
   });
 
+  test("disables other-session sign-out while another account-management operation is active", () => {
+    render(
+      <UserSettingsPanel
+        initialCategory="sessions"
+        currentSession={{
+          homeserver: "https://matrix.example.invalid",
+          user_id: "@demo-user:example.invalid",
+          device_id: "CURRENTSSO"
+        }}
+        e2eeTrust={{
+          ...idleE2eeTrust,
+          devices: [
+            {
+              user_id: "@demo-user:example.invalid",
+              device_id: "CURRENTSSO",
+              trust_level: "verified",
+              display_name: "Koushi SSO",
+              last_seen_ts: 5_000,
+              is_current: true
+            },
+            {
+              user_id: "@demo-user:example.invalid",
+              device_id: "OTHERACTIVE",
+              trust_level: "unverified",
+              display_name: "Old session",
+              last_seen_ts: 1_000,
+              is_current: false
+            }
+          ]
+        }}
+        localEncryption={{ kind: "healthy" }}
+        platform="linux"
+        accountManagement={{
+          kind: "awaitingUia",
+          request_id: 44,
+          flow_id: 9,
+          operation: "changePassword"
+        }}
+        accountManagementCapabilities={{
+          change_password: { kind: "enabled" },
+          deactivate_account: { kind: "enabled" },
+          sign_out_other_sessions: { kind: "enabled", auth: "noPassword" }
+        }}
+        savedSessions={[]}
+        profile={profile}
+        settings={settings}
+        {...handlers}
+      />
+    );
+
+    const signOut = screen.getByTestId("own-session-sign-out") as HTMLButtonElement;
+    expect(signOut.disabled).toBe(true);
+  });
+
   test("renders account management section with change password and deactivate buttons", () => {
     const markup = renderToStaticMarkup(
       <UserSettingsPanel

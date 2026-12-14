@@ -5635,8 +5635,14 @@ stateDiagram-v2
   24-hour window stay suppressed. A due check reads the account's own devices
   through public SDK APIs, persists the check time, re-arms for 24 hours, and
   reduces `OwnSessionsChecked`; a failed check retries after 30 minutes without
-  persisting. Completions are accepted only for the current timer generation,
-  and logout, switch, or runtime stop retire the timer and task.
+  persisting. Trust-gate demotion stops the normal runtime children and retires
+  the check (timer, task, and cached other-session inventory); re-promotion
+  with proven sync connectivity re-arms it from the persisted last-check time.
+  A due notification while the session is not promoted retires the schedule
+  instead of leaving it unarmed, and a schedule whose timer and task are both
+  gone is re-armed on the next promotion or connectivity edge. Completions are
+  accepted only for the current timer generation, and logout, switch, or
+  runtime stop retire the timer, task, and cached inventory.
 - `OwnSessionsChecked` replaces `E2eeTrustState.devices` (display name, last
   seen, current flag, trust level) only while the session is `Ready`. It sets
   `unverified_own_sessions_alert` (total and non-current unverified counts) only
@@ -5665,6 +5671,16 @@ stateDiagram-v2
 - UIA continuation state carries only a local `flow_id`, request id, operation
   enum, and coarse failure kind. Passwords, auth sessions, and identity-server
   secrets remain in the account actor or native adapter.
+- `AccountManagementRequested` is accepted only from `Idle`, `Succeeded`, or
+  `Failed` while the session is `Ready`; `Working` and `AwaitingUia` refuse
+  every new start. Runtime requires reducer acceptance for `ChangePassword`,
+  `DeactivateAccount`, `SignOutOtherSessions`, and
+  `SubmitAccountManagementUia`: a refused projection emits exactly one
+  correlated `OperationFailed` (`AccountOperationFailed` with `Unsupported`
+  in a `Ready` session, `SessionRequired` without one) and never reaches the
+  AccountActor. The actor also refuses a new start while a UIA continuation
+  is pending, and the GUI disables its account-management controls while
+  `Working` or `AwaitingUia`, keeping only the matching UIA form available.
 - `AccountManagementAuthSubmitted` is accepted only from `AwaitingUia` when both
   `request_id` and `flow_id` match the pending UIA state. It transitions back to
   `Working` with the original password-change or deactivation operation so the
