@@ -3,7 +3,6 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
   useCallback,
-  useEffect,
   useId,
   useRef,
   useState
@@ -13,7 +12,9 @@ import { Plus, Trash2, X } from "lucide-react";
 import type { PollKind } from "../domain/coreEvents";
 import { t } from "../i18n/messages";
 import { ICON_SIZE } from "../app/uiShared";
+import { FloatingLayer } from "./floatingLayer";
 import { ImeSafeForm, ImeTextField } from "./ImeTextControl";
+import { NativeModal } from "./ModalDialog";
 
 const POLL_MIN_OPTIONS = 2;
 const POLL_MAX_OPTIONS = 20;
@@ -48,8 +49,9 @@ export interface PollCreatorDialogProps {
 
 /**
  * Ephemeral form dialog for authoring an MSC3381 poll from the composer "+"
- * menu (#50). Uses shared IME-safe primitives and submits a typed `start_poll`
- * command without synthesizing timeline items locally.
+ * menu (#50, #2468). Renders in a body-portaled top-layer native `<dialog>`
+ * using the shared overlay styling and IME-safe primitives, with an internal
+ * scroll region so growing options never shift the app shell.
  */
 export function PollCreatorDialog({
   open,
@@ -57,6 +59,23 @@ export function PollCreatorDialog({
   onSubmit,
   returnFocusRef
 }: PollCreatorDialogProps) {
+  if (!open) {
+    return null;
+  }
+  return (
+    <PollCreatorModal
+      onClose={onClose}
+      onSubmit={onSubmit}
+      returnFocusRef={returnFocusRef}
+    />
+  );
+}
+
+function PollCreatorModal({
+  onClose,
+  onSubmit,
+  returnFocusRef
+}: Omit<PollCreatorDialogProps, "open">) {
   const titleId = useId();
   const questionId = useId();
   const nextOptionIdRef = useRef(0);
@@ -75,59 +94,6 @@ export function PollCreatorDialog({
   const questionInputRef = useRef<HTMLInputElement>(null);
   const kindOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const composingRef = useRef(false);
-  const wasOpenRef = useRef(false);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    if (!open) {
-      if (wasOpenRef.current) {
-        wasOpenRef.current = false;
-        composingRef.current = false;
-        const target = returnFocusRef?.current ?? previousFocusRef.current;
-        previousFocusRef.current = null;
-        if (target?.isConnected) {
-          target.focus();
-        }
-      }
-      return;
-    }
-    wasOpenRef.current = true;
-    composingRef.current = false;
-    previousFocusRef.current =
-      typeof document !== "undefined" && document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
-    setQuestion("");
-    setOptions([createOptionRow(), createOptionRow()]);
-    setKind("disclosed");
-    setSubmitting(false);
-    const frame = requestAnimationFrame(() => {
-      questionInputRef.current?.focus();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [createOptionRow, open, returnFocusRef]);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key === "Escape" &&
-        !submitting &&
-        !event.defaultPrevented &&
-        !composingRef.current &&
-        !event.isComposing &&
-        event.keyCode !== 229
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, onClose, submitting]);
 
   const handleOptionChange = useCallback((id: number, value: string) => {
     setOptions((prev) => prev.map((entry) => (entry.id === id ? { ...entry, value } : entry)));
@@ -188,10 +154,6 @@ export function PollCreatorDialog({
     [submitting]
   );
 
-  if (!open) {
-    return null;
-  }
-
   const selectedKindIndex = POLL_KIND_OPTIONS.findIndex((entry) => entry.value === kind);
   const activeKindIndex = selectedKindIndex >= 0 ? selectedKindIndex : 0;
 
@@ -223,131 +185,137 @@ export function PollCreatorDialog({
   };
 
   return (
-    <div
-      className="modal-backdrop"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !submitting) {
-          event.preventDefault();
-          onClose();
-        }
-      }}
-    >
-      <div
-        className="modal-card poll-creator-dialog"
-        role="dialog"
-        aria-modal="true"
+    <FloatingLayer>
+      <NativeModal
+        className="dialog-overlay"
         aria-labelledby={titleId}
-        data-testid="poll-creator-dialog"
-        onCompositionStart={() => {
-          composingRef.current = true;
-        }}
-        onCompositionEnd={() => {
-          composingRef.current = false;
+        dismissible={!submitting}
+        initialFocusRef={questionInputRef}
+        returnFocusRef={returnFocusRef}
+        onDismiss={onClose}
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget && !submitting) {
+            event.preventDefault();
+            onClose();
+          }
         }}
       >
-        <div className="modal-header">
-          <h2 id={titleId}>{t("poll.dialogTitle")}</h2>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={t("action.close")}
-            disabled={submitting}
-            onClick={onClose}
-          >
-            <X size={ICON_SIZE.control} />
-          </button>
-        </div>
-
-        <ImeSafeForm className="poll-creator-form" onSubmit={(event) => void handleSubmit(event)}>
-          <div className="poll-creator-field">
-            <label htmlFor={questionId}>{t("poll.questionLabel")}</label>
-            <ImeTextField
-              ref={questionInputRef}
-              id={questionId}
-              className="poll-creator-input"
-              value={question}
-              placeholder={t("poll.questionPlaceholder")}
-              disabled={submitting}
-              data-testid="poll-question-input"
-              onChange={(event) => setQuestion(event.currentTarget.value)}
-            />
-          </div>
-
-          <div className="poll-creator-field">
-            <span className="poll-creator-label">{t("poll.kindLabel")}</span>
-            <div className="poll-kind-group" role="radiogroup" aria-label={t("poll.kindLabel")}>
-              {POLL_KIND_OPTIONS.map((option, index) => {
-                const isSelected = kind === option.value;
-                return (
-                  <button
-                    key={option.value}
-                    ref={(node) => {
-                      kindOptionRefs.current[index] = node;
-                    }}
-                    type="button"
-                    role="radio"
-                    aria-checked={isSelected}
-                    tabIndex={index === activeKindIndex ? 0 : -1}
-                    className={`poll-kind-option${isSelected ? " is-active" : ""}`}
-                    disabled={submitting}
-                    data-testid={option.testId}
-                    onClick={() => setKind(option.value)}
-                    onKeyDown={(event) => handleKindKeyDown(event, index)}
-                  >
-                    {t(option.labelKey)}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="poll-creator-field">
-            <span className="poll-creator-label">{t("poll.optionsLabel")}</span>
-            <div className="poll-creator-options">
-              {options.map((option, index) => (
-                <div key={option.id} className="poll-creator-option-row">
-                  <ImeTextField
-                    className="poll-creator-input"
-                    value={option.value}
-                    placeholder={t("poll.optionPlaceholder", { index: index + 1 })}
-                    aria-label={t("poll.optionPlaceholder", { index: index + 1 })}
-                    disabled={submitting}
-                    data-testid={`poll-option-input-${index}`}
-                    onChange={(event) => handleOptionChange(option.id, event.currentTarget.value)}
-                  />
-                  {options.length > POLL_MIN_OPTIONS ? (
-                    <button
-                      type="button"
-                      className="icon-button"
-                      aria-label={t("poll.removeOption", { index: index + 1 })}
-                      disabled={submitting}
-                      onClick={() => handleRemoveOption(option.id)}
-                    >
-                      <Trash2 size={ICON_SIZE.compact} />
-                    </button>
-                  ) : null}
-                </div>
-              ))}
-            </div>
-            {options.length < POLL_MAX_OPTIONS ? (
-              <button
-                type="button"
-                className="poll-add-option-button"
-                disabled={submitting}
-                data-testid="poll-add-option"
-                onClick={handleAddOption}
-              >
-                <Plus size={ICON_SIZE.compact} aria-hidden="true" />
-                <span>{t("poll.addOption")}</span>
-              </button>
-            ) : null}
-          </div>
-
-          <div className="modal-actions">
+        <ImeSafeForm
+          className="dialog-box poll-creator-dialog"
+          data-testid="poll-creator-dialog"
+          onSubmit={(event) => void handleSubmit(event)}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            composingRef.current = false;
+          }}
+        >
+          <div className="dialog-title-row">
+            <h2 id={titleId} className="dialog-title">
+              {t("poll.dialogTitle")}
+            </h2>
             <button
               type="button"
-              className="secondary-button"
+              className="icon-button"
+              aria-label={t("action.close")}
+              disabled={submitting}
+              onClick={onClose}
+            >
+              <X size={ICON_SIZE.control} />
+            </button>
+          </div>
+
+          <div className="poll-creator-body">
+            <div className="poll-creator-field">
+              <label htmlFor={questionId}>{t("poll.questionLabel")}</label>
+              <ImeTextField
+                ref={questionInputRef}
+                id={questionId}
+                className="poll-creator-input"
+                value={question}
+                placeholder={t("poll.questionPlaceholder")}
+                disabled={submitting}
+                data-testid="poll-question-input"
+                onChange={(event) => setQuestion(event.currentTarget.value)}
+              />
+            </div>
+
+            <div className="poll-creator-field">
+              <span className="poll-creator-label">{t("poll.kindLabel")}</span>
+              <div className="poll-kind-group" role="radiogroup" aria-label={t("poll.kindLabel")}>
+                {POLL_KIND_OPTIONS.map((option, index) => {
+                  const isSelected = kind === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      ref={(node) => {
+                        kindOptionRefs.current[index] = node;
+                      }}
+                      type="button"
+                      role="radio"
+                      aria-checked={isSelected}
+                      tabIndex={index === activeKindIndex ? 0 : -1}
+                      className={`poll-kind-option${isSelected ? " is-active" : ""}`}
+                      disabled={submitting}
+                      data-testid={option.testId}
+                      onClick={() => setKind(option.value)}
+                      onKeyDown={(event) => handleKindKeyDown(event, index)}
+                    >
+                      {t(option.labelKey)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="poll-creator-field">
+              <span className="poll-creator-label">{t("poll.optionsLabel")}</span>
+              <div className="poll-creator-options">
+                {options.map((option, index) => (
+                  <div key={option.id} className="poll-creator-option-row">
+                    <ImeTextField
+                      className="poll-creator-input"
+                      value={option.value}
+                      placeholder={t("poll.optionPlaceholder", { index: index + 1 })}
+                      aria-label={t("poll.optionPlaceholder", { index: index + 1 })}
+                      disabled={submitting}
+                      data-testid={`poll-option-input-${index}`}
+                      onChange={(event) => handleOptionChange(option.id, event.currentTarget.value)}
+                    />
+                    {options.length > POLL_MIN_OPTIONS ? (
+                      <button
+                        type="button"
+                        className="icon-button"
+                        aria-label={t("poll.removeOption", { index: index + 1 })}
+                        disabled={submitting}
+                        onClick={() => handleRemoveOption(option.id)}
+                      >
+                        <Trash2 size={ICON_SIZE.compact} />
+                      </button>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+              {options.length < POLL_MAX_OPTIONS ? (
+                <button
+                  type="button"
+                  className="poll-add-option-button"
+                  disabled={submitting}
+                  data-testid="poll-add-option"
+                  onClick={handleAddOption}
+                >
+                  <Plus size={ICON_SIZE.compact} aria-hidden="true" />
+                  <span>{t("poll.addOption")}</span>
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="dialog-actions">
+            <button
+              type="button"
+              className="dialog-button"
               disabled={submitting}
               onClick={onClose}
             >
@@ -355,7 +323,7 @@ export function PollCreatorDialog({
             </button>
             <button
               type="submit"
-              className="primary-button"
+              className="dialog-button is-primary"
               disabled={!canSubmit}
               data-testid="poll-create-submit"
             >
@@ -363,7 +331,7 @@ export function PollCreatorDialog({
             </button>
           </div>
         </ImeSafeForm>
-      </div>
-    </div>
+      </NativeModal>
+    </FloatingLayer>
   );
 }
