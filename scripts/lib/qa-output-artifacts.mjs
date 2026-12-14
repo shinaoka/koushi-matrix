@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { NIGHTLY_SCENARIOS } from "./headless-qa-lanes.mjs";
+import { COVERED_BY_ALL, NIGHTLY_SCENARIOS } from "./headless-qa-lanes.mjs";
 import {
   HEADLESS_LOCAL_QA_SCENARIO_TOKENS,
   requiredTokensForHeadlessScenario,
@@ -180,7 +180,17 @@ export function formatErrorClassLine({ errorClass, lane, stage, validate } = {})
   return `error_class=${resolvedClass} lane=unknown stage=unknown`;
 }
 
-function resolveNamedScenario(scenario, stdout) {
+const KNOWN_SCENARIOS = new Set([...COVERED_BY_ALL, ...NIGHTLY_SCENARIOS]);
+const STAGE_TIMEOUT_CLAUSE = /^stage ([a-z0-9_]+) timed out$/;
+
+function scenarioFromStageClause(stage) {
+  if (typeof stage !== "string") return undefined;
+  const match = STAGE_TIMEOUT_CLAUSE.exec(stage.trim());
+  if (match === null) return undefined;
+  return KNOWN_SCENARIOS.has(match[1]) ? match[1] : undefined;
+}
+
+function resolveNamedScenario(scenario, stdout, parsedStage) {
   const concreteScenario =
     typeof scenario === "string" && scenario !== "all" && SAFE_NAME.test(scenario)
       ? scenario
@@ -188,21 +198,32 @@ function resolveNamedScenario(scenario, stdout) {
   const observed = lastProgressToken(stdout);
   return {
     observed,
-    namedScenario: concreteScenario ?? scenarioForToken(observed)
+    namedScenario:
+      concreteScenario ??
+      scenarioFromStageClause(parsedStage) ??
+      scenarioForToken(observed)
   };
 }
 
 /**
- * #2274: a private-data-free failure coordinate for a non-zero child exit. It
- * carries the child's stage when that line validates, the concrete or inferred
- * scenario, and the next expected / last observed progress token. Every field
- * is validated independently and dropped on its own if it leaks, so one bad
- * value cannot suppress the whole coordinate. Never returns raw child output.
+ * #2274: a private-data-free failure coordinate for a non-zero child exit or
+ * outer timeout. It carries the caller's stage override or the child's stage
+ * when that line validates, the concrete or inferred scenario, and the next
+ * expected / last observed progress token. Every field is validated
+ * independently and dropped on its own if it leaks, so one bad value cannot
+ * suppress the whole coordinate. Never returns raw child output.
  */
-export function failureCoordinate({ scenario, stdout = "", stderr = "", validate } = {}) {
-  const { observed, namedScenario } = resolveNamedScenario(scenario, stdout);
-  const stage =
-    failureStageFromStderr(stderr, validate) ?? namedScenario ?? "failed";
+export function failureCoordinate({ scenario, stage: stageOverride, stdout = "", stderr = "", validate } = {}) {
+  const parsedStage = failureStageFromStderr(stderr, validate);
+  const { observed, namedScenario } = resolveNamedScenario(scenario, stdout, parsedStage);
+  const explicitStage =
+    typeof stageOverride === "string" &&
+    stageOverride.trim() !== "" &&
+    SAFE_RAW_STAGE.test(stageOverride.trim()) &&
+    privateDataFree(stageOverride.trim(), validate)
+      ? stageOverride.trim().slice(0, MAX_STAGE_LENGTH)
+      : undefined;
+  const stage = explicitStage ?? parsedStage ?? namedScenario ?? "failed";
 
   const details = [];
   const scenarioField = namedScenario === undefined ? undefined : `scenario=${namedScenario}`;
@@ -245,14 +266,15 @@ export function writeFailedQaCoordinate({
   stderr = "",
   validate
 }) {
-  const coordinate = failureCoordinate({ scenario, stdout, stderr, validate });
-  const { namedScenario } = resolveNamedScenario(scenario, stdout);
+  const parsedStage = failureStageFromStderr(stderr, validate);
+  const coordinate = failureCoordinate({ scenario, stage, stdout, stderr, validate });
+  const { namedScenario } = resolveNamedScenario(scenario, stdout, parsedStage);
   const resolvedLane =
     lane !== undefined ? lane : scenario === "all" ? "aggregate" : scenario;
   const resolvedStage =
     stage !== undefined
       ? stage
-      : (failureStageFromStderr(stderr, validate) ?? namedScenario);
+      : (parsedStage ?? namedScenario);
   const errorLine = formatErrorClassLine({
     errorClass,
     lane: resolvedLane,
@@ -270,6 +292,38 @@ export function writeFailedQaCoordinate({
     `${lines.join("\n")}\n`
   );
   return coordinate;
+}
+
+/**
+ * Write the validated failure coordinate and `error_class=timeout` line when
+ * the outer runner deadline kills a QA child before it can exit on its own.
+ * Names the concrete failing scenario (inferred from stdout progress for `all`)
+ * so `nightly-qa-failure-coordinate.mjs` quotes `scenario=`, `expected=`, and
+ * `observed=` instead of an anonymous `timeout all`.
+ */
+export function writeTimedOutQaCoordinate({
+  directory,
+  label,
+  scenario,
+  lane,
+  stdout = "",
+  stderr = "",
+  validate
+}) {
+  const parsedStage = failureStageFromStderr(stderr, validate);
+  const { namedScenario } = resolveNamedScenario(scenario, stdout, parsedStage);
+  const timeoutStage = `timeout ${namedScenario ?? scenario}`;
+  return writeFailedQaCoordinate({
+    directory,
+    label,
+    scenario,
+    lane,
+    stage: timeoutStage,
+    errorClass: "timeout",
+    stdout,
+    stderr,
+    validate
+  });
 }
 
 // Closed shape: a fixed name, then `key=value` pairs of lowercase tokens,

@@ -12,6 +12,7 @@ import {
   formatErrorClassLine,
   normalizeErrorClass,
   writeFailedQaCoordinate,
+  writeTimedOutQaCoordinate,
   writeValidatedQaOutputFiles
 } from "./qa-output-artifacts.mjs";
 import {
@@ -484,7 +485,10 @@ test("a failed run keeps the allow-listed scheduled_send fire failure line", () 
     });
     assert.equal(
       coordinate,
-      "Headless core QA failed: scheduled_send fire: observed=scheduled_cancel=ok"
+      "Headless core QA failed: scheduled_send fire: " +
+        "scenario=scheduled_send " +
+        "expected=scheduled_fire=ok " +
+        "observed=scheduled_cancel=ok"
     );
     const written = readFileSync(join(directory, "core-core-stderr.log"), "utf8");
     assert.equal(
@@ -687,6 +691,96 @@ test("writeFailedQaCoordinate writes exactly one error_class line and never gues
     assert.equal(
       readFileSync(paths.stderr, "utf8"),
       `error_class=timeout lane=mcp_message_actions stage=mcp_message_actions_root_send\n${explicitCoordinate}\n`
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("writeTimedOutQaCoordinate names the failing aggregate scenario and next expected token", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-qa-artifacts-test-"));
+  const paths = artifactPaths(directory, "core-core");
+  const diagnostic =
+    "scheduled_send_fire_failure arm=timeout queue_removed=false " +
+    "timeline_observed=false skipped=0 capability=server_delayed_events failure_kind=none";
+  try {
+    const coordinate = writeTimedOutQaCoordinate({
+      directory,
+      label: "core-core",
+      scenario: "all",
+      stdout: "thread_search_select=ok\nscheduled_create=ok\nscheduled_reschedule=ok\nscheduled_cancel=ok\n",
+      stderr: `raw @alice:example.org /home/runner/work\n${diagnostic}\n`,
+      validate: validatePrivateData
+    });
+    assert.equal(
+      coordinate,
+      "Headless core QA failed: timeout scheduled_send: " +
+        "scenario=scheduled_send " +
+        "expected=scheduled_fire=ok " +
+        "observed=scheduled_cancel=ok"
+    );
+    assert.equal(
+      readFileSync(paths.stderr, "utf8"),
+      `${diagnostic}\nerror_class=timeout lane=aggregate stage=timeout_scheduled_send\n${coordinate}\n`
+    );
+
+    const noProgress = writeTimedOutQaCoordinate({
+      directory,
+      label: "core-empty",
+      scenario: "all",
+      stdout: "",
+      stderr: "",
+      validate: validatePrivateData
+    });
+    assert.equal(noProgress, "Headless core QA failed: timeout all: progress=none");
+    assert.equal(
+      readFileSync(artifactPaths(directory, "core-empty").stderr, "utf8"),
+      `error_class=timeout lane=aggregate stage=timeout_all\n${noProgress}\n`
+    );
+
+    const focused = writeTimedOutQaCoordinate({
+      directory,
+      label: "core-focused",
+      scenario: "timeline_stress",
+      stdout: "",
+      stderr: "",
+      validate: validatePrivateData
+    });
+    assert.equal(
+      focused,
+      "Headless core QA failed: timeout timeline_stress: scenario=timeline_stress progress=none"
+    );
+    assert.equal(
+      readFileSync(artifactPaths(directory, "core-focused").stderr, "utf8"),
+      `error_class=timeout lane=timeline_stress stage=timeout_timeline_stress\n${focused}\n`
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a per-stage timeout names the hanging stage even before that stage prints a token", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-qa-artifacts-test-"));
+  const paths = artifactPaths(directory, "core-core");
+  try {
+    const beforeFirstToken = writeFailedQaCoordinate({
+      directory,
+      label: "core-core",
+      scenario: "all",
+      stdout: "thread_search_select=ok\n",
+      stderr: "Headless core QA failed: stage scheduled_send timed out: exceeded 180s per-stage budget\n",
+      validate: validatePrivateData
+    });
+    assert.equal(
+      beforeFirstToken,
+      "Headless core QA failed: stage scheduled_send timed out: " +
+        "scenario=scheduled_send " +
+        "expected=scheduled_create=ok " +
+        "observed=thread_search_select=ok"
+    );
+    assert.equal(
+      readFileSync(paths.stderr, "utf8"),
+      `error_class=unknown lane=aggregate stage=stage_scheduled_send_timed_out\n${beforeFirstToken}\n`
     );
   } finally {
     rmSync(directory, { recursive: true, force: true });

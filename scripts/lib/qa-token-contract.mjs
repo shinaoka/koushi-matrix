@@ -239,6 +239,17 @@ export const HEADLESS_LOCAL_QA_SCENARIO_TOKENS = Object.freeze({
     "scroll_back_store_served=ok",
     "scroll_back_no_runaway=ok",
     "scroll_back_cached_history=ok"
+  ]),
+  // The `scheduled_send` stage tokens in the order `run_scheduled_send_stage`
+  // prints them (`scenarios/timeline.rs`), so aggregate failures and timeouts
+  // after `scheduled_cancel=ok` attribute `scenario=scheduled_send` and
+  // `expected=scheduled_fire=ok`.
+  scheduled_send: Object.freeze([
+    "scheduled_create=ok",
+    "scheduled_reschedule=ok",
+    "scheduled_cancel=ok",
+    "scheduled_fire=ok",
+    "scheduled_thread_reply=ok"
   ])
 });
 
