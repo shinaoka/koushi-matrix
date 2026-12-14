@@ -278,3 +278,45 @@ async fn a_cli_read_grant_admits_no_write_tool() {
     }
     bridge.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shorter_approval_wait_in_tools_call_returns_consent_required_and_leaves_approval_open() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path().join("app");
+    let accounts = cores(dir.path()).await;
+    let broker = ConsentBroker::new(data.clone(), ConsentMode::Interactive);
+    let bridge = koushi_mcp_host::start(accounts, data.clone(), broker.clone()).expect("bridge");
+    let mut cli = connect(&data, "koushi-cli").await;
+    let response = tokio::time::timeout(
+        Duration::from_secs(2),
+        cli.call(
+            "tools/call",
+            json!({
+                "name": "list_rooms",
+                "arguments": {"account_id": FIRST},
+                "approval_wait_ms": 200
+            }),
+        ),
+    )
+    .await
+    .expect("approval wait bounded by approval_wait_ms")
+    .expect("host reply");
+    assert_eq!(response["isError"], true);
+    assert_eq!(
+        response["structuredContent"]["error"]["code"],
+        "consent_required"
+    );
+    let state = broker.subscribe().borrow().clone();
+    assert_eq!(state.pending.len(), 1);
+    assert!(!state.pending[0].waiting);
+    let request_id = state.pending[0].request_id;
+    assert_eq!(
+        broker.answer(request_id, true).await,
+        koushi_mcp_host::consent::AnswerOutcome::Applied
+    );
+    assert_eq!(
+        rooms(&mut cli, FIRST).await["structuredContent"]["rooms"][0]["room_id"],
+        "!first:example.invalid"
+    );
+    bridge.shutdown().await;
+}
