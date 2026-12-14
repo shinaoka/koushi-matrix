@@ -1618,6 +1618,8 @@ export function ContextualRightPanel({
         onDismissAssistantDraft={dismissThreadAssistantDraftStable}
         hasStagedUploads={threadStagedUploads.length > 0}
         mathModeEnabled={composerSettings.math_mode}
+        codeBlockWrap={snapshot.state.domain.settings.values.display.code_block_wrap}
+        roomId={threadRoomId}
         recentEmojis={composerSettings.recent_emojis}
         onMathModeChange={composerMathModeChangeStable}
         onRecentEmojisChange={onRecentEmojisChange}
@@ -1632,6 +1634,7 @@ export function ContextualRightPanel({
         onDocumentChange={threadDocumentChangeStable}
         onAttachFiles={threadAttachFilesStable}
         onMentionQueryChange={threadComposerMentionQueryChangeStable}
+        onOpenMatrixTarget={onOpenMatrixTarget ? threadOpenMatrixTargetStable : undefined}
         onScheduleSend={
           onThreadScheduleSend && threadRoomId && rootEventId ? threadScheduleSendStable : undefined
         }

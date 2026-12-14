@@ -111,6 +111,7 @@ import {
   ComposerPreviewRendererContext,
   isComposerPreviewToggleKey
 } from "./ComposerPreviewPane";
+import type { OpenMatrixTargetHandler } from "./timeline/TimelineMessageBody";
 import {
   attachmentPasteNeedsNativeImageRead,
   attachmentTransferHasFiles,
@@ -163,6 +164,7 @@ export const Composer = memo(function Composer({
   stagedUploadsReady = false,
   isSending,
   mathModeEnabled = true,
+  codeBlockWrap = true,
   recentEmojis = [],
   mentionCandidates = [],
   mentionCandidatesLoading = false,
@@ -171,6 +173,7 @@ export const Composer = memo(function Composer({
   ariaLabel = t("composer.messageComposer"),
   document,
   placeholder,
+  roomId,
   roomName,
   onCancel,
   onCancelReply,
@@ -181,6 +184,7 @@ export const Composer = memo(function Composer({
   onMathModeChange = () => undefined,
   onRecentEmojisChange = () => undefined,
   onMentionQueryChange = () => undefined,
+  onOpenMatrixTarget,
   onScheduleSend,
   onStartPoll,
   onSend,
@@ -204,6 +208,8 @@ export const Composer = memo(function Composer({
   stagedUploadsReady?: boolean;
   isSending: boolean;
   mathModeEnabled?: boolean;
+  /** #2475: mirrors the timeline's `display.code_block_wrap` setting in Preview. */
+  codeBlockWrap?: boolean;
   recentEmojis?: string[];
   mentionCandidates?: MentionCandidate[];
   mentionCandidatesLoading?: boolean;
@@ -212,6 +218,8 @@ export const Composer = memo(function Composer({
   ariaLabel?: string;
   document: ComposerDocument;
   placeholder?: string;
+  /** Room whose image packs and own display name apply to Composer Preview (#2474). */
+  roomId?: string | null;
   roomName: string;
   onCancel?: () => void;
   onCancelReply: () => void;
@@ -222,6 +230,8 @@ export const Composer = memo(function Composer({
   onMathModeChange?: (enabled: boolean) => void | Promise<void>;
   onRecentEmojisChange?: (emojis: string[]) => void | Promise<void>;
   onMentionQueryChange?: (query: string | null) => void;
+  /** #2476: routes `matrix.to` permalinks in Composer Preview through the timeline's in-app handler. */
+  onOpenMatrixTarget?: OpenMatrixTargetHandler;
   onScheduleSend?: (sendAtMs: number, document: ComposerDocument) => void | Promise<void>;
   onStartPoll?: (payload: StartPollPayload) => Promise<void>;
   onSend: (document: ComposerDocument) => void | Promise<void>;
@@ -1685,8 +1695,11 @@ export const Composer = memo(function Composer({
       {previewing && renderPreview ? (
         <ComposerPreviewPane
           document={localDocument}
+          roomId={roomId}
           renderKey={mathModeEnabled ? "math" : "plain"}
           renderPreview={renderPreview}
+          codeBlockWrap={codeBlockWrap}
+          onOpenMatrixTarget={onOpenMatrixTarget}
           onExit={closePreview}
         />
       ) : null}
@@ -2008,13 +2021,16 @@ const ThreadComposer = memo(function ThreadComposer({
   onMathModeChange,
   onRecentEmojisChange,
   onMentionQueryChange,
+  onOpenMatrixTarget,
   onScheduleSend,
   onSend,
   onSendStagedUploads,
   onDiagnosticLogEntry,
   sendingAccount = null,
   assistantDraft = null,
-  onDismissAssistantDraft
+  onDismissAssistantDraft,
+  codeBlockWrap = true,
+  roomId
 }: {
   canEdit: boolean;
   /** #1643: the open thread composer's Rust-owned reply mode. */
@@ -2025,12 +2041,14 @@ const ThreadComposer = memo(function ThreadComposer({
   stagedUploadsReady?: boolean;
   isSending: boolean;
   mathModeEnabled?: boolean;
+  codeBlockWrap?: boolean;
   recentEmojis?: string[];
   mentionCandidates?: MentionCandidate[];
   mentionCandidatesLoading?: boolean;
   notice?: string | null;
   /** Core-owned local scheduled-send save failure (#1159); see the main composer. */
   scheduledSendPersistenceFailed?: boolean;
+  roomId?: string | null;
   roomName?: string;
   resolveComposerKeyAction: ResolveComposerKeyAction;
   onAttachFiles?: (files: File[]) => void | Promise<void>;
@@ -2041,6 +2059,7 @@ const ThreadComposer = memo(function ThreadComposer({
   onMathModeChange?: (enabled: boolean) => void | Promise<void>;
   onRecentEmojisChange?: (emojis: string[]) => void | Promise<void>;
   onMentionQueryChange?: (query: string | null) => void;
+  onOpenMatrixTarget?: OpenMatrixTargetHandler;
   onScheduleSend?: (sendAtMs: number, document: ComposerDocument) => void | Promise<void>;
   onSend: (document: ComposerDocument) => void | Promise<void>;
   onSendStagedUploads?: () => void;
@@ -2061,6 +2080,7 @@ const ThreadComposer = memo(function ThreadComposer({
       stagedUploadsReady={stagedUploadsReady}
       isSending={isSending}
       mathModeEnabled={mathModeEnabled}
+      codeBlockWrap={codeBlockWrap}
       recentEmojis={recentEmojis}
       onMathModeChange={onMathModeChange}
       onRecentEmojisChange={onRecentEmojisChange}
@@ -2073,6 +2093,7 @@ const ThreadComposer = memo(function ThreadComposer({
       ariaLabel={t("timeline.threadComposer")}
       document={document}
       placeholder={t("timeline.threadPlaceholder")}
+      roomId={roomId}
       roomName={roomName}
       onAttachFiles={onAttachFiles}
       onCancelReply={onCancelReply}
@@ -2080,6 +2101,7 @@ const ThreadComposer = memo(function ThreadComposer({
       replyQuoteThumbnail={replyQuoteThumbnail}
       onDocumentChange={onDocumentChange}
       onMentionQueryChange={onMentionQueryChange}
+      onOpenMatrixTarget={onOpenMatrixTarget}
       onScheduleSend={onScheduleSend}
       onSend={onSend}
       onSendStagedUploads={onSendStagedUploads}

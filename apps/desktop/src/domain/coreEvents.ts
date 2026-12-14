@@ -318,6 +318,7 @@ export type ComposerPreview =
       kind: "message";
       body: string | null;
       message_kind: TimelineMessageKind;
+      sender_label: string | null;
       spoiler_spans: TimelineSpoilerSpan[];
       formatted: TimelineFormattedBody | null;
       link_ranges: TimelineLinkRange[];

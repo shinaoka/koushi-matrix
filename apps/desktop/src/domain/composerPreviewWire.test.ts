@@ -20,6 +20,7 @@ describe("ComposerPreview wire contract", () => {
       kind: "message",
       body: "synthetic body",
       message_kind: "emote",
+      sender_label: "Member 1",
       spoiler_spans: [{ start_utf16: 0, end_utf16: 9, reason: "synthetic reason" }],
       formatted: {
         html: "<em>synthetic</em> body",

@@ -17,6 +17,7 @@ fn populated_message() -> ComposerPreview {
     ComposerPreview::Message {
         body: Some("synthetic body".to_owned()),
         message_kind: TimelineMessageKind::Emote,
+        sender_label: Some("Member 1".to_owned()),
         spoiler_spans: vec![TimelineSpoilerSpan {
             start_utf16: 0,
             end_utf16: 9,

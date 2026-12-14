@@ -12,6 +12,7 @@ import type { ComposerPreview } from "../domain/coreEvents";
 import type { ComposerDocument } from "../domain/types";
 import { t } from "../i18n/messages";
 import {
+  type OpenMatrixTargetHandler,
   messageBodyAttributes,
   renderEmotePrefix,
   renderMessageBody,
@@ -19,8 +20,11 @@ import {
   writeClipboardText
 } from "./timeline/TimelineMessageBody";
 
-/** #2341: Core renders a draft the way its sent message will appear. */
-export type RenderComposerPreview = (document: ComposerDocument) => Promise<ComposerPreview>;
+/** #2341 / #2474: Core renders a draft the way its sent message will appear. */
+export type RenderComposerPreview = (
+  document: ComposerDocument,
+  roomId?: string | null
+) => Promise<ComposerPreview>;
 
 /**
  * #2341: the host's renderer for every composer below it. A composer with no
@@ -60,14 +64,23 @@ const INTERACTIVE_PREVIEW_CONTENT =
  */
 export function ComposerPreviewPane({
   document,
+  roomId,
   renderKey,
   renderPreview,
+  codeBlockWrap = true,
+  onOpenMatrixTarget,
   onExit
 }: {
   document: ComposerDocument;
+  /** Room whose image packs and own display name apply to this preview (#2474). */
+  roomId?: string | null;
   /** Anything besides the draft that changes the answer (math mode). */
   renderKey: string;
   renderPreview: RenderComposerPreview;
+  /** #2475: mirrors the timeline's `display.code_block_wrap` setting. */
+  codeBlockWrap?: boolean;
+  /** #2476: routes `matrix.to` permalinks through the timeline's in-app handler. */
+  onOpenMatrixTarget?: OpenMatrixTargetHandler;
   onExit: () => void;
 }) {
   // Each answer gets its own sequence number, the body's identity. The shown
@@ -90,11 +103,13 @@ export function ComposerPreviewPane({
       setAnswer({ seq: ++answerSeqRef.current, preview });
       setPending(false);
     };
-    renderPreview(document).then(settle, () => settle({ kind: "failed" }));
+    const request =
+      roomId !== undefined ? renderPreview(document, roomId) : renderPreview(document);
+    request.then(settle, () => settle({ kind: "failed" }));
     return () => {
       current = false;
     };
-  }, [document, renderKey, renderPreview]);
+  }, [document, renderKey, renderPreview, roomId]);
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (
@@ -132,7 +147,14 @@ export function ComposerPreviewPane({
       onKeyDown={onKeyDown}
       onClick={onClick}
     >
-      {answer ? <PreviewBody key={answer.seq} preview={answer.preview} /> : null}
+      {answer ? (
+        <PreviewBody
+          key={answer.seq}
+          preview={answer.preview}
+          codeBlockWrap={codeBlockWrap}
+          onOpenMatrixTarget={onOpenMatrixTarget}
+        />
+      ) : null}
     </div>
   );
 }
@@ -141,7 +163,15 @@ export function ComposerPreviewPane({
  * One answer, drawn the way the timeline draws the sent message. Mounted per
  * answer, so a spoiler revealed in an older preview is hidden again.
  */
-function PreviewBody({ preview }: { preview: PreviewAnswer }) {
+function PreviewBody({
+  preview,
+  codeBlockWrap,
+  onOpenMatrixTarget
+}: {
+  preview: PreviewAnswer;
+  codeBlockWrap: boolean;
+  onOpenMatrixTarget?: OpenMatrixTargetHandler;
+}) {
   const spoilerState = useSpoilerReveal();
   if (preview.kind === "failed") {
     return <p className="composer-preview-note">{t("composer.previewFailed")}</p>;
@@ -152,18 +182,20 @@ function PreviewBody({ preview }: { preview: PreviewAnswer }) {
   if (preview.kind === "notPreviewable") {
     return <p className="composer-preview-note">{t("composer.previewNotAvailable")}</p>;
   }
+  const senderLabel = preview.sender_label?.trim() || null;
   return (
-    <div {...messageBodyAttributes(preview, true)}>
-      {preview.message_kind === "emote" ? renderEmotePrefix(null) : null}
+    <div {...messageBodyAttributes(preview, codeBlockWrap)}>
+      {preview.message_kind === "emote" ? renderEmotePrefix(senderLabel) : null}
       {renderMessageBody(preview, preview.body ?? "", {
-        codeBlockWrap: true,
+        codeBlockWrap,
         onCopyText: copyText,
-        spoilerState
+        spoilerState,
+        onOpenMatrixTarget
       })}
     </div>
   );
 }
 
 function copyText(text: string): void {
-  void writeClipboardText(text);
+  void writeClipboardText(text).catch(() => undefined);
 }
