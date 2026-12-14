@@ -948,10 +948,9 @@ pub async fn render_composer_preview(
     let snapshot = account_connection(state.inner(), account_tab_id.as_deref())
         .await?
         .snapshot();
-    Ok(koushi_core::timeline::render_composer_preview_with_packs(
+    Ok(koushi_core::timeline::render_composer_preview_for_state(
         document,
-        snapshot.settings.values.composer.formatting_options(),
-        Some(&snapshot.image_packs),
+        &snapshot,
         room_id.as_deref(),
     ))
 }

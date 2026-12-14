@@ -976,6 +976,7 @@ pub enum ComposerPreview {
     Message {
         body: Option<String>,
         message_kind: TimelineMessageKind,
+        sender_label: Option<String>,
         spoiler_spans: Vec<TimelineSpoilerSpan>,
         formatted: Option<TimelineFormattedBody>,
         link_ranges: Vec<TimelineLinkRange>,

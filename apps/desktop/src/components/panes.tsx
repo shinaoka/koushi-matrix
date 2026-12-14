@@ -1490,6 +1490,7 @@ export function TimelinePane({
         onSendStagedUploads={onSendStagedAttachmentsStable}
         isSending={Boolean(snapshot.state.ui.timeline.composer.pending_transaction_id)}
         mathModeEnabled={snapshot.state.domain.settings.values.composer.math_mode}
+        codeBlockWrap={snapshot.state.domain.settings.values.display.code_block_wrap}
         recentEmojis={snapshot.state.domain.settings.values.composer.recent_emojis}
         onRecentEmojisChange={onRecentEmojisChangeStable}
         mentionCandidates={mentionCandidates}
@@ -1504,6 +1505,7 @@ export function TimelinePane({
         draftKey={composerDraftKey ?? timelineRoomId ?? "no-room"}
         assistantDraft={snapshot.state.ui.timeline.composer.assistant_draft ?? null}
         onDismissAssistantDraft={onDismissComposerAssistantDraftStable}
+        roomId={timelineRoomId}
         roomName={activeRoomName}
         onCancelReply={onCancelReplyStable}
         replyQuote={composerReplyQuoteValue}
@@ -1518,6 +1520,7 @@ export function TimelinePane({
         onDocumentChange={onComposerDocumentChangeStable}
         onMathModeChange={onComposerMathModeChangeStable}
         onMentionQueryChange={onComposerMentionQueryChangeStable}
+        onOpenMatrixTarget={onOpenMatrixTarget ? onOpenMatrixTargetStable : undefined}
         onScheduleSend={onScheduleSendStable}
         onStartPoll={onStartPoll ? onStartPollStable : undefined}
         onSend={onSendTextStable}
