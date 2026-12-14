@@ -3,7 +3,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { openExternalHttpUrl } from "../backend/linkMediaRuntime";
 import type { ComposerPreview } from "../domain/coreEvents";
+import type { MatrixPermalinkTarget } from "../domain/matrixPermalink";
 import { documentFromText, plainBodyFromDocument } from "../domain/composerDocument";
 import type { ComposerDocument } from "../domain/types";
 import { IS_MAC_PLATFORM } from "../domain/composerKeyEvents";
@@ -12,6 +14,11 @@ import {
   ComposerPreviewRendererContext,
   type RenderComposerPreview
 } from "./ComposerPreviewPane";
+
+vi.mock("../backend/linkMediaRuntime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../backend/linkMediaRuntime")>()),
+  openExternalHttpUrl: vi.fn(async () => undefined)
+}));
 
 vi.mock("../backend/clipboardImageRuntime", () => ({
   readClipboardImageFile: vi.fn(async () => null)
@@ -24,6 +31,7 @@ vi.mock("../backend/nativeFileDropRuntime", () => ({
 
 afterEach(() => {
   cleanup();
+  vi.clearAllMocks();
 });
 
 /** Core's answer for a draft, as the Tauri command returns it (synthetic). */
@@ -52,12 +60,16 @@ function renderComposer({
   renderPreview,
   text = "**bold** draft",
   mathModeEnabled = true,
+  codeBlockWrap,
+  onOpenMatrixTarget,
   onSend = vi.fn(),
   onScheduleSend
 }: {
   renderPreview?: RenderComposerPreview;
   text?: string;
   mathModeEnabled?: boolean;
+  codeBlockWrap?: boolean;
+  onOpenMatrixTarget?: (target: MatrixPermalinkTarget) => void;
   onSend?: (document: ComposerDocument) => void;
   onScheduleSend?: (sendAtMs: number, document: ComposerDocument) => void;
 }) {
@@ -69,7 +81,9 @@ function renderComposer({
     onCancelReply: () => undefined,
     onSend,
     onScheduleSend,
-    onDocumentChange: () => undefined
+    onDocumentChange: () => undefined,
+    ...(codeBlockWrap !== undefined ? { codeBlockWrap } : {}),
+    ...(onOpenMatrixTarget !== undefined ? { onOpenMatrixTarget } : {})
   };
   const tree = (math: boolean, draftKey: string) => {
     const composer = <Composer {...props} draftKey={draftKey} mathModeEnabled={math} />;
@@ -350,5 +364,135 @@ describe("Composer preview (#2341)", () => {
     expect(plainBodyFromDocument(onScheduleSend.mock.calls[0][1])).toBe("*later*");
     expect(screen.queryByRole("region", { name: "Preview" })).toBeNull();
     expect(editor().hidden).toBe(false);
+  });
+
+  it("renders the sender display label on /me emotes (#2474)", async () => {
+    const emotePreview = {
+      ...formattedPreview("waves <em>slowly</em>", "waves *slowly*"),
+      message_kind: "emote" as const,
+      sender_label: "Member 1"
+    } as ComposerPreview;
+    const renderPreview = vi.fn<RenderComposerPreview>(async () => emotePreview);
+    renderComposer({ renderPreview, text: "/me waves *slowly*" });
+    const region = await openPreview();
+
+    await waitFor(() =>
+      expect(region.querySelector(".message-emote-sender")?.textContent).toBe("Member 1")
+    );
+    expect(region.querySelector(".message-emote-prefix")?.textContent).toBe("* Member 1");
+  });
+
+  it("respects the code-block wrap display setting (#2475)", async () => {
+    const renderPreview = vi.fn<RenderComposerPreview>(async () => ({
+      kind: "message",
+      body: "const value = 42;",
+      message_kind: "text",
+      spoiler_spans: [],
+      formatted: {
+        html: "<pre><code>const value = 42;</code></pre>",
+        plain_text: "const value = 42;",
+        code_blocks: [{ language: "ts", body: "const value = 42;" }]
+      },
+      link_ranges: [],
+      mentioned_user_ids: [],
+      mentions_room: false
+    }));
+    renderComposer({
+      renderPreview,
+      text: "```ts\nconst value = 42;\n```",
+      codeBlockWrap: false
+    });
+    const region = await openPreview();
+    await waitFor(() => expect(region.querySelector(".message-code-block-pre")).not.toBeNull());
+
+    expect(region.querySelector(".message-body")?.getAttribute("data-code-block-wrap")).toBeNull();
+    expect(
+      region.querySelector(".message-code-block-pre")?.getAttribute("data-code-block-wrap")
+    ).toBe("false");
+  });
+
+  it("routes matrix.to permalinks in-app instead of to the external browser (#2476)", async () => {
+    const userPermalink = "https://matrix.to/#/%40member2%3Aexample.invalid";
+    const roomPermalink =
+      "https://matrix.to/#/%23lobby%3Aexample.invalid?via=example.invalid";
+    const renderPreview = vi.fn<RenderComposerPreview>(async () => ({
+      ...formattedPreview(
+        `<a href="${userPermalink}">Member 2</a> and <a href="${roomPermalink}">#lobby:example.invalid</a>`,
+        "Member 2 and #lobby:example.invalid"
+      ),
+      mentioned_user_ids: ["@member2:example.invalid"]
+    }));
+    const onOpenMatrixTarget = vi.fn();
+    renderComposer({
+      renderPreview,
+      text: "@member2:example.invalid and #lobby:example.invalid",
+      onOpenMatrixTarget
+    });
+    const region = await openPreview();
+    await waitFor(() => expect(region.querySelectorAll("a")).toHaveLength(2));
+
+    fireEvent.click(screen.getByRole("link", { name: "@Member 2" }));
+    expect(onOpenMatrixTarget).toHaveBeenCalledWith({
+      kind: "user",
+      userId: "@member2:example.invalid"
+    });
+    expect(openExternalHttpUrl).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("link", { name: "#lobby:example.invalid" }));
+    expect(onOpenMatrixTarget).toHaveBeenCalledWith({
+      kind: "room",
+      roomIdOrAlias: "#lobby:example.invalid",
+      viaServers: ["example.invalid"]
+    });
+    expect(openExternalHttpUrl).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "Preview" })).not.toBeNull();
+  });
+
+  it("handles clipboard rejection when copying a code block (#2477)", async () => {
+    const writeText = vi.fn(async () => {
+      throw new Error("clipboard denied");
+    });
+    const previousClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText }
+    });
+    const rejections: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      rejections.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const renderPreview = vi.fn<RenderComposerPreview>(async () => ({
+        kind: "message",
+        body: "fn main() {}",
+        message_kind: "text",
+        spoiler_spans: [],
+        formatted: {
+          html: "<pre><code>fn main() {}</code></pre>",
+          plain_text: "fn main() {}",
+          code_blocks: [{ language: "rust", body: "fn main() {}" }]
+        },
+        link_ranges: [],
+        mentioned_user_ids: [],
+        mentions_room: false
+      }));
+      renderComposer({ renderPreview, text: "```rust\nfn main() {}\n```" });
+      await openPreview();
+      const copyButton = await screen.findByRole("button", { name: "Copy code" });
+
+      fireEvent.click(copyButton);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(writeText).toHaveBeenCalledWith("fn main() {}");
+      expect(rejections).toEqual([]);
+      expect(screen.queryByRole("region", { name: "Preview" })).not.toBeNull();
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: previousClipboard
+      });
+    }
   });
 });
