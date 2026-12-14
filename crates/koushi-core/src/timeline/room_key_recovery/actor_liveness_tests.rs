@@ -604,6 +604,7 @@ async fn held_request_room_key_withheld_settles_early_and_ignores_late_failure()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn back_to_back_request_room_key_for_distinct_events_completes_both_outbound_sends() {
+    let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
     let mut fixture = RequestRoomKeyFixture::with_two_utd_events().await;
     let cursor = koushi_diagnostics::test_support::detail_cursor();
     let mut entered = HeldHttp::sequence(
@@ -784,6 +785,27 @@ async fn superseded_request_room_key_http_failure_still_reports_send_failed() {
             })
             .await
     );
+    let mut saw_first_still_waiting = false;
+    let mut saw_second_sent = false;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !(saw_first_still_waiting && saw_second_sent) {
+            match fixture.events.recv().await.expect("event stream open") {
+                CoreEvent::Room(RoomEvent::RoomKeyRequestStateChanged {
+                    event_id,
+                    stage: RoomKeyRequestStage::StillWaiting,
+                    ..
+                }) if event_id == UTD_EVENT_ID => saw_first_still_waiting = true,
+                CoreEvent::Room(RoomEvent::RoomKeyRequestStateChanged {
+                    event_id,
+                    stage: RoomKeyRequestStage::Sent,
+                    ..
+                }) if event_id == UTD_EVENT_ID_2 => saw_second_sent = true,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("second RequestRoomKey must supersede first timer and publish Sent");
     tokio::time::timeout(Duration::from_secs(10), entered_second)
         .await
         .expect("second SDK request must reach HTTP")
