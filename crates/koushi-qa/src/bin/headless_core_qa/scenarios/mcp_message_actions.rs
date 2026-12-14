@@ -401,21 +401,21 @@ async fn run_mcp_message_actions_flow(
     .await?;
     check(
         !reply.event_id.is_empty(),
-        "mcp message actions thread reply: the reply carried no event id",
+        "mcp message actions thread reply event id: the reply carried no event id",
     )?;
     // #1853: another room is displayed, so the reply must leave the thread pane
     // alone and say why. Before #1853 every reply was silent about the pane (#1870).
     check(
         reply.thread_pane == Some(DirectThreadPaneOutcome::OtherRoom),
         &format!(
-            "mcp message actions thread reply: thread_pane was {:?} with another room displayed, expected not_opened_other_room",
+            "mcp message actions thread reply pane: thread_pane was {:?} with another room displayed, expected not_opened_other_room",
             reply.thread_pane
         ),
     )?;
     check(
         conn_a.snapshot().timeline.room_id.as_deref() == Some(other_room_id.as_str())
             && conn_a.snapshot().thread == koushi_state::ThreadPaneState::Closed,
-        "mcp message actions thread reply: a reply to a room that is not displayed moved the view",
+        "mcp message actions thread reply view: a reply to a room that is not displayed moved the view",
     )?;
     println!("mcp_thread_pane_other_room=ok");
     let reply_retry = thread_reply(

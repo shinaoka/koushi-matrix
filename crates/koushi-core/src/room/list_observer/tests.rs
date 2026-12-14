@@ -1461,3 +1461,208 @@ fn space_order_account_data_alone_requires_room_list_projection() {
         "m.fully_read"
     )));
 }
+
+#[tokio::test]
+async fn room_updates_projection_preserves_newly_created_room_before_entries_diff() {
+    use koushi_state::{AppState, SessionState, reduce};
+    use matrix_sdk::{
+        ruma::{
+            api::client::room::create_room, events::AnySyncStateEvent, room_id, serde::Raw, user_id,
+        },
+        test_utils::mocks::MatrixMockServer,
+    };
+    use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let first_room_id = room_id!("!first-room:example.invalid");
+    let first_room_name: Raw<AnySyncStateEvent> = EventFactory::new()
+        .room(first_room_id)
+        .sender(user_id!("@sender:example.invalid"))
+        .room_name("First room")
+        .into();
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(first_room_id).add_state_event(first_room_name),
+        )
+        .await;
+
+    let room_updates_rx = client.subscribe_to_all_room_updates();
+    let (entries_start_tx, entries_start_rx) = mpsc::channel(1);
+    let mut harness = spawn_live_observer_test_harness(
+        client.clone(),
+        server.uri(),
+        4,
+        room_updates_rx,
+        LiveDirectEventTestSource::SdkAndInjected,
+        Some(entries_start_rx),
+    )
+    .await;
+
+    // Mirror Client::create_room + RoomActor::refresh_room_list: the new room
+    // is in the SDK room store and projected by Refresh before the async
+    // dynamic-entries stream delivers its diff.
+    server.mock_create_room().ok().mock_once().mount().await;
+    let created = client
+        .create_room(create_room::v3::Request::new())
+        .await
+        .expect("create_room");
+    let other_room_id = created.room_id().to_owned();
+    harness
+        .command_tx
+        .send(RoomListObservationCommand::Refresh)
+        .await
+        .expect("refresh command");
+    let refresh_actions = harness
+        .next_actions("refresh projection with newly created room")
+        .await;
+
+    let mut state = AppState {
+        session: SessionState::Ready(SessionInfo {
+            homeserver: server.uri(),
+            user_id: "@observer:example.invalid".to_owned(),
+            device_id: "OBSERVER".to_owned(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        }),
+        ..AppState::default()
+    };
+    state.room_list.readiness = koushi_state::RoomListReadiness::Loading {
+        source: RoomListSource::Live,
+        generation: 1,
+    };
+    for action in refresh_actions {
+        let _ = reduce(&mut state, action);
+    }
+    assert!(
+        state
+            .rooms
+            .iter()
+            .any(|room| room.room_id == other_room_id.as_str()),
+        "refresh projection must include the newly created room"
+    );
+    let _ = reduce(
+        &mut state,
+        AppAction::SelectRoom {
+            room_id: other_room_id.to_string(),
+        },
+    );
+    assert_eq!(
+        state.timeline.room_id.as_deref(),
+        Some(other_room_id.as_str()),
+        "selecting the newly created room must display it"
+    );
+
+    // Sync delivers the newly created room's initial state events on
+    // room_updates_rx before the dynamic-entries stream catches up. The
+    // triggered projection must not regress to a lagging diff accumulator and
+    // drop the selected room.
+    let other_room_name: Raw<AnySyncStateEvent> = EventFactory::new()
+        .room(&other_room_id)
+        .sender(user_id!("@observer:example.invalid"))
+        .room_name("Other room")
+        .into();
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(&other_room_id).add_state_event(other_room_name),
+        )
+        .await;
+    let update_actions = harness
+        .next_actions("room_updates projection after newly created room sync")
+        .await;
+    assert!(
+        update_actions.iter().any(|action| matches!(
+            action,
+            AppAction::RoomListSnapshotProvisional { rooms, .. }
+                | AppAction::RoomListSnapshotAuthoritative { rooms, .. }
+                if rooms.iter().any(|room| room.room_id == other_room_id.as_str())
+        )),
+        "room_updates re-projection must preserve the newly created room: {update_actions:?}"
+    );
+    for action in update_actions {
+        let _ = reduce(&mut state, action);
+    }
+    assert_eq!(
+        state.timeline.room_id.as_deref(),
+        Some(other_room_id.as_str()),
+        "room_updates re-projection must not clear or move the displayed room"
+    );
+
+    drop(entries_start_tx);
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn push_rules_projection_preserves_newly_created_room_before_entries_diff() {
+    use matrix_sdk::{
+        ruma::{api::client::room::create_room, push::Ruleset, room_id},
+        test_utils::mocks::MatrixMockServer,
+    };
+    use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let first_room_id = room_id!("!push-first-room:example.invalid");
+    server
+        .sync_room(&client, JoinedRoomBuilder::new(first_room_id))
+        .await;
+
+    let room_updates_rx = client.subscribe_to_all_room_updates();
+    let (entries_start_tx, entries_start_rx) = mpsc::channel(1);
+    let mut harness = spawn_live_observer_test_harness(
+        client.clone(),
+        server.uri(),
+        4,
+        room_updates_rx,
+        LiveDirectEventTestSource::SdkAndInjected,
+        Some(entries_start_rx),
+    )
+    .await;
+
+    server.mock_create_room().ok().mock_once().mount().await;
+    let created = client
+        .create_room(create_room::v3::Request::new())
+        .await
+        .expect("create_room");
+    let other_room_id = created.room_id().to_owned();
+    harness
+        .command_tx
+        .send(RoomListObservationCommand::Refresh)
+        .await
+        .expect("refresh command");
+    let _ = harness
+        .next_actions("refresh projection with newly created room")
+        .await;
+
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_global_account_data(EventFactory::new().push_rules(Ruleset::new()));
+        })
+        .await;
+
+    let projected = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let actions = harness.action_rx.recv().await.expect("observer running");
+            if let Some(rooms) = actions.iter().find_map(|action| match action {
+                AppAction::RoomListSnapshotProvisional { rooms, .. }
+                | AppAction::RoomListSnapshotAuthoritative { rooms, .. } => Some(rooms),
+                _ => None,
+            }) {
+                break rooms.clone();
+            }
+        }
+    })
+    .await
+    .expect("push rules re-projection");
+    assert!(
+        projected
+            .iter()
+            .any(|room| room.room_id == other_room_id.as_str()),
+        "push_rules re-projection must preserve the newly created room"
+    );
+
+    drop(entries_start_tx);
+    harness.stop().await;
+}

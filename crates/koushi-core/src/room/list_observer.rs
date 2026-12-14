@@ -608,17 +608,15 @@ fn record_direct_event_stream_closed(state: &DirectClassificationState) {
 /// `all_rooms()` entries stream (`entries_with_dynamic_adapters` with the
 /// non-left filter — the same shape the live service drives with its
 /// `required_state`, including `m.room.create` for space classification) and
-/// KEEPS CONSUMING it: the current entry vector is maintained by applying
-/// each `VectorDiff` batch, and every visible joined/invited batch triggers a
-/// re-normalization. The base client's committed room-update broadcast is an
-/// auxiliary wake source for membership-sensitive re-normalization,
-/// mention-membership and pinned-state invalidation; it never supplies rooms
-/// or invites and never owns or drives another network sync.
-/// The first batch (a Reset with the current entries) doubles as the initial
-/// snapshot. A refresh request (operation-triggered) re-reads the current
-/// entries snapshot from that same service without creating another service or
-/// sync loop. Exits on the oneshot stop
-/// signal or when the stream ends.
+/// KEEPS CONSUMING it as a wake signal. Every projection reads
+/// `all_rooms.current_entries_snapshot()` from that same live service rather
+/// than a separate diff-replayed accumulator, so neither index-diff mismatch
+/// (#446) nor a lagging diff stream can drop a room that an earlier `Refresh`
+/// or committed room update already projected. The base client's committed
+/// room-update broadcast is an auxiliary wake source for membership-sensitive
+/// re-normalization, mention-membership and pinned-state invalidation; it
+/// never supplies rooms or invites and never owns or drives another network
+/// sync. Exits on the oneshot stop signal or when the stream ends.
 #[expect(
     clippy::too_many_arguments,
     reason = "actor wiring: independent owned handles moved into one task"
@@ -800,9 +798,6 @@ async fn run_live_room_list_observation_with_sources(
         ),
     );
 
-    // Current filtered entry vector, maintained by applying each diff batch.
-    let mut current: eyeball_im::Vector<matrix_sdk_ui::room_list_service::RoomListItem> =
-        eyeball_im::Vector::new();
     let mut reconciliation = LiveRoomListReconciliation::default();
     if let matrix_sdk_ui::room_list_service::RoomListLoadingState::Loaded {
         maximum_number_of_rooms,
@@ -851,24 +846,15 @@ async fn run_live_room_list_observation_with_sources(
                     );
                     break;
                 };
-                // #446: a room-store snapshot may drive ONE projection and
-                // reconciliation decision, but it must never become the ordered
-                // accumulator that later index-based diffs address. Keep it in a
-                // separate one-shot vector so `current` stays owned by the
-                // dynamic-adapter diff stream.
-                let observed_snapshot: Option<
-                    eyeball_im::Vector<matrix_sdk_ui::room_list_service::RoomListItem>,
+                // Read each command's projection directly from the live
+                // service's current entries snapshot so every wake source sees
+                // the same room store without maintaining a lagging diff
+                // accumulator (#446).
+                let observed_snapshot: eyeball_im::Vector<
+                    matrix_sdk_ui::room_list_service::RoomListItem,
                 >;
                 match command {
                     RoomListObservationCommand::Refresh => {
-                        // Read through the same live service that owns the
-                        // entries stream. A committed response can publish
-                        // its observed IDs before the matching SDK room-store
-                        // update reaches the dynamic-entry stream; refreshing
-                        // only `current` would therefore re-project the same
-                        // stale vector and lose an invite during that window.
-                        // This remains a bounded wake, not a second room-list
-                        // source or a new sync service.
                         let snapshot = all_rooms.current_entries_snapshot();
                         let invited_entries = snapshot
                             .entries()
@@ -901,15 +887,7 @@ async fn run_live_room_list_observation_with_sources(
                         if let Some(range_fully_loaded) = snapshot.range_fully_loaded() {
                             reconciliation.report_range_fully_loaded(range_fully_loaded);
                         }
-                        // #446: project these entries once, but do NOT assign
-                        // them to `current`. They come from
-                        // `client.rooms_stream()`, which is not the
-                        // filtered/sorted/paged order the diff indices refer to,
-                        // so making them the accumulator let the next
-                        // `Set`/`Move` overwrite the wrong entry: one duplicate
-                        // room id, one silently lost room, and a joined Space
-                        // vanishing from the sidebar.
-                        observed_snapshot = Some(snapshot.into_entries());
+                        observed_snapshot = snapshot.into_entries();
                     }
                     RoomListObservationCommand::HydrateSpaceMembers { space_id } => {
                         let mut attempted = false;
@@ -950,7 +928,7 @@ async fn run_live_room_list_observation_with_sources(
                         if let Some(range_fully_loaded) = snapshot.range_fully_loaded() {
                             reconciliation.report_range_fully_loaded(range_fully_loaded);
                         }
-                        observed_snapshot = Some(snapshot.into_entries());
+                        observed_snapshot = snapshot.into_entries();
                     }
                     RoomListObservationCommand::RefreshRoom { room_id } => {
                         let requested_room_id =
@@ -988,9 +966,7 @@ async fn run_live_room_list_observation_with_sources(
                         if let Some(range_fully_loaded) = snapshot.range_fully_loaded() {
                             reconciliation.report_range_fully_loaded(range_fully_loaded);
                         }
-                        // #446: one-shot observation only; the ordered accumulator
-                        // stays owned by the adapter's diff stream.
-                        observed_snapshot = Some(snapshot.into_entries());
+                        observed_snapshot = snapshot.into_entries();
                     }
                     RoomListObservationCommand::Reconcile {
                         backend_generation,
@@ -1033,9 +1009,7 @@ async fn run_live_room_list_observation_with_sources(
                         }
                         reconciliation.report_maximum(maximum_number_of_rooms);
                         reconciliation.report_range_fully_loaded(true);
-                        // #446: reconcile from this authoritative observation
-                        // without poisoning the ordered accumulator.
-                        observed_snapshot = Some(snapshot.into_entries());
+                        observed_snapshot = snapshot.into_entries();
                         reconciliation.begin(
                             backend_generation,
                             snapshot_sequence
@@ -1048,7 +1022,7 @@ async fn run_live_room_list_observation_with_sources(
                 project_live_entries_and_ack_if_reconciled(
                     &mut reconciliation,
                     &session,
-                    observed_snapshot.as_ref().unwrap_or(&current),
+                    &observed_snapshot,
                     &direct_state,
                     &known_room_ids,
                     &known_dm_rooms,
@@ -1082,10 +1056,11 @@ async fn run_live_room_list_observation_with_sources(
                         entries_controller.add_one_page();
                     }
                     if reconciliation.has_pending_reconciliation() {
+                        let observed = all_rooms.current_entries_snapshot().into_entries();
                         project_live_entries_and_ack_if_reconciled(
                             &mut reconciliation,
                             &session,
-                            &current,
+                            &observed,
                             &direct_state,
                             &known_room_ids,
                             &known_dm_rooms,
@@ -1112,12 +1087,10 @@ async fn run_live_room_list_observation_with_sources(
                     );
                     break;
                 },
-                Some(diffs) => {
+                Some(_diffs) => {
                     rls_wake_count = rls_wake_count.saturating_add(1);
-                    for diff in diffs {
-                        diff.apply(&mut current);
-                    }
                     entries_observed = true;
+                    let observed = all_rooms.current_entries_snapshot().into_entries();
                     if rls_wake_count.is_power_of_two() {
                         record(
                             DiagnosticEvent::new(
@@ -1127,13 +1100,13 @@ async fn run_live_room_list_observation_with_sources(
                             )
                             .field(DiagnosticField::token("source", "rls_diff"))
                             .field(DiagnosticField::count("wake_count", rls_wake_count))
-                            .field(DiagnosticField::count("entries_count", current.len() as u64)),
+                            .field(DiagnosticField::count("entries_count", observed.len() as u64)),
                         );
                     }
                     project_live_entries_and_ack_if_reconciled(
                         &mut reconciliation,
                         &session,
-                        &current,
+                        &observed,
                         &direct_state,
                         &known_room_ids,
                         &known_dm_rooms,
@@ -1152,7 +1125,7 @@ async fn run_live_room_list_observation_with_sources(
                         &test_event_tx,
                         LiveObserverTestEvent::RlsProjected {
                             wake_count: rls_wake_count,
-                            entries_len: current.len(),
+                            entries_len: observed.len(),
                         },
                     );
                 }
@@ -1266,10 +1239,11 @@ async fn run_live_room_list_observation_with_sources(
                     );
                 }
                 if projection_required {
+                    let observed = all_rooms.current_entries_snapshot().into_entries();
                     project_live_entries_and_ack_if_reconciled(
                         &mut reconciliation,
                         &session,
-                        &current,
+                        &observed,
                         &direct_state,
                         &known_room_ids,
                         &known_dm_rooms,
@@ -1319,8 +1293,9 @@ async fn run_live_room_list_observation_with_sources(
                 else {
                     if action_tx.send(vec![AppAction::RoomNotificationPolicySynced { generation }]).await.is_err() { break; }
 
+                    let observed = all_rooms.current_entries_snapshot().into_entries();
                     project_live_entries_and_ack_if_reconciled(
-                        &mut reconciliation, &session, &current, &direct_state,
+                        &mut reconciliation, &session, &observed, &direct_state,
                         &known_room_ids, &known_dm_rooms, &room_tx, &action_tx, &event_tx,
                         generation, source, &authoritative, &sliding_sync_diagnostics,
                         timeline_residency.as_ref(),
@@ -1357,10 +1332,11 @@ async fn run_live_room_list_observation_with_sources(
                             },
                         );
                         if changed && entries_observed {
+                            let observed = all_rooms.current_entries_snapshot().into_entries();
                             project_live_entries_and_ack_if_reconciled(
                                 &mut reconciliation,
                                 &session,
-                                &current,
+                                &observed,
                                 &direct_state,
                                 &known_room_ids,
                                 &known_dm_rooms,
@@ -1382,7 +1358,7 @@ async fn run_live_room_list_observation_with_sources(
                                     event_wake_count: direct_state.event_wake_count(),
                                     applied_update_count: direct_state.applied_update_count(),
                                     projected_dm_count: projected_direct_room_count(
-                                        &current,
+                                        &observed,
                                         &direct_state,
                                     ),
                                 },
