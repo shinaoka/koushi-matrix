@@ -586,8 +586,7 @@ impl AccountActor {
     ) {
         let requested_homeserver = homeserver.clone();
         let discovery_result =
-            tokio::task::spawn_blocking(move || koushi_sdk::discover_login_flows(&homeserver))
-                .await;
+            executor::spawn_blocking(move || koushi_sdk::discover_login_flows(&homeserver)).await;
 
         match discovery_result {
             Ok(Ok(discovery)) => {

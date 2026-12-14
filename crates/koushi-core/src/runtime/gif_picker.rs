@@ -2,7 +2,8 @@
 //!
 //! All provider HTTP requests and credential-store operations run on spawned
 //! tasks retained by `AppActor` (`AbortOnDrop`) so the command loop never
-//! blocks and shutdown aborts in-flight work deterministically.
+//! blocks. Shutdown aborts the async tasks; already-started blocking credential
+//! operations run to completion.
 
 use std::sync::Arc;
 
@@ -63,7 +64,7 @@ impl AppActor {
         let store = self.composer_draft_store_actor.clone();
         let tx = self.gif_picker_outcome_tx.clone();
         let handle = executor::spawn(async move {
-            let configured = tokio::task::spawn_blocking(move || {
+            let configured = executor::spawn_blocking(move || {
                 store
                     .gif_provider_api_key_configured(provider)
                     .unwrap_or(false)
@@ -92,7 +93,7 @@ impl AppActor {
         let store = self.composer_draft_store_actor.clone();
         let tx = self.gif_picker_outcome_tx.clone();
         let handle = executor::spawn(async move {
-            let result = tokio::task::spawn_blocking(move || {
+            let result = executor::spawn_blocking(move || {
                 store
                     .save_gif_provider_api_key(provider, api_key.expose_secret())
                     .map_err(|error| error.to_failure_kind())
@@ -121,7 +122,7 @@ impl AppActor {
         let store = self.composer_draft_store_actor.clone();
         let tx = self.gif_picker_outcome_tx.clone();
         let handle = executor::spawn(async move {
-            let result = tokio::task::spawn_blocking(move || {
+            let result = executor::spawn_blocking(move || {
                 store
                     .delete_gif_provider_api_key(provider)
                     .map_err(|error| error.to_failure_kind())
@@ -166,7 +167,7 @@ impl AppActor {
         };
         let provider_kind = gif_settings.provider;
         let handle = executor::spawn(async move {
-            let key_result = tokio::task::spawn_blocking(move || {
+            let key_result = executor::spawn_blocking(move || {
                 store
                     .load_gif_provider_api_key(provider_kind)
                     .map_err(|error| error.to_failure_kind())
