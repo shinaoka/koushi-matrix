@@ -1482,6 +1482,65 @@ async fn scheduled_send_fire_timeout_emits_allowlisted_diagnostic_with_counters(
 }
 
 #[tokio::test(start_paused = true)]
+async fn scheduled_send_fire_timeout_does_not_reset_on_periodic_state_deltas() {
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{AppState, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem};
+
+    let timeline_key = key();
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    let mut state = AppState::default();
+    state.timeline.scheduled_send_capability = ScheduledSendCapability::ServerDelayedEvents;
+    state.timeline.scheduled_sends = vec![ScheduledSendItem {
+        scheduled_id: "sched-server-1".to_owned(),
+        room_id: "!private-room:example.invalid".to_owned(),
+        thread_root_event_id: None,
+        body: "secret scheduled fire body".to_owned(),
+        send_at_ms: 1000,
+        handle: ScheduledSendHandle::Server {
+            delay_id: "delay-1".to_owned(),
+        },
+        is_dispatching: false,
+    }];
+    control.send_snapshot(VersionedAppStateSnapshot {
+        generation: 1,
+        state,
+    });
+
+    // Simulate 10 s server-recheck deferral StateDeltas arriving indefinitely.
+    let ticker = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+        loop {
+            interval.tick().await;
+            control.send_event(crate::contracts::qa_state_delta_event());
+        }
+    });
+
+    let started = tokio::time::Instant::now();
+    let mut diagnostic = None;
+    let error = super::wait_for_scheduled_send_fired_with_diagnostic(
+        &mut conn,
+        &timeline_key,
+        "sched-server-1",
+        "secret scheduled fire body",
+        "scheduled_send fire",
+        |line| diagnostic = Some(line.to_owned()),
+    )
+    .await
+    .expect_err("periodic StateDelta events must not extend the fire deadline");
+    let elapsed = started.elapsed();
+    ticker.abort();
+
+    assert_eq!(elapsed, crate::registry::EVENT_TIMEOUT);
+    assert!(error.contains("timed out"), "{error}");
+    assert_eq!(
+        diagnostic.as_deref(),
+        Some(
+            "scheduled_send_fire_failure arm=timeout queue_removed=false timeline_observed=false skipped=0 capability=server_delayed_events failure_kind=none"
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn scheduled_send_fire_lagged_emits_allowlisted_diagnostic_with_skipped_count() {
     use koushi_protocol::state_update::VersionedAppStateSnapshot;
     use koushi_state::{AppState, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem};

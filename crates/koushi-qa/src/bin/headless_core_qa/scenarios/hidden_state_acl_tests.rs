@@ -104,6 +104,21 @@ async fn reply(control: &mut CoreConnectionTestControl, items: Vec<TimelineItem>
 }
 
 #[test]
+fn room_summary_has_message_rejects_unread_room_whose_latest_event_has_not_caught_up() {
+    let unread_join = room_snapshot("$join:example.invalid", 1);
+    assert!(
+        !room_summary_has_message(&unread_join.state.rooms[0], MESSAGE_ID),
+        "pre-burst wait must not proceed while latest_event is still on an earlier event"
+    );
+
+    let unread_message = room_snapshot(MESSAGE_ID, 1);
+    assert!(room_summary_has_message(
+        &unread_message.state.rooms[0],
+        MESSAGE_ID
+    ));
+}
+
+#[test]
 fn replay_needs_message_and_all_distinct_acl_events_in_one_snapshot() {
     let ids = acl_ids();
     let acl_set = ids.iter().map(String::as_str).collect();
