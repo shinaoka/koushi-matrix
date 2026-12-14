@@ -4039,7 +4039,7 @@ impl AppActor {
                             expected_account,
                             room_id,
                             thread_root_event_id,
-                            body,
+                            document,
                             send_at_ms,
                             draft_revision,
                         } => {
@@ -4073,6 +4073,7 @@ impl AppActor {
                                     });
                                     return false;
                                 }
+                                let body = document.plain_body();
                                 // Issue #450: validate slash semantics BEFORE either
                                 // scheduled-send acceptance path clears the draft — a
                                 // recognized-but-unavailable command (/join, /invite) is
@@ -4123,7 +4124,7 @@ impl AppActor {
                                                 scheduled_id,
                                                 room_id,
                                                 thread_root_event_id,
-                                                body,
+                                                document,
                                                 send_at_ms,
                                                 draft_revision,
                                                 composer_permit: forwarded_permit,
@@ -4163,6 +4164,7 @@ impl AppActor {
                                     room_id,
                                     thread_root_event_id,
                                     body,
+                                    document: Some(document),
                                     send_at_ms,
                                     handle: ScheduledSendHandle::Local,
                                     is_dispatching: false,
@@ -4273,8 +4275,15 @@ impl AppActor {
                             }
                                 if let Some(item) =
                                     self.state.scheduled_sends.items.get(&scheduled_id).cloned()
-                                    && let ScheduledSendHandle::Server { delay_id } = item.handle
+                                    && let ScheduledSendHandle::Server { ref delay_id } =
+                                        item.handle
                                 {
+                                    let delay_id = delay_id.clone();
+                                    let document = if body == item.body {
+                                        item.composer_document()
+                                    } else {
+                                        koushi_state::ComposerDocument::from_plain_text(body)
+                                    };
                                     if !Box::pin(
                                         self.account_actor.send(
                                             AccountMessage::RescheduleServerDelayedSend {
@@ -4282,7 +4291,7 @@ impl AppActor {
                                                 scheduled_id,
                                                 room_id: item.room_id,
                                                 thread_root_event_id: item.thread_root_event_id,
-                                                body,
+                                                document,
                                                 delay_id,
                                                 send_at_ms,
                                                 // #1348: the replacement content also

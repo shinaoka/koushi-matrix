@@ -41,7 +41,7 @@ pub(crate) fn build_room_message_content_from_composer_document(
     )
 }
 
-pub(super) fn build_room_message_content_from_composer_document_with_options(
+pub(crate) fn build_room_message_content_from_composer_document_with_options(
     document: ComposerDocument,
     formatting_options: ComposerFormattingOptions,
 ) -> Result<RoomMessageEventContent, TimelineFailureKind> {
@@ -115,6 +115,7 @@ pub(super) fn build_room_message_content_without_relation_from_composer_document
     Ok(content)
 }
 
+#[cfg(test)]
 pub(crate) fn build_room_message_content_from_composer_body_with_options(
     body: &str,
     mentions: MentionIntent,

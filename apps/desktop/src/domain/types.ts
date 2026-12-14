@@ -2908,6 +2908,7 @@ export interface ScheduledSendItem {
   room_id: string;
   thread_root_event_id?: string | null;
   body: string;
+  document?: ComposerDocument | null;
   send_at_ms: number;
   handle: ScheduledSendHandle;
 }

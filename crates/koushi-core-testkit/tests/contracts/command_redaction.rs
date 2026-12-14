@@ -125,7 +125,18 @@ fn secret_bearing_commands_redact_debug() {
         },
         room_id: "!room:example.test".to_owned(),
         thread_root_event_id: None,
-        body: BODY.to_owned(),
+        document: ComposerDocument::new(vec![
+            ComposerInline::Text {
+                text: BODY.to_owned(),
+            },
+            ComposerInline::Mention {
+                target: MentionTarget::User {
+                    user_id: "@private-mention:example.test".to_owned(),
+                    display_label: "Private Mention".to_owned(),
+                },
+                display_label: "Private Mention".to_owned(),
+            },
+        ]),
         send_at_ms: 1_900_000_000_000,
         draft_revision: 1.into(),
     });
@@ -202,6 +213,8 @@ fn secret_bearing_commands_redact_debug() {
             vec![
                 BODY,
                 "!room:example.test",
+                "@private-mention:example.test",
+                "Private Mention",
                 "https://schedule.example.test",
                 "@schedule:example.test",
                 "SCHEDULE-DEVICE",

@@ -201,6 +201,7 @@ fn scheduled_item(id: &str, room_id: &str, send_at_ms: u64) -> ScheduledSendItem
         room_id: room_id.to_owned(),
         thread_root_event_id: None,
         body: "scheduled body".to_owned(),
+        document: None,
         send_at_ms,
         handle: ScheduledSendHandle::Local,
         is_dispatching: false,
@@ -390,6 +391,18 @@ fn scheduled_send_debug_redacts_body_room_and_server_handle() {
         room_id: "!private-room:example.test".to_owned(),
         thread_root_event_id: None,
         body: "private future message".to_owned(),
+        document: Some(koushi_state::ComposerDocument::new(vec![
+            koushi_state::ComposerInline::Text {
+                text: "private future message ".to_owned(),
+            },
+            koushi_state::ComposerInline::Mention {
+                target: koushi_state::MentionTarget::User {
+                    user_id: "@private-mention:example.test".to_owned(),
+                    display_label: "Private Mention".to_owned(),
+                },
+                display_label: "Private Mention".to_owned(),
+            },
+        ])),
         send_at_ms: 1_900_000_000_000,
         handle: ScheduledSendHandle::Server {
             delay_id: "server-delay-secret".to_owned(),
@@ -402,6 +415,8 @@ fn scheduled_send_debug_redacts_body_room_and_server_handle() {
     assert!(debug.contains("sched-1"), "{debug}");
     assert!(!debug.contains("!private-room:example.test"), "{debug}");
     assert!(!debug.contains("private future message"), "{debug}");
+    assert!(!debug.contains("@private-mention:example.test"), "{debug}");
+    assert!(!debug.contains("Private Mention"), "{debug}");
     assert!(!debug.contains("server-delay-secret"), "{debug}");
 }
 
@@ -821,4 +836,73 @@ fn server_check_actions_never_touch_local_items() {
         },
     );
     assert_eq!(state.scheduled_sends.items.len(), 1);
+}
+
+#[test]
+fn legacy_scheduled_send_item_json_deserializes_and_reschedule_handles_document() {
+    let legacy_json = r#"{
+        "scheduled_id": "sched-legacy",
+        "room_id": "!room:example.invalid",
+        "body": "legacy @member1:example.invalid",
+        "send_at_ms": 1900000000000,
+        "handle": { "kind": "local" }
+    }"#;
+    let legacy: ScheduledSendItem =
+        serde_json::from_str(legacy_json).expect("legacy item without document must deserialize");
+    assert_eq!(legacy.document, None);
+    assert_eq!(
+        legacy.composer_document(),
+        koushi_state::ComposerDocument::from_plain_text("legacy @member1:example.invalid")
+    );
+    let reserialized = serde_json::to_string(&legacy).expect("legacy item must reserialize");
+    let round_tripped: ScheduledSendItem =
+        serde_json::from_str(&reserialized).expect("reserialized legacy item must deserialize");
+    assert_eq!(round_tripped, legacy);
+
+    let mention_doc = koushi_state::ComposerDocument::new(vec![
+        koushi_state::ComposerInline::Text {
+            text: "Hi ".to_owned(),
+        },
+        koushi_state::ComposerInline::Mention {
+            target: koushi_state::MentionTarget::User {
+                user_id: "@member1:example.invalid".to_owned(),
+                display_label: "Member One".to_owned(),
+            },
+            display_label: "Member One".to_owned(),
+        },
+    ]);
+    let mut store = ScheduledSendStore::default();
+    store.insert(ScheduledSendItem {
+        scheduled_id: "sched-mention".to_owned(),
+        room_id: "!room:example.invalid".to_owned(),
+        thread_root_event_id: None,
+        body: mention_doc.plain_body(),
+        document: Some(mention_doc.clone()),
+        send_at_ms: 1_900_000_000_000,
+        handle: ScheduledSendHandle::Local,
+        is_dispatching: false,
+    });
+
+    // Moving only the send time preserves the mention document.
+    let same_body = store
+        .reschedule(
+            "sched-mention",
+            mention_doc.plain_body(),
+            1_900_000_060_000,
+            ScheduledSendHandle::Local,
+        )
+        .expect("reschedule with same body");
+    assert_eq!(same_body.document, Some(mention_doc));
+
+    // Editing the body clears the stale mention document.
+    let edited_body = store
+        .reschedule(
+            "sched-mention",
+            "edited plain body".to_owned(),
+            1_900_000_120_000,
+            ScheduledSendHandle::Local,
+        )
+        .expect("reschedule with edited body");
+    assert_eq!(edited_body.body, "edited plain body");
+    assert_eq!(edited_body.document, None);
 }

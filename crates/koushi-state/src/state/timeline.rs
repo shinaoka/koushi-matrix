@@ -841,10 +841,22 @@ pub struct ScheduledSendItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_root_event_id: Option<String>,
     pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<crate::ComposerDocument>,
     pub send_at_ms: u64,
     pub handle: ScheduledSendHandle,
     #[serde(skip)]
     pub is_dispatching: bool,
+}
+
+impl ScheduledSendItem {
+    /// Returns the composer document to deliver, falling back to plain text for
+    /// legacy persisted items written before `#2473`.
+    pub fn composer_document(&self) -> crate::ComposerDocument {
+        self.document
+            .clone()
+            .unwrap_or_else(|| crate::ComposerDocument::from_plain_text(self.body.clone()))
+    }
 }
 
 impl fmt::Debug for ScheduledSendItem {
@@ -858,6 +870,7 @@ impl fmt::Debug for ScheduledSendItem {
                 &self.thread_root_event_id.as_ref().map(|_| "EventId(..)"),
             )
             .field("body", &"MessageBody(..)")
+            .field("document", &self.document)
             .field("send_at_ms", &"Timestamp(..)")
             .field("handle", &self.handle)
             .finish()
@@ -942,6 +955,9 @@ impl ScheduledSendStore {
         handle: ScheduledSendHandle,
     ) -> Option<ScheduledSendItem> {
         let item = self.items.get_mut(scheduled_id)?;
+        if item.body != body {
+            item.document = None;
+        }
         item.body = body;
         item.send_at_ms = send_at_ms;
         item.handle = handle;
