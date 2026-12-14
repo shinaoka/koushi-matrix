@@ -8,6 +8,21 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
+/// Largest saved-message timestamp that the React webview can render as a
+/// JavaScript `Date`: the ECMAScript maximum timestamp of 8.64e15 milliseconds.
+///
+/// The frontend renders saved timestamps with `new Date(ts).toISOString()` and
+/// `Intl.DateTimeFormat`, both of which throw a `RangeError` above this bound.
+/// Keeping the persisted value inside this range makes every saved item
+/// renderable by construction.
+pub const MAX_SAVED_MESSAGE_TIMESTAMP_MS: u64 = 8_640_000_000_000_000;
+
+/// Whether `ts` is a representable saved-message timestamp that can round-trip
+/// through the React renderer.
+pub fn is_valid_saved_message_timestamp(ts: u64) -> bool {
+    ts <= MAX_SAVED_MESSAGE_TIMESTAMP_MS
+}
+
 /// One saved message reference persisted in `app.koushi.saved_messages`.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SavedMessageItem {
@@ -179,13 +194,16 @@ pub fn validate_saved_message_target(
     Ok(())
 }
 
-/// Canonicalize saved messages: drop malformed entries, deduplicate by
-/// `(room_id, event_id)` keeping the newest `ts`, and sort newest-save-first
-/// with deterministic `(room_id, event_id)` tie-breaking.
+/// Canonicalize saved messages: drop malformed entries (invalid ids or an
+/// out-of-range `ts`), deduplicate by `(room_id, event_id)` keeping the newest
+/// `ts`, and sort newest-save-first with deterministic `(room_id, event_id)`
+/// tie-breaking.
 pub fn normalize_saved_messages(items: Vec<SavedMessageItem>) -> Vec<SavedMessageItem> {
     let mut by_key: BTreeMap<(String, String), u64> = BTreeMap::new();
     for item in items {
-        if validate_saved_message_target(&item.room_id, &item.event_id).is_err() {
+        if validate_saved_message_target(&item.room_id, &item.event_id).is_err()
+            || !is_valid_saved_message_timestamp(item.ts)
+        {
             continue;
         }
         let key = (item.room_id, item.event_id);
@@ -234,6 +252,9 @@ pub fn apply_save_to_saved_messages(
     {
         return Ok((normalized, false));
     }
+    // Local save timestamps come from the system clock, but keep the persisted
+    // value inside the renderable range even if that clock is out of range.
+    let ts = ts.min(MAX_SAVED_MESSAGE_TIMESTAMP_MS);
     normalized.push(SavedMessageItem {
         room_id: room_id.to_owned(),
         event_id: event_id.to_owned(),

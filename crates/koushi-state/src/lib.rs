@@ -249,9 +249,10 @@ pub use space_leave::{
 // Personal saved message bookmarks (#60) keep their own block so the feature
 // does not edit the shared list above.
 pub use state::{
-    SavedMessageItem, SavedMessagesAccountData, SavedMessagesFailureKind, SavedMessagesLoadState,
-    SavedMessagesOperation, SavedMessagesOperationState, SavedMessagesPendingMutation,
-    SavedMessagesState, apply_save_to_saved_messages, apply_unsave_to_saved_messages,
+    MAX_SAVED_MESSAGE_TIMESTAMP_MS, SavedMessageItem, SavedMessagesAccountData,
+    SavedMessagesFailureKind, SavedMessagesLoadState, SavedMessagesOperation,
+    SavedMessagesOperationState, SavedMessagesPendingMutation, SavedMessagesState,
+    apply_save_to_saved_messages, apply_unsave_to_saved_messages, is_valid_saved_message_timestamp,
     normalize_saved_messages, validate_saved_message_target,
 };
 // Custom emoji and sticker image packs (#52) keep their own block.

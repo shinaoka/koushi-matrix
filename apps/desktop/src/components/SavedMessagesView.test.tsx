@@ -146,4 +146,44 @@ describe("SavedMessagesView (#60)", () => {
     fireEvent.click(screen.getByRole("button", { name: t("savedMessages.retry") }));
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });
+
+  it("renders an out-of-range saved timestamp without crashing the panel", () => {
+    const state = makeState({
+      items: [
+        {
+          room_id: "!alpha:example.invalid",
+          event_id: "$out-of-range:example.invalid",
+          ts: 18_446_744_073_709_551_615
+        },
+        {
+          room_id: "!alpha:example.invalid",
+          event_id: "$valid:example.invalid",
+          ts: 1_760_000_000_000
+        }
+      ]
+    });
+
+    render(
+      <SavedMessagesView
+        savedMessages={state}
+        rooms={[makeRoom("!alpha:example.invalid", "Alpha Room")]}
+        onRefresh={vi.fn()}
+        onJumpToMessage={vi.fn()}
+        onUnsave={vi.fn()}
+      />
+    );
+
+    const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-saved-event-id]"));
+    expect(rows.map((row) => row.dataset.savedEventId)).toEqual([
+      "$out-of-range:example.invalid",
+      "$valid:example.invalid"
+    ]);
+    expect(
+      screen.getByText(
+        t("savedMessages.savedAt", { time: formatPanelTimestamp(1_760_000_000_000) })
+      )
+    ).toBeTruthy();
+    expect(rows[0]!.querySelector(".saved-messages-row-time")).toBeNull();
+    expect(rows[1]!.querySelector(".saved-messages-row-time")).not.toBeNull();
+  });
 });
