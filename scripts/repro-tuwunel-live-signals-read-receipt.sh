@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Temporary diagnostic reproduction script for the Tuwunel `live_signals`
-# `read_receipt_state` failure under 2-CPU contention (mirroring 2-vCPU CI
-# runners). Tracked as a temporary reproduction until the root-cause fix lands.
+# Diagnostic reproducer for issue #2301 (nightly / tuwunel-half; refs #1634):
+# Tuwunel `live_signals` `read_receipt_state` failure under 2-CPU contention
+# (mirroring 2-vCPU CI runners).
 #
 # Exact command:
 #   for i in 1 2 3 4 5 6; do
@@ -10,7 +10,8 @@
 #       --cargo-profile=ci --timeout-ms=240000
 #   done
 #
-# Observed failure line (in `.local-secrets/headless-local-qa/<run>/core-core-stderr.log`):
+# Observed baseline result: 3/6 RED on 2-CPU contention (`taskset -c 0,1`).
+# Failure lines (in `.local-secrets/headless-local-qa/<run>/core-core-stderr.log`):
 #   error_class=unknown lane=live_signals stage=read_receipt_state
 #   Headless core QA failed: read receipt state: scenario=live_signals expected=live_signals=ok observed=hide_redacted=ok
 #
@@ -41,7 +42,7 @@ ATTEMPT_TIMEOUT_S="${REPRO_ATTEMPT_TIMEOUT_S:-420}"
 STOP_ON_FAILURE="${REPRO_STOP_ON_FAILURE:-1}"
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-  sed -n '2,27p' "${BASH_SOURCE[0]}"
+  sed -n '2,28p' "${BASH_SOURCE[0]}"
   exit 0
 fi
 
