@@ -2059,12 +2059,14 @@ async fn resumed_gap_demand_inspects_without_visible_gaps() {
                 .membership(matrix_sdk::ruma::events::room::member::MembershipState::Join)
                 .into_raw(),
         ])
+        .expect(1)
         .mount()
         .await;
-    // Complete member sync and seed the sender profile before spawning the
-    // actor so its background `timeline.fetch_members()` task does not emit
-    // async profile-update diffs that wake an extra `cache_gap` inspection
-    // during the hold/resume assertions below.
+    // Pre-sync members and seed Alice's Join profile before building the
+    // timeline so the actor's auxiliary `timeline.fetch_members()` task sees
+    // Ready sender profiles and already-synced members instead of racing a
+    // background profile-update diff (and extra Automatic `cache_gap`
+    // inspection) against the startup/hold-release assertions below.
     room.sync_members().await.expect("sync room members");
 
     let timeline = Arc::new(
@@ -2161,7 +2163,11 @@ async fn resumed_gap_demand_inspects_without_visible_gaps() {
     // Pause time after mock-server HTTP sync completes so manager/actor hold
     // transitions run under paused Tokio time without timing out reqwest.
     tokio::time::pause();
-    let _ = take_inspection_started(&mut action_rx);
+    assert_eq!(
+        take_inspection_started(&mut action_rx),
+        0,
+        "pre-synced startup must not start an unsolicited gap inspection"
+    );
     let diagnostic_start = koushi_diagnostics::test_support::detail_cursor();
 
     // Plain selection with no visible gaps begins demand without inspecting.

@@ -306,12 +306,6 @@ pub(super) enum TimelineActorMessage {
     /// settled while the demand was held queued no unlocated-gap repair.
     ResumeGapRepairDemand,
     EndGapRepairDemand,
-    ForwardMessage {
-        request_id: RequestId,
-        source_event_id: String,
-        destination_room_id: String,
-        transaction_id: String,
-    },
     LoadMessageSource {
         request_id: RequestId,
         event_id: String,
@@ -338,6 +332,13 @@ pub(super) enum TimelineActorMessage {
         session_id: String,
         attempt: u32,
         actor_generation: u64,
+    },
+    RoomKeyRecoveryStepFinished {
+        session_id: String,
+        attempt: u32,
+        stage: super::recovery_model::RecoveryStage,
+        actor_generation: u64,
+        outcome: super::recovery_model::RecoveryStepOutcome,
     },
     RoomKeyWithheldObserved {
         room_id: String,
@@ -1190,6 +1191,14 @@ pub(super) struct TimelineActor {
     pub(super) sender_device_senders: Option<watch::Sender<Vec<String>>>,
     pub(super) next_session_alias: u64,
     pub(super) recovery_tick_tasks: std::collections::BTreeMap<String, executor::JoinHandle<()>>,
+    pub(super) recovery_step_tasks: std::collections::BTreeMap<
+        String,
+        (
+            u32,
+            super::recovery_model::RecoveryStage,
+            executor::JoinHandle<()>,
+        ),
+    >,
 }
 
 impl Drop for TimelineActor {
@@ -1231,6 +1240,11 @@ impl TimelineActor {
                 .map(|(_, task)| task),
         );
         tasks.extend(std::mem::take(&mut self.recovery_tick_tasks).into_values());
+        tasks.extend(
+            std::mem::take(&mut self.recovery_step_tasks)
+                .into_values()
+                .map(|(_, _, task)| task),
+        );
         tasks
     }
 
@@ -2627,6 +2641,7 @@ impl TimelineActor {
             room_key_recovery: Default::default(),
             next_session_alias: 0,
             recovery_tick_tasks: Default::default(),
+            recovery_step_tasks: Default::default(),
             key_request_states: Default::default(),
             pending_auto_key_requests: Vec::new(),
             withheld_codes: Default::default(),
@@ -3334,20 +3349,6 @@ impl TimelineActor {
                 self.foreground_gap_demand_active = false;
                 self.gap_repair.pending_trigger = None;
             }
-            TimelineActorMessage::ForwardMessage {
-                request_id,
-                source_event_id,
-                destination_room_id,
-                transaction_id,
-            } => {
-                Box::pin(self.handle_forward_message(
-                    request_id,
-                    source_event_id,
-                    destination_room_id,
-                    transaction_id,
-                ))
-                .await;
-            }
             TimelineActorMessage::LoadMessageSource {
                 request_id,
                 event_id,
@@ -3389,8 +3390,22 @@ impl TimelineActor {
                 attempt,
                 actor_generation,
             } => {
-                Box::pin(self.handle_room_key_recovery_tick(session_id, attempt, actor_generation))
-                    .await;
+                self.handle_room_key_recovery_tick(session_id, attempt, actor_generation);
+            }
+            TimelineActorMessage::RoomKeyRecoveryStepFinished {
+                session_id,
+                attempt,
+                stage,
+                actor_generation,
+                outcome,
+            } => {
+                self.handle_room_key_recovery_step_finished(
+                    session_id,
+                    attempt,
+                    stage,
+                    actor_generation,
+                    outcome,
+                );
             }
             TimelineActorMessage::RoomKeyWithheldObserved {
                 room_id,
