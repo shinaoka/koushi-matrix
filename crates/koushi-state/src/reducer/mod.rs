@@ -704,7 +704,8 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
         AppAction::GifPickerQueryRequested {
             request_id,
             query_kind,
-        } => gif_picker::handle_query_requested(state, request_id, query_kind),
+            offset,
+        } => gif_picker::handle_query_requested(state, request_id, query_kind, offset),
         AppAction::GifPickerQuerySucceeded {
             request_id,
             query_kind,

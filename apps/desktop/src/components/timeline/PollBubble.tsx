@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { BarChart3, Check, Lock } from "lucide-react";
 
 import type { TimelinePoll } from "../../domain/coreEvents";
@@ -22,6 +23,36 @@ export function PollBubble({ poll, canWrite, onCastVote, onEndPoll }: PollBubble
   const totalVotes = poll.totalVotes ?? 0;
   const votingAllowed = canWrite && poll.canVote;
   const endingAllowed = canWrite && poll.canEnd;
+  const maxSelections = Math.max(1, poll.maxSelections);
+  const ownVoteKey = poll.ownVoteOptionIds.join("\u0000");
+  const [pendingSelection, setPendingSelection] = useState<string[]>(poll.ownVoteOptionIds);
+
+  useEffect(() => {
+    setPendingSelection(poll.ownVoteOptionIds);
+    // Reset only when Rust's projected own votes change, not on unrelated renders.
+  }, [ownVoteKey]);
+
+  const handleOptionClick = (optionId: string) => {
+    if (!votingAllowed) {
+      return;
+    }
+    if (maxSelections <= 1) {
+      onCastVote([optionId]);
+      return;
+    }
+    const isSelected = pendingSelection.includes(optionId);
+    const nextSelection = isSelected
+      ? pendingSelection.filter((id) => id !== optionId)
+      : pendingSelection.length < maxSelections
+        ? [...pendingSelection, optionId]
+        : null;
+    // Ignore selections beyond maxSelections and never dispatch an empty vote.
+    if (!nextSelection || nextSelection.length === 0) {
+      return;
+    }
+    setPendingSelection(nextSelection);
+    onCastVote(nextSelection);
+  };
 
   return (
     <div
@@ -63,11 +94,7 @@ export function PollBubble({ poll, canWrite, onCastVote, onEndPoll }: PollBubble
               disabled={!votingAllowed}
               data-poll-option-id={option.id}
               data-poll-winner={option.isWinner ? "true" : undefined}
-              onClick={() => {
-                if (votingAllowed) {
-                  onCastVote([option.id]);
-                }
-              }}
+              onClick={() => handleOptionClick(option.id)}
             >
               {showBar ? (
                 <span

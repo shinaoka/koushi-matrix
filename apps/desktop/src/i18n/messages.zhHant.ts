@@ -1672,6 +1672,7 @@ export const zhHant: Catalog = {
   "poll.kindDisclosed": "公開投票（即時統計）",
   "poll.kindUndisclosed": "隱藏結果投票（結束後顯示結果）",
   "poll.optionsLabel": "選項",
+  "poll.maxSelectionsLabel": "可選數量",
   "poll.optionPlaceholder": "選項 {index}",
   "poll.addOption": "新增選項",
   "poll.removeOption": "移除選項 {index}",

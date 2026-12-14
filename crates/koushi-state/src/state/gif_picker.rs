@@ -156,6 +156,16 @@ pub enum GifPickerSearchState {
         request_id: u64,
         query_kind: GifQueryKind,
     },
+    /// A continuation page is in flight; the already loaded results stay
+    /// visible and are replaced only by a fresh query or reset.
+    LoadingMore {
+        request_id: u64,
+        query_kind: GifQueryKind,
+        results: Vec<GifSearchResult>,
+        has_more: bool,
+        next_offset: u32,
+        requested_offset: u32,
+    },
     Ready {
         request_id: u64,
         query_kind: GifQueryKind,
@@ -181,6 +191,22 @@ impl fmt::Debug for GifPickerSearchState {
                 .debug_struct("GifPickerSearchState::Loading")
                 .field("request_id", request_id)
                 .field("query_kind", query_kind)
+                .finish(),
+            Self::LoadingMore {
+                request_id,
+                query_kind,
+                results,
+                has_more,
+                next_offset,
+                requested_offset,
+            } => formatter
+                .debug_struct("GifPickerSearchState::LoadingMore")
+                .field("request_id", request_id)
+                .field("query_kind", query_kind)
+                .field("result_count", &results.len())
+                .field("has_more", has_more)
+                .field("next_offset", next_offset)
+                .field("requested_offset", requested_offset)
                 .finish(),
             Self::Ready {
                 request_id,

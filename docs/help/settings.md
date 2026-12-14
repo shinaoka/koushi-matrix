@@ -602,7 +602,7 @@ allowed to send as.
 
 Open **App Settings → Preferences → GIF picker** to turn on the opt-in GIF picker. It is **off by default**: while off, no GIF button appears in the composer, Koushi makes no requests to any GIF provider, and remote GIF URLs in messages stay plain links.
 
-To browse and search GIFs, supply your own **Giphy API key** and choose **Save key**. Koushi does not ship an API key and never writes your key into settings files, logs, or diagnostic exports; it stores the key only in your operating system's credential store and offers **Remove key** to delete it. You can also choose a **Content rating** (`G`, `PG`, `PG-13`, or `R`) for search and trending results.
+To browse and search GIFs, supply your own **Giphy API key** and choose **Save key**. Koushi does not ship an API key and never writes your key into settings files, logs, or diagnostic exports; it stores the key only in your operating system's credential store and offers **Remove key** to delete it. You can also choose a **Content rating** (`G`, `PG`, `PG-13`, or `R`) for search and trending results. When more results are available, **Load more** appends the next page to the results already shown.
 
 Choosing a GIF in the composer shows a live preview before you send. Sending posts the provider's HTTPS link as a normal text message — Koushi does not upload provider GIFs to your homeserver, so other Matrix clients show a standard clickable link. When the GIF picker is enabled, Koushi fetches and renders remote GIFs inline only when the URL host belongs to the configured provider's media domain (never arbitrary third-party URLs).
 

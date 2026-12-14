@@ -1672,6 +1672,7 @@ export const zhHans: Catalog = {
   "poll.kindDisclosed": "公开投票（实时统计）",
   "poll.kindUndisclosed": "隐藏结果投票（结束后显示结果）",
   "poll.optionsLabel": "选项",
+  "poll.maxSelectionsLabel": "可选数量",
   "poll.optionPlaceholder": "选项 {index}",
   "poll.addOption": "添加选项",
   "poll.removeOption": "删除选项 {index}",

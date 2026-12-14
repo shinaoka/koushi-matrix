@@ -101,12 +101,48 @@ pub(crate) fn handle_query_requested(
     state: &mut AppState,
     request_id: u64,
     query_kind: GifQueryKind,
+    offset: u32,
 ) -> Vec<AppEffect> {
     if !state.settings.values.gif_picker.enabled {
         state.gif_picker.search = GifPickerSearchState::Failed {
             request_id,
             query_kind,
             failure_kind: GifPickerFailureKind::Disabled,
+        };
+        return vec![AppEffect::EmitUiEvent(UiEvent::GifPickerChanged)];
+    }
+    if offset > 0 {
+        let continuation = match &state.gif_picker.search {
+            GifPickerSearchState::Ready {
+                query_kind: active_kind,
+                results,
+                has_more,
+                next_offset,
+                ..
+            }
+            | GifPickerSearchState::LoadingMore {
+                query_kind: active_kind,
+                results,
+                has_more,
+                next_offset,
+                ..
+            } if *has_more && *active_kind == query_kind && *next_offset == offset => {
+                Some((results.clone(), *has_more, *next_offset))
+            }
+            _ => None,
+        };
+        let Some((results, has_more, next_offset)) = continuation else {
+            // Mismatched query kind/offset or no further page: fence the request
+            // without dropping the current page.
+            return Vec::new();
+        };
+        state.gif_picker.search = GifPickerSearchState::LoadingMore {
+            request_id,
+            query_kind,
+            results,
+            has_more,
+            next_offset,
+            requested_offset: offset,
         };
         return vec![AppEffect::EmitUiEvent(UiEvent::GifPickerChanged)];
     }
@@ -128,23 +164,36 @@ pub(crate) fn handle_query_succeeded(
     if !state.settings.values.gif_picker.enabled {
         return Vec::new();
     }
-    let matches_inflight = matches!(
-        state.gif_picker.search,
+    match &state.gif_picker.search {
         GifPickerSearchState::Loading {
+            request_id: active, ..
+        } if *active == request_id => {
+            state.gif_picker.search = GifPickerSearchState::Ready {
+                request_id,
+                query_kind,
+                results,
+                has_more,
+                next_offset,
+            };
+        }
+        GifPickerSearchState::LoadingMore {
             request_id: active,
+            query_kind: active_kind,
+            results: previous,
             ..
-        } if active == request_id
-    );
-    if !matches_inflight {
-        return Vec::new();
+        } if *active == request_id && *active_kind == query_kind => {
+            let mut combined = previous.clone();
+            combined.extend(results);
+            state.gif_picker.search = GifPickerSearchState::Ready {
+                request_id,
+                query_kind,
+                results: combined,
+                has_more,
+                next_offset,
+            };
+        }
+        _ => return Vec::new(),
     }
-    state.gif_picker.search = GifPickerSearchState::Ready {
-        request_id,
-        query_kind,
-        results,
-        has_more,
-        next_offset,
-    };
     vec![AppEffect::EmitUiEvent(UiEvent::GifPickerChanged)]
 }
 
@@ -157,21 +206,35 @@ pub(crate) fn handle_query_failed(
     if !state.settings.values.gif_picker.enabled {
         return Vec::new();
     }
-    let matches_inflight = matches!(
-        state.gif_picker.search,
+    match &state.gif_picker.search {
         GifPickerSearchState::Loading {
+            request_id: active, ..
+        } if *active == request_id => {
+            state.gif_picker.search = GifPickerSearchState::Failed {
+                request_id,
+                query_kind,
+                failure_kind,
+            };
+        }
+        GifPickerSearchState::LoadingMore {
             request_id: active,
+            query_kind: active_kind,
+            results,
+            has_more,
+            next_offset,
             ..
-        } if active == request_id
-    );
-    if !matches_inflight {
-        return Vec::new();
+        } if *active == request_id && *active_kind == query_kind => {
+            // Keep the already loaded page available for another Load more.
+            state.gif_picker.search = GifPickerSearchState::Ready {
+                request_id,
+                query_kind,
+                results: results.clone(),
+                has_more: *has_more,
+                next_offset: *next_offset,
+            };
+        }
+        _ => return Vec::new(),
     }
-    state.gif_picker.search = GifPickerSearchState::Failed {
-        request_id,
-        query_kind,
-        failure_kind,
-    };
     vec![AppEffect::EmitUiEvent(UiEvent::GifPickerChanged)]
 }
 
