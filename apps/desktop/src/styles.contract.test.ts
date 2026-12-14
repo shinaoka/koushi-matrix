@@ -472,6 +472,38 @@ describe("styles.css token system", () => {
     expect(bodyBlock).toContain("overflow-x: hidden;");
   });
 
+  test("sticker picker floats in a viewport-fixed body-level overlay above clipped panes (#2464)", () => {
+    const pickerBlock = selectorBlock(".sticker-picker");
+    expect(pickerBlock).toContain("position: fixed;");
+    expect(pickerBlock).toContain("z-index: 80;");
+    expect(pickerBlock).toContain("min-block-size: 0;");
+    expect(pickerBlock).toContain("overflow: hidden;");
+
+    const bodyBlock = selectorBlock(".sticker-picker-body");
+    expect(bodyBlock).toContain("overflow-y: auto;");
+    expect(bodyBlock).toContain("min-block-size: 0;");
+    expect(bodyBlock).toContain("overscroll-behavior: contain;");
+  });
+
+  test("poll creator renders in the shared modal overlay as a bounded scrolling dialog box (#2468)", () => {
+    const overlayBlock = selectorBlock(".dialog-overlay");
+    expect(overlayBlock).toContain("position: fixed;");
+    expect(overlayBlock).toContain("inset: 0;");
+    expect(overlayBlock).toContain("z-index: 80;");
+
+    const dialogBlock = selectorBlock(".dialog-box.poll-creator-dialog");
+    expect(dialogBlock).toContain("grid-template-rows: auto minmax(0, 1fr) auto;");
+    expect(dialogBlock).toContain(
+      "max-block-size: calc(100dvh - 32px - var(--native-titlebar-safe-block));"
+    );
+    expect(dialogBlock).toContain("overflow: hidden;");
+
+    const bodyBlock = selectorBlock(".poll-creator-body");
+    expect(bodyBlock).toContain("overflow-y: auto;");
+    expect(bodyBlock).toContain("min-block-size: 0;");
+    expect(bodyBlock).toContain("overscroll-behavior: contain;");
+  });
+
   test("timeline uses Koushi-owned event anchoring rather than browser scroll anchoring", () => {
     const timelineBlock = selectorBlock(".timeline-view");
     const spacerBlock = selectorBlock(".timeline-virtual-spacer");
