@@ -4324,3 +4324,273 @@ async fn private_read_receipt_does_not_confirm_public_unthreaded_read_state() {
     actor.stop().await;
     drain_actions.abort();
 }
+
+#[tokio::test]
+async fn thread_authoritative_public_receipt_reads_only_matching_public_thread_receipt() {
+    use koushi_state::SessionInfo;
+    use matrix_sdk::ruma::{
+        event_id,
+        events::receipt::{ReceiptThread, ReceiptType},
+        room_id, user_id,
+    };
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let own_user_id = client
+        .user_id()
+        .expect("mock client has user id")
+        .to_owned();
+    let bob = user_id!("@bob:example.test");
+    let room_id = room_id!("!thread-authoritative-rr:example.test");
+    let root = event_id!("$thread-root:example.test");
+    let other_root = event_id!("$other-thread-root:example.test");
+    let reply1 = event_id!("$reply1:example.test");
+    let reply2 = event_id!("$reply2:example.test");
+    let other_reply = event_id!("$other-reply:example.test");
+    let factory = EventFactory::new().room(room_id);
+    let room = server.sync_joined_room(&client, room_id).await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(
+                    factory
+                        .text_msg("Thread root")
+                        .event_id(root)
+                        .sender(bob)
+                        .into_raw_sync(),
+                )
+                .add_timeline_event(
+                    factory
+                        .text_msg("Thread reply 1")
+                        .event_id(reply1)
+                        .sender(bob)
+                        .in_thread(root, root)
+                        .into_raw_sync(),
+                )
+                .add_timeline_event(
+                    factory
+                        .text_msg("Thread reply 2")
+                        .event_id(reply2)
+                        .sender(bob)
+                        .in_thread(root, reply1)
+                        .into_raw_sync(),
+                )
+                .add_timeline_event(
+                    factory
+                        .text_msg("Other thread root")
+                        .event_id(other_root)
+                        .sender(bob)
+                        .into_raw_sync(),
+                )
+                .add_timeline_event(
+                    factory
+                        .text_msg("Other thread reply")
+                        .event_id(other_reply)
+                        .sender(bob)
+                        .in_thread(other_root, other_root)
+                        .into_raw_sync(),
+                ),
+        )
+        .await;
+
+    let timeline = Arc::new(
+        koushi_timeline_builder(
+            &room,
+            TimelineFocus::Thread {
+                thread_id: root.to_owned(),
+            },
+        )
+        .build()
+        .await
+        .expect("thread timeline"),
+    );
+    let session = Arc::new(koushi_sdk::MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        SessionInfo {
+            homeserver: server.uri(),
+            user_id: own_user_id.to_string(),
+            device_id: "SYNTHETIC".to_owned(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let key = TimelineKey {
+        account_key: AccountKey(own_user_id.to_string()),
+        kind: TimelineKind::Thread {
+            room_id: room_id.to_string(),
+            root_event_id: root.to_string(),
+        },
+    };
+    let mut manager = crate::timeline::test_support::live_tail_test_manager(Default::default());
+    let (action_tx, mut action_rx) = mpsc::channel(64);
+    manager.action_tx = action_tx;
+    let drain_actions =
+        crate::executor::spawn(async move { while action_rx.recv().await.is_some() {} });
+    let (event_tx, _event_rx) = broadcast::channel(64);
+    let (manager_tx, mut manager_rx) = mpsc::channel(64);
+    let actor_generation = manager
+        .timeline_actor_generations
+        .activate_after_quiescence(&key)
+        .await
+        .generation;
+    let actor = crate::timeline::actor::TimelineActor::spawn_unclaimed(
+        key.clone(),
+        timeline,
+        session,
+        fake_rid(42_002),
+        true,
+        manager.action_tx.clone(),
+        event_tx,
+        None,
+        std::collections::BTreeSet::new(),
+        None,
+        crate::link_preview::LinkPreviewContext::default(),
+        manager.account_work.clone(),
+        manager.thread_root_projection_service.clone(),
+        false,
+        true,
+        manager.timeline_actor_generations.clone(),
+        actor_generation,
+        None,
+        Default::default(),
+        manager.terminal_ingress.clone(),
+        manager_tx,
+        None,
+        Default::default(),
+    )
+    .await;
+
+    let expected_thread_key = ReadStateKey::ThreadRead {
+        room_id: room_id.to_string(),
+        root_event_id: root.to_string(),
+    };
+
+    // Startup observation for the thread's public receipt is None.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let Some(msg) = manager_rx.recv().await else {
+                panic!("manager_rx closed before thread startup observation");
+            };
+            if let TimelineMessage::AuthoritativeReadStateObserved {
+                read_key, event_id, ..
+            } = msg
+                && read_key == expected_thread_key
+            {
+                assert_eq!(event_id, None);
+                break;
+            }
+        }
+    })
+    .await
+    .expect("startup thread authoritative read state observation");
+
+    // Non-matching receipts (private in this thread, public unthreaded, and
+    // public in another thread) must never confirm this thread's ThreadRead.
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_receipt(
+                factory
+                    .read_receipts()
+                    .add(
+                        reply1,
+                        &own_user_id,
+                        ReceiptType::ReadPrivate,
+                        ReceiptThread::Thread(root.to_owned()),
+                    )
+                    .add(
+                        root,
+                        &own_user_id,
+                        ReceiptType::Read,
+                        ReceiptThread::Unthreaded,
+                    )
+                    .add(
+                        other_reply,
+                        &own_user_id,
+                        ReceiptType::Read,
+                        ReceiptThread::Thread(other_root.to_owned()),
+                    )
+                    .into_event(),
+            ),
+        )
+        .await;
+
+    assert!(
+        actor
+            .send(super::super::actor::TimelineActorMessage::OwnReadReceiptChanged)
+            .await
+    );
+    let (barrier_tx, barrier_rx) = oneshot::channel();
+    assert!(
+        actor
+            .send(super::super::actor::TimelineActorMessage::ShowsEvent {
+                event_id: reply1.to_string(),
+                response: barrier_tx,
+            })
+            .await
+    );
+    tokio::time::timeout(Duration::from_secs(5), barrier_rx)
+        .await
+        .expect("thread actor mailbox barrier after non-matching receipts")
+        .expect("thread actor must answer mailbox barrier");
+
+    while let Ok(msg) = manager_rx.try_recv() {
+        if let TimelineMessage::AuthoritativeReadStateObserved {
+            read_key,
+            event_id: Some(observed_event_id),
+            ..
+        } = msg
+            && read_key == expected_thread_key
+        {
+            panic!(
+                "non-matching receipts must never confirm ThreadRead: observed={observed_event_id}"
+            );
+        }
+    }
+
+    // A public receipt in THIS thread confirms ThreadRead with reply2.
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_receipt(
+                factory
+                    .read_receipts()
+                    .add(
+                        reply2,
+                        &own_user_id,
+                        ReceiptType::Read,
+                        ReceiptThread::Thread(root.to_owned()),
+                    )
+                    .into_event(),
+            ),
+        )
+        .await;
+    assert!(
+        actor
+            .send(super::super::actor::TimelineActorMessage::OwnReadReceiptChanged)
+            .await
+    );
+
+    let observed_thread_public = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(msg) = manager_rx.recv().await {
+            if let TimelineMessage::AuthoritativeReadStateObserved {
+                read_key,
+                event_id: Some(observed_event_id),
+                ..
+            } = msg
+                && read_key == expected_thread_key
+            {
+                return observed_event_id;
+            }
+        }
+        panic!("manager_rx closed before thread public receipt confirmation");
+    })
+    .await
+    .expect("public thread receipt must confirm ThreadRead");
+    assert_eq!(observed_thread_public, reply2.as_str());
+
+    actor.stop().await;
+    drain_actions.abort();
+}
