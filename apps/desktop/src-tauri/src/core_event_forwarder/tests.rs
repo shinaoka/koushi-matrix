@@ -57,6 +57,7 @@ fn scheduled_sends_list_forwarded_delta_covers_open_closed_and_omission() {
         room_id: "!room:example.invalid".to_owned(),
         thread_root_event_id: Some("$thread-root:example.invalid".to_owned()),
         body: "synthetic scheduled body".to_owned(),
+        document: None,
         send_at_ms: 1_900_000_000_000,
         handle: ScheduledSendHandle::Server {
             delay_id: "delay-1".to_owned(),

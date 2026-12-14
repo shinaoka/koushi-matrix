@@ -2908,6 +2908,8 @@ export interface ScheduledSendItem {
   room_id: string;
   thread_root_event_id?: string | null;
   body: string;
+  /** Typed draft behind `body`; absent on reservations persisted by older builds. */
+  document?: ComposerDocument | null;
   send_at_ms: number;
   handle: ScheduledSendHandle;
 }

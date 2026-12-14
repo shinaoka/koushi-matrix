@@ -773,7 +773,9 @@ pub(super) async fn run_scheduled_send_stage(
                 expected_account: expected_account.clone(),
                 room_id: room_id.to_owned(),
                 thread_root_event_id: None,
-                body: SCHEDULED_CREATE_BODY.to_owned(),
+                document: koushi_state::ComposerDocument::from_plain_text(
+                    SCHEDULED_CREATE_BODY.to_owned(),
+                ),
                 send_at_ms: scheduled_qa_epoch_ms(Duration::from_secs(300)),
                 draft_revision: 0.into(),
             }),
@@ -812,7 +814,7 @@ pub(super) async fn run_scheduled_send_stage(
     conn.command(CoreCommand::App(AppCommand::RescheduleScheduledSend {
         request_id: reschedule_id,
         scheduled_id: scheduled_id.clone(),
-        body: SCHEDULED_CREATE_BODY.to_owned(),
+        document: koushi_state::ComposerDocument::from_plain_text(SCHEDULED_CREATE_BODY.to_owned()),
         send_at_ms: rescheduled_at_ms,
     }))
     .await
@@ -849,7 +851,9 @@ pub(super) async fn run_scheduled_send_stage(
                 expected_account: expected_account.clone(),
                 room_id: room_id.to_owned(),
                 thread_root_event_id: None,
-                body: SCHEDULED_FIRE_BODY.to_owned(),
+                document: koushi_state::ComposerDocument::from_plain_text(
+                    SCHEDULED_FIRE_BODY.to_owned(),
+                ),
                 send_at_ms: scheduled_qa_epoch_ms(Duration::from_millis(250)),
                 draft_revision: 0.into(),
             }),
@@ -941,7 +945,9 @@ pub(super) async fn run_scheduled_send_stage(
                 expected_account: expected_account.clone(),
                 room_id: room_id.to_owned(),
                 thread_root_event_id: Some(root_event_id.clone()),
-                body: SCHEDULED_THREAD_REPLY_BODY.to_owned(),
+                document: koushi_state::ComposerDocument::from_plain_text(
+                    SCHEDULED_THREAD_REPLY_BODY.to_owned(),
+                ),
                 send_at_ms: scheduled_qa_epoch_ms(Duration::from_millis(250)),
                 draft_revision: 0.into(),
             }),

@@ -440,7 +440,7 @@ export interface DesktopApi {
     leaseId: string,
     rendererGeneration: string,
     target: ComposerTarget,
-    body: string,
+    document: ComposerDocument,
     sendAtMs: number,
     draftRevision: ComposerDraftRevision
   ): Promise<ComposerDraftAcceptanceResponse>;
@@ -483,7 +483,7 @@ export interface DesktopApi {
   cancelScheduledSend(scheduledId: string): Promise<CommandAdmission>;
   rescheduleScheduledSend(
     scheduledId: string,
-    body: string,
+    document: ComposerDocument,
     sendAtMs: number
   ): Promise<CommandAdmission>;
   retrySend(roomId: string, transactionId: string): Promise<CommandAdmission>;

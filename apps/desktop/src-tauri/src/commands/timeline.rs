@@ -253,11 +253,11 @@ pub(super) fn build_schedule_send_command(
     request_id: koushi_protocol::RequestId,
     expected_account: koushi_protocol::SessionKeyId,
     target: koushi_state::ComposerTarget,
-    body: String,
+    document: koushi_state::ComposerDocument,
     send_at_ms: u64,
     draft_revision: ComposerDraftRevision,
 ) -> Option<CoreCommand> {
-    if body.trim().is_empty() {
+    if document.plain_body().trim().is_empty() {
         return None;
     }
     let (room_id, thread_root_event_id) = match target {
@@ -272,7 +272,7 @@ pub(super) fn build_schedule_send_command(
         expected_account,
         room_id,
         thread_root_event_id,
-        body,
+        document,
         send_at_ms,
         draft_revision,
     }))
@@ -294,16 +294,16 @@ pub(super) fn build_cancel_scheduled_send_command(
 pub(super) fn build_reschedule_scheduled_send_command(
     request_id: koushi_protocol::RequestId,
     scheduled_id: String,
-    body: String,
+    document: koushi_state::ComposerDocument,
     send_at_ms: u64,
 ) -> Option<CoreCommand> {
-    if scheduled_id.trim().is_empty() || body.trim().is_empty() {
+    if scheduled_id.trim().is_empty() || document.plain_body().trim().is_empty() {
         return None;
     }
     Some(CoreCommand::App(AppCommand::RescheduleScheduledSend {
         request_id,
         scheduled_id,
-        body,
+        document,
         send_at_ms,
     }))
 }
@@ -1213,7 +1213,7 @@ pub async fn schedule_send(
     lease_id: String,
     renderer_generation: String,
     target: koushi_state::ComposerTarget,
-    body: String,
+    document: koushi_state::ComposerDocument,
     send_at_ms: u64,
     draft_revision: koushi_state::ComposerDraftRevision,
     app: AppHandle,
@@ -1242,7 +1242,7 @@ pub async fn schedule_send(
         request_id,
         expected_account,
         target.clone(),
-        body,
+        document,
         send_at_ms,
         draft_revision,
     ) else {
@@ -1491,14 +1491,14 @@ pub async fn cancel_scheduled_send(
 pub async fn reschedule_scheduled_send(
     account_tab_id: Option<String>,
     scheduled_id: String,
-    body: String,
+    document: koushi_state::ComposerDocument,
     send_at_ms: u64,
     app: AppHandle,
     state: State<'_, CoreRuntimeState>,
 ) -> Result<FrontendCommandAdmission, String> {
     let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
     let Some(command) =
-        build_reschedule_scheduled_send_command(request_id, scheduled_id, body, send_at_ms)
+        build_reschedule_scheduled_send_command(request_id, scheduled_id, document, send_at_ms)
     else {
         return Err("scheduled send id and body must not be blank".to_owned());
     };

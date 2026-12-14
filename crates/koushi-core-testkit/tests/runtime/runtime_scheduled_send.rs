@@ -65,7 +65,9 @@ async fn composer_revision_exhaustion_blocks_scheduled_send_before_store_or_matr
             expected_account: session_key(),
             room_id: "!room:example.test".to_owned(),
             thread_root_event_id: None,
-            body: "must not schedule".to_owned(),
+            document: koushi_state::ComposerDocument::from_plain_text(
+                "must not schedule".to_owned(),
+            ),
             send_at_ms: future_epoch_ms(Duration::from_secs(60)),
             draft_revision: ComposerDraftRevision::MAX,
         }),
@@ -138,7 +140,9 @@ async fn schedule_send_rejects_a_command_captured_for_another_account() {
             expected_account: wrong_account,
             room_id: "!room:example.test".to_owned(),
             thread_root_event_id: None,
-            body: "must not cross accounts".to_owned(),
+            document: koushi_state::ComposerDocument::from_plain_text(
+                "must not cross accounts".to_owned(),
+            ),
             send_at_ms: future_epoch_ms(Duration::from_secs(60)),
             draft_revision: 0.into(),
         }),
@@ -152,7 +156,9 @@ async fn schedule_send_rejects_a_command_captured_for_another_account() {
             expected_account: session_key(),
             room_id: "!room:example.test".to_owned(),
             thread_root_event_id: None,
-            body: "current account schedule".to_owned(),
+            document: koushi_state::ComposerDocument::from_plain_text(
+                "current account schedule".to_owned(),
+            ),
             send_at_ms: future_epoch_ms(Duration::from_secs(60)),
             draft_revision: 0.into(),
         }),
@@ -205,7 +211,7 @@ async fn app_command_schedules_cancel_and_reschedules_local_fallback_send() {
             expected_account: session_key(),
             room_id: "!room:example.test".to_owned(),
             thread_root_event_id: None,
-            body: "scheduled body".to_owned(),
+            document: koushi_state::ComposerDocument::from_plain_text("scheduled body".to_owned()),
             send_at_ms: future_epoch_ms(Duration::from_secs(60)),
             draft_revision: 1.into(),
         }),
@@ -227,7 +233,9 @@ async fn app_command_schedules_cancel_and_reschedules_local_fallback_send() {
     conn.command(CoreCommand::App(AppCommand::RescheduleScheduledSend {
         request_id: conn.next_request_id(),
         scheduled_id: scheduled_id.clone(),
-        body: "edited scheduled body".to_owned(),
+        document: koushi_state::ComposerDocument::from_plain_text(
+            "edited scheduled body".to_owned(),
+        ),
         send_at_ms: future_epoch_ms(Duration::from_secs(120)),
     }))
     .await
@@ -277,7 +285,9 @@ async fn local_fallback_scheduled_send_ids_do_not_reuse_fresh_runtime_request_id
                 expected_account: session_key(),
                 room_id: "!room:example.test".to_owned(),
                 thread_root_event_id: None,
-                body: "unique scheduled message".to_owned(),
+                document: koushi_state::ComposerDocument::from_plain_text(
+                    "unique scheduled message".to_owned(),
+                ),
                 send_at_ms: future_epoch_ms(Duration::from_secs(60)),
                 draft_revision: 0.into(),
             }),
@@ -330,7 +340,9 @@ async fn local_fallback_scheduled_send_is_retained_when_delivery_cannot_start() 
             expected_account: session_key(),
             room_id: "!room:example.test".to_owned(),
             thread_root_event_id: None,
-            body: "retry instead of drop".to_owned(),
+            document: koushi_state::ComposerDocument::from_plain_text(
+                "retry instead of drop".to_owned(),
+            ),
             send_at_ms,
             draft_revision: 0.into(),
         }),
@@ -375,6 +387,7 @@ async fn server_scheduled_send_items_are_not_dispatched_by_local_fallback_timer(
                     room_id: "!room:example.test".to_owned(),
                     thread_root_event_id: None,
                     body: "server delayed body".to_owned(),
+                    document: None,
                     send_at_ms: future_epoch_ms(Duration::from_millis(20)),
                     handle: ScheduledSendHandle::Server {
                         delay_id: "delay-private".to_owned(),
@@ -425,7 +438,9 @@ async fn local_fallback_scheduled_sends_persist_and_load_on_restart() {
                 expected_account: session_key(),
                 room_id: "!room:example.test".to_owned(),
                 thread_root_event_id: None,
-                body: "survives restart".to_owned(),
+                document: koushi_state::ComposerDocument::from_plain_text(
+                    "survives restart".to_owned(),
+                ),
                 send_at_ms,
                 draft_revision: 0.into(),
             }),
@@ -482,7 +497,9 @@ async fn local_fallback_scheduled_sends_survive_verification_gate_reentry() {
                 expected_account: session_key(),
                 room_id: "!room:example.test".to_owned(),
                 thread_root_event_id: None,
-                body: "survives lock".to_owned(),
+                document: koushi_state::ComposerDocument::from_plain_text(
+                    "survives lock".to_owned(),
+                ),
                 send_at_ms,
                 draft_revision: 0.into(),
             }),
@@ -552,7 +569,9 @@ async fn due_local_fallback_scheduled_send_is_retained_for_retry_after_restart()
                 expected_account: session_key(),
                 room_id: "!room:example.test".to_owned(),
                 thread_root_event_id: None,
-                body: "retry after restart".to_owned(),
+                document: koushi_state::ComposerDocument::from_plain_text(
+                    "retry after restart".to_owned(),
+                ),
                 send_at_ms,
                 draft_revision: 0.into(),
             }),
@@ -619,7 +638,9 @@ async fn cancelled_local_fallback_scheduled_send_does_not_resurrect_on_restart()
                 expected_account: session_key(),
                 room_id: "!room:example.test".to_owned(),
                 thread_root_event_id: None,
-                body: "cancel before restart".to_owned(),
+                document: koushi_state::ComposerDocument::from_plain_text(
+                    "cancel before restart".to_owned(),
+                ),
                 send_at_ms: future_epoch_ms(Duration::from_secs(120)),
                 draft_revision: 0.into(),
             }),
@@ -715,7 +736,9 @@ async fn scheduled_recognized_unavailable_command_is_rejected_before_acceptance(
             expected_account: session_key(),
             room_id: "!room:example.test".to_owned(),
             thread_root_event_id: None,
-            body: "/join #room:example.test".to_owned(),
+            document: koushi_state::ComposerDocument::from_plain_text(
+                "/join #room:example.test".to_owned(),
+            ),
             send_at_ms: future_epoch_ms(Duration::from_secs(60)),
             draft_revision: ComposerDraftRevision::from_u64(7),
         }),
@@ -800,7 +823,9 @@ async fn rescheduling_to_a_recognized_unavailable_command_is_rejected_and_preser
             expected_account: session_key(),
             room_id: "!room:example.test".to_owned(),
             thread_root_event_id: Some("$thread-root:example.test".to_owned()),
-            body: "valid scheduled body".to_owned(),
+            document: koushi_state::ComposerDocument::from_plain_text(
+                "valid scheduled body".to_owned(),
+            ),
             send_at_ms: future_epoch_ms(Duration::from_secs(60)),
             draft_revision: ComposerDraftRevision::from_u64(1),
         }),
@@ -827,7 +852,9 @@ async fn rescheduling_to_a_recognized_unavailable_command_is_rejected_and_preser
     conn.command(CoreCommand::App(AppCommand::RescheduleScheduledSend {
         request_id,
         scheduled_id: scheduled_id.clone(),
-        body: "/join #room:example.test".to_owned(),
+        document: koushi_state::ComposerDocument::from_plain_text(
+            "/join #room:example.test".to_owned(),
+        ),
         send_at_ms: future_epoch_ms(Duration::from_secs(120)),
     }))
     .await
@@ -943,7 +970,7 @@ async fn a_failed_local_scheduled_send_save_is_reported_and_cleared_by_a_later_s
             expected_account: session_key(),
             room_id: "!room:example.test".to_owned(),
             thread_root_event_id: None,
-            body: "scheduled body".to_owned(),
+            document: koushi_state::ComposerDocument::from_plain_text("scheduled body".to_owned()),
             send_at_ms: future_epoch_ms(Duration::from_secs(60)),
             draft_revision: 1.into(),
         }),
@@ -970,7 +997,7 @@ async fn a_failed_local_scheduled_send_save_is_reported_and_cleared_by_a_later_s
     conn.command(CoreCommand::App(AppCommand::RescheduleScheduledSend {
         request_id: conn.next_request_id(),
         scheduled_id: scheduled_id.clone(),
-        body: "unsaved edit".to_owned(),
+        document: koushi_state::ComposerDocument::from_plain_text("unsaved edit".to_owned()),
         send_at_ms: future_epoch_ms(Duration::from_secs(120)),
     }))
     .await
@@ -995,7 +1022,7 @@ async fn a_failed_local_scheduled_send_save_is_reported_and_cleared_by_a_later_s
     conn.command(CoreCommand::App(AppCommand::RescheduleScheduledSend {
         request_id: conn.next_request_id(),
         scheduled_id,
-        body: "saved edit".to_owned(),
+        document: koushi_state::ComposerDocument::from_plain_text("saved edit".to_owned()),
         send_at_ms: future_epoch_ms(Duration::from_secs(180)),
     }))
     .await

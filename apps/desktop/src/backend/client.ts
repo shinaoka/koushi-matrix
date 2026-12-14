@@ -982,7 +982,7 @@ export class TauriDesktopApi implements DesktopApi {
     leaseId: string,
     rendererGeneration: string,
     target: ComposerTarget,
-    body: string,
+    document: ComposerDocument,
     sendAtMs: number,
     draftRevision: ComposerDraftRevision
   ): Promise<ComposerDraftAcceptanceResponse> {
@@ -993,7 +993,7 @@ export class TauriDesktopApi implements DesktopApi {
       leaseId,
       rendererGeneration,
       target,
-      body,
+      document,
       sendAtMs,
       draftRevision
     });
@@ -1095,10 +1095,10 @@ export class TauriDesktopApi implements DesktopApi {
 
   async rescheduleScheduledSend(
     scheduledId: string,
-    body: string,
+    document: ComposerDocument,
     sendAtMs: number
   ): Promise<CommandAdmission> {
-    return this.invokeCommand<CommandAdmission>("reschedule_scheduled_send", { scheduledId, body, sendAtMs });
+    return this.invokeCommand<CommandAdmission>("reschedule_scheduled_send", { scheduledId, document, sendAtMs });
   }
 
   async retrySend(roomId: string, transactionId: string): Promise<CommandAdmission> {

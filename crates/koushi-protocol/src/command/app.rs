@@ -108,7 +108,7 @@ pub enum AppCommand {
         expected_account: crate::SessionKeyId,
         room_id: String,
         thread_root_event_id: Option<String>,
-        body: String,
+        document: ComposerDocument,
         send_at_ms: u64,
         draft_revision: ComposerDraftRevision,
     },
@@ -119,7 +119,7 @@ pub enum AppCommand {
     RescheduleScheduledSend {
         request_id: RequestId,
         scheduled_id: String,
-        body: String,
+        document: ComposerDocument,
         send_at_ms: u64,
     },
     OpenThread {
@@ -509,12 +509,13 @@ impl fmt::Debug for AppCommand {
             Self::ScheduleSend {
                 request_id,
                 send_at_ms,
+                document: _,
                 ..
             } => formatter
                 .debug_struct("ScheduleSend")
                 .field("request_id", request_id)
                 .field("room_id", &"RoomId(..)")
-                .field("body", &"MessageBody(..)")
+                .field("document", &"ComposerDocument(..)")
                 .field("send_at_ms", &send_at_ms)
                 .finish(),
             Self::CancelScheduledSend {
@@ -528,12 +529,13 @@ impl fmt::Debug for AppCommand {
             Self::RescheduleScheduledSend {
                 request_id,
                 scheduled_id,
-                body: _,
+                document: _,
                 send_at_ms,
             } => formatter
                 .debug_struct("RescheduleScheduledSend")
                 .field("request_id", request_id)
                 .field("scheduled_id", scheduled_id)
+                .field("document", &"ComposerDocument(..)")
                 .field("send_at_ms", send_at_ms)
                 .finish(),
             Self::OpenThread {

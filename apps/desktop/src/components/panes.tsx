@@ -850,7 +850,11 @@ export function TimelinePane({
   onOpenSenderProfile?: TimelineRowActionHandlers["onOpenSenderProfile"];
   onStartDirectMessage?: (userId: string, displayLabel: string) => void;
   onOpenSenderDeviceAdvisory?: OpenSenderDeviceAdvisory;
-  onRescheduleScheduledSend: (scheduledId: string, body: string, sendAtMs: number) => void;
+  onRescheduleScheduledSend: (
+    scheduledId: string,
+    document: ComposerDocument,
+    sendAtMs: number
+  ) => void;
   onResultSelect: (roomId: string, eventId: string) => void;
   onScheduleSend: (sendAtMs: number, document: ComposerDocument) => void;
   onStartPoll?: (payload: import("./PollCreatorDialog").StartPollPayload) => Promise<void>;

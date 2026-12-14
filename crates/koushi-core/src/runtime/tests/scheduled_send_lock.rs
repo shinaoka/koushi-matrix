@@ -34,6 +34,7 @@ fn state_with_scheduled_send(gate_admits: bool) -> AppState {
             room_id: ROOM.to_owned(),
             thread_root_event_id: None,
             body: ORIGINAL_BODY.to_owned(),
+            document: None,
             send_at_ms: ORIGINAL_SEND_AT_MS,
             handle: ScheduledSendHandle::Local,
             is_dispatching: false,
@@ -46,7 +47,7 @@ fn reschedule_command() -> CoreCommand {
     CoreCommand::App(AppCommand::RescheduleScheduledSend {
         request_id: request(),
         scheduled_id: SCHEDULED_ID.to_owned(),
-        body: EDITED_BODY.to_owned(),
+        document: koushi_state::ComposerDocument::from_plain_text(EDITED_BODY.to_owned()),
         send_at_ms: EDITED_SEND_AT_MS,
     })
 }

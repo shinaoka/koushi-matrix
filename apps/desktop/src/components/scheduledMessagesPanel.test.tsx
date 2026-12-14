@@ -7,6 +7,7 @@ import { readyDesktopSnapshotFixture } from "../test/desktopApiFixture";
 import { formatScheduledSendTime } from "../app/uiShared";
 import { t } from "../i18n/messages";
 import { ContextualRightPanel } from "./rightPanel";
+import { plainBodyFromDocument } from "../domain/composerDocument";
 
 type PanelProps = Parameters<typeof ContextualRightPanel>[0];
 
@@ -322,9 +323,12 @@ describe("scheduled messages right panel", () => {
     fireEvent.click(screen.getByRole("button", { name: t("scheduled.save") }));
     expect(onRescheduleScheduledSend).toHaveBeenCalledWith(
       "scheduled-1",
-      "Edited body",
+      expect.anything(),
       expect.any(Number)
     );
+    expect(
+      plainBodyFromDocument(onRescheduleScheduledSend.mock.calls[0][1])
+    ).toBe("Edited body");
   });
 });
 
@@ -423,8 +427,11 @@ describe("scheduled messages sending lock (#1983)", () => {
     fireEvent.click(screen.getByRole("button", { name: t("scheduled.save") }));
     expect(onRescheduleScheduledSend).toHaveBeenCalledWith(
       "scheduled-1",
-      "Edited after unlock",
+      expect.anything(),
       expect.any(Number)
     );
+    expect(
+      plainBodyFromDocument(onRescheduleScheduledSend.mock.calls[0][1])
+    ).toBe("Edited after unlock");
   });
 });

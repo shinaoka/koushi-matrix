@@ -366,7 +366,7 @@ export function ContextualRightPanel({
   onCancelScheduledSend?: (scheduledId: string) => void;
   onRescheduleScheduledSend?: (
     scheduledId: string,
-    body: string,
+    document: ComposerDocument,
     sendAtMs: number
   ) => void;
   onOpenRecovery: () => void;

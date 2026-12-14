@@ -4039,11 +4039,12 @@ impl AppActor {
                             expected_account,
                             room_id,
                             thread_root_event_id,
-                            body,
+                            document,
                             send_at_ms,
                             draft_revision,
                         } => {
                             Box::pin(async move {
+                                let body = document.plain_body();
                                 if !composer_draft_account_matches(&self.state, &expected_account) {
                                     self.emit(CoreEvent::OperationFailed {
                                         request_id,
@@ -4123,7 +4124,7 @@ impl AppActor {
                                                 scheduled_id,
                                                 room_id,
                                                 thread_root_event_id,
-                                                body,
+                                                document,
                                                 send_at_ms,
                                                 draft_revision,
                                                 composer_permit: forwarded_permit,
@@ -4163,6 +4164,7 @@ impl AppActor {
                                     room_id,
                                     thread_root_event_id,
                                     body,
+                                    document: Some(document),
                                     send_at_ms,
                                     handle: ScheduledSendHandle::Local,
                                     is_dispatching: false,
@@ -4221,10 +4223,11 @@ impl AppActor {
                         AppCommand::RescheduleScheduledSend {
                             request_id,
                             scheduled_id,
-                            body,
+                            document,
                             send_at_ms,
                         } => {
                             Box::pin(async move {
+                                let body = document.plain_body();
                                 // Issue #450: rescheduling must apply the same slash
                                 // validation as the initial schedule — otherwise a
                                 // recognized-but-unavailable command (/join, /invite)
@@ -4282,7 +4285,7 @@ impl AppActor {
                                                 scheduled_id,
                                                 room_id: item.room_id,
                                                 thread_root_event_id: item.thread_root_event_id,
-                                                body,
+                                                document,
                                                 delay_id,
                                                 send_at_ms,
                                                 // #1348: the replacement content also
@@ -4311,6 +4314,7 @@ impl AppActor {
                                     AppAction::ScheduledSendRescheduled {
                                         scheduled_id,
                                         body,
+                                        document: Some(document),
                                         send_at_ms,
                                         handle: ScheduledSendHandle::Local,
                                     },
