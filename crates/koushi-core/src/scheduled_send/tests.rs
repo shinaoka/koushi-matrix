@@ -34,15 +34,39 @@ fn outcome(events: &serde_json::Value, event_visible: bool) -> ServerSendOutcome
 }
 
 #[test]
-fn missing_from_listing_does_not_retire() {
+fn missing_from_listing_does_not_retire_without_timeline_evidence() {
     assert_eq!(
         classify_delayed_event(&[], "delay-1"),
-        DelayedEventListing::NotRetirable
+        DelayedEventListing::Absent
     );
     let other = serde_json::json!([entry(
         serde_json::json!({ "delay_id": "delay-other", "finalised_ts": 1_u64, "event_id": "$e:example.test" })
     )]);
-    assert_eq!(outcome(&other, true), ServerSendOutcome::Defer);
+    assert_eq!(outcome(&other, false), ServerSendOutcome::Defer);
+}
+
+#[test]
+fn absent_from_listing_retires_when_delayed_event_is_visible_in_timeline() {
+    let listing = classify_delayed_event(&[], "delay-1");
+    assert_eq!(listing, DelayedEventListing::Absent);
+    assert_eq!(
+        server_send_outcome(&listing, false),
+        ServerSendOutcome::Defer
+    );
+    assert_eq!(
+        server_send_outcome(&listing, true),
+        ServerSendOutcome::Delivered
+    );
+    let raw = serde_json::json!({
+        "unsigned": { "org.matrix.msc4140.delay_id": "delay-1" }
+    });
+    assert_eq!(super::delay_id_from_original_json(&raw), Some("delay-1"));
+    assert_eq!(
+        super::delay_id_from_original_json(
+            &serde_json::json!({"unsigned": {"org.matrix.msc4140.delay_id": ""}})
+        ),
+        None
+    );
 }
 
 #[test]

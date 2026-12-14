@@ -2513,15 +2513,23 @@ tokens, paths, or raw errors.
   only `ScheduledSendHandle::Local` items through the account actor with the
   captured room/thread target and deterministic transaction id. Server
   `ScheduledSendHandle::Server` items are never fired by the local timer.
-- #1973: the homeserver fires a `Server` item, so Core only confirms delivery.
-  A grace period after its due time, `AppActor` reduces
+- #1973 / #2337: the homeserver fires a `Server` item, so Core only confirms
+  delivery. A grace period after its due time, `AppActor` reduces
   `ScheduledSendServerCheckStarted` and asks `AccountActor`, which reads the
-  user's MSC4140 delayed-event listing. When the listing no longer holds the
-  item's `delay_id` as scheduled, `ScheduledSendServerDelivered` removes the
-  item; while it does, or when the listing cannot be read,
-  `ScheduledSendServerCheckDeferred` moves its due time to the next check. All
-  three carry the `delay_id` they concern and do nothing once a reschedule has
-  replaced that handle. No message is sent by this check.
+  user's MSC4140 delayed-event listing and falls back to the per-delay lookup
+  (`GET /delayed_events/{delay_id}`) when the entry is absent or the bulk
+  listing fails. An item retires as `ScheduledSendServerDelivered` only with
+  timeline-confirmed delivery: either the bulk listing or per-delay lookup
+  reports it finalised as sent without an error and its `event_id` is visible
+  in the room/thread timeline, or the entry is absent from both endpoints and
+  the room/thread timeline shows a self-authored delivered event tagged with
+  the item's `unsigned.org.matrix.msc4140.delay_id`. An error-free finalised
+  cancellation retires as `ScheduledSendServerCancelledElsewhere`. While the
+  event is still scheduled, finalised with an error, not yet visible in the
+  timeline, or neither endpoint can be read, `ScheduledSendServerCheckDeferred`
+  moves its due time to the next check. All server-check actions carry the
+  `delay_id` they concern and do nothing once a reschedule has replaced that
+  handle. No message is sent by this check.
 - `AccountActor` owns MSC4140 side effects because it owns the SDK session.
   It detects `org.matrix.msc4140` through the SDK `/versions` unstable feature
   set, creates delayed message events through Ruma's
@@ -2550,6 +2558,7 @@ stateDiagram-v2
     Queued --> Empty: ScheduledSendDispatched [known Local handle] / route SendText
     Queued --> Queued: ScheduledSendServerCheckStarted/Deferred [same Server handle]
     Queued --> Empty: ScheduledSendServerDelivered [same Server handle]
+    Queued --> Empty: ScheduledSendServerCancelledElsewhere [same Server handle]
     Queued --> Empty: RoomListUpdated [room pruned] / retain joined rooms
     Queued --> Empty: LogoutRequested/SessionCleared
     Empty --> Empty: ScheduledSendPersistenceFailed [Ready] / publish local-save failure

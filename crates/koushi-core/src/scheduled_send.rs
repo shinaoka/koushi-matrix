@@ -8,6 +8,7 @@ use matrix_sdk::ruma::api::FeatureFlag;
 use serde::Deserialize;
 
 pub(crate) const MSC4140_FEATURE: &str = "org.matrix.msc4140";
+pub(crate) const MSC4140_DELAY_ID_UNSIGNED_KEY: &str = "org.matrix.msc4140.delay_id";
 pub(crate) const LOCAL_SCHEDULED_SEND_RETRY_DELAY: Duration = Duration::from_secs(30);
 /// #1973: how long after a server-handle item's due time Core first asks the
 /// homeserver whether it sent the delayed event, so a punctual server has
@@ -56,8 +57,14 @@ pub(crate) fn server_scheduled_send_recheck_at_ms() -> u64 {
 /// before the room timeline is consulted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DelayedEventListing {
-    /// Absent, still scheduled, or finalised with an error: keep the item.
+    /// Still scheduled, finalised with an error, or finalised as sent without
+    /// an event id: keep the item pending regardless of timeline state.
     NotRetirable,
+    /// Absent from the listing (for example, Tuwunel 2.0.0 removes finalised
+    /// delayed events from `GET /delayed_events` immediately). Absence alone
+    /// never retires an item; it retires only when the room/thread timeline
+    /// shows a delivered event tagged with `unsigned.org.matrix.msc4140.delay_id`.
+    Absent,
     /// Finalised as sent, error-free, carrying `event_id`. The listing alone is
     /// not trusted (nightly Tuwunel: `observed=scheduled, cancel=ok`): the item
     /// retires only once `event_id` is visible in `room_id`'s timeline.
@@ -66,6 +73,16 @@ pub(crate) enum DelayedEventListing {
     /// (#1975). Nothing was sent, so no timeline event can ever appear; it
     /// retires without a timeline check, as a cancellation and not a delivery.
     CancelledElsewhere,
+}
+
+/// Extract the MSC4140 `delay_id` that the homeserver attaches to a delivered
+/// event's `unsigned` object (`unsigned["org.matrix.msc4140.delay_id"]`).
+pub(crate) fn delay_id_from_original_json(original_json: &serde_json::Value) -> Option<&str> {
+    original_json
+        .get("unsigned")
+        .and_then(|unsigned| unsigned.get(MSC4140_DELAY_ID_UNSIGNED_KEY))
+        .and_then(serde_json::Value::as_str)
+        .filter(|delay_id| !delay_id.is_empty())
 }
 
 /// What a check decides once the timeline answer is known.
@@ -221,7 +238,7 @@ pub(crate) fn classify_delayed_event(
         .iter()
         .find(|event| event.delay_id == delay_id)
     else {
-        return DelayedEventListing::NotRetirable;
+        return DelayedEventListing::Absent;
     };
     if entry.error.is_some() {
         return DelayedEventListing::NotRetirable;
@@ -248,17 +265,21 @@ fn sent_listing(room_id: &str, event_id: Option<&str>) -> DelayedEventListing {
     }
 }
 
-/// `event_visible` is whether the room timeline projection shows the listing's
-/// event id at the moment of the decision.
+/// `event_visible` is whether the room/thread timeline projection shows the
+/// delivered event (by `event_id` for `Sent`, or by self-authored
+/// `unsigned.org.matrix.msc4140.delay_id` for `Absent`) at the moment of the
+/// decision.
 pub(crate) fn server_send_outcome(
     listing: &DelayedEventListing,
     event_visible: bool,
 ) -> ServerSendOutcome {
     match listing {
-        DelayedEventListing::Sent { .. } if event_visible => ServerSendOutcome::Delivered,
-        DelayedEventListing::Sent { .. } | DelayedEventListing::NotRetirable => {
-            ServerSendOutcome::Defer
+        DelayedEventListing::Sent { .. } | DelayedEventListing::Absent if event_visible => {
+            ServerSendOutcome::Delivered
         }
+        DelayedEventListing::Sent { .. }
+        | DelayedEventListing::Absent
+        | DelayedEventListing::NotRetirable => ServerSendOutcome::Defer,
         DelayedEventListing::CancelledElsewhere => ServerSendOutcome::CancelledElsewhere,
     }
 }

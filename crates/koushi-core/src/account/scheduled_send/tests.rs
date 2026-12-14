@@ -644,6 +644,8 @@ async fn server_item_check_defers_while_scheduled_and_retires_once_sent() {
     let check = |delay_id: &str| AccountMessage::CheckServerScheduledSend {
         origin_session_key: account.clone(),
         scheduled_id: "scheduled-check".to_owned(),
+        room_id: "!scheduled-check:localhost".to_owned(),
+        thread_root_event_id: None,
         delay_id: delay_id.to_owned(),
     };
     // The homeserver still holds the delayed event: check again later.
@@ -709,7 +711,8 @@ async fn server_item_check_defers_while_scheduled_and_retires_once_sent() {
     );
     drop(cancelled);
 
-    // Absent from the listing is not proof of a send: keep it pending.
+    // Absent from the listing is not proof of a send on its own: keep it
+    // pending while the timeline does not show the matching delay_id.
     let absent = wiremock::Mock::given(method("GET"))
         .and(path(LISTING))
         .respond_with(
@@ -726,7 +729,41 @@ async fn server_item_check_defers_while_scheduled_and_retires_once_sent() {
             absent_result,
             AppAction::ScheduledSendServerCheckDeferred { .. }
         ),
-        "a delayed event missing from the listing must not retire: {absent_result:?}"
+        "a delayed event missing from the listing without timeline proof must not retire: {absent_result:?}"
+    );
+    // Once the room timeline displays the self-authored event tagged with
+    // unsigned.org.matrix.msc4140.delay_id (Tuwunel 2.0.0 prunes finalised
+    // entries from GET /delayed_events immediately), the pruned entry retires
+    // as delivered.
+    assert!(
+        handle
+            .send(
+                AccountMessage::ConfigureTimelineShownDelayedEventsForTesting {
+                    delay_ids: std::collections::HashSet::from(["delay-check".to_owned()]),
+                }
+            )
+            .await
+    );
+    assert!(handle.send(check("delay-check")).await);
+    let absent_visible_result = next_server_check_result(&mut action_rx)
+        .await
+        .expect("the pruned-but-visible check must be answered");
+    assert!(
+        matches!(
+            &absent_visible_result,
+            AppAction::ScheduledSendServerDelivered { scheduled_id, delay_id }
+                if scheduled_id == "scheduled-check" && delay_id == "delay-check"
+        ),
+        "a pruned delayed event confirmed in the timeline must retire as delivered: {absent_visible_result:?}"
+    );
+    assert!(
+        handle
+            .send(
+                AccountMessage::ConfigureTimelineShownDelayedEventsForTesting {
+                    delay_ids: std::collections::HashSet::new(),
+                }
+            )
+            .await
     );
     drop(absent);
 
@@ -817,6 +854,8 @@ async fn server_item_check_defers_while_scheduled_and_retires_once_sent() {
             ..account.clone()
         },
         scheduled_id: "scheduled-check".to_owned(),
+        room_id: "!scheduled-check:localhost".to_owned(),
+        thread_root_event_id: None,
         delay_id: "delay-check".to_owned(),
     };
     assert!(handle.send(other_session).await);
@@ -905,6 +944,8 @@ async fn server_item_check_falls_back_to_per_delay_endpoint_when_absent_from_bul
     let check = || AccountMessage::CheckServerScheduledSend {
         origin_session_key: account.clone(),
         scheduled_id: "scheduled-tuwunel".to_owned(),
+        room_id: "!scheduled-tuwunel:localhost".to_owned(),
+        thread_root_event_id: None,
         delay_id: "delay-tuwunel".to_owned(),
     };
 
@@ -1110,6 +1151,8 @@ async fn server_item_check_falls_back_to_per_delay_endpoint_when_bulk_listing_fa
     let check = || AccountMessage::CheckServerScheduledSend {
         origin_session_key: account.clone(),
         scheduled_id: "scheduled-bulk-fail".to_owned(),
+        room_id: "!scheduled-bulk-fail:localhost".to_owned(),
+        thread_root_event_id: None,
         delay_id: "delay-bulk-fail".to_owned(),
     };
 

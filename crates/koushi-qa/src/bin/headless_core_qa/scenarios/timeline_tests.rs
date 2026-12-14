@@ -1704,3 +1704,92 @@ async fn unsubscribe_timeline_for_qa_is_idempotent_on_already_released_key() {
         vec![timeline_key.clone(), timeline_key]
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn scheduled_send_create_wait_preserves_early_timeline_diff_for_fire_waiter() {
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{AppState, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem};
+
+    let timeline_key = key();
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    let mut state = AppState::default();
+    state.timeline.scheduled_send_capability = ScheduledSendCapability::LocalFallback;
+    control.send_snapshot(VersionedAppStateSnapshot {
+        generation: 1,
+        state: state.clone(),
+    });
+
+    // The fired timeline diff arrives while the create waiter is still waiting
+    // for the queued scheduled-send state delta (early 250 ms fire under load).
+    let sender_key = timeline_key.clone();
+    let mut queued_state = state.clone();
+    queued_state.timeline.scheduled_sends = vec![ScheduledSendItem {
+        scheduled_id: "sched-early-1".to_owned(),
+        room_id: "!room:example.invalid".to_owned(),
+        thread_root_event_id: None,
+        body: "early fire body".to_owned(),
+        send_at_ms: 1000,
+        handle: ScheduledSendHandle::Local,
+        is_dispatching: false,
+    }];
+    let retired_state = state;
+    let emitter = tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        control.send_event(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+            key: sender_key,
+            generation: TimelineGeneration(1),
+            batch_id: koushi_protocol::TimelineBatchId(1),
+            diffs: vec![TimelineDiff::PushBack {
+                item: synthetic_timeline_item(
+                    "$early-fire:example.invalid",
+                    Some("early fire body"),
+                    None,
+                    None,
+                    None,
+                ),
+            }],
+        }));
+        tokio::task::yield_now().await;
+        control.send_snapshot(VersionedAppStateSnapshot {
+            generation: 2,
+            state: queued_state,
+        });
+        control.send_event(crate::contracts::qa_state_delta_event());
+        control
+    });
+
+    let (created, timeline_observed) = super::wait_for_scheduled_send_count_observing_timeline(
+        &mut conn,
+        &timeline_key,
+        1,
+        "early fire body",
+        "scheduled_send fire create",
+    )
+    .await
+    .expect("create waiter must observe the queued item");
+    let control = emitter.await.unwrap();
+    assert_eq!(created.timeline.scheduled_sends.len(), 1);
+    assert!(
+        timeline_observed,
+        "early timeline diff arriving during create wait must be preserved"
+    );
+
+    // Queue now retires with no second timeline diff; fire waiter must complete immediately.
+    control.send_snapshot(VersionedAppStateSnapshot {
+        generation: 3,
+        state: retired_state,
+    });
+    control.send_event(crate::contracts::qa_state_delta_event());
+
+    super::wait_for_scheduled_send_fired_with_initial_observation(
+        &mut conn,
+        &timeline_key,
+        "sched-early-1",
+        "early fire body",
+        timeline_observed,
+        "scheduled_send fire",
+        |_| panic!("preserved early timeline diff must not trigger failure diagnostic"),
+    )
+    .await
+    .expect("fire waiter must complete once queue retires when diff arrived during create wait");
+}
