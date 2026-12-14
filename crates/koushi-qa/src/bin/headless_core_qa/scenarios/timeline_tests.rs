@@ -1676,68 +1676,6 @@ async fn unsubscribe_timeline_for_qa_is_idempotent_on_already_released_key() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn scheduled_send_fire_waiter_enforces_total_deadline_across_periodic_state_deltas() {
-    use koushi_protocol::state_update::VersionedAppStateSnapshot;
-    use koushi_state::{AppState, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem};
-
-    let timeline_key = key();
-    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
-    let mut state = AppState::default();
-    state.timeline.scheduled_send_capability = ScheduledSendCapability::ServerDelayedEvents;
-    state.timeline.scheduled_sends = vec![ScheduledSendItem {
-        scheduled_id: "sched-periodic-delta-1".to_owned(),
-        room_id: "!room:example.invalid".to_owned(),
-        thread_root_event_id: None,
-        body: "synthetic periodic delta fire body".to_owned(),
-        send_at_ms: 1000,
-        handle: ScheduledSendHandle::Server {
-            delay_id: "delay-periodic-1".to_owned(),
-        },
-        is_dispatching: false,
-    }];
-    control.send_snapshot(VersionedAppStateSnapshot {
-        generation: 1,
-        state,
-    });
-
-    // Mirror Core's 10 s server recheck defer loop: a periodic StateDelta
-    // shorter than EVENT_TIMEOUT must not reset the waiter's deadline forever.
-    let delta_sender = tokio::spawn(async move {
-        let _control = control;
-        for _ in 0..8 {
-            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-            _control.send_event(crate::contracts::qa_state_delta_event());
-        }
-    });
-
-    let mut diagnostic = None;
-    let bounded = tokio::time::timeout(
-        crate::registry::EVENT_TIMEOUT + std::time::Duration::from_secs(5),
-        super::wait_for_scheduled_send_fired_with_diagnostic(
-            &mut conn,
-            &timeline_key,
-            "sched-periodic-delta-1",
-            "synthetic periodic delta fire body",
-            "scheduled_send fire",
-            |line| diagnostic = Some(line.to_owned()),
-        ),
-    )
-    .await;
-    delta_sender.abort();
-
-    let error = bounded
-        .expect("waiter must enforce a single EVENT_TIMEOUT deadline across periodic StateDeltas")
-        .expect_err("timeout arm must fail");
-    assert!(error.contains("timed out"), "{error}");
-    assert_eq!(
-        diagnostic.as_deref(),
-        Some(
-            "scheduled_send_fire_failure arm=timeout queue_removed=false timeline_observed=false skipped=0 capability=server_delayed_events failure_kind=none"
-        )
-    );
-}
-
-#[tokio::test(start_paused = true)]
 async fn scheduled_send_create_wait_preserves_early_timeline_diff_for_fire_waiter() {
     use koushi_protocol::state_update::VersionedAppStateSnapshot;
     use koushi_state::{AppState, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem};

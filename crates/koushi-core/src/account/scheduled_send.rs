@@ -336,18 +336,22 @@ impl AccountActor {
         .await;
     }
 
-    /// #1973 / #2337: the homeserver fires a server-handle item itself, so Core
-    /// only confirms delivery. A sent item is retired only when delivery is
-    /// confirmed in the room/thread timeline: either the delayed-event listing
-    /// shows its `delay_id` finalised without error with an `event_id` AND that
-    /// id is visible in the timeline, or the listing has already pruned the
-    /// entry (as Tuwunel 2.0.0 does once a delayed event fires) AND the
-    /// timeline shows a self-authored delivered event tagged with
-    /// `unsigned.org.matrix.msc4140.delay_id == delay_id`. A cancel from
-    /// another device retires into `ScheduledSendServerCancelledElsewhere`,
-    /// never a delivery. Otherwise (scheduled, errored, absent without timeline
-    /// evidence, not yet visible, or unreadable) the check is deferred. Nothing
-    /// is sent here.
+    /// #1973 / #2337 / #2460: the homeserver fires a server-handle item itself,
+    /// so Core only confirms delivery. It queries the bulk delayed-event
+    /// listing (`GET /delayed_events`) and falls back to the per-delay endpoint
+    /// (`GET /delayed_events/{delay_id}`) when the entry is absent or the bulk
+    /// listing fails. A sent item retires as `ScheduledSendServerDelivered`
+    /// only when delivery is confirmed in the room/thread timeline: either the
+    /// bulk listing or per-delay lookup reports `delay_id` finalised without
+    /// error with an `event_id` AND that id is visible in the timeline, or the
+    /// entry is absent from both endpoints after a readable bulk listing AND
+    /// the timeline shows a self-authored delivered event tagged with
+    /// `unsigned.org.matrix.msc4140.delay_id == delay_id`. An error-free
+    /// finalised cancel from another device retires into
+    /// `ScheduledSendServerCancelledElsewhere`, never a delivery. Otherwise
+    /// (still scheduled, finalised with an error, absent without timeline
+    /// evidence, not yet visible, or neither endpoint readable) the check is
+    /// deferred. Nothing is sent here.
     pub(super) fn handle_check_server_scheduled_send(
         &self,
         origin_session_key: SessionKeyId,
@@ -399,12 +403,17 @@ impl AccountActor {
         })
     }
 
-    /// `None` when the homeserver cannot be asked. A listing entry finalised as
-    /// sent retires only when its event id is visible in the room/thread
-    /// timeline projection; an entry pruned from the listing retires only when
-    /// the room/thread timeline projection shows a self-authored event tagged
-    /// with `unsigned.org.matrix.msc4140.delay_id == delay_id`. Otherwise the
-    /// check defers.
+    /// Queries `GET /delayed_events` and falls back to
+    /// `GET /delayed_events/{delay_id}` when the entry is absent or the bulk
+    /// listing fails; returns `None` when neither endpoint can be read. An
+    /// entry finalised as sent without error retires as `Delivered` only when
+    /// its `event_id` is visible in the room/thread timeline projection; an
+    /// entry absent from both endpoints after a readable bulk listing retires
+    /// as `Delivered` only when the room/thread timeline projection shows a
+    /// self-authored event tagged with
+    /// `unsigned.org.matrix.msc4140.delay_id == delay_id`; an error-free
+    /// finalised cancel returns `CancelledElsewhere`. Otherwise the check
+    /// defers.
     async fn server_delayed_event_outcome(
         &self,
         session: &MatrixClientSession,
