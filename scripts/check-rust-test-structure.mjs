@@ -3914,7 +3914,7 @@ export function checkCoreQaTimeoutAndDirectoryOrder() {
   const run = source.split("async fn run_async").at(1)?.split("async fn cleanup_after_full_flow").at(0) ?? "";
   const directoryCall = "run_directory_stage(&config, &mut conn_a, conn_b).await?";
   const failures = [];
-  if (!waitBody.includes("tokio::time::timeout(SEND_QUEUE_EVENT_TIMEOUT, conn.recv_event())") || !waitBody.includes("first_completed={first_completed}")) failures.push(sourceContractFailure(rule, "SendQueue FIFO waiter lacks its dedicated timeout"));
+  if (!waitBody.includes("QaEventDeadline::after(SEND_QUEUE_EVENT_TIMEOUT)") || !waitBody.includes(".recv(conn)") || !waitBody.includes("first_completed={first_completed}")) failures.push(sourceContractFailure(rule, "SendQueue FIFO waiter lacks its dedicated timeout"));
   if (!source.includes("const SEND_QUEUE_EVENT_TIMEOUT: Duration = Duration::from_secs(300);")) failures.push(sourceContractFailure(rule, "SendQueue timeout is not 300 seconds"));
   if (!source.includes("const LOGIN_EVENT_TIMEOUT: Duration = Duration::from_secs(180);") || !loggedIn.includes("QaEventDeadline::after(LOGIN_EVENT_TIMEOUT)") || !loggedIn.includes(".recv(conn)")) failures.push(sourceContractFailure(rule, "login waiter lacks its dedicated timeout"));
   if (!login.includes("SessionState::Ready(info)") || !login.includes("Some(AccountKey(info.user_id))") || (loggedIn.match(/ready_account_key\(conn\)/gu) ?? []).length < 3) failures.push(sourceContractFailure(rule, "login waiter does not accept the authoritative Ready snapshot"));

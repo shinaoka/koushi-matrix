@@ -44,6 +44,22 @@ pub(super) const E2EE_EVENT_TIMEOUT: Duration = Duration::from_secs(90);
 
 pub(super) const SEND_QUEUE_EVENT_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Default deterministic per-stage wall-clock budget inside `headless-core-qa`.
+/// Bounds any single stage well under the 600 s outer runner deadline so a
+/// stalled stage fails deterministically by name instead of hanging until the
+/// outer kill.
+pub(super) const STAGE_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Per-stage ceiling for stages whose internal single-operation timeout is 180 s
+/// (`LOGIN_EVENT_TIMEOUT` / `EXPORT_TIMEOUT`).
+pub(super) const EXTENDED_STAGE_TIMEOUT: Duration = Duration::from_secs(240);
+
+/// Per-stage ceiling for `SendQueue`, matching `SEND_QUEUE_EVENT_TIMEOUT`.
+pub(super) const SEND_QUEUE_STAGE_TIMEOUT: Duration = SEND_QUEUE_EVENT_TIMEOUT;
+
+/// Per-stage ceiling for `TimelineStress` (focused-only; outside `all`).
+pub(super) const TIMELINE_STRESS_STAGE_TIMEOUT: Duration = Duration::from_secs(540);
+
 pub(super) const TIMELINE_UNSUBSCRIBE_SETTLE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) const TIMELINE_RECONNECT_EXPECTED_BODY_COUNT: usize = 21;
@@ -256,6 +272,18 @@ impl QaStage {
             Self::ImagePacks => "image_packs",
             Self::Polls => "polls",
             Self::GifPicker => "gif_picker",
+        }
+    }
+
+    /// Deterministic per-stage wall-clock timeout. Strictly below the 600 s
+    /// outer runner budget for every stage while leaving room for each stage's
+    /// documented internal operation timeouts.
+    pub(super) const fn stage_timeout(self) -> Duration {
+        match self {
+            Self::LoginSync | Self::RoomHistoryExport => EXTENDED_STAGE_TIMEOUT,
+            Self::SendQueue => SEND_QUEUE_STAGE_TIMEOUT,
+            Self::TimelineStress => TIMELINE_STRESS_STAGE_TIMEOUT,
+            _ => STAGE_TIMEOUT,
         }
     }
 }

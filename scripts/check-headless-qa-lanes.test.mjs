@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 
 import { failureStage, resultLine, skipLine } from "./headless-qa-lane.mjs";
 import {
-  AGGREGATE_TIMEOUT_MS,
   NIGHTLY_SCENARIOS,
   SCENARIO_TIMEOUT_MS,
   coreRequiredScenarios,
@@ -389,16 +388,17 @@ test("failed-scenario coordinate keeps the child's stage", () => {
   );
 });
 
-test("nightly aggregate workflow uses AGGREGATE_TIMEOUT_MS with headroom above SCENARIO_TIMEOUT_MS", () => {
-  assert.ok(AGGREGATE_TIMEOUT_MS > SCENARIO_TIMEOUT_MS);
+test("nightly aggregate workflow prebuilds QA binaries before its 600 s aggregate stage", () => {
   const workflow = readFileSync(join(repoRoot, ".github/workflows/nightly-qa.yml"), "utf8");
   const aggregateStart = workflow.indexOf("\n  aggregate:\n");
   const focusedStart = workflow.indexOf("\n  focused:\n");
   assert.ok(aggregateStart >= 0 && focusedStart > aggregateStart);
   const aggregateJob = workflow.slice(aggregateStart, focusedStart);
+  const buildStep = aggregateJob.indexOf("Build aggregate QA binaries");
+  const runStep = aggregateJob.indexOf("Aggregate headless lane (Core, every scenario)");
+  assert.ok(buildStep >= 0 && runStep > buildStep, "prebuild step must precede aggregate QA run");
   assert.match(
     aggregateJob,
-    new RegExp(`--scenario=all[\\s\\S]*?--timeout-ms=${AGGREGATE_TIMEOUT_MS}\\b`)
+    new RegExp(`--scenario=all[\\s\\S]*?--timeout-ms=${SCENARIO_TIMEOUT_MS}\\b`)
   );
-  assert.doesNotMatch(aggregateJob, /--timeout-ms=600000\b/);
 });

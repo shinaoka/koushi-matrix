@@ -109,8 +109,10 @@ pub(super) async fn wait_for_room_created(
     let mut seen_room_created_other = 0usize;
     let mut seen_operation_failed_other = 0usize;
     let mut last_event_kind = "none";
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| {
                 format!(
@@ -192,8 +194,10 @@ pub(super) async fn wait_for_space_created(
     let mut seen_room_created = 0usize;
     let mut seen_operation_failed_other = 0usize;
     let mut last_event_kind = "none";
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| {
                 format!(
@@ -244,8 +248,10 @@ pub(super) async fn wait_for_space_child_set(
     child_room_id: &str,
     label: &str,
 ) -> Result<(), String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for RoomEvent::SpaceChildSet"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -282,8 +288,10 @@ pub(super) async fn wait_for_user_invited(
     user_id: &str,
     label: &str,
 ) -> Result<(), String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for RoomEvent::UserInvited"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -319,8 +327,10 @@ pub(super) async fn wait_for_room_joined(
     room_id: &str,
     label: &str,
 ) -> Result<(), String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for RoomEvent::RoomJoined"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1037,8 +1047,10 @@ pub(super) async fn wait_for_sync_started(
     request_id: RequestId,
     label: &str,
 ) -> Result<(), String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for SyncEvent::Started"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1063,8 +1075,10 @@ pub(super) async fn wait_for_sync_stopped(
     request_id: koushi_protocol::ids::RequestId,
     label: &str,
 ) -> Result<(), String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for SyncEvent::Stopped"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -2028,8 +2042,10 @@ async fn wait_for_local_echo_transaction(
     expected_body: &str,
     label: &str,
 ) -> Result<String, String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for local echo"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -2072,8 +2088,10 @@ pub(super) async fn wait_for_timeline_send_state(
     matches_state: impl Fn(&TimelineSendState) -> bool,
     label: &str,
 ) -> Result<TimelineSendState, String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for send state"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -2159,8 +2177,10 @@ pub(super) async fn wait_for_event_item_with_body_or_retry_not_sent(
     mut retry_sent: bool,
     label: &str,
 ) -> Result<TimelineItem, String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for restored send completion"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -2257,8 +2277,9 @@ pub(super) async fn wait_for_send_completed_with_stall(
     label: &str,
     on_stall: impl Fn(&str),
 ) -> Result<(String, String), String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let received = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event()).await;
+        let received = deadline.recv(conn).await;
         let event = match received {
             Err(_) => {
                 on_stall("timeout");
@@ -2412,9 +2433,11 @@ pub(super) async fn wait_for_media_send_flow_completion(
     label: &str,
 ) -> Result<String, String> {
     let mut waiter = MediaSendWaiter::new(request_id, key.clone(), client_txn_id);
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
 
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for media send flow completion"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -2433,8 +2456,10 @@ pub(super) async fn wait_for_media_item(
     key: &TimelineKey,
     label: &str,
 ) -> Result<koushi_protocol::event::TimelineItem, String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for media item"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -2487,8 +2512,10 @@ pub(super) async fn wait_for_media_download_completed(
     expected_byte_count: u64,
     label: &str,
 ) -> Result<(), String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for media download completion"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -2571,8 +2598,10 @@ pub(super) async fn wait_for_event_item_with_body(
     expected_body: &str,
     label: &str,
 ) -> Result<TimelineItem, String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for event body {expected_body:?}"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -2622,8 +2651,10 @@ pub(super) async fn wait_for_link_preview_item_projection(
     label: &str,
     predicate: impl Fn(&TimelineItem) -> bool,
 ) -> Result<TimelineItem, String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for link-preview projection"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -2863,13 +2894,15 @@ pub(super) async fn wait_for_bodies_and_pagination_settle(
     }
 
     let mut pagination_settled = false;
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
 
     loop {
         if remaining_bodies.is_empty() && pagination_settled {
             return Ok(());
         }
 
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| {
                 format!(
@@ -3196,8 +3229,10 @@ pub(super) async fn send_main_timeline_read_receipt(
     }))
     .await
     .map_err(|error| format!("{label}: submit read receipt: {error}"))?;
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for the read receipt"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;

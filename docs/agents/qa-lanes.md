@@ -17,10 +17,12 @@ selection, probing, or forcing, so no lane takes a backend argument.
   (including `reply`, on every Cargo profile). QA stage budgets include
   `cargo run` compilation, not just binary execution; prebuild for cold runs.
   `--timeout-ms=<milliseconds>` overrides each stage, including when smaller
-  than its default. The focused lane runner retains its explicit 600,000 ms
-  per-scenario budget, while the nightly aggregate lane (`--scenario=all`) uses
-  an explicit 1,200,000 ms budget and prints/appends a private-data-free
-  per-stage wall-time summary (naming the active stage if an outer timeout hits).
+  than its default. The automated lane runner retains its explicit 600,000 ms
+  budget; inside `headless-core-qa`, every stage in `--scenario=all` is bounded
+  by a deterministic per-stage timeout (180 s default; 240 s for `login_sync` and
+  `room_history_export`; 300 s for `send_queue`) and emits private-data-free
+  per-stage wall-time markers so a stalled stage fails by name before burning
+  the outer 600,000 ms budget.
 - `--core-backend`, `KOUSHI_QA_FORCE_SYNC_BACKEND`, `conduit`, and
   `timeline_legacy_*` scenarios are rejected by the runners. If you find one in
   a doc, plan, or transcript, it is a historical artifact — see

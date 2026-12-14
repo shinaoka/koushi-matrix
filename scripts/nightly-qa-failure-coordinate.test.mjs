@@ -158,3 +158,22 @@ test("an outer timeout coordinate surfaces the named failing scenario in inline 
     " (stage `timeout all`; coordinate `scenario=scheduled_send expected=scheduled_fire=ok observed=scheduled_cancel=ok`)"
   );
 });
+
+test("an internal per-stage timeout coordinate surfaces stage and scenario fields cleanly", () => {
+  const line =
+    "Headless core QA failed: scheduled_send stage timed out: " +
+    "scenario=scheduled_send expected=scheduled_fire=ok observed=scheduled_cancel=ok";
+  const coordinate = parseFailureCoordinate(line);
+  assert.deepEqual(coordinate, {
+    stage: "scheduled_send stage timed out",
+    fields: [
+      "scenario=scheduled_send",
+      "expected=scheduled_fire=ok",
+      "observed=scheduled_cancel=ok"
+    ]
+  });
+  assert.equal(
+    render("inline", coordinate),
+    " (stage `scheduled_send stage timed out`; coordinate `scenario=scheduled_send expected=scheduled_fire=ok observed=scheduled_cancel=ok`)"
+  );
+});

@@ -1482,3 +1482,63 @@ fn stage_timing_names_for_all_stages_are_unique_and_private_safe() {
     assert!(seen.contains("reply"));
     assert!(seen.contains("restore_cleanup"));
 }
+
+#[test]
+fn per_stage_timeouts_for_all_stages_are_strictly_below_outer_600s_budget() {
+    use crate::Duration;
+    use crate::registry::{EVENT_TIMEOUT, LOGIN_EVENT_TIMEOUT, SEND_QUEUE_EVENT_TIMEOUT};
+
+    let outer_budget = Duration::from_secs(600);
+    for stage in stages_for_scenario(QaScenario::All) {
+        let budget = stage.stage_timeout();
+        assert!(
+            budget >= EVENT_TIMEOUT,
+            "stage {} budget {:?} must cover EVENT_TIMEOUT",
+            stage.as_str(),
+            budget
+        );
+        assert!(
+            budget < outer_budget,
+            "stage {} budget {:?} must stay strictly below 600 s outer deadline",
+            stage.as_str(),
+            budget
+        );
+    }
+    assert!(QaStage::LoginSync.stage_timeout() >= LOGIN_EVENT_TIMEOUT);
+    assert!(QaStage::SendQueue.stage_timeout() >= SEND_QUEUE_EVENT_TIMEOUT);
+    assert!(QaStage::TimelineStress.stage_timeout() < outer_budget);
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_bounded_named_stage_times_out_deterministically_with_stage_name() {
+    use crate::Duration;
+
+    let started = tokio::time::Instant::now();
+    let error = crate::orchestrator::run_bounded_named_stage(
+        "scheduled_send",
+        Duration::from_secs(180),
+        std::future::pending::<Result<(), String>>(),
+    )
+    .await
+    .expect_err("a hung stage must fail deterministically at its per-stage budget");
+
+    assert_eq!(started.elapsed(), Duration::from_secs(180));
+    assert_eq!(
+        error,
+        "scheduled_send stage timed out: exceeded 180s per-stage budget"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_bounded_named_stage_returns_ok_when_stage_finishes_within_budget() {
+    use crate::Duration;
+
+    let value = crate::orchestrator::run_bounded_named_stage(
+        "scheduled_send",
+        Duration::from_secs(180),
+        async { Ok::<_, String>(42usize) },
+    )
+    .await
+    .expect("completing stage must pass through Ok");
+    assert_eq!(value, 42);
+}

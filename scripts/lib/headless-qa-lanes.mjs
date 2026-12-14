@@ -100,9 +100,6 @@ export const SERVER_EXCLUDED_SCENARIOS = Object.freeze({
 });
 
 export const SCENARIO_TIMEOUT_MS = 600000;
-// The nightly aggregate lane runs every `COVERED_BY_ALL` stage in one
-// invocation; give it explicit headroom above a single focused scenario.
-export const AGGREGATE_TIMEOUT_MS = 1200000;
 
 export function headlessStageTimeoutMs(stage, override) {
   // Core's reply lane exceeds 90 s on slower ci-profile hosts (#2426).

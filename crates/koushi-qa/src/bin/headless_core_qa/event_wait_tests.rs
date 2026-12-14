@@ -1222,3 +1222,42 @@ async fn root_thread_unread_observes_settled_batch_value_not_transient_diff() {
 
     assert!(error.contains("timed out waiting for the root's thread unread"));
 }
+
+#[tokio::test(start_paused = true)]
+async fn wait_for_send_completed_does_not_reset_deadline_on_periodic_state_deltas() {
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    let key = TimelineKey::room(AccountKey("@qa:example.invalid".to_owned()), "!room:test");
+    let request_id = RequestId {
+        connection_id: koushi_protocol::ids::RuntimeConnectionId(1),
+        sequence: 99,
+    };
+
+    let ticker = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(10));
+        loop {
+            interval.tick().await;
+            control.send_event(crate::contracts::qa_state_delta_event());
+        }
+    });
+
+    let started = tokio::time::Instant::now();
+    let stall_reason = std::cell::RefCell::new(None);
+    let error = crate::event_wait::wait_for_send_completed_with_stall(
+        &mut conn,
+        request_id,
+        &key,
+        "bounded send completed",
+        |reason| *stall_reason.borrow_mut() = Some(reason.to_owned()),
+    )
+    .await
+    .expect_err("periodic StateDelta events must not extend wait_for_send_completed");
+    let elapsed = started.elapsed();
+    ticker.abort();
+
+    assert_eq!(elapsed, EVENT_TIMEOUT);
+    assert_eq!(stall_reason.into_inner().as_deref(), Some("timeout"));
+    assert!(
+        error.contains("timed out waiting for SendCompleted"),
+        "{error}"
+    );
+}

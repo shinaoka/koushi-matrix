@@ -786,3 +786,38 @@ test("writeTimeoutQaCoordinate names the active stage and last observed token in
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("an internal per-stage timeout names the failing stage and scenario coordinate", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-qa-artifacts-stage-timeout-"));
+  const stdout = [
+    "qa_stage_start stage=login_sync",
+    "qa_stage_timing stage=login_sync elapsed_ms=3100",
+    "qa_stage_start stage=scheduled_send",
+    "scheduled_create=ok",
+    "scheduled_reschedule=ok",
+    "scheduled_cancel=ok"
+  ].join("\n");
+  const stderr =
+    "Headless core QA failed: scheduled_send stage timed out: exceeded 180s per-stage budget\n";
+  try {
+    const coordinate = writeFailedQaCoordinate({
+      directory,
+      label: "core-core",
+      scenario: "all",
+      stdout,
+      stderr,
+      validate: validatePrivateData
+    });
+    assert.equal(
+      coordinate,
+      "Headless core QA failed: scheduled_send stage timed out: " +
+        "scenario=scheduled_send expected=scheduled_fire=ok observed=scheduled_cancel=ok"
+    );
+    assert.equal(
+      readFileSync(join(directory, "core-core-stderr.log"), "utf8"),
+      `error_class=unknown lane=aggregate stage=scheduled_send_stage_timed_out\n${coordinate}\n`
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

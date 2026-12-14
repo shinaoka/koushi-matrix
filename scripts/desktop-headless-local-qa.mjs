@@ -514,12 +514,6 @@ function runCoreHeadlessQa({
     }
   );
   const coreElapsedMs = Date.now() - coreStartedAt;
-  const validateCoreOutput = (output) =>
-    assertQaOutputIsPrivate("headless core QA", output, [
-      ["passwordA", passwordA],
-      ["passwordB", passwordB],
-      ["passwordC", passwordC]
-    ]);
   const timedOut = result.error?.code === "ETIMEDOUT";
   const failed = !timedOut && result.status !== 0;
   emitStageTimingSummary({
@@ -529,7 +523,12 @@ function runCoreHeadlessQa({
     totalElapsedMs: coreElapsedMs,
     timedOut,
     failed,
-    validate: validateCoreOutput
+    validate: (output) =>
+      assertQaOutputIsPrivate("headless core QA", output, [
+        ["passwordA", passwordA],
+        ["passwordB", passwordB],
+        ["passwordC", passwordC]
+      ])
   });
   let failedCoordinate;
   try {
@@ -540,7 +539,12 @@ function runCoreHeadlessQa({
       stderr: result.stderr,
       status: result.status,
       timedOut,
-      validate: validateCoreOutput
+      validate: (output) =>
+        assertQaOutputIsPrivate("headless core QA", output, [
+          ["passwordA", passwordA],
+          ["passwordB", passwordB],
+          ["passwordC", passwordC]
+        ])
     });
   } catch (error) {
     if (error instanceof QaRunFailure && error.reason === "timeout") {
@@ -553,7 +557,12 @@ function runCoreHeadlessQa({
         scenario,
         lane: scenario === "all" ? "aggregate" : scenario,
         stdout: result.stdout,
-        validate: validateCoreOutput
+        validate: (output) =>
+          assertQaOutputIsPrivate("headless core QA", output, [
+            ["passwordA", passwordA],
+            ["passwordB", passwordB],
+            ["passwordC", passwordC]
+          ])
       });
     } else if (error instanceof QaRunFailure && error.reason === "failed") {
       // #2274 / #2336: a non-zero exit used to leave no artifact, so the lane
@@ -569,7 +578,12 @@ function runCoreHeadlessQa({
           lane: scenario === "all" ? "aggregate" : scenario,
           stdout: result.stdout,
           stderr: result.stderr,
-          validate: validateCoreOutput
+          validate: (output) =>
+            assertQaOutputIsPrivate("headless core QA", output, [
+              ["passwordA", passwordA],
+              ["passwordB", passwordB],
+              ["passwordC", passwordC]
+            ])
         });
     }
     throw qaRunFailure(

@@ -208,7 +208,7 @@ jobs:
         env:
           CARGO_BUILD_JOBS: 8
         # Match each cargo run separately so feature unification cannot trigger
-        # a rebuild inside the aggregate QA-stage budget. External and vendored
+        # a rebuild inside either 600 s QA-stage budget. External and vendored
         # SDK artifacts are restored from the `prepare` job's caches, so this
         # compiles only the workspace crates.
         run: |
@@ -218,7 +218,7 @@ jobs:
         run: |
           node scripts/desktop-headless-local-qa.mjs --run \
             --server=${{ matrix.server }} --core --scenario=all \
-            --cargo-profile=ci --timeout-ms=1200000
+            --cargo-profile=ci --timeout-ms=600000
       - name: Record the passing run on its open issue
         if: success() && github.ref == 'refs/heads/main'
         # Bookkeeping, not the gate: a transient `gh` failure must not fail the lane.
@@ -292,7 +292,7 @@ jobs:
 
           ${bullets}
           - Run: ${RUN_URL}
-          - Command: \`node scripts/desktop-headless-local-qa.mjs --run --server=${SERVER} --core --scenario=all --cargo-profile=ci --timeout-ms=1200000\`
+          - Command: \`node scripts/desktop-headless-local-qa.mjs --run --server=${SERVER} --core --scenario=all --cargo-profile=ci --timeout-ms=600000\`
           - Validated QA logs are attached to the run as \`nightly-aggregate-qa-${SERVER}-logs\`.
 
           Filed automatically by \`.github/workflows/nightly-qa.yml\`.
