@@ -424,6 +424,40 @@ fn scheduled_message_content_follows_the_composer_math_mode() {
     );
 }
 
+/// #2473: a scheduled send with a mention chip must produce the same
+/// `formatted_body` and `m.mentions` as the immediate send path for the same
+/// composer document.
+#[test]
+fn scheduled_message_content_matches_immediate_send_for_mention_document() {
+    let document = koushi_state::ComposerDocument::new(vec![
+        koushi_state::ComposerInline::Text {
+            text: "Hello ".to_owned(),
+        },
+        koushi_state::ComposerInline::Mention {
+            target: koushi_state::MentionTarget::User {
+                user_id: "@member1:example.invalid".to_owned(),
+                display_label: "Member One".to_owned(),
+            },
+            display_label: "Member One".to_owned(),
+        },
+        koushi_state::ComposerInline::Text {
+            text: "!".to_owned(),
+        },
+    ]);
+    let formatting_options = koushi_state::ComposerFormattingOptions::default();
+    let immediate = crate::timeline::composer::build_room_message_content_from_composer_document(
+        document.clone(),
+    )
+    .expect("immediate content should build");
+    let scheduled =
+        build_scheduled_message_content(&document.plain_body(), None, formatting_options)
+            .expect("scheduled content should build");
+
+    let immediate_json = serde_json::to_value(immediate).expect("immediate content JSON");
+    let scheduled_json = serde_json::to_value(scheduled).expect("scheduled content JSON");
+    assert_eq!(scheduled_json, immediate_json);
+}
+
 /// #1348: the delayed event the homeserver stores must carry the formatting the
 /// scheduling command was admitted under, not the builder's default.
 #[tokio::test]
