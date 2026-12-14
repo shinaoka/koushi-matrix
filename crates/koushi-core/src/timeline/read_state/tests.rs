@@ -3970,6 +3970,115 @@ async fn unchanged_authoritative_observations_keep_the_pending_backoff() {
     );
 }
 
+#[test]
+fn newest_public_receipt_event_id_prefers_timeline_rank_then_timestamp() {
+    use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, event_id, events::receipt::Receipt};
+
+    let event_a = event_id!("$event-a:example.test").to_owned();
+    let event_b = event_id!("$event-b:example.test").to_owned();
+    let unindexed = event_id!("$event-offscreen:example.test").to_owned();
+    let receipt_ts = |ms: u32| Receipt::new(MilliSecondsSinceUnixEpoch(ms.into()));
+
+    let position_index = TimelinePositionIndex {
+        generation: 7_u128 << 64,
+        ranks: HashMap::from([(event_a.to_string(), 1), (event_b.to_string(), 2)]),
+        newest_readable_event_id: Some(event_b.to_string()),
+        resident_item_struct_bytes: 0,
+        resident_item_text_bytes: 0,
+    };
+
+    // Empty and single-receipt cases.
+    assert_eq!(
+        super::newest_public_receipt_event_id(&position_index, None, None),
+        None
+    );
+    assert_eq!(
+        super::newest_public_receipt_event_id(
+            &position_index,
+            Some((event_a.clone(), receipt_ts(100))),
+            None,
+        ),
+        Some(event_a.to_string())
+    );
+    assert_eq!(
+        super::newest_public_receipt_event_id(
+            &position_index,
+            None,
+            Some((event_b.clone(), receipt_ts(100))),
+        ),
+        Some(event_b.to_string())
+    );
+
+    // Rank branch (both receipts indexed in the same generation): timeline rank
+    // wins even when the lower-ranked receipt carries a newer timestamp.
+    assert_eq!(
+        super::newest_public_receipt_event_id(
+            &position_index,
+            Some((event_a.clone(), receipt_ts(9_000))),
+            Some((event_b.clone(), receipt_ts(1_000))),
+        ),
+        Some(event_b.to_string()),
+        "higher-ranked main receipt must beat higher-timestamp unthreaded receipt"
+    );
+    assert_eq!(
+        super::newest_public_receipt_event_id(
+            &position_index,
+            Some((event_b.clone(), receipt_ts(1_000))),
+            Some((event_a.clone(), receipt_ts(9_000))),
+        ),
+        Some(event_b.to_string()),
+        "higher-ranked unthreaded receipt must beat higher-timestamp main receipt"
+    );
+    assert_eq!(
+        super::newest_public_receipt_event_id(
+            &position_index,
+            Some((event_a.clone(), receipt_ts(1_000))),
+            Some((event_a.clone(), receipt_ts(9_000))),
+        ),
+        Some(event_a.to_string()),
+        "equal rank breaks ties in favor of unthreaded receipt"
+    );
+
+    // Timestamp fallback branch (at least one receipt absent from position index):
+    // newer timestamp wins, with equal timestamps favoring unthreaded.
+    assert_eq!(
+        super::newest_public_receipt_event_id(
+            &position_index,
+            Some((event_b.clone(), receipt_ts(1_000))),
+            Some((unindexed.clone(), receipt_ts(2_000))),
+        ),
+        Some(unindexed.to_string()),
+        "when one receipt is unindexed, newer main timestamp must win"
+    );
+    assert_eq!(
+        super::newest_public_receipt_event_id(
+            &position_index,
+            Some((unindexed.clone(), receipt_ts(2_000))),
+            Some((event_b.clone(), receipt_ts(1_000))),
+        ),
+        Some(unindexed.to_string()),
+        "when one receipt is unindexed, newer unthreaded timestamp must win"
+    );
+    assert_eq!(
+        super::newest_public_receipt_event_id(
+            &position_index,
+            Some((event_a.clone(), receipt_ts(2_000))),
+            Some((unindexed.clone(), receipt_ts(2_000))),
+        ),
+        Some(event_a.to_string()),
+        "equal timestamps break ties in favor of unthreaded receipt"
+    );
+    assert_eq!(
+        super::newest_public_receipt_event_id(
+            &position_index,
+            Some((unindexed.clone(), Receipt::default())),
+            Some((event_a.clone(), receipt_ts(1_000))),
+        ),
+        Some(event_a.to_string()),
+        "present main timestamp must beat missing unthreaded timestamp"
+    );
+}
+
 #[tokio::test]
 async fn private_read_receipt_does_not_confirm_public_unthreaded_read_state() {
     use koushi_state::SessionInfo;
@@ -3990,18 +4099,27 @@ async fn private_read_receipt_does_not_confirm_public_unthreaded_read_state() {
     let bob = user_id!("@bob:example.test");
     let room_id = room_id!("!private-vs-public-rr:example.test");
     let msg1 = event_id!("$msg1:example.test");
+    let msg2 = event_id!("$msg2:example.test");
     let factory = EventFactory::new().room(room_id);
     let room = server.sync_joined_room(&client, room_id).await;
     server
         .sync_room(
             &client,
-            JoinedRoomBuilder::new(room_id).add_timeline_event(
-                factory
-                    .text_msg("Synthetic message")
-                    .event_id(msg1)
-                    .sender(bob)
-                    .into_raw_sync(),
-            ),
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(
+                    factory
+                        .text_msg("Synthetic message 1")
+                        .event_id(msg1)
+                        .sender(bob)
+                        .into_raw_sync(),
+                )
+                .add_timeline_event(
+                    factory
+                        .text_msg("Synthetic message 2")
+                        .event_id(msg2)
+                        .sender(bob)
+                        .into_raw_sync(),
+                ),
         )
         .await;
 
@@ -4040,7 +4158,7 @@ async fn private_read_receipt_does_not_confirm_public_unthreaded_read_state() {
         .generation;
     let actor = crate::timeline::actor::TimelineActor::spawn_unclaimed(
         key.clone(),
-        timeline,
+        timeline.clone(),
         session,
         fake_rid(42_001),
         true,
@@ -4094,6 +4212,11 @@ async fn private_read_receipt_does_not_confirm_public_unthreaded_read_state() {
     .await
     .expect("startup authoritative read state observations");
 
+    // Subscribe before syncing the private receipt so we observe the exact SDK
+    // stream event that wakes TimelineActor::handle_own_read_receipt_changed.
+    let mut own_receipt_changes =
+        Box::pin(timeline.subscribe_own_user_read_receipts_changed().await);
+
     // Sync a PRIVATE read receipt (m.read.private, as sent by SetFullyRead) for own_user_id.
     server
         .sync_room(
@@ -4112,30 +4235,57 @@ async fn private_read_receipt_does_not_confirm_public_unthreaded_read_state() {
         )
         .await;
 
-    // Give the actor time to process the private receipt and confirm it NEVER
-    // publishes `PublicUnthreaded` with `Some(msg1)`.
-    let private_poll = tokio::time::timeout(Duration::from_millis(300), async {
-        while let Some(msg) = manager_rx.recv().await {
-            if let TimelineMessage::AuthoritativeReadStateObserved {
-                read_key,
-                event_id: Some(observed_event_id),
-                ..
-            } = msg
-                && read_key == expected_public_key
-            {
-                return Some(observed_event_id);
-            }
-        }
-        None
-    })
-    .await;
-    assert!(
-        private_poll.is_err(),
-        "a private read receipt (m.read.private) must never confirm PublicUnthreaded: observed={private_poll:?}"
+    tokio::time::timeout(Duration::from_secs(5), own_receipt_changes.next())
+        .await
+        .expect("SDK timeline must notice synced private read receipt")
+        .expect("own read receipt change stream must stay open");
+    assert_eq!(
+        timeline
+            .latest_user_read_receipt_timeline_event_id(&own_user_id)
+            .await
+            .as_deref(),
+        Some(msg1),
+        "SDK timeline must expose the synced private receipt as latest_user_read_receipt_timeline_event_id"
     );
 
-    // Now sync a PUBLIC read receipt (m.read) for own_user_id and verify it DOES
-    // confirm PublicUnthreaded.
+    // Drive OwnReadReceiptChanged directly and wait on a FIFO actor mailbox
+    // barrier so handle_own_read_receipt_changed has definitely completed while
+    // only the private receipt is present.
+    assert!(
+        actor
+            .send(super::super::actor::TimelineActorMessage::OwnReadReceiptChanged)
+            .await
+    );
+    let (barrier_tx, barrier_rx) = oneshot::channel();
+    assert!(
+        actor
+            .send(super::super::actor::TimelineActorMessage::ShowsEvent {
+                event_id: msg1.to_string(),
+                response: barrier_tx,
+            })
+            .await
+    );
+    tokio::time::timeout(Duration::from_secs(5), barrier_rx)
+        .await
+        .expect("actor mailbox barrier after private read receipt")
+        .expect("actor must answer mailbox barrier");
+
+    while let Ok(msg) = manager_rx.try_recv() {
+        if let TimelineMessage::AuthoritativeReadStateObserved {
+            read_key,
+            event_id: Some(observed_event_id),
+            ..
+        } = msg
+            && read_key == expected_public_key
+        {
+            panic!(
+                "a private read receipt (m.read.private) must never confirm PublicUnthreaded: observed={observed_event_id}"
+            );
+        }
+    }
+
+    // Now sync a PUBLIC read receipt (m.read) for a distinct event (msg2) and
+    // verify the first non-None PublicUnthreaded confirmation is msg2, never msg1.
     server
         .sync_room(
             &client,
@@ -4143,7 +4293,7 @@ async fn private_read_receipt_does_not_confirm_public_unthreaded_read_state() {
                 factory
                     .read_receipts()
                     .add(
-                        msg1,
+                        msg2,
                         &own_user_id,
                         ReceiptType::Read,
                         ReceiptThread::Unthreaded,
@@ -4169,7 +4319,7 @@ async fn private_read_receipt_does_not_confirm_public_unthreaded_read_state() {
     })
     .await
     .expect("public read receipt must confirm PublicUnthreaded");
-    assert_eq!(observed_public, msg1.as_str());
+    assert_eq!(observed_public, msg2.as_str());
 
     actor.stop().await;
     drain_actions.abort();

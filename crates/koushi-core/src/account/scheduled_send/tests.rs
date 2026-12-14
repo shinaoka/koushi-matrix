@@ -1194,7 +1194,9 @@ async fn server_item_check_falls_back_to_per_delay_endpoint_when_bulk_listing_fa
     assert!(
         handle
             .send(AccountMessage::ConfigureTimelineShownEventsForTesting {
-                event_ids: std::collections::HashSet::from(["$sent-bulk-fail:localhost".to_owned()]),
+                event_ids: std::collections::HashSet::from(
+                    ["$sent-bulk-fail:localhost".to_owned()]
+                ),
             })
             .await
     );

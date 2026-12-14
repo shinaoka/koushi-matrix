@@ -2447,7 +2447,7 @@ impl TimelineActor {
         .await;
     }
     async fn authoritative_public_receipt_event_id(&self) -> Option<String> {
-        use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType};
+        use matrix_sdk::ruma::events::receipt::ReceiptType;
 
         let own_user_id = self.own_user_id.as_deref()?;
         let room_id = matrix_sdk::ruma::RoomId::parse(self.key.room_id()).ok()?;

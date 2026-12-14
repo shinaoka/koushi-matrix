@@ -337,28 +337,32 @@ impl AccountActor {
         };
         use matrix_sdk::ruma::api::client::delayed_events::get_all_delayed_events;
 
-        let response = session
+        let bulk_response = session
             .client()
             .send(get_all_delayed_events::msc4140::Request::new())
             .await
-            .ok()?;
-        let listing = if response
-            .delayed_events
-            .iter()
-            .any(|event| event.delay_id == delay_id)
-        {
-            classify_delayed_event(&response.delayed_events, delay_id)
-        } else {
-            // Tuwunel 2.0.0 drops finalised records from the bulk listing and
-            // retains them only on the per-delay endpoint. Fall back to the
-            // per-delay lookup when absent; 404 or unreadable responses still
-            // defer instead of retiring.
-            let single = session
-                .client()
-                .send(GetSingleDelayedEventRequest::new(delay_id.to_owned()))
-                .await
-                .ok()?;
-            classify_single_delayed_event(&single.delayed_event, delay_id)
+            .ok();
+        let listing = match bulk_response {
+            Some(response)
+                if response
+                    .delayed_events
+                    .iter()
+                    .any(|event| event.delay_id == delay_id) =>
+            {
+                classify_delayed_event(&response.delayed_events, delay_id)
+            }
+            _ => {
+                // Tuwunel 2.0.0 drops finalised records from the bulk listing and
+                // retains them only on the per-delay endpoint. Fall back to the
+                // per-delay lookup when absent or when the bulk listing fails;
+                // 404 or unreadable responses still defer instead of retiring.
+                let single = session
+                    .client()
+                    .send(GetSingleDelayedEventRequest::new(delay_id.to_owned()))
+                    .await
+                    .ok()?;
+                classify_single_delayed_event(&single.delayed_event, delay_id)
+            }
         };
         let event_visible = match &listing {
             DelayedEventListing::Sent { room_id, event_id } => {
