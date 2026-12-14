@@ -1705,15 +1705,15 @@ export function checkCoreRuntimeTimestampActivityProjection() {
   return failures;
 }
 
-export function checkCoreRuntimeExecutorBlockingPort() {
+export function checkCoreRuntimeExecutorBlockingPort({ srcRoot = path.join(repositoryRoot, "crates/koushi-core/src") } = {}) {
   const rule = "core.runtime.executor_blocking_port";
-  const source = coreSource("executor.rs");
+  const source = fs.readFileSync(path.join(srcRoot, "executor.rs"), "utf8");
   const failures = [];
   for (const marker of ["pub fn spawn_blocking", "tokio::task::spawn_blocking"]) if (!source.includes(marker)) failures.push(sourceContractFailure(rule, `executor blocking port lacks ${marker}`));
-  const root = path.join(repositoryRoot, "crates/koushi-core/src");
-  const testOnly = /(?:^|\/)(?:tests(?:\/|\.rs$)|test_support(?:\/|\.rs$)|[a-z0-9_]+_(?:tests|test_support)\.rs$)/u;
-  for (const file of rustFilesUnder(root)) {
-    const relative = path.relative(root, file).split(path.sep).join("/");
+  // External test files follow the same naming convention as the timeline guards.
+  const testOnly = /(?:^|\/)(?:tests|test_support|[a-z0-9_]+_(?:tests|test_support))(?:\.rs$|\/)/u;
+  for (const file of rustFilesUnder(srcRoot)) {
+    const relative = path.relative(srcRoot, file).split(path.sep).join("/");
     if (relative === "executor.rs" || testOnly.test(relative)) continue;
     const raw = fs.readFileSync(file, "utf8");
     if (raw.includes("tokio::task::spawn_blocking") && productionOnly(raw, relative).includes("tokio::task::spawn_blocking")) {
