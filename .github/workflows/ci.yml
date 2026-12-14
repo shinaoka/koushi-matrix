@@ -463,11 +463,15 @@ jobs:
           grep -Eq '^test result: ok\. ([1-9][0-9]+) passed' "$RUNNER_TEMP/notification-tests.log"
       # #2466: exercise the macOS-only 15-minute WebKit memory cache scheduler,
       # fake-clock/fake-sampler diagnostics, and export snapshot tests for real.
+      # Guard each filter separately so a rename in either module cannot pass
+      # vacuously behind the other filter's test count.
       - name: macOS WebKit memory cache tests
         shell: bash
         run: |
-          cargo test --profile ci -p koushi-desktop --lib --locked -- webkit_memory_cache:: commands::diagnostics::snapshot_tests:: 2>&1 | tee "$RUNNER_TEMP/webkit-memory-cache-tests.log"
+          cargo test --profile ci -p koushi-desktop --lib --locked -- webkit_memory_cache:: 2>&1 | tee "$RUNNER_TEMP/webkit-memory-cache-tests.log"
           grep -Eq '^test result: ok\. ([1-9][0-9]+) passed' "$RUNNER_TEMP/webkit-memory-cache-tests.log"
+          cargo test --profile ci -p koushi-desktop --lib --locked -- commands::diagnostics::snapshot_tests:: 2>&1 | tee "$RUNNER_TEMP/diagnostics-snapshot-tests.log"
+          grep -Eq '^test result: ok\. ([1-9][0-9]*) passed' "$RUNNER_TEMP/diagnostics-snapshot-tests.log"
 
   core-invites:
     # Prove invitation projection through the sole Simplified Sliding Sync
