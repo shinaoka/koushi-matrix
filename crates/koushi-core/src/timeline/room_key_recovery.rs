@@ -231,7 +231,7 @@ pub(super) struct KeyRequestUiState {
 #[derive(Clone)]
 pub(super) struct PendingDecryptRetry {
     pub(super) event_id: String,
-    operation: u64,
+    pub(super) operation: u64,
     attempt: u8,
     actor_generation: u64,
     started_at: executor::Instant,
@@ -850,13 +850,11 @@ impl TimelineActor {
                     self.settle_decrypt_retry(operation, DecryptRetrySettledResult::Timeout);
                 }
             }
-            return;
-        }
-        // The operation's active retry-wait window was superseded by a distinct
-        // event while its outbound network request ran independently. Surface a
-        // real send failure unless the event has already reached a terminal
-        // stage (e.g. recovered via diff or withheld via to-device).
-        if outcome == DecryptRetryNetworkOutcome::Failed {
+        } else if outcome == DecryptRetryNetworkOutcome::Failed {
+            // The operation's active retry-wait window was superseded by a distinct
+            // event while its outbound network request ran independently. Surface a
+            // real send failure unless the event has already reached a terminal
+            // stage (e.g. recovered via diff or withheld via to-device).
             let should_fail = self.key_request_states.get(&event_id).is_some_and(|state| {
                 !matches!(
                     state.stage,
@@ -875,6 +873,10 @@ impl TimelineActor {
                     self.emit_timeline_failure(request_id, TimelineFailureKind::Sdk);
                 }
             }
+        }
+        #[cfg(test)]
+        if let Some(tx) = &self.test_decrypt_retry_network_finished_tx {
+            let _ = tx.send((event_id, operation, outcome));
         }
     }
     pub(super) async fn handle_request_late_decryption(

@@ -473,6 +473,20 @@ pub(super) enum TimelineActorMessage {
         acknowledged: oneshot::Sender<()>,
     },
     #[cfg(test)]
+    TestDecryptRetryOperation {
+        event_id: String,
+        response: oneshot::Sender<Option<u64>>,
+    },
+    #[cfg(test)]
+    TestObserveDecryptRetryNetworkFinished {
+        tx: mpsc::UnboundedSender<(
+            String,
+            u64,
+            super::room_key_recovery::DecryptRetryNetworkOutcome,
+        )>,
+        acknowledged: oneshot::Sender<()>,
+    },
+    #[cfg(test)]
     Barrier(oneshot::Sender<()>),
 }
 
@@ -1177,6 +1191,14 @@ pub(super) struct TimelineActor {
     /// the previous event's in-flight outbound key request.
     pub(super) decrypt_retry_network_tasks:
         std::collections::BTreeMap<String, (u64, executor::JoinHandle<()>)>,
+    #[cfg(test)]
+    pub(super) test_decrypt_retry_network_finished_tx: Option<
+        mpsc::UnboundedSender<(
+            String,
+            u64,
+            super::room_key_recovery::DecryptRetryNetworkOutcome,
+        )>,
+    >,
     pub(super) decrypt_retry_timeout_task: Option<executor::JoinHandle<()>>,
     /// Standard-only room-key recovery operations (issue #478), keyed by the
     /// Megolm session id internally (never exported).
@@ -2646,6 +2668,8 @@ impl TimelineActor {
             foreground_gap_demand_active: false,
             decrypt_retry: DecryptRetryController::default(),
             decrypt_retry_network_tasks: Default::default(),
+            #[cfg(test)]
+            test_decrypt_retry_network_finished_tx: None,
             decrypt_retry_timeout_task: None,
             room_key_recovery: Default::default(),
             next_session_alias: 0,
@@ -3712,6 +3736,26 @@ impl TimelineActor {
                 acknowledged,
             } => {
                 self.test_gap_repair_completion_pause = Some(pause);
+                let _ = acknowledged.send(());
+            }
+            #[cfg(test)]
+            TimelineActorMessage::TestDecryptRetryOperation { event_id, response } => {
+                let op = self
+                    .decrypt_retry_network_tasks
+                    .get(&event_id)
+                    .map(|(op, _)| *op)
+                    .or_else(|| {
+                        self.decrypt_retry
+                            .pending
+                            .as_ref()
+                            .filter(|pending| pending.event_id == event_id)
+                            .map(|pending| pending.operation)
+                    });
+                let _ = response.send(op);
+            }
+            #[cfg(test)]
+            TimelineActorMessage::TestObserveDecryptRetryNetworkFinished { tx, acknowledged } => {
+                self.test_decrypt_retry_network_finished_tx = Some(tx);
                 let _ = acknowledged.send(());
             }
             #[cfg(test)]

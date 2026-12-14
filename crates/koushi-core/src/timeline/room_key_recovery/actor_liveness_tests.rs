@@ -43,6 +43,7 @@ use super::super::{
     relay::koushi_timeline_builder,
     test_support::{fake_rid, live_tail_test_manager},
 };
+use super::DecryptRetryNetworkOutcome;
 use crate::executor;
 use crate::link_preview::LinkPreviewContext;
 
@@ -350,6 +351,44 @@ impl RequestRoomKeyFixture {
         self.actor.as_ref().expect("actor still running")
     }
 
+    async fn decrypt_retry_operation(&self, event_id: &str) -> Option<u64> {
+        let (response, answer) = oneshot::channel();
+        assert!(
+            self.actor()
+                .send(TimelineActorMessage::TestDecryptRetryOperation {
+                    event_id: event_id.to_owned(),
+                    response,
+                })
+                .await
+        );
+        tokio::time::timeout(LIVENESS, answer)
+            .await
+            .expect("actor must report decrypt-retry operation")
+            .unwrap()
+    }
+
+    async fn observe_decrypt_retry_network_finished(
+        &self,
+    ) -> mpsc::UnboundedReceiver<(String, u64, DecryptRetryNetworkOutcome)> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (acknowledged, ready) = oneshot::channel();
+        assert!(
+            self.actor()
+                .send(
+                    TimelineActorMessage::TestObserveDecryptRetryNetworkFinished {
+                        tx,
+                        acknowledged,
+                    }
+                )
+                .await
+        );
+        tokio::time::timeout(LIVENESS, ready)
+            .await
+            .expect("actor must install decrypt-retry network finish observer")
+            .unwrap();
+        rx
+    }
+
     async fn stop(mut self) {
         if let Some(actor) = self.actor.take() {
             actor.stop().await;
@@ -383,6 +422,7 @@ fn is_pending_update(event: &CoreEvent) -> bool {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn held_request_room_key_publishes_pending_items_and_diffs() {
+    let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
     let mut fixture = RequestRoomKeyFixture::new().await;
     let mut held = HeldHttp::response(
         &fixture.server,
@@ -471,6 +511,7 @@ async fn held_request_room_key_publishes_pending_items_and_diffs() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn held_request_room_key_http_failure_settles_with_sdk_error_and_send_failed() {
+    let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
     let mut fixture = RequestRoomKeyFixture::new().await;
     let mut held = HeldHttp::response(
         &fixture.server,
@@ -523,6 +564,7 @@ async fn held_request_room_key_http_failure_settles_with_sdk_error_and_send_fail
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn held_request_room_key_withheld_settles_early_and_ignores_late_failure() {
+    let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
     let mut fixture = RequestRoomKeyFixture::new().await;
     let mut held = HeldHttp::response(
         &fixture.server,
@@ -606,6 +648,7 @@ async fn held_request_room_key_withheld_settles_early_and_ignores_late_failure()
 async fn back_to_back_request_room_key_for_distinct_events_completes_both_outbound_sends() {
     let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
     let mut fixture = RequestRoomKeyFixture::with_two_utd_events().await;
+    let mut finished_rx = fixture.observe_decrypt_retry_network_finished().await;
     let cursor = koushi_diagnostics::test_support::detail_cursor();
     let mut entered = HeldHttp::sequence(
         &fixture.server,
@@ -634,6 +677,10 @@ async fn back_to_back_request_room_key_for_distinct_events_completes_both_outbou
         .await
         .expect("first SDK request must reach HTTP")
         .unwrap();
+    let first_op = fixture
+        .decrypt_retry_operation(UTD_EVENT_ID)
+        .await
+        .expect("first RequestRoomKey operation must be tracked by the actor");
 
     // A second RequestRoomKey for a distinct UTD event supersedes only the
     // retry wait/timer of the first event; it must not abort the first event's
@@ -673,75 +720,90 @@ async fn back_to_back_request_room_key_for_distinct_events_completes_both_outbou
         .await
         .expect("second SDK request must reach HTTP")
         .unwrap();
+    let second_op = fixture
+        .decrypt_retry_operation(UTD_EVENT_ID_2)
+        .await
+        .expect("second RequestRoomKey operation must be tracked by the actor");
+    assert_ne!(
+        first_op, second_op,
+        "distinct events must run distinct decrypt-retry operations"
+    );
 
-    let superseded_op = koushi_diagnostics::test_support::detail_records_since(cursor)
+    let saw_first_superseded = koushi_diagnostics::test_support::detail_records_since(cursor)
         .into_iter()
-        .find_map(|record| {
-            if record.event.source != "core.decrypt_retry" || record.event.stage != "settled" {
-                return None;
-            }
-            let is_superseded = record.event.fields.iter().any(|field| {
-                field.key == "result" && field.value == DiagnosticValue::Token("superseded")
-            });
-            if !is_superseded {
-                return None;
-            }
-            record.event.fields.iter().find_map(|field| {
-                if field.key == "operation" {
-                    match field.value {
-                        DiagnosticValue::Correlation(op) => Some(op),
-                        _ => None,
-                    }
-                } else {
-                    None
-                }
-            })
-        })
-        .expect("supersede must record settled(superseded) for the first operation");
+        .any(|record| {
+            record.event.source == "core.decrypt_retry"
+                && record.event.stage == "settled"
+                && record.event.fields.iter().any(|field| {
+                    field.key == "operation"
+                        && field.value == DiagnosticValue::Correlation(first_op)
+                })
+                && record.event.fields.iter().any(|field| {
+                    field.key == "result" && field.value == DiagnosticValue::Token("superseded")
+                })
+        });
+    assert!(
+        saw_first_superseded,
+        "supersede must record settled(superseded) for UTD_EVENT_ID operation {first_op}"
+    );
 
     // Once the delayed first HTTP response completes, the superseded first
     // operation must STILL complete its outbound device request (was not
     // aborted) alongside the second operation.
+    let mut first_finished = false;
+    let mut second_finished = false;
     tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let sent_ops: std::collections::BTreeSet<u64> =
-                koushi_diagnostics::test_support::detail_records_since(cursor)
-                    .into_iter()
-                    .filter(|record| {
-                        record.event.source == "core.decrypt_retry"
-                            && record.event.stage == "device_request"
-                            && record.event.fields.iter().any(|field| {
-                                field.key == "result"
-                                    && field.value == DiagnosticValue::Token("sent")
-                            })
-                    })
-                    .filter_map(|record| {
-                        record.event.fields.iter().find_map(|field| {
-                            if field.key == "operation" {
-                                match field.value {
-                                    DiagnosticValue::Correlation(op) => Some(op),
-                                    _ => None,
-                                }
-                            } else {
-                                None
-                            }
-                        })
-                    })
-                    .collect();
-            if sent_ops.contains(&superseded_op) && sent_ops.len() >= 2 {
-                break;
+        while !(first_finished && second_finished) {
+            let (event_id, op, outcome) = finished_rx
+                .recv()
+                .await
+                .expect("decrypt-retry finish observer open");
+            if event_id == UTD_EVENT_ID && op == first_op {
+                assert_eq!(outcome, DecryptRetryNetworkOutcome::ReadyForTimeout);
+                first_finished = true;
+            } else if event_id == UTD_EVENT_ID_2 && op == second_op {
+                assert_eq!(outcome, DecryptRetryNetworkOutcome::ReadyForTimeout);
+                second_finished = true;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .expect("both distinct RequestRoomKey outbound sends must complete without aborting the first");
+
+    let sent_ops: std::collections::BTreeSet<u64> =
+        koushi_diagnostics::test_support::detail_records_since(cursor)
+            .into_iter()
+            .filter(|record| {
+                record.event.source == "core.decrypt_retry"
+                    && record.event.stage == "device_request"
+                    && record.event.fields.iter().any(|field| {
+                        field.key == "result" && field.value == DiagnosticValue::Token("sent")
+                    })
+            })
+            .filter_map(|record| {
+                record.event.fields.iter().find_map(|field| {
+                    if field.key == "operation" {
+                        match field.value {
+                            DiagnosticValue::Correlation(op) => Some(op),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect();
+    assert!(
+        sent_ops.contains(&first_op) && sent_ops.contains(&second_op),
+        "expected device_request(sent) for both first_op={first_op} and second_op={second_op}, got {sent_ops:?}"
+    );
 
     fixture.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn superseded_request_room_key_http_failure_still_reports_send_failed() {
+    let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
     let mut fixture = RequestRoomKeyFixture::with_two_utd_events().await;
     let mut entered = HeldHttp::sequence(
         &fixture.server,
@@ -834,6 +896,261 @@ async fn superseded_request_room_key_http_failure_still_reports_send_failed() {
     })
     .await
     .expect("superseded RequestRoomKey HTTP failure must still report SendFailed and Sdk failure");
+
+    fixture.stop().await;
+}
+
+struct ReleaseOnDrop(Arc<(Mutex<bool>, Condvar)>);
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        let (lock, wake) = &*self.0;
+        *lock.lock().unwrap() = true;
+        wake.notify_all();
+    }
+}
+
+fn room_key_request_session_id(request: &wiremock::Request) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_slice(&request.body).ok()?;
+    let messages = body.get("messages")?.as_object()?;
+    for devices in messages.values() {
+        let Some(devices) = devices.as_object() else {
+            continue;
+        };
+        for content in devices.values() {
+            if content.get("action").and_then(serde_json::Value::as_str) == Some("request")
+                && let Some(session_id) = content
+                    .get("body")
+                    .and_then(|body| body.get("session_id"))
+                    .and_then(serde_json::Value::as_str)
+            {
+                return Some(session_id.to_owned());
+            }
+        }
+    }
+    None
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn same_event_rerequest_aborts_held_outbound_send_and_completes_replacement() {
+    let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
+    let mut fixture = RequestRoomKeyFixture::with_two_utd_events().await;
+    let mut finished_rx = fixture.observe_decrypt_retry_network_finished().await;
+    let cursor = koushi_diagnostics::test_support::detail_cursor();
+
+    let first_barrier = Arc::new((Mutex::new(false), Condvar::new()));
+    let waiting_first = first_barrier.clone();
+    let held_first = ReleaseOnDrop(first_barrier);
+    let (first_entered_tx, first_entered) = oneshot::channel();
+    let (replacement_entered_tx, replacement_entered) = oneshot::channel();
+    let first_entered_tx = Mutex::new(Some(first_entered_tx));
+    let replacement_entered_tx = Mutex::new(Some(replacement_entered_tx));
+    let first_event_requests = Arc::new(AtomicUsize::new(0));
+
+    Mock::given(method("PUT"))
+        .and(path_regex("/sendToDevice/m\\.room_key_request/"))
+        .respond_with(move |request: &wiremock::Request| {
+            if room_key_request_session_id(request).as_deref() == Some(UTD_SESSION_ID) {
+                if first_event_requests.fetch_add(1, Ordering::SeqCst) == 0 {
+                    if let Some(sender) = first_entered_tx.lock().unwrap().take() {
+                        let _ = sender.send(());
+                    }
+                    let (lock, wake) = &*waiting_first;
+                    let mut released = lock.lock().unwrap();
+                    while !*released {
+                        released = wake.wait(released).unwrap();
+                    }
+                } else if let Some(sender) = replacement_entered_tx.lock().unwrap().take() {
+                    let _ = sender.send(());
+                }
+            }
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({}))
+        })
+        .mount(fixture.server.server())
+        .await;
+
+    // 1. Start and hold the outbound sendToDevice PUT for UTD_EVENT_ID.
+    assert!(
+        fixture
+            .actor()
+            .send(TimelineActorMessage::RequestRoomKey {
+                request_id: Some(fake_rid(24)),
+                event_id: UTD_EVENT_ID.to_owned(),
+                origin: KeyRequestOrigin::User,
+            })
+            .await
+    );
+    tokio::time::timeout(Duration::from_secs(10), first_entered)
+        .await
+        .expect("first outbound RequestRoomKey HTTP must enter mock")
+        .unwrap();
+    let first_op = fixture
+        .decrypt_retry_operation(UTD_EVENT_ID)
+        .await
+        .expect("first operation must be active");
+
+    // 2. Move decrypt_retry.pending to a distinct event so UTD_EVENT_ID's first
+    //    outbound task stays in flight in decrypt_retry_network_tasks while a
+    //    re-request for UTD_EVENT_ID is admitted rather than coalesced.
+    assert!(
+        fixture
+            .actor()
+            .send(TimelineActorMessage::RequestRoomKey {
+                request_id: Some(fake_rid(25)),
+                event_id: UTD_EVENT_ID_2.to_owned(),
+                origin: KeyRequestOrigin::User,
+            })
+            .await
+    );
+    let mut saw_first_still_waiting = false;
+    let mut saw_other_sent = false;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !(saw_first_still_waiting && saw_other_sent) {
+            match fixture.events.recv().await.expect("event stream open") {
+                CoreEvent::Room(RoomEvent::RoomKeyRequestStateChanged {
+                    event_id,
+                    stage: RoomKeyRequestStage::StillWaiting,
+                    ..
+                }) if event_id == UTD_EVENT_ID => saw_first_still_waiting = true,
+                CoreEvent::Room(RoomEvent::RoomKeyRequestStateChanged {
+                    event_id,
+                    stage: RoomKeyRequestStage::Sent,
+                    ..
+                }) if event_id == UTD_EVENT_ID_2 => saw_other_sent = true,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("distinct RequestRoomKey must supersede pending timer");
+    assert_eq!(
+        fixture.decrypt_retry_operation(UTD_EVENT_ID).await,
+        Some(first_op),
+        "held first outbound task must still be running before same-event re-request"
+    );
+
+    // 3. Re-request the room key for the SAME event while its first sendToDevice
+    //    PUT is still held: handle_request_room_key must abort the in-flight
+    //    task and spawn a replacement send.
+    assert!(
+        fixture
+            .actor()
+            .send(TimelineActorMessage::RequestRoomKey {
+                request_id: Some(fake_rid(26)),
+                event_id: UTD_EVENT_ID.to_owned(),
+                origin: KeyRequestOrigin::User,
+            })
+            .await
+    );
+    fixture
+        .wait_for(
+            Duration::from_secs(10),
+            "same_event_replacement_sent",
+            |event| {
+                matches!(
+                    event,
+                    CoreEvent::Room(RoomEvent::RoomKeyRequestStateChanged {
+                        event_id,
+                        request_id: Some(rid),
+                        stage: RoomKeyRequestStage::Sent,
+                        ..
+                    }) if event_id == UTD_EVENT_ID && *rid == fake_rid(26)
+                )
+            },
+        )
+        .await;
+    let replacement_op = fixture
+        .decrypt_retry_operation(UTD_EVENT_ID)
+        .await
+        .expect("replacement operation must be active");
+    assert_ne!(
+        replacement_op, first_op,
+        "same-event re-request must replace the aborted operation"
+    );
+
+    // 4. Release the held first HTTP handler and assert the replacement send
+    //    actually goes out over HTTP and completes cleanly.
+    drop(held_first);
+    tokio::time::timeout(Duration::from_secs(10), replacement_entered)
+        .await
+        .expect("replacement sendToDevice m.room_key_request must go out over HTTP")
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let (event_id, op, outcome) = finished_rx
+                .recv()
+                .await
+                .expect("decrypt-retry finish observer open");
+            assert_ne!(
+                op, first_op,
+                "aborted first operation {first_op} must not report network completion"
+            );
+            if event_id == UTD_EVENT_ID && op == replacement_op {
+                assert_eq!(outcome, DecryptRetryNetworkOutcome::ReadyForTimeout);
+                break;
+            }
+        }
+    })
+    .await
+    .expect("replacement same-event outbound send must complete");
+
+    let (barrier_tx, barrier_rx) = oneshot::channel();
+    assert!(
+        fixture
+            .actor()
+            .send(TimelineActorMessage::Barrier(barrier_tx))
+            .await
+    );
+    tokio::time::timeout(LIVENESS, barrier_rx)
+        .await
+        .expect("barrier completes")
+        .unwrap();
+
+    let records = koushi_diagnostics::test_support::detail_records_since(cursor);
+    let replacement_sent =
+        records.iter().any(|record| {
+            record.event.source == "core.decrypt_retry"
+                && record.event.stage == "device_request"
+                && record.event.fields.iter().any(|field| {
+                    field.key == "operation"
+                        && field.value == DiagnosticValue::Correlation(replacement_op)
+                })
+                && record.event.fields.iter().any(|field| {
+                    field.key == "result" && field.value == DiagnosticValue::Token("sent")
+                })
+        });
+    assert!(
+        replacement_sent,
+        "replacement operation {replacement_op} must record device_request(sent)"
+    );
+    let first_recorded_device_request = records.iter().any(|record| {
+        record.event.source == "core.decrypt_retry"
+            && record.event.stage == "device_request"
+            && record.event.fields.iter().any(|field| {
+                field.key == "operation" && field.value == DiagnosticValue::Correlation(first_op)
+            })
+    });
+    assert!(
+        !first_recorded_device_request,
+        "aborted first operation {first_op} must not record a device_request completion"
+    );
+    while let Ok(event) = fixture.events.try_recv() {
+        assert!(
+            !matches!(
+                &event,
+                CoreEvent::Room(RoomEvent::RoomKeyRequestStateChanged {
+                    event_id,
+                    stage: RoomKeyRequestStage::SendFailed,
+                    ..
+                }) if event_id == UTD_EVENT_ID
+            ) && !matches!(
+                &event,
+                CoreEvent::OperationFailed { request_id, .. }
+                    if *request_id == fake_rid(24) || *request_id == fake_rid(26)
+            ),
+            "aborting and replacing same-event send must not emit failure: {event:?}"
+        );
+    }
 
     fixture.stop().await;
 }
