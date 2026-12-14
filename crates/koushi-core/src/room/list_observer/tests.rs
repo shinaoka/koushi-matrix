@@ -1518,13 +1518,15 @@ async fn room_updates_projection_preserves_newly_created_room_before_entries_dif
         .next_actions("refresh projection with newly created room")
         .await;
 
-    let mut state = AppState::default();
-    state.session = SessionState::Ready(SessionInfo {
-        homeserver: server.uri(),
-        user_id: "@observer:example.invalid".to_owned(),
-        device_id: "OBSERVER".to_owned(),
-        authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
-    });
+    let mut state = AppState {
+        session: SessionState::Ready(SessionInfo {
+            homeserver: server.uri(),
+            user_id: "@observer:example.invalid".to_owned(),
+            device_id: "OBSERVER".to_owned(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        }),
+        ..AppState::default()
+    };
     state.room_list.readiness = koushi_state::RoomListReadiness::Loading {
         source: RoomListSource::Live,
         generation: 1,
