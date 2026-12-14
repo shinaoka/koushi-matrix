@@ -1541,6 +1541,36 @@ async fn scheduled_send_fire_timeout_does_not_reset_on_periodic_state_deltas() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn scheduled_send_count_timeout_does_not_reset_on_periodic_state_deltas() {
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::AppState;
+
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    control.send_snapshot(VersionedAppStateSnapshot {
+        generation: 1,
+        state: AppState::default(),
+    });
+
+    let ticker = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+        loop {
+            interval.tick().await;
+            control.send_event(crate::contracts::qa_state_delta_event());
+        }
+    });
+
+    let started = tokio::time::Instant::now();
+    let error = super::wait_for_scheduled_send_count(&mut conn, 1, "scheduled_send fire create")
+        .await
+        .expect_err("periodic StateDelta events must not extend the count deadline");
+    let elapsed = started.elapsed();
+    ticker.abort();
+
+    assert_eq!(elapsed, crate::registry::EVENT_TIMEOUT);
+    assert!(error.contains("timed out"), "{error}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn scheduled_send_fire_lagged_emits_allowlisted_diagnostic_with_skipped_count() {
     use koushi_protocol::state_update::VersionedAppStateSnapshot;
     use koushi_state::{AppState, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem};

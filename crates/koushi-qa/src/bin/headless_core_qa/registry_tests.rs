@@ -1,6 +1,10 @@
+use std::time::Duration;
+
 use super::{
-    DEVICE_A, QaCoverage, QaScenario, QaStage, final_tokens_for_scenario, implemented_final_tokens,
-    parse_env_flag, scenario_preflight_error, scenario_report, stages_for_scenario,
+    AGGREGATE_STAGE_TIMEOUT, DEVICE_A, EVENT_TIMEOUT, EXTENDED_STAGE_TIMEOUT, LOGIN_EVENT_TIMEOUT,
+    QaCoverage, QaScenario, QaStage, SEND_QUEUE_EVENT_TIMEOUT, TIMELINE_STRESS_STAGE_TIMEOUT,
+    final_tokens_for_scenario, implemented_final_tokens, parse_env_flag, scenario_preflight_error,
+    scenario_report, stages_for_scenario,
 };
 
 #[test]
@@ -1463,4 +1467,99 @@ fn gif_picker_is_registered_with_private_safe_final_tokens() {
     assert!(!report.contains('@'));
     assert!(!report.contains('!'));
     assert!(!report.contains('$'));
+}
+
+#[test]
+fn every_stage_in_all_has_a_private_safe_slug_and_bounded_timeout() {
+    let outer_runner_budget = Duration::from_secs(600);
+    let mut seen = std::collections::BTreeSet::new();
+    for stage in stages_for_scenario(QaScenario::All) {
+        let slug = stage.slug();
+        assert!(!slug.is_empty(), "empty slug for {stage:?}");
+        assert!(
+            slug.chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_'),
+            "stage slug {slug:?} for {stage:?} must be lowercase snake_case"
+        );
+        assert!(seen.insert(slug), "duplicate stage slug: {slug}");
+        let timeout = stage.stage_timeout();
+        assert!(
+            timeout >= EVENT_TIMEOUT,
+            "stage {slug} timeout {timeout:?} must cover EVENT_TIMEOUT"
+        );
+        assert!(
+            !timeout.is_zero() && timeout < outer_runner_budget,
+            "stage {slug} timeout {timeout:?} must be strictly below the 600 s single-scenario ceiling"
+        );
+    }
+    assert!(seen.contains("scheduled_send"));
+    assert!(seen.contains("reply"));
+    assert!(seen.contains("restore_cleanup"));
+    assert_eq!(QaStage::ScheduledSend.slug(), "scheduled_send");
+    assert_eq!(
+        QaStage::ScheduledSend.stage_timeout(),
+        AGGREGATE_STAGE_TIMEOUT
+    );
+    assert!(QaStage::LoginSync.stage_timeout() >= LOGIN_EVENT_TIMEOUT);
+    assert_eq!(QaStage::LoginSync.stage_timeout(), EXTENDED_STAGE_TIMEOUT);
+    assert_eq!(
+        QaStage::RoomHistoryExport.stage_timeout(),
+        EXTENDED_STAGE_TIMEOUT
+    );
+    assert_eq!(QaStage::SendQueue.stage_timeout(), SEND_QUEUE_EVENT_TIMEOUT);
+    assert_eq!(
+        QaStage::TimelineStress.stage_timeout(),
+        TIMELINE_STRESS_STAGE_TIMEOUT
+    );
+    assert!(QaStage::TimelineStress.stage_timeout() < outer_runner_budget);
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_stage_with_timeout_fails_deterministically_naming_the_hanging_stage() {
+    let ok = crate::orchestrator::run_stage_with_timeout(
+        QaStage::ScheduledSend,
+        Duration::from_secs(180),
+        async { Ok::<_, String>(42usize) },
+    )
+    .await;
+    assert_eq!(ok, Ok(42));
+
+    let inner_err = crate::orchestrator::run_stage_with_timeout(
+        QaStage::ScheduledSend,
+        Duration::from_secs(180),
+        async { Err::<(), String>("scheduled_send fire: timed out".to_owned()) },
+    )
+    .await;
+    assert_eq!(inner_err, Err("scheduled_send fire: timed out".to_owned()));
+
+    let started = tokio::time::Instant::now();
+    let error = crate::orchestrator::run_stage_with_timeout(
+        QaStage::ScheduledSend,
+        AGGREGATE_STAGE_TIMEOUT,
+        std::future::pending::<Result<(), String>>(),
+    )
+    .await
+    .expect_err("a hung stage must fail deterministically at its per-stage budget");
+    assert_eq!(started.elapsed(), AGGREGATE_STAGE_TIMEOUT);
+    assert_eq!(
+        error,
+        "stage scheduled_send timed out: exceeded 180s per-stage budget"
+    );
+    let clause = error.split(':').next().unwrap_or("");
+    assert_eq!(clause, "stage scheduled_send timed out");
+    assert!(!clause.chars().any(|ch| ch.is_ascii_digit()));
+
+    let named_started = tokio::time::Instant::now();
+    let named_error = crate::orchestrator::run_named_stage_with_timeout(
+        "login_sync_b",
+        EXTENDED_STAGE_TIMEOUT,
+        std::future::pending::<Result<(), String>>(),
+    )
+    .await
+    .expect_err("a hung named stage must fail deterministically at its budget");
+    assert_eq!(named_started.elapsed(), EXTENDED_STAGE_TIMEOUT);
+    assert_eq!(
+        named_error,
+        "stage login_sync_b timed out: exceeded 240s per-stage budget"
+    );
 }

@@ -139,3 +139,24 @@ test("the CLI stays exit 0 and reports the fallback for unreadable logs", () => 
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("aggregate stage and outer timeout coordinates render with the named failing scenario", () => {
+  const perStage = parseFailureCoordinate(
+    "Headless core QA failed: stage scheduled_send timed out: " +
+      "scenario=scheduled_send expected=scheduled_fire=ok observed=scheduled_cancel=ok"
+  );
+  assert.equal(
+    render("inline", perStage),
+    " (stage `stage scheduled_send timed out`; " +
+      "coordinate `scenario=scheduled_send expected=scheduled_fire=ok observed=scheduled_cancel=ok`)"
+  );
+
+  const outerTimeout = parseFailureCoordinate(
+    "Headless core QA failed: timeout scheduled_send: " +
+      "scenario=scheduled_send expected=scheduled_fire=ok observed=scheduled_cancel=ok"
+  );
+  assert.deepEqual(bulletLines(outerTimeout), [
+    "- Failing stage: `timeout scheduled_send`",
+    "- Failing coordinate: `scenario=scheduled_send expected=scheduled_fire=ok observed=scheduled_cancel=ok`"
+  ]);
+});

@@ -1797,8 +1797,10 @@ async fn wait_for_local_encryption_health(
         return Ok(());
     }
 
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for local encryption health"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1838,8 +1840,10 @@ async fn wait_for_native_attention_state(
         return Ok(());
     }
 
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for native attention summary"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -2263,8 +2267,10 @@ async fn wait_for_key_backup_enabled(
         return Ok(version.clone());
     }
 
+    let deadline = QaEventDeadline::after(E2EE_EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(E2EE_EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for key backup Enabled"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -2357,8 +2363,10 @@ async fn wait_for_key_backup_failed(
         } if current == request_id.sequence
     );
 
+    let deadline = QaEventDeadline::after(E2EE_EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(E2EE_EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for key backup failure"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -2425,8 +2433,10 @@ async fn wait_for_key_backup_restored(
     );
     let mut saw_restored_room = false;
 
+    let deadline = QaEventDeadline::after(E2EE_EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(E2EE_EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for key backup restore success"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -2552,8 +2562,10 @@ async fn wait_for_identity_reset_auth_or_done(
 ) -> Result<IdentityResetWait, String> {
     let mut saw_request_state = false;
 
+    let deadline = QaEventDeadline::after(E2EE_EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(E2EE_EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for identity reset auth/done"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -2620,8 +2632,10 @@ async fn wait_for_identity_reset_done(
         } if current == flow_id
     );
 
+    let deadline = QaEventDeadline::after(E2EE_EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(E2EE_EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for identity reset completion"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;

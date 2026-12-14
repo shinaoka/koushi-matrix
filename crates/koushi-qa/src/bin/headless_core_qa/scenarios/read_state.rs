@@ -1,7 +1,7 @@
 use super::cleanup::cleanup_logged_in_runtime;
 use super::diagnostics::QaTcpProxy;
 use super::event_wait::{
-    stop_sync_for_qa, subscribe_timeline_for_qa, wait_for_invite_in_snapshot,
+    QaEventDeadline, stop_sync_for_qa, subscribe_timeline_for_qa, wait_for_invite_in_snapshot,
     wait_for_item_with_body, wait_for_ready_snapshot, wait_for_send_flow_completion,
     wait_for_session_restored, wait_for_sync_running_after_reconnect, wait_for_sync_started,
 };
@@ -441,8 +441,10 @@ async fn set_fully_read_and_wait(
     }))
     .await
     .map_err(|_| "read-state convergence fully-read submission failed".to_owned())?;
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        match tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        match deadline
+            .recv(conn)
             .await
             .map_err(|_| "read-state convergence fully-read timeout".to_owned())?
             .map_err(|_| "read-state convergence event stream closed".to_owned())?

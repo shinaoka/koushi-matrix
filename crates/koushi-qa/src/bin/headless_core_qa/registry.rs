@@ -44,6 +44,18 @@ pub(super) const E2EE_EVENT_TIMEOUT: Duration = Duration::from_secs(90);
 
 pub(super) const SEND_QUEUE_EVENT_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Deterministic per-stage ceiling inside the multi-stage orchestrator (`all`)
+/// so a single hanging stage fails loudly with its own name instead of burning
+/// through the outer runner budget.
+pub(super) const AGGREGATE_STAGE_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Per-stage ceiling for stages whose internal single-operation timeout is 180 s
+/// (`LOGIN_EVENT_TIMEOUT` / `EXPORT_TIMEOUT`).
+pub(super) const EXTENDED_STAGE_TIMEOUT: Duration = Duration::from_secs(240);
+
+/// Per-stage ceiling for `TimelineStress` (focused-only; outside `all`).
+pub(super) const TIMELINE_STRESS_STAGE_TIMEOUT: Duration = Duration::from_secs(540);
+
 pub(super) const TIMELINE_UNSUBSCRIBE_SETTLE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) const TIMELINE_RECONNECT_EXPECTED_BODY_COUNT: usize = 21;
@@ -199,6 +211,81 @@ pub(super) enum QaStage {
     ImagePacks,
     Polls,
     GifPicker,
+}
+
+impl QaStage {
+    /// Canonical lowercase snake_case stage name emitted in timeout errors so
+    /// the runner and nightly issue reporter can attribute a stall to a named
+    /// scenario even before that stage prints its first progress token.
+    pub(super) fn slug(self) -> &'static str {
+        match self {
+            Self::AvatarDemand => "avatar_demand",
+            Self::AccountNotifications => "account_notifications",
+            Self::UserVerification => "user_verification",
+            Self::Safety => "safety",
+            Self::LoginSync => "login_sync",
+            Self::SessionStatus => "session_status",
+            Self::CredentialHealth => "credential_health",
+            Self::NativeAttention => "native_attention",
+            Self::E2eeTrust => "e2ee_trust",
+            Self::E2eeLoginStore => "e2ee_login_store",
+            Self::DeviceCleanup => "device_cleanup",
+            Self::GateRestore => "gate_restore",
+            Self::GateNegative => "gate_negative",
+            Self::GateNoProof => "gate_no_proof",
+            Self::InvitesDm => "invites_dm",
+            Self::RoomSpace => "room_space",
+            Self::Directory => "directory",
+            Self::RoomManagement => "room_management",
+            Self::RoomPeopleProjection => "room_people_projection",
+            Self::Timeline => "timeline",
+            Self::TimelineReconnect => "timeline_reconnect",
+            Self::TimelineStress => "timeline_stress",
+            Self::Activity => "activity",
+            Self::Composer => "composer",
+            Self::Reply => "reply",
+            Self::Media => "media",
+            Self::LiveSignals => "live_signals",
+            Self::Thread => "thread",
+            Self::EditRedactSearch => "edit_redact_search",
+            Self::RedactEditConvergence => "redact_edit_convergence",
+            Self::SearchCrawler => "search_crawler",
+            Self::SearchCrawlerCatchup => "search_crawler_catchup",
+            Self::RoomHistoryExport => "room_history_export",
+            Self::ScheduledSend => "scheduled_send",
+            Self::SendQueue => "send_queue",
+            Self::RestoreCleanup => "restore_cleanup",
+            Self::LinkPreview => "link_preview",
+            Self::ReadStateConvergence => "read_state_convergence",
+            Self::HiddenStateAcl => "hidden_state_acl",
+            Self::ThreadLateJoiner => "thread_late_joiner",
+            Self::ThreadReceiptFreshSession => "thread_receipt_fresh_session",
+            Self::HistoryKeyRecoveryWindow => "history_key_recovery_window",
+            Self::IdleSyncGapInspection => "idle_sync_gap_inspection",
+            Self::ScrollBackCachedHistory => "scroll_back_cached_history",
+            Self::NotificationDelivery => "notification_delivery",
+            Self::McpMessageActions => "mcp_message_actions",
+            Self::CachedReadBeforeFirstSync => "cached_read_before_first_sync",
+            Self::SavedMessages => "saved_messages",
+            Self::ImagePacks => "image_packs",
+            Self::Polls => "polls",
+            Self::GifPicker => "gif_picker",
+        }
+    }
+
+    /// Deterministic per-stage timeout inside the multi-stage orchestrator.
+    /// Every stage stays strictly below the 600 s single-scenario ceiling while
+    /// leaving room for each stage's documented internal operation timeouts, so
+    /// a hung stage exits with its own stage name instead of an anonymous
+    /// `timeout all`.
+    pub(super) const fn stage_timeout(self) -> Duration {
+        match self {
+            Self::LoginSync | Self::RoomHistoryExport => EXTENDED_STAGE_TIMEOUT,
+            Self::SendQueue => SEND_QUEUE_EVENT_TIMEOUT,
+            Self::TimelineStress => TIMELINE_STRESS_STAGE_TIMEOUT,
+            _ => AGGREGATE_STAGE_TIMEOUT,
+        }
+    }
 }
 
 /// Which headless local QA stages cover a registered scenario (#2245).

@@ -446,8 +446,10 @@ async fn wait_for_stress_replay_paginate(
     label: &str,
 ) -> Result<StressReplayPageResult, String> {
     let mut message_rows = 0usize;
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for replay paginate"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1020,8 +1022,10 @@ async fn wait_for_selected_room(
         return Ok(());
     }
 
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for selected room"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1048,8 +1052,10 @@ async fn wait_for_scheduled_send_count(
         return Ok(snapshot);
     }
 
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for scheduled-send projection"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1084,8 +1090,10 @@ async fn wait_for_scheduled_send_due(
         return Ok(());
     }
 
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for scheduled-send reschedule"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -2374,6 +2382,7 @@ async fn wait_for_projected_gap_and_item_for_qa(
     label: &str,
 ) -> Result<(Vec<TimelineItem>, QaVisibleGapSelection, (u64, u64), u32), String> {
     let mut capture = QaVisibleGapCapture::default();
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
         capture.observe_items(&items, expected_body, label)?;
         if let Some((visible_gap, initial_gap_projection)) = capture.projected_gap()
@@ -2388,7 +2397,8 @@ async fn wait_for_projected_gap_and_item_for_qa(
             ));
         }
 
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for a projected visible gap"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -2678,8 +2688,10 @@ async fn wait_for_activity_snapshot(
     request_id: RequestId,
     label: &str,
 ) -> Result<(Vec<String>, Vec<String>, Vec<String>), String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for Activity SnapshotLoaded"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -2931,8 +2943,10 @@ pub(super) async fn wait_for_send_completions_in_order(
 ) -> Result<(), String> {
     let mut first_completed = false;
     let mut first_left_not_sent_after_retry = false;
+    let deadline = QaEventDeadline::after(SEND_QUEUE_EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(SEND_QUEUE_EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| {
                 format!(
@@ -3025,8 +3039,10 @@ pub(super) async fn wait_for_cancelled_or_removed_send(
     sdk_transaction_id: &str,
     label: &str,
 ) -> Result<(), String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for cancel"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -3402,8 +3418,10 @@ async fn wait_for_live_signal_event(
     label: &str,
     matches_event: impl Fn(&LiveSignalsEvent) -> bool,
 ) -> Result<(), String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for live-signal event"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -3431,8 +3449,10 @@ async fn wait_for_live_signal_snapshot(
         return Ok(snapshot);
     }
 
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for live-signal state"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -3595,8 +3615,10 @@ async fn wait_for_media_caption_edit(
     label: &str,
 ) -> Result<(), String> {
     let timeout = Duration::from_secs(60);
+    let deadline = QaEventDeadline::after(timeout);
     loop {
-        let event = tokio::time::timeout(timeout, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for caption edit Set diff"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -4727,13 +4749,15 @@ pub(super) async fn wait_for_stress_bodies_and_no_blank_rows(
     let mut pagination_ended = false;
     let mut current_paginate_request_id =
         submit_stress_backfill_paginate(conn, key, page_size, label).await?;
+    let mut deadline = QaEventDeadline::after(EVENT_TIMEOUT);
 
     loop {
         if remaining_bodies.is_empty() {
             return Ok(());
         }
 
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| {
                 format!(
@@ -4778,6 +4802,7 @@ pub(super) async fn wait_for_stress_bodies_and_no_blank_rows(
                     if !remaining_bodies.is_empty() && !pagination_ended {
                         current_paginate_request_id =
                             submit_stress_backfill_paginate(conn, key, page_size, label).await?;
+                        deadline = QaEventDeadline::after(EVENT_TIMEOUT);
                     }
                 }
                 PaginationState::EndReached => {
@@ -4903,8 +4928,10 @@ pub(super) async fn wait_for_thread_reply_item(
     .await
     .map_err(|e| format!("{label}: submit thread paginate failed: {e}"))?;
 
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| {
                 format!("{label}: timed out waiting for thread reply body {expected_body:?}")
