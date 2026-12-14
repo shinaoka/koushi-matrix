@@ -73,6 +73,38 @@ use koushi_protocol::CoreEvent;
 use koushi_protocol::command::EventNavigationMissingTargetPolicy;
 use koushi_state::{EventNavigationSource, EventNavigationState, FocusedContextState};
 
+/// Emits closed-shape, private-data-free per-stage start and wall-time markers
+/// so the headless QA runner can summarize per-scenario wall time and name the
+/// active stage when an outer stage budget is exceeded.
+struct QaStageTimer {
+    stage: &'static str,
+    started: std::time::Instant,
+}
+
+impl QaStageTimer {
+    fn start(stage: QaStage) -> Self {
+        Self::start_named(stage.as_str())
+    }
+
+    fn start_named(name: &'static str) -> Self {
+        println!("qa_stage_start stage={name}");
+        Self {
+            stage: name,
+            started: std::time::Instant::now(),
+        }
+    }
+}
+
+impl Drop for QaStageTimer {
+    fn drop(&mut self) {
+        println!(
+            "qa_stage_timing stage={} elapsed_ms={}",
+            self.stage,
+            self.started.elapsed().as_millis()
+        );
+    }
+}
+
 /// #1592: a reply quote opens the original through the focused-context
 /// navigation path, not by scrolling React state. Wait for Rust to anchor the
 /// reply-quote source and open the exact room/event.
@@ -276,6 +308,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     // -----------------------------------------------------------------------
     // --- Login A (persistent store selected before authentication) ---
     // -----------------------------------------------------------------------
+    let login_sync_timer = QaStageTimer::start(QaStage::LoginSync);
     let mut runtime_a = CoreRuntime::start_with_data_dir(data_dir_a.clone());
     let mut conn_a = runtime_a.attach();
 
@@ -327,6 +360,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
 
     println!("sync_a=running");
     println!("login_sync=ok");
+    drop(login_sync_timer);
 
     if scenario == QaScenario::TimelineStress {
         let stress = TimelineStressConfig::from_env()?;
@@ -393,18 +427,22 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     }
 
     if scenario.should_run_stage(QaStage::SessionStatus) {
+        let _stage_timer = QaStageTimer::start(QaStage::SessionStatus);
         run_session_status_stage(&mut conn_a).await?;
     }
 
     if scenario.should_run_stage(QaStage::CredentialHealth) {
+        let _stage_timer = QaStageTimer::start(QaStage::CredentialHealth);
         run_credential_health_stage(&mut conn_a).await?;
     }
 
     if scenario.should_run_stage(QaStage::NativeAttention) {
+        let _stage_timer = QaStageTimer::start(QaStage::NativeAttention);
         run_native_attention_stage(&mut conn_a).await?;
     }
 
     if scenario.should_run_stage(QaStage::AccountNotifications) {
+        let _stage_timer = QaStageTimer::start(QaStage::AccountNotifications);
         run_account_notifications_stage(&config, &mut conn_a).await?;
     }
 
@@ -442,6 +480,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     }
 
     let mut normal_secondary = if should_run_normal_secondary_participant(scenario) {
+        let _stage_timer = QaStageTimer::start_named("login_sync_b");
         let participant = login_synced_participant_for_qa(
             &config.homeserver,
             data_dir_b.clone(),
@@ -460,6 +499,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     };
 
     if scenario.should_run_stage(QaStage::InvitesDm) {
+        let _stage_timer = QaStageTimer::start(QaStage::InvitesDm);
         let participant_b = normal_secondary
             .as_mut()
             .ok_or_else(|| "InvitesDm requires the normal secondary participant".to_owned())?;
@@ -467,6 +507,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     }
 
     if scenario.should_run_stage(QaStage::UserVerification) {
+        let _stage_timer = QaStageTimer::start(QaStage::UserVerification);
         let participant_b = normal_secondary.as_mut().ok_or_else(|| {
             "UserVerification requires the normal secondary participant".to_owned()
         })?;
@@ -484,6 +525,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     }
 
     if scenario.should_run_stage(QaStage::Directory) {
+        let _stage_timer = QaStageTimer::start(QaStage::Directory);
         let conn_b = &mut normal_secondary
             .as_mut()
             .ok_or_else(|| "Directory requires the normal secondary participant".to_owned())?
@@ -505,6 +547,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     // --- Phase 4: Room operations (A creates room + space, invites B) ---
     // -----------------------------------------------------------------------
 
+    let room_space_timer = QaStageTimer::start(QaStage::RoomSpace);
     // A creates a room
     let create_room_id = conn_a.next_request_id();
     conn_a
@@ -654,8 +697,10 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     let room_list_b = room_list_summary(&snapshot_b);
     println!("room_list_b={room_list_b}");
     println!("room_space=ok");
+    drop(room_space_timer);
 
     if scenario.should_run_stage(QaStage::RoomPeopleProjection) {
+        let _stage_timer = QaStageTimer::start(QaStage::RoomPeopleProjection);
         run_room_people_projection_stage(
             &config,
             &mut conn_a,
@@ -668,6 +713,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     }
 
     if scenario.should_run_stage(QaStage::RoomManagement) {
+        let _stage_timer = QaStageTimer::start(QaStage::RoomManagement);
         run_room_management_stage(
             &config,
             &mut conn_a,
@@ -696,6 +742,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     // --- Phase 5: Timeline subscribe, send, receive, edit, redact, paginate ---
     // -----------------------------------------------------------------------
 
+    let timeline_timer = QaStageTimer::start(QaStage::Timeline);
     // A subscribes to the room timeline.
     let key_a = TimelineKey::room(account_key_a.clone(), room_id.clone());
     let subscribe_a_id = conn_a.next_request_id();
@@ -914,8 +961,10 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         wait_for_paginate_end_reached(&mut conn_a, &key_a, paginate_id, "paginate to EndReached")
             .await?;
     println!("paginate={paginate_result}");
+    drop(timeline_timer);
 
     if scenario.should_run_stage(QaStage::LiveSignals) {
+        let _stage_timer = QaStageTimer::start(QaStage::LiveSignals);
         run_live_signals_stage(
             &mut conn_a,
             &mut conn_b,
@@ -929,14 +978,17 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     }
 
     if scenario.should_run_stage(QaStage::Activity) {
+        let _stage_timer = QaStageTimer::start(QaStage::Activity);
         run_activity_stage(&mut conn_a, &mut conn_b, &key_a, &key_b, &room_id).await?;
     }
 
     if scenario.should_run_stage(QaStage::Composer) {
+        let _stage_timer = QaStageTimer::start(QaStage::Composer);
         run_composer_stage(&mut conn_a, &key_a, &account_key_b.0).await?;
     }
 
     if scenario.should_run_stage(QaStage::Reply) {
+        let _stage_timer = QaStageTimer::start(QaStage::Reply);
         // -------------------------------------------------------------------
         // --- Phase 5b: True reply relation QA ---
         // -------------------------------------------------------------------
@@ -1253,6 +1305,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     }
 
     if scenario.should_run_stage(QaStage::Media) {
+        let _stage_timer = QaStageTimer::start(QaStage::Media);
         if scenario.should_run_stage(QaStage::Reply) {
             // The reply stage leaves both live timelines in the state of its
             // anchored history (A's sync cycled, 400 seeded events, focused
@@ -1283,11 +1336,13 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     }
 
     if scenario.should_run_stage(QaStage::LinkPreview) {
+        let _stage_timer = QaStageTimer::start(QaStage::LinkPreview);
         run_link_preview_stage(&mut conn_a, &mut conn_b, &key_a, &key_b).await?;
     }
 
     let mut thread_summary_restore_expectation: Option<(String, String, String, u32)> = None;
     if scenario.should_run_stage(QaStage::Thread) {
+        let _stage_timer = QaStageTimer::start(QaStage::Thread);
         // -------------------------------------------------------------------
         // --- Phase 5c: Thread timeline QA ---
         // -------------------------------------------------------------------
@@ -1827,10 +1882,12 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     }
 
     if scenario.should_run_stage(QaStage::ScheduledSend) {
+        let _stage_timer = QaStageTimer::start(QaStage::ScheduledSend);
         run_scheduled_send_stage(&mut conn_a, &key_a, &room_id, &config.homeserver).await?;
     }
 
     if scenario.should_run_stage(QaStage::TimelineStress) {
+        let _stage_timer = QaStageTimer::start(QaStage::TimelineStress);
         run_timeline_stress_stage(
             &config,
             &mut conn_a,
@@ -1869,10 +1926,12 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     println!("timeline=ok");
 
     if scenario.should_run_stage(QaStage::RoomHistoryExport) {
+        let _stage_timer = QaStageTimer::start(QaStage::RoomHistoryExport);
         run_room_history_export_stage(&config, &mut conn_a, &account_key_a).await?;
     }
 
     if scenario.should_run_stage(QaStage::SendQueue) {
+        let _stage_timer = QaStageTimer::start(QaStage::SendQueue);
         let recovery_secret = bootstrap_recovery_secret_a
             .as_ref()
             .ok_or_else(|| "send_queue: primary recovery secret unavailable".to_owned())?;
@@ -1897,6 +1956,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     // --- Phase 6: Search QA (CJK query, edit, redact) ---
     // -----------------------------------------------------------------------
 
+    let edit_redact_search_timer = QaStageTimer::start(QaStage::EditRedactSearch);
     // Re-subscribe A's timeline for the search round-trip.
     let key_a_search = TimelineKey::room(account_key_a.clone(), room_id.clone());
     let subscribe_search_id = conn_a.next_request_id();
@@ -2030,8 +2090,10 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     .await?;
     println!("search_redact=ok");
     println!("edit_redact_search=ok");
+    drop(edit_redact_search_timer);
 
     if scenario.should_run_stage(QaStage::RedactEditConvergence) {
+        let _stage_timer = QaStageTimer::start(QaStage::RedactEditConvergence);
         let redact_latest_id = conn_a.next_request_id();
         conn_a
             .command(CoreCommand::Timeline(TimelineCommand::Redact {
@@ -2077,6 +2139,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     }
 
     if scenario.should_run_stage(QaStage::SearchCrawler) {
+        let _stage_timer = QaStageTimer::start(QaStage::SearchCrawler);
         run_search_crawler_stage(&mut conn_a, &account_key_a, &room_id).await?;
     }
 
@@ -2096,6 +2159,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     // `wait_for_sync_stopped` (request-id-scoped) is the concrete wait.
 
     if scenario == QaScenario::All {
+        let _stage_timer = QaStageTimer::start(QaStage::E2eeTrust);
         let e2ee_stage_result = run_e2ee_trust_stage(
             &config,
             &mut conn_a,
@@ -2133,6 +2197,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     // -----------------------------------------------------------------------
     // --- Sync stop A + store-backed restore A + logout A ---
     // -----------------------------------------------------------------------
+    let _restore_cleanup_timer = QaStageTimer::start(QaStage::RestoreCleanup);
     let sync_stop_id = conn_a.next_request_id();
     conn_a
         .command(CoreCommand::Sync(SyncCommand::Stop {

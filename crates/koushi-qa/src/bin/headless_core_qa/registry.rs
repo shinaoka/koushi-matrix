@@ -201,6 +201,65 @@ pub(super) enum QaStage {
     GifPicker,
 }
 
+impl QaStage {
+    /// Stable, private-data-free stage identifier emitted in timing markers.
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::AvatarDemand => "avatar_demand",
+            Self::AccountNotifications => "account_notifications",
+            Self::UserVerification => "user_verification",
+            Self::Safety => "safety",
+            Self::LoginSync => "login_sync",
+            Self::SessionStatus => "session_status",
+            Self::CredentialHealth => "credential_health",
+            Self::NativeAttention => "native_attention",
+            Self::E2eeTrust => "e2ee_trust",
+            Self::E2eeLoginStore => "e2ee_login_store",
+            Self::DeviceCleanup => "device_cleanup",
+            Self::GateRestore => "gate_restore",
+            Self::GateNegative => "gate_negative",
+            Self::GateNoProof => "gate_no_proof",
+            Self::InvitesDm => "invites_dm",
+            Self::RoomSpace => "room_space",
+            Self::Directory => "directory",
+            Self::RoomManagement => "room_management",
+            Self::RoomPeopleProjection => "room_people_projection",
+            Self::Timeline => "timeline",
+            Self::TimelineReconnect => "timeline_reconnect",
+            Self::TimelineStress => "timeline_stress",
+            Self::Activity => "activity",
+            Self::Composer => "composer",
+            Self::Reply => "reply",
+            Self::Media => "media",
+            Self::LiveSignals => "live_signals",
+            Self::Thread => "thread",
+            Self::EditRedactSearch => "edit_redact_search",
+            Self::RedactEditConvergence => "redact_edit_convergence",
+            Self::SearchCrawler => "search_crawler",
+            Self::SearchCrawlerCatchup => "search_crawler_catchup",
+            Self::RoomHistoryExport => "room_history_export",
+            Self::ScheduledSend => "scheduled_send",
+            Self::SendQueue => "send_queue",
+            Self::RestoreCleanup => "restore_cleanup",
+            Self::LinkPreview => "link_preview",
+            Self::ReadStateConvergence => "read_state_convergence",
+            Self::HiddenStateAcl => "hidden_state_acl",
+            Self::ThreadLateJoiner => "thread_late_joiner",
+            Self::ThreadReceiptFreshSession => "thread_receipt_fresh_session",
+            Self::HistoryKeyRecoveryWindow => "history_key_recovery_window",
+            Self::IdleSyncGapInspection => "idle_sync_gap_inspection",
+            Self::ScrollBackCachedHistory => "scroll_back_cached_history",
+            Self::NotificationDelivery => "notification_delivery",
+            Self::McpMessageActions => "mcp_message_actions",
+            Self::CachedReadBeforeFirstSync => "cached_read_before_first_sync",
+            Self::SavedMessages => "saved_messages",
+            Self::ImagePacks => "image_packs",
+            Self::Polls => "polls",
+            Self::GifPicker => "gif_picker",
+        }
+    }
+}
+
 /// Which headless local QA stages cover a registered scenario (#2245).
 ///
 /// The local QA runner starts two stage sets against one disposable homeserver:

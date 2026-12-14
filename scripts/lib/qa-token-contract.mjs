@@ -195,6 +195,13 @@ export const HEADLESS_LOCAL_QA_SCENARIO_TOKENS = Object.freeze({
     "knock_room_created=ok",
     "knock_join_request=ok"
   ]),
+  scheduled_send: Object.freeze([
+    "scheduled_create=ok",
+    "scheduled_reschedule=ok",
+    "scheduled_cancel=ok",
+    "scheduled_fire=ok",
+    "scheduled_thread_reply=ok"
+  ]),
   thread_receipt_fresh_session: Object.freeze([
     "thread_receipt_fresh_unthreaded=ok",
     "thread_receipt_fresh_clash=ok",

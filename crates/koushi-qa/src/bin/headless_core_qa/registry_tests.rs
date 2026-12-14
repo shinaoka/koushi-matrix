@@ -1464,3 +1464,21 @@ fn gif_picker_is_registered_with_private_safe_final_tokens() {
     assert!(!report.contains('!'));
     assert!(!report.contains('$'));
 }
+
+#[test]
+fn stage_timing_names_for_all_stages_are_unique_and_private_safe() {
+    let mut seen = std::collections::BTreeSet::new();
+    for stage in stages_for_scenario(QaScenario::All) {
+        let name = stage.as_str();
+        assert!(!name.is_empty());
+        assert!(
+            name.bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'),
+            "stage name must match [a-z0-9_]+: {name}"
+        );
+        assert!(seen.insert(name), "duplicate stage name: {name}");
+    }
+    assert!(seen.contains("scheduled_send"));
+    assert!(seen.contains("reply"));
+    assert!(seen.contains("restore_cleanup"));
+}

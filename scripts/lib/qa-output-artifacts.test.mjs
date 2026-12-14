@@ -10,8 +10,12 @@ import {
   allowListedDiagnostics,
   failureCoordinate,
   formatErrorClassLine,
+  formatStageTimingSummary,
   normalizeErrorClass,
+  parseStageTimings,
+  timeoutCoordinate,
   writeFailedQaCoordinate,
+  writeTimeoutQaCoordinate,
   writeValidatedQaOutputFiles
 } from "./qa-output-artifacts.mjs";
 import {
@@ -484,7 +488,8 @@ test("a failed run keeps the allow-listed scheduled_send fire failure line", () 
     });
     assert.equal(
       coordinate,
-      "Headless core QA failed: scheduled_send fire: observed=scheduled_cancel=ok"
+      "Headless core QA failed: scheduled_send fire: " +
+        "scenario=scheduled_send expected=scheduled_fire=ok observed=scheduled_cancel=ok"
     );
     const written = readFileSync(join(directory, "core-core-stderr.log"), "utf8");
     assert.equal(
@@ -687,6 +692,95 @@ test("writeFailedQaCoordinate writes exactly one error_class line and never gues
     assert.equal(
       readFileSync(paths.stderr, "utf8"),
       `error_class=timeout lane=mcp_message_actions stage=mcp_message_actions_root_send\n${explicitCoordinate}\n`
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("parseStageTimings extracts closed-shape timings and identifies an active interrupted stage", () => {
+  const stdout = [
+    "noise with @alice:example.org and /home/user/secret",
+    "qa_stage_start stage=login_sync",
+    "login_sync=ok",
+    "qa_stage_timing stage=login_sync elapsed_ms=4200",
+    "qa_stage_start stage=reply",
+    "qa_stage_timing stage=reply elapsed_ms=87500",
+    "qa_stage_start stage=scheduled_send",
+    "scheduled_cancel=ok",
+    "qa_stage_timing stage=bad-name elapsed_ms=10",
+    "qa_stage_timing stage=send_queue elapsed_ms=-5"
+  ].join("\n");
+
+  const parsed = parseStageTimings(stdout);
+  assert.deepEqual(parsed.completed, [
+    { stage: "login_sync", elapsedMs: 4200 },
+    { stage: "reply", elapsedMs: 87500 }
+  ]);
+  assert.equal(parsed.activeStage, "scheduled_send");
+});
+
+test("formatStageTimingSummary sorts stages slowest-first and marks the active timed-out stage", () => {
+  const timings = {
+    completed: [
+      { stage: "login_sync", elapsedMs: 4200 },
+      { stage: "reply", elapsedMs: 87500 },
+      { stage: "send_queue", elapsedMs: 45100 }
+    ],
+    activeStage: "e2ee_trust"
+  };
+
+  const summary = formatStageTimingSummary({
+    serverKind: "tuwunel",
+    scenario: "all",
+    timings,
+    totalElapsedMs: 600000,
+    timedOut: true,
+    validate: validatePrivateData
+  });
+  assert.ok(summary !== undefined);
+  assert.equal(
+    summary.consoleLine,
+    "headless core QA stage timings (server=tuwunel scenario=all total_ms=600000 status=timeout): " +
+      "active_stage=e2ee_trust(timed_out), reply=87500ms, send_queue=45100ms, login_sync=4200ms"
+  );
+  assert.match(summary.markdownSummary, /Headless Core QA Stage Timings \(`tuwunel` \/ `all`/);
+  assert.match(summary.markdownSummary, /\| `e2ee_trust` \| `~463\.2` \| `~463200` \| timed out \(hit wall\) \|/);
+  assert.match(summary.markdownSummary, /\| `reply` \| 87\.50 \| 87500 \| finished \|/);
+});
+
+test("writeTimeoutQaCoordinate names the active stage and last observed token in standard fields", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-qa-artifacts-timeout-"));
+  const stdout = [
+    "qa_stage_start stage=login_sync",
+    "qa_stage_timing stage=login_sync elapsed_ms=3100",
+    "qa_stage_start stage=scheduled_send",
+    "scheduled_create=ok",
+    "scheduled_reschedule=ok",
+    "scheduled_cancel=ok"
+  ].join("\n");
+  try {
+    const coordinate = writeTimeoutQaCoordinate({
+      directory,
+      label: "core-core",
+      scenario: "all",
+      stdout,
+      validate: validatePrivateData
+    });
+    assert.equal(
+      coordinate,
+      "Headless core QA failed: timeout all: " +
+        "scenario=scheduled_send expected=scheduled_fire=ok observed=scheduled_cancel=ok"
+    );
+    assert.equal(
+      readFileSync(join(directory, "core-core-stderr.log"), "utf8"),
+      `error_class=timeout lane=aggregate stage=timeout_all\n${coordinate}\n`
+    );
+
+    // Without progress tokens or timing markers, falls back cleanly to progress=none.
+    assert.equal(
+      timeoutCoordinate({ scenario: "all", stdout: "", validate: validatePrivateData }),
+      "Headless core QA failed: timeout all: progress=none"
     );
   } finally {
     rmSync(directory, { recursive: true, force: true });

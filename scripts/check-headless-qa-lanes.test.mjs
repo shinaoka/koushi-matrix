@@ -9,7 +9,9 @@ import { fileURLToPath } from "node:url";
 
 import { failureStage, resultLine, skipLine } from "./headless-qa-lane.mjs";
 import {
+  AGGREGATE_TIMEOUT_MS,
   NIGHTLY_SCENARIOS,
+  SCENARIO_TIMEOUT_MS,
   coreRequiredScenarios,
   headlessStageTimeoutMs,
   laneCoverageViolations,
@@ -385,4 +387,18 @@ test("failed-scenario coordinate keeps the child's stage", () => {
     ),
     "history recovery crash replay"
   );
+});
+
+test("nightly aggregate workflow uses AGGREGATE_TIMEOUT_MS with headroom above SCENARIO_TIMEOUT_MS", () => {
+  assert.ok(AGGREGATE_TIMEOUT_MS > SCENARIO_TIMEOUT_MS);
+  const workflow = readFileSync(join(repoRoot, ".github/workflows/nightly-qa.yml"), "utf8");
+  const aggregateStart = workflow.indexOf("\n  aggregate:\n");
+  const focusedStart = workflow.indexOf("\n  focused:\n");
+  assert.ok(aggregateStart >= 0 && focusedStart > aggregateStart);
+  const aggregateJob = workflow.slice(aggregateStart, focusedStart);
+  assert.match(
+    aggregateJob,
+    new RegExp(`--scenario=all[\\s\\S]*?--timeout-ms=${AGGREGATE_TIMEOUT_MS}\\b`)
+  );
+  assert.doesNotMatch(aggregateJob, /--timeout-ms=600000\b/);
 });
