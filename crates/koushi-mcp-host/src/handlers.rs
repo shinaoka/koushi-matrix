@@ -387,6 +387,24 @@ async fn list_space_rooms(
     })
 }
 
+fn search_room_ids(arguments: &Value) -> Result<Vec<String>, WireError> {
+    match arguments.get("room_ids") {
+        None => Ok(Vec::new()),
+        Some(Value::Array(rooms)) => rooms
+            .iter()
+            .map(|room| {
+                room.as_str().map(str::to_owned).ok_or_else(|| {
+                    WireError::new(ErrorCode::Unsupported, "room_ids must contain only strings")
+                })
+            })
+            .collect(),
+        Some(_) => Err(WireError::new(
+            ErrorCode::Unsupported,
+            "room_ids must be an array of strings",
+        )),
+    }
+}
+
 fn direct_search_failure(failure: koushi_core::search::DirectSearchFailure) -> WireError {
     use koushi_core::search::DirectSearchFailure as Failure;
     let (code, message) = match failure {
@@ -437,17 +455,7 @@ async fn search_messages(
             .and_then(Value::as_u64)
             .unwrap_or(20)
             .clamp(1, 100) as usize;
-        let room_ids: Vec<String> = arguments
-            .get("room_ids")
-            .and_then(Value::as_array)
-            .map(|rooms| {
-                rooms
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let room_ids = search_room_ids(arguments)?;
 
         let room_names: std::collections::HashMap<String, String> = connection
             .snapshot()
@@ -1799,9 +1807,18 @@ async fn wait_for_events(
         .min(remaining);
 
     let waited = events::wait_for_events(&call.shared.log, &account_id, cursor, timeout_s).await?;
-    // The account can be signed out or locked while the wait ran: a quiet feed
-    // of an account that is no longer usable is not an empty result (#1580).
+    // The account can be signed out or locked while the wait ran, and the
+    // read grant can be revoked: a quiet feed of an account that is no longer
+    // usable is not an empty result (#1580, #2486).
     account_connection(&call.shared.accounts, &account_id)?;
+    authorize(
+        call,
+        client,
+        &account_id,
+        Need::Read,
+        ConsentContext::default(),
+    )
+    .await?;
     Ok(waited)
 }
 
@@ -2105,6 +2122,31 @@ mod tests {
             main_timeline.message.contains("send_message"),
             "an event outside any thread belongs on the main timeline path: {}",
             main_timeline.message
+        );
+    }
+
+    /// #2485: a malformed `room_ids` filter must not collapse to an empty
+    /// vector, which Core interprets as `AllRooms`.
+    #[test]
+    fn malformed_search_room_filters_are_refused_instead_of_matching_every_room() {
+        for arguments in [
+            json!({"room_ids": [123]}),
+            json!({"room_ids": ["!room:example.invalid", 123]}),
+            json!({"room_ids": "!room:example.invalid"}),
+            json!({"room_ids": null}),
+        ] {
+            let error = search_room_ids(&arguments).expect_err("malformed room_ids");
+            assert_eq!(error.code, ErrorCode::Unsupported, "{arguments}");
+            assert!(!error.message.is_empty(), "{arguments}");
+        }
+        assert_eq!(
+            search_room_ids(&json!({})).expect("no filter"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            search_room_ids(&json!({"room_ids": ["!a:example.invalid", "!b:example.invalid"]}))
+                .expect("valid filter"),
+            vec!["!a:example.invalid", "!b:example.invalid"]
         );
     }
 }
