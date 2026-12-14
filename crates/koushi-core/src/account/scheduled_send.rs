@@ -331,7 +331,10 @@ impl AccountActor {
         session: &MatrixClientSession,
         delay_id: &str,
     ) -> Option<crate::scheduled_send::ServerSendOutcome> {
-        use crate::scheduled_send::{DelayedEventListing, classify_delayed_event};
+        use crate::scheduled_send::{
+            DelayedEventListing, GetSingleDelayedEventRequest, classify_delayed_event,
+            classify_single_delayed_event,
+        };
         use matrix_sdk::ruma::api::client::delayed_events::get_all_delayed_events;
 
         let response = session
@@ -339,7 +342,24 @@ impl AccountActor {
             .send(get_all_delayed_events::msc4140::Request::new())
             .await
             .ok()?;
-        let listing = classify_delayed_event(&response.delayed_events, delay_id);
+        let listing = if response
+            .delayed_events
+            .iter()
+            .any(|event| event.delay_id == delay_id)
+        {
+            classify_delayed_event(&response.delayed_events, delay_id)
+        } else {
+            // Tuwunel 2.0.0 drops finalised records from the bulk listing and
+            // retains them only on the per-delay endpoint. Fall back to the
+            // per-delay lookup when absent; 404 or unreadable responses still
+            // defer instead of retiring.
+            let single = session
+                .client()
+                .send(GetSingleDelayedEventRequest::new(delay_id.to_owned()))
+                .await
+                .ok()?;
+            classify_single_delayed_event(&single.delayed_event, delay_id)
+        };
         let event_visible = match &listing {
             DelayedEventListing::Sent { room_id, event_id } => {
                 self.timeline_shows_event(room_id, event_id).await

@@ -184,11 +184,16 @@ async fn run_hidden_state_acl_flow(
         |item| item_event_id(item) == Some(message_event_id.as_str()) && !item.is_hidden,
     )
     .await?;
+    // Wait for both unread_count and latest_event to reflect `message_event_id`
+    // before the unpaced ACL burst starts: unread_count updates synchronously
+    // with sync, while SDK `LatestEvents` updates asynchronously. Starting the
+    // burst before `latest_event` catches up can shrink the event cache behind
+    // a limited-sync gap while `latest_event` is still on the join event.
     wait_for_room(
         reader,
         &room_id,
-        |room| room.unread_count > 0,
-        "hidden-state acl unread",
+        |room| room_summary_has_message(room, &message_event_id),
+        "hidden-state acl pre-burst room list",
     )
     .await?;
 
