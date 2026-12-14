@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   cpSync,
   createWriteStream,
   existsSync,
@@ -42,6 +43,8 @@ import {
 import {
   QaRunFailure,
   formatErrorClassLine,
+  formatStageTimingSummary,
+  parseStageTimings,
   writeFailedQaCoordinate,
   writeTimedOutQaCoordinate,
   writeValidatedQaOutputFiles
@@ -488,6 +491,7 @@ function runCoreHeadlessQa({
     env.KOUSHI_QA_STRESS_REPLAY_EXISTING = "1";
   }
 
+  const coreStartedAt = Date.now();
   const result = spawnSync(
     "cargo",
     [
@@ -509,6 +513,23 @@ function runCoreHeadlessQa({
       timeout: headlessStageTimeoutMs("core", timeoutOverride)
     }
   );
+  const coreElapsedMs = Date.now() - coreStartedAt;
+  const timedOut = result.error?.code === "ETIMEDOUT";
+  const failed = !timedOut && result.status !== 0;
+  emitStageTimingSummary({
+    serverKind,
+    scenario,
+    stdout: result.stdout,
+    totalElapsedMs: coreElapsedMs,
+    timedOut,
+    failed,
+    validate: (output) =>
+      assertQaOutputIsPrivate("headless core QA", output, [
+        ["passwordA", passwordA],
+        ["passwordB", passwordB],
+        ["passwordC", passwordC]
+      ])
+  });
   let failedCoordinate;
   try {
     writeValidatedQaOutputFiles({
@@ -517,7 +538,7 @@ function runCoreHeadlessQa({
       stdout: result.stdout,
       stderr: result.stderr,
       status: result.status,
-      timedOut: result.error?.code === "ETIMEDOUT",
+      timedOut,
       validate: (output) =>
         assertQaOutputIsPrivate("headless core QA", output, [
           ["passwordA", passwordA],
@@ -580,6 +601,36 @@ function runCoreHeadlessQa({
     assertRequiredTokens(result.stdout, requiredTokens, `headless core QA ${scenario}`);
   }
   return result.stdout;
+}
+
+function emitStageTimingSummary({
+  serverKind,
+  scenario,
+  stdout,
+  totalElapsedMs,
+  timedOut,
+  failed,
+  validate
+}) {
+  const summary = formatStageTimingSummary({
+    serverKind,
+    scenario,
+    timings: parseStageTimings(stdout),
+    totalElapsedMs,
+    timedOut,
+    failed,
+    validate
+  });
+  if (summary === undefined) return;
+  console.log(summary.consoleLine);
+  const stepSummaryPath = process.env.GITHUB_STEP_SUMMARY;
+  if (typeof stepSummaryPath === "string" && stepSummaryPath.trim() !== "") {
+    try {
+      appendFileSync(stepSummaryPath, `\n${summary.markdownSummary}`);
+    } catch {
+      // Step summary reporting is best-effort and must not mask the QA outcome.
+    }
+  }
 }
 
 function qaRunFailure(label, serverKind, error, coordinate) {

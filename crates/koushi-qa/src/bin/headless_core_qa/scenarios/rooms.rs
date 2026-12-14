@@ -1039,8 +1039,10 @@ async fn wait_for_directory_query_completed(
     request_id: koushi_protocol::ids::RequestId,
     label: &str,
 ) -> Result<Vec<DirectoryRoomSummary>, String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for DirectoryQueryCompleted"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1069,8 +1071,10 @@ async fn wait_for_room_setting_updated(
     request_id: RequestId,
     label: &str,
 ) -> Result<RoomSettingsSnapshot, String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for RoomSettingUpdated"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1094,8 +1098,10 @@ async fn wait_for_room_member_moderated(
     request_id: RequestId,
     label: &str,
 ) -> Result<(), String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for RoomMemberModerated"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1235,8 +1241,10 @@ pub(super) async fn wait_for_pin_event_completed(
     request_id: koushi_protocol::ids::RequestId,
     label: &str,
 ) -> Result<(), String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for RoomEvent::PinEventCompleted"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1261,8 +1269,10 @@ pub(super) async fn wait_for_unpin_event_completed(
     request_id: koushi_protocol::ids::RequestId,
     label: &str,
 ) -> Result<(), String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for RoomEvent::UnpinEventCompleted"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1293,8 +1303,10 @@ pub(super) async fn wait_for_pinned_state(
         return Ok(());
     }
 
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for pinned state"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;

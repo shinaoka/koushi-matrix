@@ -13,6 +13,8 @@ const MAX_STAGE_LENGTH = 80;
 const SAFE_NAME = /^[a-z0-9_]+$/;
 const SAFE_FIELD_TOKEN = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 const SAFE_RAW_STAGE = /^[A-Za-z0-9 _-]+$/;
+const STAGE_START_LINE = /^qa_stage_start stage=([a-z0-9_]+)$/;
+const STAGE_TIMING_LINE = /^qa_stage_timing stage=([a-z0-9_]+) elapsed_ms=(\d+)$/;
 
 export const QA_ERROR_CLASSES = Object.freeze([
   "timeout",
@@ -180,6 +182,111 @@ export function formatErrorClassLine({ errorClass, lane, stage, validate } = {})
   return `error_class=${resolvedClass} lane=unknown stage=unknown`;
 }
 
+/**
+ * Parse closed-shape per-stage start and wall-time lines emitted by
+ * `headless-core-qa`. Ignores any non-matching output so raw child text can
+ * never enter summaries or coordinates.
+ */
+export function parseStageTimings(stdout) {
+  const completed = [];
+  let activeStage;
+  for (const rawLine of String(stdout ?? "").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const startMatch = STAGE_START_LINE.exec(line);
+    if (startMatch !== null) {
+      activeStage = startMatch[1];
+      continue;
+    }
+    const timingMatch = STAGE_TIMING_LINE.exec(line);
+    if (timingMatch !== null) {
+      const stage = timingMatch[1];
+      const elapsedMs = Number(timingMatch[2]);
+      if (Number.isSafeInteger(elapsedMs) && elapsedMs >= 0) {
+        completed.push({ stage, elapsedMs });
+        if (activeStage === stage) activeStage = undefined;
+      }
+    }
+  }
+  return { completed, activeStage };
+}
+
+/**
+ * Format private-data-free per-scenario wall-time summaries for the console log
+ * and GitHub Actions step summary. Returns `undefined` when no timing markers
+ * were observed or when any formatted line fails private-data validation.
+ */
+export function formatStageTimingSummary({
+  serverKind,
+  scenario,
+  timings,
+  totalElapsedMs,
+  timedOut = false,
+  failed = false,
+  validate
+} = {}) {
+  if (!timings) return undefined;
+  const completed = Array.isArray(timings.completed) ? timings.completed : [];
+  const activeStage =
+    typeof timings.activeStage === "string" && SAFE_NAME.test(timings.activeStage)
+      ? timings.activeStage
+      : undefined;
+  if (completed.length === 0 && activeStage === undefined) return undefined;
+
+  const safeServer =
+    typeof serverKind === "string" && SAFE_FIELD_TOKEN.test(serverKind)
+      ? serverKind
+      : "unknown";
+  const safeScenario =
+    typeof scenario === "string" && SAFE_FIELD_TOKEN.test(scenario)
+      ? scenario
+      : "unknown";
+  const status = timedOut ? "timeout" : failed ? "failed" : "ok";
+  const totalMs =
+    typeof totalElapsedMs === "number" && Number.isFinite(totalElapsedMs) && totalElapsedMs >= 0
+      ? Math.round(totalElapsedMs)
+      : completed.reduce((sum, entry) => sum + entry.elapsedMs, 0);
+
+  const sorted = [...completed].sort(
+    (left, right) => right.elapsedMs - left.elapsedMs || left.stage.localeCompare(right.stage)
+  );
+  const parts = [];
+  if (activeStage !== undefined) {
+    parts.push(`active_stage=${activeStage}(${timedOut ? "timed_out" : "incomplete"})`);
+  }
+  for (const entry of sorted) {
+    parts.push(`${entry.stage}=${entry.elapsedMs}ms`);
+  }
+  const consoleLine =
+    `headless core QA stage timings (server=${safeServer} scenario=${safeScenario} ` +
+    `total_ms=${totalMs} status=${status}): ${parts.join(", ")}`;
+
+  const totalSeconds = (totalMs / 1000).toFixed(1);
+  const rows = [
+    `### Headless Core QA Stage Timings (\`${safeServer}\` / \`${safeScenario}\`, total \`${totalSeconds}s\`, status \`${status}\`)`,
+    "",
+    "| Stage | Wall time (s) | Wall time (ms) | State |",
+    "| --- | ---: | ---: | --- |"
+  ];
+  if (activeStage !== undefined) {
+    const completedSum = completed.reduce((sum, entry) => sum + entry.elapsedMs, 0);
+    const activeApproxMs = Math.max(0, totalMs - completedSum);
+    rows.push(
+      `| \`${activeStage}\` | \`~${(activeApproxMs / 1000).toFixed(1)}\` | \`~${activeApproxMs}\` | ${timedOut ? "timed out (hit wall)" : "incomplete"} |`
+    );
+  }
+  for (const entry of sorted) {
+    rows.push(
+      `| \`${entry.stage}\` | ${(entry.elapsedMs / 1000).toFixed(2)} | ${entry.elapsedMs} | finished |`
+    );
+  }
+  const markdownSummary = `${rows.join("\n")}\n`;
+
+  if (!privateDataFree(consoleLine, validate) || !privateDataFree(markdownSummary, validate)) {
+    return undefined;
+  }
+  return { consoleLine, markdownSummary };
+}
+
 const KNOWN_SCENARIOS = new Set([...COVERED_BY_ALL, ...NIGHTLY_SCENARIOS]);
 const STAGE_TIMEOUT_CLAUSE = /^stage ([a-z0-9_]+) timed out$/;
 
@@ -196,11 +303,13 @@ function resolveNamedScenario(scenario, stdout, parsedStage) {
       ? scenario
       : undefined;
   const observed = lastProgressToken(stdout);
+  const { activeStage } = parseStageTimings(stdout);
   return {
     observed,
     namedScenario:
       concreteScenario ??
       scenarioFromStageClause(parsedStage) ??
+      activeStage ??
       scenarioForToken(observed)
   };
 }

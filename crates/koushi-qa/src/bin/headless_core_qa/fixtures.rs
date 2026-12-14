@@ -186,8 +186,10 @@ async fn wait_for_room_settings_loaded(
     request_id: RequestId,
     label: &str,
 ) -> Result<RoomSettingsSnapshot, String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for RoomSettingsLoaded"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -213,8 +215,10 @@ async fn wait_for_user_invited_ack(
     request_id: koushi_protocol::ids::RequestId,
     label: &str,
 ) -> Result<(), String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for RoomEvent::UserInvited"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -373,8 +377,10 @@ async fn select_room_list_filter_for_qa(
     .await
     .map_err(|e| format!("{label}: submit room-list filter failed: {e}"))?;
 
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for room-list filter"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;

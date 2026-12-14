@@ -10,7 +10,9 @@ import {
   allowListedDiagnostics,
   failureCoordinate,
   formatErrorClassLine,
+  formatStageTimingSummary,
   normalizeErrorClass,
+  parseStageTimings,
   writeFailedQaCoordinate,
   writeTimedOutQaCoordinate,
   writeValidatedQaOutputFiles
@@ -781,6 +783,93 @@ test("a per-stage timeout names the hanging stage even before that stage prints 
     assert.equal(
       readFileSync(paths.stderr, "utf8"),
       `error_class=unknown lane=aggregate stage=stage_scheduled_send_timed_out\n${beforeFirstToken}\n`
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("parseStageTimings extracts closed-shape timings and identifies an active interrupted stage", () => {
+  const stdout = [
+    "noise with @alice:example.org and /home/user/secret",
+    "qa_stage_start stage=login_sync",
+    "login_sync=ok",
+    "qa_stage_timing stage=login_sync elapsed_ms=4200",
+    "qa_stage_start stage=reply",
+    "qa_stage_timing stage=reply elapsed_ms=87500",
+    "qa_stage_start stage=scheduled_send",
+    "scheduled_cancel=ok",
+    "qa_stage_timing stage=bad-name elapsed_ms=10",
+    "qa_stage_timing stage=send_queue elapsed_ms=-5"
+  ].join("\n");
+
+  const parsed = parseStageTimings(stdout);
+  assert.deepEqual(parsed.completed, [
+    { stage: "login_sync", elapsedMs: 4200 },
+    { stage: "reply", elapsedMs: 87500 }
+  ]);
+  assert.equal(parsed.activeStage, "scheduled_send");
+});
+
+test("formatStageTimingSummary sorts stages slowest-first and marks the active timed-out stage", () => {
+  const timings = {
+    completed: [
+      { stage: "login_sync", elapsedMs: 4200 },
+      { stage: "reply", elapsedMs: 87500 },
+      { stage: "send_queue", elapsedMs: 45100 }
+    ],
+    activeStage: "e2ee_trust"
+  };
+
+  const summary = formatStageTimingSummary({
+    serverKind: "tuwunel",
+    scenario: "all",
+    timings,
+    totalElapsedMs: 600000,
+    timedOut: true,
+    validate: validatePrivateData
+  });
+  assert.ok(summary !== undefined);
+  assert.equal(
+    summary.consoleLine,
+    "headless core QA stage timings (server=tuwunel scenario=all total_ms=600000 status=timeout): " +
+      "active_stage=e2ee_trust(timed_out), reply=87500ms, send_queue=45100ms, login_sync=4200ms"
+  );
+  assert.match(summary.markdownSummary, /Headless Core QA Stage Timings \(`tuwunel` \/ `all`/);
+  assert.match(summary.markdownSummary, /\| `e2ee_trust` \| `~463\.2` \| `~463200` \| timed out \(hit wall\) \|/);
+  assert.match(summary.markdownSummary, /\| `reply` \| 87\.50 \| 87500 \| finished \|/);
+});
+
+test("writeTimedOutQaCoordinate uses active stage marker even before that stage prints a token", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-qa-artifacts-active-timeout-"));
+  const paths = artifactPaths(directory, "core-core");
+  const stdout = [
+    "qa_stage_start stage=login_sync",
+    "qa_stage_timing stage=login_sync elapsed_ms=3100",
+    "qa_stage_start stage=thread",
+    "thread_search_select=ok",
+    "qa_stage_timing stage=thread elapsed_ms=12000",
+    "qa_stage_start stage=scheduled_send"
+  ].join("\n");
+  try {
+    const coordinate = writeTimedOutQaCoordinate({
+      directory,
+      label: "core-core",
+      scenario: "all",
+      stdout,
+      stderr: "",
+      validate: validatePrivateData
+    });
+    assert.equal(
+      coordinate,
+      "Headless core QA failed: timeout scheduled_send: " +
+        "scenario=scheduled_send " +
+        "expected=scheduled_create=ok " +
+        "observed=thread_search_select=ok"
+    );
+    assert.equal(
+      readFileSync(paths.stderr, "utf8"),
+      `error_class=timeout lane=aggregate stage=timeout_scheduled_send\n${coordinate}\n`
     );
   } finally {
     rmSync(directory, { recursive: true, force: true });

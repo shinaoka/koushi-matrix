@@ -73,9 +73,62 @@ use koushi_protocol::CoreEvent;
 use koushi_protocol::command::EventNavigationMissingTargetPolicy;
 use koushi_state::{EventNavigationSource, EventNavigationState, FocusedContextState};
 
+/// Emits closed-shape, private-data-free per-stage start and wall-time markers
+/// so the headless QA runner can summarize per-scenario wall time and name the
+/// active stage on failure or timeout. `qa_stage_timing` is emitted only via
+/// [`QaStageTimer::finish`] on `Ok`, so a failing or timed-out stage stays
+/// recorded as `active_stage` for downstream failure-coordinate formatting.
+struct QaStageTimer {
+    stage: &'static str,
+    started: std::time::Instant,
+}
+
+impl QaStageTimer {
+    fn start_named(name: &'static str) -> Self {
+        println!("qa_stage_start stage={name}");
+        Self {
+            stage: name,
+            started: std::time::Instant::now(),
+        }
+    }
+
+    fn finish(self) {
+        println!(
+            "qa_stage_timing stage={} elapsed_ms={}",
+            self.stage,
+            self.started.elapsed().as_millis()
+        );
+    }
+}
+
+/// Bound a named QA stage inside the multi-stage orchestrator to a deterministic
+/// budget so a single hanging stage fails loudly naming itself instead of
+/// stalling until the outer runner kill.
+pub(super) async fn run_named_stage_with_timeout<T, F>(
+    stage_name: &'static str,
+    timeout: Duration,
+    fut: F,
+) -> Result<T, String>
+where
+    F: Future<Output = Result<T, String>>,
+{
+    let timer = QaStageTimer::start_named(stage_name);
+    match tokio::time::timeout(timeout, fut).await {
+        Ok(Ok(value)) => {
+            timer.finish();
+            Ok(value)
+        }
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(format!(
+            "stage {stage_name} timed out: exceeded {}s per-stage budget",
+            timeout.as_secs()
+        )),
+    }
+}
+
 /// Bound each QA stage inside the multi-stage orchestrator to a deterministic
 /// budget so a single hanging stage fails loudly naming itself instead of
-/// stalling until the outer 600 s runner kill.
+/// stalling until the outer runner kill.
 pub(super) async fn run_stage_with_timeout<T, F>(
     stage: QaStage,
     timeout: Duration,
@@ -84,13 +137,7 @@ pub(super) async fn run_stage_with_timeout<T, F>(
 where
     F: Future<Output = Result<T, String>>,
 {
-    tokio::time::timeout(timeout, fut).await.map_err(|_| {
-        format!(
-            "stage {} timed out: exceeded {}s per-stage budget",
-            stage.slug(),
-            timeout.as_secs()
-        )
-    })?
+    run_named_stage_with_timeout(stage.slug(), timeout, fut).await
 }
 
 async fn run_stage<T, F>(stage: QaStage, fut: F) -> Result<T, String>
@@ -303,61 +350,67 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     // -----------------------------------------------------------------------
     // --- Login A (persistent store selected before authentication) ---
     // -----------------------------------------------------------------------
-    let mut runtime_a = CoreRuntime::start_with_data_dir(data_dir_a.clone());
-    let mut conn_a = runtime_a.attach();
+    let (mut runtime_a, mut conn_a, bootstrap_recovery_secret_a, mut account_key_a) =
+        run_stage(QaStage::LoginSync, async {
+            let runtime_a = CoreRuntime::start_with_data_dir(data_dir_a.clone());
+            let mut conn_a = runtime_a.attach();
 
-    let (bootstrap_recovery_secret_a, mut account_key_a) = run_stage(QaStage::LoginSync, async {
-        let login_a_id = conn_a.next_request_id();
-        conn_a
-            .command(CoreCommand::Account(AccountCommand::LoginPassword {
-                request_id: login_a_id,
-                request: koushi_state::LoginRequest {
-                    homeserver: config.homeserver.clone(),
-                    username: config.user_a.clone(),
-                    password: AuthSecret::new(config.password_a.clone()),
-                    device_display_name: Some(DEVICE_A.to_owned()),
-                },
-                platform: koushi_state::DisplayPlatform::Linux,
-            }))
-            .await
-            .map_err(|e| format!("submit login A: {e}"))?;
+            let login_a_id = conn_a.next_request_id();
+            conn_a
+                .command(CoreCommand::Account(AccountCommand::LoginPassword {
+                    request_id: login_a_id,
+                    request: koushi_state::LoginRequest {
+                        homeserver: config.homeserver.clone(),
+                        username: config.user_a.clone(),
+                        password: AuthSecret::new(config.password_a.clone()),
+                        device_display_name: Some(DEVICE_A.to_owned()),
+                    },
+                    platform: koushi_state::DisplayPlatform::Linux,
+                }))
+                .await
+                .map_err(|e| format!("submit login A: {e}"))?;
 
-        // The runner registers a fresh synthetic user per leg, so primary A always
-        // arrives as a new identity and parks in the verification gate. `LoggedIn`
-        // is held in the actor's pending-ready events until the session is promoted,
-        // so the gate has to be completed here or the wait below can only time out.
-        //
-        // This used to be an allowlist of scenarios, which silently broke every
-        // scenario missing from it — `media`, `login_sync`, `timeline`, `reply`, and
-        // the rest all timed out at login. Scenarios that must not bootstrap have
-        // their own login route and return from `run_async` above this point, so
-        // completing the gate unconditionally here cannot reach them. The helper
-        // returns `Ok(None)` when the session is already `Ready`.
-        let bootstrap_recovery_secret_a =
-            complete_new_identity_gate_for_qa(&mut conn_a, &config.password_a).await?;
-        println!("gate_new_identity_bootstrap=ok");
+            // The runner registers a fresh synthetic user per leg, so primary A always
+            // arrives as a new identity and parks in the verification gate. `LoggedIn`
+            // is held in the actor's pending-ready events until the session is promoted,
+            // so the gate has to be completed here or the wait below can only time out.
+            //
+            // This used to be an allowlist of scenarios, which silently broke every
+            // scenario missing from it — `media`, `login_sync`, `timeline`, `reply`, and
+            // the rest all timed out at login. Scenarios that must not bootstrap have
+            // their own login route and return from `run_async` above this point, so
+            // completing the gate unconditionally here cannot reach them. The helper
+            // returns `Ok(None)` when the session is already `Ready`.
+            let bootstrap_recovery_secret_a =
+                complete_new_identity_gate_for_qa(&mut conn_a, &config.password_a).await?;
+            println!("gate_new_identity_bootstrap=ok");
 
-        let account_key_a = wait_for_logged_in(&mut conn_a, login_a_id, "login A").await?;
-        wait_for_ready_snapshot(&mut conn_a, "session A Ready").await?;
+            let account_key_a = wait_for_logged_in(&mut conn_a, login_a_id, "login A").await?;
+            wait_for_ready_snapshot(&mut conn_a, "session A Ready").await?;
 
-        // -----------------------------------------------------------------------
-        // --- Phase 3: Start sync A, assert Started + Running, record backend ---
-        // -----------------------------------------------------------------------
-        let sync_start_id = conn_a.next_request_id();
-        conn_a
-            .command(CoreCommand::Sync(SyncCommand::Start {
-                request_id: sync_start_id,
-            }))
-            .await
-            .map_err(|e| format!("submit sync start A: {e}"))?;
+            // -----------------------------------------------------------------------
+            // --- Phase 3: Start sync A, assert Started + Running, record backend ---
+            // -----------------------------------------------------------------------
+            let sync_start_id = conn_a.next_request_id();
+            conn_a
+                .command(CoreCommand::Sync(SyncCommand::Start {
+                    request_id: sync_start_id,
+                }))
+                .await
+                .map_err(|e| format!("submit sync start A: {e}"))?;
 
-        wait_for_sync_started_and_running(&mut conn_a, sync_start_id, "sync start A").await?;
+            wait_for_sync_started_and_running(&mut conn_a, sync_start_id, "sync start A").await?;
 
-        println!("sync_a=running");
-        println!("login_sync=ok");
-        Ok((bootstrap_recovery_secret_a, account_key_a))
-    })
-    .await?;
+            println!("sync_a=running");
+            println!("login_sync=ok");
+            Ok((
+                runtime_a,
+                conn_a,
+                bootstrap_recovery_secret_a,
+                account_key_a,
+            ))
+        })
+        .await?;
 
     if scenario == QaScenario::TimelineStress {
         let stress = TimelineStressConfig::from_env()?;
@@ -489,21 +542,26 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     }
 
     let mut normal_secondary = if should_run_normal_secondary_participant(scenario) {
-        let participant = run_stage(
-            QaStage::LoginSync,
-            login_synced_participant_for_qa(
-                &config.homeserver,
-                data_dir_b.clone(),
-                &config.user_b,
-                &config.password_b,
-                DEVICE_B,
-                "normal secondary login B",
-                "normal secondary bootstrap gate B",
-                QaParticipantLoginGate::BootstrapNewIdentity,
-            ),
+        let participant = run_named_stage_with_timeout(
+            "login_sync_b",
+            QaStage::LoginSync.stage_timeout(),
+            async {
+                let participant = login_synced_participant_for_qa(
+                    &config.homeserver,
+                    data_dir_b.clone(),
+                    &config.user_b,
+                    &config.password_b,
+                    DEVICE_B,
+                    "normal secondary login B",
+                    "normal secondary bootstrap gate B",
+                    QaParticipantLoginGate::BootstrapNewIdentity,
+                )
+                .await?;
+                println!("sync_b=running");
+                Ok(participant)
+            },
         )
         .await?;
-        println!("sync_b=running");
         Some(participant)
     } else {
         None
@@ -1958,12 +2016,15 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     }
 
     if scenario.should_run_stage(QaStage::TimelineStress) {
-        run_timeline_stress_stage(
-            &config,
-            &mut conn_a,
-            &mut conn_b,
-            &account_key_a,
-            &account_key_b,
+        run_stage(
+            QaStage::TimelineStress,
+            run_timeline_stress_stage(
+                &config,
+                &mut conn_a,
+                &mut conn_b,
+                &account_key_a,
+                &account_key_b,
+            ),
         )
         .await?;
     }
