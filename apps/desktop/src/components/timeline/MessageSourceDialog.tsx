@@ -2,7 +2,7 @@ import { Copy, XCircle } from "lucide-react";
 import { useCallback, useRef } from "react";
 import { t } from "../../i18n/messages";
 import type { TimelineMegolmSessionReason, TimelineMessageSource } from "../../domain/coreEvents";
-import { writeClipboardText } from "./TimelineMessageBody";
+import { writeClipboardText } from "../../domain/clipboard";
 import { FloatingLayer } from "../floatingLayer";
 import { useOutsidePressDismissal } from "../popupDismissal";
 import { Tooltip } from "../Tooltip";

@@ -46,8 +46,9 @@ composer is read-only. The full shortcut list is under
 To check the result before sending, select **Preview** at the end of the
 formatting row. The draft is shown exactly as the timeline will draw it once
 sent — formatting, links, mentions, math and spoilers included — and follows the
-**Math** switch. The formatting, mention and emoji buttons are unavailable while
-the preview shows; **Send** still sends the draft. **Cmd + Shift + P**
+**Math** switch and the code-block wrap setting. The formatting, mention and
+emoji buttons are unavailable while the preview shows; **Send** still sends the
+draft. **Cmd + Shift + P**
 (**Ctrl** on Windows and Linux) switches between the draft and its preview. To
 return to the same draft, click anywhere in the preview's text, select
 **Preview** again, or press **Esc**. Sending also returns the composer to
@@ -118,6 +119,9 @@ when you opened it. Each entry shows its time, message text, destination room,
 its own delivery label, and a **Thread reply** marker when it sends into a
 thread. **Edit** changes the time or text; **Cancel scheduled send** removes the
 reservation.
+
+Scheduled messages keep the draft's formatting and mentions; **Preview** before
+**Schedule send** shows the same body that delivery will produce.
 
 Two limits matter:
 

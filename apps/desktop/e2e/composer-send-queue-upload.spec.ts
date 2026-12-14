@@ -1214,13 +1214,16 @@ test("scheduled send UI dispatches typed commands and waits for Rust snapshot ch
       window.__harness.setCommandResponse(
         "schedule_send",
         ({
-          body,
+          document,
           draftRevision
         }: {
-          body: string;
+          document: { inlines: Array<{ kind: string; text?: string; display_label?: string }> };
           sendAtMs: number;
           draftRevision: string;
         }) => {
+          const body = document.inlines
+            .map((inline) => inline.kind === "text" ? inline.text ?? "" : `@${inline.display_label ?? ""}`)
+            .join("");
           const acceptedRevision = (BigInt(draftRevision) + 1n).toString();
           const next = projectScheduled(
             [{ ...scheduledItem, body: String(body) }],
@@ -1262,7 +1265,10 @@ test("scheduled send UI dispatches typed commands and waits for Rust snapshot ch
       accountUserId: "@harness-user:example.invalid",
       accountDeviceId: "HARNESSDEVICE",
       target: { kind: "main", room_id: HARNESS_ROOM_ID },
-      body: "Phase B scheduled body",
+      document: {
+        version: 2,
+        inlines: [{ kind: "text", text: "Phase B scheduled body" }]
+      },
       sendAtMs: initialSendAt,
       draftRevision: "1"
     });
@@ -1286,9 +1292,12 @@ test("scheduled send UI dispatches typed commands and waits for Rust snapshot ch
     .poll(async () =>
       page.evaluate(() => window.__harness.invocationsOf("reschedule_scheduled_send")[0]?.args)
     )
-    .toEqual({
+    .toMatchObject({
       scheduledId: "scheduled-harness-1",
-      body: "Phase B edited scheduled body",
+      document: {
+        version: 2,
+        inlines: [{ kind: "text", text: "Phase B edited scheduled body" }]
+      },
       sendAtMs: editedSendAt
     });
   await expect(page.getByRole("region", { name: "Scheduled messages" })).not.toContainText(
@@ -1373,7 +1382,10 @@ test("scheduled send time adjustments move the moment without the native picker 
   await expect
     .poll(async () => page.evaluate(() => window.__harness.invocationsOf("schedule_send")[0]?.args))
     .toMatchObject({
-      body: "adjusted scheduled body",
+      document: {
+        version: 2,
+        inlines: [{ kind: "text", text: "adjusted scheduled body" }]
+      },
       sendAtMs: new Date("2030-01-02T03:54:00").getTime()
     });
 });

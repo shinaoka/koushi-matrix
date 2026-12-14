@@ -6,7 +6,10 @@
 //! content. Whatever either side changes, the preview follows.
 
 use koushi_protocol::event::ComposerPreview;
-use koushi_state::{ComposerDocument, ComposerFormattingOptions, ImagePacksState};
+use koushi_state::{
+    AppState, ComposerDocument, ComposerFormattingOptions, ImagePacksState, SessionState,
+    resolve_timeline_user_display_label, resolve_timeline_user_display_label_in_room,
+};
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
 
 use super::composer::build_room_message_content_without_relation_from_composer_document_with_packs;
@@ -20,7 +23,7 @@ pub fn render_composer_preview(
     document: ComposerDocument,
     formatting_options: ComposerFormattingOptions,
 ) -> ComposerPreview {
-    render_composer_preview_with_packs(document, formatting_options, None, None)
+    render_composer_preview_with_packs(document, formatting_options, None, None, None)
 }
 
 /// Render a composer draft with custom-emoji shortcode resolution from
@@ -30,6 +33,7 @@ pub fn render_composer_preview_with_packs(
     formatting_options: ComposerFormattingOptions,
     image_packs: Option<&ImagePacksState>,
     room_id: Option<&str>,
+    sender_label: Option<String>,
 ) -> ComposerPreview {
     // The send button refuses a blank draft, so nothing would be sent.
     if document.plain_body().trim().is_empty() {
@@ -43,10 +47,32 @@ pub fn render_composer_preview_with_packs(
     ) else {
         return ComposerPreview::NotPreviewable;
     };
-    preview_from_content(&content)
+    preview_from_content(&content, sender_label)
 }
 
-fn preview_from_content(content: &RoomMessageEventContentWithoutRelation) -> ComposerPreview {
+/// The timeline label the current account's own emote will carry, resolved the
+/// same way a timeline row resolves a sender label.
+pub fn composer_preview_sender_label(state: &AppState, room_id: Option<&str>) -> Option<String> {
+    let SessionState::Ready(info) = &state.session else {
+        return None;
+    };
+    let user_id = info.user_id.as_str();
+    match room_id {
+        Some(room_id) => resolve_timeline_user_display_label_in_room(
+            &state.profile,
+            room_id,
+            user_id,
+            None,
+            Some(user_id),
+        ),
+        None => resolve_timeline_user_display_label(&state.profile, user_id, None, Some(user_id)),
+    }
+}
+
+fn preview_from_content(
+    content: &RoomMessageEventContentWithoutRelation,
+    sender_label: Option<String>,
+) -> ComposerPreview {
     let projection = message_projection_from_msgtype(&content.msgtype, content.msgtype.body());
     let link_ranges = link_ranges_for_message_projection(
         projection.body.as_deref(),
@@ -63,6 +89,7 @@ fn preview_from_content(content: &RoomMessageEventContentWithoutRelation) -> Com
         link_ranges,
         mentioned_user_ids: mentioned_user_ids_from_event_json(&event),
         mentions_room: mentions_room_from_event_json(&event),
+        sender_label,
     }
 }
 

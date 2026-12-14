@@ -299,6 +299,7 @@ fn private_composer_preview() -> ComposerPreview {
         link_ranges: Vec::new(),
         mentioned_user_ids: vec![PRIVATE_SENDER.to_owned()],
         mentions_room: true,
+        sender_label: Some("Private Person".to_owned()),
     }
 }
 
@@ -310,7 +311,7 @@ fn composer_preview_wire_shape_matches_the_renderer_mirror() {
     assert_eq!(message["formatted"]["html"], "<em>private body</em>");
     assert_eq!(message["mentioned_user_ids"][0], PRIVATE_SENDER);
     assert_eq!(message["mentions_room"], true);
-    for key in ["body", "spoiler_spans", "link_ranges"] {
+    for key in ["body", "spoiler_spans", "link_ranges", "sender_label"] {
         assert!(message.get(key).is_some(), "{key}");
     }
     assert_eq!(
@@ -328,4 +329,5 @@ fn composer_preview_debug_redacts_the_draft() {
     let debug = format!("{:?}", private_composer_preview());
     assert!(!debug.contains("private body"), "{debug}");
     assert!(!debug.contains(PRIVATE_SENDER), "{debug}");
+    assert!(!debug.contains("Private Person"), "{debug}");
 }

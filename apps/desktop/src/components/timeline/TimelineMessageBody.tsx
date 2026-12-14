@@ -1593,25 +1593,6 @@ function isMentionEndBoundary(value: string | undefined): boolean {
   return value === undefined || /\s|[.,!?;:)\]}>]/u.test(value);
 }
 
-export async function writeClipboardText(value: string): Promise<void> {
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(value);
-    return;
-  }
-  if (typeof document === "undefined") {
-    return;
-  }
-  const textarea = document.createElement("textarea");
-  textarea.value = value;
-  textarea.setAttribute("readonly", "");
-  textarea.style.position = "fixed";
-  textarea.style.insetInlineStart = "-9999px";
-  document.body.appendChild(textarea);
-  textarea.select();
-  document.execCommand("copy");
-  document.body.removeChild(textarea);
-}
-
 /**
  * Which tags the tokenizer reads attributes for and how each tag is drawn. The
  * message path uses `MESSAGE_DIALECT` and never changes; a rendered Markdown

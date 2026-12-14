@@ -152,7 +152,7 @@ import {
   GifPickerRuntimeContext,
   type GifPickerRuntimeContextValue
 } from "./components/GifPickerRuntimeContext";
-import { writeClipboardText } from "./components/timeline/TimelineMessageBody";
+import { writeClipboardText } from "./domain/clipboard";
 import { SenderDeviceAdvisoryDialog } from "./components/timeline/SenderDeviceAdvisoryDialog";
 import { StartDirectMessageDialog } from "./components/StartDirectMessageDialog";
 import { toExternalHttpUrl, webSearchUrl } from "./domain/externalLinks";
@@ -5872,7 +5872,8 @@ function AccountContent({
 
   async function scheduleSend(sendAtMs: number, documentOverride?: ComposerDocument) {
     const roomId = snapshot?.state.ui.timeline.room_id;
-    const body = plainBodyFromDocument(documentOverride ?? composerDocument);
+    const document = documentOverride ?? composerDocument;
+    const body = plainBodyFromDocument(document);
     const account = readyComposerDraftAccountOwner(snapshot);
     const accountOwner = account ? composerDraftAccountOwnerKey(account) : null;
     if (!roomId || !account || !accountOwner || !body.trim() || stagedUploads.length > 0) {
@@ -5893,7 +5894,7 @@ function AccountContent({
         admitted.lease.leaseId,
         admitted.lease.rendererGeneration,
         target,
-        body,
+        document,
         sendAtMs,
         draftRevision
       );
@@ -5925,9 +5926,13 @@ function AccountContent({
     }
   }
 
-  async function rescheduleScheduledSend(scheduledId: string, body: string, sendAtMs: number) {
+  async function rescheduleScheduledSend(
+    scheduledId: string,
+    document: ComposerDocument,
+    sendAtMs: number
+  ) {
     try {
-      await settleCommand(api.rescheduleScheduledSend(scheduledId, body, sendAtMs));
+      await settleCommand(api.rescheduleScheduledSend(scheduledId, document, sendAtMs));
     } catch {
       // Command failures are surfaced through the Rust-owned error/event path.
     }
@@ -6909,7 +6914,7 @@ function AccountContent({
         admitted.lease.leaseId,
         admitted.lease.rendererGeneration,
         target,
-        body,
+        document,
         sendAtMs,
         draftRevision
       );
@@ -8593,8 +8598,8 @@ function AccountContent({
             onReply={(roomId, eventId) => {
               runInBackground(setComposerReplyTarget(roomId, eventId));
             }}
-            onRescheduleScheduledSend={(scheduledId, body, sendAtMs) => {
-              runInBackground(rescheduleScheduledSend(scheduledId, body, sendAtMs));
+            onRescheduleScheduledSend={(scheduledId, document, sendAtMs) => {
+              runInBackground(rescheduleScheduledSend(scheduledId, document, sendAtMs));
             }}
             onScheduleSend={(sendAtMs, body) => {
               runInBackground(scheduleSend(sendAtMs, body));
@@ -8786,8 +8791,8 @@ function AccountContent({
           onCancelScheduledSend={(scheduledId) => {
             runInBackground(cancelScheduledSend(scheduledId));
           }}
-          onRescheduleScheduledSend={(scheduledId, body, sendAtMs) => {
-            runInBackground(rescheduleScheduledSend(scheduledId, body, sendAtMs));
+          onRescheduleScheduledSend={(scheduledId, document, sendAtMs) => {
+            runInBackground(rescheduleScheduledSend(scheduledId, document, sendAtMs));
           }}
           onOpenRecovery={() => {
             runInBackground(setRightPanelModeClosingFocusedContext("recovery"));

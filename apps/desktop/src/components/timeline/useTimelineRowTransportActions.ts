@@ -2,9 +2,9 @@ import { useCallback } from "react";
 
 import type { DiagnosticLogEntry } from "../../domain/diagnostics";
 import type { ComposerDocument } from "../../domain/types";
+import { writeClipboardText } from "../../domain/clipboard";
 import type { TimelineRowActionHandlers } from "./TimelineItemRow";
 import type { TimelineTransport } from "./TimelineTransport";
-import { writeClipboardText } from "./TimelineMessageBody";
 
 type TimelineRowTransportActions = Pick<
   TimelineRowActionHandlers,

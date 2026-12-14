@@ -12,6 +12,7 @@ import {
   ComposerPreviewRendererContext,
   type RenderComposerPreview
 } from "./ComposerPreviewPane";
+import type { OpenMatrixTargetHandler } from "./timeline/TimelineMessageBody";
 
 vi.mock("../backend/clipboardImageRuntime", () => ({
   readClipboardImageFile: vi.fn(async () => null)
@@ -27,16 +28,22 @@ afterEach(() => {
 });
 
 /** Core's answer for a draft, as the Tauri command returns it (synthetic). */
-function formattedPreview(html: string, plainText: string): ComposerPreview {
+function formattedPreview(
+  html: string,
+  plainText: string,
+  codeBlocks: { language: string | null; body: string }[] = [],
+  senderLabel: string | null = null
+): ComposerPreview {
   return {
     kind: "message",
     body: plainText,
     message_kind: "text",
     spoiler_spans: [],
-    formatted: { html, plain_text: plainText, code_blocks: [] },
+    formatted: { html, plain_text: plainText, code_blocks: codeBlocks },
     link_ranges: [],
     mentioned_user_ids: [],
-    mentions_room: false
+    mentions_room: false,
+    sender_label: senderLabel
   };
 }
 
@@ -52,14 +59,18 @@ function renderComposer({
   renderPreview,
   text = "**bold** draft",
   mathModeEnabled = true,
+  codeBlockWrap = true,
   onSend = vi.fn(),
-  onScheduleSend
+  onScheduleSend,
+  onOpenMatrixTarget
 }: {
   renderPreview?: RenderComposerPreview;
   text?: string;
   mathModeEnabled?: boolean;
+  codeBlockWrap?: boolean;
   onSend?: (document: ComposerDocument) => void;
   onScheduleSend?: (sendAtMs: number, document: ComposerDocument) => void;
+  onOpenMatrixTarget?: OpenMatrixTargetHandler;
 }) {
   const props = {
     composerMode: { kind: "plain" as const },
@@ -69,10 +80,18 @@ function renderComposer({
     onCancelReply: () => undefined,
     onSend,
     onScheduleSend,
+    onOpenMatrixTarget,
     onDocumentChange: () => undefined
   };
-  const tree = (math: boolean, draftKey: string) => {
-    const composer = <Composer {...props} draftKey={draftKey} mathModeEnabled={math} />;
+  const tree = (math: boolean, draftKey: string, wrap: boolean) => {
+    const composer = (
+      <Composer
+        {...props}
+        draftKey={draftKey}
+        mathModeEnabled={math}
+        codeBlockWrap={wrap}
+      />
+    );
     return renderPreview ? (
       <ComposerPreviewRendererContext.Provider value={renderPreview}>
         {composer}
@@ -81,16 +100,17 @@ function renderComposer({
       composer
     );
   };
-  let current = { math: mathModeEnabled, draftKey: "room-a" };
-  const rendered = render(tree(current.math, current.draftKey));
+  let current = { math: mathModeEnabled, draftKey: "room-a", codeBlockWrap };
+  const rendered = render(tree(current.math, current.draftKey, current.codeBlockWrap));
   const rerenderWith = (next: Partial<typeof current>) => {
     current = { ...current, ...next };
-    rendered.rerender(tree(current.math, current.draftKey));
+    rendered.rerender(tree(current.math, current.draftKey, current.codeBlockWrap));
   };
   return {
     ...rendered,
     setMathMode: (math: boolean) => rerenderWith({ math }),
     setDraftKey: (draftKey: string) => rerenderWith({ draftKey }),
+    setCodeBlockWrap: (codeBlockWrap: boolean) => rerenderWith({ codeBlockWrap }),
     editor: () => rendered.container.querySelector<HTMLElement>(".composer-inline-editor")!
   };
 }
@@ -192,11 +212,44 @@ describe("Composer preview (#2341)", () => {
     expect(editor().hidden).toBe(false);
   });
 
+  it("opens a matrix.to link in the app rather than the browser", async () => {
+    const onOpenMatrixTarget = vi.fn();
+    const renderPreview = vi.fn<RenderComposerPreview>(async () =>
+      formattedPreview(
+        '<a href="https://matrix.to/#/%40member2%3Aexample.invalid">Member 2</a>',
+        "Member 2"
+      )
+    );
+    renderComposer({ renderPreview, onOpenMatrixTarget });
+    const region = await openPreview();
+    await waitFor(() => expect(region.querySelector("a")).not.toBeNull());
+
+    fireEvent.click(region.querySelector("a")!);
+
+    expect(onOpenMatrixTarget).toHaveBeenCalledWith({
+      kind: "user",
+      userId: "@member2:example.invalid"
+    });
+    expect(screen.queryByRole("region", { name: "Preview" })).not.toBeNull();
+  });
+
   it("says a command is not previewed", async () => {
     const renderPreview = vi.fn<RenderComposerPreview>(async () => ({ kind: "notPreviewable" }));
     renderComposer({ renderPreview, text: "/join #lobby:example.invalid" });
     fireEvent.click(screen.getByRole("button", { name: "Preview" }));
     expect(await screen.findByText("Commands are not previewed")).toBeTruthy();
+  });
+
+  it("leads an emote with Core's room-aware sender label", async () => {
+    const renderPreview = vi.fn<RenderComposerPreview>(async () => ({
+      ...formattedPreview("waves", "waves", [], "Member 1"),
+      message_kind: "emote"
+    }));
+    renderComposer({ renderPreview, text: "/me waves" });
+    const region = await openPreview();
+    await waitFor(() =>
+      expect(region.querySelector(".message-emote-sender")?.textContent).toBe("Member 1")
+    );
   });
 
   it("re-renders when math mode changes and never shows a stale answer", async () => {
@@ -322,6 +375,35 @@ describe("Composer preview (#2341)", () => {
     });
     expect(region.querySelector("em")?.textContent).toBe("second");
     expect(region.getAttribute("aria-busy")).toBe("false");
+  });
+
+  it("draws code blocks with the display wrapping setting", async () => {
+    const renderPreview = vi.fn<RenderComposerPreview>(async () =>
+      formattedPreview(
+        "<pre><code>a long line</code></pre>",
+        "a long line",
+        [{ language: null, body: "a long line" }]
+      )
+    );
+    const { setCodeBlockWrap } = renderComposer({
+      renderPreview,
+      codeBlockWrap: true,
+      text: "```\na long line\n```"
+    });
+    const region = await openPreview();
+    await waitFor(() => expect(region.querySelector("pre")?.textContent).toBe("a long line"));
+    expect(region.querySelector(".message-body")?.getAttribute("data-code-block-wrap")).toBe(
+      "true"
+    );
+    expect(region.querySelector("pre")?.getAttribute("data-code-block-wrap")).toBe("true");
+    expect(renderPreview).toHaveBeenCalledTimes(1);
+
+    setCodeBlockWrap(false);
+
+    // Wrapping is display-only: the shown answer redraws without asking Core again.
+    expect(renderPreview).toHaveBeenCalledTimes(1);
+    expect(region.querySelector(".message-body")?.getAttribute("data-code-block-wrap")).toBeNull();
+    expect(region.querySelector("pre")?.getAttribute("data-code-block-wrap")).toBe("false");
   });
 
   it("says so when the preview cannot be rendered", async () => {

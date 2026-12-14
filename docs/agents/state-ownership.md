@@ -1458,8 +1458,9 @@ normal QA-title mode and cannot change product title semantics.
   or mirror registry. A renderer must begin the current runtime generation,
   acquire a lease for the exact Ready account and active main/thread target,
   and pass Core's live generation/lease/scope check for every terminal permit.
-- Scheduled/send-later state follows the same boundary. The full queue and local
-  fallback timer are Rust/core-owned; React may render only
+- Scheduled/send-later state follows the same boundary. The full queue (items
+  plus their mention-bearing typed composer documents) and local fallback timer
+  are Rust/core-owned; React may render only
   `snapshot.state.timeline.scheduled_sends` for the selected room and
   `scheduled_send_capability` — plus, while the explicitly opened scheduled-sends
   panel is `Open` (#1160), the Rust-projected

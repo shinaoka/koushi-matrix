@@ -5726,6 +5726,7 @@ async fn scheduled_sends_open_command_emits_the_projection_through_the_runtime()
         room_id: "!room:example.invalid".to_owned(),
         thread_root_event_id: None,
         body: "runtime body".to_owned(),
+        document: None,
         send_at_ms: 1_900_000_000_000,
         handle: koushi_state::ScheduledSendHandle::Local,
         is_dispatching: false,

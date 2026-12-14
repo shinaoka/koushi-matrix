@@ -323,6 +323,8 @@ export type ComposerPreview =
       link_ranges: TimelineLinkRange[];
       mentioned_user_ids: string[];
       mentions_room: boolean;
+      /** Room-aware label for the emote lead, when Core resolved one. */
+      sender_label: string | null;
     };
 
 export type TimelineNoticeI18nKey =

@@ -363,7 +363,7 @@ fn tauri_command_routes_build_expected_core_commands() {
         koushi_state::ComposerTarget::Main {
             room_id: room_id.clone(),
         },
-        "send later body".to_owned(),
+        koushi_state::ComposerDocument::from_plain_text("send later body"),
         1_900_000_000_000,
         7.into(),
     )
@@ -374,7 +374,7 @@ fn tauri_command_routes_build_expected_core_commands() {
             expected_account,
             room_id: route_room_id,
             thread_root_event_id,
-            body,
+            document,
             send_at_ms,
             draft_revision,
         }) => {
@@ -382,7 +382,7 @@ fn tauri_command_routes_build_expected_core_commands() {
             assert_eq!(expected_account, active_session_key);
             assert_eq!(route_room_id, room_id);
             assert_eq!(thread_root_event_id, None);
-            assert_eq!(body, "send later body");
+            assert_eq!(document.plain_body(), "send later body");
             assert_eq!(send_at_ms, 1_900_000_000_000);
             assert_eq!(draft_revision, 7.into());
         }
@@ -396,7 +396,7 @@ fn tauri_command_routes_build_expected_core_commands() {
             room_id: room_id.clone(),
             root_event_id: "$thread-root:example.test".to_owned(),
         },
-        "thread later body".to_owned(),
+        koushi_state::ComposerDocument::from_plain_text("thread later body"),
         1_900_000_010_000,
         8.into(),
     )
@@ -432,7 +432,7 @@ fn tauri_command_routes_build_expected_core_commands() {
     match build_reschedule_scheduled_send_command(
         fake_request_id(35),
         "scheduled-1".to_owned(),
-        "edited scheduled body".to_owned(),
+        koushi_state::ComposerDocument::from_plain_text("edited scheduled body"),
         1_900_000_060_000,
     )
     .expect("reschedule_scheduled_send should build a command")
@@ -440,12 +440,12 @@ fn tauri_command_routes_build_expected_core_commands() {
         CoreCommand::App(AppCommand::RescheduleScheduledSend {
             request_id,
             scheduled_id,
-            body,
+            document,
             send_at_ms,
         }) => {
             assert_eq!(request_id, fake_request_id(35));
             assert_eq!(scheduled_id, "scheduled-1");
-            assert_eq!(body, "edited scheduled body");
+            assert_eq!(document.plain_body(), "edited scheduled body");
             assert_eq!(send_at_ms, 1_900_000_060_000);
         }
         other => panic!("unexpected command: {other:?}"),

@@ -3135,7 +3135,8 @@ mock.setCommandResponse(
           formatted: null,
           link_ranges: [],
           mentioned_user_ids: [],
-          mentions_room: false
+          mentions_room: false,
+          sender_label: null
         }
       : { kind: "empty" };
   }

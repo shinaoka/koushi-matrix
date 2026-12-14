@@ -125,7 +125,7 @@ fn secret_bearing_commands_redact_debug() {
         },
         room_id: "!room:example.test".to_owned(),
         thread_root_event_id: None,
-        body: BODY.to_owned(),
+        document: koushi_state::ComposerDocument::from_plain_text(BODY.to_owned()),
         send_at_ms: 1_900_000_000_000,
         draft_revision: 1.into(),
     });

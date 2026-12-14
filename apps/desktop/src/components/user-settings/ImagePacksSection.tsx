@@ -13,7 +13,7 @@ import type {
 import { t, type MessageId } from "../../i18n/messages";
 import { CustomEmojiImage, packDisplayLabel, packScopeId } from "../CustomEmojiImage";
 import { ImeSafeForm, ImeTextArea, ImeTextField } from "../ImeTextControl";
-import { writeClipboardText } from "../timeline/TimelineMessageBody";
+import { writeClipboardText } from "../../domain/clipboard";
 
 export interface ImagePacksSectionProps {
   imagePacks: ImagePacksState;

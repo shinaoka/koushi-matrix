@@ -201,6 +201,7 @@ fn scheduled_item(id: &str, room_id: &str, send_at_ms: u64) -> ScheduledSendItem
         room_id: room_id.to_owned(),
         thread_root_event_id: None,
         body: "scheduled body".to_owned(),
+        document: None,
         send_at_ms,
         handle: ScheduledSendHandle::Local,
         is_dispatching: false,
@@ -274,6 +275,7 @@ fn scheduled_send_cancel_and_reschedule_update_store_and_projection() {
         AppAction::ScheduledSendRescheduled {
             scheduled_id: "sched-1".to_owned(),
             body: "edited scheduled body".to_owned(),
+            document: None,
             send_at_ms: 1_900_000_030_000,
             handle: ScheduledSendHandle::Server {
                 delay_id: "server-delay-id".to_owned(),
@@ -390,6 +392,7 @@ fn scheduled_send_debug_redacts_body_room_and_server_handle() {
         room_id: "!private-room:example.test".to_owned(),
         thread_root_event_id: None,
         body: "private future message".to_owned(),
+        document: None,
         send_at_ms: 1_900_000_000_000,
         handle: ScheduledSendHandle::Server {
             delay_id: "server-delay-secret".to_owned(),
@@ -713,6 +716,7 @@ fn server_check_result_for_a_replaced_handle_is_ignored() {
         AppAction::ScheduledSendRescheduled {
             scheduled_id: "sched-1".to_owned(),
             body: "rescheduled".to_owned(),
+            document: None,
             send_at_ms: 1_900_000_060_000,
             handle: ScheduledSendHandle::Server {
                 delay_id: "delay-new".to_owned(),

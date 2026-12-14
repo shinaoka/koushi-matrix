@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { t } from "../i18n/messages";
 import type {
+  ComposerDocument,
   DesktopSnapshot,
   ScheduledSendItem,
   SearchResult,
@@ -197,7 +198,7 @@ function ScheduledMessagesList({
 }: {
   items: ScheduledSendItem[];
   onCancel: (scheduledId: string) => void;
-  onReschedule: (scheduledId: string, body: string, sendAtMs: number) => void;
+  onReschedule: (scheduledId: string, document: ComposerDocument, sendAtMs: number) => void;
   /**
    * The composer's send admission (#1983). A locked session must not offer a
    * second editable box for a pending send.
@@ -213,7 +214,7 @@ function ScheduledMessagesList({
   onMathModeChange: (enabled: boolean) => void | Promise<void>;
 }) {
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editBody, setEditBody] = useState("");
+  const [editDocument, setEditDocument] = useState<ComposerDocument>(() => documentFromText(""));
   const [editValue, setEditValue] = useState("");
 
   // #1983: the lock can arrive while the editor is already open, so the editor
@@ -238,7 +239,7 @@ function ScheduledMessagesList({
 
   function openEdit(item: ScheduledSendItem) {
     setEditingId(item.scheduled_id);
-    setEditBody(item.body);
+    setEditDocument(item.document ?? documentFromText(item.body));
     setEditValue(datetimeLocalValueFromTimestamp(item.send_at_ms));
   }
 
@@ -254,10 +255,10 @@ function ScheduledMessagesList({
     if (sendAtMs === null) {
       return;
     }
-    if (!editBody.trim()) {
+    if (!plainBodyFromDocument(editDocument).trim()) {
       return;
     }
-    onReschedule(item.scheduled_id, editBody, sendAtMs);
+    onReschedule(item.scheduled_id, editDocument, sendAtMs);
     setEditingId(null);
   }
 
@@ -307,10 +308,10 @@ function ScheduledMessagesList({
                     isSending={false}
                     mathModeEnabled={mathModeEnabled}
                     onMathModeChange={onMathModeChange}
-                    document={documentFromText(editBody)}
+                    document={editDocument}
                     roomName={t("scheduled.title")}
                     onCancelReply={() => undefined}
-                    onDocumentChange={(document) => setEditBody(plainBodyFromDocument(document))}
+                    onDocumentChange={setEditDocument}
                     onSend={() => undefined}
                   />
                   <label className="scheduled-send-field">
@@ -336,7 +337,8 @@ function ScheduledMessagesList({
                       type="submit"
                       aria-label={t("scheduled.save")}
                       disabled={
-                        scheduledSendTimestampFromInput(editValue) === null || !editBody.trim()
+                        scheduledSendTimestampFromInput(editValue) === null ||
+                        !plainBodyFromDocument(editDocument).trim()
                       }
                     >
                       {t("settings.propertySave")}

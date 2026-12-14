@@ -981,6 +981,8 @@ pub enum ComposerPreview {
         link_ranges: Vec<TimelineLinkRange>,
         mentioned_user_ids: Vec<String>,
         mentions_room: bool,
+        /// The room-aware label to lead an emote with, when the preview has one.
+        sender_label: Option<String>,
     },
     /// The draft is a command (`/join`, `/invite`, ...), not a message.
     NotPreviewable,

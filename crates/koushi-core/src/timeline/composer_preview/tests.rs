@@ -1,7 +1,12 @@
 use koushi_protocol::event::{ComposerPreview, TimelineMessageKind};
-use koushi_state::{ComposerDocument, ComposerFormattingOptions, ComposerInline, MentionTarget};
+use koushi_state::{
+    AppState, ComposerDocument, ComposerFormattingOptions, ComposerInline, MentionTarget,
+    SessionInfo, SessionState, UserProfile,
+};
 
-use super::render_composer_preview;
+use super::{
+    composer_preview_sender_label, render_composer_preview, render_composer_preview_with_packs,
+};
 
 const MATH_ON: ComposerFormattingOptions = ComposerFormattingOptions { math_mode: true };
 const MATH_OFF: ComposerFormattingOptions = ComposerFormattingOptions { math_mode: false };
@@ -18,6 +23,7 @@ struct Message {
     links: usize,
     mentioned_user_ids: Vec<String>,
     mentions_room: bool,
+    sender_label: Option<String>,
 }
 
 fn message(preview: ComposerPreview) -> Message {
@@ -30,6 +36,7 @@ fn message(preview: ComposerPreview) -> Message {
             link_ranges,
             mentioned_user_ids,
             mentions_room,
+            sender_label,
         } => Message {
             body,
             kind: message_kind,
@@ -38,6 +45,7 @@ fn message(preview: ComposerPreview) -> Message {
             links: link_ranges.len(),
             mentioned_user_ids,
             mentions_room,
+            sender_label,
         },
         other => panic!("expected a message preview, got {other:?}"),
     }
@@ -159,10 +167,11 @@ fn custom_emoji_shortcodes_survive_html_sanitizer_in_composer_preview() {
         }),
         ..ImagePacksState::default()
     };
-    let preview = message(super::render_composer_preview_with_packs(
+    let preview = message(render_composer_preview_with_packs(
         ComposerDocument::from_plain_text("hello :party_blob:!"),
         MATH_ON,
         Some(&packs),
+        None,
         None,
     ));
     let html = preview.html.expect("custom emoji produces formatted html");
@@ -172,6 +181,62 @@ fn custom_emoji_shortcodes_survive_html_sanitizer_in_composer_preview() {
         "html={html}"
     );
     assert!(html.contains("alt=\":party_blob:\""), "html={html}");
+}
+
+#[test]
+fn emote_preview_carries_the_room_aware_sender_label() {
+    let preview = message(render_composer_preview_with_packs(
+        ComposerDocument::from_plain_text("/me waves"),
+        MATH_ON,
+        None,
+        None,
+        Some("Member 1".to_owned()),
+    ));
+    assert_eq!(preview.sender_label.as_deref(), Some("Member 1"));
+}
+
+#[test]
+fn sender_label_uses_the_room_member_name_then_the_account_fallback() {
+    let user_id = "@member1:example.invalid";
+    let state = AppState {
+        session: SessionState::Ready(SessionInfo {
+            homeserver: "https://example.invalid".to_owned(),
+            user_id: user_id.to_owned(),
+            device_id: "DEVICE".to_owned(),
+            authentication_method: Default::default(),
+        }),
+        profile: koushi_state::ProfileState {
+            own: koushi_state::OwnProfile {
+                display_name: Some("Account Name".to_owned()),
+                avatar: None,
+            },
+            room_users: std::collections::BTreeMap::from([(
+                "!room:example.invalid".to_owned(),
+                std::collections::BTreeMap::from([(
+                    user_id.to_owned(),
+                    UserProfile {
+                        user_id: user_id.to_owned(),
+                        display_name: Some("Room Name".to_owned()),
+                        display_label: "Room Name".to_owned(),
+                        original_display_label: "Room Name".to_owned(),
+                        mention_search_terms: Vec::new(),
+                        avatar: None,
+                    },
+                )]),
+            )]),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    assert_eq!(
+        composer_preview_sender_label(&state, Some("!room:example.invalid")).as_deref(),
+        Some("Room Name")
+    );
+    assert_eq!(
+        composer_preview_sender_label(&state, None).as_deref(),
+        Some("Account Name")
+    );
 }
 
 #[test]

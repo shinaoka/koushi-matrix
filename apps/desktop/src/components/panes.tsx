@@ -850,7 +850,11 @@ export function TimelinePane({
   onOpenSenderProfile?: TimelineRowActionHandlers["onOpenSenderProfile"];
   onStartDirectMessage?: (userId: string, displayLabel: string) => void;
   onOpenSenderDeviceAdvisory?: OpenSenderDeviceAdvisory;
-  onRescheduleScheduledSend: (scheduledId: string, body: string, sendAtMs: number) => void;
+  onRescheduleScheduledSend: (
+    scheduledId: string,
+    document: ComposerDocument,
+    sendAtMs: number
+  ) => void;
   onResultSelect: (roomId: string, eventId: string) => void;
   onScheduleSend: (sendAtMs: number, document: ComposerDocument) => void;
   onStartPoll?: (payload: import("./PollCreatorDialog").StartPollPayload) => Promise<void>;
@@ -1490,6 +1494,7 @@ export function TimelinePane({
         onSendStagedUploads={onSendStagedAttachmentsStable}
         isSending={Boolean(snapshot.state.ui.timeline.composer.pending_transaction_id)}
         mathModeEnabled={snapshot.state.domain.settings.values.composer.math_mode}
+        codeBlockWrap={snapshot.state.domain.settings.values.display.code_block_wrap}
         recentEmojis={snapshot.state.domain.settings.values.composer.recent_emojis}
         onRecentEmojisChange={onRecentEmojisChangeStable}
         mentionCandidates={mentionCandidates}
@@ -1521,6 +1526,7 @@ export function TimelinePane({
         onScheduleSend={onScheduleSendStable}
         onStartPoll={onStartPoll ? onStartPollStable : undefined}
         onSend={onSendTextStable}
+        onOpenMatrixTarget={onOpenMatrixTarget ? onOpenMatrixTargetStable : undefined}
         onDiagnosticLogEntry={onTimelineDiagnosticLogEntryStable}
       />
     </main>

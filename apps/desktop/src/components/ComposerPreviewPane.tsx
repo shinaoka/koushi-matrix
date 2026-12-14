@@ -8,6 +8,7 @@ import {
 } from "react";
 
 import { isComposerCommandModifier } from "../domain/composerKeyEvents";
+import { writeClipboardText } from "../domain/clipboard";
 import type { ComposerPreview } from "../domain/coreEvents";
 import type { ComposerDocument } from "../domain/types";
 import { t } from "../i18n/messages";
@@ -16,7 +17,7 @@ import {
   renderEmotePrefix,
   renderMessageBody,
   useSpoilerReveal,
-  writeClipboardText
+  type OpenMatrixTargetHandler
 } from "./timeline/TimelineMessageBody";
 
 /** #2341: Core renders a draft the way its sent message will appear. */
@@ -61,12 +62,16 @@ const INTERACTIVE_PREVIEW_CONTENT =
 export function ComposerPreviewPane({
   document,
   renderKey,
+  codeBlockWrap,
+  onOpenMatrixTarget,
   renderPreview,
   onExit
 }: {
   document: ComposerDocument;
-  /** Anything besides the draft that changes the answer (math mode). */
+  /** Anything besides the draft that changes Core's answer (math mode). */
   renderKey: string;
+  codeBlockWrap: boolean;
+  onOpenMatrixTarget?: OpenMatrixTargetHandler;
   renderPreview: RenderComposerPreview;
   onExit: () => void;
 }) {
@@ -132,7 +137,14 @@ export function ComposerPreviewPane({
       onKeyDown={onKeyDown}
       onClick={onClick}
     >
-      {answer ? <PreviewBody key={answer.seq} preview={answer.preview} /> : null}
+      {answer ? (
+        <PreviewBody
+          key={answer.seq}
+          preview={answer.preview}
+          codeBlockWrap={codeBlockWrap}
+          onOpenMatrixTarget={onOpenMatrixTarget}
+        />
+      ) : null}
     </div>
   );
 }
@@ -141,7 +153,15 @@ export function ComposerPreviewPane({
  * One answer, drawn the way the timeline draws the sent message. Mounted per
  * answer, so a spoiler revealed in an older preview is hidden again.
  */
-function PreviewBody({ preview }: { preview: PreviewAnswer }) {
+function PreviewBody({
+  preview,
+  codeBlockWrap,
+  onOpenMatrixTarget
+}: {
+  preview: PreviewAnswer;
+  codeBlockWrap: boolean;
+  onOpenMatrixTarget?: OpenMatrixTargetHandler;
+}) {
   const spoilerState = useSpoilerReveal();
   if (preview.kind === "failed") {
     return <p className="composer-preview-note">{t("composer.previewFailed")}</p>;
@@ -153,17 +173,18 @@ function PreviewBody({ preview }: { preview: PreviewAnswer }) {
     return <p className="composer-preview-note">{t("composer.previewNotAvailable")}</p>;
   }
   return (
-    <div {...messageBodyAttributes(preview, true)}>
-      {preview.message_kind === "emote" ? renderEmotePrefix(null) : null}
+    <div {...messageBodyAttributes(preview, codeBlockWrap)}>
+      {preview.message_kind === "emote" ? renderEmotePrefix(preview.sender_label) : null}
       {renderMessageBody(preview, preview.body ?? "", {
-        codeBlockWrap: true,
+        codeBlockWrap,
         onCopyText: copyText,
-        spoilerState
+        spoilerState,
+        onOpenMatrixTarget
       })}
     </div>
   );
 }
 
 function copyText(text: string): void {
-  void writeClipboardText(text);
+  void writeClipboardText(text).catch(() => undefined);
 }

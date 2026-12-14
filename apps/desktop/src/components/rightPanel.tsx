@@ -70,7 +70,7 @@ import {
 } from "./TimelineView";
 import { FilesView } from "./FilesView";
 import type { MarkdownDocumentBlockDto } from "../backend/linkMediaPort";
-import { writeClipboardText } from "./timeline/TimelineMessageBody";
+import { writeClipboardText } from "../domain/clipboard";
 import { MarkdownDocumentPanel } from "./timeline/MarkdownDocumentPanel";
 import { MarkdownDocumentDiffPanel } from "./timeline/MarkdownDocumentDiffPanel";
 import type {
@@ -366,7 +366,7 @@ export function ContextualRightPanel({
   onCancelScheduledSend?: (scheduledId: string) => void;
   onRescheduleScheduledSend?: (
     scheduledId: string,
-    body: string,
+    document: ComposerDocument,
     sendAtMs: number
   ) => void;
   onOpenRecovery: () => void;
@@ -1618,6 +1618,7 @@ export function ContextualRightPanel({
         onDismissAssistantDraft={dismissThreadAssistantDraftStable}
         hasStagedUploads={threadStagedUploads.length > 0}
         mathModeEnabled={composerSettings.math_mode}
+        codeBlockWrap={snapshot.state.domain.settings.values.display.code_block_wrap}
         recentEmojis={composerSettings.recent_emojis}
         onMathModeChange={composerMathModeChangeStable}
         onRecentEmojisChange={onRecentEmojisChange}
@@ -1636,6 +1637,7 @@ export function ContextualRightPanel({
           onThreadScheduleSend && threadRoomId && rootEventId ? threadScheduleSendStable : undefined
         }
         onSend={threadSendStable}
+        onOpenMatrixTarget={onOpenMatrixTarget ? threadOpenMatrixTargetStable : undefined}
         onDiagnosticLogEntry={
           onTimelineDiagnosticLogEntry ? threadTimelineDiagnosticLogEntryStable : undefined
         }

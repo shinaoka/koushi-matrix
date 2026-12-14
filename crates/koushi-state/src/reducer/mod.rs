@@ -1758,12 +1758,14 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
         AppAction::ScheduledSendRescheduled {
             scheduled_id,
             body,
+            document,
             send_at_ms,
             handle,
         } => timeline::handle_scheduled_send_rescheduled(
             state,
             scheduled_id,
             body,
+            document,
             send_at_ms,
             handle,
         ),

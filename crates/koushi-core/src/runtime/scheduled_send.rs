@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use koushi_state::{
-    AppAction, AppState, ScheduledSendHandle, ScheduledSendItem, ScheduledSendStore, SessionState,
-    reduce,
+    AppAction, AppState, ComposerDocument, ScheduledSendHandle, ScheduledSendItem,
+    ScheduledSendStore, SessionState, reduce,
 };
 
 use super::composer_draft_session_key;
@@ -187,6 +187,10 @@ impl super::AppActor {
         self.handle_ui_event_effects(&effects).await;
 
         let request_id = self.next_internal_request_id();
+        let document = item
+            .document
+            .clone()
+            .unwrap_or_else(|| ComposerDocument::from_plain_text(item.body.clone()));
         if !self
             .account_actor
             .send(AccountMessage::DispatchLocalScheduledSend {
@@ -195,7 +199,7 @@ impl super::AppActor {
                 scheduled_id: scheduled_id.clone(),
                 room_id: item.room_id,
                 thread_root_event_id: item.thread_root_event_id,
-                body: item.body,
+                document,
                 // #1348: a local fallback dispatch is an ordinary room send, so it
                 // uses the composer formatting in force at dispatch time.
                 formatting_options: self.state.settings.values.composer.formatting_options(),

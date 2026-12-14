@@ -2,7 +2,10 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use koushi_protocol::SessionKeyId;
 use koushi_sdk::MatrixClientSession;
-use koushi_state::{AppAction, ScheduledSendHandle, ScheduledSendItem, SessionInfo};
+use koushi_state::{
+    AppAction, ComposerDocument, ComposerInline, MentionTarget, ScheduledSendHandle,
+    ScheduledSendItem, SessionInfo,
+};
 
 use tokio::sync::{mpsc, oneshot};
 
@@ -111,6 +114,7 @@ async fn scheduled_acceptance_retains_exact_permit_until_reducer_delivery() {
                     room_id: "!scheduled:example.test".to_owned(),
                     thread_root_event_id: None,
                     body: "synthetic body".to_owned(),
+                    document: None,
                     send_at_ms: 1,
                     handle: ScheduledSendHandle::Local,
                     is_dispatching: false,
@@ -301,7 +305,7 @@ async fn stale_server_delayed_schedule_is_rejected_after_account_replacement() {
                 scheduled_id: "stale-server-schedule".to_owned(),
                 room_id: "!scheduled-owner:localhost".to_owned(),
                 thread_root_event_id: None,
-                body: "synthetic stale scheduled body".to_owned(),
+                document: ComposerDocument::from_plain_text("synthetic stale scheduled body"),
                 send_at_ms: crate::time::current_epoch_ms().saturating_add(60_000),
                 draft_revision: 4.into(),
                 composer_permit: forwarded_permit,
@@ -370,7 +374,7 @@ async fn stale_server_delayed_schedule_is_rejected_after_account_replacement() {
 #[test]
 fn scheduled_thread_message_content_preserves_the_thread_relation() {
     let content = build_scheduled_message_content(
-        "scheduled thread body",
+        &ComposerDocument::from_plain_text("scheduled thread body"),
         Some("$thread-root:example.invalid"),
         koushi_state::ComposerFormattingOptions::default(),
     )
@@ -391,7 +395,7 @@ fn scheduled_message_content_follows_the_composer_math_mode() {
     use matrix_sdk::ruma::events::room::message::MessageType;
 
     let math_on = build_scheduled_message_content(
-        "Energy $E=mc^2$",
+        &ComposerDocument::from_plain_text("Energy $E=mc^2$"),
         None,
         koushi_state::ComposerFormattingOptions { math_mode: true },
     )
@@ -408,7 +412,7 @@ fn scheduled_message_content_follows_the_composer_math_mode() {
     );
 
     let math_off = build_scheduled_message_content(
-        "Energy $E=mc^2$",
+        &ComposerDocument::from_plain_text("Energy $E=mc^2$"),
         None,
         koushi_state::ComposerFormattingOptions { math_mode: false },
     )
@@ -421,6 +425,52 @@ fn scheduled_message_content_follows_the_composer_math_mode() {
         text.formatted.is_none(),
         "math mode off must not format the formula: {:?}",
         text.formatted
+    );
+}
+
+#[test]
+fn scheduled_message_content_keeps_the_composer_mention_pill_and_metadata() {
+    use matrix_sdk::ruma::events::room::message::MessageType;
+
+    let document = ComposerDocument::new(vec![
+        ComposerInline::Text {
+            text: "hello ".to_owned(),
+        },
+        ComposerInline::Mention {
+            target: MentionTarget::User {
+                user_id: "@member1:example.invalid".to_owned(),
+                display_label: "Member 1".to_owned(),
+            },
+            display_label: "Member 1".to_owned(),
+        },
+    ]);
+    let content = build_scheduled_message_content(
+        &document,
+        None,
+        koushi_state::ComposerFormattingOptions::default(),
+    )
+    .expect("mention content should build");
+
+    let MessageType::Text(text) = &content.msgtype else {
+        panic!("expected text content");
+    };
+    assert_eq!(text.body, "hello @Member 1");
+    assert_eq!(
+        text.formatted
+            .as_ref()
+            .map(|formatted| formatted.body.as_str()),
+        Some("hello <a href=\"https://matrix.to/#/%40member1%3Aexample.invalid\">@Member 1</a>")
+    );
+    assert_eq!(
+        content
+            .mentions
+            .expect("mentions")
+            .user_ids
+            .iter()
+            .next()
+            .expect("user")
+            .as_str(),
+        "@member1:example.invalid"
     );
 }
 
@@ -535,7 +585,7 @@ async fn server_delayed_schedule_uses_the_command_formatting_options() {
                 scheduled_id: "scheduled-math-off".to_owned(),
                 room_id: room.to_string(),
                 thread_root_event_id: None,
-                body: "Energy $E=mc^2$".to_owned(),
+                document: ComposerDocument::from_plain_text("Energy $E=mc^2$"),
                 send_at_ms: crate::time::current_epoch_ms().saturating_add(60_000),
                 draft_revision: 1.into(),
                 composer_permit: forwarded_permit,

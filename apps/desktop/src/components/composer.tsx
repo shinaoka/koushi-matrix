@@ -55,6 +55,7 @@ import {
   ReplyQuoteThumbnail,
   replyQuoteBody
 } from "./timeline/ReplyQuoteThumbnail";
+import type { OpenMatrixTargetHandler } from "./timeline/TimelineMessageBody";
 import type { DiagnosticLogEntry } from "../domain/diagnostics";
 import {
   IS_MAC_PLATFORM,
@@ -163,6 +164,7 @@ export const Composer = memo(function Composer({
   stagedUploadsReady = false,
   isSending,
   mathModeEnabled = true,
+  codeBlockWrap = true,
   recentEmojis = [],
   mentionCandidates = [],
   mentionCandidatesLoading = false,
@@ -185,6 +187,7 @@ export const Composer = memo(function Composer({
   onStartPoll,
   onSend,
   onSendStagedUploads,
+  onOpenMatrixTarget,
   onTabToSend,
   preferSendOnForwardTab = false,
   editorHandleRef,
@@ -204,6 +207,7 @@ export const Composer = memo(function Composer({
   stagedUploadsReady?: boolean;
   isSending: boolean;
   mathModeEnabled?: boolean;
+  codeBlockWrap?: boolean;
   recentEmojis?: string[];
   mentionCandidates?: MentionCandidate[];
   mentionCandidatesLoading?: boolean;
@@ -225,6 +229,7 @@ export const Composer = memo(function Composer({
   onScheduleSend?: (sendAtMs: number, document: ComposerDocument) => void | Promise<void>;
   onStartPoll?: (payload: StartPollPayload) => Promise<void>;
   onSend: (document: ComposerDocument) => void | Promise<void>;
+  onOpenMatrixTarget?: OpenMatrixTargetHandler;
   /** Focuses an owning Send button for an unmodified forward Tab. */
   onTabToSend?: () => void;
   /** Makes Send the first main-surface focus target after the editor. */
@@ -1686,6 +1691,8 @@ export const Composer = memo(function Composer({
         <ComposerPreviewPane
           document={localDocument}
           renderKey={mathModeEnabled ? "math" : "plain"}
+          codeBlockWrap={codeBlockWrap}
+          onOpenMatrixTarget={onOpenMatrixTarget}
           renderPreview={renderPreview}
           onExit={closePreview}
         />
@@ -1993,6 +2000,7 @@ const ThreadComposer = memo(function ThreadComposer({
   stagedUploadsReady = false,
   isSending,
   mathModeEnabled = true,
+  codeBlockWrap = true,
   recentEmojis = [],
   mentionCandidates = [],
   mentionCandidatesLoading = false,
@@ -2011,6 +2019,7 @@ const ThreadComposer = memo(function ThreadComposer({
   onScheduleSend,
   onSend,
   onSendStagedUploads,
+  onOpenMatrixTarget,
   onDiagnosticLogEntry,
   sendingAccount = null,
   assistantDraft = null,
@@ -2025,6 +2034,7 @@ const ThreadComposer = memo(function ThreadComposer({
   stagedUploadsReady?: boolean;
   isSending: boolean;
   mathModeEnabled?: boolean;
+  codeBlockWrap?: boolean;
   recentEmojis?: string[];
   mentionCandidates?: MentionCandidate[];
   mentionCandidatesLoading?: boolean;
@@ -2044,6 +2054,7 @@ const ThreadComposer = memo(function ThreadComposer({
   onScheduleSend?: (sendAtMs: number, document: ComposerDocument) => void | Promise<void>;
   onSend: (document: ComposerDocument) => void | Promise<void>;
   onSendStagedUploads?: () => void;
+  onOpenMatrixTarget?: OpenMatrixTargetHandler;
   onDiagnosticLogEntry?: (entry: DiagnosticLogEntry) => void;
   sendingAccount?: ComposerSendingAccount | null;
   assistantDraft?: AssistantDraftMarker | null;
@@ -2061,6 +2072,7 @@ const ThreadComposer = memo(function ThreadComposer({
       stagedUploadsReady={stagedUploadsReady}
       isSending={isSending}
       mathModeEnabled={mathModeEnabled}
+      codeBlockWrap={codeBlockWrap}
       recentEmojis={recentEmojis}
       onMathModeChange={onMathModeChange}
       onRecentEmojisChange={onRecentEmojisChange}
@@ -2083,6 +2095,7 @@ const ThreadComposer = memo(function ThreadComposer({
       onScheduleSend={onScheduleSend}
       onSend={onSend}
       onSendStagedUploads={onSendStagedUploads}
+      onOpenMatrixTarget={onOpenMatrixTarget}
       onDiagnosticLogEntry={onDiagnosticLogEntry}
       assistantDraft={assistantDraft}
       onDismissAssistantDraft={onDismissAssistantDraft}

@@ -37,6 +37,7 @@ fn populated_message() -> ComposerPreview {
         }],
         mentioned_user_ids: vec!["@member1:example.invalid".to_owned()],
         mentions_room: true,
+        sender_label: Some("Member 1".to_owned()),
     }
 }
 

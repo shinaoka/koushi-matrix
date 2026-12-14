@@ -105,6 +105,7 @@ mod tests {
             room_id: "!room:test.example.com".to_owned(),
             thread_root_event_id: None,
             body: plaintext.to_owned(),
+            document: None,
             send_at_ms: 1_900_000_000_000,
             handle: koushi_state::ScheduledSendHandle::Local,
             is_dispatching: false,
@@ -180,6 +181,7 @@ mod tests {
             room_id: "!room:test.example.com".to_owned(),
             thread_root_event_id: None,
             body: "scheduled body".to_owned(),
+            document: None,
             send_at_ms: 1_900_000_000_000,
             handle: koushi_state::ScheduledSendHandle::Local,
             is_dispatching: false,
@@ -201,6 +203,51 @@ mod tests {
                 .expect("load removed scheduled sends")
                 .items
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn scheduled_send_document_round_trips_its_mentions() {
+        let data_dir = tempdir().expect("tempdir");
+        let cred_dir = tempdir().expect("tempdir");
+        let key_id = make_key_id();
+        let actor = file_store_actor(&data_dir, &cred_dir);
+        let document = koushi_state::ComposerDocument::new(vec![
+            koushi_state::ComposerInline::Text {
+                text: "hello ".to_owned(),
+            },
+            koushi_state::ComposerInline::Mention {
+                target: koushi_state::MentionTarget::User {
+                    user_id: "@member1:example.invalid".to_owned(),
+                    display_label: "Member 1".to_owned(),
+                },
+                display_label: "Member 1".to_owned(),
+            },
+        ]);
+        let mut scheduled_sends = ScheduledSendStore::default();
+        scheduled_sends.insert(koushi_state::ScheduledSendItem {
+            scheduled_id: "sched-mention".to_owned(),
+            room_id: "!room:example.invalid".to_owned(),
+            thread_root_event_id: None,
+            body: document.plain_body(),
+            document: Some(document.clone()),
+            send_at_ms: 1_900_000_000_000,
+            handle: koushi_state::ScheduledSendHandle::Local,
+            is_dispatching: false,
+        });
+
+        actor
+            .save_scheduled_sends(&key_id, &scheduled_sends)
+            .expect("save scheduled mentions");
+        let loaded = actor
+            .load_scheduled_sends(&key_id)
+            .expect("load scheduled mentions");
+        assert_eq!(
+            loaded
+                .items
+                .get("sched-mention")
+                .and_then(|item| item.document.as_ref()),
+            Some(&document)
         );
     }
 }

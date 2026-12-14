@@ -28,7 +28,8 @@ describe("ComposerPreview wire contract", () => {
       },
       link_ranges: [{ url: "https://example.invalid/", start_utf16: 10, end_utf16: 14 }],
       mentioned_user_ids: ["@member1:example.invalid"],
-      mentions_room: true
+      mentions_room: true,
+      sender_label: "Member 1"
     };
     expect(golden.message).toEqual(mirror);
   });
