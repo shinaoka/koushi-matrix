@@ -42,7 +42,7 @@ use navigation::{
     command_supersedes_event_navigation, effects_open_focused_timeline,
     navigation_replacement_room_for_cleanup, unsubscribe_replaced_timeline_key,
 };
-use scheduled_send::scheduled_send_id;
+use scheduled_send::{scheduled_send_id, scheduled_send_session_key};
 
 pub use crate::view_scope_lifecycle::ScopeError;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -4191,9 +4191,19 @@ impl AppActor {
                                     .get(&scheduled_id)
                                     .map(|item| item.handle.clone())
                                 {
+                                    let Some(origin_session_key) =
+                                        scheduled_send_session_key(&self.state)
+                                    else {
+                                        self.emit(CoreEvent::OperationFailed {
+                                            request_id,
+                                            failure: CoreFailure::SessionRequired,
+                                        });
+                                        return false;
+                                    };
                                     if !Box::pin(self.account_actor.send(
                                         AccountMessage::CancelServerDelayedSend {
                                             request_id,
+                                            origin_session_key,
                                             scheduled_id,
                                             delay_id,
                                         },
@@ -4210,7 +4220,10 @@ impl AppActor {
                                     return false;
                                 }
                                 let effects = Box::pin(self.reduce_app_action(
-                                    AppAction::ScheduledSendCancelled { scheduled_id },
+                                    AppAction::ScheduledSendCancelled {
+                                        scheduled_id,
+                                        delay_id: None,
+                                    },
                                 ))
                                 .await;
                                 Box::pin(self.handle_app_effects(request_id, effects)).await;
@@ -4275,10 +4288,20 @@ impl AppActor {
                                     self.state.scheduled_sends.items.get(&scheduled_id).cloned()
                                     && let ScheduledSendHandle::Server { delay_id } = item.handle
                                 {
+                                    let Some(origin_session_key) =
+                                        scheduled_send_session_key(&self.state)
+                                    else {
+                                        self.emit(CoreEvent::OperationFailed {
+                                            request_id,
+                                            failure: CoreFailure::SessionRequired,
+                                        });
+                                        return false;
+                                    };
                                     if !Box::pin(
                                         self.account_actor.send(
                                             AccountMessage::RescheduleServerDelayedSend {
                                                 request_id,
+                                                origin_session_key,
                                                 scheduled_id,
                                                 room_id: item.room_id,
                                                 thread_root_event_id: item.thread_root_event_id,

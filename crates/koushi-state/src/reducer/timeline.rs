@@ -443,7 +443,25 @@ pub(crate) fn handle_scheduled_send_rescheduled(
     Vec::new()
 }
 
-pub(crate) fn handle_scheduled_send_cancelled_or_dispatched(
+pub(crate) fn handle_scheduled_send_cancelled(
+    state: &mut AppState,
+    scheduled_id: String,
+    delay_id: Option<String>,
+) -> Vec<AppEffect> {
+    if !is_session_ready(state) {
+        return Vec::new();
+    }
+
+    let Some(item) = state
+        .scheduled_sends
+        .remove_cancelled(&scheduled_id, delay_id.as_deref())
+    else {
+        return Vec::new();
+    };
+    scheduled_send_room_changed(state, item.room_id)
+}
+
+pub(crate) fn handle_scheduled_send_dispatched(
     state: &mut AppState,
     scheduled_id: String,
 ) -> Vec<AppEffect> {
@@ -454,12 +472,7 @@ pub(crate) fn handle_scheduled_send_cancelled_or_dispatched(
     let Some(item) = state.scheduled_sends.remove(&scheduled_id) else {
         return Vec::new();
     };
-    let room_id = item.room_id;
-    if state.timeline.room_id.as_deref() == Some(room_id.as_str()) {
-        refresh_timeline_scheduled_sends(state);
-        return vec![AppEffect::EmitUiEvent(UiEvent::TimelineChanged { room_id })];
-    }
-    Vec::new()
+    scheduled_send_room_changed(state, item.room_id)
 }
 
 pub(crate) fn handle_scheduled_send_server_check_started(

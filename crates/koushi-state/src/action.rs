@@ -1602,6 +1602,10 @@ pub enum AppAction {
     },
     ScheduledSendCancelled {
         scheduled_id: String,
+        /// The server handle the cancellation targeted; `None` for a local
+        /// item. A cancellation result for a handle a reschedule has since
+        /// replaced must not remove the item.
+        delay_id: Option<String>,
     },
     ScheduledSendDispatched {
         scheduled_id: String,

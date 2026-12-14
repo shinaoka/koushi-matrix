@@ -2494,10 +2494,14 @@ tokens, paths, or raw errors.
   content when that root is present, including after reschedule/restart.
 - `ScheduledSendCreated` inserts a queued item and advances the matching
   composer's causal revision through the Rust draft store.
-  `ScheduledSendRescheduled` updates the message body, due timestamp, and handle;
-  `ScheduledSendCancelled` and `ScheduledSendDispatched` remove the item. Room
-  pruning, logout, lock, and account switch clear or retain the backing store by
-  joined-room account context.
+  `ScheduledSendRescheduled` updates the message body, due timestamp, and handle.
+  `ScheduledSendCancelled` carries the server `delay_id` it cancelled (or no
+  delay id for a local item) and removes the item only when that handle is still
+  the item's current handle; a cancellation result for a handle a reschedule has
+  since replaced is ignored, as is a local cancellation for a server handle.
+  `ScheduledSendDispatched` removes the item. Room pruning, logout, lock, and
+  account switch clear or retain the backing store by joined-room account
+  context.
 - Acceptance is not durability (#1159). A failed local store write dispatches
   `ScheduledSendPersistenceFailed`, which publishes exactly one coarse,
   identifier-free `scheduled_send_persistence_failed` error and never appends a
@@ -2527,16 +2531,22 @@ tokens, paths, or raw errors.
   cancellation retires as `ScheduledSendServerCancelledElsewhere`. While the
   event is still scheduled, finalised with an error, not yet visible in the
   timeline, or neither endpoint can be read, `ScheduledSendServerCheckDeferred`
-  moves its due time to the next check. All server-check actions carry the
-  `delay_id` they concern and do nothing once a reschedule has replaced that
-  handle. No message is sent by this check.
+  moves its due time to the next check. All server-check and server-cancel
+  actions carry the `delay_id` they concern and do nothing once a reschedule has
+  replaced that handle. No message is sent by this check. The check's HTTP and
+  timeline lookups run in an `AccountActor`-owned task bounded by one total
+  timeout (and each timeline query by a send-plus-response timeout); its outcome
+  returns to the actor and is fenced by the originating session, so the account
+  loop stays free for unrelated messages and a timed-out check defers (#2491).
 - `AccountActor` owns MSC4140 side effects because it owns the SDK session.
   It detects `org.matrix.msc4140` through the SDK `/versions` unstable feature
   set, creates delayed message events through Ruma's
   `delayed_message_event::unstable` request, and cancel/reschedule operations
-  update the server handle before reducer state changes. If capability
-  detection or server create fails, the command falls back to a Local handle
-  without exposing raw SDK errors or private content.
+  update the server handle before reducer state changes. Cancel and reschedule
+  messages carry the originating session key and fail with `SessionRequired`
+  without issuing HTTP when it no longer matches the active session (#2487). If
+  capability detection or server create fails, the command falls back to a
+  Local handle without exposing raw SDK errors or private content.
 - Server MSC4140 delayed-event support is represented by the capability and
   handle boundary; GUI code must not call raw Matrix delayed-event APIs or run
   its own schedule timer.
@@ -2554,7 +2564,8 @@ stateDiagram-v2
     Queued --> Queued: ScheduledSendCreated [same or other joined room]
     Queued --> Queued: ScheduledSendRescheduled [known id]
     Queued --> Queued: ScheduledSendCapabilityChanged
-    Queued --> Empty: ScheduledSendCancelled [known id]
+    Queued --> Queued: ScheduledSendCancelled [known id, stale handle] / ignore
+    Queued --> Empty: ScheduledSendCancelled [known id, matching handle]
     Queued --> Empty: ScheduledSendDispatched [known Local handle] / route SendText
     Queued --> Queued: ScheduledSendServerCheckStarted/Deferred [same Server handle]
     Queued --> Empty: ScheduledSendServerDelivered [same Server handle]

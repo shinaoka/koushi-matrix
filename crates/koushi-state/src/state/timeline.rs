@@ -934,6 +934,29 @@ impl ScheduledSendStore {
         self.items.remove(scheduled_id)
     }
 
+    /// Retire a cancelled item only when the cancellation targets its current
+    /// handle: `Some(delay_id)` matches the server handle that was cancelled,
+    /// `None` matches a local item. A result for a handle a reschedule has
+    /// since replaced is ignored.
+    pub fn remove_cancelled(
+        &mut self,
+        scheduled_id: &str,
+        delay_id: Option<&str>,
+    ) -> Option<ScheduledSendItem> {
+        match delay_id {
+            Some(delay_id) => {
+                self.server_item_mut(scheduled_id, delay_id)?;
+            }
+            None => {
+                let item = self.items.get(scheduled_id)?;
+                if !matches!(item.handle, ScheduledSendHandle::Local) {
+                    return None;
+                }
+            }
+        }
+        self.items.remove(scheduled_id)
+    }
+
     pub fn reschedule(
         &mut self,
         scheduled_id: &str,
