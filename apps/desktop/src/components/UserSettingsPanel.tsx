@@ -320,8 +320,8 @@ export function UserSettingsPanel({
   // macOS hides on close unconditionally (overview.md, "Desktop Window
   // Lifecycle And Tray"), so the setting has nothing to control there.
   const closeToTrayIsConfigurable = platform !== "macos";
-  // Hourly WKWebsiteDataTypeMemoryCache clearing is a macOS WKWebView
-  // mitigation (#2394) and is not exposed on Windows or Linux.
+  // Periodic (every 15 minutes) WKWebsiteDataTypeMemoryCache clearing is a
+  // macOS WKWebView mitigation (#2394, #2466) and is not exposed on Windows or Linux.
   const webKitMemoryCacheClearIsConfigurable = platform === "macos";
   const isSaving = settings.persistence.kind === "saving";
   const [displayNameDraft, setDisplayNameDraft] = useState(profile.own.display_name ?? "");
@@ -958,8 +958,8 @@ export function UserSettingsPanel({
               ) : null}
               {webKitMemoryCacheClearIsConfigurable ? (
                 <WebViewToggle
-                  label={t("settings.clearWebKitMemoryCacheHourly")}
-                  description={t("settings.clearWebKitMemoryCacheHourlyDescription")}
+                  label={t("settings.clearWebKitMemoryCache")}
+                  description={t("settings.clearWebKitMemoryCacheDescription")}
                   settingKey="clear_memory_cache_hourly"
                   current={selectedWebView}
                   onSelect={onUpdateSettings}

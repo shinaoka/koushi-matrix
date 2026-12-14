@@ -290,6 +290,21 @@ fn record_event_queue_summaries(
     }
 }
 
+fn append_export_summary_event(
+    snapshot: &mut koushi_diagnostics::DiagnosticSnapshot,
+    event: koushi_diagnostics::DiagnosticEvent,
+) {
+    let timestamp_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0);
+    snapshot.records.push(koushi_diagnostics::DiagnosticRecord {
+        timestamp_ms,
+        event,
+    });
+}
+
+#[cfg(test)]
 fn snapshot_with_media_memory_summaries(
     thumbnail_stats: koushi_core::renderable_thumbnail::RenderableThumbnailCacheStats,
     media_stats: koushi_core::media_preparation::MediaPreparationStats,
@@ -304,6 +319,32 @@ fn snapshot_with_media_memory_summaries(
     )],
     sliding_sync: koushi_core::SlidingSyncDiagnosticsSnapshot,
 ) -> FrontendDiagnosticLogSnapshot {
+    snapshot_with_media_memory_summaries_and_extra(
+        thumbnail_stats,
+        media_stats,
+        memory_audit,
+        retention_rows,
+        timeline_rows,
+        sliding_sync,
+        None,
+    )
+}
+
+fn snapshot_with_media_memory_summaries_and_extra(
+    thumbnail_stats: koushi_core::renderable_thumbnail::RenderableThumbnailCacheStats,
+    media_stats: koushi_core::media_preparation::MediaPreparationStats,
+    memory_audit: &MemoryAuditSample,
+    retention_rows: &[(
+        usize,
+        Option<koushi_core::search::AccountRetentionDiagnostics>,
+    )],
+    timeline_rows: &[(
+        usize,
+        Option<koushi_core::timeline::TimelineResidencyDiagnostics>,
+    )],
+    sliding_sync: koushi_core::SlidingSyncDiagnosticsSnapshot,
+    extra_summary: Option<koushi_diagnostics::DiagnosticEvent>,
+) -> FrontendDiagnosticLogSnapshot {
     // #1344: the native process/allocator audit observes only. It never trims,
     // purges, evicts, or forces a collection while sampling.
     koushi_diagnostics::record(process_memory_audit_event(memory_audit));
@@ -312,11 +353,18 @@ fn snapshot_with_media_memory_summaries(
     koushi_core::renderable_thumbnail::record_renderable_thumbnail_summary(thumbnail_stats);
     koushi_core::media_preparation::record_media_preparation_summary(media_stats);
     koushi_core::session_check_diagnostics::record_session_check_summary();
-    map_snapshot(koushi_diagnostics::snapshot(), sliding_sync)
+    let mut snapshot = koushi_diagnostics::snapshot();
+    // Append eviction-independent export summaries after reading the bounded
+    // detail ring so cumulative counters survive full ring eviction (#2466).
+    if let Some(event) = extra_summary {
+        append_export_summary_event(&mut snapshot, event);
+    }
+    map_snapshot(snapshot, sliding_sync)
 }
 
 #[tauri::command]
 pub async fn get_diagnostic_snapshot(
+    app: AppHandle,
     state: State<'_, CoreRuntimeState>,
 ) -> Result<FrontendDiagnosticLogSnapshot, String> {
     for (index, (_, connection)) in state
@@ -330,13 +378,25 @@ pub async fn get_diagnostic_snapshot(
     let queues = state.runtime.event_queue_diagnostics();
     let receivers = state.connection.cached_event_receiver_diagnostics().await;
     record_event_queue_summaries(&queues, &receivers);
-    Ok(snapshot_with_media_memory_summaries(
+    #[cfg(target_os = "macos")]
+    let webkit_memory_cache_summary = app
+        .try_state::<crate::webkit_memory_cache::WebKitMemoryCacheManager>()
+        .map(|manager| {
+            crate::webkit_memory_cache::summary_diagnostic_event(&manager.diagnostics_snapshot())
+        });
+    #[cfg(not(target_os = "macos"))]
+    let webkit_memory_cache_summary: Option<koushi_diagnostics::DiagnosticEvent> = {
+        let _ = &app;
+        None
+    };
+    Ok(snapshot_with_media_memory_summaries_and_extra(
         koushi_core::renderable_thumbnail::renderable_thumbnail_cache_stats(),
         state.runtime.media_preparation().stats().await,
         &sample_process_memory_audit(),
         &state.runtime.search_retention_diagnostics().await,
         &state.runtime.timeline_residency_diagnostics().await,
         state.runtime.sliding_sync_diagnostics(),
+        webkit_memory_cache_summary,
     ))
 }
 

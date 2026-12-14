@@ -1085,11 +1085,13 @@ impl Default for WindowSettings {
     }
 }
 
-/// Desktop WebView preferences, app scope (#2394).
+/// Desktop WebView preferences, app scope (#2394, #2466).
 ///
-/// `clear_memory_cache_hourly` gates hourly clearing of WebKit's in-memory
-/// website cache (`WKWebsiteDataTypeMemoryCache`) on macOS. Other platforms
-/// leave this setting unused and hide its UI control.
+/// `clear_memory_cache_hourly` gates periodic (every 15 minutes) clearing of
+/// WebKit's in-memory website cache (`WKWebsiteDataTypeMemoryCache`) on macOS.
+/// The persisted field name is kept for compatibility with installs that saved
+/// `clear_memory_cache_hourly` under the original hourly schedule (#2394).
+/// Other platforms leave this setting unused and hide its UI control.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WebViewSettings {
     #[serde(default = "default_true")]

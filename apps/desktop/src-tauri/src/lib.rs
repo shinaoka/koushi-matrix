@@ -1604,7 +1604,7 @@ pub fn run() {
             {
                 let webkit_cache_settings = runtime.subscribe_app_settings_updates();
                 app.manage(webkit_memory_cache::WebKitMemoryCacheManager::new());
-                webkit_memory_cache::spawn_hourly_clear_loop(
+                webkit_memory_cache::spawn_periodic_clear_loop(
                     app.handle().clone(),
                     webkit_cache_settings,
                 );

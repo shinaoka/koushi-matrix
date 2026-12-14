@@ -151,6 +151,33 @@ describe("i18n message catalog", () => {
     expect(t("gate.secureBackupExplicitDisabledCopy", {}, "ja")).toMatch(/他の Matrix クライアント/);
   });
 
+  test("localizes the 15-minute WebKit memory cache clear copy across all locales (#2466)", () => {
+    const expected = {
+      en: /15 minutes/,
+      ja: /15 分ごと/,
+      ko: /15분마다/,
+      "zh-Hans": /15 分钟/,
+      "zh-Hant": /15 分鐘/
+    } as const;
+    const staleHourly = {
+      en: /hourly|every hour/i,
+      ja: /1 時間ごと/,
+      ko: /매시간/,
+      "zh-Hans": /每小时/,
+      "zh-Hant": /每小時/
+    } as const;
+    for (const locale of Object.keys(expected) as (keyof typeof expected)[]) {
+      for (const id of [
+        "settings.clearWebKitMemoryCache",
+        "settings.clearWebKitMemoryCacheDescription"
+      ] as const) {
+        const copy = catalogs[locale][id];
+        expect(copy, `${locale} ${id}`).toMatch(expected[locale]);
+        expect(copy, `${locale} ${id}`).not.toMatch(staleHourly[locale]);
+      }
+    }
+  });
+
   test("the disabled-backup gate says the requirement, not a choice (#1940)", () => {
     // The gate offers only re-enable or sign out, so the copy must read as a
     // requirement; "confirm only if you want" promised a choice the screen does

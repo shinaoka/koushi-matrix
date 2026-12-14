@@ -60,6 +60,33 @@ fn existing_settings_file_without_webview_field_defaults_memory_cache_clear_on()
 }
 
 #[test]
+fn existing_settings_file_with_clear_memory_cache_hourly_disabled_stays_disabled() {
+    let directory = tempfile::tempdir().unwrap();
+    let settings_dir = directory.path().join("settings");
+    std::fs::create_dir_all(&settings_dir).unwrap();
+    let saved_json = serde_json::json!({
+        "schema_version": SETTINGS_SCHEMA_VERSION,
+        "locale": { "language_tag": null, "text_direction": "auto" },
+        "appearance": { "theme": "system", "density": "comfortable" },
+        "typography": { "font": "inter", "emoji": "system" },
+        "keyboard": { "composer_send_shortcut": "enter" },
+        "window": { "close_to_tray": true },
+        "webview": { "clear_memory_cache_hourly": false },
+        "updates": { "auto_check": true, "include_prereleases": false }
+    });
+    std::fs::write(
+        settings_dir.join("settings.json"),
+        serde_json::to_string_pretty(&saved_json).unwrap(),
+    )
+    .unwrap();
+
+    let store = SettingsStore::new(directory.path());
+    let loaded = store.load().unwrap();
+    assert!(!loaded.webview.clear_memory_cache_hourly);
+    assert!(!store.subscribe().borrow().webview.clear_memory_cache_hourly);
+}
+
+#[test]
 fn update_settings_carries_webview_memory_cache_preference_across_restart() {
     let tokio_runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)

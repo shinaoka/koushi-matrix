@@ -2544,7 +2544,7 @@ describe("UserSettingsPanel", () => {
     expect(onSettingsScopeChange).toHaveBeenCalledWith("account");
   });
 
-  test("shows hourly WebKit memory cache clear switch on macOS only and dispatches settings patch (#2394)", () => {
+  test("shows 15-minute WebKit memory cache clear switch on macOS only and dispatches compatible settings patch (#2394, #2466)", () => {
     const onUpdateSettings = vi.fn();
     const macSnapshot = readyDesktopSnapshotFixture();
     macSnapshot.state.domain.locale_profile.platform = "macos";
@@ -2560,11 +2560,11 @@ describe("UserSettingsPanel", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: t("settings.categoryPreferences") }));
     const toggle = screen.getByRole("switch", {
-      name: t("settings.clearWebKitMemoryCacheHourly")
+      name: t("settings.clearWebKitMemoryCache")
     });
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(
-      screen.getByText(t("settings.clearWebKitMemoryCacheHourlyDescription"))
+      screen.getByText(t("settings.clearWebKitMemoryCacheDescription"))
     ).toBeTruthy();
 
     fireEvent.click(toggle);
@@ -2586,7 +2586,7 @@ describe("UserSettingsPanel", () => {
       fireEvent.click(screen.getByRole("tab", { name: t("settings.categoryPreferences") }));
       expect(
         screen.queryByRole("switch", {
-          name: t("settings.clearWebKitMemoryCacheHourly")
+          name: t("settings.clearWebKitMemoryCache")
         })
       ).toBeNull();
       cleanup();
