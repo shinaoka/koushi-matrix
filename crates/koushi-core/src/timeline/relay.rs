@@ -493,9 +493,13 @@ impl TimelineActor {
                         &event_id,
                     )
                     .is_none()
-                    && let Some(state) = self.key_request_states.get(&event_id)
                 {
-                    self.publish_key_request_state(&event_id, state);
+                    if let Some((_, task)) = self.decrypt_retry_network_tasks.remove(&event_id) {
+                        task.abort();
+                    }
+                    if let Some(state) = self.key_request_states.get(&event_id) {
+                        self.publish_key_request_state(&event_id, state);
+                    }
                 }
             }
         }

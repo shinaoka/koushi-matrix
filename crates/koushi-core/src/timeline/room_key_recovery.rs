@@ -487,7 +487,9 @@ impl TimelineActor {
                 DecryptRetrySettledResult::Superseded,
                 previous.started_at.elapsed(),
             );
-            if let Some(task) = self.decrypt_retry_network_task.take() {
+            if previous.event_id == event_id
+                && let Some((_, task)) = self.decrypt_retry_network_tasks.remove(&previous.event_id)
+            {
                 task.abort();
             }
             if let Some(task) = self.decrypt_retry_timeout_task.take() {
@@ -519,9 +521,6 @@ impl TimelineActor {
         Some(pending)
     }
     fn schedule_decrypt_retry_timeout(&mut self, pending: &PendingDecryptRetry) {
-        if let Some(task) = self.decrypt_retry_network_task.take() {
-            task.abort();
-        }
         if let Some(task) = self.decrypt_retry_timeout_task.take() {
             task.abort();
         }
@@ -552,7 +551,14 @@ impl TimelineActor {
         }) else {
             return;
         };
-        if let Some(task) = self.decrypt_retry_network_task.take() {
+        if self
+            .decrypt_retry_network_tasks
+            .get(&settlement.pending.event_id)
+            .is_some_and(|(in_flight_op, _)| *in_flight_op == settlement.pending.operation)
+            && let Some((_, task)) = self
+                .decrypt_retry_network_tasks
+                .remove(&settlement.pending.event_id)
+        {
             task.abort();
         }
         if let Some(task) = self.decrypt_retry_timeout_task.take() {
@@ -771,18 +777,19 @@ impl TimelineActor {
         if let Some(state) = self.key_request_states.get(&requested_event_id) {
             self.publish_key_request_state(&requested_event_id, state);
         }
-        if let Some(task) = self.decrypt_retry_network_task.take() {
+        if let Some((_, task)) = self.decrypt_retry_network_tasks.remove(&requested_event_id) {
             task.abort();
         }
         let session = Arc::clone(&self.session);
         let timeline = Arc::clone(&self.timeline);
         let msg_tx = self.msg_tx.clone();
         let room_id = room_id.to_string();
+        let worker_event_id = requested_event_id.clone();
         let operation = pending.operation;
         let actor_generation = pending.actor_generation;
         let started_at = pending.started_at;
         let deadline = pending.deadline;
-        self.decrypt_retry_network_task = Some(executor::spawn(async move {
+        let task = executor::spawn(async move {
             let outcome = execute_request_room_key_network(
                 session,
                 timeline,
@@ -796,41 +803,77 @@ impl TimelineActor {
             .await;
             let _ = msg_tx
                 .send(TimelineActorMessage::DecryptRetryNetworkFinished {
+                    event_id: worker_event_id,
                     operation,
                     actor_generation,
                     request_id,
                     outcome,
                 })
                 .await;
-        }));
+        });
+        self.decrypt_retry_network_tasks
+            .insert(requested_event_id, (operation, task));
     }
     pub(super) fn handle_decrypt_retry_network_finished(
         &mut self,
+        event_id: String,
         operation: u64,
         actor_generation: u64,
         request_id: Option<RequestId>,
         outcome: DecryptRetryNetworkOutcome,
     ) {
-        if self.actor_generation != actor_generation
-            || !self.decrypt_retry.is_current(operation, actor_generation)
-        {
+        if self.actor_generation != actor_generation {
             return;
         }
-        self.decrypt_retry_network_task = None;
-        match outcome {
-            DecryptRetryNetworkOutcome::ReadyForTimeout => {
-                if let Some(pending) = self.decrypt_retry.pending.clone() {
-                    self.schedule_decrypt_retry_timeout(&pending);
+        let matches_in_flight = self
+            .decrypt_retry_network_tasks
+            .get(&event_id)
+            .is_some_and(|(in_flight_op, _)| *in_flight_op == operation);
+        if !matches_in_flight {
+            return;
+        }
+        self.decrypt_retry_network_tasks.remove(&event_id);
+        if self.decrypt_retry.is_current(operation, actor_generation) {
+            match outcome {
+                DecryptRetryNetworkOutcome::ReadyForTimeout => {
+                    if let Some(pending) = self.decrypt_retry.pending.clone() {
+                        self.schedule_decrypt_retry_timeout(&pending);
+                    }
+                }
+                DecryptRetryNetworkOutcome::Failed => {
+                    self.settle_decrypt_retry(operation, DecryptRetrySettledResult::StillMissing);
+                    if let Some(request_id) = request_id {
+                        self.emit_timeline_failure(request_id, TimelineFailureKind::Sdk);
+                    }
+                }
+                DecryptRetryNetworkOutcome::TimedOut => {
+                    self.settle_decrypt_retry(operation, DecryptRetrySettledResult::Timeout);
                 }
             }
-            DecryptRetryNetworkOutcome::Failed => {
-                self.settle_decrypt_retry(operation, DecryptRetrySettledResult::StillMissing);
+            return;
+        }
+        // The operation's active retry-wait window was superseded by a distinct
+        // event while its outbound network request ran independently. Surface a
+        // real send failure unless the event has already reached a terminal
+        // stage (e.g. recovered via diff or withheld via to-device).
+        if outcome == DecryptRetryNetworkOutcome::Failed {
+            let should_fail = self.key_request_states.get(&event_id).is_some_and(|state| {
+                !matches!(
+                    state.stage,
+                    "withheld" | "decryption_recovered" | "send_failed"
+                )
+            });
+            if should_fail {
+                if let Some(state) = self.key_request_states.get_mut(&event_id) {
+                    state.stage = "send_failed";
+                    state.request_id = request_id.or(state.request_id);
+                }
+                if let Some(state) = self.key_request_states.get(&event_id) {
+                    self.publish_key_request_state(&event_id, state);
+                }
                 if let Some(request_id) = request_id {
                     self.emit_timeline_failure(request_id, TimelineFailureKind::Sdk);
                 }
-            }
-            DecryptRetryNetworkOutcome::TimedOut => {
-                self.settle_decrypt_retry(operation, DecryptRetrySettledResult::Timeout);
             }
         }
     }

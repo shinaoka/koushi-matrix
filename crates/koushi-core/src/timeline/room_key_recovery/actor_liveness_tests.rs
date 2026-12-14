@@ -1,9 +1,13 @@
 //! #1482: actor-level liveness tests proving `RequestRoomKey` network waits do
 //! not block `TimelineActor` publication of pending sends or incoming diffs.
 
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{
+    Arc, Condvar, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 use std::time::Duration;
 
+use koushi_diagnostics::DiagnosticValue;
 use koushi_protocol::{
     command::KeyRequestOrigin,
     event::{
@@ -44,6 +48,8 @@ use crate::link_preview::LinkPreviewContext;
 
 const UTD_EVENT_ID: &str = "$utd-request-key:example.invalid";
 const UTD_SESSION_ID: &str = "synthetic-megolm-session-1482";
+const UTD_EVENT_ID_2: &str = "$utd-request-key-2:example.invalid";
+const UTD_SESSION_ID_2: &str = "synthetic-megolm-session-1482-b";
 const PENDING_TXN_ID: &str = "synthetic-pending-1482";
 const LIVENESS: Duration = Duration::from_secs(2);
 
@@ -90,6 +96,41 @@ impl HeldHttp {
         Self { entered, barrier }
     }
 
+    async fn sequence(
+        server: &MatrixMockServer,
+        verb: &'static str,
+        path: &'static str,
+        responses: Vec<(u16, serde_json::Value, Duration)>,
+    ) -> Vec<oneshot::Receiver<()>> {
+        let mut entered_rxs = Vec::with_capacity(responses.len());
+        let mut slots = Vec::with_capacity(responses.len());
+        for (status, body, delay) in responses {
+            let (entered_tx, entered) = oneshot::channel();
+            slots.push((Mutex::new(Some(entered_tx)), status, body, delay));
+            entered_rxs.push(entered);
+        }
+        let slots = Arc::new(slots);
+        let next = Arc::new(AtomicUsize::new(0));
+        Mock::given(method(verb))
+            .and(path_regex(path))
+            .respond_with(move |_: &wiremock::Request| {
+                let index = next.fetch_add(1, Ordering::SeqCst);
+                let slot_index = index.min(slots.len().saturating_sub(1));
+                let (entered_tx, status, body, delay) = &slots[slot_index];
+                if let Some(sender) = entered_tx.lock().unwrap().take() {
+                    let _ = sender.send(());
+                }
+                let mut template = ResponseTemplate::new(*status).set_body_json(body.clone());
+                if !delay.is_zero() {
+                    template = template.set_delay(*delay);
+                }
+                template
+            })
+            .mount(server.server())
+            .await;
+        entered_rxs
+    }
+
     async fn wait(&mut self) {
         tokio::time::timeout(Duration::from_secs(10), &mut self.entered)
             .await
@@ -115,8 +156,60 @@ impl Drop for RequestRoomKeyFixture {
     }
 }
 
+fn synthetic_utd_event(
+    factory: &EventFactory,
+    event_id: &matrix_sdk::ruma::EventId,
+    session_id: &str,
+) -> matrix_sdk::ruma::serde::Raw<matrix_sdk::ruma::events::AnySyncTimelineEvent> {
+    factory
+        .event(RoomEncryptedEventContent::new(
+            EncryptedEventScheme::MegolmV1AesSha2(
+                MegolmV1AesSha2ContentInit {
+                    ciphertext: concat!(
+                        "AwgAEtABPRMavuZMDJrPo6pGQP4qVmpcuapuXtzKXJyi3YpEsjSWdzuRKIgJzD4P",
+                        "cSqJM1A8kzxecTQNJsC5q22+KSFEPxPnI4ltpm7GFowSoPSW9+bFdnlfUzEP1jPq",
+                        "YevHAsMJp2fRKkzQQbPordrUk1gNqEpGl4BYFeRqKl9GPdKFwy45huvQCLNNueql",
+                        "CFZVoYMuhxrfyMiJJAVNTofkr2um2mKjDTlajHtr39pTG8k0eOjSXkLOSdZvNOMz",
+                        "hGhSaFNeERSA2G2YbeknOvU7MvjiO0AKuxaAe1CaVhAI14FCgzrJ8g0y5nly+n7x",
+                        "QzL2G2Dn8EoXM5Iqj8W99iokQoVsSrUEnaQ1WnSIfewvDDt4LCaD/w7PGETMCQ"
+                    )
+                    .to_owned(),
+                    sender_key: "DeHIg4gwhClxzFYcmNntPNF9YtsdZbmMy8+3kzCMXHA".to_owned(),
+                    device_id: "BOBDEVICE".into(),
+                    session_id: session_id.to_owned(),
+                }
+                .into(),
+            ),
+            None,
+        ))
+        .event_id(event_id)
+        .into_raw_sync()
+}
+
 impl RequestRoomKeyFixture {
     async fn new() -> Self {
+        Self::new_with_events(&[(
+            event_id!("$utd-request-key:example.invalid"),
+            UTD_SESSION_ID,
+        )])
+        .await
+    }
+
+    async fn with_two_utd_events() -> Self {
+        Self::new_with_events(&[
+            (
+                event_id!("$utd-request-key:example.invalid"),
+                UTD_SESSION_ID,
+            ),
+            (
+                event_id!("$utd-request-key-2:example.invalid"),
+                UTD_SESSION_ID_2,
+            ),
+        ])
+        .await
+    }
+
+    async fn new_with_events(utd_events: &[(&matrix_sdk::ruma::EventId, &'static str)]) -> Self {
         let server = MatrixMockServer::new().await;
         let client = server
             .client_builder()
@@ -126,37 +219,11 @@ impl RequestRoomKeyFixture {
         let room_id = room_id!("!request-room-key:example.invalid");
         let room = server.sync_joined_room(&client, room_id).await;
         let factory = EventFactory::new().room(room_id).sender(User::Bob);
-        let encrypted_event = factory
-            .event(RoomEncryptedEventContent::new(
-                EncryptedEventScheme::MegolmV1AesSha2(
-                    MegolmV1AesSha2ContentInit {
-                        ciphertext: concat!(
-                            "AwgAEtABPRMavuZMDJrPo6pGQP4qVmpcuapuXtzKXJyi3YpEsjSWdzuRKIgJzD4P",
-                            "cSqJM1A8kzxecTQNJsC5q22+KSFEPxPnI4ltpm7GFowSoPSW9+bFdnlfUzEP1jPq",
-                            "YevHAsMJp2fRKkzQQbPordrUk1gNqEpGl4BYFeRqKl9GPdKFwy45huvQCLNNueql",
-                            "CFZVoYMuhxrfyMiJJAVNTofkr2um2mKjDTlajHtr39pTG8k0eOjSXkLOSdZvNOMz",
-                            "hGhSaFNeERSA2G2YbeknOvU7MvjiO0AKuxaAe1CaVhAI14FCgzrJ8g0y5nly+n7x",
-                            "QzL2G2Dn8EoXM5Iqj8W99iokQoVsSrUEnaQ1WnSIfewvDDt4LCaD/w7PGETMCQ"
-                        )
-                        .to_owned(),
-                        sender_key: "DeHIg4gwhClxzFYcmNntPNF9YtsdZbmMy8+3kzCMXHA".to_owned(),
-                        device_id: "BOBDEVICE".into(),
-                        session_id: UTD_SESSION_ID.to_owned(),
-                    }
-                    .into(),
-                ),
-                None,
-            ))
-            .event_id(event_id!("$utd-request-key:example.invalid"))
-            .into_raw_sync();
-        server
-            .sync_room(
-                &client,
-                JoinedRoomBuilder::new(room_id)
-                    .add_state_event(factory.room_encryption())
-                    .add_timeline_event(encrypted_event),
-            )
-            .await;
+        let mut joined = JoinedRoomBuilder::new(room_id).add_state_event(factory.room_encryption());
+        for &(id, session_id) in utd_events {
+            joined = joined.add_timeline_event(synthetic_utd_event(&factory, id, session_id));
+        }
+        server.sync_room(&client, joined).await;
 
         let timeline = Arc::new(
             koushi_timeline_builder(
@@ -193,7 +260,7 @@ impl RequestRoomKeyFixture {
         let actor = TimelineActor::spawn_unclaimed(
             key.clone(),
             timeline,
-            session,
+            Arc::clone(&session),
             fake_rid(1),
             true,
             manager.action_tx.clone(),
@@ -225,12 +292,16 @@ impl RequestRoomKeyFixture {
             actor: Some(actor),
             drain: Some(drain),
         };
+        let expected_ids: Vec<String> =
+            utd_events.iter().map(|(id, _)| (*id).to_string()).collect();
         fixture
             .wait_for(Duration::from_secs(10), "initial_utd", |event| {
                 matches!(
                     event,
                     CoreEvent::Timeline(TimelineEvent::InitialItems { items, .. })
-                    if items.iter().any(|item| matches!(&item.id, TimelineItemId::Event { event_id } if event_id == UTD_EVENT_ID))
+                    if expected_ids.iter().all(|expected| {
+                        items.iter().any(|item| matches!(&item.id, TimelineItemId::Event { event_id } if event_id == expected))
+                    })
                 )
             })
             .await;
@@ -527,6 +598,220 @@ async fn held_request_room_key_withheld_settles_early_and_ignores_late_failure()
             "late HTTP failure after early withheld settlement must be ignored: {event:?}"
         );
     }
+
+    fixture.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn back_to_back_request_room_key_for_distinct_events_completes_both_outbound_sends() {
+    let mut fixture = RequestRoomKeyFixture::with_two_utd_events().await;
+    let cursor = koushi_diagnostics::test_support::detail_cursor();
+    let mut entered = HeldHttp::sequence(
+        &fixture.server,
+        "PUT",
+        "/sendToDevice/m\\.room_key_request/",
+        vec![
+            (200, serde_json::json!({}), Duration::from_millis(500)),
+            (200, serde_json::json!({}), Duration::ZERO),
+        ],
+    )
+    .await;
+    let entered_second = entered.pop().expect("second slot");
+    let entered_first = entered.pop().expect("first slot");
+
+    assert!(
+        fixture
+            .actor()
+            .send(TimelineActorMessage::RequestRoomKey {
+                request_id: Some(fake_rid(20)),
+                event_id: UTD_EVENT_ID.to_owned(),
+                origin: KeyRequestOrigin::User,
+            })
+            .await
+    );
+    tokio::time::timeout(Duration::from_secs(10), entered_first)
+        .await
+        .expect("first SDK request must reach HTTP")
+        .unwrap();
+
+    // A second RequestRoomKey for a distinct UTD event supersedes only the
+    // retry wait/timer of the first event; it must not abort the first event's
+    // independent outbound HTTP send.
+    assert!(
+        fixture
+            .actor()
+            .send(TimelineActorMessage::RequestRoomKey {
+                request_id: Some(fake_rid(21)),
+                event_id: UTD_EVENT_ID_2.to_owned(),
+                origin: KeyRequestOrigin::User,
+            })
+            .await
+    );
+    let mut saw_first_still_waiting = false;
+    let mut saw_second_sent = false;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !(saw_first_still_waiting && saw_second_sent) {
+            match fixture.events.recv().await.expect("event stream open") {
+                CoreEvent::Room(RoomEvent::RoomKeyRequestStateChanged {
+                    event_id,
+                    stage: RoomKeyRequestStage::StillWaiting,
+                    ..
+                }) if event_id == UTD_EVENT_ID => saw_first_still_waiting = true,
+                CoreEvent::Room(RoomEvent::RoomKeyRequestStateChanged {
+                    event_id,
+                    stage: RoomKeyRequestStage::Sent,
+                    ..
+                }) if event_id == UTD_EVENT_ID_2 => saw_second_sent = true,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("second RequestRoomKey must supersede first timer and publish Sent");
+    tokio::time::timeout(Duration::from_secs(10), entered_second)
+        .await
+        .expect("second SDK request must reach HTTP")
+        .unwrap();
+
+    let superseded_op = koushi_diagnostics::test_support::detail_records_since(cursor)
+        .into_iter()
+        .find_map(|record| {
+            if record.event.source != "core.decrypt_retry" || record.event.stage != "settled" {
+                return None;
+            }
+            let is_superseded = record.event.fields.iter().any(|field| {
+                field.key == "result" && field.value == DiagnosticValue::Token("superseded")
+            });
+            if !is_superseded {
+                return None;
+            }
+            record.event.fields.iter().find_map(|field| {
+                if field.key == "operation" {
+                    match field.value {
+                        DiagnosticValue::Correlation(op) => Some(op),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            })
+        })
+        .expect("supersede must record settled(superseded) for the first operation");
+
+    // Once the delayed first HTTP response completes, the superseded first
+    // operation must STILL complete its outbound device request (was not
+    // aborted) alongside the second operation.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let sent_ops: std::collections::BTreeSet<u64> =
+                koushi_diagnostics::test_support::detail_records_since(cursor)
+                    .into_iter()
+                    .filter(|record| {
+                        record.event.source == "core.decrypt_retry"
+                            && record.event.stage == "device_request"
+                            && record.event.fields.iter().any(|field| {
+                                field.key == "result"
+                                    && field.value == DiagnosticValue::Token("sent")
+                            })
+                    })
+                    .filter_map(|record| {
+                        record.event.fields.iter().find_map(|field| {
+                            if field.key == "operation" {
+                                match field.value {
+                                    DiagnosticValue::Correlation(op) => Some(op),
+                                    _ => None,
+                                }
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .collect();
+            if sent_ops.contains(&superseded_op) && sent_ops.len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("both distinct RequestRoomKey outbound sends must complete without aborting the first");
+
+    fixture.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn superseded_request_room_key_http_failure_still_reports_send_failed() {
+    let mut fixture = RequestRoomKeyFixture::with_two_utd_events().await;
+    let mut entered = HeldHttp::sequence(
+        &fixture.server,
+        "PUT",
+        "/sendToDevice/m\\.room_key_request/",
+        vec![
+            (
+                403,
+                serde_json::json!({ "errcode": "M_FORBIDDEN", "error": "Synthetic first refusal" }),
+                Duration::from_millis(500),
+            ),
+            (200, serde_json::json!({}), Duration::ZERO),
+        ],
+    )
+    .await;
+    let entered_second = entered.pop().expect("second slot");
+    let entered_first = entered.pop().expect("first slot");
+
+    assert!(
+        fixture
+            .actor()
+            .send(TimelineActorMessage::RequestRoomKey {
+                request_id: Some(fake_rid(22)),
+                event_id: UTD_EVENT_ID.to_owned(),
+                origin: KeyRequestOrigin::User,
+            })
+            .await
+    );
+    tokio::time::timeout(Duration::from_secs(10), entered_first)
+        .await
+        .expect("first SDK request must reach HTTP")
+        .unwrap();
+
+    assert!(
+        fixture
+            .actor()
+            .send(TimelineActorMessage::RequestRoomKey {
+                request_id: Some(fake_rid(23)),
+                event_id: UTD_EVENT_ID_2.to_owned(),
+                origin: KeyRequestOrigin::User,
+            })
+            .await
+    );
+    tokio::time::timeout(Duration::from_secs(10), entered_second)
+        .await
+        .expect("second SDK request must reach HTTP")
+        .unwrap();
+
+    let mut saw_first_send_failed = false;
+    let mut saw_first_operation_failed = false;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !(saw_first_send_failed && saw_first_operation_failed) {
+            match fixture.events.recv().await.expect("event stream open") {
+                CoreEvent::Room(RoomEvent::RoomKeyRequestStateChanged {
+                    event_id,
+                    stage: RoomKeyRequestStage::SendFailed,
+                    ..
+                }) if event_id == UTD_EVENT_ID => saw_first_send_failed = true,
+                CoreEvent::OperationFailed {
+                    request_id,
+                    failure:
+                        CoreFailure::TimelineOperationFailed {
+                            kind: TimelineFailureKind::Sdk,
+                        },
+                } if request_id == fake_rid(22) => saw_first_operation_failed = true,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("superseded RequestRoomKey HTTP failure must still report SendFailed and Sdk failure");
 
     fixture.stop().await;
 }

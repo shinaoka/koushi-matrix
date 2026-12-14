@@ -350,6 +350,7 @@ pub(super) enum TimelineActorMessage {
         actor_generation: u64,
     },
     DecryptRetryNetworkFinished {
+        event_id: String,
         operation: u64,
         actor_generation: u64,
         request_id: Option<RequestId>,
@@ -1171,7 +1172,11 @@ pub(super) struct TimelineActor {
     /// It deliberately does not affect repair admission or actor lifecycle.
     pub(super) foreground_gap_demand_active: bool,
     pub(super) decrypt_retry: DecryptRetryController,
-    pub(super) decrypt_retry_network_task: Option<executor::JoinHandle<()>>,
+    /// Per-event outbound `RequestRoomKey` network tasks, keyed by event id so
+    /// superseding the active retry timer for a distinct event does not abort
+    /// the previous event's in-flight outbound key request.
+    pub(super) decrypt_retry_network_tasks:
+        std::collections::BTreeMap<String, (u64, executor::JoinHandle<()>)>,
     pub(super) decrypt_retry_timeout_task: Option<executor::JoinHandle<()>>,
     /// Standard-only room-key recovery operations (issue #478), keyed by the
     /// Megolm session id internally (never exported).
@@ -1222,7 +1227,6 @@ impl TimelineActor {
             self.pagination_task.take().map(|active| active.task),
             self.gap_work_task.take(),
             self.gap_relay_settlement_task.take(),
-            self.decrypt_retry_network_task.take(),
             self.decrypt_retry_timeout_task.take(),
             self.media_browser
                 .take()
@@ -1237,6 +1241,11 @@ impl TimelineActor {
         tasks.extend(
             self.reply_quote_thumbnail_tasks
                 .drain()
+                .map(|(_, task)| task),
+        );
+        tasks.extend(
+            std::mem::take(&mut self.decrypt_retry_network_tasks)
+                .into_values()
                 .map(|(_, task)| task),
         );
         tasks.extend(std::mem::take(&mut self.recovery_tick_tasks).into_values());
@@ -2636,7 +2645,7 @@ impl TimelineActor {
             last_gap_repair_evaluation_diagnostic: None,
             foreground_gap_demand_active: false,
             decrypt_retry: DecryptRetryController::default(),
-            decrypt_retry_network_task: None,
+            decrypt_retry_network_tasks: Default::default(),
             decrypt_retry_timeout_task: None,
             room_key_recovery: Default::default(),
             next_session_alias: 0,
@@ -2816,6 +2825,7 @@ impl TimelineActor {
             || self.gap_projection_correlation.is_pending()
             || self.live_tail_refresh.is_some()
             || self.decrypt_retry.pending.is_some()
+            || !self.decrypt_retry_network_tasks.is_empty()
             || self.media_gallery_pagination == koushi_state::MediaGalleryPagination::Loading
             || !self.media_download_tasks.is_empty()
             || !self.reply_quote_thumbnail_tasks.is_empty()
@@ -3450,6 +3460,9 @@ impl TimelineActor {
                     if !should_publish {
                         continue;
                     }
+                    if let Some((_, task)) = self.decrypt_retry_network_tasks.remove(&event_id) {
+                        task.abort();
+                    }
                     if let Some(state) = self.key_request_states.get_mut(&event_id) {
                         state.stage = "withheld";
                         state.withheld_code = Some(code);
@@ -3470,12 +3483,14 @@ impl TimelineActor {
                 }
             }
             TimelineActorMessage::DecryptRetryNetworkFinished {
+                event_id,
                 operation,
                 actor_generation,
                 request_id,
                 outcome,
             } => {
                 self.handle_decrypt_retry_network_finished(
+                    event_id,
                     operation,
                     actor_generation,
                     request_id,
