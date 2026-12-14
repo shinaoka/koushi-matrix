@@ -2037,24 +2037,36 @@ async fn resumed_gap_demand_inspects_without_visible_gaps() {
     server
         .sync_room(
             &client,
-            JoinedRoomBuilder::new(room_id).add_timeline_event(
-                factory
-                    .text_msg("latest")
-                    .event_id(matrix_sdk::ruma::event_id!("$latest:example.org"))
-                    .into_raw_sync(),
-            ),
+            JoinedRoomBuilder::new(room_id)
+                .add_state_event(
+                    factory
+                        .member(User::Alice)
+                        .membership(matrix_sdk::ruma::events::room::member::MembershipState::Join),
+                )
+                .add_timeline_event(
+                    factory
+                        .text_msg("latest")
+                        .event_id(matrix_sdk::ruma::event_id!("$latest:example.org"))
+                        .into_raw_sync(),
+                ),
         )
         .await;
     server
         .mock_get_members()
-        .ok(vec![factory.member(User::Alice).into_raw()])
+        .ok(vec![
+            factory
+                .member(User::Alice)
+                .membership(matrix_sdk::ruma::events::room::member::MembershipState::Join)
+                .into_raw(),
+        ])
         .expect(1)
         .mount()
         .await;
-    // Pre-sync members with Alice's profile before building the timeline so the
-    // actor's auxiliary `timeline.fetch_members()` task sees Ready sender
-    // profiles and already-synced members instead of racing a background diff
-    // (and extra Automatic gap inspection) against the hold-release assertions.
+    // Pre-sync members and seed Alice's Join profile before building the
+    // timeline so the actor's auxiliary `timeline.fetch_members()` task sees
+    // Ready sender profiles and already-synced members instead of racing a
+    // background profile-update diff (and extra Automatic `cache_gap`
+    // inspection) against the startup/hold-release assertions below.
     room.sync_members().await.expect("sync room members");
 
     let timeline = Arc::new(
