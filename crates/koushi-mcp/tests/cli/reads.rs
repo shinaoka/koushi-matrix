@@ -481,4 +481,33 @@ mod unix {
         assert_eq!(output.stderr, b"koushi: cancelled\n");
         server.join().expect("server observed EOF");
     }
+
+    #[test]
+    fn a_shorter_timeout_during_approval_wait_exits_5_with_consent_required() {
+        let (_dir, endpoint, server) = crate::support::app_waiting_for_approval();
+        let output = cli()
+            .args([
+                "list_rooms",
+                "--account-id",
+                "account:@member1:example.invalid",
+                "--timeout",
+                "1",
+                "--endpoint",
+            ])
+            .arg(endpoint)
+            .output()
+            .expect("run");
+        assert_eq!(output.status.code(), Some(5));
+        assert!(output.stdout.is_empty());
+        assert_eq!(output.stderr, b"koushi: consent_required\n");
+        let request = server.join().expect("server");
+        let wait_ms = request
+            .get("approval_wait_ms")
+            .and_then(Value::as_u64)
+            .expect("shorter --timeout passes approval_wait_ms");
+        assert!(
+            wait_ms < 1000,
+            "approval_wait_ms ({wait_ms}) must stay below --timeout 1"
+        );
+    }
 }
