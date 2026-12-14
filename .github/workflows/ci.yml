@@ -213,7 +213,10 @@ jobs:
       # The config drives headless Chromium against the Vite-served harness
       # page and never launches a Tauri window. A short allow-list of
       # engine-native specs also runs in headless WebKit (#1145), the macOS
-      # and Linux WebView engine family.
+      # and Linux WebView engine family. Drop the runner's unused Microsoft APT
+      # source before Playwright refreshes APT lists (#2439).
+      - name: Prepare APT sources for Playwright system dependencies
+        run: bash ../../scripts/ci-apt-install.sh --update-only
       - name: Install Playwright Chromium and WebKit
         run: npx playwright install --with-deps chromium webkit
       # The repository treats browser-headless DOM proof as a primary gate for
