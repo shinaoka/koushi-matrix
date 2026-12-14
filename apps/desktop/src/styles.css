@@ -13324,11 +13324,14 @@ button.channel-access-pill:focus-visible {
 }
 
 .sticker-picker {
+  position: fixed;
+  z-index: 80;
   display: flex;
   flex-direction: column;
   inline-size: 340px;
-  max-inline-size: calc(100vw - 24px);
-  max-block-size: 360px;
+  max-inline-size: calc(100vw - 32px);
+  max-block-size: calc(100dvh - 32px - var(--native-titlebar-safe-block, 0px));
+  min-block-size: 0;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--surface);
@@ -13338,6 +13341,7 @@ button.channel-access-pill:focus-visible {
 
 .sticker-picker-header {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 6px;
   padding-inline: 8px;
@@ -13368,7 +13372,9 @@ button.channel-access-pill:focus-visible {
 
 .sticker-picker-body {
   flex: 1;
+  min-block-size: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 8px;
 }
 
@@ -13812,16 +13818,24 @@ button.channel-access-pill:focus-visible {
   background: var(--surface-hover);
 }
 
-.poll-creator-dialog {
-  inline-size: min(460px, 92vw);
-  max-block-size: 85vh;
-  overflow-y: auto;
+.dialog-box.poll-creator-dialog {
+  inline-size: min(460px, calc(100vw - 48px));
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-block-size: calc(100dvh - 32px - var(--native-titlebar-safe-block));
+  overflow: hidden;
 }
 
-.poll-creator-form {
+.poll-creator-dialog .dialog-title {
+  margin: 0;
+}
+
+.poll-creator-body {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .poll-creator-field {

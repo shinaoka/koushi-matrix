@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { useAppStore } from "../domain/appStore";
 import { documentFromText } from "../domain/composerDocument";
+import type { DesktopSnapshot } from "../domain/types";
 import { defaultSnapshotResponse } from "../test/tauriIpcMock";
 import { Composer } from "./composer";
 import { ImagePacksRuntimeContext } from "./CustomEmojiImage";
@@ -39,36 +40,74 @@ function setViewport(width: number, height: number) {
 }
 
 function seedSnapshotWithStickers() {
-  const snapshot = defaultSnapshotResponse();
+  const snapshot = defaultSnapshotResponse() as unknown as DesktopSnapshot;
   const roomId = snapshot.state.ui.navigation.active_room_id ?? "!room:example.invalid";
   snapshot.state.ui.navigation.active_room_id = roomId;
+  const stickerItems = [
+    {
+      shortcode: "bluedog",
+      body: "Blue dog",
+      url: "mxc://example.invalid/bluedog",
+      info: { mimetype: "image/png", w: 128, h: 128 },
+      effective_usage: ["emoticon", "sticker"] as const
+    },
+    {
+      shortcode: "wave",
+      body: "Friendly wave",
+      url: "mxc://example.invalid/wave",
+      info: { mimetype: "image/png", w: 128, h: 128 },
+      effective_usage: ["emoticon", "sticker"] as const
+    }
+  ];
   snapshot.state.domain.image_packs = {
-    account_packs: [
-      {
-        pack_id: "account:default",
+    load: { kind: "loaded" },
+    account_pack: {
+      scope: { kind: "account" },
+      pack: {
         display_name: "Test Pack",
-        avatar_url: null,
-        attribution: null,
-        default_usage: ["sticker", "emoticon"],
-        images: [
-          {
-            shortcode: "bluedog",
-            body: "Blue dog",
-            url: "mxc://example.invalid/bluedog",
-            usage: ["sticker", "emoticon"],
-            info: { mimetype: "image/png", w: 128, h: 128 }
-          },
-          {
-            shortcode: "wave",
-            body: "Friendly wave",
-            url: "mxc://example.invalid/wave",
-            usage: ["sticker", "emoticon"],
-            info: { mimetype: "image/png", w: 128, h: 128 }
-          }
-        ]
+        usage: ["emoticon", "sticker"]
+      },
+      images: {
+        bluedog: {
+          url: "mxc://example.invalid/bluedog",
+          body: "Blue dog",
+          info: { mimetype: "image/png", w: 128, h: 128 },
+          usage: ["emoticon", "sticker"]
+        },
+        wave: {
+          url: "mxc://example.invalid/wave",
+          body: "Friendly wave",
+          info: { mimetype: "image/png", w: 128, h: 128 },
+          usage: ["emoticon", "sticker"]
+        }
       }
-    ],
-    room_packs: {}
+    },
+    room_packs: {},
+    thumbnails: {},
+    operation: { kind: "idle" },
+    pending_mutations: [],
+    resolved: {
+      default: {
+        emoticon_sections: [
+          {
+            id: "account",
+            scope: { kind: "account" },
+            display_name: "Test Pack",
+            items: stickerItems.map((item) => ({ ...item, effective_usage: [...item.effective_usage] }))
+          }
+        ],
+        sticker_sections: [
+          {
+            id: "account",
+            scope: { kind: "account" },
+            display_name: "Test Pack",
+            items: stickerItems.map((item) => ({ ...item, effective_usage: [...item.effective_usage] }))
+          }
+        ],
+        mxc_lookup: {}
+      },
+      by_room: {}
+    }
   };
   useAppStore.setState({ snapshot: snapshot as never, stateGeneration: 1 });
 }

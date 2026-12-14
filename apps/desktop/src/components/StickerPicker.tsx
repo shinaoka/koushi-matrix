@@ -1,5 +1,5 @@
 import { Search, X } from "lucide-react";
-import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { t } from "../i18n/messages";
 import {
@@ -39,6 +39,8 @@ export function StickerPicker({
   const [query, setQuery] = useState("");
   const panelRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const initiallyFocusedRef = useRef(false);
+  const composingRef = useRef(false);
 
   const resolvedPlacement = useFloatingPlacement({
     align,
@@ -58,20 +60,33 @@ export function StickerPicker({
     onDismiss: onClose
   });
 
-  useEffect(() => {
-    searchRef.current?.focus();
-  }, []);
+  useLayoutEffect(() => {
+    if (resolvedPlacement && searchRef.current && !initiallyFocusedRef.current) {
+      searchRef.current.focus({ preventScroll: true });
+      initiallyFocusedRef.current = true;
+    }
+  }, [resolvedPlacement]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        !composingRef.current &&
+        !event.isComposing &&
+        event.keyCode !== 229
+      ) {
         event.preventDefault();
+        event.stopPropagation();
         onClose();
+        if (anchorRef?.current instanceof HTMLElement && anchorRef.current.isConnected) {
+          anchorRef.current.focus({ preventScroll: true });
+        }
       }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  }, [anchorRef, onClose]);
 
   const trimmedQuery = query.trim().toLowerCase();
   const visiblePacks = useMemo(() => {
@@ -90,9 +105,7 @@ export function StickerPicker({
       .filter((pack) => pack.items.length > 0);
   }, [packs, trimmedQuery]);
 
-  const panelStyle = resolvedPlacement
-    ? floatingPlacementStyle(resolvedPlacement)
-    : undefined;
+  const panelStyle = floatingPlacementStyle(resolvedPlacement);
 
   return (
     <FloatingLayer>
@@ -102,6 +115,12 @@ export function StickerPicker({
         role="dialog"
         aria-label={t("composer.stickerPicker")}
         style={panelStyle}
+        onCompositionStart={() => {
+          composingRef.current = true;
+        }}
+        onCompositionEnd={() => {
+          composingRef.current = false;
+        }}
       >
         <div className="sticker-picker-header">
           <div className="sticker-picker-search">
