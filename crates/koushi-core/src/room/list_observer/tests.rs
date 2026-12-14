@@ -1467,11 +1467,7 @@ async fn room_updates_projection_preserves_newly_created_room_before_entries_dif
     use koushi_state::{AppState, SessionState, reduce};
     use matrix_sdk::{
         ruma::{
-            api::client::room::create_room,
-            events::AnySyncStateEvent,
-            room_id,
-            serde::Raw,
-            user_id,
+            api::client::room::create_room, events::AnySyncStateEvent, room_id, serde::Raw, user_id,
         },
         test_utils::mocks::MatrixMockServer,
     };
