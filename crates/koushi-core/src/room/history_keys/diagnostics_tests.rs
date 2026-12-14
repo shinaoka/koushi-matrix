@@ -96,6 +96,10 @@ fn request_path_records_never_carry_identifiers() {
                 | DiagnosticValue::Milliseconds(_)
                 | DiagnosticValue::RequestId { .. }
                 | DiagnosticValue::OrdinalAlias { .. } => {}
+                DiagnosticValue::SignedCount(value) => panic!(
+                    "field {} unexpectedly carried a signed count ({value})",
+                    field.key
+                ),
             }
         }
     }

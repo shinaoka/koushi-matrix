@@ -1002,6 +1002,7 @@ async fn fast_send_queue_phase<T>(
 async fn open_fast_send_queue_admission(
     runtime: &CoreRuntime,
     conn: &mut CoreConnection,
+    mut subscribed_projection: Option<(&mut Vec<TimelineItem>, &TimelineKey, &str)>,
 ) -> Result<(), String> {
     if !runtime
         .project_secure_backup_gate_for_testing(koushi_state::SecureBackupGateState::Ready)
@@ -1017,7 +1018,20 @@ async fn open_fast_send_queue_admission(
         if tokio::time::Instant::now() >= deadline {
             return Err("fast_send_queue send admission timed out".to_owned());
         }
-        let _ = tokio::time::timeout(Duration::from_millis(10), conn.recv_event()).await;
+        match tokio::time::timeout(Duration::from_millis(10), conn.recv_event()).await {
+            Ok(Ok(event)) => {
+                if let Some((projection, key, label)) = subscribed_projection.as_mut() {
+                    apply_fast_send_queue_event(projection, key, &event, label)?;
+                }
+            }
+            Ok(Err(lag)) => {
+                return Err(format!(
+                    "fast_send_queue send admission: event stream lagged (skipped={})",
+                    lag.skipped
+                ));
+            }
+            Err(_) => {}
+        }
     }
 }
 
@@ -1750,7 +1764,7 @@ async fn run_fast_send_queue_feedback() {
     // pins it for the rest of the fixture.
     fast_send_queue_phase(
         "fast_send_queue send admission",
-        open_fast_send_queue_admission(&runtime, &mut conn),
+        open_fast_send_queue_admission(&runtime, &mut conn, None),
     )
     .await
     .expect("fast_send_queue send admission phase")
@@ -2442,17 +2456,24 @@ async fn run_fast_send_queue_feedback() {
     // mounted success fixture instead of failing first.
     fast_send_queue_phase(
         "fast_send_queue restored admission",
-        open_fast_send_queue_admission(&runtime, &mut conn),
+        open_fast_send_queue_admission(
+            &runtime,
+            &mut conn,
+            Some((&mut projection, &key, "fast_send_queue restored admission")),
+        ),
     )
     .await
     .expect("fast_send_queue restored admission phase")
     .expect("fast_send_queue restored admission");
-    let restart_retry_id = if matches!(
-        &restored_send_state,
-        TimelineSendState::NotSent {
-            reason: koushi_protocol::event::TimelineSendFailureReason::Recoverable,
-        }
-    ) {
+    let restart_retry_id = if projection.iter().any(|item| {
+        timeline_item_transaction_id(item) == Some(restart.sdk_transaction_id.as_str())
+            && matches!(
+                item.send_state,
+                Some(TimelineSendState::NotSent {
+                    reason: koushi_protocol::event::TimelineSendFailureReason::Recoverable,
+                })
+            )
+    }) {
         Some(
             fast_send_queue_phase(
                 "fast_send_queue restored retry command",

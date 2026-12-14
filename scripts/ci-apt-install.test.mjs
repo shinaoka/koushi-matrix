@@ -108,6 +108,49 @@ test("succeeds when the sources directory has no Microsoft entries or does not e
   }
 });
 
+test("update-only mode removes Microsoft apt sources and refreshes lists without installing packages", () => {
+  const root = mkdtempSync(join(tmpdir(), "koushi-ci-apt-update-only-"));
+  try {
+    const sourcesDir = join(root, "sources.list.d");
+    mkdirSync(sourcesDir, { recursive: true });
+    writeFileSync(
+      join(sourcesDir, "ubuntu.sources"),
+      "Types: deb\nURIs: http://us-east-1.ec2.archive.ubuntu.com/ubuntu/\nSuites: noble\n",
+    );
+    writeFileSync(
+      join(sourcesDir, "microsoft-prod.list"),
+      "deb [arch=amd64] https://packages.microsoft.com/ubuntu/24.04/prod noble main\n",
+    );
+
+    const { stub, logFile } = createStubApt(root);
+    const result = runScript(["--update-only"], { sourcesDir, aptGet: stub });
+    assert.equal(result.status, 0, result.stderr);
+
+    assert.equal(existsSync(join(sourcesDir, "microsoft-prod.list")), false);
+    assert.equal(existsSync(join(sourcesDir, "ubuntu.sources")), true);
+
+    const lines = readFileSync(logFile, "utf8").trim().split("\n");
+    assert.deepEqual(lines, [
+      "FRONTEND= ARGS=-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3 update",
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("exits 2 with usage without invoking apt-get when --update-only receives extra arguments", () => {
+  const root = mkdtempSync(join(tmpdir(), "koushi-ci-apt-update-only-extra-"));
+  try {
+    const { stub, logFile } = createStubApt(root);
+    const result = runScript(["--update-only", "pkg-config"], { sourcesDir: root, aptGet: stub });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /usage:/i);
+    assert.equal(existsSync(logFile), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("exits 2 with usage without invoking apt-get when no packages are given", () => {
   const root = mkdtempSync(join(tmpdir(), "koushi-ci-apt-empty-"));
   try {
@@ -121,13 +164,30 @@ test("exits 2 with usage without invoking apt-get when no packages are given", (
   }
 });
 
-test("CI ubuntu-latest jobs install apt packages through scripts/ci-apt-install.sh instead of bare apt-get update", () => {
+test("CI Ubuntu jobs guard apt sources through scripts/ci-apt-install.sh instead of bare apt-get update", () => {
   const workflow = readFileSync(ciWorkflow, "utf8");
-  for (const jobName of ["desktop-clean-install", "rust", "core-invites", "core-homeserver", "rust-lint"]) {
+  for (const jobName of [
+    "desktop-clean-install",
+    "browser-headless",
+    "rust",
+    "core-invites",
+    "core-homeserver",
+    "rust-lint",
+  ]) {
     const job = workflowJobSource(workflow, jobName);
     assert.doesNotMatch(job, /\bapt-get\s+update\b/, `${jobName} should not run bare apt-get update`);
     assert.match(job, /scripts\/ci-apt-install\.sh\b/, `${jobName} should use scripts/ci-apt-install.sh`);
   }
+
+  const browserJob = workflowJobSource(workflow, "browser-headless");
+  const guardIndex = browserJob.indexOf("scripts/ci-apt-install.sh --update-only");
+  const playwrightIndex = browserJob.indexOf("npx playwright install --with-deps");
+  assert.ok(guardIndex >= 0, "browser-headless should run scripts/ci-apt-install.sh --update-only");
+  assert.ok(playwrightIndex >= 0, "browser-headless should run npx playwright install --with-deps");
+  assert.ok(
+    guardIndex < playwrightIndex,
+    "browser-headless must run scripts/ci-apt-install.sh --update-only before npx playwright install --with-deps",
+  );
 });
 
 test("nightly QA ubuntu-latest jobs install apt packages through scripts/ci-apt-install.sh instead of bare apt-get update", () => {

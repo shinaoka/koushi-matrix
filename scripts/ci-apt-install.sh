@@ -8,9 +8,19 @@
 # configure acquire timeouts and retries so transient mirror glitches recover.
 set -euo pipefail
 
-if [[ $# -eq 0 ]]; then
-  echo "Usage: $0 <package> [<package>...]" >&2
+usage() {
+  echo "Usage: $0 [--update-only | <package> [<package>...]]" >&2
   exit 2
+}
+
+update_only=false
+if [[ $# -eq 0 ]]; then
+  usage
+elif [[ "$1" == "--update-only" ]]; then
+  if [[ $# -ne 1 ]]; then
+    usage
+  fi
+  update_only=true
 fi
 
 APT_SOURCES_DIR="${KOUSHI_CI_APT_SOURCES_DIR:-/etc/apt/sources.list.d}"
@@ -44,4 +54,6 @@ APT_OPTS=(
 )
 
 run_priv "$APT_GET" "${APT_OPTS[@]}" update
-run_priv env DEBIAN_FRONTEND=noninteractive "$APT_GET" "${APT_OPTS[@]}" install -y --no-install-recommends "$@"
+if [[ "$update_only" == "false" ]]; then
+  run_priv env DEBIAN_FRONTEND=noninteractive "$APT_GET" "${APT_OPTS[@]}" install -y --no-install-recommends "$@"
+fi

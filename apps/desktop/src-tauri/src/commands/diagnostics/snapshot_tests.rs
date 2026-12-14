@@ -535,3 +535,160 @@ fn diagnostic_snapshot_distinguishes_retained_events_from_overwritten_reader_pos
             .contains("cached_command_pending_events=0")
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn diagnostic_snapshot_exports_webkit_memory_cache_summary_outside_ring_eviction() {
+    use crate::webkit_memory_cache::{
+        CLEAR_INTERVAL, ClearMemorySnapshot, ClearOutcome, METRIC_PHYS_FOOTPRINT,
+        MemoryClearComparison, NATIVE_PROCESS_SCOPE, ScopedMemoryReading, UNITS_BYTES,
+        WEBKIT_PROCESS_SCOPE, WebKitMemoryCacheTracker, summary_diagnostic_event,
+    };
+
+    let _guard = koushi_diagnostics::test_support::lock();
+    let tracker = WebKitMemoryCacheTracker::new(CLEAR_INTERVAL);
+    tracker.record_run(
+        ClearOutcome::Completed,
+        1_700_000_900_000,
+        MemoryClearComparison::from_samples(
+            ClearMemorySnapshot {
+                native_app_process: ScopedMemoryReading::available(
+                    NATIVE_PROCESS_SCOPE,
+                    "proc_pid_rusage",
+                    METRIC_PHYS_FOOTPRINT,
+                    UNITS_BYTES,
+                    250_000,
+                ),
+                webkit_webcontent_gpu: ScopedMemoryReading::unavailable(WEBKIT_PROCESS_SCOPE),
+            },
+            ClearMemorySnapshot {
+                native_app_process: ScopedMemoryReading::available(
+                    NATIVE_PROCESS_SCOPE,
+                    "proc_pid_rusage",
+                    METRIC_PHYS_FOOTPRINT,
+                    UNITS_BYTES,
+                    210_000,
+                ),
+                webkit_webcontent_gpu: ScopedMemoryReading::unavailable(WEBKIT_PROCESS_SCOPE),
+            },
+        ),
+    );
+    tracker.record_run(
+        ClearOutcome::WebviewUnavailable,
+        1_700_001_800_000,
+        MemoryClearComparison::from_samples(
+            ClearMemorySnapshot {
+                native_app_process: ScopedMemoryReading::available(
+                    NATIVE_PROCESS_SCOPE,
+                    "proc_pid_rusage",
+                    METRIC_PHYS_FOOTPRINT,
+                    UNITS_BYTES,
+                    210_000,
+                ),
+                webkit_webcontent_gpu: ScopedMemoryReading::unavailable(WEBKIT_PROCESS_SCOPE),
+            },
+            ClearMemorySnapshot {
+                native_app_process: ScopedMemoryReading::available(
+                    NATIVE_PROCESS_SCOPE,
+                    "proc_pid_rusage",
+                    METRIC_PHYS_FOOTPRINT,
+                    UNITS_BYTES,
+                    260_000,
+                ),
+                webkit_webcontent_gpu: ScopedMemoryReading::unavailable(WEBKIT_PROCESS_SCOPE),
+            },
+        ),
+    );
+
+    // 1. Export via `snapshot_with_media_memory_summaries_and_extra`.
+    let exported = snapshot_with_media_memory_summaries_and_extra(
+        koushi_core::renderable_thumbnail::RenderableThumbnailCacheStats::default(),
+        koushi_core::media_preparation::MediaPreparationStats::default(),
+        &memory_audit_fixture(),
+        &[],
+        &[],
+        koushi_core::SlidingSyncDiagnosticsSnapshot::default(),
+        Some(summary_diagnostic_event(&tracker.snapshot())),
+    );
+    let summary = exported
+        .entries
+        .iter()
+        .rev()
+        .find(|entry| entry.source == "desktop.webkit_memory_cache")
+        .expect("WebKit memory cache summary must be exported");
+    for expected in [
+        "stage=summary",
+        "counting_period=since_app_launch",
+        "interval_secs=900",
+        "attempts=2",
+        "successes=1",
+        "failures=1",
+        "last_outcome=webview_unavailable",
+        "last_completed_at_ms=1700001800000",
+        "sample_timing=before_clear_and_after_completion_callback",
+        "delta_definition=observed_before_minus_after_not_exact_cache_bytes",
+        "native_process_scope=native_app_process_only",
+        "native_metric=phys_footprint",
+        "native_units=bytes",
+        "native_before_bytes=210000",
+        "native_after_bytes=260000",
+        "native_observed_memory_released_bytes=-50000",
+        "webkit_process_scope=webkit_webcontent_gpu_processes",
+        "webkit_before_bytes=unavailable",
+        "webkit_after_bytes=unavailable",
+        "webkit_observed_memory_released_bytes=unavailable",
+    ] {
+        assert!(
+            summary.message.contains(expected),
+            "missing `{expected}` in `{}`",
+            summary.message
+        );
+    }
+
+    // 2. Verify eviction independence on a 1-slot buffer whose ring dropped earlier events.
+    let small_buffer = koushi_diagnostics::DiagnosticBuffer::new(1);
+    small_buffer.record_at(
+        1,
+        koushi_diagnostics::DiagnosticEvent::new(
+            koushi_diagnostics::DiagnosticLevel::Info,
+            "test.noise",
+            "evicted",
+        ),
+    );
+    small_buffer.record_at(
+        2,
+        koushi_diagnostics::DiagnosticEvent::new(
+            koushi_diagnostics::DiagnosticLevel::Info,
+            "test.noise",
+            "retained",
+        ),
+    );
+    let mut ring_snapshot = small_buffer.snapshot();
+    assert_eq!(ring_snapshot.dropped_records, 1);
+    append_export_summary_event(
+        &mut ring_snapshot,
+        summary_diagnostic_event(&tracker.snapshot()),
+    );
+    let frontend = map_snapshot(
+        ring_snapshot,
+        koushi_core::SlidingSyncDiagnosticsSnapshot::default(),
+    );
+    assert_eq!(frontend.dropped_entries, 1);
+    assert!(frontend.entries.iter().any(|entry| {
+        entry.source == "desktop.webkit_memory_cache"
+            && entry.message.contains("attempts=2")
+            && entry.message.contains("successes=1")
+            && entry.message.contains("failures=1")
+    }));
+
+    let serialized = serde_json::to_string(&exported).unwrap();
+    for forbidden in [
+        "!room:synthetic.invalid",
+        "@user:synthetic.invalid",
+        "$event:synthetic.invalid",
+        "/Users/alice/private",
+        "secret message",
+    ] {
+        assert!(!serialized.contains(forbidden));
+    }
+}
