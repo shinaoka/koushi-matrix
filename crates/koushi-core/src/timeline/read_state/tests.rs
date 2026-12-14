@@ -3969,3 +3969,208 @@ async fn unchanged_authoritative_observations_keep_the_pending_backoff() {
         "unchanged observations must not dispatch a read before the backoff elapses"
     );
 }
+
+#[tokio::test]
+async fn private_read_receipt_does_not_confirm_public_unthreaded_read_state() {
+    use koushi_state::SessionInfo;
+    use matrix_sdk::ruma::{
+        event_id,
+        events::receipt::{ReceiptThread, ReceiptType},
+        room_id, user_id,
+    };
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let own_user_id = client
+        .user_id()
+        .expect("mock client has user id")
+        .to_owned();
+    let bob = user_id!("@bob:example.test");
+    let room_id = room_id!("!private-vs-public-rr:example.test");
+    let msg1 = event_id!("$msg1:example.test");
+    let factory = EventFactory::new().room(room_id);
+    let room = server.sync_joined_room(&client, room_id).await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(
+                factory
+                    .text_msg("Synthetic message")
+                    .event_id(msg1)
+                    .sender(bob)
+                    .into_raw_sync(),
+            ),
+        )
+        .await;
+
+    let timeline = Arc::new(
+        koushi_timeline_builder(
+            &room,
+            TimelineFocus::Live {
+                hide_threaded_events: false,
+            },
+        )
+        .build()
+        .await
+        .expect("timeline"),
+    );
+    let session = Arc::new(koushi_sdk::MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        SessionInfo {
+            homeserver: server.uri(),
+            user_id: own_user_id.to_string(),
+            device_id: "SYNTHETIC".to_owned(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let key = TimelineKey::room(AccountKey(own_user_id.to_string()), room_id.to_string());
+    let mut manager = crate::timeline::test_support::live_tail_test_manager(Default::default());
+    let (action_tx, mut action_rx) = mpsc::channel(64);
+    manager.action_tx = action_tx;
+    let drain_actions =
+        crate::executor::spawn(async move { while action_rx.recv().await.is_some() {} });
+    let (event_tx, _event_rx) = broadcast::channel(64);
+    let (manager_tx, mut manager_rx) = mpsc::channel(64);
+    let actor_generation = manager
+        .timeline_actor_generations
+        .activate_after_quiescence(&key)
+        .await
+        .generation;
+    let actor = crate::timeline::actor::TimelineActor::spawn_unclaimed(
+        key.clone(),
+        timeline,
+        session,
+        fake_rid(42_001),
+        true,
+        manager.action_tx.clone(),
+        event_tx,
+        None,
+        std::collections::BTreeSet::new(),
+        None,
+        crate::link_preview::LinkPreviewContext::default(),
+        manager.account_work.clone(),
+        manager.thread_root_projection_service.clone(),
+        false,
+        true,
+        manager.timeline_actor_generations.clone(),
+        actor_generation,
+        None,
+        Default::default(),
+        manager.terminal_ingress.clone(),
+        manager_tx,
+        None,
+        Default::default(),
+    )
+    .await;
+
+    let expected_public_key = ReadStateKey::PublicUnthreaded {
+        room_id: room_id.to_string(),
+    };
+
+    // Wait for initial startup authoritative observations (both None).
+    let mut saw_initial_public = false;
+    let mut saw_initial_fully_read = false;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !(saw_initial_public && saw_initial_fully_read) {
+            let Some(msg) = manager_rx.recv().await else {
+                panic!("manager_rx closed before startup observations");
+            };
+            if let TimelineMessage::AuthoritativeReadStateObserved {
+                read_key, event_id, ..
+            } = msg
+            {
+                if read_key == expected_public_key {
+                    assert_eq!(event_id, None);
+                    saw_initial_public = true;
+                } else if matches!(read_key, ReadStateKey::FullyReadAndPrivateUnthreaded { .. }) {
+                    assert_eq!(event_id, None);
+                    saw_initial_fully_read = true;
+                }
+            }
+        }
+    })
+    .await
+    .expect("startup authoritative read state observations");
+
+    // Sync a PRIVATE read receipt (m.read.private, as sent by SetFullyRead) for own_user_id.
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_receipt(
+                factory
+                    .read_receipts()
+                    .add(
+                        msg1,
+                        &own_user_id,
+                        ReceiptType::ReadPrivate,
+                        ReceiptThread::Unthreaded,
+                    )
+                    .into_event(),
+            ),
+        )
+        .await;
+
+    // Give the actor time to process the private receipt and confirm it NEVER
+    // publishes `PublicUnthreaded` with `Some(msg1)`.
+    let private_poll = tokio::time::timeout(Duration::from_millis(300), async {
+        while let Some(msg) = manager_rx.recv().await {
+            if let TimelineMessage::AuthoritativeReadStateObserved {
+                read_key,
+                event_id: Some(observed_event_id),
+                ..
+            } = msg
+                && read_key == expected_public_key
+            {
+                return Some(observed_event_id);
+            }
+        }
+        None
+    })
+    .await;
+    assert!(
+        private_poll.is_err(),
+        "a private read receipt (m.read.private) must never confirm PublicUnthreaded: observed={private_poll:?}"
+    );
+
+    // Now sync a PUBLIC read receipt (m.read) for own_user_id and verify it DOES
+    // confirm PublicUnthreaded.
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_receipt(
+                factory
+                    .read_receipts()
+                    .add(
+                        msg1,
+                        &own_user_id,
+                        ReceiptType::Read,
+                        ReceiptThread::Unthreaded,
+                    )
+                    .into_event(),
+            ),
+        )
+        .await;
+
+    let observed_public = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(msg) = manager_rx.recv().await {
+            if let TimelineMessage::AuthoritativeReadStateObserved {
+                read_key,
+                event_id: Some(observed_event_id),
+                ..
+            } = msg
+                && read_key == expected_public_key
+            {
+                return observed_event_id;
+            }
+        }
+        panic!("manager_rx closed before public receipt confirmation");
+    })
+    .await
+    .expect("public read receipt must confirm PublicUnthreaded");
+    assert_eq!(observed_public, msg1.as_str());
+
+    actor.stop().await;
+    drain_actions.abort();
+}

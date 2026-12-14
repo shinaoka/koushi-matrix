@@ -2403,35 +2403,31 @@ impl TimelineActor {
         let Some(own_user_id) = self.own_user_id.as_deref() else {
             return;
         };
-        let Some(event_id) = self
+        if let Some(event_id) = self
             .timeline
             .latest_user_read_receipt_timeline_event_id(own_user_id)
             .await
             .map(|event_id| event_id.to_string())
-        else {
-            return;
-        };
-        if let Some(action) =
-            self.thread_attention
-                .acknowledge(&self.key, &self.navigation_items, event_id.clone())
+            && let Some(action) =
+                self.thread_attention
+                    .acknowledge(&self.key, &self.navigation_items, event_id)
         {
             let _ = self.emit_action_reliable(action).await;
         }
-        self.publish_authoritative_read_observation(
-            read_state_key_for_command(&self.key, ReadCommandKind::Receipt),
-            Some(event_id),
-        )
-        .await;
+        // Only a server-persisted public (`m.read`) receipt confirms
+        // `PublicUnthreaded` / `ThreadRead`. Private (`m.read.private`, sent by
+        // `SetFullyRead`) and local-only implicit receipts must never cancel or
+        // falsely converge an explicit public read-receipt send.
+        if let Some(public_event_id) = self.authoritative_public_receipt_event_id().await {
+            self.publish_authoritative_read_observation(
+                read_state_key_for_command(&self.key, ReadCommandKind::Receipt),
+                Some(public_event_id),
+            )
+            .await;
+        }
     }
     pub(super) async fn publish_authoritative_read_state(&self) {
-        let receipt_event_id = if let Some(own_user_id) = self.own_user_id.as_deref() {
-            self.timeline
-                .latest_user_read_receipt_timeline_event_id(own_user_id)
-                .await
-                .map(|event_id| event_id.to_string())
-        } else {
-            None
-        };
+        let receipt_event_id = self.authoritative_public_receipt_event_id().await;
         self.publish_authoritative_read_observation(
             read_state_key_for_command(&self.key, ReadCommandKind::Receipt),
             receipt_event_id,
@@ -2449,6 +2445,40 @@ impl TimelineActor {
             fully_read_event_id,
         )
         .await;
+    }
+    async fn authoritative_public_receipt_event_id(&self) -> Option<String> {
+        use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType};
+
+        let own_user_id = self.own_user_id.as_deref()?;
+        let room_id = matrix_sdk::ruma::RoomId::parse(self.key.room_id()).ok()?;
+        let room = self.session.client().get_room(&room_id)?;
+        match &self.key.kind {
+            TimelineKind::Room { .. } | TimelineKind::Focused { .. } => {
+                let unthreaded = room
+                    .load_user_receipt(ReceiptType::Read, &ReceiptThread::Unthreaded, own_user_id)
+                    .await
+                    .ok()
+                    .flatten();
+                let main = room
+                    .load_user_receipt(ReceiptType::Read, &ReceiptThread::Main, own_user_id)
+                    .await
+                    .ok()
+                    .flatten();
+                newest_public_receipt_event_id(&self.position_tx.borrow(), unthreaded, main)
+            }
+            TimelineKind::Thread { root_event_id, .. } => {
+                let root_event_id = matrix_sdk::ruma::EventId::parse(root_event_id).ok()?;
+                room.load_user_receipt(
+                    ReceiptType::Read,
+                    &ReceiptThread::Thread(root_event_id),
+                    own_user_id,
+                )
+                .await
+                .ok()
+                .flatten()
+                .map(|(event_id, _)| event_id.to_string())
+            }
+        }
     }
     async fn publish_authoritative_read_observation(
         &self,
@@ -2479,6 +2509,47 @@ impl TimelineActor {
             return None;
         }
         Some((room_id, receipts_by_event))
+    }
+}
+
+fn newest_public_receipt_event_id(
+    position_index: &TimelinePositionIndex,
+    unthreaded: Option<(
+        matrix_sdk::ruma::OwnedEventId,
+        matrix_sdk::ruma::events::receipt::Receipt,
+    )>,
+    main: Option<(
+        matrix_sdk::ruma::OwnedEventId,
+        matrix_sdk::ruma::events::receipt::Receipt,
+    )>,
+) -> Option<String> {
+    match (unthreaded, main) {
+        (None, None) => None,
+        (Some((event_id, _)), None) | (None, Some((event_id, _))) => Some(event_id.to_string()),
+        (Some((unthreaded_id, unthreaded_receipt)), Some((main_id, main_receipt))) => {
+            let unthreaded_str = unthreaded_id.as_str();
+            let main_str = main_id.as_str();
+            let chosen = match (
+                position_index.evidence(unthreaded_str),
+                position_index.evidence(main_str),
+            ) {
+                (Some(left), Some(right)) if left.generation == right.generation => {
+                    if right.rank > left.rank {
+                        main_str
+                    } else {
+                        unthreaded_str
+                    }
+                }
+                _ => {
+                    if main_receipt.ts > unthreaded_receipt.ts {
+                        main_str
+                    } else {
+                        unthreaded_str
+                    }
+                }
+            };
+            Some(chosen.to_owned())
+        }
     }
 }
 
