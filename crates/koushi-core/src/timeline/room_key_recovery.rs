@@ -487,11 +487,6 @@ impl TimelineActor {
                 DecryptRetrySettledResult::Superseded,
                 previous.started_at.elapsed(),
             );
-            if previous.event_id == event_id
-                && let Some((_, task)) = self.decrypt_retry_network_tasks.remove(&previous.event_id)
-            {
-                task.abort();
-            }
             if let Some(task) = self.decrypt_retry_timeout_task.take() {
                 task.abort();
             }

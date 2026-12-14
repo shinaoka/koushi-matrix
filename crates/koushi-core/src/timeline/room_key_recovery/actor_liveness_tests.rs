@@ -61,13 +61,17 @@ struct HeldHttp {
 
 impl Drop for HeldHttp {
     fn drop(&mut self) {
-        let (lock, wake) = &*self.barrier;
-        *lock.lock().unwrap() = true;
-        wake.notify_all();
+        self.release();
     }
 }
 
 impl HeldHttp {
+    fn release(&self) {
+        let (lock, wake) = &*self.barrier;
+        *lock.lock().unwrap() = true;
+        wake.notify_all();
+    }
+
     async fn response(
         server: &MatrixMockServer,
         verb: &'static str,
@@ -101,14 +105,20 @@ impl HeldHttp {
         server: &MatrixMockServer,
         verb: &'static str,
         path: &'static str,
-        responses: Vec<(u16, serde_json::Value, Duration)>,
-    ) -> Vec<oneshot::Receiver<()>> {
-        let mut entered_rxs = Vec::with_capacity(responses.len());
+        responses: Vec<(u16, serde_json::Value, bool)>,
+    ) -> Vec<Self> {
+        let mut handles = Vec::with_capacity(responses.len());
         let mut slots = Vec::with_capacity(responses.len());
-        for (status, body, delay) in responses {
+        for (status, body, held) in responses {
             let (entered_tx, entered) = oneshot::channel();
-            slots.push((Mutex::new(Some(entered_tx)), status, body, delay));
-            entered_rxs.push(entered);
+            let barrier = Arc::new((Mutex::new(!held), Condvar::new()));
+            slots.push((
+                Mutex::new(Some(entered_tx)),
+                status,
+                body,
+                Arc::clone(&barrier),
+            ));
+            handles.push(Self { entered, barrier });
         }
         let slots = Arc::new(slots);
         let next = Arc::new(AtomicUsize::new(0));
@@ -117,19 +127,20 @@ impl HeldHttp {
             .respond_with(move |_: &wiremock::Request| {
                 let index = next.fetch_add(1, Ordering::SeqCst);
                 let slot_index = index.min(slots.len().saturating_sub(1));
-                let (entered_tx, status, body, delay) = &slots[slot_index];
+                let (entered_tx, status, body, barrier) = &slots[slot_index];
                 if let Some(sender) = entered_tx.lock().unwrap().take() {
                     let _ = sender.send(());
                 }
-                let mut template = ResponseTemplate::new(*status).set_body_json(body.clone());
-                if !delay.is_zero() {
-                    template = template.set_delay(*delay);
+                let (lock, wake) = &**barrier;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    released = wake.wait(released).unwrap();
                 }
-                template
+                ResponseTemplate::new(*status).set_body_json(body.clone())
             })
             .mount(server.server())
             .await;
-        entered_rxs
+        handles
     }
 
     async fn wait(&mut self) {
@@ -650,18 +661,18 @@ async fn back_to_back_request_room_key_for_distinct_events_completes_both_outbou
     let mut fixture = RequestRoomKeyFixture::with_two_utd_events().await;
     let mut finished_rx = fixture.observe_decrypt_retry_network_finished().await;
     let cursor = koushi_diagnostics::test_support::detail_cursor();
-    let mut entered = HeldHttp::sequence(
+    let mut slots = HeldHttp::sequence(
         &fixture.server,
         "PUT",
         "/sendToDevice/m\\.room_key_request/",
         vec![
-            (200, serde_json::json!({}), Duration::from_millis(500)),
-            (200, serde_json::json!({}), Duration::ZERO),
+            (200, serde_json::json!({}), true),
+            (200, serde_json::json!({}), false),
         ],
     )
     .await;
-    let entered_second = entered.pop().expect("second slot");
-    let entered_first = entered.pop().expect("first slot");
+    let mut second_http = slots.pop().expect("second slot");
+    let mut first_http = slots.pop().expect("first slot");
 
     assert!(
         fixture
@@ -673,10 +684,7 @@ async fn back_to_back_request_room_key_for_distinct_events_completes_both_outbou
             })
             .await
     );
-    tokio::time::timeout(Duration::from_secs(10), entered_first)
-        .await
-        .expect("first SDK request must reach HTTP")
-        .unwrap();
+    first_http.wait().await;
     let first_op = fixture
         .decrypt_retry_operation(UTD_EVENT_ID)
         .await
@@ -716,10 +724,6 @@ async fn back_to_back_request_room_key_for_distinct_events_completes_both_outbou
     })
     .await
     .expect("second RequestRoomKey must supersede first timer and publish Sent");
-    tokio::time::timeout(Duration::from_secs(10), entered_second)
-        .await
-        .expect("second SDK request must reach HTTP")
-        .unwrap();
     let second_op = fixture
         .decrypt_retry_operation(UTD_EVENT_ID_2)
         .await
@@ -747,9 +751,12 @@ async fn back_to_back_request_room_key_for_distinct_events_completes_both_outbou
         "supersede must record settled(superseded) for UTD_EVENT_ID operation {first_op}"
     );
 
-    // Once the delayed first HTTP response completes, the superseded first
-    // operation must STILL complete its outbound device request (was not
-    // aborted) alongside the second operation.
+    // Release the held first HTTP response now that the second RequestRoomKey
+    // has superseded the first timer; the superseded first operation must STILL
+    // complete its outbound device request (was not aborted) alongside the
+    // second operation.
+    drop(first_http);
+    second_http.wait().await;
     let mut first_finished = false;
     let mut second_finished = false;
     tokio::time::timeout(Duration::from_secs(3), async {
@@ -805,7 +812,7 @@ async fn back_to_back_request_room_key_for_distinct_events_completes_both_outbou
 async fn superseded_request_room_key_http_failure_still_reports_send_failed() {
     let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
     let mut fixture = RequestRoomKeyFixture::with_two_utd_events().await;
-    let mut entered = HeldHttp::sequence(
+    let mut slots = HeldHttp::sequence(
         &fixture.server,
         "PUT",
         "/sendToDevice/m\\.room_key_request/",
@@ -813,14 +820,14 @@ async fn superseded_request_room_key_http_failure_still_reports_send_failed() {
             (
                 403,
                 serde_json::json!({ "errcode": "M_FORBIDDEN", "error": "Synthetic first refusal" }),
-                Duration::from_millis(500),
+                true,
             ),
-            (200, serde_json::json!({}), Duration::ZERO),
+            (200, serde_json::json!({}), false),
         ],
     )
     .await;
-    let entered_second = entered.pop().expect("second slot");
-    let entered_first = entered.pop().expect("first slot");
+    let mut second_http = slots.pop().expect("second slot");
+    let mut first_http = slots.pop().expect("first slot");
 
     assert!(
         fixture
@@ -832,10 +839,7 @@ async fn superseded_request_room_key_http_failure_still_reports_send_failed() {
             })
             .await
     );
-    tokio::time::timeout(Duration::from_secs(10), entered_first)
-        .await
-        .expect("first SDK request must reach HTTP")
-        .unwrap();
+    first_http.wait().await;
 
     assert!(
         fixture
@@ -868,10 +872,8 @@ async fn superseded_request_room_key_http_failure_still_reports_send_failed() {
     })
     .await
     .expect("second RequestRoomKey must supersede first timer and publish Sent");
-    tokio::time::timeout(Duration::from_secs(10), entered_second)
-        .await
-        .expect("second SDK request must reach HTTP")
-        .unwrap();
+    drop(first_http);
+    second_http.wait().await;
 
     let mut saw_first_send_failed = false;
     let mut saw_first_operation_failed = false;
