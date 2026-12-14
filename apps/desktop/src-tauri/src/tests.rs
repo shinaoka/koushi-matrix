@@ -1077,7 +1077,7 @@ fn webkit_memory_cache_clear_is_compiled_for_macos_only() {
     {
         assert_eq!(
             super::webkit_memory_cache::CLEAR_INTERVAL,
-            std::time::Duration::from_secs(3600)
+            std::time::Duration::from_secs(15 * 60)
         );
         assert_eq!(
             super::webkit_memory_cache::WK_WEBSITE_DATA_TYPE_MEMORY_CACHE,
