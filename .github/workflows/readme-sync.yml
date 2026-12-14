@@ -5,7 +5,15 @@ name: Sync README screenshot
 # automation/refresh-readme-screenshot using minimal permissions (contents: write
 # only on the sync job). Kept separate from release-desktop.yml and site.yml so
 # the release workflow never holds widened permissions.
+# A version-bump push resolves the previous stable tag and normally skips in
+# preflight; successful release workflow completion picks up the new stable tag.
+# sync force-pushes automation/refresh-readme-screenshot and prints a compare URL;
+# open its PR by hand (no tracking issue is created). On unchanged, branch deletion
+# can close an open PR without a comment.
 on:
+  workflow_run:
+    workflows: [Release desktop installers]
+    types: [completed]
   push:
     branches: [main]
   workflow_dispatch:
@@ -26,6 +34,12 @@ permissions:
 jobs:
   preflight:
     name: Check if README screenshot sync is needed
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -47,12 +61,14 @@ jobs:
             exit 0
           }
 
-          if ! latest_json="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
-            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" 2>/dev/null)"; then
+          if ! latest_json="$(gh release view --repo "$GITHUB_REPOSITORY" \
+            --json tagName,isPrerelease 2>/dev/null)"; then
             skip_run "Skipping README screenshot sync: could not verify latest stable release tag."
           fi
-
-          latest_tag="$(printf '%s' "$latest_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).tag_name||"")}catch{console.log("")}})')"
+          if [ "$(printf '%s' "$latest_json" | jq -r '.isPrerelease')" != "false" ]; then
+            skip_run "Skipping README screenshot sync: latest release is not stable."
+          fi
+          latest_tag="$(printf '%s' "$latest_json" | jq -r '.tagName // empty')"
 
           app_ref="$INPUT_APP_REF"
           if [ -z "$app_ref" ]; then
