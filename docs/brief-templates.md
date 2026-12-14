@@ -26,7 +26,8 @@ Product, architecture, and verification rules remain in
 - A fresh slot runs `git submodule update --init vendor/matrix-rust-sdk` before
   Cargo (docs-only changes that run no Cargo commands may skip it).
 - Non-blocking findings are fixed on the same branch or get one line of reason
-  in the final answer (or as a PR comment if the brief allows); no follow-up PR.
+  each as a PR comment; no follow-up PR. If the worker cannot post to GitHub,
+  it gives the reasons in the final answer and the lead must record them on the PR.
 - Never touch release version files (`apps/desktop/package.json`,
   `apps/desktop/src-tauri/Cargo.toml`, `apps/desktop/src-tauri/tauri.conf.json`),
   tag, or publish except with the repository owner's explicit approval — a brief
@@ -62,5 +63,8 @@ Blocking: <n>
 
 - Reviewers do not edit the branch: report non-blocking findings in the final
   answer (or as a PR comment if the brief allows). The worker fixes them on the
-  same branch or gives one line of reason each in the final answer (or as a PR
-  comment if the brief allows); no follow-up PR.
+  same branch or records one line of reason each as a PR comment; no follow-up
+  PR. If the worker cannot post to GitHub, it gives the reasons in the final
+  answer and the lead must record them on the PR. After a same-branch fix changes
+  the head, a fresh verdict bound to the new head SHA is required before merge;
+  the earlier approval does not cover the changed content.
