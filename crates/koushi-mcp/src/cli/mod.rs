@@ -58,6 +58,10 @@ pub fn argv_option(name: &str, property: &Value) -> bool {
 /// instead of `unsupported` after.
 pub const MAX_ARGUMENT_BYTES: usize = crate::wire::MAX_FRAME_BYTES - 1024;
 const MAX_OUTPUT_BYTES: usize = 16 * crate::wire::MAX_FRAME_BYTES;
+/// Margin subtracted from the remaining `--timeout` budget when bounding the
+/// host's approval wait, so a `consent_required` reply reaches the CLI before
+/// the outer whole-command deadline turns it into exit 4 (`timeout`).
+const APPROVAL_REPLY_HEADROOM: Duration = Duration::from_millis(250);
 
 /// Only closed codes and statuses can reach diagnostics. No remote detail or
 /// user-provided value is retained here.
@@ -110,6 +114,7 @@ pub fn main() -> ExitCode {
     };
     let duration = invocation.timeout;
     let result = runtime.block_on(async {
+        let deadline = tokio::time::Instant::now() + duration;
         tokio::select! {
             biased;
             signal = tokio::signal::ctrl_c() => {
@@ -118,7 +123,7 @@ pub fn main() -> ExitCode {
                     Err(_) => Err(Failure::INTERNAL),
                 }
             }
-            result = tokio::time::timeout(duration, execute(invocation)) => {
+            result = tokio::time::timeout_at(deadline, execute(invocation, deadline)) => {
                 result.unwrap_or(Err(Failure { code: "timeout", status: 4 }))
             }
         }
@@ -133,7 +138,10 @@ pub fn main() -> ExitCode {
     }
 }
 
-async fn execute(invocation: args::Invocation) -> Result<(), Failure> {
+async fn execute(
+    invocation: args::Invocation,
+    deadline: tokio::time::Instant,
+) -> Result<(), Failure> {
     let arguments = match invocation.arguments {
         Some(arguments) => arguments,
         None => {
@@ -156,8 +164,10 @@ async fn execute(invocation: args::Invocation) -> Result<(), Failure> {
     )
     .await
     .map_err(|error| Failure::bridge(error.code))?;
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let params = tool_call_params(tool, &arguments, remaining);
     let response = client
-        .call("tools/call", json!({"name":tool,"arguments":arguments}))
+        .call("tools/call", params)
         .await
         .map_err(|error| Failure::bridge(error.code))?;
     let result = response.get("structuredContent").ok_or(Failure::INTERNAL)?;
@@ -179,6 +189,16 @@ async fn execute(invocation: args::Invocation) -> Result<(), Failure> {
     }
     let bytes = output::render(&envelope, invocation.json)?;
     output::write_result(&bytes).await
+}
+
+fn tool_call_params(tool: &str, arguments: &Value, remaining: Duration) -> Value {
+    let mut params = json!({"name": tool, "arguments": arguments});
+    let wait = remaining.saturating_sub(APPROVAL_REPLY_HEADROOM);
+    if wait < crate::wire::MAX_APPROVAL_WAIT {
+        let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+        params["approval_wait_ms"] = json!(wait_ms);
+    }
+    params
 }
 
 /// `--args-stdin`: the whole argument object as UTF-8 JSON from non-terminal

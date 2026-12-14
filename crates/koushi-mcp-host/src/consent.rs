@@ -27,7 +27,7 @@ use crate::registration::{self, Registration};
 /// How long a tool call waits for the user before answering
 /// `consent_required`. The launcher allows 70 s per call and Codex's default
 /// tool timeout is 60 s.
-pub const APPROVAL_WAIT: Duration = Duration::from_secs(40);
+pub const APPROVAL_WAIT: Duration = koushi_mcp::wire::MAX_APPROVAL_WAIT;
 /// How long an unanswered approval stays on screen.
 pub const APPROVAL_LIFETIME: Duration = Duration::from_secs(5 * 60);
 /// Pending approvals one client name may hold at once.
@@ -389,6 +389,22 @@ impl ConsentBroker {
         need: Need,
         context: ConsentContext,
     ) -> Result<(), WireError> {
+        self.authorize_within(client, account_id, need, context, APPROVAL_WAIT)
+            .await
+    }
+
+    /// Checks a permission, waiting at most `max_wait.min(APPROVAL_WAIT)` for
+    /// the user when the store lacks it.
+    ///
+    /// The caller has already resolved `account_id` to a live account.
+    pub async fn authorize_within(
+        &self,
+        client: &ClientIdentity,
+        account_id: &str,
+        need: Need,
+        context: ConsentContext,
+        max_wait: Duration,
+    ) -> Result<(), WireError> {
         let generation = self.lock().store_generation;
         let loaded = grants::load(&self.data_dir);
         let key = Key {
@@ -479,7 +495,7 @@ impl ConsentBroker {
                 receiver,
             }
         };
-        receiver.wait(client, need).await
+        receiver.wait(client, need, max_wait).await
     }
 
     /// Answers a pending approval by its id.
@@ -671,8 +687,13 @@ struct Waiter<'a> {
 }
 
 impl Waiter<'_> {
-    async fn wait(mut self, client: &ClientIdentity, need: Need) -> Result<(), WireError> {
-        let outcome = tokio::time::timeout(APPROVAL_WAIT, &mut self.receiver).await;
+    async fn wait(
+        mut self,
+        client: &ClientIdentity,
+        need: Need,
+        max_wait: Duration,
+    ) -> Result<(), WireError> {
+        let outcome = tokio::time::timeout(max_wait.min(APPROVAL_WAIT), &mut self.receiver).await;
         match outcome {
             Ok(Ok(Outcome::Allowed)) => Ok(()),
             Ok(Ok(Outcome::Denied)) => Err(WireError::new(

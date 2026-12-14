@@ -509,3 +509,78 @@ async fn an_outdated_launcher_is_listed_until_it_connects_on_the_current_protoco
     broker.note_current_launcher("claude-desktop");
     assert!(broker.subscribe().borrow().outdated_launchers.is_empty());
 }
+
+#[tokio::test(start_paused = true)]
+async fn authorize_within_bounds_shorter_waits_and_clamps_longer_waits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let broker = broker(&dir);
+
+    // A shorter caller bound ends in ConsentRequired at that bound and keeps
+    // the approval open for a later answer.
+    let mut state = broker.subscribe();
+    let short_wait = Duration::from_secs(5);
+    let short = {
+        let broker = Arc::clone(&broker);
+        tokio::spawn(async move {
+            broker
+                .authorize_within(
+                    &client("koushi-cli"),
+                    ALICE,
+                    Need::Read,
+                    ConsentContext::default(),
+                    short_wait,
+                )
+                .await
+        })
+    };
+    let request_id = loop {
+        if let Some(pending) = state.borrow_and_update().pending.first() {
+            break pending.request_id;
+        }
+        state.changed().await.expect("broker alive");
+    };
+    tokio::time::advance(short_wait + Duration::from_millis(1)).await;
+    assert_eq!(
+        short.await.expect("join").expect_err("short wait").code,
+        ErrorCode::ConsentRequired
+    );
+    let current = broker.subscribe().borrow().clone();
+    assert_eq!(current.pending.len(), 1);
+    assert!(!current.pending[0].waiting);
+    assert_eq!(
+        broker.answer(request_id, true).await,
+        AnswerOutcome::Applied
+    );
+
+    // A caller wait longer than APPROVAL_WAIT is clamped to APPROVAL_WAIT.
+    let long = {
+        let broker = Arc::clone(&broker);
+        tokio::spawn(async move {
+            broker
+                .authorize_within(
+                    &client("koushi-cli"),
+                    BOB,
+                    Need::Read,
+                    ConsentContext::default(),
+                    Duration::from_secs(120),
+                )
+                .await
+        })
+    };
+    loop {
+        if state
+            .borrow_and_update()
+            .pending
+            .iter()
+            .any(|pending| pending.account_id == BOB)
+        {
+            break;
+        }
+        state.changed().await.expect("broker alive");
+    }
+    tokio::time::advance(APPROVAL_WAIT + Duration::from_secs(1)).await;
+    assert_eq!(
+        long.await.expect("join").expect_err("clamped wait").code,
+        ErrorCode::ConsentRequired
+    );
+}
