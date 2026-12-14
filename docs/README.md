@@ -38,6 +38,9 @@ not dated snapshots; they are amended in place through review.
   policy, read by task: secrets, logging, async/runtime, GUI automation, text
   input, localization, test placement, concurrent work, UI presentation, search
   index, crate ownership, and build gates.
+- [security/linux-media-and-asset-protocol.md](security/linux-media-and-asset-protocol.md) —
+  Linux `assetProtocol` scope, Tauri 2.13 `libgsttauriasset.so` security posture,
+  and AppImage WebKitGTK/GStreamer media framework status.
 
 ## Working documents (dated, short-term)
 
@@ -60,6 +63,9 @@ design change, amend `architecture/overview.md` first.
 - [`/AGENTS.md`](../AGENTS.md) (repo root) — the router: essential contracts
   plus a task table into `agents/` and the canon. Kept small because every
   agent session loads it.
+- [`brief-templates.md`](brief-templates.md) — worker and review brief
+  templates, including CI wait / GitHub CLI limits, tool-call bounds, and
+  review verdict format.
 - [`agents/`](agents/) — the operational detail, one topic per file:
   [`environment.md`](agents/environment.md) (setup, toolchains, containers),
   [`verification.md`](agents/verification.md) (how to prove a change),

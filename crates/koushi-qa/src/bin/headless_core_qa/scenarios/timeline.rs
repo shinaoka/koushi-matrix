@@ -1037,9 +1037,10 @@ async fn wait_for_selected_room(
         return Ok(());
     }
 
-    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout_at(deadline, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for selected room"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1066,9 +1067,10 @@ async fn wait_for_scheduled_send_count(
         return Ok(snapshot);
     }
 
-    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout_at(deadline, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for scheduled-send projection"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1103,9 +1105,10 @@ pub(super) async fn wait_for_scheduled_send_count_observing_timeline(
     }
 
     let mut timeline_observed = false;
-    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout_at(deadline, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for scheduled-send projection"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1148,9 +1151,10 @@ async fn wait_for_scheduled_send_due(
         return Ok(());
     }
 
-    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout_at(deadline, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for scheduled-send reschedule"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1217,13 +1221,16 @@ pub(super) async fn wait_for_scheduled_send_fired_with_initial_observation(
         }
     };
 
-    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    // Bound the full wait to one absolute deadline: periodic server-recheck
+    // `StateDelta` events (every 10 s) would otherwise reset a per-event
+    // timeout indefinitely and hide the diagnostic until the outer stage kill.
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
         if queue_removed && timeline_observed {
             return Ok(());
         }
 
-        let event = match tokio::time::timeout_at(deadline, conn.recv_event()).await {
+        let event = match deadline.recv(conn).await {
             Ok(Ok(event)) => event,
             Err(_) => {
                 let capability = conn.snapshot().timeline.scheduled_send_capability;
@@ -3321,8 +3328,10 @@ async fn wait_for_read_receipt_projection(
         return Ok(snapshot);
     }
 
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| {
                 format!(

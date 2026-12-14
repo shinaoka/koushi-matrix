@@ -2365,7 +2365,7 @@ impl AccountActor {
                     composer_permit,
                     formatting_options,
                 } => {
-                    Box::pin(self.handle_schedule_server_delayed_send(
+                    self.box_schedule_server_delayed_send(
                         request_id,
                         expected_account,
                         scheduled_id,
@@ -2376,7 +2376,7 @@ impl AccountActor {
                         draft_revision,
                         composer_permit,
                         formatting_options,
-                    ))
+                    )
                     .await;
                 }
                 AccountMessage::DispatchLocalScheduledSend {
@@ -2388,7 +2388,7 @@ impl AccountActor {
                     body,
                     formatting_options,
                 } => {
-                    Box::pin(self.handle_dispatch_local_scheduled_send(
+                    self.box_dispatch_local_scheduled_send(
                         request_id,
                         origin_session_key,
                         scheduled_id,
@@ -2396,7 +2396,7 @@ impl AccountActor {
                         thread_root_event_id,
                         body,
                         formatting_options,
-                    ))
+                    )
                     .await;
                 }
                 AccountMessage::CheckServerScheduledSend {
@@ -2406,13 +2406,13 @@ impl AccountActor {
                     thread_root_event_id,
                     delay_id,
                 } => {
-                    Box::pin(self.handle_check_server_scheduled_send(
+                    self.handle_check_server_scheduled_send(
                         origin_session_key,
                         scheduled_id,
                         room_id,
                         thread_root_event_id,
                         delay_id,
-                    ))
+                    )
                     .await;
                 }
                 AccountMessage::CancelServerDelayedSend {
@@ -2420,12 +2420,8 @@ impl AccountActor {
                     scheduled_id,
                     delay_id,
                 } => {
-                    Box::pin(self.handle_cancel_server_delayed_send(
-                        request_id,
-                        scheduled_id,
-                        delay_id,
-                    ))
-                    .await;
+                    self.handle_cancel_server_delayed_send(request_id, scheduled_id, delay_id)
+                        .await;
                 }
                 AccountMessage::RescheduleServerDelayedSend {
                     request_id,
@@ -2437,7 +2433,7 @@ impl AccountActor {
                     send_at_ms,
                     formatting_options,
                 } => {
-                    Box::pin(self.handle_reschedule_server_delayed_send(
+                    self.box_reschedule_server_delayed_send(
                         request_id,
                         scheduled_id,
                         room_id,
@@ -2446,7 +2442,7 @@ impl AccountActor {
                         delay_id,
                         send_at_ms,
                         formatting_options,
-                    ))
+                    )
                     .await;
                 }
                 AccountMessage::OpenTimelineAtTimestamp {

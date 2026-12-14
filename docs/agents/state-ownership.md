@@ -1477,12 +1477,13 @@ normal QA-title mode and cannot change product title semantics.
   The local fallback timer must consider only `ScheduledSendHandle::Local` items;
   server handles are owned by the homeserver and must not be fired by the local
   timer. Core only confirms a due server item's delivery against the MSC4140
-  delayed-event listing and the room/thread timeline and then retires it
-  (#1973, #2337): an error-free finalised send retires once its `event_id` is
-  visible in the timeline, a pruned listing entry retires once a self-authored
-  timeline event carrying its `unsigned.org.matrix.msc4140.delay_id` is
-  visible, and an error-free finalised cancel from another device retires as
-  cancelled elsewhere. Do not add browser timers,
+  delayed-event listing (falling back to the per-delay lookup when absent or
+  unreadable) and the room/thread timeline and then retires it (#1973, #2337):
+  an error-free finalised send retires once its `event_id` is visible in the
+  timeline, an entry absent from both listing and per-delay lookup retires once
+  a self-authored timeline event carrying its
+  `unsigned.org.matrix.msc4140.delay_id` is visible, and an error-free
+  finalised cancel from another device retires as cancelled elsewhere. Do not add browser timers,
   React-local scheduled-message maps, raw Matrix delayed-event calls, or
   logs/screenshots containing scheduled message bodies or server delayed-event
   handles.

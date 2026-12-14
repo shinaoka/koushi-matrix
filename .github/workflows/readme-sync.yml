@@ -1,0 +1,305 @@
+name: Sync README screenshot
+
+# Regenerates assets/screenshots/koushi-main.png from the latest stable release
+# tag (or an explicit workflow_dispatch app_ref) and pushes the result to
+# automation/refresh-readme-screenshot using minimal permissions (contents: write
+# only on the sync job). Kept separate from release-desktop.yml and site.yml so
+# the release workflow never holds widened permissions.
+# Triggered on successful completion of "Release desktop installers" on main
+# (workflow_run) or manually via workflow_dispatch.
+# sync force-pushes automation/refresh-readme-screenshot and prints a compare URL;
+# open its PR by hand (no tracking issue is created). On unchanged, branch deletion
+# can close an open PR without a comment.
+on:
+  workflow_run:
+    workflows: [Release desktop installers]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      app_ref:
+        description: "App ref to screenshot (default: the latest stable release tag)"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: readme-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Check if README screenshot sync is needed
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      should_run: ${{ steps.check.outputs.should_run }}
+      app_ref: ${{ steps.check.outputs.app_ref }}
+    steps:
+      - name: Resolve release ref and check main screenshot history
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_APP_REF: ${{ inputs.app_ref }}
+        run: |
+          skip_run() {
+            echo "$1"
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "app_ref=" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          if ! latest_json="$(gh release view --repo "$GITHUB_REPOSITORY" \
+            --json tagName,isPrerelease 2>/dev/null)"; then
+            skip_run "Skipping README screenshot sync: could not verify latest stable release tag."
+          fi
+          if [ "$(printf '%s' "$latest_json" | jq -r '.isPrerelease')" != "false" ]; then
+            skip_run "Skipping README screenshot sync: latest release is not stable."
+          fi
+          latest_tag="$(printf '%s' "$latest_json" | jq -r '.tagName // empty')"
+
+          app_ref="$INPUT_APP_REF"
+          if [ -z "$app_ref" ]; then
+            if ! printf '%s' "$latest_tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+              skip_run "Skipping README screenshot sync: could not resolve a stable release tag ('$latest_tag')."
+            fi
+            app_ref="$latest_tag"
+          fi
+
+          case "$app_ref" in
+            *[[:space:]]*)
+              echo "Invalid app_ref (contains whitespace): '$app_ref'" >&2
+              exit 1
+              ;;
+          esac
+
+          # Never open a revert branch from an older release tag (for example on a rerun).
+          if printf '%s' "$latest_tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' && \
+             printf '%s' "$app_ref" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            is_older="$(node -e '
+              const parse = (t) => t.slice(1).split(".").map(Number);
+              const a = parse(process.argv[1]);
+              const b = parse(process.argv[2]);
+              for (let i = 0; i < 3; i++) {
+                if (a[i] !== b[i]) { console.log(a[i] < b[i] ? "true" : "false"); process.exit(0); }
+              }
+              console.log("false");
+            ' "$app_ref" "$latest_tag")"
+            if [ "$is_older" = "true" ]; then
+              skip_run "Skipping README screenshot sync: $app_ref is older than latest stable release $latest_tag."
+            fi
+          fi
+
+          # Never overwrite a newer README screenshot already committed on main.
+          if commits_json="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/commits?sha=main&path=assets/screenshots/koushi-main.png&per_page=1" 2>/dev/null)"; then
+            latest_png_sha="$(printf '%s' "$commits_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const a=JSON.parse(s);console.log((a[0]&&a[0].sha)||"")}catch{console.log("")}})')"
+            if [ -n "$latest_png_sha" ]; then
+              encoded_ref="$(node -e 'console.log(encodeURIComponent(process.argv[1]))' "$app_ref")"
+              if compare_json="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+                "https://api.github.com/repos/$GITHUB_REPOSITORY/compare/${latest_png_sha}...${encoded_ref}" 2>/dev/null)"; then
+                compare_status="$(printf '%s' "$compare_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).status||"")}catch{console.log("")}})')"
+                if [ "$compare_status" != "ahead" ] && [ "$compare_status" != "identical" ]; then
+                  skip_run "Skipping README screenshot sync: $app_ref is $compare_status relative to main's latest screenshot commit $latest_png_sha."
+                fi
+              else
+                skip_run "Skipping README screenshot sync: could not compare $app_ref against $latest_png_sha."
+              fi
+            fi
+          else
+            skip_run "Skipping README screenshot sync: could not query main screenshot history."
+          fi
+
+          echo "should_run=true" >> "$GITHUB_OUTPUT"
+          echo "app_ref=$app_ref" >> "$GITHUB_OUTPUT"
+          echo "Proceeding with README screenshot sync for $app_ref"
+
+  generate:
+    name: Generate README screenshot
+    needs: preflight
+    if: needs.preflight.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    container:
+      image: mcr.microsoft.com/playwright:v1.60.0-noble
+      options: --user 0:0
+    outputs:
+      readme_status: ${{ steps.readme.outputs.status }}
+      readme_sha256: ${{ steps.readme.outputs.sha256 }}
+    steps:
+      - name: Check out main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Check out app (${{ needs.preflight.outputs.app_ref }})
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.preflight.outputs.app_ref }}
+          path: app
+          fetch-depth: 1
+
+      - name: Check README screenshot spec
+        id: spec
+        run: |
+          spec="app/apps/desktop/e2e-docs/readme-screenshot.spec.ts"
+          if [ ! -f "$spec" ] || [ ! -r "$spec" ]; then
+            echo "README screenshot spec is missing or unreadable ($spec); skipping README screenshot sync."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "available=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install desktop dependencies
+        if: steps.spec.outputs.available == 'true'
+        run: |
+          npm --prefix app/apps/desktop ci
+          node -e 'const p=require("./app/apps/desktop/node_modules/@playwright/test/package.json"); if (p.version !== "1.60.0") throw new Error(`Unexpected @playwright/test ${p.version}`);'
+
+      - name: Generate README screenshot
+        id: readme
+        if: steps.spec.outputs.available == 'true'
+        run: |
+          generated="app/assets/screenshots/koushi-main.png"
+          checked_in="assets/screenshots/koushi-main.png"
+
+          npm --prefix app/apps/desktop run docs:screenshot
+          test -s "$generated"
+          sha256="$(sha256sum "$generated" | awk '{print $1}')"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+          if [ -f "$checked_in" ] && cmp -s "$generated" "$checked_in"; then
+            echo "status=unchanged" >> "$GITHUB_OUTPUT"
+          else
+            echo "status=changed" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload updated README screenshot
+        if: steps.readme.outputs.status == 'changed'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: readme-screenshot
+          path: app/assets/screenshots/koushi-main.png
+          if-no-files-found: error
+          retention-days: 1
+
+  sync:
+    name: Sync README screenshot branch
+    needs: [preflight, generate]
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (needs.generate.outputs.readme_status == 'changed' || needs.generate.outputs.readme_status == 'unchanged')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      APP_REF: ${{ needs.preflight.outputs.app_ref }}
+      README_STATUS: ${{ needs.generate.outputs.readme_status }}
+      README_SHA256: ${{ needs.generate.outputs.readme_sha256 }}
+      TARGET_BRANCH: automation/refresh-readme-screenshot
+    steps:
+      - name: Check out main when an update is needed
+        if: needs.generate.outputs.readme_status == 'changed'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Download updated README screenshot
+        if: needs.generate.outputs.readme_status == 'changed'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: readme-screenshot
+          path: assets/screenshots
+
+      - name: Push or clean up README screenshot branch
+        run: |
+          delete_target_branch_if_present() {
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$TARGET_BRANCH" >/dev/null 2>&1; then
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$TARGET_BRANCH"
+              echo "Deleted stale branch $TARGET_BRANCH because main already matches $APP_REF ($README_SHA256)."
+              if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+                {
+                  echo "### README screenshot already up to date"
+                  echo ""
+                  echo "- Ref: \`${APP_REF}\` (SHA-256: \`${README_SHA256}\`)"
+                  echo "- Deleted stale branch \`${TARGET_BRANCH}\` so any open PR from it auto-closes."
+                } >> "$GITHUB_STEP_SUMMARY"
+              fi
+            else
+              echo "main already matches $APP_REF ($README_SHA256); no branch to clean up."
+            fi
+          }
+
+          if [ "$README_STATUS" = "unchanged" ]; then
+            if [ -z "$README_SHA256" ]; then
+              echo "Missing README_SHA256 for unchanged status; skipping without modifying $TARGET_BRANCH."
+              exit 0
+            fi
+            delete_target_branch_if_present
+            exit 0
+          fi
+
+          if [ "$README_STATUS" != "changed" ] || [ -z "$README_SHA256" ]; then
+            echo "README screenshot sync skipped (status='${README_STATUS}'); leaving $TARGET_BRANCH untouched."
+            exit 0
+          fi
+
+          # Guard against main catching up between generate and sync.
+          if [ -z "$(git status --porcelain -- assets/screenshots/koushi-main.png)" ]; then
+            echo "main already matches $APP_REF ($README_SHA256); skipping commit."
+            delete_target_branch_if_present
+            exit 0
+          fi
+
+          commit_title="docs: refresh README screenshot for $APP_REF"
+
+          needs_push="true"
+          if git fetch --depth=1 origin "$TARGET_BRANCH" 2>/dev/null; then
+            if git cat-file -e "FETCH_HEAD:assets/screenshots/koushi-main.png" 2>/dev/null; then
+              existing_sha256="$(git show "FETCH_HEAD:assets/screenshots/koushi-main.png" | sha256sum | awk '{print $1}')"
+              if [ "$existing_sha256" = "$README_SHA256" ]; then
+                needs_push="false"
+                echo "Branch $TARGET_BRANCH already holds matching screenshot $README_SHA256."
+              fi
+            fi
+          fi
+
+          if [ "$needs_push" = "true" ]; then
+            git checkout -B "$TARGET_BRANCH"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add assets/screenshots/koushi-main.png
+            if git diff --cached --quiet -- assets/screenshots/koushi-main.png; then
+              echo "No staged screenshot diff after add; skipping commit."
+              delete_target_branch_if_present
+              exit 0
+            fi
+            git commit -m "$commit_title"
+            git push --force origin "$TARGET_BRANCH"
+          fi
+
+          compare_url="https://github.com/${GITHUB_REPOSITORY}/compare/main...${TARGET_BRANCH}"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### README screenshot branch ready"
+              echo ""
+              echo "- Branch: \`${TARGET_BRANCH}\` (\`${APP_REF}\`)"
+              echo "- Screenshot SHA-256: \`${README_SHA256}\`"
+              echo "- Compare / open PR: ${compare_url}"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

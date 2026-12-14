@@ -2037,15 +2037,37 @@ async fn resumed_gap_demand_inspects_without_visible_gaps() {
     server
         .sync_room(
             &client,
-            JoinedRoomBuilder::new(room_id).add_timeline_event(
-                factory
-                    .text_msg("latest")
-                    .event_id(matrix_sdk::ruma::event_id!("$latest:example.org"))
-                    .into_raw_sync(),
-            ),
+            JoinedRoomBuilder::new(room_id)
+                .add_state_event(
+                    factory
+                        .member(User::Alice)
+                        .membership(matrix_sdk::ruma::events::room::member::MembershipState::Join),
+                )
+                .add_timeline_event(
+                    factory
+                        .text_msg("latest")
+                        .event_id(matrix_sdk::ruma::event_id!("$latest:example.org"))
+                        .into_raw_sync(),
+                ),
         )
         .await;
-    server.mock_get_members().ok(vec![]).mount().await;
+    server
+        .mock_get_members()
+        .ok(vec![
+            factory
+                .member(User::Alice)
+                .membership(matrix_sdk::ruma::events::room::member::MembershipState::Join)
+                .into_raw(),
+        ])
+        .expect(1)
+        .mount()
+        .await;
+    // Pre-sync members and seed Alice's Join profile before building the
+    // timeline so the actor's auxiliary `timeline.fetch_members()` task sees
+    // Ready sender profiles and already-synced members instead of racing a
+    // background profile-update diff (and extra Automatic `cache_gap`
+    // inspection) against the startup/hold-release assertions below.
+    room.sync_members().await.expect("sync room members");
 
     let timeline = Arc::new(
         koushi_timeline_builder(
@@ -2141,7 +2163,11 @@ async fn resumed_gap_demand_inspects_without_visible_gaps() {
     // Pause time after mock-server HTTP sync completes so manager/actor hold
     // transitions run under paused Tokio time without timing out reqwest.
     tokio::time::pause();
-    let _ = take_inspection_started(&mut action_rx);
+    assert_eq!(
+        take_inspection_started(&mut action_rx),
+        0,
+        "pre-synced startup must not start an unsolicited gap inspection"
+    );
     let diagnostic_start = koushi_diagnostics::test_support::detail_cursor();
 
     // Plain selection with no visible gaps begins demand without inspecting.

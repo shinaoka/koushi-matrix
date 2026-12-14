@@ -1,5 +1,8 @@
 //! `scheduled_send` ownership for AccountActor.
 
+use std::future::Future;
+use std::pin::Pin;
+
 use koushi_protocol::SessionKeyId;
 use koushi_sdk::MatrixClientSession;
 use koushi_state::{
@@ -102,7 +105,38 @@ impl AccountActor {
         clippy::too_many_arguments,
         reason = "actor message handler: parameters are the destructured message fields"
     )]
-    pub(super) async fn handle_schedule_server_delayed_send(
+    pub(super) fn box_schedule_server_delayed_send(
+        &self,
+        request_id: RequestId,
+        expected_account: SessionKeyId,
+        scheduled_id: String,
+        room_id: String,
+        thread_root_event_id: Option<String>,
+        body: String,
+        send_at_ms: u64,
+        draft_revision: ComposerDraftRevision,
+        composer_permit: ForwardedComposerDraftPermit,
+        formatting_options: koushi_state::ComposerFormattingOptions,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(self.handle_schedule_server_delayed_send(
+            request_id,
+            expected_account,
+            scheduled_id,
+            room_id,
+            thread_root_event_id,
+            body,
+            send_at_ms,
+            draft_revision,
+            composer_permit,
+            formatting_options,
+        ))
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "actor message handler: parameters are the destructured message fields"
+    )]
+    async fn handle_schedule_server_delayed_send(
         &self,
         request_id: RequestId,
         expected_account: SessionKeyId,
@@ -202,7 +236,32 @@ impl AccountActor {
         clippy::too_many_arguments,
         reason = "actor message handler: parameters are the destructured message fields"
     )]
-    pub(super) async fn handle_dispatch_local_scheduled_send(
+    pub(super) fn box_dispatch_local_scheduled_send(
+        &self,
+        request_id: RequestId,
+        origin_session_key: SessionKeyId,
+        scheduled_id: String,
+        room_id: String,
+        thread_root_event_id: Option<String>,
+        body: String,
+        formatting_options: koushi_state::ComposerFormattingOptions,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(self.handle_dispatch_local_scheduled_send(
+            request_id,
+            origin_session_key,
+            scheduled_id,
+            room_id,
+            thread_root_event_id,
+            body,
+            formatting_options,
+        ))
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "actor message handler: parameters are the destructured message fields"
+    )]
+    async fn handle_dispatch_local_scheduled_send(
         &self,
         request_id: RequestId,
         origin_session_key: SessionKeyId,
@@ -289,51 +348,55 @@ impl AccountActor {
     /// never a delivery. Otherwise (scheduled, errored, absent without timeline
     /// evidence, not yet visible, or unreadable) the check is deferred. Nothing
     /// is sent here.
-    pub(super) async fn handle_check_server_scheduled_send(
+    pub(super) fn handle_check_server_scheduled_send(
         &self,
         origin_session_key: SessionKeyId,
         scheduled_id: String,
         room_id: String,
         thread_root_event_id: Option<String>,
         delay_id: String,
-    ) {
-        use crate::scheduled_send::ServerSendOutcome;
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            use crate::scheduled_send::ServerSendOutcome;
 
-        let outcome = match &self.session {
-            Some(session)
-                if scheduled_dispatch_targets_active_session(
-                    self.session_key_id.as_ref(),
-                    &origin_session_key,
-                ) =>
-            {
-                self.server_delayed_event_outcome(
-                    session,
-                    &room_id,
-                    thread_root_event_id.as_deref(),
-                    &delay_id,
-                )
-                .await
-            }
-            _ => None,
-        };
-        let action = match outcome {
-            Some(ServerSendOutcome::Delivered) => AppAction::ScheduledSendServerDelivered {
-                scheduled_id,
-                delay_id,
-            },
-            Some(ServerSendOutcome::CancelledElsewhere) => {
-                AppAction::ScheduledSendServerCancelledElsewhere {
+            let outcome = match &self.session {
+                Some(session)
+                    if scheduled_dispatch_targets_active_session(
+                        self.session_key_id.as_ref(),
+                        &origin_session_key,
+                    ) =>
+                {
+                    self.server_delayed_event_outcome(
+                        session,
+                        &room_id,
+                        thread_root_event_id.as_deref(),
+                        &delay_id,
+                    )
+                    .await
+                }
+                _ => None,
+            };
+            let action = match outcome {
+                Some(ServerSendOutcome::Delivered) => AppAction::ScheduledSendServerDelivered {
                     scheduled_id,
                     delay_id,
+                },
+                Some(ServerSendOutcome::CancelledElsewhere) => {
+                    AppAction::ScheduledSendServerCancelledElsewhere {
+                        scheduled_id,
+                        delay_id,
+                    }
                 }
-            }
-            Some(ServerSendOutcome::Defer) | None => AppAction::ScheduledSendServerCheckDeferred {
-                scheduled_id,
-                delay_id,
-                recheck_at_ms: crate::scheduled_send::server_scheduled_send_recheck_at_ms(),
-            },
-        };
-        self.send_actions(vec![action]).await;
+                Some(ServerSendOutcome::Defer) | None => {
+                    AppAction::ScheduledSendServerCheckDeferred {
+                        scheduled_id,
+                        delay_id,
+                        recheck_at_ms: crate::scheduled_send::server_scheduled_send_recheck_at_ms(),
+                    }
+                }
+            };
+            self.send_actions(vec![action]).await;
+        })
     }
 
     /// `None` when the homeserver cannot be asked. A listing entry finalised as
@@ -349,15 +412,46 @@ impl AccountActor {
         thread_root_event_id: Option<&str>,
         delay_id: &str,
     ) -> Option<crate::scheduled_send::ServerSendOutcome> {
-        use crate::scheduled_send::{DelayedEventListing, classify_delayed_event};
+        use crate::scheduled_send::{
+            DelayedEventListing, GetSingleDelayedEventRequest, classify_delayed_event,
+            classify_single_delayed_event,
+        };
         use matrix_sdk::ruma::api::client::delayed_events::get_all_delayed_events;
 
-        let response = session
+        let bulk_response = session
             .client()
             .send(get_all_delayed_events::msc4140::Request::new())
             .await
-            .ok()?;
-        let listing = classify_delayed_event(&response.delayed_events, delay_id);
+            .ok();
+        let bulk_answered = bulk_response.is_some();
+        let listing = match bulk_response {
+            Some(response)
+                if response
+                    .delayed_events
+                    .iter()
+                    .any(|event| event.delay_id == delay_id) =>
+            {
+                classify_delayed_event(&response.delayed_events, delay_id)
+            }
+            _ => {
+                // Tuwunel 2.0.0 drops finalised records from the bulk listing and
+                // retains them only on the per-delay endpoint. Fall back to the
+                // per-delay lookup when absent or when the bulk listing fails.
+                // If the per-delay lookup also has no record after a readable bulk
+                // listing, classify as `Absent` so delivery can still retire when
+                // the room/thread timeline shows a self-authored event tagged with
+                // `unsigned.org.matrix.msc4140.delay_id`, and defer otherwise.
+                match session
+                    .client()
+                    .send(GetSingleDelayedEventRequest::new(delay_id.to_owned()))
+                    .await
+                {
+                    Ok(single) => classify_single_delayed_event(&single.delayed_event, delay_id),
+                    Err(_) if bulk_answered => DelayedEventListing::Absent,
+                    Err(_) => return None,
+                }
+            }
+        };
         let event_visible = match &listing {
             DelayedEventListing::Sent { room_id, event_id } => {
                 self.timeline_shows_event(room_id, thread_root_event_id, event_id)
@@ -498,43 +592,72 @@ impl AccountActor {
             .is_ok_and(|shown| shown.unwrap_or(false))
     }
 
-    pub(super) async fn handle_cancel_server_delayed_send(
+    pub(super) fn handle_cancel_server_delayed_send(
         &self,
         request_id: RequestId,
         scheduled_id: String,
         delay_id: String,
-    ) {
-        let Some(session) = &self.session else {
-            self.emit_failure(request_id, CoreFailure::SessionRequired);
-            return;
-        };
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            let Some(session) = &self.session else {
+                self.emit_failure(request_id, CoreFailure::SessionRequired);
+                return;
+            };
 
-        match self
-            .update_server_delayed_event(
-                session,
-                delay_id,
-                matrix_sdk::ruma::api::client::delayed_events::update_delayed_event::UpdateAction::Cancel,
-            )
-            .await
-        {
-            Ok(()) => {
-                self.send_actions(vec![AppAction::ScheduledSendCancelled { scheduled_id }])
-                    .await;
+            match self
+                .update_server_delayed_event(
+                    session,
+                    delay_id,
+                    matrix_sdk::ruma::api::client::delayed_events::update_delayed_event::UpdateAction::Cancel,
+                )
+                .await
+            {
+                Ok(()) => {
+                    self.send_actions(vec![AppAction::ScheduledSendCancelled { scheduled_id }])
+                        .await;
+                }
+                Err(()) => self.emit_failure(
+                    request_id,
+                    CoreFailure::TimelineOperationFailed {
+                        kind: TimelineFailureKind::Sdk,
+                    },
+                ),
             }
-            Err(()) => self.emit_failure(
-                request_id,
-                CoreFailure::TimelineOperationFailed {
-                    kind: TimelineFailureKind::Sdk,
-                },
-            ),
-        }
+        })
     }
 
     #[expect(
         clippy::too_many_arguments,
         reason = "actor message handler: parameters are the destructured message fields"
     )]
-    pub(super) async fn handle_reschedule_server_delayed_send(
+    pub(super) fn box_reschedule_server_delayed_send(
+        &self,
+        request_id: RequestId,
+        scheduled_id: String,
+        room_id: String,
+        thread_root_event_id: Option<String>,
+        body: String,
+        delay_id: String,
+        send_at_ms: u64,
+        formatting_options: koushi_state::ComposerFormattingOptions,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(self.handle_reschedule_server_delayed_send(
+            request_id,
+            scheduled_id,
+            room_id,
+            thread_root_event_id,
+            body,
+            delay_id,
+            send_at_ms,
+            formatting_options,
+        ))
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "actor message handler: parameters are the destructured message fields"
+    )]
+    async fn handle_reschedule_server_delayed_send(
         &self,
         request_id: RequestId,
         scheduled_id: String,

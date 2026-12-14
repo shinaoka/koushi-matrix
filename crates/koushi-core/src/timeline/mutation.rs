@@ -77,6 +77,11 @@ pub(super) enum Mutation {
         poll_event_id: String,
         locale: CatalogLocale,
     },
+    Forward {
+        source_event_id: String,
+        destination_room_id: String,
+        transaction_id: String,
+    },
     #[cfg(test)]
     Synthetic {
         event_id: String,
@@ -93,6 +98,7 @@ impl Mutation {
             Self::StartPoll { .. } => "start_poll",
             Self::CastVote { .. } => "cast_vote",
             Self::EndPoll { .. } => "end_poll",
+            Self::Forward { .. } => "forward_message",
             #[cfg(test)]
             Self::Synthetic { .. } => "synthetic",
         }
@@ -107,6 +113,9 @@ impl Mutation {
             Self::CastVote { poll_event_id, .. } | Self::EndPoll { poll_event_id, .. } => {
                 poll_event_id
             }
+            Self::Forward {
+                source_event_id, ..
+            } => source_event_id,
             #[cfg(test)]
             Self::Synthetic { event_id, .. } => event_id,
         }

@@ -870,6 +870,395 @@ async fn server_item_check_defers_while_scheduled_and_retires_once_sent() {
     let _ = handle.send(AccountMessage::Shutdown).await;
 }
 
+/// Tuwunel 2.0.0 drops finalised records from the bulk listing and retains them
+/// only on `GET /_matrix/client/unstable/org.matrix.msc4140/delayed_events/{delay_id}`
+/// with a nested `finalised` object. Core must fall back to the per-delay lookup
+/// when the bulk listing is empty, while keeping the timeline-visibility gate and
+/// deferring on 404 or error.
+#[tokio::test]
+async fn server_item_check_falls_back_to_per_delay_endpoint_when_absent_from_bulk_listing() {
+    use wiremock::matchers::{method, path};
+
+    const LISTING: &str = "/_matrix/client/unstable/org.matrix.msc4140/delayed_events";
+    const SINGLE: &str = "/_matrix/client/unstable/org.matrix.msc4140/delayed_events/delay-tuwunel";
+
+    let server = MatrixMockServer::new().await;
+    server
+        .mock_versions()
+        .with_feature(crate::scheduled_send::MSC4140_FEATURE, true)
+        .with_feature("org.matrix.simplified_msc3575", true)
+        .ok()
+        .mount()
+        .await;
+    let account = SessionKeyId {
+        homeserver: server.uri(),
+        user_id: "@schedule-tuwunel:localhost".to_owned(),
+        device_id: "SCHEDULE-TUWUNEL".to_owned(),
+    };
+    let session = MatrixClientSession::from_client_for_testing(
+        server.client_builder().build().await,
+        SessionInfo {
+            homeserver: account.homeserver.clone(),
+            user_id: account.user_id.clone(),
+            device_id: account.device_id.clone(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    );
+    let credential_dir = tempdir().expect("credential tempdir");
+    let data_dir = tempdir().expect("data tempdir");
+    let (handle, mut action_rx, _event_rx) = spawn_actor_with_dirs_and_registry(
+        credential_dir.path(),
+        data_dir.path(),
+        Arc::new(ComposerDraftLeaseRegistry::new()),
+    );
+    configure_synthetic_oidc_session(
+        &handle,
+        session,
+        RequestId {
+            connection_id: RuntimeConnectionId(63),
+            sequence: 1,
+        },
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let actions =
+                recv_account_action_with_sliding_sync_effects(&handle, &mut action_rx).await;
+            if matches!(actions.as_slice(), [AppAction::LoginSucceeded { .. }]) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the synthetic session must log in");
+
+    // Bulk listing is always empty (simulating Tuwunel 2.0.0 after finalisation).
+    let _empty_bulk = wiremock::Mock::given(method("GET"))
+        .and(path(LISTING))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "delayed_events": [] })),
+        )
+        .mount_as_scoped(server.server())
+        .await;
+
+    let check = || AccountMessage::CheckServerScheduledSend {
+        origin_session_key: account.clone(),
+        scheduled_id: "scheduled-tuwunel".to_owned(),
+        room_id: "!scheduled-tuwunel:localhost".to_owned(),
+        thread_root_event_id: None,
+        delay_id: "delay-tuwunel".to_owned(),
+    };
+
+    // 1. Per-delay 404 still defers.
+    let not_found = wiremock::Mock::given(method("GET"))
+        .and(path(SINGLE))
+        .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+            "errcode": "M_NOT_FOUND",
+            "error": "No delayed event with this ID."
+        })))
+        .mount_as_scoped(server.server())
+        .await;
+    assert!(handle.send(check()).await);
+    let result = next_server_check_result(&mut action_rx)
+        .await
+        .expect("404 per-delay check must be answered");
+    assert!(
+        matches!(result, AppAction::ScheduledSendServerCheckDeferred { .. }),
+        "404 on per-delay lookup must defer: {result:?}"
+    );
+    drop(not_found);
+
+    // 2. Per-delay finalised with error defers.
+    let errored = wiremock::Mock::given(method("GET"))
+        .and(path(SINGLE))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "delay_id": "delay-tuwunel",
+            "room_id": "!scheduled-tuwunel:localhost",
+            "type": "m.room.message",
+            "delay_ms": 500,
+            "delayed_since_ts": 1_900_000_000_000_u64,
+            "content": { "msgtype": "m.text", "body": "synthetic" },
+            "finalised": {
+                "finalised_ts": 1_900_000_000_500_u64,
+                "error": { "errcode": "M_FORBIDDEN", "error": "synthetic" }
+            }
+        })))
+        .mount_as_scoped(server.server())
+        .await;
+    assert!(handle.send(check()).await);
+    let result = next_server_check_result(&mut action_rx)
+        .await
+        .expect("errored per-delay check must be answered");
+    assert!(
+        matches!(result, AppAction::ScheduledSendServerCheckDeferred { .. }),
+        "errored per-delay lookup must defer: {result:?}"
+    );
+    drop(errored);
+
+    // 3. Per-delay cancelled elsewhere retires as CancelledElsewhere.
+    let cancelled = wiremock::Mock::given(method("GET"))
+        .and(path(SINGLE))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "delay_id": "delay-tuwunel",
+            "room_id": "!scheduled-tuwunel:localhost",
+            "type": "m.room.message",
+            "delay_ms": 60000,
+            "delayed_since_ts": 1_900_000_000_000_u64,
+            "content": { "msgtype": "m.text", "body": "synthetic" },
+            "finalised": {
+                "finalised_ts": 1_900_000_000_500_u64
+            }
+        })))
+        .mount_as_scoped(server.server())
+        .await;
+    assert!(handle.send(check()).await);
+    let result = next_server_check_result(&mut action_rx)
+        .await
+        .expect("cancelled per-delay check must be answered");
+    assert!(
+        matches!(
+            &result,
+            AppAction::ScheduledSendServerCancelledElsewhere { scheduled_id, delay_id }
+                if scheduled_id == "scheduled-tuwunel" && delay_id == "delay-tuwunel"
+        ),
+        "cancelled per-delay lookup must retire as cancellation: {result:?}"
+    );
+    drop(cancelled);
+
+    // 4. Per-delay finalised as sent defers until timeline shows event_id, then delivers.
+    let _sent = wiremock::Mock::given(method("GET"))
+        .and(path(SINGLE))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "delay_id": "delay-tuwunel",
+            "room_id": "!scheduled-tuwunel:localhost",
+            "type": "m.room.message",
+            "delay_ms": 500,
+            "delayed_since_ts": 1_900_000_000_000_u64,
+            "content": { "msgtype": "m.text", "body": "synthetic" },
+            "finalised": {
+                "finalised_ts": 1_900_000_000_500_u64,
+                "event_id": "$sent-tuwunel:localhost"
+            }
+        })))
+        .mount_as_scoped(server.server())
+        .await;
+    assert!(handle.send(check()).await);
+    let invisible = next_server_check_result(&mut action_rx)
+        .await
+        .expect("invisible per-delay check must be answered");
+    assert!(
+        matches!(
+            invisible,
+            AppAction::ScheduledSendServerCheckDeferred { .. }
+        ),
+        "sent per-delay lookup must defer until event is in timeline: {invisible:?}"
+    );
+
+    assert!(
+        handle
+            .send(AccountMessage::ConfigureTimelineShownEventsForTesting {
+                event_ids: std::collections::HashSet::from(["$sent-tuwunel:localhost".to_owned()]),
+            })
+            .await
+    );
+    assert!(handle.send(check()).await);
+    let delivered = next_server_check_result(&mut action_rx)
+        .await
+        .expect("visible per-delay check must be answered");
+    assert!(
+        matches!(
+            &delivered,
+            AppAction::ScheduledSendServerDelivered { scheduled_id, delay_id }
+                if scheduled_id == "scheduled-tuwunel" && delay_id == "delay-tuwunel"
+        ),
+        "sent per-delay lookup with visible timeline event must retire: {delivered:?}"
+    );
+
+    let _ = handle.send(AccountMessage::Shutdown).await;
+}
+
+/// If the bulk delayed-event listing fails (e.g. HTTP 500), Core must still
+/// fall back to the per-delay lookup so an already-finalised delayed item is
+/// not left unretired until the bulk endpoint recovers.
+#[tokio::test]
+async fn server_item_check_falls_back_to_per_delay_endpoint_when_bulk_listing_fails() {
+    use wiremock::matchers::{method, path};
+
+    const LISTING: &str = "/_matrix/client/unstable/org.matrix.msc4140/delayed_events";
+    const SINGLE: &str =
+        "/_matrix/client/unstable/org.matrix.msc4140/delayed_events/delay-bulk-fail";
+
+    let server = MatrixMockServer::new().await;
+    server
+        .mock_versions()
+        .with_feature(crate::scheduled_send::MSC4140_FEATURE, true)
+        .with_feature("org.matrix.simplified_msc3575", true)
+        .ok()
+        .mount()
+        .await;
+    let account = SessionKeyId {
+        homeserver: server.uri(),
+        user_id: "@schedule-bulk-fail:localhost".to_owned(),
+        device_id: "SCHEDULE-BULK-FAIL".to_owned(),
+    };
+    let session = MatrixClientSession::from_client_for_testing(
+        server.client_builder().build().await,
+        SessionInfo {
+            homeserver: account.homeserver.clone(),
+            user_id: account.user_id.clone(),
+            device_id: account.device_id.clone(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    );
+    let credential_dir = tempdir().expect("credential tempdir");
+    let data_dir = tempdir().expect("data tempdir");
+    let (handle, mut action_rx, _event_rx) = spawn_actor_with_dirs_and_registry(
+        credential_dir.path(),
+        data_dir.path(),
+        Arc::new(ComposerDraftLeaseRegistry::new()),
+    );
+    configure_synthetic_oidc_session(
+        &handle,
+        session,
+        RequestId {
+            connection_id: RuntimeConnectionId(64),
+            sequence: 1,
+        },
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let actions =
+                recv_account_action_with_sliding_sync_effects(&handle, &mut action_rx).await;
+            if matches!(actions.as_slice(), [AppAction::LoginSucceeded { .. }]) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the synthetic session must log in");
+
+    // Bulk listing returns an error on every check.
+    let _failing_bulk = wiremock::Mock::given(method("GET"))
+        .and(path(LISTING))
+        .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
+            "errcode": "M_UNKNOWN",
+            "error": "bulk delayed-event listing failed"
+        })))
+        .mount_as_scoped(server.server())
+        .await;
+
+    let check = || AccountMessage::CheckServerScheduledSend {
+        origin_session_key: account.clone(),
+        scheduled_id: "scheduled-bulk-fail".to_owned(),
+        room_id: "!scheduled-bulk-fail:localhost".to_owned(),
+        thread_root_event_id: None,
+        delay_id: "delay-bulk-fail".to_owned(),
+    };
+
+    // 1. Both bulk and per-delay fail -> still defers.
+    let not_found = wiremock::Mock::given(method("GET"))
+        .and(path(SINGLE))
+        .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+            "errcode": "M_NOT_FOUND",
+            "error": "No delayed event with this ID."
+        })))
+        .mount_as_scoped(server.server())
+        .await;
+    assert!(handle.send(check()).await);
+    let result = next_server_check_result(&mut action_rx)
+        .await
+        .expect("404 fallback check must be answered");
+    assert!(
+        matches!(result, AppAction::ScheduledSendServerCheckDeferred { .. }),
+        "bulk failure plus 404 per-delay lookup must defer: {result:?}"
+    );
+    drop(not_found);
+
+    // 2. Per-delay cancelled elsewhere retires despite bulk failure.
+    let cancelled = wiremock::Mock::given(method("GET"))
+        .and(path(SINGLE))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "delay_id": "delay-bulk-fail",
+            "room_id": "!scheduled-bulk-fail:localhost",
+            "type": "m.room.message",
+            "delay_ms": 60000,
+            "delayed_since_ts": 1_900_000_000_000_u64,
+            "content": { "msgtype": "m.text", "body": "synthetic" },
+            "finalised": {
+                "finalised_ts": 1_900_000_000_500_u64
+            }
+        })))
+        .mount_as_scoped(server.server())
+        .await;
+    assert!(handle.send(check()).await);
+    let result = next_server_check_result(&mut action_rx)
+        .await
+        .expect("cancelled fallback check must be answered");
+    assert!(
+        matches!(
+            &result,
+            AppAction::ScheduledSendServerCancelledElsewhere { scheduled_id, delay_id }
+                if scheduled_id == "scheduled-bulk-fail" && delay_id == "delay-bulk-fail"
+        ),
+        "per-delay cancellation must retire even when bulk listing fails: {result:?}"
+    );
+    drop(cancelled);
+
+    // 3. Per-delay finalised as sent retires once timeline shows event_id despite bulk failure.
+    let _sent = wiremock::Mock::given(method("GET"))
+        .and(path(SINGLE))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "delay_id": "delay-bulk-fail",
+            "room_id": "!scheduled-bulk-fail:localhost",
+            "type": "m.room.message",
+            "delay_ms": 500,
+            "delayed_since_ts": 1_900_000_000_000_u64,
+            "content": { "msgtype": "m.text", "body": "synthetic" },
+            "finalised": {
+                "finalised_ts": 1_900_000_000_500_u64,
+                "event_id": "$sent-bulk-fail:localhost"
+            }
+        })))
+        .mount_as_scoped(server.server())
+        .await;
+    assert!(handle.send(check()).await);
+    let invisible = next_server_check_result(&mut action_rx)
+        .await
+        .expect("invisible fallback check must be answered");
+    assert!(
+        matches!(
+            invisible,
+            AppAction::ScheduledSendServerCheckDeferred { .. }
+        ),
+        "sent fallback must still wait for timeline visibility: {invisible:?}"
+    );
+
+    assert!(
+        handle
+            .send(AccountMessage::ConfigureTimelineShownEventsForTesting {
+                event_ids: std::collections::HashSet::from(
+                    ["$sent-bulk-fail:localhost".to_owned()]
+                ),
+            })
+            .await
+    );
+    assert!(handle.send(check()).await);
+    let delivered = next_server_check_result(&mut action_rx)
+        .await
+        .expect("visible fallback check must be answered");
+    assert!(
+        matches!(
+            &delivered,
+            AppAction::ScheduledSendServerDelivered { scheduled_id, delay_id }
+                if scheduled_id == "scheduled-bulk-fail" && delay_id == "delay-bulk-fail"
+        ),
+        "sent fallback with visible timeline event must retire even when bulk listing fails: {delivered:?}"
+    );
+
+    let _ = handle.send(AccountMessage::Shutdown).await;
+}
+
 async fn next_server_check_result(
     action_rx: &mut mpsc::Receiver<Vec<AppAction>>,
 ) -> Result<AppAction, tokio::time::error::Elapsed> {

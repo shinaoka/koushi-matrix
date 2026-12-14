@@ -31,6 +31,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
     container:
       image: mcr.microsoft.com/playwright:v1.60.0-noble
       options: --user 0:0
@@ -79,14 +81,16 @@ jobs:
             exit 1
           fi
 
-      - name: Prepare CJK fonts
-        run: bash site/prepare-screenshot-fonts.sh
-
-      - name: Generate screenshots
+      - name: Install desktop dependencies
         run: |
           npm --prefix app/apps/desktop ci
           node -e 'const p=require("./app/apps/desktop/node_modules/@playwright/test/package.json"); if (p.version !== "1.60.0") throw new Error(`Unexpected @playwright/test ${p.version}`);'
-          npm --prefix app/apps/desktop run site:screenshots
+
+      - name: Prepare CJK fonts
+        run: bash site/prepare-screenshot-fonts.sh
+
+      - name: Generate website screenshots
+        run: npm --prefix app/apps/desktop run site:screenshots
 
       - name: Build site
         env:

@@ -10,6 +10,68 @@
 This file records currently known product/QA blockers that should be easy to
 find before claiming a release gate is green.
 
+## PDF.js Module Worker: Built-App CSP Verification
+
+Record date: 2026-12-13. Refs #2096 (tracking), #2117, #2149.
+Tested source: `565d75ca6d32a10109d178da08085c189c6ac784` (`565d75ca`).
+
+This check concerns the real built application's WebView, not a browser smoke
+or Vite dev server. `apps/desktop/src-tauri/tauri.conf.json` sets
+`worker-src 'self' blob:` and `script-src 'self'` in `app.security.csp`.
+`apps/desktop/src/components/timeline/pdfRenderer.ts` imports the bundled
+`pdfjs-dist/build/pdf.worker.min.mjs?url`, constructs a `Worker` with
+`type: "module"`, and passes it through `pdfjs.GlobalWorkerOptions.workerPort`;
+worker failure must not silently fall back to main-thread parsing.
+
+| Platform | Verdict | Evidence / limitation |
+| --- | --- | --- |
+| macOS / WKWebView | **PASS** | 2026-12-13, macOS 26.7.2 (Build 25G332), commit `565d75ca`; [runtime evidence](https://github.com/shinaoka/koushi-matrix/issues/2096#issuecomment-7674510484). A three-page synthetic PDF from a disposable local Tuwunel homeserver produced a thumbnail and rendered viewer pages 1 and 2. Worker ready/data/render messages were observed with the real Tauri CSP. |
+| Linux / WebKitGTK | **Untested** | Ubuntu 24.04 host: the native build failed because pkg-config could not find `glib-2.0.pc` / `gobject-2.0.pc` (required GLib/GObject >= 2.70); no built app was available to launch under a headless display, so its CSP could not be exercised. |
+| Windows / WebView2 | **Untested** | This attempt ran on Linux; no Windows/WebView2 host was available on this host. |
+
+### macOS evidence
+
+Build command (run from the repository root):
+
+```sh
+CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4 npm --prefix apps/desktop run tauri -- build --debug --bundles app --no-sign
+```
+
+The built app carried the embedded asset `assets/pdf.worker.min-CIqJB0yW.mjs` (Vite emits it into `apps/desktop/dist/assets/`), **1,271,915
+bytes**, served as `text/javascript`. The linked run used an isolated app
+identifier and a temporary read-only native page-load observer, reverted
+afterward; it did not modify the CSP, Worker implementation, or frontend assets.
+There were no PDF/worker `worker-src` or `script-src` violations or worker
+errors. Two unrelated startup `font-src` violations for data URLs preceded PDF
+loading; this is a worker-specific PASS, not a claim that all CSP checks passed.
+
+### Linux attempt
+
+After SDK submodule initialization and `npm --prefix apps/desktop ci`, the
+runtime lockfile audit passed with zero vulnerabilities. `kache doctor --verify`
+also passed. The requested command was attempted with `CARGO_BUILD_JOBS=8`,
+`RUST_TEST_THREADS=4`, and a 480-second deadline:
+
+```sh
+npm --prefix apps/desktop run tauri -- build --debug --bundles app
+```
+
+Tauri rejected `app` on Linux: supported bundle values are `deb`, `rpm`,
+`pacman`, and `appimage`. To attempt a real embedded-frontend app without
+installer packaging, the documented native build path was then tried (with
+Cargo's bin directory added to `PATH`):
+
+```sh
+CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=4 KACHE_EXPLAIN_MISS=1 timeout 480 npm --prefix apps/desktop run tauri -- build --debug --no-bundle
+```
+
+The SDK guard, TypeScript check, and Vite production build passed and emitted
+the same worker asset name. Native compilation stopped at the missing GLib and
+GObject development metadata above. Frontend build success is **not** runtime
+worker/CSP evidence. No browser substitute was used and no PDF was loaded on
+Linux. Provision the [Linux GUI host packages](../agents/environment.md#linux-gui-host-packages)
+before repeating the built-app check against a disposable local homeserver.
+
 ## Local Synapse Probed SyncService Compatibility
 
 Status: resolved on 2026-06-20 JST. Local Synapse probed stress now passes.
