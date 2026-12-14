@@ -2478,6 +2478,7 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
                     room_id: "!low-priority-room:example.invalid".to_owned(),
                     thread_root_event_id: None,
                     body: "Scheduled room body".to_owned(),
+                    document: None,
                     send_at_ms: 1_800_000_000_000,
                     handle: koushi_state::ScheduledSendHandle::Local,
                     is_dispatching: false,
@@ -2490,6 +2491,7 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
                     room_id: "!room:example.invalid".to_owned(),
                     thread_root_event_id: Some("$scheduled-thread-root:example.invalid".to_owned()),
                     body: "Scheduled thread reply body".to_owned(),
+                    document: None,
                     send_at_ms: 1_900_000_000_000,
                     handle: koushi_state::ScheduledSendHandle::Server {
                         delay_id: "delay-contract".to_owned(),

@@ -169,7 +169,7 @@ fn send_admission_covers_every_composer_surface() {
             expected_account,
             room_id: "!room:example.invalid".to_owned(),
             thread_root_event_id: None,
-            body: "synthetic".to_owned(),
+            document: "synthetic".into(),
             send_at_ms: 1,
             draft_revision: 1.into(),
         }),

@@ -253,11 +253,11 @@ pub(super) fn build_schedule_send_command(
     request_id: koushi_protocol::RequestId,
     expected_account: koushi_protocol::SessionKeyId,
     target: koushi_state::ComposerTarget,
-    body: String,
+    document: ComposerDocument,
     send_at_ms: u64,
     draft_revision: ComposerDraftRevision,
 ) -> Option<CoreCommand> {
-    if body.trim().is_empty() {
+    if document.plain_body().trim().is_empty() {
         return None;
     }
     let (room_id, thread_root_event_id) = match target {
@@ -272,7 +272,7 @@ pub(super) fn build_schedule_send_command(
         expected_account,
         room_id,
         thread_root_event_id,
-        body,
+        document,
         send_at_ms,
         draft_revision,
     }))
@@ -1212,7 +1212,7 @@ pub async fn schedule_send(
     lease_id: String,
     renderer_generation: String,
     target: koushi_state::ComposerTarget,
-    body: String,
+    document: koushi_state::ComposerDocument,
     send_at_ms: u64,
     draft_revision: koushi_state::ComposerDraftRevision,
     app: AppHandle,
@@ -1241,7 +1241,7 @@ pub async fn schedule_send(
         request_id,
         expected_account,
         target.clone(),
-        body,
+        document,
         send_at_ms,
         draft_revision,
     ) else {

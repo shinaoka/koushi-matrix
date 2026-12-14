@@ -982,7 +982,7 @@ export class TauriDesktopApi implements DesktopApi {
     leaseId: string,
     rendererGeneration: string,
     target: ComposerTarget,
-    body: string,
+    document: ComposerDocument,
     sendAtMs: number,
     draftRevision: ComposerDraftRevision
   ): Promise<ComposerDraftAcceptanceResponse> {
@@ -993,7 +993,7 @@ export class TauriDesktopApi implements DesktopApi {
       leaseId,
       rendererGeneration,
       target,
-      body,
+      document,
       sendAtMs,
       draftRevision
     });

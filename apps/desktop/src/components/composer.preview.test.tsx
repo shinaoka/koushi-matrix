@@ -64,6 +64,7 @@ function deferred<T>() {
 function renderComposer({
   renderPreview,
   text = "**bold** draft",
+  document,
   mathModeEnabled = true,
   codeBlockWrap,
   roomId,
@@ -73,6 +74,7 @@ function renderComposer({
 }: {
   renderPreview?: RenderComposerPreview;
   text?: string;
+  document?: ComposerDocument;
   mathModeEnabled?: boolean;
   codeBlockWrap?: boolean;
   roomId?: string | null;
@@ -84,7 +86,7 @@ function renderComposer({
     composerMode: { kind: "plain" as const },
     isSending: false,
     roomName: "Synthetic room",
-    document: documentFromText(text),
+    document: document ?? documentFromText(text),
     onCancelReply: () => undefined,
     onSend,
     onScheduleSend,
@@ -372,6 +374,40 @@ describe("Composer preview (#2341)", () => {
     expect(plainBodyFromDocument(onScheduleSend.mock.calls[0][1])).toBe("*later*");
     expect(screen.queryByRole("region", { name: "Preview" })).toBeNull();
     expect(editor().hidden).toBe(false);
+  });
+
+  it("carries mention chips on the ComposerDocument when scheduled from preview (#2473)", async () => {
+    const onScheduleSend = vi.fn();
+    const mentionDocument: ComposerDocument = {
+      version: 2,
+      inlines: [
+        { kind: "text", text: "Hello " },
+        {
+          kind: "mention",
+          target: {
+            kind: "user",
+            user_id: "@member1:example.invalid",
+            display_label: "Member One"
+          },
+          display_label: "Member One"
+        }
+      ]
+    };
+    const renderPreview = vi.fn<RenderComposerPreview>(async () => ({
+      ...formattedPreview(
+        'Hello <a href="https://matrix.to/#/%40member1%3Aexample.invalid">@Member One</a>',
+        "Hello @Member One"
+      ),
+      mentioned_user_ids: ["@member1:example.invalid"]
+    }));
+    renderComposer({ renderPreview, document: mentionDocument, onScheduleSend });
+    await openPreview();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send later" }));
+    fireEvent.click(screen.getByRole("button", { name: "Schedule send" }));
+
+    await waitFor(() => expect(onScheduleSend).toHaveBeenCalledTimes(1));
+    expect(onScheduleSend.mock.calls[0][1]).toEqual(mentionDocument);
   });
 
   it("renders the sender display label on /me emotes (#2474)", async () => {

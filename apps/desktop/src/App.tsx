@@ -5874,7 +5874,8 @@ function AccountContent({
 
   async function scheduleSend(sendAtMs: number, documentOverride?: ComposerDocument) {
     const roomId = snapshot?.state.ui.timeline.room_id;
-    const body = plainBodyFromDocument(documentOverride ?? composerDocument);
+    const document = documentOverride ?? composerDocument;
+    const body = plainBodyFromDocument(document);
     const account = readyComposerDraftAccountOwner(snapshot);
     const accountOwner = account ? composerDraftAccountOwnerKey(account) : null;
     if (!roomId || !account || !accountOwner || !body.trim() || stagedUploads.length > 0) {
@@ -5895,7 +5896,7 @@ function AccountContent({
         admitted.lease.leaseId,
         admitted.lease.rendererGeneration,
         target,
-        body,
+        document,
         sendAtMs,
         draftRevision
       );
@@ -6911,7 +6912,7 @@ function AccountContent({
         admitted.lease.leaseId,
         admitted.lease.rendererGeneration,
         target,
-        body,
+        document,
         sendAtMs,
         draftRevision
       );
@@ -8598,8 +8599,8 @@ function AccountContent({
             onRescheduleScheduledSend={(scheduledId, body, sendAtMs) => {
               runInBackground(rescheduleScheduledSend(scheduledId, body, sendAtMs));
             }}
-            onScheduleSend={(sendAtMs, body) => {
-              runInBackground(scheduleSend(sendAtMs, body));
+            onScheduleSend={(sendAtMs, document) => {
+              runInBackground(scheduleSend(sendAtMs, document));
             }}
             onStartPoll={startPoll}
             onSendText={sendText}

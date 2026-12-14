@@ -75,6 +75,7 @@ fn item(scheduled_id: &str, room_id: &str, send_at_ms: u64) -> ScheduledSendItem
         room_id: room_id.to_owned(),
         thread_root_event_id: None,
         body: format!("body {scheduled_id}"),
+        document: None,
         send_at_ms,
         handle: ScheduledSendHandle::Local,
         is_dispatching: false,

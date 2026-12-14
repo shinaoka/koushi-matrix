@@ -573,11 +573,28 @@ describe("TauriDesktopApi", () => {
       document,
       parseComposerDraftRevision("1")
     );
+    await api.scheduleSend(
+      account,
+      "lease",
+      "renderer",
+      { kind: "main", room_id: "!room:example.invalid" },
+      document,
+      1_900_000_000_000,
+      parseComposerDraftRevision("1")
+    );
     await api.editMessage("!room:example.invalid", "$event", document);
 
     expect(invoke).toHaveBeenCalledWith(
       "send_text",
       expect.objectContaining({ document })
+    );
+    expect(invoke).toHaveBeenCalledWith(
+      "schedule_send",
+      expect.objectContaining({
+        target: { kind: "main", room_id: "!room:example.invalid" },
+        document,
+        sendAtMs: 1_900_000_000_000
+      })
     );
     expect(invoke).toHaveBeenCalledWith("edit_message", {
       roomId: "!room:example.invalid",
