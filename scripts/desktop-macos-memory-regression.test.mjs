@@ -1,0 +1,511 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import {
+  DEFAULT_CALIBRATION_OPTIONS,
+  REGRESSION_GENERATED_MD_MARKER,
+  REGRESSION_SCHEMA_VERSION,
+  REQUIRED_CHECKPOINTS,
+  WORKLOAD_DEFINITIONS,
+  analyzeMemoryTrace,
+  calibrateThresholdsFromRuns,
+  classifyTrend,
+  evaluateThresholds,
+  extractAnnotations,
+  extractCheckpoints,
+  formatCalibrationMarkdown,
+  formatQaTokens,
+  formatRegressionMarkdown,
+  generateSyntheticTrace,
+  getWorkloadDefinition,
+  listWorkloads,
+  runSyntheticVerificationSuite
+} from "./lib/macos-memory-regression.mjs";
+import {
+  MIB,
+  assertPrivateDataFree,
+  mergeProcessProbeMetrics,
+  parseVmmapSummary
+} from "./lib/macos-memory-parser.mjs";
+import {
+  buildIsolatedLaunchEnvironment,
+  parseCliArgs,
+  runCheckpointSamplingLoop,
+  validateRunOptions
+} from "./desktop-macos-memory-regression.mjs";
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const cliPath = join(repoRoot, "scripts/desktop-macos-memory-regression.mjs");
+
+test("workload catalog covers all required #2506 workloads, smoke run, and opt-in 8-24h mixed run", () => {
+  const expectedIds = [
+    "smoke",
+    "idle",
+    "timeline_scroll",
+    "room_switch",
+    "window_sidebar_resize",
+    "media",
+    "threads",
+    "search",
+    "minimize_restore",
+    "mixed_long_session"
+  ];
+  const listed = listWorkloads().map((w) => w.id);
+  for (const id of expectedIds) {
+    assert.ok(listed.includes(id), `missing workload ${id}`);
+    const def = getWorkloadDefinition(id);
+    assert.equal(def.id, id);
+    assert.ok(Array.isArray(def.deterministic_steps) && def.deterministic_steps.length > 0);
+    assert.deepEqual(def.default_idle_checkpoints_seconds, [10, 60, 300]);
+  }
+  assert.equal(WORKLOAD_DEFINITIONS.smoke.kind, "smoke");
+  assert.equal(WORKLOAD_DEFINITIONS.smoke.opt_in, false);
+  assert.equal(WORKLOAD_DEFINITIONS.mixed_long_session.kind, "long_session");
+  assert.equal(WORKLOAD_DEFINITIONS.mixed_long_session.opt_in, true);
+  assert.equal(WORKLOAD_DEFINITIONS.mixed_long_session.min_duration_hours, 8);
+  assert.equal(WORKLOAD_DEFINITIONS.mixed_long_session.max_duration_hours, 24);
+  assert.throws(() => getWorkloadDefinition("unknown_workload"), /Unknown workload/i);
+});
+
+test("macos-memory-parser preserves per-process resident_bytes (RSS) in merged probe metrics", () => {
+  const vmmapSample = `
+Physical footprint:         256.0M
+Physical footprint (peak):  310.0M
+
+REGION TYPE                    START - END         [ VSIZE  RSDNT  DIRTY  SWAP] PRT/MAX SHRMOD PURGE REGION DETAIL
+                                VIRTUAL RESIDENT    DIRTY  SWAPPED ALLOCATION      BYTES DIRTY+SWAP
+REGION TYPE                       SIZE     SIZE     SIZE     SIZE      COUNT  ALLOCATED
+===========                    ======= ======== ======== ======== ========== ==========
+MALLOC_TINY                      16.0M    12.0M    10.0M     0K          100       8.0M
+IOSurface                        64.0M    48.0M    40.0M     0K           10      40.0M
+===========                    ======= ======== ======== ======== ========== ==========
+TOTAL                            80.0M    60.0M    50.0M     0K          110      48.0M
+`;
+  const vm = parseVmmapSummary(vmmapSample);
+  assert.equal(vm.resident_bytes, 60 * MIB);
+
+  const merged = mergeProcessProbeMetrics({
+    proc: { role: "webcontent", pid: 4002, attribution: "launchctl_procinfo" },
+    vm,
+    fp: null,
+    heap: { source: "heap_s", status: "unavailable", live_heap_bytes: null, live_allocation_count: null },
+    iosurfaceSharing: { status: "unavailable", shared_bytes: null, private_bytes: null }
+  });
+  assert.equal(merged.resident_bytes, 60 * MIB);
+});
+
+test("checkpoints cover after_warmup, peak, on_completion, idle_10s, idle_60s, and idle_5m", () => {
+  assert.deepEqual(REQUIRED_CHECKPOINTS, [
+    "after_warmup",
+    "peak",
+    "on_completion",
+    "idle_10s",
+    "idle_60s",
+    "idle_5m"
+  ]);
+
+  const trace = generateSyntheticTrace("plateau", { workload: "timeline_scroll" });
+  const extracted = extractCheckpoints(trace.samples, trace.protocol);
+
+  for (const name of REQUIRED_CHECKPOINTS) {
+    assert.equal(extracted.checkpoints[name].status, "available", `checkpoint ${name} should be available`);
+    assert.equal(typeof extracted.checkpoints[name].overall_footprint_bytes, "number");
+    assert.equal(typeof extracted.checkpoints[name].native_footprint_bytes, "number");
+    assert.equal(typeof extracted.checkpoints[name].webcontent_footprint_bytes, "number");
+    assert.equal(typeof extracted.checkpoints[name].webcontent_graphics_bytes, "number");
+    assert.equal(typeof extracted.checkpoints[name].native_live_heap_bytes, "number");
+  }
+  assert.equal(extracted.missing_checkpoints.length, 0);
+  assert.ok(
+    extracted.checkpoints.peak.overall_footprint_bytes >=
+      extracted.checkpoints.after_warmup.overall_footprint_bytes
+  );
+  assert.ok(
+    extracted.checkpoints.idle_5m.overall_footprint_bytes <=
+      extracted.checkpoints.peak.overall_footprint_bytes
+  );
+});
+
+test("DOM and resource counts are tracked when present and honestly unavailable when absent", () => {
+  const withDom = generateSyntheticTrace("plateau", { includeDomAndResources: true });
+  const analysisWithDom = analyzeMemoryTrace(withDom);
+  assert.equal(analysisWithDom.dom_and_resources.status, "available");
+  assert.ok(analysisWithDom.dom_and_resources.peak_dom_node_count > 0);
+  assert.ok(analysisWithDom.dom_and_resources.peak_mounted_timeline_rows > 0);
+
+  const withoutDom = generateSyntheticTrace("plateau", { includeDomAndResources: false });
+  const analysisWithoutDom = analyzeMemoryTrace(withoutDom);
+  assert.equal(analysisWithoutDom.dom_and_resources.status, "unavailable");
+  assert.equal(analysisWithoutDom.dom_and_resources.peak_dom_node_count, null);
+  assert.equal(analysisWithoutDom.dom_and_resources.peak_mounted_timeline_rows, null);
+});
+
+test("annotations record both cache clears and automatic process restarts from PID turnover", () => {
+  const trace = generateSyntheticTrace("sustained_growth_with_restart");
+  const annotations = extractAnnotations(trace.samples, trace.annotations);
+
+  const cacheClears = annotations.items.filter((item) => item.kind === "cache_clear");
+  const restarts = annotations.items.filter((item) => item.kind === "process_restart");
+
+  assert.ok(cacheClears.length >= 1, "expected at least one cache_clear annotation");
+  assert.ok(restarts.length >= 1, "expected at least one automatic process_restart annotation");
+  assert.equal(restarts[0].role, "webcontent");
+  assert.notDeepEqual(restarts[0].previous_pids, restarts[0].current_pids);
+  assert.equal(annotations.counts.cache_clear, cacheClears.length);
+  assert.equal(annotations.counts.process_restart, restarts.length);
+});
+
+test("synthetic traces distinguish plateau, cache-clear sawtooth, sustained growth (even below budget), missing data, and threshold breach", () => {
+  // 1. Plateau -> plateau, passes calibrated gate
+  const plateauTrace = generateSyntheticTrace("plateau");
+  const plateauAnalysis = analyzeMemoryTrace(plateauTrace);
+  assert.equal(plateauAnalysis.trends.overall_footprint_iosurface_once.classification, "plateau");
+  assert.equal(plateauAnalysis.overall_trend, "plateau");
+  assert.equal(plateauAnalysis.evaluation.mode, "observe");
+  assert.equal(plateauAnalysis.evaluation.verdict, "observe_only");
+  assert.equal(plateauAnalysis.evaluation.exit_code, 0);
+
+  // 2. Cache-clear sawtooth -> plateau (not false-positive leak) with cache clear annotations
+  const sawtoothTrace = generateSyntheticTrace("cache_clear_sawtooth");
+  const sawtoothAnalysis = analyzeMemoryTrace(sawtoothTrace);
+  assert.equal(sawtoothAnalysis.overall_trend, "plateau");
+  assert.ok(sawtoothAnalysis.annotations.counts.cache_clear >= 2);
+
+  // 3. Sustained growth EVEN BELOW provisional 800 MiB overall ceiling -> sustained_growth
+  const growthTrace = generateSyntheticTrace("sustained_growth");
+  const growthAnalysis = analyzeMemoryTrace(growthTrace);
+  assert.ok(
+    growthAnalysis.checkpoints.idle_5m.overall_footprint_bytes < 800 * MIB,
+    "sustained growth fixture should remain below provisional 800 MiB ceiling"
+  );
+  assert.equal(growthAnalysis.trends.overall_footprint_iosurface_once.classification, "sustained_growth");
+  assert.equal(growthAnalysis.overall_trend, "sustained_growth");
+  assert.ok(growthAnalysis.trends.overall_footprint_iosurface_once.ols_mib_per_hour > 5);
+
+  // 4. Missing data (partial tick / missing WebContent) -> fail-closed missing_data
+  const missingPartialTrace = generateSyntheticTrace("missing_data_partial");
+  const missingPartialAnalysis = analyzeMemoryTrace(missingPartialTrace);
+  assert.equal(missingPartialAnalysis.overall_trend, "missing_data");
+  assert.equal(missingPartialAnalysis.evaluation.exit_code, 1);
+
+  // 5. Missing checkpoints (missing idle_5m) -> incomplete checkpoints, fail-closed
+  const missingCkptTrace = generateSyntheticTrace("missing_data_checkpoints");
+  const missingCkptAnalysis = analyzeMemoryTrace(missingCkptTrace);
+  assert.ok(missingCkptAnalysis.checkpoints_summary.missing_checkpoints.includes("idle_5m"));
+  assert.equal(missingCkptAnalysis.evaluation.exit_code, 1);
+
+  // 6. Threshold breach (flat plateau above ceiling) -> plateau trend + gate failure on ceiling
+  const calibrated = calibrateThresholdsFromRuns([
+    generateSyntheticTrace("plateau", { seedOffsetMiB: 0 }),
+    generateSyntheticTrace("plateau", { seedOffsetMiB: 4 }),
+    generateSyntheticTrace("plateau", { seedOffsetMiB: 8 })
+  ]);
+  assert.equal(calibrated.calibrated, true);
+  assert.equal(calibrated.ready_for_gating, true);
+
+  const breachTrace = generateSyntheticTrace("threshold_breach");
+  const breachAnalysis = analyzeMemoryTrace(breachTrace, {
+    mode: "gate",
+    thresholds: calibrated
+  });
+  assert.equal(breachAnalysis.overall_trend, "plateau");
+  assert.equal(breachAnalysis.evaluation.verdict, "fail");
+  assert.equal(breachAnalysis.evaluation.exit_code, 1);
+  assert.ok(breachAnalysis.evaluation.failures.some((f) => f.kind === "ceiling_breach"));
+
+  // Sustained growth also fails calibrated gate even while under absolute MiB ceiling
+  const gatedGrowth = analyzeMemoryTrace(growthTrace, {
+    mode: "gate",
+    thresholds: calibrated
+  });
+  assert.equal(gatedGrowth.evaluation.verdict, "fail");
+  assert.equal(gatedGrowth.evaluation.exit_code, 1);
+  assert.ok(gatedGrowth.evaluation.failures.some((f) => f.kind === "sustained_growth"));
+
+  // Plateau passes calibrated gate
+  const gatedPlateau = analyzeMemoryTrace(plateauTrace, {
+    mode: "gate",
+    thresholds: calibrated
+  });
+  assert.equal(gatedPlateau.evaluation.verdict, "pass");
+  assert.equal(gatedPlateau.evaluation.exit_code, 0);
+});
+
+test("calibration requires repeated complete runs, flags high noise, and gate mode refuses uncalibrated profiles by default", () => {
+  // Too few runs rejected
+  assert.throws(
+    () =>
+      calibrateThresholdsFromRuns([
+        generateSyntheticTrace("plateau"),
+        generateSyntheticTrace("plateau")
+      ]),
+    /at least 3/i
+  );
+
+  // Incomplete / partial run rejected
+  assert.throws(
+    () =>
+      calibrateThresholdsFromRuns([
+        generateSyntheticTrace("plateau"),
+        generateSyntheticTrace("plateau"),
+        generateSyntheticTrace("missing_data_partial")
+      ]),
+    /incomplete|partial|missing/i
+  );
+
+  // Excessive run-to-run variance sets ready_for_gating = false
+  const noisyCalibration = calibrateThresholdsFromRuns([
+    generateSyntheticTrace("plateau", { seedOffsetMiB: 0 }),
+    generateSyntheticTrace("plateau", { seedOffsetMiB: 180 }),
+    generateSyntheticTrace("plateau", { seedOffsetMiB: 400 })
+  ]);
+  assert.equal(noisyCalibration.calibrated, true);
+  assert.equal(noisyCalibration.ready_for_gating, false);
+  assert.ok(noisyCalibration.warnings.length > 0);
+
+  // Gate mode refuses uncalibrated threshold profile unless allowUncalibrated is set
+  const plateauAnalysis = analyzeMemoryTrace(generateSyntheticTrace("plateau"));
+  const uncalibrated = {
+    schema_version: REGRESSION_SCHEMA_VERSION,
+    calibrated: false,
+    ready_for_gating: false,
+    thresholds: {
+      overall_footprint_iosurface_once_mib: 800,
+      sustained_growth_mib_per_hour: 5
+    }
+  };
+  assert.throws(
+    () => evaluateThresholds(plateauAnalysis, uncalibrated, { mode: "gate" }),
+    /uncalibrated|calibration/i
+  );
+
+  const allowedEval = evaluateThresholds(plateauAnalysis, uncalibrated, {
+    mode: "gate",
+    allowUncalibrated: true
+  });
+  assert.equal(allowedEval.verdict, "pass");
+  assert.equal(DEFAULT_CALIBRATION_OPTIONS.min_runs, 3);
+});
+
+test("classifyTrend returns missing_data for sparse or zero-duration series", () => {
+  const sparse = classifyTrend(
+    [{ elapsed_s: 300, phase: "idle", aggregate: { overall: { footprint_bytes: 200 * MIB } } }],
+    (s) => s.aggregate.overall.footprint_bytes
+  );
+  assert.equal(sparse.classification, "missing_data");
+
+  const zeroSpan = classifyTrend(
+    [
+      { elapsed_s: 300, phase: "idle", aggregate: { overall: { footprint_bytes: 200 * MIB } } },
+      { elapsed_s: 300, phase: "idle", aggregate: { overall: { footprint_bytes: 201 * MIB } } },
+      { elapsed_s: 300, phase: "idle", aggregate: { overall: { footprint_bytes: 202 * MIB } } }
+    ],
+    (s) => s.aggregate.overall.footprint_bytes
+  );
+  assert.equal(zeroSpan.classification, "missing_data");
+});
+
+test("synthetic verification suite passes end-to-end and outputs private-data-free tokens and Markdown", () => {
+  const suite = runSyntheticVerificationSuite();
+  assert.equal(suite.ok, true);
+  assert.ok(suite.cases.length >= 6);
+  for (const c of suite.cases) {
+    assert.equal(c.passed, true, `synthetic verification case ${c.name} failed: ${c.detail}`);
+  }
+  assertPrivateDataFree(suite);
+
+  const plateauAnalysis = analyzeMemoryTrace(generateSyntheticTrace("plateau"));
+  const tokens = formatQaTokens(plateauAnalysis);
+  assert.ok(tokens.includes("macos_memory_workload=smoke"));
+  assert.ok(tokens.includes("macos_memory_checkpoints=ok"));
+  assert.ok(tokens.includes("macos_memory_trend=plateau"));
+  assert.ok(tokens.includes("macos_memory_privacy=ok"));
+  assert.ok(tokens.includes("macos_memory_cleanup=ok"));
+  assertPrivateDataFree(tokens);
+
+  const md = formatRegressionMarkdown(plateauAnalysis);
+  assert.ok(md.startsWith(REGRESSION_GENERATED_MD_MARKER));
+  assert.ok(md.includes("after_warmup"));
+  assert.ok(md.includes("idle_5m"));
+  assertPrivateDataFree(md);
+
+  const calibrated = calibrateThresholdsFromRuns([
+    generateSyntheticTrace("plateau", { seedOffsetMiB: 0 }),
+    generateSyntheticTrace("plateau", { seedOffsetMiB: 2 }),
+    generateSyntheticTrace("plateau", { seedOffsetMiB: 4 })
+  ]);
+  const calMd = formatCalibrationMarkdown(calibrated);
+  assert.ok(calMd.startsWith(REGRESSION_GENERATED_MD_MARKER));
+  assertPrivateDataFree(calMd);
+});
+
+test("CLI argument parsing, opt-in 8-24h guard, isolated launch env, and checkpoint loop", async () => {
+  // Rejects mixed_long_session without explicit --opt-in-long-session
+  const longOpts = parseCliArgs(["--run", "--workload=mixed_long_session", "--duration-hours=12"]);
+  assert.throws(() => validateRunOptions(longOpts), /--opt-in-long-session/i);
+
+  // Rejects duration outside 8..24 hours for mixed_long_session
+  const shortLongOpts = parseCliArgs([
+    "--run",
+    "--workload=mixed_long_session",
+    "--opt-in-long-session",
+    "--duration-hours=2"
+  ]);
+  assert.throws(() => validateRunOptions(shortLongOpts), /8.*24/);
+
+  const validLongOpts = parseCliArgs([
+    "--run",
+    "--workload=mixed_long_session",
+    "--opt-in-long-session",
+    "--duration-hours=8"
+  ]);
+  assert.doesNotThrow(() => validateRunOptions(validLongOpts));
+
+  // Rejects external homeserver
+  assert.throws(
+    () => parseCliArgs(["--run", "--server=matrix.org"]),
+    /tuwunel, synapse, dummy/i
+  );
+
+  // Isolated launch environment strips secrets and KOUSHI_* switches
+  const isolated = buildIsolatedLaunchEnvironment(
+    {
+      PATH: "/usr/bin:/bin",
+      KOUSHI_DATA_DIR: "/should/not/inherit",
+      VITE_KOUSHI_FOO: "1",
+      ACCESS_TOKEN: "syt_secret_should_be_stripped",
+      MY_API_KEY: "secret_key"
+    },
+    "/tmp/koushi-regression-sandbox"
+  );
+  assert.equal(isolated.KOUSHI_DATA_DIR, "/tmp/koushi-regression-sandbox");
+  assert.equal(isolated.KOUSHI_RESTORE_SESSION, "0");
+  assert.equal(isolated.KOUSHI_SKIP_SAVED_SESSIONS, "1");
+  assert.equal(isolated.KOUSHI_SKIP_KEYCHAIN_PERSISTENCE, "1");
+  assert.equal(isolated.VITE_KOUSHI_FOO, undefined);
+  assert.equal(isolated.ACCESS_TOKEN, undefined);
+  assert.equal(isolated.MY_API_KEY, undefined);
+
+  // Checkpoint sampling loop collects after_warmup, active, on_completion, idle_10s, idle_60s, idle_5m
+  let nowMs = 1_700_000_000_000;
+  const seenCheckpoints = [];
+  const loopRes = await runCheckpointSamplingLoop({
+    schedule: {
+      warmupSeconds: 10,
+      activeSeconds: 20,
+      idleCheckpointsSeconds: [10, 60, 300],
+      intervalSeconds: 10
+    },
+    nowFn: () => nowMs,
+    sleepFn: async (ms) => {
+      nowMs += ms;
+    },
+    collectTick: (elapsedS, phase, checkpoint) => {
+      if (checkpoint) seenCheckpoints.push({ checkpoint, elapsedS, phase });
+      return {
+        ok: true,
+        sample: {
+          timestamp_utc: new Date(nowMs).toISOString(),
+          elapsed_s: elapsedS,
+          phase,
+          checkpoint: checkpoint ?? null,
+          status: "available",
+          aggregate: {
+            status: "available",
+            native: { status: "available", pids: [100], footprint_bytes: 120 * MIB },
+            webcontent: { status: "available", pids: [101], footprint_bytes: 180 * MIB },
+            gpu: { status: "available", pids: [102], footprint_bytes: 40 * MIB },
+            networking: { status: "available", pids: [103], footprint_bytes: 20 * MIB },
+            gpu_and_networking: { status: "available", footprint_bytes: 60 * MIB },
+            overall: { status: "available", footprint_bytes: 330 * MIB }
+          }
+        }
+      };
+    }
+  });
+  assert.equal(loopRes.stopReason, null);
+  assert.deepEqual(
+    seenCheckpoints.map((c) => c.checkpoint),
+    ["after_warmup", "on_completion", "idle_10s", "idle_60s", "idle_5m"]
+  );
+  assert.equal(seenCheckpoints[0].elapsedS, 10);
+  assert.equal(seenCheckpoints[1].elapsedS, 30);
+  assert.equal(seenCheckpoints[2].elapsedS, 40);
+  assert.equal(seenCheckpoints[3].elapsedS, 90);
+  assert.equal(seenCheckpoints[4].elapsedS, 330);
+});
+
+test("CLI --list, --verify-synthetic, --analyze, --calibrate, and non-generated Markdown guard", () => {
+  const listOut = execFileSync(process.execPath, [cliPath, "--list"], { encoding: "utf8" });
+  assert.ok(listOut.includes("smoke"));
+  assert.ok(listOut.includes("mixed_long_session"));
+  assert.ok(listOut.includes("idle_5m"));
+
+  const tempDir = mkdtempSync(join(tmpdir(), "koushi-mem-reg-test-"));
+  try {
+    const verifyJson = join(tempDir, "verify.json");
+    const verifyMd = join(tempDir, "verify.md");
+    const verifyOut = execFileSync(
+      process.execPath,
+      [cliPath, "--verify-synthetic", `--out-json=${verifyJson}`, `--out-md=${verifyMd}`],
+      { encoding: "utf8" }
+    );
+    assert.ok(verifyOut.includes("macos_memory_synthetic_verify=ok"));
+    const parsedVerify = JSON.parse(readFileSync(verifyJson, "utf8"));
+    assert.equal(parsedVerify.ok, true);
+    assert.ok(readFileSync(verifyMd, "utf8").startsWith(REGRESSION_GENERATED_MD_MARKER));
+
+    // Write 3 plateau traces and calibrate via CLI
+    const runPaths = [0, 2, 4].map((offset, idx) => {
+      const p = join(tempDir, `run-${idx}.json`);
+      writeFileSync(p, JSON.stringify(generateSyntheticTrace("plateau", { seedOffsetMiB: offset })), "utf8");
+      return p;
+    });
+    const calJson = join(tempDir, "calibrated.json");
+    execFileSync(
+      process.execPath,
+      [cliPath, "--calibrate", ...runPaths, `--out-json=${calJson}`],
+      { encoding: "utf8" }
+    );
+    const calProfile = JSON.parse(readFileSync(calJson, "utf8"));
+    assert.equal(calProfile.calibrated, true);
+    assert.equal(calProfile.ready_for_gating, true);
+
+    // Analyze a sustained_growth trace in gate mode -> must exit non-zero
+    const growthPath = join(tempDir, "growth.json");
+    writeFileSync(growthPath, JSON.stringify(generateSyntheticTrace("sustained_growth")), "utf8");
+    let gateExitedNonZero = false;
+    try {
+      execFileSync(
+        process.execPath,
+        [cliPath, "--analyze", growthPath, "--mode=gate", `--thresholds=${calJson}`],
+        { encoding: "utf8", stdio: "pipe" }
+      );
+    } catch (err) {
+      gateExitedNonZero = err.status === 1;
+    }
+    assert.equal(gateExitedNonZero, true, "gate mode must exit 1 on sustained growth trace");
+
+    // Refuse to overwrite hand-authored Markdown without generated marker
+    const curatedMd = join(tempDir, "curated.md");
+    writeFileSync(curatedMd, "# Hand-authored QA document\n", "utf8");
+    let refusedOverwrite = false;
+    try {
+      execFileSync(
+        process.execPath,
+        [cliPath, "--analyze", runPaths[0], `--out-md=${curatedMd}`],
+        { encoding: "utf8", stdio: "pipe" }
+      );
+    } catch (err) {
+      refusedOverwrite = err.status !== 0 && /Refusing to overwrite/i.test(String(err.stderr ?? ""));
+    }
+    assert.equal(refusedOverwrite, true, "CLI must refuse to overwrite non-generated Markdown");
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
