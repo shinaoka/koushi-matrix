@@ -139,7 +139,7 @@ function SavedMessageRow({
   onUnsave: (roomId: string, eventId: string) => void;
 }) {
   const roomLabel = room ? roomDisplayLabel(room) : item.room_id;
-  const formattedTime = formatPanelTimestamp(item.ts);
+  const savedAt = savedAtTime(item.ts);
 
   return (
     <li
@@ -160,12 +160,11 @@ function SavedMessageRow({
           <span className="saved-messages-row-room" dir="auto">
             {roomLabel}
           </span>
-          <time
-            className="saved-messages-row-time"
-            dateTime={new Date(item.ts).toISOString()}
-          >
-            {t("savedMessages.savedAt", { time: formattedTime })}
-          </time>
+          {savedAt ? (
+            <time className="saved-messages-row-time" dateTime={savedAt.dateTime}>
+              {t("savedMessages.savedAt", { time: savedAt.label })}
+            </time>
+          ) : null}
         </span>
         <span className="saved-messages-row-jump" aria-hidden="true">
           <ArrowUpRight size={ICON_SIZE.micro} />
@@ -186,4 +185,20 @@ function SavedMessageRow({
       </Tooltip>
     </li>
   );
+}
+
+/**
+ * Render-safe saved timestamp. Rust rejects out-of-range timestamps, so this is
+ * a defensive fallback for stale or synthetic state: an unrenderable `ts`
+ * omits the time line instead of throwing `RangeError` and blanking the panel.
+ */
+function savedAtTime(ts: number): { dateTime: string; label: string } | null {
+  const date = new Date(ts);
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+  return {
+    dateTime: date.toISOString(),
+    label: formatPanelTimestamp(ts)
+  };
 }

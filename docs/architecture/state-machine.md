@@ -8355,6 +8355,13 @@ stateDiagram-v2
   without mutating `items`, and `AppActor` emits
   `CoreEvent::OperationFailed { failure: CoreFailure::SavedMessagesOperationFailed { kind } }`
   without routing a network request.
+- **Timestamp validation guard:** A saved timestamp is a non-negative Unix
+  epoch-millisecond `ts` no greater than `MAX_SAVED_MESSAGE_TIMESTAMP_MS`
+  (8,640,000,000,000,000, the JavaScript `Date` maximum, so the React webview
+  can render it without `RangeError`). `parse_saved_messages_content` and
+  `normalize_saved_messages` drop entries with an out-of-range `ts`, keeping
+  good entries from mixed payloads, and a local save saturates its clock
+  timestamp to that maximum.
 - **No optimistic mutation & read-modify-write authority:** Valid `Save` /
   `Unsave` requests enter `Working` without mutating `items`. `AccountActor`
   fetches the latest `app.koushi.saved_messages` from the homeserver before
