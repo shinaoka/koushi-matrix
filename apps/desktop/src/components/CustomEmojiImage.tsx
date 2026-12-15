@@ -166,6 +166,36 @@ export function findCustomEmojiByMxc(
 }
 
 /**
+ * Resolves a selected reaction key before the client-side toggle lookup and
+ * send. A `:shortcode:` offered by the picker's Rust-resolved
+ * `emoticon_sections` becomes its `mxc://` URI, matching the key Rust's
+ * `resolve_reaction_key_for_send` sends. Unicode emoji and every other key pass
+ * through unchanged. Rust owns pack precedence and eligibility.
+ */
+export function resolveReactionKeyForSend(
+  imagePacks: ImagePacksState | undefined,
+  rawKey: string,
+  roomId?: string | null
+): string {
+  const trimmed = rawKey.trim();
+  if (trimmed.length < 3 || !trimmed.startsWith(":") || !trimmed.endsWith(":")) {
+    return rawKey;
+  }
+  const shortcode = trimmed.slice(1, -1);
+  const resolved = resolvedViewForRoom(imagePacks, roomId);
+  if (!resolved || shortcode.length === 0) {
+    return rawKey;
+  }
+  for (const section of resolved.emoticon_sections) {
+    const match = section.items.find((item) => item.shortcode === shortcode);
+    if (match) {
+      return match.url;
+    }
+  }
+  return rawKey;
+}
+
+/**
  * Renders a Rust-cached image-pack thumbnail for an `mxc://` URI, requesting it
  * on demand through `ImagePacksRuntimeContext` when not yet cached.
  */

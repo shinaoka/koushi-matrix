@@ -40,6 +40,7 @@ import {
   ICON_SIZE,
   formatUploadBytes,
   mediaGalleryItemLabel,
+  isImageLikeMediaKind,
   formatTime,
   formatScheduledSendTime,
   scheduledSendDeliveryLabel,
@@ -144,7 +145,7 @@ function RoomMediaGallery({
         const label = mediaGalleryItemLabel(item);
         const download = mediaDownloads[item.event_id];
         const previewUrl =
-          item.media.kind === "Image" && download?.kind === "ready"
+          isImageLikeMediaKind(item.media.kind) && download?.kind === "ready"
             ? mediaSourceUrl(
                 download.source_ref,
                 download.mime_type ?? item.media.mimetype
@@ -165,7 +166,7 @@ function RoomMediaGallery({
                 alt={label}
                 loading="lazy"
               />
-            ) : item.media.kind === "Image" ? (
+            ) : isImageLikeMediaKind(item.media.kind) ? (
               <ImageIcon size={ICON_SIZE.control} aria-hidden="true" />
             ) : (
               <FileText size={ICON_SIZE.control} aria-hidden="true" />

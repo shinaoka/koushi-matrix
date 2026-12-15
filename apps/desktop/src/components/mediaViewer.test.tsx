@@ -3,12 +3,20 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { MediaViewer, mediaViewerEntryFromGallery } from "./mediaViewer";
+import {
+  MediaViewer,
+  imageViewerEntriesFromGallery,
+  mediaViewerEntryFromGallery
+} from "./mediaViewer";
 import {
   probeAvifDecodeSupport,
   resetImageDecodeSupportForTests
 } from "../backend/imageDecodeSupport";
-import type { TimelineMediaDownloadState, TimelineMediaGalleryItem } from "../domain/types";
+import type {
+  TimelineMediaDownloadState,
+  TimelineMediaGalleryItem,
+  TimelineMediaKind
+} from "../domain/types";
 
 afterEach(() => {
   cleanup();
@@ -27,7 +35,8 @@ const IMAGES = [
 function galleryItem(
   eventId: string,
   filename: string,
-  width: number
+  width: number,
+  kind: TimelineMediaKind = "Image"
 ): TimelineMediaGalleryItem {
   return {
     event_id: eventId,
@@ -35,7 +44,7 @@ function galleryItem(
     sender: null,
     timestamp_ms: 1_800_000_000_000,
     media: {
-      kind: "Image",
+      kind,
       filename,
       source: {
         mxc_uri: `mxc://example.invalid/${width}`,
@@ -463,5 +472,74 @@ describe("media viewer older media (#1969)", () => {
       />
     );
     expect(next().disabled).toBe(false);
+  });
+});
+
+describe("media viewer stickers (#2482)", () => {
+  it("keeps stickers in the image viewer sequence with image save names", () => {
+    const entries = imageViewerEntriesFromGallery([
+      galleryItem("$image:example.invalid", "photo.png", 320),
+      galleryItem("$sticker:example.invalid", "party.png", 128, "Sticker")
+    ]);
+
+    expect(entries.map((entry) => entry.eventId)).toEqual([
+      "$image:example.invalid",
+      "$sticker:example.invalid"
+    ]);
+    expect(entries[1].saveName).toEqual({
+      kind: "image",
+      timestampMs: 1_800_000_000_000
+    });
+  });
+
+  it("requests and renders a sticker through the image branch", () => {
+    const sticker = galleryItem(
+      "$sticker:example.invalid",
+      "party.png",
+      128,
+      "Sticker"
+    );
+    const entry = mediaViewerEntryFromGallery(sticker);
+    const onRequestDownload = vi.fn();
+    const { rerender } = render(
+      <MediaViewer
+        index={0}
+        items={[entry]}
+        mediaDownloads={{}}
+        onClose={vi.fn()}
+        onSelectIndex={vi.fn()}
+        onRequestDownload={onRequestDownload}
+      />
+    );
+
+    expect(onRequestDownload).toHaveBeenCalledWith("$sticker:example.invalid");
+    expect(document.querySelector(".media-viewer-file-placeholder")).toBeNull();
+    expect(document.querySelector(".media-viewer-image-placeholder")).not.toBeNull();
+
+    rerender(
+      <MediaViewer
+        index={0}
+        items={[entry]}
+        mediaDownloads={{
+          "$sticker:example.invalid": {
+            kind: "ready",
+            source_ref: "data:image/png;base64,128",
+            width: 128,
+            height: 128,
+            mime_type: "image/png"
+          }
+        }}
+        onClose={vi.fn()}
+        onSelectIndex={vi.fn()}
+        onRequestDownload={onRequestDownload}
+      />
+    );
+
+    expect(screen.getByRole("img", { name: "party.png" }).getAttribute("src")).toBe(
+      "data:image/png;base64,128"
+    );
+    expect(document.querySelector(".media-viewer-header p")?.textContent).toBe(
+      "2 KB · 128x200"
+    );
   });
 });

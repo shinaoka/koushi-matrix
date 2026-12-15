@@ -56,7 +56,8 @@ import { LazyEmojiPicker } from "../LazyEmojiPicker";
 import {
   CustomEmojiImage,
   collectCustomPackSections,
-  findCustomEmojiByMxc
+  findCustomEmojiByMxc,
+  resolveReactionKeyForSend
 } from "../CustomEmojiImage";
 import { useAppStore } from "../../domain/appStore";
 import { QuickReactionBar } from "../QuickReactionBar";
@@ -820,24 +821,37 @@ function TimelineItemRowView({
       if (!eventId) {
         return;
       }
+      const resolvedReactionKey = resolveReactionKeyForSend(
+        imagePacks,
+        reactionKey,
+        roomId
+      );
       const existingOwnReaction = item.reactions.find(
-        (reaction) => reaction.key === reactionKey && reaction.reacted_by_me
+        (reaction) => reaction.key === resolvedReactionKey && reaction.reacted_by_me
       );
       if (existingOwnReaction) {
         if (existingOwnReaction.my_reaction_event_id) {
           onRedactReaction(
             roomId,
             eventId,
-            reactionKey,
+            existingOwnReaction.key,
             existingOwnReaction.my_reaction_event_id
           );
         }
       } else {
-        onSendReaction(roomId, eventId, reactionKey);
+        onSendReaction(roomId, eventId, resolvedReactionKey);
       }
       closeReactionPicker();
     },
-    [closeReactionPicker, eventId, item.reactions, onRedactReaction, onSendReaction, roomId]
+    [
+      closeReactionPicker,
+      eventId,
+      imagePacks,
+      item.reactions,
+      onRedactReaction,
+      onSendReaction,
+      roomId
+    ]
   );
   const submitReply = useCallback(() => {
     if (!eventId) {

@@ -401,6 +401,70 @@ describe("room media gallery older media (#1969)", () => {
   });
 });
 
+describe("room media gallery sticker tiles (#2482)", () => {
+  function sticker(): TimelineMediaGalleryItem {
+    return {
+      event_id: "$sticker:example.invalid",
+      room_id: "!room:example.invalid",
+      sender: null,
+      timestamp_ms: 1_800_000_000_000,
+      media: {
+        kind: "Sticker",
+        filename: "party.png",
+        source: {
+          mxc_uri: "mxc://example.invalid/party",
+          encrypted: false,
+          encryption_version: null
+        },
+        mimetype: "image/png",
+        size: 2048,
+        width: 128,
+        height: 128,
+        thumbnail: null
+      }
+    };
+  }
+
+  it("shows a ready sticker preview and opens the entry", () => {
+    const onOpenItem = vi.fn();
+    render(
+      <RoomMediaGallery
+        items={[sticker()]}
+        mediaDownloads={{
+          "$sticker:example.invalid": {
+            kind: "ready",
+            source_ref: "data:image/png;base64,128",
+            width: 128,
+            height: 128,
+            mime_type: "image/png"
+          }
+        }}
+        onOpenItem={onOpenItem}
+      />
+    );
+
+    expect(screen.getByRole("img", { name: "party.png" }).getAttribute("src")).toBe(
+      "data:image/png;base64,128"
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open party.png" }));
+    expect(onOpenItem).toHaveBeenCalledWith(0);
+  });
+
+  it("uses the image placeholder for a sticker without a ready preview", () => {
+    render(
+      <RoomMediaGallery
+        items={[sticker()]}
+        mediaDownloads={{}}
+        onOpenItem={() => undefined}
+      />
+    );
+
+    const tile = screen.getByRole("button", { name: "Open party.png" });
+    expect(tile.querySelector("svg.lucide-image")).not.toBeNull();
+    expect(tile.querySelector("svg.lucide-file-text")).toBeNull();
+  });
+});
+
 describe("a pinned message's write and read controls (#2087)", () => {
   const pinnedEvent = {
     event_id: "$pinned:example.invalid",
