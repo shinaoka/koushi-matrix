@@ -324,6 +324,12 @@ owner is charged and the mappers are not.
 - **Owner/mapper proof needs root.** `footprint --unmapped` would list every
   mapper of WebContent-owned memory but requires root. The GPU/UI mapping
   correspondence here was established by matching byte totals.
+- **An unrelated WKWebView host was running during the windows.** An earlier
+  attempt left behind a small test host with one static page. It had its own
+  UI, WebContent and GPU processes and was stopped after the runs. Every figure
+  here is per PID, taken from helpers matched to the probe through SPI, so its
+  helpers are not counted. It did use part of system memory and the shared
+  compositor (WindowServer).
 - **One host, short runs.** About 13 minutes per page with 93 % free memory:
   the kernel never purged the volatile pool. Behaviour under memory pressure,
   and over 8–24 h, was not measured. That belongs to the #2506 long-session
