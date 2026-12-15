@@ -26,6 +26,7 @@ import {
 } from "./desktop-macos-memory-sampler.mjs";
 import { assertPrivateDataFree } from "./lib/macos-memory-parser.mjs";
 import {
+  CLOSED_QA_TOKENS,
   DEFAULT_CALIBRATION_OPTIONS,
   REGRESSION_GENERATED_MD_MARKER,
   REGRESSION_SCHEMA_VERSION,
@@ -579,20 +580,19 @@ function printList() {
   for (const w of listWorkloads()) {
     const flags = [w.kind, w.opt_in ? "opt-in" : "standard", w.requires_interactive_macos_session ? "interactive-macos" : "unattended-ok"].join(", ");
     console.log(`  ${w.id} (${flags}) — ${w.description}`);
+    console.log("    steps:");
+    for (const step of w.deterministic_steps) {
+      console.log(`      - ${step}`);
+    }
   }
   console.log("\nRequired checkpoints:");
   for (const c of REQUIRED_CHECKPOINTS) {
     console.log(`  ${c}`);
   }
   console.log("\nClosed QA tokens:");
-  console.log("  macos_memory_workload=<id>");
-  console.log("  macos_memory_mode=<observe|gate|calibrate|synthetic_verify>");
-  console.log("  macos_memory_checkpoints=<ok|incomplete>");
-  console.log("  macos_memory_trend=<plateau|sustained_growth|missing_data>");
-  console.log("  macos_memory_annotations=cache_clears:<n>,process_restarts:<n>");
-  console.log("  macos_memory_privacy=ok");
-  console.log("  macos_memory_cleanup=<ok|fail>");
-  console.log("  macos_memory_regression=<ok|fail|observe_only>");
+  for (const token of CLOSED_QA_TOKENS) {
+    console.log(`  ${token}`);
+  }
 }
 
 function terminateChildGroup(child) {

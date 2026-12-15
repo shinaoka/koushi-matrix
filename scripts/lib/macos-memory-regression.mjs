@@ -29,6 +29,21 @@ export const REQUIRED_CHECKPOINTS = Object.freeze([
   "idle_5m"
 ]);
 
+export const CLOSED_QA_TOKENS = Object.freeze([
+  "macos_memory_workload=<id>",
+  "macos_memory_mode=<observe|gate|calibrate|synthetic_verify>",
+  "macos_memory_checkpoints=<ok|incomplete>",
+  "macos_memory_trend=<plateau|sustained_growth|missing_data>",
+  "macos_memory_annotations=cache_clears:<n>,process_restarts:<n>",
+  "macos_memory_privacy=ok",
+  "macos_memory_cleanup=<ok|fail>",
+  "macos_memory_regression=<ok|fail|observe_only>",
+  "macos_memory_calibration_runs=<n>",
+  "macos_memory_calibration_ready=<ok|noisy>",
+  "macos_memory_synthetic_cases=<passed>/<total>",
+  "macos_memory_synthetic_verify=<ok|fail>"
+]);
+
 export const IDLE_CHECKPOINT_OFFSETS_SECONDS = Object.freeze([
   { name: "idle_10s", offset_s: 10 },
   { name: "idle_60s", offset_s: 60 },
@@ -55,7 +70,8 @@ export const WORKLOAD_DEFINITIONS = Object.freeze({
     id: "smoke",
     kind: "smoke",
     opt_in: false,
-    description: "Short repeatable smoke run (warm-up, brief synthetic cycle, post-idle checkpoints)",
+    description:
+      "Short repeatable pure-idle smoke run (warm-up, 30s hands-off observation window, post-idle checkpoints)",
     default_warmup_seconds: 15,
     default_active_seconds: 30,
     default_idle_checkpoints_seconds: Object.freeze([10, 60, 300]),
@@ -64,7 +80,7 @@ export const WORKLOAD_DEFINITIONS = Object.freeze({
     deterministic_steps: Object.freeze([
       "settle_initial_window(1280x820)",
       "sample_checkpoint(after_warmup)",
-      "idle_or_synthetic_pulse(30s)",
+      "observe_pure_idle_window(30s)",
       "sample_checkpoint(on_completion)",
       "idle_checkpoints(10s, 60s, 300s)"
     ])
@@ -836,17 +852,34 @@ export function evaluateThresholds(analysis, thresholdProfile = null, options = 
       "Gate mode requires a calibrated threshold profile (--thresholds=<calibrated.json>)"
     );
   }
+  const profileWorkloads = Array.isArray(thresholdProfile.workloads)
+    ? thresholdProfile.workloads.filter((w) => typeof w === "string" && w.length > 0)
+    : [];
+
   if (!allowUncalibrated) {
     if (thresholdProfile.calibrated !== true) {
       throw new Error(
         "Refusing to gate on an uncalibrated threshold profile. Calibrate across repeated runs first (--calibrate) or pass --allow-uncalibrated for synthetic testing."
       );
     }
-    if (thresholdProfile.ready_for_gating === false) {
+    if (thresholdProfile.ready_for_gating !== true) {
       throw new Error(
-        "Refusing to gate on a calibration profile marked ready_for_gating=false due to cross-run noise."
+        `Refusing to gate on a calibration profile without ready_for_gating=true (got ${String(thresholdProfile.ready_for_gating)}).`
       );
     }
+    if (profileWorkloads.length === 0) {
+      throw new Error(
+        "Refusing to gate on a calibration profile with no recorded workloads."
+      );
+    }
+  }
+  if (
+    (!allowUncalibrated || thresholdProfile.workloads !== undefined) &&
+    !profileWorkloads.includes(analysis.workload)
+  ) {
+    throw new Error(
+      `Refusing to gate workload "${analysis.workload}" against threshold profile calibrated for [${profileWorkloads.join(", ") || "none"}].`
+    );
   }
 
   const limits = thresholdProfile.thresholds ?? {};
@@ -1057,6 +1090,15 @@ export function calibrateThresholdsFromRuns(runs, options = {}) {
     return analysis;
   });
 
+  const workloads = [
+    ...new Set(analyses.map((a) => a.workload).filter((w) => typeof w === "string" && w.length > 0))
+  ];
+  if (workloads.length !== 1) {
+    throw new Error(
+      `Calibration requires all runs to share a single workload (received: ${workloads.length > 0 ? workloads.join(", ") : "none"}).`
+    );
+  }
+
   const metricSpecs = [
     ["native_footprint_mib", (a) => bytesToMiBOrNull(a.checkpoints.idle_5m.native_footprint_bytes)],
     [
@@ -1118,7 +1160,6 @@ export function calibrateThresholdsFromRuns(runs, options = {}) {
     );
   }
 
-  const workloads = [...new Set(analyses.map((a) => a.workload))];
   const gitShas = [...new Set(analyses.map((a) => a.metadata?.git_sha ?? "unknown"))];
 
   const profile = {

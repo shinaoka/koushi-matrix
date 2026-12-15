@@ -743,14 +743,17 @@ sudo node scripts/desktop-macos-memory-regression.mjs \
   privacy violations). Calibrate across at least 3 repeated complete runs
   (`--calibrate`) and confirm `ready_for_gating: true` before enabling
   `--mode=gate --thresholds=<calibrated.json>`.
-- **Closed evidence tokens:** `macos_memory_synthetic_verify=ok` (synthetic
-  suite); `macos_memory_workload=<id>`,
+- **Closed evidence tokens:** `macos_memory_workload=<id>`,
   `macos_memory_mode=<observe|gate|calibrate|synthetic_verify>`,
   `macos_memory_checkpoints=<ok|incomplete>`,
   `macos_memory_trend=<plateau|sustained_growth|missing_data>`,
   `macos_memory_annotations=cache_clears:<n>,process_restarts:<n>`,
   `macos_memory_privacy=ok`, `macos_memory_cleanup=<ok|fail>`,
-  `macos_memory_regression=<ok|fail|observe_only>`.
+  `macos_memory_regression=<ok|fail|observe_only>`,
+  `macos_memory_calibration_runs=<n>`,
+  `macos_memory_calibration_ready=<ok|noisy>`,
+  `macos_memory_synthetic_cases=<passed>/<total>`,
+  `macos_memory_synthetic_verify=<ok|fail>`.
 - **Cleanup and privacy:** Disposable local/dummy servers only; isolated temp
   profiles (`KOUSHI_RESTORE_SESSION=0`, `KOUSHI_SKIP_SAVED_SESSIONS=1`,
   `KOUSHI_SKIP_KEYCHAIN_PERSISTENCE=1`) and child process groups are terminated

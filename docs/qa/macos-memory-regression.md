@@ -39,7 +39,7 @@ authoritative list.
 
 | Workload | Kind | Execution environment | Covers |
 | --- | --- | --- | --- |
-| `smoke` | `smoke` | Unattended on `macos-15` CI or local Mac | Short repeatable smoke run (`after_warmup`, brief active window, `on_completion`, `idle_10s`, `idle_60s`, `idle_5m`). |
+| `smoke` | `smoke` | Unattended on `macos-15` CI or local Mac | Short repeatable pure-idle smoke run (`after_warmup`, 30s hands-off observation window, `on_completion`, `idle_10s`, `idle_60s`, `idle_5m`). |
 | `idle` | `focused` | Unattended on `macos-15` CI or local Mac | Hands-off steady-state idle after 5 min warm-up. |
 | `timeline_scroll` | `focused` | Interactive local macOS session | Repeated virtualized timeline scrolling up and back to live edge. |
 | `room_switch` | `focused` | Interactive local macOS session | Repeated room switching across synthetic rooms and spaces. |
@@ -102,8 +102,10 @@ sudo node scripts/desktop-macos-memory-regression.mjs \
 Interactive UI workloads (`timeline_scroll`, `room_switch`,
 `window_sidebar_resize`, `media`, `threads`, `search`, `minimize_restore`) and
 8–24 hour mixed soak runs are **never** driven on unattended worker slots or
-against real accounts. Run them in a local macOS session against the disposable
-sandbox above:
+against real accounts. Run `node scripts/desktop-macos-memory-regression.mjs --list`
+to print the exact `deterministic_steps` (cycles, dwell, and sequence parameters)
+for each workload, then execute them in a local macOS session against the
+disposable sandbox above:
 
 ```bash
 # Example: focused interactive workload
@@ -163,7 +165,7 @@ node scripts/desktop-macos-memory-regression.mjs \
 ## Closed QA evidence tokens
 
 Every run prints only closed, private-data-free `key=value` tokens to stdout
-(unless `--json` is passed):
+(unless `--json` is passed), matching `node scripts/desktop-macos-memory-regression.mjs --list`:
 
 - `macos_memory_workload=<id>`
 - `macos_memory_mode=<observe|gate|calibrate|synthetic_verify>`
@@ -173,7 +175,10 @@ Every run prints only closed, private-data-free `key=value` tokens to stdout
 - `macos_memory_privacy=ok`
 - `macos_memory_cleanup=<ok|fail>`
 - `macos_memory_regression=<ok|fail|observe_only>`
-- Synthetic self-test token: `macos_memory_synthetic_verify=ok`
+- `macos_memory_calibration_runs=<n>`
+- `macos_memory_calibration_ready=<ok|noisy>`
+- `macos_memory_synthetic_cases=<passed>/<total>`
+- `macos_memory_synthetic_verify=<ok|fail>`
 
 ## Cleanup and private-data-free reporting
 

@@ -14,7 +14,7 @@
 //   which macOS-only counters require a real Mac.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,6 +43,7 @@ import {
 const ALLOWED_SERVERS = new Set(["tuwunel", "synapse", "dummy"]);
 const ALLOWED_CACHE_CLEAR_STATES = new Set(["enabled", "disabled", "unknown"]);
 const SAFE_TOKEN_RE = /^[A-Za-z0-9._-]+$/;
+const GIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
 const WINDOW_SIZE_RE = /^\d{2,5}x\d{2,5}$/;
 const SUBPROCESS_TIMEOUT_MS = 30_000;
 const SUBPROCESS_MAX_BUFFER = 64 * 1024 * 1024;
@@ -340,20 +341,51 @@ function safeExec(command, args) {
   }
 }
 
-export function readRepoMetadata() {
+export function readRepoMetadata(options = {}) {
+  const rootDir = options.repoRoot ?? repoRoot;
+  const env = options.env ?? process.env;
+  const execGit =
+    options.execGit ??
+    ((args) =>
+      execFileSync("git", args, {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 5_000
+      }));
+
+  let safeDir = rootDir;
+  try {
+    safeDir = realpathSync(rootDir);
+  } catch {
+    // keep rootDir
+  }
+
   let gitSha = "unknown";
   let appVersion = "unknown";
   try {
-    gitSha = execFileSync("git", ["-C", repoRoot, "rev-parse", "--short=12", "HEAD"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 5_000
-    }).trim();
+    const out = execGit([
+      "-c",
+      `safe.directory=${safeDir}`,
+      "-C",
+      rootDir,
+      "rev-parse",
+      "--short=12",
+      "HEAD"
+    ]).trim();
+    if (GIT_SHA_RE.test(out)) {
+      gitSha = out.slice(0, 12);
+    }
   } catch {
-    // keep unknown
+    // fall back to workflow/caller env SHA below
+  }
+  if (gitSha === "unknown") {
+    const envSha = String(env?.KOUSHI_GIT_SHA ?? env?.GITHUB_SHA ?? "").trim();
+    if (GIT_SHA_RE.test(envSha)) {
+      gitSha = envSha.slice(0, 12);
+    }
   }
   try {
-    const pkg = JSON.parse(readFileSync(join(repoRoot, "apps/desktop/package.json"), "utf8"));
+    const pkg = JSON.parse(readFileSync(join(rootDir, "apps/desktop/package.json"), "utf8"));
     if (typeof pkg?.version === "string") appVersion = pkg.version;
   } catch {
     // keep unknown

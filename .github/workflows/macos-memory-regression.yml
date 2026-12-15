@@ -42,7 +42,7 @@ on:
         default: "15"
         type: string
       active_seconds:
-        description: "Active window duration in seconds before on_completion checkpoint"
+        description: "Observation window duration in seconds before on_completion checkpoint (pure idle for unattended smoke)"
         required: false
         default: "30"
         type: string
@@ -218,8 +218,9 @@ jobs:
 
             # Run the sampler under sudo so launchctl procinfo attributes PPID=1
             # com.apple.WebKit.{WebContent,GPU,Networking} helpers accurately.
-            # Resolve node_bin explicitly because sudo resets PATH via secure_path.
-            sudo "$node_bin" scripts/desktop-macos-memory-regression.mjs \
+            # Resolve node_bin explicitly because sudo resets PATH via secure_path,
+            # and forward GITHUB_SHA through env as a fallback alongside safe.directory.
+            sudo env GITHUB_SHA="${GITHUB_SHA:-}" "$node_bin" scripts/desktop-macos-memory-regression.mjs \
               --run \
               --workload="$WORKLOAD" \
               --pid="$app_pid" \
