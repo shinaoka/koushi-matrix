@@ -708,6 +708,9 @@ and [`scripts/lib/macos-memory-parser.mjs`](../../scripts/lib/macos-memory-parse
 Full metric guide, interactive local recipes, and calibration rules live in
 [macos-memory-regression.md](../qa/macos-memory-regression.md) and
 [macos-memory-baseline-protocol.md](../qa/macos-memory-baseline-protocol.md).
+WebKit graphics attribution (owned-unmapped WebContent surfaces, volatile
+buffer pools, layer census) and its CLI-only probe live in
+[macos-webkit-graphics-attribution.md](../qa/macos-webkit-graphics-attribution.md).
 
 - **Cross-platform unit & synthetic trace gate (runs in PR CI):** tests plateau,
   `#2479` 15-minute cache-clear sawtooth, sustained growth below budget,
