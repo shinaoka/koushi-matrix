@@ -244,6 +244,21 @@ references at `after_scroll` above).
    merged or mis-attributed, or if shared IOSurface bytes or region counts are
    double-counted.
 
+## Sampler fix: macOS 26 `owned unmapped (graphics)`
+
+The baseline sampler (`scripts/desktop-macos-memory-sampler.mjs`) and the
+regression harness both use `scripts/lib/macos-memory-parser.mjs`. On macOS 26
+the WebContent graphics charge appears only as the `vmmap --summary` row
+`owned unmapped (graphics)` (and the `footprint -j` category
+`Owned physical footprint (unmapped) (graphics)`): layer backing stores that
+WebContent owns while the GPU process maps them. The parser did not know that
+row, so a real WebContent capture on this host parsed as `graphics = 0`,
+`non-graphics = 52.9 MiB`, when 43 MiB of it was `owned unmapped (graphics)`.
+Both the row and the category now count as "other graphics"; two parser tests
+in `scripts/desktop-macos-memory-sampler.test.mjs` use the macOS 26 output
+shape. Earlier sampler output on macOS 26 under-reports WebContent graphics
+and over-reports its non-graphics footprint by the same amount.
+
 ## Residual Risks and Unmeasured Scope
 
 - **Single-instance collision on a shared Mac:** `koushi-desktop` enables
@@ -278,3 +293,13 @@ references at `after_scroll` above).
   dirty graphics). Removing or scoping `backdrop-filter` / reducing virtualized
   backing-layer span are prime candidates for a follow-up reduction PR under
   `#2503`.
+- **The #2503 historical figure (1,285 MiB graphics after about 15 h) is not
+  reproduced or explained.** In these short runs the *charged* (non-volatile)
+  graphics returns close to the live-layer size after idle, while the
+  *resident* volatile pool stays at several hundred MiB. A 1.3 GiB figure
+  therefore either counted resident or volatile surfaces (or was read
+  mid-activity), or something kept a large set of surfaces non-volatile for
+  hours (continuously animating layers, media rows, a second web view). With
+  the sampler fix above, a long-session capture that records the
+  `owned unmapped (graphics)` DIRTY vs RESIDENT split is the next measurement;
+  it needs no Instruments.

@@ -60,7 +60,17 @@ const OTHER_GRAPHICS_REGION_TYPES = new Set([
   "opengl glsl",
   "metal",
   "agx",
-  "skylight"
+  "skylight",
+  // macOS 26: graphics memory (IOSurface backing stores) owned by this task but
+  // not mapped into it. WebKit's WebContent charges its layer backing stores
+  // here while the GPU process maps them; without this entry the WebContent
+  // graphics charge was reported as non-graphics (#2504).
+  "owned unmapped (graphics)"
+]);
+
+// `footprint` category names for the same owned-but-unmapped graphics charge.
+const FOOTPRINT_OWNED_UNMAPPED_GRAPHICS_CATEGORIES = new Set([
+  "owned physical footprint (unmapped) (graphics)"
 ]);
 
 const SHARED_SHARING_MODES = new Set(["SHM", "S/A", "ALI"]);
@@ -1166,7 +1176,11 @@ function extractFootprintCategories(categories) {
       const key = String(name).toLowerCase();
       if (key === "iosurface") {
         iosurface += footprintContribution;
-      } else if (OTHER_GRAPHICS_REGION_TYPES.has(key) || key === "iokit") {
+      } else if (
+        OTHER_GRAPHICS_REGION_TYPES.has(key) ||
+        FOOTPRINT_OWNED_UNMAPPED_GRAPHICS_CATEGORIES.has(key) ||
+        key === "iokit"
+      ) {
         otherGraphics += footprintContribution;
       }
     }
