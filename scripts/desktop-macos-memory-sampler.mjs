@@ -1,0 +1,758 @@
+#!/usr/bin/env node
+// Repeatable per-process macOS desktop memory sampler for Koushi (Refs #2503).
+//
+// Observation-only harness:
+// - Samples native host (`koushi-desktop` / `Koushi`) and attributed WebKit
+//   XPC helper processes (`WebContent`, `GPU`, `Networking`) over a fixed
+//   warm-up + idle protocol.
+// - Splits WebContent graphics charge from non-graphics memory and charges
+//   shared IOSurface mappings once only in `overall`.
+// - Never enforces pass/fail thresholds (#2506 owns calibrated gating).
+// - Enforces synthetic/disposable-local-server metadata and private-data-free
+//   aggregate outputs before writing any artifact.
+// - On non-macOS hosts, refuses to fabricate measurements and reports clearly
+//   which macOS-only counters require a real Mac.
+
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  DEFAULT_PROTOCOL,
+  SAMPLER_SCHEMA_VERSION,
+  aggregateSampleProcesses,
+  assertPrivateDataFree,
+  attributeAppProcesses,
+  computeRunSummary,
+  formatBaselineMarkdown,
+  parseFootprintJson,
+  parseHeapSummary,
+  parseLaunchctlProcinfo,
+  parsePsTable,
+  parseVmmapIoSurfaceSharing,
+  parseVmmapSummary
+} from "./lib/macos-memory-parser.mjs";
+
+const ALLOWED_SERVERS = new Set(["tuwunel", "synapse", "dummy"]);
+const ALLOWED_CACHE_CLEAR_STATES = new Set(["enabled", "disabled", "unknown"]);
+const SAFE_TOKEN_RE = /^[A-Za-z0-9._-]+$/;
+const WINDOW_SIZE_RE = /^\d{2,5}x\d{2,5}$/;
+const SUBPROCESS_TIMEOUT_MS = 30_000;
+const SUBPROCESS_MAX_BUFFER = 64 * 1024 * 1024;
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+export function parseCliArgs(argv) {
+  const opts = {
+    help: false,
+    list: false,
+    checkTools: false,
+    json: false,
+    oneShot: false,
+    pid: null,
+    webcontentPids: [],
+    gpuPids: [],
+    networkingPids: [],
+    warmupSeconds: DEFAULT_PROTOCOL.warmup_seconds,
+    idleSeconds: DEFAULT_PROTOCOL.idle_seconds,
+    intervalSeconds: DEFAULT_PROTOCOL.interval_seconds,
+    useFootprint: true,
+    useHeap: true,
+    useVmmapRegions: false,
+    fixture: "synthetic-idle-room",
+    server: "tuwunel",
+    webkitCacheClear: "enabled",
+    windowSize: "1280x820",
+    displayScale: null,
+    outJson: null,
+    outMd: null,
+    renderMd: null,
+    replayJson: null
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    const nextValue = () => {
+      if (i + 1 >= argv.length) throw new Error(`Missing value for ${arg}`);
+      i += 1;
+      return argv[i];
+    };
+    const [flag, eqVal] = arg.includes("=") ? [arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] : [arg, undefined];
+    const val = () => (eqVal !== undefined ? eqVal : nextValue());
+
+    switch (flag) {
+      case "--help":
+      case "-h":
+        opts.help = true;
+        break;
+      case "--list":
+        opts.list = true;
+        break;
+      case "--check-tools":
+        opts.checkTools = true;
+        break;
+      case "--json":
+        opts.json = true;
+        break;
+      case "--one-shot":
+        opts.oneShot = true;
+        break;
+      case "--pid":
+        opts.pid = parsePositiveInt(val(), "--pid");
+        break;
+      case "--webcontent-pid":
+        opts.webcontentPids = parsePidCsv(val(), "--webcontent-pid");
+        break;
+      case "--gpu-pid":
+        opts.gpuPids = parsePidCsv(val(), "--gpu-pid");
+        break;
+      case "--networking-pid":
+        opts.networkingPids = parsePidCsv(val(), "--networking-pid");
+        break;
+      case "--warmup-seconds":
+        opts.warmupSeconds = parseNonNegativeInt(val(), "--warmup-seconds");
+        break;
+      case "--idle-seconds":
+        opts.idleSeconds = parseNonNegativeInt(val(), "--idle-seconds");
+        break;
+      case "--interval-seconds":
+        opts.intervalSeconds = parsePositiveInt(val(), "--interval-seconds");
+        break;
+      case "--no-footprint":
+        opts.useFootprint = false;
+        break;
+      case "--no-heap":
+        opts.useHeap = false;
+        break;
+      case "--vmmap-regions":
+        opts.useVmmapRegions = true;
+        break;
+      case "--fixture": {
+        const fixture = val().trim();
+        if (!SAFE_TOKEN_RE.test(fixture)) {
+          throw new Error(
+            `--fixture must be a synthetic token matching ${SAFE_TOKEN_RE} (got invalid value)`
+          );
+        }
+        opts.fixture = fixture;
+        break;
+      }
+      case "--server": {
+        const server = val().trim().toLowerCase();
+        if (!ALLOWED_SERVERS.has(server)) {
+          throw new Error(
+            `--server must be one of ${[...ALLOWED_SERVERS].join(", ")} (disposable local/dummy servers only)`
+          );
+        }
+        opts.server = server;
+        break;
+      }
+      case "--webkit-cache-clear": {
+        const state = val().trim().toLowerCase();
+        if (!ALLOWED_CACHE_CLEAR_STATES.has(state)) {
+          throw new Error(
+            `--webkit-cache-clear must be one of ${[...ALLOWED_CACHE_CLEAR_STATES].join(", ")}`
+          );
+        }
+        opts.webkitCacheClear = state;
+        break;
+      }
+      case "--window-size": {
+        const size = val().trim();
+        if (!WINDOW_SIZE_RE.test(size)) {
+          throw new Error("--window-size must look like WxH (for example 1280x820)");
+        }
+        opts.windowSize = size;
+        break;
+      }
+      case "--display-scale": {
+        const raw = Number(val());
+        if (!Number.isFinite(raw) || raw <= 0 || raw > 8) {
+          throw new Error("--display-scale must be a positive number (for example 1 or 2)");
+        }
+        opts.displayScale = raw;
+        break;
+      }
+      case "--out-json":
+        opts.outJson = val();
+        break;
+      case "--out-md":
+        opts.outMd = val();
+        break;
+      case "--render-md":
+        opts.renderMd = val();
+        break;
+      case "--replay-json":
+        opts.replayJson = val();
+        break;
+      default:
+        throw new Error(`Unknown option: ${flag}`);
+    }
+  }
+  return opts;
+}
+
+function parsePositiveInt(raw, flag) {
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) {
+    throw new Error(`${flag} must be a positive integer`);
+  }
+  return n;
+}
+
+function parseNonNegativeInt(raw, flag) {
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    throw new Error(`${flag} must be a non-negative integer`);
+  }
+  return n;
+}
+
+function parsePidCsv(raw, flag) {
+  return String(raw)
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => parsePositiveInt(part, flag));
+}
+
+function printUsage() {
+  console.log(`Usage: node scripts/desktop-macos-memory-sampler.mjs [options]
+
+Repeatable macOS per-process memory sampler for Koushi (Refs #2503).
+Observation-only: writes aggregate, private-data-free JSON/Markdown baselines
+without enforcing thresholds.
+
+Modes:
+  --check-tools                 Check OS and macOS sampling tools (exits non-zero off macOS)
+  --one-shot                    Capture one immediate sample (no warm-up/idle slope)
+  --render-md <json-path>       Render prescribed Markdown from an existing aggregate JSON
+  --replay-json <json-path>     Recompute summary from saved aggregate JSON samples
+  --list                        List sampled process roles and metric groups
+  --help                        Show this help text
+
+Targeting & attribution:
+  --pid <pid>                   Native koushi-desktop/Koushi PID (auto-detects single instance)
+  --webcontent-pid <csv>        Override com.apple.WebKit.WebContent PID(s)
+  --gpu-pid <csv>               Override com.apple.WebKit.GPU PID(s)
+  --networking-pid <csv>        Override com.apple.WebKit.Networking PID(s)
+
+Fixed idle protocol (defaults match docs/qa/macos-memory-baseline-protocol.md):
+  --warmup-seconds <sec>        Warm-up duration excluded from slope (default: 300)
+  --idle-seconds <sec>          Hands-off idle window for growth/hour (default: 1800)
+  --interval-seconds <sec>      Sampling cadence in seconds (default: 60)
+
+Tool toggles:
+  --no-footprint                Skip multi-PID \`footprint -j\` pass (use vmmap only)
+  --no-heap                     Skip \`heap -s\` live-heap pass on native process
+  --vmmap-regions               Parse full \`vmmap <pid>\` for IOSurface SM=SHM vs SM=PRV
+
+Metadata & output (synthetic / disposable local server only):
+  --fixture <token>             Synthetic fixture label (default: synthetic-idle-room)
+  --server <tuwunel|synapse|dummy>  Disposable local server kind (default: tuwunel)
+  --webkit-cache-clear <enabled|disabled|unknown>  #2479 15m clear state (default: enabled)
+  --window-size <WxH>           Fixed window dimensions (default: 1280x820)
+  --display-scale <N>           Display backing scale factor (e.g. 1 or 2)
+  --out-json <path>             Write aggregate JSON baseline artifact
+  --out-md <path>               Write prescribed Markdown baseline summary
+  --json                        Emit JSON on stdout`);
+}
+
+function printMetricList() {
+  const items = [
+    "native.footprint_bytes (Physical footprint)",
+    "native.footprint_peak_bytes (Physical footprint peak)",
+    "native.live_heap_bytes (heap -s live allocations)",
+    "native.dirty_plus_swapped_bytes (vmmap total dirty + compressed/swapped)",
+    "native.empty_large_realloc_dirty_plus_swapped_bytes (MALLOC_LARGE (empty) + MALLOC_REALLOC)",
+    "webcontent.footprint_bytes (WebContent total footprint)",
+    "webcontent.graphics_total_bytes (IOSurface + CoreAnimation + IOAccelerator + CG/ImageIO)",
+    "webcontent.iosurface_bytes (IOSurface dirty + compressed)",
+    "webcontent.non_graphics_footprint_bytes (derived: WebContent total - graphics)",
+    "gpu_and_networking.footprint_bytes (GPU + Networking raw combined)",
+    "gpu_and_networking.non_iosurface_footprint_bytes (GPU + Networking excl. IOSurface)",
+    "overall.footprint_bytes (IOSurface charged once only)"
+  ];
+  for (const item of items) console.log(item);
+}
+
+function checkTools() {
+  const isMac = process.platform === "darwin";
+  const toolNames = ["ps", "launchctl", "vmmap", "heap", "footprint", "sw_vers"];
+  const tools = {};
+  for (const name of toolNames) {
+    tools[name] = isMac ? commandAvailable(name) : false;
+  }
+  const required = ["ps", "vmmap"];
+  const missingRequired = required.filter((t) => !tools[t]);
+
+  return {
+    ok: isMac && missingRequired.length === 0,
+    platform: process.platform,
+    arch: process.arch,
+    macos_required: !isMac,
+    tools,
+    missing_required: missingRequired,
+    note: isMac
+      ? missingRequired.length === 0
+        ? "macOS sampling tools available"
+        : `Missing required macOS tool(s): ${missingRequired.join(", ")}`
+      : `Current host is ${process.platform}/${process.arch}; macOS (WKWebView + vmmap/heap/footprint/launchctl) is required for real measurements. No numbers collected.`
+  };
+}
+
+function commandAvailable(name) {
+  try {
+    execFileSync("/usr/bin/which", [name], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 5_000
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeExec(command, args) {
+  try {
+    const stdout = execFileSync(command, args, {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: SUBPROCESS_TIMEOUT_MS,
+      maxBuffer: SUBPROCESS_MAX_BUFFER
+    });
+    return { ok: true, stdout };
+  } catch (err) {
+    return { ok: false, stdout: "", code: err?.status ?? null };
+  }
+}
+
+function readRepoMetadata() {
+  let gitSha = "unknown";
+  let appVersion = "unknown";
+  try {
+    gitSha = execFileSync("git", ["-C", repoRoot, "rev-parse", "--short=12", "HEAD"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 5_000
+    }).trim();
+  } catch {
+    // keep unknown
+  }
+  try {
+    const pkg = JSON.parse(readFileSync(join(repoRoot, "apps/desktop/package.json"), "utf8"));
+    if (typeof pkg?.version === "string") appVersion = pkg.version;
+  } catch {
+    // keep unknown
+  }
+  let osVersion = "unavailable";
+  if (process.platform === "darwin") {
+    const res = safeExec("sw_vers", ["-productVersion"]);
+    if (res.ok && res.stdout.trim()) osVersion = res.stdout.trim();
+  }
+  return { gitSha, appVersion, osVersion };
+}
+
+function discoverProcessesOnMac(opts) {
+  const psRes = safeExec("ps", ["-axo", "pid=,ppid=,comm=,args="]);
+  if (!psRes.ok) {
+    return {
+      ok: false,
+      reason: "ps_failed",
+      native_pid: opts.pid,
+      processes: [],
+      warnings: ["Failed to run ps to inspect running processes."]
+    };
+  }
+  const psRows = parsePsTable(psRes.stdout);
+
+  // Query `launchctl procinfo <pid>` only for WebKit helper candidates so we
+  // never guess another app's helpers.
+  const procinfoByPid = new Map();
+  for (const row of psRows) {
+    const commLower = row.comm.toLowerCase();
+    if (!commLower.includes("com.apple.webkit.")) continue;
+    const infoRes = safeExec("launchctl", ["procinfo", String(row.pid)]);
+    if (infoRes.ok) {
+      procinfoByPid.set(row.pid, parseLaunchctlProcinfo(infoRes.stdout, "chat.koushi.desktop"));
+    }
+  }
+
+  return attributeAppProcesses({
+    nativePid: opts.pid,
+    psRows,
+    procinfoByPid,
+    overrides: {
+      webcontentPids: opts.webcontentPids,
+      gpuPids: opts.gpuPids,
+      networkingPids: opts.networkingPids
+    }
+  });
+}
+
+function sampleFootprintMultiPid(pids) {
+  if (pids.length === 0) {
+    return {
+      source: "footprint_json",
+      status: "unavailable",
+      aggregate_footprint_bytes: null,
+      processes_by_pid: new Map()
+    };
+  }
+  const tempDir = mkdtempSync(join(tmpdir(), "koushi-footprint-"));
+  const outPath = join(tempDir, "footprint.json");
+  try {
+    const args = ["-j", outPath, "--swapped"];
+    for (const pid of pids) args.push("-p", String(pid));
+    const res = safeExec("footprint", args);
+    if (!res.ok) {
+      return {
+        source: "footprint_json",
+        status: "failed",
+        aggregate_footprint_bytes: null,
+        processes_by_pid: new Map()
+      };
+    }
+    const jsonText = readFileSync(outPath, "utf8");
+    return parseFootprintJson(jsonText, pids);
+  } catch {
+    return {
+      source: "footprint_json",
+      status: "failed",
+      aggregate_footprint_bytes: null,
+      processes_by_pid: new Map()
+    };
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+function collectSingleSampleOnMac(opts, elapsedSeconds, phase) {
+  const discovery = discoverProcessesOnMac(opts);
+  if (!discovery.ok) {
+    return {
+      ok: false,
+      reason: discovery.reason,
+      warnings: discovery.warnings
+    };
+  }
+
+  const pids = discovery.processes.map((p) => p.pid);
+  const footprintResult = opts.useFootprint
+    ? sampleFootprintMultiPid(pids)
+    : {
+        source: "footprint_json",
+        status: "unavailable",
+        aggregate_footprint_bytes: null,
+        processes_by_pid: new Map()
+      };
+
+  const processSamples = [];
+  for (const proc of discovery.processes) {
+    const vmRes = safeExec("vmmap", ["--summary", String(proc.pid)]);
+    const vm = vmRes.ok
+      ? parseVmmapSummary(vmRes.stdout)
+      : parseVmmapSummary("");
+
+    let iosurfaceSharing = {
+      status: "unavailable",
+      shared_bytes: null,
+      private_bytes: null,
+      unknown_sharing_bytes: null,
+      shared_region_count: 0,
+      private_region_count: 0
+    };
+    if (opts.useVmmapRegions && (proc.role === "webcontent" || proc.role === "gpu" || proc.role === "native")) {
+      const fullRes = safeExec("vmmap", [String(proc.pid)]);
+      if (fullRes.ok) {
+        iosurfaceSharing = parseVmmapIoSurfaceSharing(fullRes.stdout);
+      }
+    }
+
+    let heap = {
+      source: "heap_s",
+      status: "unavailable",
+      live_heap_bytes: null,
+      live_allocation_count: null
+    };
+    if (opts.useHeap && proc.role === "native") {
+      const heapRes = safeExec("heap", ["-s", String(proc.pid)]);
+      heap = heapRes.ok
+        ? parseHeapSummary(heapRes.stdout)
+        : {
+            source: "heap_s",
+            status: "failed",
+            live_heap_bytes: null,
+            live_allocation_count: null
+          };
+    }
+
+    const fp = footprintResult.processes_by_pid.get(proc.pid) ?? null;
+
+    processSamples.push({
+      role: proc.role,
+      pid: proc.pid,
+      attribution: proc.attribution,
+      vmmap_status: vm.status,
+      heap_status: heap.status,
+      footprint_status: fp ? "available" : footprintResult.status,
+      footprint_bytes: vm.physical_footprint_bytes ?? fp?.footprint_bytes ?? null,
+      footprint_peak_bytes: vm.physical_footprint_peak_bytes ?? fp?.footprint_peak_bytes ?? null,
+      dirty_bytes: vm.dirty_bytes ?? fp?.dirty_bytes ?? null,
+      swapped_bytes: vm.swapped_bytes ?? fp?.swapped_bytes ?? null,
+      dirty_plus_swapped_bytes: vm.dirty_plus_swapped_bytes,
+      live_heap_bytes: heap.live_heap_bytes,
+      live_allocation_count: heap.live_allocation_count,
+      empty_large_realloc_dirty_bytes: vm.empty_large_realloc_dirty_bytes,
+      empty_large_realloc_swapped_bytes: vm.empty_large_realloc_swapped_bytes,
+      empty_large_realloc_dirty_plus_swapped_bytes: vm.empty_large_realloc_dirty_plus_swapped_bytes,
+      all_empty_malloc_dirty_plus_swapped_bytes: vm.all_empty_malloc_dirty_plus_swapped_bytes,
+      iosurface_bytes: vm.iosurface_bytes ?? fp?.iosurface_bytes ?? null,
+      other_graphics_bytes: vm.other_graphics_bytes ?? fp?.other_graphics_bytes ?? null,
+      graphics_total_bytes: vm.graphics_total_bytes ?? fp?.graphics_total_bytes ?? null,
+      non_graphics_footprint_bytes: vm.non_graphics_footprint_bytes,
+      webkit_malloc_bytes: vm.webkit_malloc_bytes,
+      iosurface_sharing: iosurfaceSharing
+    });
+  }
+
+  const aggregate = aggregateSampleProcesses(processSamples, footprintResult);
+  return {
+    ok: true,
+    sample: {
+      timestamp_utc: new Date().toISOString(),
+      elapsed_s: Math.round(elapsedSeconds),
+      phase,
+      warnings: discovery.warnings,
+      aggregate
+    }
+  };
+}
+
+function sleep(ms, abortSignal) {
+  return new Promise((resolvePromise) => {
+    if (abortSignal?.aborted) {
+      resolvePromise();
+      return;
+    }
+    const timer = setTimeout(() => {
+      abortSignal?.removeEventListener("abort", onAbort);
+      resolvePromise();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolvePromise();
+    };
+    abortSignal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function writeArtifactSafely(filePath, content) {
+  const abs = resolve(filePath);
+  mkdirSync(dirname(abs), { recursive: true });
+  writeFileSync(abs, content, "utf8");
+}
+
+function handleRenderOrReplay(opts) {
+  const inputPath = opts.renderMd ?? opts.replayJson;
+  const raw = readFileSync(resolve(inputPath), "utf8");
+  const record = JSON.parse(raw);
+  if (opts.replayJson) {
+    const protocol = record.summary?.protocol ?? {
+      warmup_seconds: opts.warmupSeconds,
+      idle_seconds: opts.idleSeconds,
+      interval_seconds: opts.intervalSeconds
+    };
+    record.summary = computeRunSummary(record.samples ?? [], protocol);
+  }
+  assertPrivateDataFree(record);
+  const md = formatBaselineMarkdown(record);
+  assertPrivateDataFree(md);
+
+  if (opts.outJson) {
+    writeArtifactSafely(opts.outJson, `${JSON.stringify(record, null, 2)}\n`);
+  }
+  if (opts.outMd) {
+    writeArtifactSafely(opts.outMd, md);
+  }
+  if (opts.json) {
+    console.log(JSON.stringify(record, null, 2));
+  } else {
+    process.stdout.write(md);
+  }
+}
+
+async function main() {
+  let opts;
+  try {
+    opts = parseCliArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`desktop-macos-memory-sampler: ${err.message}`);
+    process.exit(1);
+  }
+
+  if (opts.help) {
+    printUsage();
+    process.exit(0);
+  }
+
+  if (opts.list) {
+    printMetricList();
+    process.exit(0);
+  }
+
+  if (opts.renderMd || opts.replayJson) {
+    handleRenderOrReplay(opts);
+    process.exit(0);
+  }
+
+  const toolStatus = checkTools();
+  if (opts.checkTools) {
+    if (opts.json) {
+      console.log(JSON.stringify(toolStatus, null, 2));
+    } else {
+      console.log(toolStatus.note);
+    }
+    process.exit(toolStatus.ok ? 0 : 2);
+  }
+
+  if (process.platform !== "darwin") {
+    const message =
+      `macOS memory sampling cannot run on ${process.platform}/${process.arch}: ` +
+      "WKWebView XPC helpers, vmmap, heap, footprint, and launchctl procinfo require a real macOS host. " +
+      "No measurements were collected or fabricated.";
+    if (opts.json) {
+      console.log(
+        JSON.stringify(
+          {
+            schema_version: SAMPLER_SCHEMA_VERSION,
+            status: "not_macos_no_measurements",
+            platform: process.platform,
+            arch: process.arch,
+            note: message
+          },
+          null,
+          2
+        )
+      );
+    } else {
+      console.error(message);
+    }
+    process.exit(2);
+  }
+
+  if (!toolStatus.ok) {
+    console.error(`desktop-macos-memory-sampler: ${toolStatus.note}`);
+    process.exit(2);
+  }
+
+  const repoMeta = readRepoMetadata();
+  const startedMs = Date.now();
+  const samples = [];
+  const abortController = new AbortController();
+  let interrupted = false;
+
+  const onSignal = () => {
+    interrupted = true;
+    abortController.abort();
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+
+  try {
+    if (opts.oneShot) {
+      const tick = collectSingleSampleOnMac(opts, 0, "single_shot");
+      if (!tick.ok) {
+        console.error(`desktop-macos-memory-sampler: ${tick.warnings.join(" ")}`);
+        process.exit(1);
+      }
+      samples.push(tick.sample);
+    } else {
+      const totalSeconds = opts.warmupSeconds + opts.idleSeconds;
+      const intervalMs = opts.intervalSeconds * 1000;
+      let tickIndex = 0;
+
+      while (!interrupted) {
+        const elapsedS = (Date.now() - startedMs) / 1000;
+        const phase = elapsedS < opts.warmupSeconds ? "warmup" : "idle";
+        const tick = collectSingleSampleOnMac(opts, elapsedS, phase);
+        if (!tick.ok) {
+          console.error(
+            `desktop-macos-memory-sampler: sampling stopped at t=${Math.round(elapsedS)}s (${tick.reason}): ${tick.warnings.join(" ")}`
+          );
+          if (samples.length === 0) process.exit(1);
+          break;
+        }
+        samples.push(tick.sample);
+        if (elapsedS >= totalSeconds) break;
+
+        tickIndex += 1;
+        const nextDueMs = startedMs + tickIndex * intervalMs;
+        const sleepMs = Math.max(0, nextDueMs - Date.now());
+        if (sleepMs > 0) {
+          await sleep(sleepMs, abortController.signal);
+        }
+      }
+    }
+  } finally {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+  }
+
+  const protocol = {
+    warmup_seconds: opts.oneShot ? 0 : opts.warmupSeconds,
+    idle_seconds: opts.oneShot ? 0 : opts.idleSeconds,
+    interval_seconds: opts.intervalSeconds
+  };
+
+  const record = {
+    schema_version: SAMPLER_SCHEMA_VERSION,
+    metadata: {
+      status: interrupted
+        ? "interrupted_partial"
+        : opts.oneShot
+          ? "single_shot"
+          : "completed",
+      captured_utc: new Date().toISOString(),
+      git_sha: repoMeta.gitSha,
+      app_version: repoMeta.appVersion,
+      os: process.platform,
+      arch: process.arch,
+      os_version: repoMeta.osVersion,
+      fixture: opts.fixture,
+      server: opts.server,
+      webkit_memory_cache_clear_15m: opts.webkitCacheClear,
+      window_size: opts.windowSize,
+      display_scale: opts.displayScale
+    },
+    summary: computeRunSummary(samples, protocol),
+    samples
+  };
+
+  assertPrivateDataFree(record);
+  const md = formatBaselineMarkdown(record);
+  assertPrivateDataFree(md);
+
+  if (opts.outJson) {
+    writeArtifactSafely(opts.outJson, `${JSON.stringify(record, null, 2)}\n`);
+  }
+  if (opts.outMd) {
+    writeArtifactSafely(opts.outMd, md);
+  }
+  if (opts.json) {
+    console.log(JSON.stringify(record, null, 2));
+  } else {
+    process.stdout.write(md);
+  }
+}
+
+const invokedDirectly =
+  process.argv[1] !== undefined &&
+  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+
+if (invokedDirectly) {
+  await main();
+}
