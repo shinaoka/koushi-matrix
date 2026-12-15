@@ -17,8 +17,11 @@ to #2505.
   `com.apple.security.get-task-allow` blocks `heap -s` and `vmmap`, causing
   those fields to report `failed` / `unavailable` rather than fabricating zeros).
 - Keep the main window at a fixed logical size (`1280x820` by default) and
-  record the display backing scale factor (`--display-scale=1` or `2`) and
-  whether the #2479 15-minute `WKWebsiteDataTypeMemoryCache` clear is enabled.
+  record the host display backing scale factor (`--display-scale=1` or `2`,
+  matching the actual display) and whether the #2479 15-minute
+  `WKWebsiteDataTypeMemoryCache` clear is enabled (`--webkit-cache-clear=enabled`
+  or `disabled`; omitting the flag records `unknown` rather than asserting an
+  unchecked state).
 
 ## Process attribution
 
@@ -61,6 +64,18 @@ full `vmmap <pid>` when `--vmmap-regions` is enabled) and records:
 | `webcontent` | Derived non-graphics footprint (`max(0, total_footprint - graphics_total)`) and `WebKit Malloc` | Derived from `vmmap --summary` |
 | `gpu`, `networking` | Per-role and combined (`gpu_and_networking`) raw footprint, plus `gpu_and_networking` excluding `IOSurface` | `vmmap --summary` |
 | `overall` | Deduplicated total footprint (**IOSurface charged once only**), raw un-deduplicated sum, and deducted `IOSurface` overlap | `footprint -j` or `vmmap` single-charge rule |
+
+- Fail-closed sampling contract:
+  - If any attributed process lacks a valid footprint measurement on a tick,
+    that role and `overall` are marked `partial` (with the measured/total
+    process count, e.g. `partial 2/3`) or `failed`, with `null` totals rather
+    than dropping the missing process and reporting `available`.
+  - Any unparseable numeric cell in a known `vmmap` or `footprint` column marks
+    that probe `failed` rather than substituting `0`.
+  - A tick where every probe fails is marked `failed`; a run that stops early,
+    is interrupted, has a shorter complete idle window than requested, or ends
+    with zero complete idle samples records `stopped_partial` / `interrupted_partial`
+    / `failed` with a `stop_reason` and exits non-zero.
 
 ### Avoiding IOSurface double counting (measurement vs. assumption)
 
@@ -146,31 +161,107 @@ Committed or shared baseline artifacts contain **aggregates and metadata only**:
 
 ## Running the sampler
 
+### 1. Build a debug (or ad-hoc locally signed) macOS binary
+
+Ensure the vendored Matrix SDK submodule is initialized and build an unsigned
+debug binary (no Apple hardened runtime, so `vmmap` and `heap -s` can attach):
+
+```bash
+git submodule update --init vendor/matrix-rust-sdk
+npm --prefix apps/desktop ci
+npm --prefix apps/desktop run build
+cargo build -p koushi-desktop
+```
+
+This produces `target/debug/koushi-desktop`. (If you instead need an `.app`
+bundle without Developer ID hardened runtime, build an ad-hoc locally signed
+bundle with `npm --prefix apps/desktop run build:dmg`.)
+
+### 2. Start the disposable local Tuwunel server and synthetic fixture
+
+Requires a local `tuwunel` binary on `PATH` (and `ffmpeg` unless `--no-media` is
+passed).
+
+Terminal 1 — start a disposable local Tuwunel server seeded with synthetic
+users, a room, text, and generated media:
+
+```bash
+node scripts/desktop-manual-sandbox.mjs serve
+```
+
+Terminal 2 — register a fresh synthetic user on a throwaway profile and launch
+Koushi signed into the synthetic room:
+
+```bash
+node scripts/desktop-manual-sandbox.mjs launch --binary=target/debug/koushi-desktop
+```
+
+Confirm the window is at its default `1280x820` logical size, wait for initial
+sync and room timeline rendering to settle, and leave the window visible and
+unobscured.
+
+### 3. Check macOS sampling tools and host settings
+
 Check tool availability on macOS:
 
 ```bash
 node scripts/desktop-macos-memory-sampler.mjs --check-tools
 ```
 
-Run the standard fixed idle baseline (5 min warm-up + 30 min idle at 60 s cadence):
+Check your display backing scale factor (`1` for standard/non-Retina, `2` for
+Retina/HiDPI):
 
 ```bash
+system_profiler SPDisplaysDataType | grep -E "Resolution|Retina"
+```
+
+Verify whether the #2479 15-minute WebKit memory cache clear is enabled in the
+build you launched (enabled by default on `main` since `09cf9f656`). Pass
+`--webkit-cache-clear=enabled` or `--webkit-cache-clear=disabled` explicitly
+once checked; omitting the flag records `unknown`.
+
+### 4. Capture the fixed idle baseline to a dedicated capture file
+
+The sampler refuses to overwrite hand-authored Markdown files (such as
+`docs/qa/macos-memory-baseline-main.md`) that do not carry its generated marker.
+Always write generated Markdown to a separate capture file:
+
+```bash
+DISPLAY_SCALE=2 # set to 1 for non-Retina or 2 for Retina/HiDPI
 node scripts/desktop-macos-memory-sampler.mjs \
   --server=tuwunel \
   --fixture=synthetic-idle-room \
+  --webkit-cache-clear=enabled \
   --window-size=1280x820 \
-  --display-scale=2 \
+  --display-scale="$DISPLAY_SCALE" \
   --warmup-seconds=300 \
   --idle-seconds=1800 \
   --interval-seconds=60 \
-  --out-json=/tmp/koushi-macos-baseline.json \
-  --out-md=docs/qa/macos-memory-baseline-main.md
+  --out-json=/tmp/koushi-macos-baseline-main.json \
+  --out-md=docs/qa/macos-memory-baseline-main-capture.md
 ```
 
-Re-render Markdown from a saved aggregate JSON on any OS:
+### 5. Verify completion before committing
+
+Confirm the sampler exited `0`, then verify `metadata.status` and the complete
+idle sample count in the saved JSON before updating
+`docs/qa/macos-memory-baseline-main.md` or committing
+`docs/qa/macos-memory-baseline-main-capture.md`:
+
+```bash
+node -e '
+  const fs = require("node:fs");
+  const r = JSON.parse(fs.readFileSync("/tmp/koushi-macos-baseline-main.json", "utf8"));
+  console.log({ status: r.metadata.status, stop_reason: r.metadata.stop_reason ?? null, counts: r.summary.counts });
+  if (r.metadata.status !== "completed" || r.summary.counts.complete_idle_samples < 31 || r.summary.counts.observed_idle_duration_seconds < 1800) process.exit(1);
+'
+```
+
+Re-render Markdown from a saved aggregate JSON on any OS (into a generated
+capture file, never over a curated doc):
 
 ```bash
 node scripts/desktop-macos-memory-sampler.mjs \
-  --render-md=/tmp/koushi-macos-baseline.json \
-  --out-md=docs/qa/macos-memory-baseline-main.md
+  --render-md=/tmp/koushi-macos-baseline-main.json \
+  --out-md=docs/qa/macos-memory-baseline-main-capture.md
 ```

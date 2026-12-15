@@ -61,21 +61,36 @@ against a disposable local server (`tuwunel` or `synapse`) on `main`
 
 ## Command to populate this record on macOS
 
-After launching a debug/local-signed Koushi build on macOS against a disposable
-local Tuwunel server with a settled synthetic room at `1280x820`:
+Build a debug binary (`cargo build -p koushi-desktop` after `npm --prefix apps/desktop run build`),
+start the disposable local Tuwunel sandbox (`node scripts/desktop-manual-sandbox.mjs serve`),
+launch Koushi into the synthetic room (`node scripts/desktop-manual-sandbox.mjs launch --binary=target/debug/koushi-desktop`),
+and wait for initial sync to settle at `1280x820`. See
+[macos-memory-baseline-protocol.md](macos-memory-baseline-protocol.md) for the full
+end-to-end setup and display-scale / `#2479` cache-clear checks.
+
+Write the generated capture to its own file (the sampler refuses to overwrite
+this curated document so the target-revision line, checklist, and historical
+`#2503` context are preserved):
 
 ```bash
+DISPLAY_SCALE=2 # set to 1 for non-Retina or 2 for Retina/HiDPI
 node scripts/desktop-macos-memory-sampler.mjs \
   --server=tuwunel \
   --fixture=synthetic-idle-room \
+  --webkit-cache-clear=enabled \
   --window-size=1280x820 \
-  --display-scale=2 \
+  --display-scale="$DISPLAY_SCALE" \
   --warmup-seconds=300 \
   --idle-seconds=1800 \
   --interval-seconds=60 \
   --out-json=/tmp/koushi-macos-baseline-main.json \
-  --out-md=docs/qa/macos-memory-baseline-main.md
+  --out-md=docs/qa/macos-memory-baseline-main-capture.md
 ```
+
+Before updating this record or committing the capture, confirm the sampler
+exited `0`, `metadata.status === "completed"`, `summary.counts.complete_idle_samples >= 31`,
+`summary.counts.failed_samples === 0`, `summary.counts.partial_samples === 0`, and
+`summary.counts.observed_idle_duration_seconds >= 1800`.
 
 ## Historical pre-rebaseline context (from #2503, not a current-`main` measurement)
 

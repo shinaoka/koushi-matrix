@@ -7,12 +7,14 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  GENERATED_MD_MARKER,
   MIB,
   SAMPLER_SCHEMA_VERSION,
   aggregateSampleProcesses,
   assertPrivateDataFree,
   attributeAppProcesses,
   computeRunSummary,
+  evaluateRunOutcome,
   formatBaselineMarkdown,
   parseFootprintJson,
   parseHeapSummary,
@@ -22,7 +24,11 @@ import {
   parseVmmapIoSurfaceSharing,
   parseVmmapSummary
 } from "./lib/macos-memory-parser.mjs";
-import { parseCliArgs } from "./desktop-macos-memory-sampler.mjs";
+import {
+  assertSafeMarkdownTarget,
+  parseCliArgs,
+  runSamplingLoop
+} from "./desktop-macos-memory-sampler.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const samplerScript = join(repoRoot, "scripts", "desktop-macos-memory-sampler.mjs");
@@ -614,5 +620,393 @@ test("CLI --help, --list, --render-md, and honest non-macOS refusal", () => {
     assert.equal(oneShotExit, 2);
     const parsedOneShot = JSON.parse(oneShotStdout);
     assert.equal(parsedOneShot.status, "not_macos_no_measurements");
+  }
+});
+
+test("B1: aggregateSampleProcesses fails closed on partial or all-failed ticks", () => {
+  const mkProc = (role, pid, footprintMiB) => ({
+    role,
+    pid,
+    attribution: "launchctl_procinfo",
+    footprint_bytes: footprintMiB === null ? null : footprintMiB * MIB,
+    footprint_peak_bytes: footprintMiB === null ? null : (footprintMiB + 10) * MIB,
+    dirty_bytes: footprintMiB === null ? null : footprintMiB * MIB,
+    swapped_bytes: footprintMiB === null ? null : 0,
+    dirty_plus_swapped_bytes: footprintMiB === null ? null : footprintMiB * MIB,
+    iosurface_bytes: footprintMiB === null ? null : 10 * MIB,
+    other_graphics_bytes: footprintMiB === null ? null : 5 * MIB,
+    graphics_total_bytes: footprintMiB === null ? null : 15 * MIB,
+    non_graphics_footprint_bytes: footprintMiB === null ? null : Math.max(0, footprintMiB - 15) * MIB,
+    webkit_malloc_bytes: footprintMiB === null ? null : 20 * MIB,
+    iosurface_sharing: { status: "unavailable" }
+  });
+
+  // 2 of 3 WebContent helpers measured, 1 exited/blocked -> partial 2/3, never "available"
+  const partialAgg = aggregateSampleProcesses([
+    mkProc("native", 100, 180),
+    mkProc("webcontent", 201, 200),
+    mkProc("webcontent", 202, 150),
+    mkProc("webcontent", 203, null),
+    mkProc("gpu", 301, 100)
+  ]);
+
+  assert.equal(partialAgg.native.status, "available");
+  assert.equal(partialAgg.webcontent.status, "partial");
+  assert.equal(partialAgg.webcontent.status_detail, "partial 2/3");
+  assert.equal(partialAgg.webcontent.measured_process_count, 2);
+  assert.equal(partialAgg.webcontent.process_count, 3);
+  assert.equal(partialAgg.webcontent.footprint_bytes, null);
+  assert.equal(partialAgg.webcontent.iosurface_bytes, null);
+  assert.equal(partialAgg.overall.status, "partial");
+  assert.equal(partialAgg.overall.status_detail, "partial 4/5");
+  assert.equal(partialAgg.overall.footprint_bytes, null);
+  assert.equal(partialAgg.overall.raw_sum_footprint_bytes, null);
+  assert.equal(partialAgg.overall.iosurface_dedup_method, "unavailable");
+  assert.deepEqual(partialAgg.incomplete_roles, ["webcontent: partial 2/3"]);
+
+  // Partial gpu_and_networking (GPU measured, Networking failed) must not drop Networking
+  const partialGpuNet = aggregateSampleProcesses([
+    mkProc("native", 100, 180),
+    mkProc("gpu", 301, 100),
+    mkProc("networking", 401, null)
+  ]);
+  assert.equal(partialGpuNet.gpu_and_networking.status, "partial");
+  assert.equal(partialGpuNet.gpu_and_networking.status_detail, "partial 1/2");
+  assert.equal(partialGpuNet.gpu_and_networking.footprint_bytes, null);
+  assert.equal(partialGpuNet.overall.status, "partial");
+  assert.equal(partialGpuNet.overall.footprint_bytes, null);
+
+  // Every probe failed -> failed 0/2
+  const allFailedAgg = aggregateSampleProcesses([
+    mkProc("native", 100, null),
+    mkProc("webcontent", 201, null)
+  ]);
+  assert.equal(allFailedAgg.status, "failed");
+  assert.equal(allFailedAgg.overall.status, "failed");
+  assert.equal(allFailedAgg.overall.status_detail, "failed 0/2");
+  assert.equal(allFailedAgg.overall.footprint_bytes, null);
+});
+
+test("B2: early stop, short idle window, and partial-only runs mark stopped_partial and exit non-zero", async () => {
+  const mkCompleteSample = (elapsed_s, phase) => ({
+    timestamp_utc: "2026-12-15T00:00:00.000Z",
+    elapsed_s,
+    phase,
+    status: "available",
+    status_detail: "available",
+    warnings: [],
+    aggregate: {
+      status: "available",
+      status_detail: "available",
+      incomplete_roles: [],
+      native: { status: "available", pids: [100], footprint_bytes: 200 * MIB },
+      webcontent: { status: "available", pids: [200], footprint_bytes: 300 * MIB },
+      gpu: { status: "available", pids: [300], footprint_bytes: 100 * MIB },
+      networking: { status: "available", pids: [400], footprint_bytes: 20 * MIB },
+      gpu_and_networking: { status: "available", footprint_bytes: 120 * MIB },
+      overall: {
+        status: "available",
+        footprint_bytes: 540 * MIB,
+        raw_sum_footprint_bytes: 620 * MIB,
+        iosurface_overlap_deducted_bytes: 80 * MIB,
+        iosurface_dedup_method: "vmmap_summary_single_charge_bound"
+      }
+    }
+  });
+
+  // 1. Discovery fails after the first sample -> stopped_partial + reason + non-zero exit
+  let nowMs = 0;
+  let calls = 0;
+  const opts = parseCliArgs([
+    "--warmup-seconds=60",
+    "--idle-seconds=120",
+    "--interval-seconds=60"
+  ]);
+  const stoppedRun = await runSamplingLoop({
+    opts,
+    nowFn: () => nowMs,
+    sleepFn: async (ms) => {
+      nowMs += ms;
+    },
+    collectTick: (elapsedS, phase) => {
+      calls += 1;
+      if (calls === 1) return { ok: true, sample: mkCompleteSample(elapsedS, phase) };
+      return {
+        ok: false,
+        reason: "native_pid_not_running",
+        warnings: ["Requested native PID 100 is not present in ps output."]
+      };
+    }
+  });
+  assert.equal(stoppedRun.stopReason, "native_pid_not_running");
+  assert.equal(stoppedRun.samples.length, 1);
+  const stoppedProtocol = { warmup_seconds: 60, idle_seconds: 120, interval_seconds: 60 };
+  const stoppedSummary = computeRunSummary(stoppedRun.samples, stoppedProtocol);
+  const stoppedOutcome = evaluateRunOutcome({
+    samples: stoppedRun.samples,
+    summary: stoppedSummary,
+    protocol: stoppedProtocol,
+    stopReason: stoppedRun.stopReason
+  });
+  assert.equal(stoppedOutcome.status, "stopped_partial");
+  assert.equal(stoppedOutcome.stop_reason, "native_pid_not_running");
+  assert.equal(stoppedOutcome.exit_code, 1);
+
+  const stoppedMd = formatBaselineMarkdown({
+    schema_version: SAMPLER_SCHEMA_VERSION,
+    metadata: { status: stoppedOutcome.status, stop_reason: stoppedOutcome.stop_reason },
+    summary: stoppedSummary,
+    samples: stoppedRun.samples
+  });
+  assert.match(stoppedMd, /stopped_partial \(reason: `native_pid_not_running`\)/);
+
+  // 2. Idle window shorter than requested (observed 60s < requested 1800s) -> stopped_partial, exit 1
+  const shortIdleSamples = [
+    mkCompleteSample(0, "warmup"),
+    mkCompleteSample(300, "idle"),
+    mkCompleteSample(360, "idle")
+  ];
+  const fullProtocol = { warmup_seconds: 300, idle_seconds: 1800, interval_seconds: 60 };
+  const shortSummary = computeRunSummary(shortIdleSamples, fullProtocol);
+  const shortOutcome = evaluateRunOutcome({
+    samples: shortIdleSamples,
+    summary: shortSummary,
+    protocol: fullProtocol
+  });
+  assert.equal(shortOutcome.status, "stopped_partial");
+  assert.match(shortOutcome.stop_reason, /idle_window_shorter_than_requested/);
+  assert.equal(shortOutcome.exit_code, 1);
+
+  // 3. Partial-only idle samples -> terminates cleanly, zero complete idle samples -> exit 1
+  nowMs = 0;
+  const partialOnlyRun = await runSamplingLoop({
+    opts,
+    nowFn: () => nowMs,
+    sleepFn: async (ms) => {
+      nowMs += ms;
+    },
+    collectTick: (elapsedS, phase) => ({
+      ok: true,
+      sample: {
+        timestamp_utc: "2026-12-15T00:00:00.000Z",
+        elapsed_s: elapsedS,
+        phase,
+        status: "partial",
+        status_detail: "partial 1/2",
+        warnings: [],
+        aggregate: {
+          status: "partial",
+          status_detail: "partial 1/2",
+          incomplete_roles: ["webcontent: partial 0/1"],
+          overall: { status: "partial", footprint_bytes: null, iosurface_dedup_method: "unavailable" }
+        }
+      }
+    })
+  });
+  const partialSummary = computeRunSummary(partialOnlyRun.samples, stoppedProtocol);
+  assert.equal(partialSummary.counts.complete_idle_samples, 0);
+  const partialOutcome = evaluateRunOutcome({
+    samples: partialOnlyRun.samples,
+    summary: partialSummary,
+    protocol: stoppedProtocol
+  });
+  assert.equal(partialOutcome.status, "stopped_partial");
+  assert.equal(partialOutcome.stop_reason, "no_complete_idle_samples");
+  assert.equal(partialOutcome.exit_code, 1);
+
+  // 4. Full protocol run with complete ticks -> completed, exit 0
+  nowMs = 0;
+  const fullRun = await runSamplingLoop({
+    opts,
+    nowFn: () => nowMs,
+    sleepFn: async (ms) => {
+      nowMs += ms;
+    },
+    collectTick: (elapsedS, phase) => ({
+      ok: true,
+      sample: mkCompleteSample(elapsedS, phase)
+    })
+  });
+  const okSummary = computeRunSummary(fullRun.samples, stoppedProtocol);
+  const okOutcome = evaluateRunOutcome({
+    samples: fullRun.samples,
+    summary: okSummary,
+    protocol: stoppedProtocol
+  });
+  assert.equal(okOutcome.status, "completed");
+  assert.equal(okOutcome.stop_reason, null);
+  assert.equal(okOutcome.exit_code, 0);
+  assert.equal(okSummary.counts.complete_idle_samples, 3);
+  assert.equal(okSummary.counts.observed_idle_duration_seconds, 120);
+});
+
+test("B3: unparseable numeric cells and missing size columns fail closed instead of becoming 0", () => {
+  // 1. Unknown unit "40.0X" in vmmap DIRTY column must fail summary, never make IOSurface 0
+  const badUnitClassic = `
+Physical footprint:         719.0M
+Physical footprint (peak):  1.0G
+
+                                VIRTUAL RESIDENT    DIRTY  SWAPPED
+REGION TYPE                      COUNT   VIRTUAL  RESIDENT     DIRTY   SWAPPED
+===========                      =====   =======  ========     =====   =======
+IOSurface                           20    256.0M    128.0M     40.0X     28.0M
+===========                      =====   =======  ========     =====   =======
+TOTAL                               20    256.0M    128.0M     40.0X     28.0M
+`;
+  const parsedBadUnit = parseVmmapSummary(badUnitClassic);
+  assert.equal(parsedBadUnit.status, "failed");
+  assert.equal(parsedBadUnit.iosurface_bytes, null);
+  assert.equal(parsedBadUnit.physical_footprint_bytes, null);
+
+  // 2. Unparseable unit in modern sparse layout
+  const badUnitModern = `
+Physical footprint:         1506.0M
+
+                                VIRTUAL RESIDENT    DIRTY  SWAPPED ALLOCATION      BYTES DIRTY+SWAP          REGION
+REGION TYPE                        SIZE     SIZE     SIZE     SIZE      COUNT  ALLOCATED  FRAG SIZE  % FRAG   COUNT
+===========                     ======= ========    =====  ======= ==========  =========  =========  ======  ======
+IOSurface                       1200.0M  1000.0M    40.0X     0K                                                  48
+===========                     ======= ========    =====  ======= ==========  =========  =========  ======  ======
+TOTAL                           1200.0M  1000.0M    40.0X     0K                                                  48
+`;
+  const parsedBadModern = parseVmmapSummary(badUnitModern);
+  assert.equal(parsedBadModern.status, "failed");
+  assert.equal(parsedBadModern.iosurface_bytes, null);
+
+  // 3. Missing SWAPPED column in table header must leave swapped/iosurface null (never 0)
+  const missingSwappedCol = `
+Physical footprint:         300.0M
+
+REGION TYPE                      COUNT   VIRTUAL  RESIDENT     DIRTY
+===========                      =====   =======  ========     =====
+IOSurface                           10    100.0M     80.0M     80.0M
+===========                      =====   =======  ========     =====
+TOTAL                               10    100.0M     80.0M     80.0M
+`;
+  const parsedMissingCol = parseVmmapSummary(missingSwappedCol);
+  assert.equal(parsedMissingCol.status, "available");
+  assert.equal(parsedMissingCol.dirty_bytes, 80 * MIB);
+  assert.equal(parsedMissingCol.swapped_bytes, null);
+  assert.equal(parsedMissingCol.dirty_plus_swapped_bytes, null);
+  assert.equal(parsedMissingCol.iosurface_bytes, null);
+
+  // 4. Missing DIRTY cell on a row when DIRTY column exists -> fail closed
+  const missingCellRow = `
+Physical footprint:         300.0M
+
+REGION TYPE                      COUNT   VIRTUAL  RESIDENT     DIRTY   SWAPPED
+===========                      =====   =======  ========     =====   =======
+IOSurface                           10    100.0M     80.0M                  0K
+===========                      =====   =======  ========     =====   =======
+TOTAL                               10    100.0M     80.0M     80.0M        0K
+`;
+  const parsedMissingCell = parseVmmapSummary(missingCellRow);
+  assert.equal(parsedMissingCell.status, "failed");
+  assert.equal(parsedMissingCell.iosurface_bytes, null);
+
+  // 5. Unparseable cell in full vmmap IOSurface sharing mode -> fail closed
+  const badSharing = `
+==== Writable regions for process 5100
+IOSurface                    140000000-144000000   [  64.0M  64.0M  40.0X   4.0M] rw-/rw- SM=SHM
+`;
+  const parsedBadSharing = parseVmmapIoSurfaceSharing(badSharing);
+  assert.equal(parsedBadSharing.status, "failed");
+  assert.equal(parsedBadSharing.shared_bytes, null);
+
+  // 6. Unparseable category value in footprint JSON -> fail closed; missing swapped -> null
+  const badFootprintCat = parseFootprintJson(
+    JSON.stringify({
+      footprint: 200 * MIB,
+      processes: [
+        {
+          pid: 4100,
+          footprint: 200 * MIB,
+          categories: { IOSurface: { dirty: "40.0X", swapped: 0 } }
+        }
+      ]
+    }),
+    [4100]
+  );
+  assert.equal(badFootprintCat.status, "failed");
+  assert.equal(badFootprintCat.aggregate_footprint_bytes, null);
+
+  const missingSwappedCat = parseFootprintJson(
+    JSON.stringify({
+      footprint: 200 * MIB,
+      processes: [
+        {
+          pid: 4100,
+          footprint: 200 * MIB,
+          categories: { IOSurface: { dirty: 50 * MIB } }
+        }
+      ]
+    }),
+    [4100]
+  );
+  assert.equal(missingSwappedCat.status, "available");
+  assert.equal(missingSwappedCat.processes_by_pid.get(4100).dirty_bytes, 50 * MIB);
+  assert.equal(missingSwappedCat.processes_by_pid.get(4100).swapped_bytes, null);
+  assert.equal(missingSwappedCat.processes_by_pid.get(4100).iosurface_bytes, null);
+});
+
+test("non-blocking guards: empty footprint JSON, --webkit-cache-clear default, and non-generated Markdown overwrite refusal", () => {
+  // 1. {"total_footprint":0} with no processes must NOT return "available" with 0
+  const emptyFp = parseFootprintJson(JSON.stringify({ total_footprint: 0 }));
+  assert.equal(emptyFp.status, "failed");
+  assert.equal(emptyFp.aggregate_footprint_bytes, null);
+
+  // 2. --webkit-cache-clear defaults to "unknown"
+  const defaults = parseCliArgs([]);
+  assert.equal(defaults.webkitCacheClear, "unknown");
+
+  // 3. Refuse to overwrite a curated non-generated Markdown file; allow overwriting generated ones
+  const dir = mkdtempSync(join(tmpdir(), "koushi-mem-overwrite-test-"));
+  try {
+    const curatedPath = join(dir, "macos-memory-baseline-main.md");
+    const curatedContent = "# Curated Baseline Record\n\nHistorical #2503 context.\n";
+    writeFileSync(curatedPath, curatedContent, "utf8");
+    assert.throws(
+      () => assertSafeMarkdownTarget(curatedPath),
+      /Refusing to overwrite non-generated Markdown file/
+    );
+
+    const fixtureJsonPath = join(dir, "record.json");
+    writeFileSync(
+      fixtureJsonPath,
+      JSON.stringify({
+        schema_version: SAMPLER_SCHEMA_VERSION,
+        metadata: { status: "completed" },
+        summary: computeRunSummary([], { warmup_seconds: 300, idle_seconds: 1800, interval_seconds: 60 }),
+        samples: []
+      }),
+      "utf8"
+    );
+
+    let exitCode = 0;
+    try {
+      execFileSync(
+        process.execPath,
+        [samplerScript, "--render-md", fixtureJsonPath, "--out-md", curatedPath],
+        { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15_000 }
+      );
+    } catch (err) {
+      exitCode = err.status;
+    }
+    assert.equal(exitCode, 1);
+    assert.equal(readFileSync(curatedPath, "utf8"), curatedContent);
+
+    // Overwriting a previously generated file with the marker succeeds
+    const generatedPath = join(dir, "capture.md");
+    writeFileSync(generatedPath, `${GENERATED_MD_MARKER}\n# Old capture\n`, "utf8");
+    assert.doesNotThrow(() => assertSafeMarkdownTarget(generatedPath));
+    execFileSync(
+      process.execPath,
+      [samplerScript, "--render-md", fixtureJsonPath, "--out-md", generatedPath],
+      { encoding: "utf8", timeout: 15_000 }
+    );
+    const updated = readFileSync(generatedPath, "utf8");
+    assert.ok(updated.startsWith(GENERATED_MD_MARKER));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

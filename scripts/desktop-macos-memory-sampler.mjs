@@ -14,19 +14,22 @@
 //   which macOS-only counters require a real Mac.
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
   DEFAULT_PROTOCOL,
+  GENERATED_MD_MARKER,
   SAMPLER_SCHEMA_VERSION,
   aggregateSampleProcesses,
   assertPrivateDataFree,
   attributeAppProcesses,
   computeRunSummary,
+  evaluateRunOutcome,
   formatBaselineMarkdown,
+  isSampleComplete,
   parseFootprintJson,
   parseHeapSummary,
   parseLaunchctlProcinfo,
@@ -63,7 +66,7 @@ export function parseCliArgs(argv) {
     useVmmapRegions: false,
     fixture: "synthetic-idle-room",
     server: "tuwunel",
-    webkitCacheClear: "enabled",
+    webkitCacheClear: "unknown",
     windowSize: "1280x820",
     displayScale: null,
     outJson: null,
@@ -252,7 +255,7 @@ Tool toggles:
 Metadata & output (synthetic / disposable local server only):
   --fixture <token>             Synthetic fixture label (default: synthetic-idle-room)
   --server <tuwunel|synapse|dummy>  Disposable local server kind (default: tuwunel)
-  --webkit-cache-clear <enabled|disabled|unknown>  #2479 15m clear state (default: enabled)
+  --webkit-cache-clear <enabled|disabled|unknown>  #2479 15m clear state (default: unknown)
   --window-size <WxH>           Fixed window dimensions (default: 1280x820)
   --display-scale <N>           Display backing scale factor (e.g. 1 or 2)
   --out-json <path>             Write aggregate JSON baseline artifact
@@ -455,7 +458,7 @@ function collectSingleSampleOnMac(opts, elapsedSeconds, phase) {
     const vmRes = safeExec("vmmap", ["--summary", String(proc.pid)]);
     const vm = vmRes.ok
       ? parseVmmapSummary(vmRes.stdout)
-      : parseVmmapSummary("");
+      : { ...parseVmmapSummary(""), status: "failed" };
 
     let iosurfaceSharing = {
       status: "unavailable",
@@ -543,16 +546,112 @@ function collectSingleSampleOnMac(opts, elapsedSeconds, phase) {
   }
 
   const aggregate = aggregateSampleProcesses(processSamples, footprintResult);
+  const warnings = [...discovery.warnings];
+  if (aggregate.incomplete_roles.length > 0) {
+    warnings.push(
+      `Incomplete tick (${aggregate.status_detail}): ${aggregate.incomplete_roles.join(", ")}`
+    );
+  }
+
+  const sample = {
+    timestamp_utc: new Date().toISOString(),
+    elapsed_s: Math.round(elapsedSeconds),
+    phase,
+    status: aggregate.status,
+    status_detail: aggregate.status_detail,
+    warnings,
+    aggregate
+  };
+
+  if (aggregate.status === "failed") {
+    return {
+      ok: false,
+      reason: "all_probes_failed",
+      warnings: [
+        ...warnings,
+        "No attributed process yielded a complete footprint measurement (check hardened runtime / vmmap permissions)."
+      ],
+      sample
+    };
+  }
+
   return {
     ok: true,
-    sample: {
-      timestamp_utc: new Date().toISOString(),
-      elapsed_s: Math.round(elapsedSeconds),
-      phase,
-      warnings: discovery.warnings,
-      aggregate
-    }
+    sample
   };
+}
+
+export async function runSamplingLoop({
+  opts,
+  collectTick,
+  sleepFn = sleep,
+  nowFn = () => Date.now(),
+  abortSignal = null,
+  isInterrupted = () => false,
+  onStopLog = null
+}) {
+  const startedMs = nowFn();
+  const samples = [];
+  let stopReason = null;
+  let stopWarnings = [];
+
+  if (opts.oneShot) {
+    const tick = collectTick(0, "single_shot");
+    if (tick.sample) samples.push(tick.sample);
+    if (!tick.ok) {
+      stopReason = tick.reason ?? "sampling_failed";
+      stopWarnings = tick.warnings ?? [];
+    }
+    return { samples, stopReason, stopWarnings };
+  }
+
+  const totalSeconds = opts.warmupSeconds + opts.idleSeconds;
+  const intervalMs = opts.intervalSeconds * 1000;
+  let tickIndex = 0;
+  let firstCompleteIdleElapsedS = null;
+
+  while (!isInterrupted()) {
+    const elapsedS = (nowFn() - startedMs) / 1000;
+    const roundedElapsedS = Math.round(elapsedS);
+    const phase = roundedElapsedS < opts.warmupSeconds ? "warmup" : "idle";
+    const tick = collectTick(roundedElapsedS, phase);
+    if (!tick.ok) {
+      if (tick.sample) samples.push(tick.sample);
+      stopReason = tick.reason ?? "sampling_failed";
+      stopWarnings = tick.warnings ?? [];
+      onStopLog?.(roundedElapsedS, tick);
+      break;
+    }
+    samples.push(tick.sample);
+    if (
+      phase === "idle" &&
+      firstCompleteIdleElapsedS === null &&
+      isSampleComplete(tick.sample)
+    ) {
+      firstCompleteIdleElapsedS = tick.sample.elapsed_s;
+    }
+
+    if (roundedElapsedS >= totalSeconds) {
+      if (opts.idleSeconds === 0 || firstCompleteIdleElapsedS === null) {
+        break;
+      }
+      if (
+        tick.sample.elapsed_s - firstCompleteIdleElapsedS >= opts.idleSeconds ||
+        roundedElapsedS >= firstCompleteIdleElapsedS + opts.idleSeconds
+      ) {
+        break;
+      }
+    }
+
+    tickIndex += 1;
+    const nextDueMs = startedMs + tickIndex * intervalMs;
+    const sleepMs = Math.max(0, nextDueMs - nowFn());
+    if (sleepMs > 0) {
+      await sleepFn(sleepMs, abortSignal);
+    }
+  }
+
+  return { samples, stopReason, stopWarnings };
 }
 
 function sleep(ms, abortSignal) {
@@ -579,7 +678,28 @@ function writeArtifactSafely(filePath, content) {
   writeFileSync(abs, content, "utf8");
 }
 
+export function assertSafeMarkdownTarget(filePath) {
+  const abs = resolve(filePath);
+  if (!existsSync(abs)) return;
+  const existing = readFileSync(abs, "utf8");
+  if (!existing.includes(GENERATED_MD_MARKER)) {
+    throw new Error(
+      `Refusing to overwrite non-generated Markdown file (${filePath}). ` +
+        "Write to a separate capture file (for example /tmp/koushi-macos-baseline-main.md or " +
+        "docs/qa/macos-memory-baseline-main-capture.md) so curated sections are preserved."
+    );
+  }
+}
+
+export function writeMarkdownArtifactSafely(filePath, content) {
+  assertSafeMarkdownTarget(filePath);
+  writeArtifactSafely(filePath, content);
+}
+
 function handleRenderOrReplay(opts) {
+  if (opts.outMd) {
+    assertSafeMarkdownTarget(opts.outMd);
+  }
   const inputPath = opts.renderMd ?? opts.replayJson;
   const raw = readFileSync(resolve(inputPath), "utf8");
   const record = JSON.parse(raw);
@@ -599,7 +719,7 @@ function handleRenderOrReplay(opts) {
     writeArtifactSafely(opts.outJson, `${JSON.stringify(record, null, 2)}\n`);
   }
   if (opts.outMd) {
-    writeArtifactSafely(opts.outMd, md);
+    writeMarkdownArtifactSafely(opts.outMd, md);
   }
   if (opts.json) {
     console.log(JSON.stringify(record, null, 2));
@@ -628,7 +748,12 @@ async function main() {
   }
 
   if (opts.renderMd || opts.replayJson) {
-    handleRenderOrReplay(opts);
+    try {
+      handleRenderOrReplay(opts);
+    } catch (err) {
+      console.error(`desktop-macos-memory-sampler: ${err.message}`);
+      process.exit(1);
+    }
     process.exit(0);
   }
 
@@ -672,9 +797,16 @@ async function main() {
     process.exit(2);
   }
 
+  if (opts.outMd) {
+    try {
+      assertSafeMarkdownTarget(opts.outMd);
+    } catch (err) {
+      console.error(`desktop-macos-memory-sampler: ${err.message}`);
+      process.exit(1);
+    }
+  }
+
   const repoMeta = readRepoMetadata();
-  const startedMs = Date.now();
-  const samples = [];
   const abortController = new AbortController();
   let interrupted = false;
 
@@ -685,44 +817,34 @@ async function main() {
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
 
+  let loopResult;
   try {
-    if (opts.oneShot) {
-      const tick = collectSingleSampleOnMac(opts, 0, "single_shot");
-      if (!tick.ok) {
-        console.error(`desktop-macos-memory-sampler: ${tick.warnings.join(" ")}`);
-        process.exit(1);
+    loopResult = await runSamplingLoop({
+      opts,
+      collectTick: (elapsedS, phase) => collectSingleSampleOnMac(opts, elapsedS, phase),
+      sleepFn: sleep,
+      nowFn: () => Date.now(),
+      abortSignal: abortController.signal,
+      isInterrupted: () => interrupted,
+      onStopLog: (elapsedS, tick) => {
+        console.error(
+          `desktop-macos-memory-sampler: sampling stopped at t=${elapsedS}s (${tick.reason}): ${(tick.warnings ?? []).join(" ")}`
+        );
       }
-      samples.push(tick.sample);
-    } else {
-      const totalSeconds = opts.warmupSeconds + opts.idleSeconds;
-      const intervalMs = opts.intervalSeconds * 1000;
-      let tickIndex = 0;
-
-      while (!interrupted) {
-        const elapsedS = (Date.now() - startedMs) / 1000;
-        const phase = elapsedS < opts.warmupSeconds ? "warmup" : "idle";
-        const tick = collectSingleSampleOnMac(opts, elapsedS, phase);
-        if (!tick.ok) {
-          console.error(
-            `desktop-macos-memory-sampler: sampling stopped at t=${Math.round(elapsedS)}s (${tick.reason}): ${tick.warnings.join(" ")}`
-          );
-          if (samples.length === 0) process.exit(1);
-          break;
-        }
-        samples.push(tick.sample);
-        if (elapsedS >= totalSeconds) break;
-
-        tickIndex += 1;
-        const nextDueMs = startedMs + tickIndex * intervalMs;
-        const sleepMs = Math.max(0, nextDueMs - Date.now());
-        if (sleepMs > 0) {
-          await sleep(sleepMs, abortController.signal);
-        }
-      }
-    }
+    });
   } finally {
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
+  }
+
+  const { samples, stopReason, stopWarnings } = loopResult;
+  if (samples.length === 0) {
+    if (stopWarnings.length > 0) {
+      console.error(`desktop-macos-memory-sampler: ${stopWarnings.join(" ")}`);
+    } else if (stopReason) {
+      console.error(`desktop-macos-memory-sampler: sampling failed (${stopReason})`);
+    }
+    process.exit(1);
   }
 
   const protocol = {
@@ -730,15 +852,21 @@ async function main() {
     idle_seconds: opts.oneShot ? 0 : opts.idleSeconds,
     interval_seconds: opts.intervalSeconds
   };
+  const summary = computeRunSummary(samples, protocol);
+  const outcome = evaluateRunOutcome({
+    samples,
+    summary,
+    protocol,
+    oneShot: opts.oneShot,
+    interrupted,
+    stopReason
+  });
 
   const record = {
     schema_version: SAMPLER_SCHEMA_VERSION,
     metadata: {
-      status: interrupted
-        ? "interrupted_partial"
-        : opts.oneShot
-          ? "single_shot"
-          : "completed",
+      status: outcome.status,
+      ...(outcome.stop_reason ? { stop_reason: outcome.stop_reason } : {}),
       captured_utc: new Date().toISOString(),
       git_sha: repoMeta.gitSha,
       app_version: repoMeta.appVersion,
@@ -751,7 +879,7 @@ async function main() {
       window_size: opts.windowSize,
       display_scale: opts.displayScale
     },
-    summary: computeRunSummary(samples, protocol),
+    summary,
     samples
   };
 
@@ -763,12 +891,18 @@ async function main() {
     writeArtifactSafely(opts.outJson, `${JSON.stringify(record, null, 2)}\n`);
   }
   if (opts.outMd) {
-    writeArtifactSafely(opts.outMd, md);
+    writeMarkdownArtifactSafely(opts.outMd, md);
   }
   if (opts.json) {
     console.log(JSON.stringify(record, null, 2));
   } else {
     process.stdout.write(md);
+  }
+  if (outcome.exit_code !== 0) {
+    console.error(
+      `desktop-macos-memory-sampler: run did not complete (${outcome.status}: ${outcome.stop_reason ?? "incomplete"})`
+    );
+    process.exit(outcome.exit_code);
   }
 }
 

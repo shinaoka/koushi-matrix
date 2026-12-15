@@ -6,6 +6,7 @@
 // all parsing, math, and privacy guards are unit-tested cross-platform.
 
 export const SAMPLER_SCHEMA_VERSION = 1;
+export const GENERATED_MD_MARKER = "<!-- generated-by: scripts/desktop-macos-memory-sampler.mjs -->";
 
 export const MIB = 1024 * 1024;
 export const SECONDS_PER_HOUR = 3600;
@@ -346,13 +347,33 @@ export function parseVmmapSummary(text) {
     ? parseMacSizeToBytes(logicalMatch[1])
     : null;
 
+  // Fail closed if a present header footprint line has an unparseable size token.
+  if (
+    (footprintMatch && physical_footprint_bytes === null) ||
+    (peakMatch && physical_footprint_peak_bytes === null) ||
+    (logicalMatch && logical_footprint_bytes === null)
+  ) {
+    return emptyVmmapSummary("failed");
+  }
+
   const lines = text.split(/\r?\n/);
   const dividerIndex = findVmmapDividerLine(lines);
   const regions = [];
   let totalRow = null;
+  let tableParseFailed = false;
+  let hasVirtualCol = false;
+  let hasResidentCol = false;
+  let hasDirtyCol = false;
+  let hasSwappedCol = false;
 
   if (dividerIndex >= 1) {
     const columns = parseVmmapHeaderColumns(lines, dividerIndex);
+    const dataKinds = new Set(columns.slice(1).map((c) => c.kind));
+    hasVirtualCol = dataKinds.has("virtual");
+    hasResidentCol = dataKinds.has("resident");
+    hasDirtyCol = dataKinds.has("dirty");
+    hasSwappedCol = dataKinds.has("swapped");
+
     for (let i = dividerIndex + 1; i < lines.length; i += 1) {
       const line = lines[i];
       if (!line.trim()) {
@@ -362,15 +383,35 @@ export function parseVmmapSummary(text) {
       if (/^\s*===+/.test(line)) continue;
       const parsed = parseVmmapRegionRow(line, columns);
       if (!parsed) continue;
+      if (parsed.parse_failed) {
+        tableParseFailed = true;
+        break;
+      }
       const lowerName = parsed.region_type.toLowerCase();
+      const isSecondaryTotal = lowerName.startsWith("total, minus reserved");
+      const enforceCoreColumns = !isSecondaryTotal || !totalRow;
+      if (
+        enforceCoreColumns &&
+        ((hasVirtualCol && parsed.virtual_bytes === null) ||
+          (hasResidentCol && parsed.resident_bytes === null) ||
+          (hasDirtyCol && parsed.dirty_bytes === null) ||
+          (hasSwappedCol && parsed.swapped_bytes === null))
+      ) {
+        tableParseFailed = true;
+        break;
+      }
       if (lowerName === "total") {
         totalRow = parsed;
-      } else if (lowerName.startsWith("total, minus reserved")) {
+      } else if (isSecondaryTotal) {
         if (!totalRow) totalRow = parsed;
       } else {
         regions.push(parsed);
       }
     }
+  }
+
+  if (tableParseFailed) {
+    return emptyVmmapSummary("failed");
   }
 
   const hasAnyMetric =
@@ -382,6 +423,15 @@ export function parseVmmapSummary(text) {
   if (!hasAnyMetric) {
     return emptyVmmapSummary("failed");
   }
+
+  const hasRegions = regions.length > 0;
+  const canSumDirty = hasRegions && hasDirtyCol && regions.every((r) => r.dirty_bytes !== null);
+  const canSumSwapped = hasRegions && hasSwappedCol && regions.every((r) => r.swapped_bytes !== null);
+  const canSumResident =
+    hasRegions && hasResidentCol && regions.every((r) => r.resident_bytes !== null);
+  const canSumVirtual =
+    hasRegions && hasVirtualCol && regions.every((r) => r.virtual_bytes !== null);
+  const canSumDirtyAndSwapped = canSumDirty && canSumSwapped;
 
   let emptyLargeReallocDirty = 0;
   let emptyLargeReallocSwapped = 0;
@@ -403,62 +453,61 @@ export function parseVmmapSummary(text) {
 
   for (const r of regions) {
     const key = r.region_type.toLowerCase();
-    const dirty = r.dirty_bytes ?? 0;
-    const swapped = r.swapped_bytes ?? 0;
-    sumDirty += dirty;
-    sumSwapped += swapped;
-    sumResident += r.resident_bytes ?? 0;
-    sumVirtual += r.virtual_bytes ?? 0;
+    if (canSumDirty) sumDirty += r.dirty_bytes;
+    if (canSumSwapped) sumSwapped += r.swapped_bytes;
+    if (canSumResident) sumResident += r.resident_bytes;
+    if (canSumVirtual) sumVirtual += r.virtual_bytes;
 
     if (EMPTY_LARGE_AND_REALLOC_REGION_TYPES.has(key)) {
-      emptyLargeReallocDirty += dirty;
-      emptyLargeReallocSwapped += swapped;
+      if (canSumDirty) emptyLargeReallocDirty += r.dirty_bytes;
+      if (canSumSwapped) emptyLargeReallocSwapped += r.swapped_bytes;
       emptyLargeReallocSawRegion = true;
     }
     if (ALL_EMPTY_MALLOC_REGION_TYPES.has(key)) {
-      allEmptyMallocDirty += dirty;
-      allEmptyMallocSwapped += swapped;
+      if (canSumDirty) allEmptyMallocDirty += r.dirty_bytes;
+      if (canSumSwapped) allEmptyMallocSwapped += r.swapped_bytes;
     }
     if (key === "iosurface") {
-      iosurfaceDirty += dirty;
-      iosurfaceSwapped += swapped;
+      if (canSumDirty) iosurfaceDirty += r.dirty_bytes;
+      if (canSumSwapped) iosurfaceSwapped += r.swapped_bytes;
     } else if (OTHER_GRAPHICS_REGION_TYPES.has(key)) {
-      otherGraphicsDirty += dirty;
-      otherGraphicsSwapped += swapped;
+      if (canSumDirty) otherGraphicsDirty += r.dirty_bytes;
+      if (canSumSwapped) otherGraphicsSwapped += r.swapped_bytes;
     } else if (key === "webkit malloc" || key.startsWith("webkit malloc")) {
-      webkitMallocDirty += dirty;
-      webkitMallocSwapped += swapped;
+      if (canSumDirty) webkitMallocDirty += r.dirty_bytes;
+      if (canSumSwapped) webkitMallocSwapped += r.swapped_bytes;
     }
   }
 
   const totalDirtyBytes =
     totalRow?.dirty_bytes !== null && totalRow?.dirty_bytes !== undefined
       ? totalRow.dirty_bytes
-      : regions.length > 0
+      : canSumDirty
         ? sumDirty
         : null;
   const totalSwappedBytes =
     totalRow?.swapped_bytes !== null && totalRow?.swapped_bytes !== undefined
       ? totalRow.swapped_bytes
-      : regions.length > 0
+      : canSumSwapped
         ? sumSwapped
         : null;
   const totalResidentBytes =
     totalRow?.resident_bytes !== null && totalRow?.resident_bytes !== undefined
       ? totalRow.resident_bytes
-      : regions.length > 0
+      : canSumResident
         ? sumResident
         : null;
   const totalVirtualBytes =
     totalRow?.virtual_bytes !== null && totalRow?.virtual_bytes !== undefined
       ? totalRow.virtual_bytes
-      : regions.length > 0
+      : canSumVirtual
         ? sumVirtual
         : null;
 
-  const hasRegionTable = regions.length > 0 || totalRow !== null;
-  const iosurfaceBytes = hasRegionTable ? iosurfaceDirty + iosurfaceSwapped : null;
-  const otherGraphicsBytes = hasRegionTable ? otherGraphicsDirty + otherGraphicsSwapped : null;
+  const iosurfaceBytes = canSumDirtyAndSwapped ? iosurfaceDirty + iosurfaceSwapped : null;
+  const otherGraphicsBytes = canSumDirtyAndSwapped
+    ? otherGraphicsDirty + otherGraphicsSwapped
+    : null;
   const graphicsTotalBytes =
     iosurfaceBytes !== null && otherGraphicsBytes !== null
       ? iosurfaceBytes + otherGraphicsBytes
@@ -482,22 +531,22 @@ export function parseVmmapSummary(text) {
       totalDirtyBytes !== null && totalSwappedBytes !== null
         ? totalDirtyBytes + totalSwappedBytes
         : null,
-    empty_large_realloc_dirty_bytes: hasRegionTable ? emptyLargeReallocDirty : null,
-    empty_large_realloc_swapped_bytes: hasRegionTable ? emptyLargeReallocSwapped : null,
-    empty_large_realloc_dirty_plus_swapped_bytes: hasRegionTable
+    empty_large_realloc_dirty_bytes: canSumDirty ? emptyLargeReallocDirty : null,
+    empty_large_realloc_swapped_bytes: canSumSwapped ? emptyLargeReallocSwapped : null,
+    empty_large_realloc_dirty_plus_swapped_bytes: canSumDirtyAndSwapped
       ? emptyLargeReallocDirty + emptyLargeReallocSwapped
       : null,
     empty_large_realloc_region_present: emptyLargeReallocSawRegion,
-    all_empty_malloc_dirty_plus_swapped_bytes: hasRegionTable
+    all_empty_malloc_dirty_plus_swapped_bytes: canSumDirtyAndSwapped
       ? allEmptyMallocDirty + allEmptyMallocSwapped
       : null,
-    iosurface_dirty_bytes: hasRegionTable ? iosurfaceDirty : null,
-    iosurface_swapped_bytes: hasRegionTable ? iosurfaceSwapped : null,
+    iosurface_dirty_bytes: canSumDirty ? iosurfaceDirty : null,
+    iosurface_swapped_bytes: canSumSwapped ? iosurfaceSwapped : null,
     iosurface_bytes: iosurfaceBytes,
     other_graphics_bytes: otherGraphicsBytes,
     graphics_total_bytes: graphicsTotalBytes,
     non_graphics_footprint_bytes: nonGraphicsFootprintBytes,
-    webkit_malloc_bytes: hasRegionTable ? webkitMallocDirty + webkitMallocSwapped : null,
+    webkit_malloc_bytes: canSumDirtyAndSwapped ? webkitMallocDirty + webkitMallocSwapped : null,
     region_type_count: regions.length
   };
 }
@@ -587,8 +636,6 @@ function classifyVmmapColumn(label, idx) {
 function parseVmmapRegionRow(line, columns) {
   if (columns.length < 2) return null;
   const dataCols = columns.slice(1);
-  // Find all non-whitespace tokens whose end falls inside the numeric column area.
-  const firstNumericStart = Math.max(columns[0].end, dataCols[0].leftBound);
   const tokens = [];
   for (const match of line.matchAll(/\S+/g)) {
     tokens.push({
@@ -599,50 +646,70 @@ function parseVmmapRegionRow(line, columns) {
   }
   if (tokens.length < 2) return null;
 
-  // Map tokens right-to-left (or by closest right-aligned column edge) once
-  // they sit inside the numeric column area.
+  // Assign tokens to data columns strictly by column geometry from right to left.
+  // Never absorb an unparseable token inside a numeric column into the region name.
   const assigned = new Map();
   const labelTokens = [];
-  for (const token of tokens) {
-    const looksNumeric =
-      token.end > firstNumericStart &&
-      (/^(\d+(?:\.\d+)?[BKMGT]?%?|-)$/i.test(token.text) || parseMacSizeToBytes(token.text) !== null);
-    if (!looksNumeric) {
+  let maxColIdx = Infinity;
+  let parseFailed = false;
+
+  for (let i = tokens.length - 1; i >= 0; i -= 1) {
+    const token = tokens[i];
+    if (token.end <= dataCols[0].start) {
       labelTokens.push(token);
       continue;
     }
+
     let bestCol = null;
     let bestDist = Infinity;
     for (const col of dataCols) {
-      if (assigned.has(col.index)) continue;
-      // Right-aligned values align closely with col.end; keep region-name tokens
-      // out of the first numeric column by requiring token.end inside [start-2, end+2].
-      const dist = Math.abs(token.end - col.end);
-      if (token.end >= col.start - 2 && token.end <= col.end + 2 && dist < bestDist) {
-        bestDist = dist;
-        bestCol = col;
+      if (col.index >= maxColIdx || assigned.has(col.index)) continue;
+      if (token.end > col.start && token.end <= col.end + 2) {
+        const dist = Math.abs(token.end - col.end);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestCol = col;
+        }
       }
     }
+
     if (bestCol) {
       assigned.set(bestCol.index, token.text);
-    } else {
+      maxColIdx = bestCol.index;
+    } else if (maxColIdx <= dataCols[0].index) {
+      // Already matched the leftmost numeric column; remaining tokens to the left are label text.
       labelTokens.push(token);
+    } else {
+      // Token lies inside the numeric column area but could not be matched to a valid column.
+      parseFailed = true;
     }
   }
 
+  labelTokens.reverse();
   const region_type = labelTokens.map((t) => t.text).join(" ").trim();
-  if (!region_type || assigned.size === 0) return null;
+  if (!region_type || assigned.size === 0) {
+    return parseFailed ? { parse_failed: true, region_type: region_type || "" } : null;
+  }
 
   const byKind = {};
   for (const col of dataCols) {
     const val = assigned.get(col.index);
-    if (val !== undefined) byKind[col.kind] = val;
+    if (val === undefined) continue;
+    byKind[col.kind] = val;
+    if (!validateVmmapCell(col.kind, val)) {
+      parseFailed = true;
+    }
+  }
+
+  if (parseFailed) {
+    return { parse_failed: true, region_type };
   }
 
   const countRaw = byKind.count;
-  const count = countRaw && /^\d+$/.test(countRaw) ? Number(countRaw) : null;
+  const count = countRaw !== undefined ? Number(countRaw) : null;
 
   return {
+    parse_failed: false,
     region_type,
     count,
     virtual_bytes: byKind.virtual !== undefined ? parseMacSizeToBytes(byKind.virtual) : null,
@@ -650,6 +717,25 @@ function parseVmmapRegionRow(line, columns) {
     dirty_bytes: byKind.dirty !== undefined ? parseMacSizeToBytes(byKind.dirty) : null,
     swapped_bytes: byKind.swapped !== undefined ? parseMacSizeToBytes(byKind.swapped) : null
   };
+}
+
+function validateVmmapCell(kind, raw) {
+  switch (kind) {
+    case "virtual":
+    case "resident":
+    case "dirty":
+    case "swapped":
+    case "bytes_allocated":
+    case "frag_size":
+      return parseMacSizeToBytes(raw) !== null;
+    case "count":
+    case "allocation_count":
+      return /^\d+$/.test(raw);
+    case "frag_pct":
+      return /^\d+(?:\.\d+)?%$/.test(raw);
+    default:
+      return true;
+  }
 }
 
 /**
@@ -679,8 +765,18 @@ export function parseVmmapIoSurfaceSharing(text) {
 
   for (const match of text.matchAll(regionRe)) {
     matchedAny = true;
-    const dirty = parseMacSizeToBytes(match[3]) ?? 0;
-    const swapped = parseMacSizeToBytes(match[4]) ?? 0;
+    const dirty = parseMacSizeToBytes(match[3]);
+    const swapped = parseMacSizeToBytes(match[4]);
+    if (dirty === null || swapped === null) {
+      return {
+        status: "failed",
+        shared_bytes: null,
+        private_bytes: null,
+        unknown_sharing_bytes: null,
+        shared_region_count: 0,
+        private_region_count: 0
+      };
+    }
     const bytes = dirty + swapped;
     const mode = match[5].toUpperCase();
     if (SHARED_SHARING_MODES.has(mode)) {
@@ -803,14 +899,28 @@ export function parseFootprintJson(jsonText, targetPids = null) {
   const targetSet = Array.isArray(targetPids) && targetPids.length > 0 ? new Set(targetPids) : null;
   const processesList = Array.isArray(parsed?.processes) ? parsed.processes : [];
   const processesByPid = new Map();
+  let parseFailed = false;
 
   for (const proc of processesList) {
     const pid = Number(proc?.pid);
     if (!Number.isInteger(pid) || pid <= 0) continue;
     if (targetSet && !targetSet.has(pid)) continue;
-    const footprint = parseMacSizeToBytes(proc.footprint ?? proc.phys_footprint);
-    const peak = parseMacSizeToBytes(proc.footprint_peak ?? proc.phys_footprint_peak ?? proc.peak);
+    const rawFootprint = proc.footprint ?? proc.phys_footprint;
+    const rawPeak = proc.footprint_peak ?? proc.phys_footprint_peak ?? proc.peak;
+    const footprint = parseMacSizeToBytes(rawFootprint);
+    const peak = parseMacSizeToBytes(rawPeak);
+    if (
+      (rawFootprint !== undefined && rawFootprint !== null && footprint === null) ||
+      (rawPeak !== undefined && rawPeak !== null && peak === null)
+    ) {
+      parseFailed = true;
+      continue;
+    }
     const categories = extractFootprintCategories(proc.categories);
+    if (categories.failed) {
+      parseFailed = true;
+      continue;
+    }
     processesByPid.set(pid, {
       pid,
       footprint_bytes: footprint,
@@ -826,15 +936,30 @@ export function parseFootprintJson(jsonText, targetPids = null) {
     });
   }
 
-  const topFootprint = parseMacSizeToBytes(
-    parsed?.footprint ?? parsed?.total_footprint ?? parsed?.summary?.footprint
-  );
-  const status = processesByPid.size > 0 || topFootprint !== null ? "available" : "failed";
+  const rawTopFootprint =
+    parsed?.footprint ?? parsed?.total_footprint ?? parsed?.summary?.footprint;
+  const topFootprint = parseMacSizeToBytes(rawTopFootprint);
+  if (rawTopFootprint !== undefined && rawTopFootprint !== null && topFootprint === null) {
+    parseFailed = true;
+  }
+
+  if (parseFailed || processesByPid.size === 0) {
+    return {
+      source: "footprint_json",
+      status: "failed",
+      aggregate_footprint_bytes: null,
+      processes_by_pid: new Map()
+    };
+  }
+
+  const coversAllTargets = !targetSet || processesByPid.size >= targetSet.size;
+  const allHaveFootprint = [...processesByPid.values()].every((p) => p.footprint_bytes !== null);
+  const status = coversAllTargets && allHaveFootprint ? "available" : "partial";
 
   return {
     source: "footprint_json",
     status,
-    aggregate_footprint_bytes: topFootprint,
+    aggregate_footprint_bytes: status === "available" ? topFootprint : null,
     processes_by_pid: processesByPid
   };
 }
@@ -842,6 +967,7 @@ export function parseFootprintJson(jsonText, targetPids = null) {
 function extractFootprintCategories(categories) {
   if (!categories || typeof categories !== "object") {
     return {
+      failed: false,
       iosurface_bytes: null,
       other_graphics_bytes: null,
       dirty_bytes: null,
@@ -853,6 +979,9 @@ function extractFootprintCategories(categories) {
   let totalDirty = 0;
   let totalSwapped = 0;
   let sawAny = false;
+  let allHaveDirty = true;
+  let allHaveSwapped = true;
+  let allHaveContribution = true;
 
   const entries = Array.isArray(categories)
     ? categories.map((c) => [c?.name ?? "", c])
@@ -861,22 +990,67 @@ function extractFootprintCategories(categories) {
   for (const [name, entry] of entries) {
     if (!entry || typeof entry !== "object") continue;
     sawAny = true;
-    const dirty = parseMacSizeToBytes(entry.dirty) ?? 0;
-    const swapped = parseMacSizeToBytes(entry.swapped ?? entry.compressed) ?? 0;
+
+    const rawDirty = entry.dirty;
+    const rawSwapped = entry.swapped !== undefined ? entry.swapped : entry.compressed;
+    const rawFootprint = entry.footprint;
+
+    const dirty = rawDirty !== undefined && rawDirty !== null ? parseMacSizeToBytes(rawDirty) : null;
+    const swapped =
+      rawSwapped !== undefined && rawSwapped !== null ? parseMacSizeToBytes(rawSwapped) : null;
+    const explicitFootprint =
+      rawFootprint !== undefined && rawFootprint !== null
+        ? parseMacSizeToBytes(rawFootprint)
+        : null;
+
+    // Any present numeric field that fails to parse invalidates the category summary.
+    if (
+      (rawDirty !== undefined && rawDirty !== null && dirty === null) ||
+      (rawSwapped !== undefined && rawSwapped !== null && swapped === null) ||
+      (rawFootprint !== undefined && rawFootprint !== null && explicitFootprint === null)
+    ) {
+      return {
+        failed: true,
+        iosurface_bytes: null,
+        other_graphics_bytes: null,
+        dirty_bytes: null,
+        swapped_bytes: null
+      };
+    }
+
+    if (dirty === null) {
+      allHaveDirty = false;
+    } else {
+      totalDirty += dirty;
+    }
+    if (swapped === null) {
+      allHaveSwapped = false;
+    } else {
+      totalSwapped += swapped;
+    }
+
     const footprintContribution =
-      parseMacSizeToBytes(entry.footprint) ?? dirty + swapped;
-    totalDirty += dirty;
-    totalSwapped += swapped;
-    const key = String(name).toLowerCase();
-    if (key === "iosurface") {
-      iosurface += footprintContribution;
-    } else if (OTHER_GRAPHICS_REGION_TYPES.has(key) || key === "iokit") {
-      otherGraphics += footprintContribution;
+      explicitFootprint !== null
+        ? explicitFootprint
+        : dirty !== null && swapped !== null
+          ? dirty + swapped
+          : null;
+
+    if (footprintContribution === null) {
+      allHaveContribution = false;
+    } else {
+      const key = String(name).toLowerCase();
+      if (key === "iosurface") {
+        iosurface += footprintContribution;
+      } else if (OTHER_GRAPHICS_REGION_TYPES.has(key) || key === "iokit") {
+        otherGraphics += footprintContribution;
+      }
     }
   }
 
   if (!sawAny) {
     return {
+      failed: false,
       iosurface_bytes: null,
       other_graphics_bytes: null,
       dirty_bytes: null,
@@ -884,10 +1058,11 @@ function extractFootprintCategories(categories) {
     };
   }
   return {
-    iosurface_bytes: iosurface,
-    other_graphics_bytes: otherGraphics,
-    dirty_bytes: totalDirty,
-    swapped_bytes: totalSwapped
+    failed: false,
+    iosurface_bytes: allHaveContribution ? iosurface : null,
+    other_graphics_bytes: allHaveContribution ? otherGraphics : null,
+    dirty_bytes: allHaveDirty ? totalDirty : null,
+    swapped_bytes: allHaveSwapped ? totalSwapped : null
   };
 }
 
@@ -916,12 +1091,25 @@ export function aggregateSampleProcesses(processSamples, footprintAggregate = nu
   const gpuAndNetworkingProcs = [...byRole.gpu, ...byRole.networking];
   const gpuAndNetworking = summarizeGpuAndNetworking(gpu, networking, gpuAndNetworkingProcs);
 
-  // IOSurface single-charge overall derivation
-  const measuredProcs = processSamples.filter((p) => p.footprint_bytes !== null);
-  const rawSumFootprint =
-    measuredProcs.length > 0
-      ? measuredProcs.reduce((acc, p) => acc + p.footprint_bytes, 0)
-      : null;
+  // IOSurface single-charge overall derivation.
+  // Fail closed: if ANY attributed process has no footprint, do NOT drop it and
+  // report "available"; mark the tick/overall as "partial" or "failed" with null totals.
+  const totalCount = processSamples.length;
+  const measuredProcs = processSamples.filter(
+    (p) => typeof p.footprint_bytes === "number" && Number.isFinite(p.footprint_bytes)
+  );
+  const measuredCount = measuredProcs.length;
+  const allMeasured = totalCount > 0 && measuredCount === totalCount;
+  const overallStatus = allMeasured ? "available" : measuredCount > 0 ? "partial" : "failed";
+  const overallStatusDetail = allMeasured
+    ? "available"
+    : measuredCount > 0
+      ? `partial ${measuredCount}/${totalCount}`
+      : `failed 0/${totalCount}`;
+
+  const rawSumFootprint = allMeasured
+    ? measuredProcs.reduce((acc, p) => acc + p.footprint_bytes, 0)
+    : null;
 
   let overallFootprintBytes = null;
   let iosurfaceChargedOnceBytes = null;
@@ -933,11 +1121,11 @@ export function aggregateSampleProcesses(processSamples, footprintAggregate = nu
     measuredProcs.every((p) => footprintAggregate.processes_by_pid.has(p.pid));
 
   const hasFootprintMultiPid =
+    allMeasured &&
     footprintAggregate &&
     footprintAggregate.status === "available" &&
     footprintAggregate.aggregate_footprint_bytes !== null &&
-    footprintCoversAllMeasured &&
-    measuredProcs.length > 0;
+    footprintCoversAllMeasured;
 
   if (hasFootprintMultiPid) {
     overallFootprintBytes = footprintAggregate.aggregate_footprint_bytes;
@@ -945,12 +1133,12 @@ export function aggregateSampleProcesses(processSamples, footprintAggregate = nu
     const iosurfacePerProc = measuredProcs
       .map((p) => p.iosurface_bytes)
       .filter((v) => v !== null);
-    if (iosurfacePerProc.length > 0) {
+    if (iosurfacePerProc.length === measuredProcs.length && iosurfacePerProc.length > 0) {
       iosurfaceChargedOnceBytes = Math.max(...iosurfacePerProc);
     }
     iosurfaceOverlapDeductedBytes =
       rawSumFootprint !== null ? Math.max(0, rawSumFootprint - overallFootprintBytes) : null;
-  } else if (measuredProcs.length > 0) {
+  } else if (allMeasured) {
     const allHaveSharingMode = measuredProcs.every(
       (p) => p.iosurface_sharing && p.iosurface_sharing.status === "available"
     );
@@ -982,14 +1170,32 @@ export function aggregateSampleProcesses(processSamples, footprintAggregate = nu
     }
   }
 
+  const incompleteRoles = [];
+  for (const [roleName, bucket] of [
+    ["native", native],
+    ["webcontent", webcontent],
+    ["gpu", gpu],
+    ["networking", networking]
+  ]) {
+    if (bucket.status === "partial" || bucket.status === "failed") {
+      incompleteRoles.push(`${roleName}: ${bucket.status_detail}`);
+    }
+  }
+
   return {
+    status: overallStatus,
+    status_detail: overallStatusDetail,
+    incomplete_roles: incompleteRoles,
     native,
     webcontent,
     gpu,
     networking,
     gpu_and_networking: gpuAndNetworking,
     overall: {
-      process_count: processSamples.length,
+      status: overallStatus,
+      status_detail: overallStatusDetail,
+      process_count: totalCount,
+      measured_process_count: measuredCount,
       footprint_bytes: overallFootprintBytes,
       raw_sum_footprint_bytes: rawSumFootprint,
       iosurface_charged_once_bytes: iosurfaceChargedOnceBytes,
@@ -999,17 +1205,23 @@ export function aggregateSampleProcesses(processSamples, footprintAggregate = nu
   };
 }
 
-function sumOptional(values) {
-  const present = values.filter((v) => typeof v === "number" && Number.isFinite(v));
-  if (present.length === 0) return null;
-  return present.reduce((a, b) => a + b, 0);
+function sumComplete(values) {
+  if (values.length === 0) return null;
+  let total = 0;
+  for (const v of values) {
+    if (typeof v !== "number" || !Number.isFinite(v)) return null;
+    total += v;
+  }
+  return total;
 }
 
 function summarizeRoleBucket(procs, { includeHeap = false, includeGraphicsSplit = false }) {
   if (procs.length === 0) {
     const empty = {
       status: "unavailable",
+      status_detail: "unavailable",
       process_count: 0,
+      measured_process_count: 0,
       pids: [],
       attributions: [],
       footprint_bytes: null,
@@ -1036,18 +1248,32 @@ function summarizeRoleBucket(procs, { includeHeap = false, includeGraphicsSplit 
     return empty;
   }
 
-  const footprint = sumOptional(procs.map((p) => p.footprint_bytes));
-  const peak = sumOptional(procs.map((p) => p.footprint_peak_bytes));
-  const dirty = sumOptional(procs.map((p) => p.dirty_bytes));
-  const swapped = sumOptional(procs.map((p) => p.swapped_bytes));
-  const dirtyPlusSwapped =
-    dirty !== null && swapped !== null
+  const measuredCount = procs.filter(
+    (p) => typeof p.footprint_bytes === "number" && Number.isFinite(p.footprint_bytes)
+  ).length;
+  const isComplete = measuredCount === procs.length;
+  const status = isComplete ? "available" : measuredCount > 0 ? "partial" : "failed";
+  const statusDetail = isComplete
+    ? "available"
+    : measuredCount > 0
+      ? `partial ${measuredCount}/${procs.length}`
+      : `failed 0/${procs.length}`;
+
+  const footprint = isComplete ? sumComplete(procs.map((p) => p.footprint_bytes)) : null;
+  const peak = isComplete ? sumComplete(procs.map((p) => p.footprint_peak_bytes)) : null;
+  const dirty = isComplete ? sumComplete(procs.map((p) => p.dirty_bytes)) : null;
+  const swapped = isComplete ? sumComplete(procs.map((p) => p.swapped_bytes)) : null;
+  const dirtyPlusSwapped = isComplete
+    ? dirty !== null && swapped !== null
       ? dirty + swapped
-      : sumOptional(procs.map((p) => p.dirty_plus_swapped_bytes));
+      : sumComplete(procs.map((p) => p.dirty_plus_swapped_bytes))
+    : null;
 
   const out = {
-    status: footprint !== null ? "available" : "failed",
+    status,
+    status_detail: statusDetail,
     process_count: procs.length,
+    measured_process_count: measuredCount,
     pids: procs.map((p) => p.pid).sort((a, b) => a - b),
     attributions: [...new Set(procs.map((p) => p.attribution))].sort(),
     footprint_bytes: footprint,
@@ -1058,25 +1284,29 @@ function summarizeRoleBucket(procs, { includeHeap = false, includeGraphicsSplit 
   };
 
   if (includeHeap) {
-    out.live_heap_bytes = sumOptional(procs.map((p) => p.live_heap_bytes));
-    out.live_allocation_count = sumOptional(procs.map((p) => p.live_allocation_count));
-    out.empty_large_realloc_dirty_bytes = sumOptional(
-      procs.map((p) => p.empty_large_realloc_dirty_bytes)
-    );
-    out.empty_large_realloc_swapped_bytes = sumOptional(
-      procs.map((p) => p.empty_large_realloc_swapped_bytes)
-    );
-    out.empty_large_realloc_dirty_plus_swapped_bytes = sumOptional(
-      procs.map((p) => p.empty_large_realloc_dirty_plus_swapped_bytes)
-    );
-    out.all_empty_malloc_dirty_plus_swapped_bytes = sumOptional(
-      procs.map((p) => p.all_empty_malloc_dirty_plus_swapped_bytes)
-    );
+    out.live_heap_bytes = isComplete ? sumComplete(procs.map((p) => p.live_heap_bytes)) : null;
+    out.live_allocation_count = isComplete
+      ? sumComplete(procs.map((p) => p.live_allocation_count))
+      : null;
+    out.empty_large_realloc_dirty_bytes = isComplete
+      ? sumComplete(procs.map((p) => p.empty_large_realloc_dirty_bytes))
+      : null;
+    out.empty_large_realloc_swapped_bytes = isComplete
+      ? sumComplete(procs.map((p) => p.empty_large_realloc_swapped_bytes))
+      : null;
+    out.empty_large_realloc_dirty_plus_swapped_bytes = isComplete
+      ? sumComplete(procs.map((p) => p.empty_large_realloc_dirty_plus_swapped_bytes))
+      : null;
+    out.all_empty_malloc_dirty_plus_swapped_bytes = isComplete
+      ? sumComplete(procs.map((p) => p.all_empty_malloc_dirty_plus_swapped_bytes))
+      : null;
   }
 
   if (includeGraphicsSplit) {
-    const iosurface = sumOptional(procs.map((p) => p.iosurface_bytes));
-    const otherGraphics = sumOptional(procs.map((p) => p.other_graphics_bytes));
+    const iosurface = isComplete ? sumComplete(procs.map((p) => p.iosurface_bytes)) : null;
+    const otherGraphics = isComplete
+      ? sumComplete(procs.map((p) => p.other_graphics_bytes))
+      : null;
     const graphicsTotal =
       iosurface !== null && otherGraphics !== null ? iosurface + otherGraphics : null;
     out.iosurface_bytes = iosurface;
@@ -1086,7 +1316,9 @@ function summarizeRoleBucket(procs, { includeHeap = false, includeGraphicsSplit 
       footprint !== null && graphicsTotal !== null
         ? Math.max(0, footprint - graphicsTotal)
         : null;
-    out.webkit_malloc_bytes = sumOptional(procs.map((p) => p.webkit_malloc_bytes));
+    out.webkit_malloc_bytes = isComplete
+      ? sumComplete(procs.map((p) => p.webkit_malloc_bytes))
+      : null;
   }
 
   return out;
@@ -1096,25 +1328,74 @@ function summarizeGpuAndNetworking(gpu, networking, procs) {
   if (procs.length === 0) {
     return {
       status: "unavailable",
+      status_detail: "unavailable",
       process_count: 0,
+      measured_process_count: 0,
       footprint_bytes: null,
       non_iosurface_footprint_bytes: null,
       iosurface_bytes: null
     };
   }
-  const footprint = sumOptional([gpu.footprint_bytes, networking.footprint_bytes]);
-  const iosurface = gpu.iosurface_bytes;
+  const measuredCount = procs.filter(
+    (p) => typeof p.footprint_bytes === "number" && Number.isFinite(p.footprint_bytes)
+  ).length;
+  const isComplete = measuredCount === procs.length;
+  const status = isComplete ? "available" : measuredCount > 0 ? "partial" : "failed";
+  const statusDetail = isComplete
+    ? "available"
+    : measuredCount > 0
+      ? `partial ${measuredCount}/${procs.length}`
+      : `failed 0/${procs.length}`;
+
+  if (!isComplete) {
+    return {
+      status,
+      status_detail: statusDetail,
+      process_count: procs.length,
+      measured_process_count: measuredCount,
+      footprint_bytes: null,
+      non_iosurface_footprint_bytes: null,
+      iosurface_bytes: null
+    };
+  }
+
+  const footprint = sumComplete(procs.map((p) => p.footprint_bytes));
+  const iosurface =
+    gpu.process_count > 0 ? gpu.iosurface_bytes : sumComplete(procs.map((p) => p.iosurface_bytes));
   const nonIosurface =
-    footprint !== null && iosurface !== null
-      ? Math.max(0, footprint - iosurface)
-      : footprint;
+    footprint !== null && iosurface !== null ? Math.max(0, footprint - iosurface) : null;
   return {
-    status: footprint !== null ? "available" : "failed",
+    status,
+    status_detail: statusDetail,
     process_count: procs.length,
+    measured_process_count: measuredCount,
     footprint_bytes: footprint,
     non_iosurface_footprint_bytes: nonIosurface,
     iosurface_bytes: iosurface
   };
+}
+
+function isSampleFailed(sample) {
+  return (
+    sample?.status === "failed" ||
+    sample?.aggregate?.status === "failed" ||
+    sample?.aggregate?.overall?.status === "failed"
+  );
+}
+
+function isSamplePartial(sample) {
+  if (isSampleFailed(sample)) return false;
+  return (
+    sample?.status === "partial" ||
+    sample?.aggregate?.status === "partial" ||
+    sample?.aggregate?.overall?.status === "partial"
+  );
+}
+
+export function isSampleComplete(sample) {
+  if (isSampleFailed(sample) || isSamplePartial(sample)) return false;
+  const overallFootprint = sample?.aggregate?.overall?.footprint_bytes;
+  return typeof overallFootprint === "number" && Number.isFinite(overallFootprint);
 }
 
 /**
@@ -1127,6 +1408,7 @@ export function summarizeMetricSeries(samples, accessor, peakAccessor = null) {
   let osPeakBytes = null;
 
   for (const sample of samples) {
+    if (isSampleFailed(sample)) continue;
     const value = accessor(sample);
     if (typeof value === "number" && Number.isFinite(value)) {
       allPoints.push({ t: sample.elapsed_s, y: value });
@@ -1269,10 +1551,18 @@ function roundTo(num, decimals) {
 export function computeRunSummary(samples, protocol = DEFAULT_PROTOCOL) {
   const warmupSamples = samples.filter((s) => s.phase === "warmup");
   const idleSamples = samples.filter((s) => s.phase === "idle");
+  const completeSamples = samples.filter(isSampleComplete);
+  const completeIdleSamples = idleSamples.filter(isSampleComplete);
+  const partialSamples = samples.filter(isSamplePartial);
+  const failedSamples = samples.filter(isSampleFailed);
 
   const idleDurationSeconds =
-    idleSamples.length >= 2
-      ? Math.max(0, idleSamples[idleSamples.length - 1].elapsed_s - idleSamples[0].elapsed_s)
+    completeIdleSamples.length >= 2
+      ? Math.max(
+          0,
+          completeIdleSamples[completeIdleSamples.length - 1].elapsed_s -
+            completeIdleSamples[0].elapsed_s
+        )
       : 0;
 
   const pidChanges = countPidTurnover(samples);
@@ -1282,6 +1572,9 @@ export function computeRunSummary(samples, protocol = DEFAULT_PROTOCOL) {
         .map((s) => s.aggregate?.overall?.iosurface_dedup_method)
         .filter((m) => m && m !== "unavailable")
     )
+  ];
+  const incompleteRoleDetails = [
+    ...new Set(samples.flatMap((s) => s.aggregate?.incomplete_roles ?? []))
   ];
 
   return {
@@ -1294,8 +1587,13 @@ export function computeRunSummary(samples, protocol = DEFAULT_PROTOCOL) {
       total_samples: samples.length,
       warmup_samples: warmupSamples.length,
       idle_samples: idleSamples.length,
+      complete_samples: completeSamples.length,
+      complete_idle_samples: completeIdleSamples.length,
+      partial_samples: partialSamples.length,
+      failed_samples: failedSamples.length,
       observed_idle_duration_seconds: idleDurationSeconds
     },
+    incomplete_role_details: incompleteRoleDetails,
     iosurface_dedup_methods_observed: dedupMethods,
     pid_changes_by_role: pidChanges,
     metrics: {
@@ -1355,6 +1653,92 @@ export function computeRunSummary(samples, protocol = DEFAULT_PROTOCOL) {
       )
     },
     provisional_reference_targets_informational_only: PROVISIONAL_REFERENCE_TARGETS
+  };
+}
+
+/**
+ * Determine final run status, fail-closed stop reason, and process exit code.
+ * Never marks a truncated, partial-only, or short-idle run as "completed" / exit 0.
+ */
+export function evaluateRunOutcome({
+  samples = [],
+  summary,
+  protocol = DEFAULT_PROTOCOL,
+  oneShot = false,
+  interrupted = false,
+  stopReason = null
+}) {
+  const counts = summary?.counts ?? {};
+  const completeSamples = counts.complete_samples ?? 0;
+  const completeIdleSamples = counts.complete_idle_samples ?? 0;
+  const partialSamples = counts.partial_samples ?? 0;
+  const observedIdle = counts.observed_idle_duration_seconds ?? 0;
+
+  if (interrupted) {
+    return {
+      status: "interrupted_partial",
+      stop_reason: stopReason ?? "interrupted_by_signal",
+      exit_code: 1
+    };
+  }
+
+  if (stopReason) {
+    return {
+      status: samples.length === 0 || completeSamples === 0 ? "failed" : "stopped_partial",
+      stop_reason: stopReason,
+      exit_code: 1
+    };
+  }
+
+  if (oneShot) {
+    if (completeSamples === 0) {
+      return partialSamples > 0
+        ? {
+            status: "stopped_partial",
+            stop_reason: "partial_sample_only",
+            exit_code: 1
+          }
+        : {
+            status: "failed",
+            stop_reason: "no_complete_sample",
+            exit_code: 1
+          };
+    }
+    return {
+      status: "single_shot",
+      stop_reason: null,
+      exit_code: 0
+    };
+  }
+
+  if (completeSamples === 0) {
+    return {
+      status: partialSamples > 0 ? "stopped_partial" : "failed",
+      stop_reason: partialSamples > 0 ? "no_complete_idle_samples" : "no_complete_samples",
+      exit_code: 1
+    };
+  }
+
+  if (completeIdleSamples === 0) {
+    return {
+      status: "stopped_partial",
+      stop_reason: "no_complete_idle_samples",
+      exit_code: 1
+    };
+  }
+
+  if (protocol.idle_seconds > 0 && observedIdle < protocol.idle_seconds) {
+    return {
+      status: "stopped_partial",
+      stop_reason: `idle_window_shorter_than_requested (${observedIdle}s < ${protocol.idle_seconds}s)`,
+      exit_code: 1
+    };
+  }
+
+  return {
+    status: "completed",
+    stop_reason: null,
+    exit_code: 0
   };
 }
 
@@ -1458,18 +1842,30 @@ export function formatBaselineMarkdown(record) {
     ["IOSurface overlap deducted", metrics.overall_iosurface_overlap_deducted, "—"]
   ];
 
+  const statusLine = meta.stop_reason
+    ? `${meta.status ?? "unknown"} (reason: \`${meta.stop_reason}\`)`
+    : `${meta.status ?? "unknown"}`;
+  const completeIdle = summary.counts?.complete_idle_samples ?? summary.counts?.idle_samples ?? 0;
+  const partialCount = summary.counts?.partial_samples ?? 0;
+  const failedCount = summary.counts?.failed_samples ?? 0;
+  const incompleteDetails = summary.incomplete_role_details ?? [];
+
   const lines = [
+    GENERATED_MD_MARKER,
     "# macOS Desktop Memory Baseline Record",
     "",
     `- **Schema version:** ${record.schema_version ?? SAMPLER_SCHEMA_VERSION}`,
-    `- **Status:** ${meta.status ?? "unknown"}`,
+    `- **Status:** ${statusLine}`,
     `- **Revision:** \`${meta.git_sha ?? "unknown"}\` (version \`${meta.app_version ?? "unknown"}\`)`,
     `- **Platform:** \`${meta.os ?? "unknown"}\` / \`${meta.arch ?? "unknown"}\` (macOS \`${meta.os_version ?? "unavailable"}\`)`,
     `- **Fixture / server:** \`${meta.fixture ?? "unknown"}\` / \`${meta.server ?? "unknown"}\``,
     `- **WebKit 15-minute memory cache clear (#2479):** \`${meta.webkit_memory_cache_clear_15m ?? "unknown"}\``,
     `- **Window size / display scale:** \`${meta.window_size ?? "unknown"}\` / \`${meta.display_scale ?? "unavailable"}\``,
     `- **Protocol:** warm-up ${summary.protocol?.warmup_seconds ?? "unavailable"} s, idle ${summary.protocol?.idle_seconds ?? "unavailable"} s, interval ${summary.protocol?.interval_seconds ?? "unavailable"} s`,
-    `- **Observed samples:** total ${summary.counts?.total_samples ?? 0} (warm-up ${summary.counts?.warmup_samples ?? 0}, idle ${summary.counts?.idle_samples ?? 0}), observed idle window ${summary.counts?.observed_idle_duration_seconds ?? 0} s`,
+    `- **Observed samples:** total ${summary.counts?.total_samples ?? 0} (warm-up ${summary.counts?.warmup_samples ?? 0}, idle ${summary.counts?.idle_samples ?? 0}, complete idle ${completeIdle}, partial ${partialCount}, failed ${failedCount}), observed idle window ${summary.counts?.observed_idle_duration_seconds ?? 0} s`,
+    ...(incompleteDetails.length > 0
+      ? [`- **Incomplete role measurements:** ${incompleteDetails.join("; ")}`]
+      : []),
     `- **IOSurface deduplication method(s):** ${(summary.iosurface_dedup_methods_observed ?? []).join(", ") || "unavailable"}`,
     `- **WebKit helper PID changes:** native=${summary.pid_changes_by_role?.native ?? 0}, webcontent=${summary.pid_changes_by_role?.webcontent ?? 0}, gpu=${summary.pid_changes_by_role?.gpu ?? 0}, networking=${summary.pid_changes_by_role?.networking ?? 0}`,
     "",
