@@ -610,9 +610,10 @@ function parseVmmapRegionRow(line, columns) {
     let bestDist = Infinity;
     for (const col of dataCols) {
       if (assigned.has(col.index)) continue;
-      // Right-aligned values align closely with col.end; allow small overhang.
+      // Right-aligned values align closely with col.end; keep region-name tokens
+      // out of the first numeric column by requiring token.end inside [start-2, end+2].
       const dist = Math.abs(token.end - col.end);
-      if (token.end >= col.leftBound && token.start <= col.end + 2 && dist < bestDist) {
+      if (token.end >= col.start - 2 && token.end <= col.end + 2 && dist < bestDist) {
         bestDist = dist;
         bestCol = col;
       }

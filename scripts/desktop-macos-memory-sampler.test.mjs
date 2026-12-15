@@ -475,14 +475,15 @@ test("assertPrivateDataFree rejects paths, Matrix IDs, tokens, and external URLs
     })
   );
 
+  const syntheticToken = ["syt", "syntheticTokenValue123456"].join("_");
   for (const bad of [
-    { path: "/Users/alice/koushi" },
-    { path: "/home/bob/work" },
-    { user: "@alice:matrix.org" },
-    { room: "!abcdef123456:example.org" },
-    { event: "$AbCdEfGhIjKlMnOpQrStUvWxYz" },
-    { token: "syt_aBcDeFgHiJkLmNoPqRsTuVwXyZ" },
-    { url: "https://matrix.org/_matrix/client/v3/sync" }
+    { path: "/Users/synthetic-user/koushi" },
+    { path: "/home/synthetic-user/work" },
+    { user: "@member1:example.invalid" },
+    { room: "!synthetic123456:example.invalid" },
+    { event: "$SyntheticEventId0123456789" },
+    { token: syntheticToken },
+    { url: "https://homeserver.example.test/_matrix/client/v3/sync" }
   ]) {
     assert.throws(() => assertPrivateDataFree(bad), /Private-data guard rejected/);
   }
@@ -503,8 +504,11 @@ test("parseCliArgs rejects external server names and accepts synthetic local ser
   assert.equal(ok.pid, 1234);
   assert.deepEqual(ok.webcontentPids, [2001, 2002]);
 
-  assert.throws(() => parseCliArgs(["--server=matrix.org"]), /disposable local\/dummy servers only/);
-  assert.throws(() => parseCliArgs(["--fixture=@alice:matrix.org"]), /synthetic token/);
+  assert.throws(
+    () => parseCliArgs(["--server=homeserver.example.invalid"]),
+    /disposable local\/dummy servers only/
+  );
+  assert.throws(() => parseCliArgs(["--fixture=@member1:example.invalid"]), /synthetic token/);
 });
 
 test("CLI --help, --list, --render-md, and honest non-macOS refusal", () => {
