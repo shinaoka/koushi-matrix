@@ -75,7 +75,7 @@ full `vmmap <pid>` when `--vmmap-regions` is enabled) and records:
 | `native` | Total dirty + compressed/swapped (`DIRTY + SWAPPED`) | `vmmap --summary` |
 | `native` | Empty large & realloc dirty + compressed/swapped (`MALLOC_LARGE (empty)`, `MALLOC_LARGE_REUSABLE`, `MALLOC_REALLOC`, `MALLOC_REALLOC (empty)`), plus all empty MALLOC regions | `vmmap --summary` |
 | `webcontent` | Total physical footprint and OS peak | `vmmap --summary` |
-| `webcontent` | Graphics charge split into `IOSurface` vs. other graphics (`CoreAnimation`, `IOAccelerator`, `CG backing stores`, `CG raster data`, `CG image`, `CG data`, `CoreGraphics`, `CoreImage`, `CoreUI image data`, `Image IO`/`ImageIO`, `Metal`, `AGX`, `OpenGL GLSL`, `SkyLight`) | `vmmap --summary` |
+| `webcontent` | Graphics charge split into `IOSurface` vs. other graphics (`CoreAnimation`, `IOAccelerator`, `CG backing stores`, `CG raster data`, `CG image`, `CG data`, `CoreGraphics`, `CoreImage`, `CoreUI image data`, `Image IO`/`ImageIO`, `Metal`, `AGX`, `OpenGL GLSL`, `SkyLight`, and macOS 26 `owned unmapped (graphics)` — layer backing stores WebContent owns while the GPU process maps them, see [#2504](macos-webkit-graphics-attribution.md)) | `vmmap --summary` |
 | `webcontent` | Derived non-graphics footprint (`max(0, total_footprint - graphics_total)`) and `WebKit Malloc` | Derived from `vmmap --summary` |
 | `gpu`, `networking` | Per-role and combined (`gpu_and_networking`) raw footprint, plus `gpu_and_networking` excluding `IOSurface` | `vmmap --summary` |
 | `overall` | Deduplicated total footprint (**IOSurface charged once only**), raw un-deduplicated sum, and deducted `IOSurface` overlap | `footprint -j` or `vmmap` single-charge rule |
