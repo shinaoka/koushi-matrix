@@ -26,10 +26,12 @@ import {
   aggregateSampleProcesses,
   assertPrivateDataFree,
   attributeAppProcesses,
+  classifyProcessRole,
   computeRunSummary,
   evaluateRunOutcome,
   formatBaselineMarkdown,
   isSampleComplete,
+  mergeProcessProbeMetrics,
   parseFootprintJson,
   parseHeapSummary,
   parseLaunchctlProcinfo,
@@ -327,9 +329,14 @@ function safeExec(command, args) {
       timeout: SUBPROCESS_TIMEOUT_MS,
       maxBuffer: SUBPROCESS_MAX_BUFFER
     });
-    return { ok: true, stdout };
+    return { ok: true, stdout, stderr: "" };
   } catch (err) {
-    return { ok: false, stdout: "", code: err?.status ?? null };
+    return {
+      ok: false,
+      stdout: "",
+      stderr: typeof err?.stderr === "string" ? err.stderr : "",
+      code: err?.status ?? null
+    };
   }
 }
 
@@ -359,9 +366,13 @@ function readRepoMetadata() {
   return { gitSha, appVersion, osVersion };
 }
 
-function discoverProcessesOnMac(opts) {
-  const psRes = safeExec("ps", ["-axo", "pid=,ppid=,comm=,args="]);
-  if (!psRes.ok) {
+export function discoverProcessesOnMac(opts, execFn = safeExec) {
+  // Run `comm` as the last column (`pid=,ppid=,comm=`) and `args` separately
+  // (`pid=,args=`) with `-ww` so macOS never truncates `comm` to 16 chars or
+  // 80 columns, then join by PID.
+  const psCommRes = execFn("ps", ["-axwwo", "pid=,ppid=,comm="]);
+  const psArgsRes = execFn("ps", ["-axwwo", "pid=,args="]);
+  if (!psCommRes.ok || !psArgsRes.ok) {
     return {
       ok: false,
       reason: "ps_failed",
@@ -370,21 +381,29 @@ function discoverProcessesOnMac(opts) {
       warnings: ["Failed to run ps to inspect running processes."]
     };
   }
-  const psRows = parsePsTable(psRes.stdout);
+  const psRows = parsePsTable(psCommRes.stdout, psArgsRes.stdout);
 
   // Query `launchctl procinfo <pid>` only for WebKit helper candidates so we
   // never guess another app's helpers.
   const procinfoByPid = new Map();
+  let procinfoRootRequired = false;
+  let procinfoFailedCount = 0;
   for (const row of psRows) {
-    const commLower = row.comm.toLowerCase();
-    if (!commLower.includes("com.apple.webkit.")) continue;
-    const infoRes = safeExec("launchctl", ["procinfo", String(row.pid)]);
+    const role = classifyProcessRole(row);
+    if (role !== "webcontent" && role !== "gpu" && role !== "networking") continue;
+    const infoRes = execFn("launchctl", ["procinfo", String(row.pid)]);
     if (infoRes.ok) {
       procinfoByPid.set(row.pid, parseLaunchctlProcinfo(infoRes.stdout, "chat.koushi.desktop"));
+    } else {
+      procinfoFailedCount += 1;
+      if (/requires root privileges/i.test(String(infoRes.stderr ?? ""))) {
+        procinfoRootRequired = true;
+        break;
+      }
     }
   }
 
-  return attributeAppProcesses({
+  const result = attributeAppProcesses({
     nativePid: opts.pid,
     psRows,
     procinfoByPid,
@@ -394,6 +413,16 @@ function discoverProcessesOnMac(opts) {
       networkingPids: opts.networkingPids
     }
   });
+  if (result.ok && procinfoRootRequired) {
+    result.warnings.push(
+      "launchctl procinfo requires root privileges on macOS; run under sudo or pass --webcontent-pid/--gpu-pid/--networking-pid explicitly."
+    );
+  } else if (result.ok && procinfoFailedCount > 0 && procinfoByPid.size === 0) {
+    result.warnings.push(
+      "launchctl procinfo failed for WebKit helper candidates; run under sudo or pass --webcontent-pid/--gpu-pid/--networking-pid explicitly."
+    );
+  }
+  return result;
 }
 
 function sampleFootprintMultiPid(pids) {
@@ -505,52 +534,21 @@ function collectSingleSampleOnMac(opts, elapsedSeconds, phase) {
     }
 
     const fp = footprintResult.processes_by_pid.get(proc.pid) ?? null;
-    const footprintBytes = vm.physical_footprint_bytes ?? fp?.footprint_bytes ?? null;
-    const dirtyBytes = vm.dirty_bytes ?? fp?.dirty_bytes ?? null;
-    const swappedBytes = vm.swapped_bytes ?? fp?.swapped_bytes ?? null;
-    const dirtyPlusSwappedBytes =
-      vm.dirty_plus_swapped_bytes ??
-      (dirtyBytes !== null && swappedBytes !== null ? dirtyBytes + swappedBytes : null);
-    const graphicsTotalBytes = vm.graphics_total_bytes ?? fp?.graphics_total_bytes ?? null;
-    const nonGraphicsFootprintBytes =
-      vm.non_graphics_footprint_bytes ??
-      (footprintBytes !== null && graphicsTotalBytes !== null
-        ? Math.max(0, footprintBytes - graphicsTotalBytes)
-        : null);
-
-    processSamples.push({
-      role: proc.role,
-      pid: proc.pid,
-      attribution: proc.attribution,
-      vmmap_status: vm.status,
-      heap_status: heap.status,
-      footprint_status:
-        fp && typeof fp.footprint_bytes === "number" && Number.isFinite(fp.footprint_bytes)
-          ? "available"
-          : fp
-            ? "failed"
-            : footprintResult.status,
-      footprint_bytes: footprintBytes,
-      footprint_peak_bytes: vm.physical_footprint_peak_bytes ?? fp?.footprint_peak_bytes ?? null,
-      dirty_bytes: dirtyBytes,
-      swapped_bytes: swappedBytes,
-      dirty_plus_swapped_bytes: dirtyPlusSwappedBytes,
-      live_heap_bytes: heap.live_heap_bytes,
-      live_allocation_count: heap.live_allocation_count,
-      empty_large_realloc_dirty_bytes: vm.empty_large_realloc_dirty_bytes,
-      empty_large_realloc_swapped_bytes: vm.empty_large_realloc_swapped_bytes,
-      empty_large_realloc_dirty_plus_swapped_bytes: vm.empty_large_realloc_dirty_plus_swapped_bytes,
-      all_empty_malloc_dirty_plus_swapped_bytes: vm.all_empty_malloc_dirty_plus_swapped_bytes,
-      iosurface_bytes: vm.iosurface_bytes ?? fp?.iosurface_bytes ?? null,
-      other_graphics_bytes: vm.other_graphics_bytes ?? fp?.other_graphics_bytes ?? null,
-      graphics_total_bytes: graphicsTotalBytes,
-      non_graphics_footprint_bytes: nonGraphicsFootprintBytes,
-      webkit_malloc_bytes: vm.webkit_malloc_bytes,
-      iosurface_sharing: iosurfaceSharing
-    });
+    processSamples.push(
+      mergeProcessProbeMetrics({
+        proc,
+        vm,
+        fp,
+        heap,
+        iosurfaceSharing,
+        footprintResultStatus: footprintResult.status
+      })
+    );
   }
 
-  const aggregate = aggregateSampleProcesses(processSamples, footprintResult);
+  const aggregate = aggregateSampleProcesses(processSamples, footprintResult, {
+    requireWebcontent: !opts.oneShot
+  });
   const warnings = [...discovery.warnings];
   if (aggregate.incomplete_roles.length > 0) {
     warnings.push(
@@ -699,6 +697,17 @@ export function assertSafeMarkdownTarget(filePath) {
 export function writeMarkdownArtifactSafely(filePath, content) {
   assertSafeMarkdownTarget(filePath);
   writeArtifactSafely(filePath, content);
+}
+
+/**
+ * Write a live run's Markdown output without overwriting an earlier completed
+ * capture when the current run exits non-zero: completed runs write to `outMd`,
+ * while partial/failed runs write to `${outMd}.partial` instead.
+ */
+export function writeRunMarkdownArtifact(outMd, content, exitCode) {
+  const targetPath = exitCode === 0 ? outMd : `${outMd}.partial`;
+  writeMarkdownArtifactSafely(targetPath, content);
+  return targetPath;
 }
 
 function handleRenderOrReplay(opts) {
@@ -895,8 +904,9 @@ async function main() {
   if (opts.outJson) {
     writeArtifactSafely(opts.outJson, `${JSON.stringify(record, null, 2)}\n`);
   }
+  let writtenMdPath = null;
   if (opts.outMd) {
-    writeMarkdownArtifactSafely(opts.outMd, md);
+    writtenMdPath = writeRunMarkdownArtifact(opts.outMd, md, outcome.exit_code);
   }
   if (opts.json) {
     console.log(JSON.stringify(record, null, 2));
@@ -904,8 +914,12 @@ async function main() {
     process.stdout.write(md);
   }
   if (outcome.exit_code !== 0) {
+    const partialNote =
+      writtenMdPath && opts.outMd && writtenMdPath !== opts.outMd
+        ? `; preserved ${opts.outMd} and wrote partial summary to ${writtenMdPath}`
+        : "";
     console.error(
-      `desktop-macos-memory-sampler: run did not complete (${outcome.status}: ${outcome.stop_reason ?? "incomplete"})`
+      `desktop-macos-memory-sampler: run did not complete (${outcome.status}: ${outcome.stop_reason ?? "incomplete"})${partialNote}`
     );
     process.exit(outcome.exit_code);
   }

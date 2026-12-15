@@ -13,21 +13,27 @@ import {
   aggregateSampleProcesses,
   assertPrivateDataFree,
   attributeAppProcesses,
+  classifyProcessRole,
   computeRunSummary,
   evaluateRunOutcome,
   formatBaselineMarkdown,
+  mergeProcessProbeMetrics,
   parseFootprintJson,
   parseHeapSummary,
   parseLaunchctlProcinfo,
   parseMacSizeToBytes,
+  parsePsArgsTable,
+  parsePsCommTable,
   parsePsTable,
   parseVmmapIoSurfaceSharing,
   parseVmmapSummary
 } from "./lib/macos-memory-parser.mjs";
 import {
   assertSafeMarkdownTarget,
+  discoverProcessesOnMac,
   parseCliArgs,
-  runSamplingLoop
+  runSamplingLoop,
+  writeRunMarkdownArtifact
 } from "./desktop-macos-memory-sampler.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -165,6 +171,8 @@ Process 4100: 512345 nodes malloced for 171008 KB
 });
 
 test("parseFootprintJson extracts multi-PID deduplicated footprint and per-PID peak/categories", () => {
+  // Real macOS `footprint -j` semantics: `swapped` is already counted inside `dirty`
+  // (`swapped <= dirty`, including `dirty === swapped` when fully compressed).
   const jsonText = JSON.stringify({
     footprint: 900 * MIB,
     processes: [
@@ -174,7 +182,7 @@ test("parseFootprintJson extracts multi-PID deduplicated footprint and per-PID p
         footprint_peak: 310 * MIB,
         categories: {
           MALLOC_LARGE: { dirty: 100 * MIB, swapped: 20 * MIB },
-          IOSurface: { dirty: 10 * MIB, swapped: 0 }
+          IOSurface: { dirty: 10 * MIB, swapped: 4 * MIB }
         }
       },
       {
@@ -182,8 +190,8 @@ test("parseFootprintJson extracts multi-PID deduplicated footprint and per-PID p
         footprint: 600 * MIB,
         footprint_peak: 700 * MIB,
         categories: {
-          IOSurface: { dirty: 400 * MIB, swapped: 0 },
-          CoreAnimation: { dirty: 50 * MIB, swapped: 0 }
+          IOSurface: { dirty: 400 * MIB, swapped: 100 * MIB },
+          CoreAnimation: { dirty: 50 * MIB, swapped: 50 * MIB }
         }
       },
       {
@@ -198,8 +206,20 @@ test("parseFootprintJson extracts multi-PID deduplicated footprint and per-PID p
   assert.equal(parsed.aggregate_footprint_bytes, 900 * MIB);
   assert.equal(parsed.processes_by_pid.size, 2);
   assert.equal(parsed.processes_by_pid.has(9999), false);
-  assert.equal(parsed.processes_by_pid.get(4101).iosurface_bytes, 400 * MIB);
-  assert.equal(parsed.processes_by_pid.get(4101).other_graphics_bytes, 50 * MIB);
+
+  const p4100 = parsed.processes_by_pid.get(4100);
+  assert.equal(p4100.dirty_plus_swapped_bytes, 110 * MIB);
+  assert.equal(p4100.swapped_bytes, 24 * MIB);
+  assert.equal(p4100.dirty_bytes, 86 * MIB); // non-compressed dirty = dirty - swapped
+  assert.equal(p4100.iosurface_bytes, 10 * MIB);
+
+  const p4101 = parsed.processes_by_pid.get(4101);
+  assert.equal(p4101.iosurface_bytes, 400 * MIB); // NOT 400 + 100
+  assert.equal(p4101.other_graphics_bytes, 50 * MIB); // NOT 50 + 50 (dirty === swapped)
+  assert.equal(p4101.graphics_total_bytes, 450 * MIB);
+  assert.equal(p4101.dirty_plus_swapped_bytes, 450 * MIB);
+  assert.equal(p4101.swapped_bytes, 150 * MIB);
+  assert.equal(p4101.dirty_bytes, 300 * MIB);
 });
 
 test("attributeAppProcesses links launchd-parented WebKit helpers via procinfo and skips unattributed Safari helpers", () => {
@@ -382,14 +402,15 @@ test("aggregateSampleProcesses avoids double-counting shared IOSurface across We
     status: "available",
     aggregate_footprint_bytes: 790 * MIB,
     processes_by_pid: new Map([
-      [100, { pid: 100 }],
-      [101, { pid: 101 }],
-      [102, { pid: 102 }],
-      [103, { pid: 103 }]
+      [100, { pid: 100, footprint_bytes: 200 * MIB }],
+      [101, { pid: 101, footprint_bytes: 500 * MIB }],
+      [102, { pid: 102, footprint_bytes: 340 * MIB }],
+      [103, { pid: 103, footprint_bytes: 30 * MIB }]
     ])
   });
   assert.equal(fpAgg.overall.iosurface_dedup_method, "footprint_vm_object_dedup");
   assert.equal(fpAgg.overall.footprint_bytes, 790 * MIB);
+  assert.equal(fpAgg.overall.raw_sum_footprint_bytes, 1070 * MIB);
   assert.equal(fpAgg.overall.iosurface_overlap_deducted_bytes, 280 * MIB);
 
   // 4. Partial footprint coverage (e.g. only native PID inspected) must NOT override
@@ -930,6 +951,9 @@ IOSurface                    140000000-144000000   [  64.0M  64.0M  40.0X   4.0M
   assert.equal(badFootprintCat.status, "failed");
   assert.equal(badFootprintCat.aggregate_footprint_bytes, null);
 
+  // Missing `swapped` on a footprint category: `dirty` already includes swapped, so
+  // `dirty_plus_swapped_bytes` and `iosurface_bytes` remain available while
+  // non-compressed `dirty_bytes` (`dirty - swapped`) and `swapped_bytes` stay null.
   const missingSwappedCat = parseFootprintJson(
     JSON.stringify({
       footprint: 200 * MIB,
@@ -944,9 +968,29 @@ IOSurface                    140000000-144000000   [  64.0M  64.0M  40.0X   4.0M
     [4100]
   );
   assert.equal(missingSwappedCat.status, "available");
-  assert.equal(missingSwappedCat.processes_by_pid.get(4100).dirty_bytes, 50 * MIB);
+  assert.equal(missingSwappedCat.processes_by_pid.get(4100).dirty_plus_swapped_bytes, 50 * MIB);
+  assert.equal(missingSwappedCat.processes_by_pid.get(4100).dirty_bytes, null);
   assert.equal(missingSwappedCat.processes_by_pid.get(4100).swapped_bytes, null);
-  assert.equal(missingSwappedCat.processes_by_pid.get(4100).iosurface_bytes, null);
+  assert.equal(missingSwappedCat.processes_by_pid.get(4100).iosurface_bytes, 50 * MIB);
+
+  // Missing `dirty` on a footprint category must leave contribution and dirty null (never 0).
+  const missingDirtyCat = parseFootprintJson(
+    JSON.stringify({
+      footprint: 200 * MIB,
+      processes: [
+        {
+          pid: 4100,
+          footprint: 200 * MIB,
+          categories: { IOSurface: { swapped: 10 * MIB } }
+        }
+      ]
+    }),
+    [4100]
+  );
+  assert.equal(missingDirtyCat.status, "available");
+  assert.equal(missingDirtyCat.processes_by_pid.get(4100).dirty_plus_swapped_bytes, null);
+  assert.equal(missingDirtyCat.processes_by_pid.get(4100).dirty_bytes, null);
+  assert.equal(missingDirtyCat.processes_by_pid.get(4100).iosurface_bytes, null);
 });
 
 test("non-blocking guards: empty footprint JSON, --webkit-cache-clear default, and non-generated Markdown overwrite refusal", () => {
@@ -1065,9 +1109,11 @@ All zones: 10982 nodes (1853456 bytes)
   assert.equal(parseHeapSummary(badHeap).status, "failed");
 
   // Real macOS `footprint -j` uses `"total footprint"` (space) and `auxiliary.phys_footprint_peak`.
+  // Includes the real Safari WebContent shape where `swapped <= dirty` and `"WebKit malloc"` has
+  // `dirty === swapped` (swapped already counted inside dirty).
   const realStyleFp = JSON.stringify({
     unit: "byte",
-    "total footprint": 12_486_336,
+    "total footprint": 358_551_440,
     processes: [
       {
         name: "koushi-desktop",
@@ -1078,15 +1124,416 @@ All zones: 10982 nodes (1853456 bytes)
           phys_footprint_peak: 15_124_472
         },
         categories: {
-          MALLOC_SMALL: { dirty: 3_358_720, swapped: 0 },
+          MALLOC_SMALL: { dirty: 3_358_720, swapped: 1_048_576 },
           IOSurface: { dirty: 1_048_576, swapped: 0 }
+        }
+      },
+      {
+        name: "com.apple.WebKit.WebContent",
+        pid: 4101,
+        footprint: 346_065_104,
+        auxiliary: {
+          phys_footprint: 346_065_104,
+          phys_footprint_peak: 400_000_000
+        },
+        categories: {
+          "WebKit malloc": { dirty: 305_627_136, swapped: 305_627_136 },
+          IOSurface: { dirty: 24_000_000, swapped: 23_500_000 },
+          CoreAnimation: { dirty: 10_000_000, swapped: 9_500_000 },
+          MALLOC_SMALL: { dirty: 6_388_816, swapped: 5_748_160 }
         }
       }
     ]
   });
-  const parsedFp = parseFootprintJson(realStyleFp, [4100]);
+  const parsedFp = parseFootprintJson(realStyleFp, [4100, 4101]);
   assert.equal(parsedFp.status, "available");
-  assert.equal(parsedFp.aggregate_footprint_bytes, 12_486_336);
+  assert.equal(parsedFp.aggregate_footprint_bytes, 358_551_440);
   assert.equal(parsedFp.processes_by_pid.get(4100).footprint_peak_bytes, 15_124_472);
   assert.equal(parsedFp.processes_by_pid.get(4100).iosurface_bytes, 1_048_576);
+  assert.equal(parsedFp.processes_by_pid.get(4100).dirty_plus_swapped_bytes, 4_407_296);
+  assert.equal(parsedFp.processes_by_pid.get(4100).dirty_bytes, 3_358_720);
+
+  const wcFp = parsedFp.processes_by_pid.get(4101);
+  assert.equal(wcFp.dirty_plus_swapped_bytes, 346_015_952);
+  assert.equal(wcFp.swapped_bytes, 344_375_296);
+  assert.equal(wcFp.dirty_bytes, 1_640_656); // non-compressed dirty = dirty - swapped
+  assert.equal(wcFp.iosurface_bytes, 24_000_000); // NOT 24M + 23.5M
+  assert.equal(wcFp.other_graphics_bytes, 10_000_000); // NOT 10M + 9.5M
+  assert.equal(wcFp.graphics_total_bytes, 34_000_000);
+});
+
+test("BLOCKING 1: real macOS ps comm truncation vs split ps -axwwo comm and args join", () => {
+  // 1. Real macOS `ps -axo pid=,ppid=,comm=,args=` output truncates `comm` to 16 chars
+  //    when it is not the last column (e.g. "/Applications/Ko", "/System/Library/").
+  const truncatedCombined = `
+  77200     1 /Applications/Ko /Applications/Koushi.app/Contents/MacOS/koushi-desktop
+   2187  1787 /Applications/Ko /Applications/Koushi.app/Contents/MacOS/koushi-mcp --client-name pi
+  48106 48101 /Users/synthetic /Users/synthetic/.local/bin/tool --note koushi-desktop
+  77201     1 /System/Library/ /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+  77202     1 /System/Volumes/ /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU
+  77203     1 /System/Library/
+`;
+  const truncatedRows = parsePsTable(truncatedCombined);
+  const byTruncPid = new Map(truncatedRows.map((r) => [r.pid, r]));
+  assert.equal(classifyProcessRole(byTruncPid.get(77200)), "native");
+  assert.equal(classifyProcessRole(byTruncPid.get(2187)), null); // koushi-mcp is NOT native
+  assert.equal(classifyProcessRole(byTruncPid.get(48106)), null); // mention in args is NOT native
+  assert.equal(classifyProcessRole(byTruncPid.get(77201)), "webcontent");
+  assert.equal(classifyProcessRole(byTruncPid.get(77202)), "gpu");
+  // Empty args + truncated comm cannot be recovered -> must NOT guess!
+  assert.equal(classifyProcessRole(byTruncPid.get(77203)), null);
+
+  // 2. Real macOS split `ps -axwwo pid=,ppid=,comm=` (comm last -> full path, spaces preserved)
+  //    joined with `ps -axwwo pid=,args=` by PID handles empty helper argv and Cryptexes paths.
+  const psCommOut = `
+  77200     1 /Applications/My Koushi.app/Contents/MacOS/koushi-desktop
+   2187  1787 /Applications/Koushi.app/Contents/MacOS/koushi-mcp
+  77201     1 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.EnhancedSecurity.xpc/Contents/MacOS/com.apple.WebKit.WebContent.EnhancedSecurity
+  77202     1 /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU
+  77203     1 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking
+`;
+  const psArgsOut = `
+  77200 /Applications/My Koushi.app/Contents/MacOS/koushi-desktop --flag
+   2187 /Applications/Koushi.app/Contents/MacOS/koushi-mcp --client-name pi
+  77201
+  77202
+  77203 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking -ClientIdentifier chat.koushi.desktop
+`;
+  assert.equal(parsePsCommTable(psCommOut).length, 5);
+  assert.equal(parsePsArgsTable(psArgsOut).get(77201), "");
+
+  const splitRows = parsePsTable(psCommOut, psArgsOut);
+  const bySplitPid = new Map(splitRows.map((r) => [r.pid, r]));
+  assert.equal(
+    bySplitPid.get(77200).comm,
+    "/Applications/My Koushi.app/Contents/MacOS/koushi-desktop"
+  );
+  assert.equal(classifyProcessRole(bySplitPid.get(77200)), "native");
+  assert.equal(classifyProcessRole(bySplitPid.get(2187)), null);
+  assert.equal(classifyProcessRole(bySplitPid.get(77201)), "webcontent");
+  assert.equal(classifyProcessRole(bySplitPid.get(77202)), "gpu");
+  assert.equal(classifyProcessRole(bySplitPid.get(77203)), "networking");
+  assert.equal(bySplitPid.get(77201).args, "");
+  assert.match(bySplitPid.get(77203).args, /-ClientIdentifier chat\.koushi\.desktop/);
+
+  // 3. discoverProcessesOnMac executes split ps commands and warns cleanly when
+  //    `launchctl procinfo` fails with root-privilege requirement on macOS 26.
+  const calls = [];
+  const discovery = discoverProcessesOnMac(
+    { pid: null, webcontentPids: [], gpuPids: [], networkingPids: [] },
+    (cmd, args) => {
+      calls.push([cmd, args]);
+      if (cmd === "ps" && args.includes("pid=,ppid=,comm=")) {
+        return { ok: true, stdout: psCommOut, stderr: "" };
+      }
+      if (cmd === "ps" && args.includes("pid=,args=")) {
+        return { ok: true, stdout: psArgsOut, stderr: "" };
+      }
+      if (cmd === "launchctl" && args[0] === "procinfo") {
+        return {
+          ok: false,
+          stdout: "",
+          stderr: "This subcommand requires root privileges: procinfo\n",
+          code: 1
+        };
+      }
+      return { ok: false, stdout: "", stderr: "", code: 1 };
+    }
+  );
+  assert.equal(discovery.ok, true);
+  assert.equal(discovery.native_pid, 77200);
+  // Both split `ps` calls were made; `launchctl procinfo` stopped on first root error.
+  assert.deepEqual(calls[0], ["ps", ["-axwwo", "pid=,ppid=,comm="]]);
+  assert.deepEqual(calls[1], ["ps", ["-axwwo", "pid=,args="]]);
+  assert.equal(
+    calls.filter(([cmd]) => cmd === "launchctl").length,
+    1
+  );
+  assert.ok(
+    discovery.warnings.some((w) => w.includes("launchctl procinfo requires root privileges"))
+  );
+  assert.doesNotThrow(() => assertPrivateDataFree(discovery.warnings));
+  // 77203 matched via -ClientIdentifier in joined args; 77201 & 77202 skipped without procinfo.
+  assert.deepEqual(
+    discovery.processes.map((p) => [p.role, p.pid, p.attribution]),
+    [
+      ["native", 77200, "auto_single_match"],
+      ["networking", 77203, "client_identifier_argv"]
+    ]
+  );
+});
+
+test("BLOCKING 2: non-one-shot run with zero attributed WebContent fails closed as stopped_partial exit 1", async () => {
+  const nativeOnlyProc = {
+    role: "native",
+    pid: 77200,
+    attribution: "cli_override",
+    footprint_bytes: 180 * MIB,
+    footprint_peak_bytes: 210 * MIB,
+    dirty_bytes: 150 * MIB,
+    swapped_bytes: 30 * MIB,
+    dirty_plus_swapped_bytes: 180 * MIB,
+    live_heap_bytes: 80 * MIB,
+    live_allocation_count: 10000,
+    empty_large_realloc_dirty_bytes: 0,
+    empty_large_realloc_swapped_bytes: 0,
+    empty_large_realloc_dirty_plus_swapped_bytes: 0,
+    all_empty_malloc_dirty_plus_swapped_bytes: 0,
+    iosurface_bytes: 0,
+    other_graphics_bytes: 0,
+    graphics_total_bytes: 0,
+    non_graphics_footprint_bytes: 180 * MIB,
+    webkit_malloc_bytes: 0,
+    iosurface_sharing: { status: "unavailable" }
+  };
+
+  // Non-one-shot tick (requireWebcontent: true default) -> partial + "webcontent: not attributed"
+  const nonOneShotAgg = aggregateSampleProcesses([nativeOnlyProc], null, {
+    requireWebcontent: true
+  });
+  assert.equal(nonOneShotAgg.status, "partial");
+  assert.equal(nonOneShotAgg.overall.status, "partial");
+  assert.equal(nonOneShotAgg.overall.footprint_bytes, null);
+  assert.equal(nonOneShotAgg.webcontent.status, "unavailable");
+  assert.equal(nonOneShotAgg.webcontent.process_count, 0);
+  assert.deepEqual(nonOneShotAgg.incomplete_roles, ["webcontent: not attributed"]);
+
+  // One-shot tick (requireWebcontent: false) still allows diagnostic native-only output
+  const oneShotAgg = aggregateSampleProcesses([nativeOnlyProc], null, {
+    requireWebcontent: false
+  });
+  assert.equal(oneShotAgg.status, "available");
+  assert.equal(oneShotAgg.overall.status, "available");
+  assert.equal(oneShotAgg.overall.footprint_bytes, 180 * MIB);
+  assert.deepEqual(oneShotAgg.incomplete_roles, []);
+
+  // Full non-one-shot sampling loop with zero attributed WebContent -> stopped_partial, exit 1
+  let nowMs = 0;
+  const opts = parseCliArgs([
+    "--warmup-seconds=60",
+    "--idle-seconds=120",
+    "--interval-seconds=60"
+  ]);
+  const run = await runSamplingLoop({
+    opts,
+    nowFn: () => nowMs,
+    sleepFn: async (ms) => {
+      nowMs += ms;
+    },
+    collectTick: (elapsedS, phase) => ({
+      ok: true,
+      sample: {
+        timestamp_utc: "2026-12-15T00:00:00.000Z",
+        elapsed_s: elapsedS,
+        phase,
+        status: nonOneShotAgg.status,
+        status_detail: nonOneShotAgg.status_detail,
+        warnings: [],
+        aggregate: nonOneShotAgg
+      }
+    })
+  });
+
+  const protocol = { warmup_seconds: 60, idle_seconds: 120, interval_seconds: 60 };
+  const summary = computeRunSummary(run.samples, protocol);
+  assert.equal(summary.counts.complete_samples, 0);
+  assert.equal(summary.counts.complete_idle_samples, 0);
+  assert.equal(summary.counts.partial_samples, run.samples.length);
+  assert.deepEqual(summary.incomplete_role_details, ["webcontent: not attributed"]);
+
+  const outcome = evaluateRunOutcome({
+    samples: run.samples,
+    summary,
+    protocol,
+    oneShot: false
+  });
+  assert.equal(outcome.status, "stopped_partial");
+  assert.equal(outcome.stop_reason, "webcontent_not_attributed");
+  assert.equal(outcome.exit_code, 1);
+
+  // Even a replayed non-one-shot JSON whose tick falsely claimed overall "available"
+  // with webcontent process_count 0 fails closed in computeRunSummary/evaluateRunOutcome.
+  const legacySamples = [
+    {
+      timestamp_utc: "2026-12-15T00:00:00.000Z",
+      elapsed_s: 60,
+      phase: "idle",
+      status: "available",
+      aggregate: {
+        status: "available",
+        incomplete_roles: [],
+        native: { status: "available", process_count: 1, pids: [77200], footprint_bytes: 180 * MIB },
+        webcontent: { status: "unavailable", process_count: 0, pids: [], footprint_bytes: null },
+        overall: { status: "available", footprint_bytes: 180 * MIB }
+      }
+    },
+    {
+      timestamp_utc: "2026-12-15T00:02:00.000Z",
+      elapsed_s: 180,
+      phase: "idle",
+      status: "available",
+      aggregate: {
+        status: "available",
+        incomplete_roles: [],
+        native: { status: "available", process_count: 1, pids: [77200], footprint_bytes: 180 * MIB },
+        webcontent: { status: "unavailable", process_count: 0, pids: [], footprint_bytes: null },
+        overall: { status: "available", footprint_bytes: 180 * MIB }
+      }
+    }
+  ];
+  const legacySummary = computeRunSummary(legacySamples, protocol);
+  assert.equal(legacySummary.counts.complete_idle_samples, 0);
+  assert.equal(legacySummary.counts.partial_samples, 2);
+  const legacyOutcome = evaluateRunOutcome({
+    samples: legacySamples,
+    summary: legacySummary,
+    protocol,
+    oneShot: false
+  });
+  assert.equal(legacyOutcome.status, "stopped_partial");
+  assert.equal(legacyOutcome.stop_reason, "webcontent_not_attributed");
+  assert.equal(legacyOutcome.exit_code, 1);
+});
+
+test("BLOCKING 3: vmmap-failed fallback to footprint -j does not double-count swapped inside dirty", () => {
+  const realSafariFp = parseFootprintJson(
+    JSON.stringify({
+      unit: "byte",
+      "total footprint": 546_065_104,
+      processes: [
+        {
+          name: "koushi-desktop",
+          pid: 77200,
+          footprint: 200_000_000,
+          categories: {
+            MALLOC_LARGE: { dirty: 180_000_000, swapped: 80_000_000 },
+            MALLOC_SMALL: { dirty: 20_000_000, swapped: 20_000_000 }
+          }
+        },
+        {
+          name: "com.apple.WebKit.WebContent",
+          pid: 77201,
+          footprint: 346_065_104,
+          categories: {
+            "WebKit malloc": { dirty: 305_627_136, swapped: 305_627_136 },
+            IOSurface: { dirty: 24_000_000, swapped: 23_500_000 },
+            CoreAnimation: { dirty: 10_000_000, swapped: 9_500_000 },
+            MALLOC_SMALL: { dirty: 6_388_816, swapped: 5_748_160 }
+          }
+        }
+      ]
+    }),
+    [77200, 77201]
+  );
+
+  const failedVm = { ...parseVmmapSummary(""), status: "failed" };
+  const unavailableHeap = {
+    source: "heap_s",
+    status: "unavailable",
+    live_heap_bytes: null,
+    live_allocation_count: null
+  };
+  const unavailableSharing = { status: "unavailable" };
+
+  const nativeMerged = mergeProcessProbeMetrics({
+    proc: { role: "native", pid: 77200, attribution: "auto_single_match" },
+    vm: failedVm,
+    fp: realSafariFp.processes_by_pid.get(77200),
+    heap: unavailableHeap,
+    iosurfaceSharing: unavailableSharing,
+    footprintResultStatus: realSafariFp.status
+  });
+  const wcMerged = mergeProcessProbeMetrics({
+    proc: { role: "webcontent", pid: 77201, attribution: "launchctl_procinfo" },
+    vm: failedVm,
+    fp: realSafariFp.processes_by_pid.get(77201),
+    heap: unavailableHeap,
+    iosurfaceSharing: unavailableSharing,
+    footprintResultStatus: realSafariFp.status
+  });
+
+  // dirty_plus_swapped = dirty (346,015,952), NOT dirty + swapped (690,391,248)
+  assert.equal(wcMerged.dirty_plus_swapped_bytes, 346_015_952);
+  assert.equal(wcMerged.swapped_bytes, 344_375_296);
+  assert.equal(wcMerged.dirty_bytes, 1_640_656); // non-compressed dirty = dirty - swapped
+  assert.equal(wcMerged.iosurface_bytes, 24_000_000);
+  assert.equal(wcMerged.other_graphics_bytes, 10_000_000);
+  assert.equal(wcMerged.graphics_total_bytes, 34_000_000);
+  assert.equal(wcMerged.non_graphics_footprint_bytes, 346_065_104 - 34_000_000);
+
+  // Aggregation across role buckets must also preserve dirty_plus_swapped without re-inflating
+  const agg = aggregateSampleProcesses([nativeMerged, wcMerged], realSafariFp);
+  assert.equal(agg.status, "available");
+  assert.equal(agg.native.dirty_plus_swapped_bytes, 200_000_000);
+  assert.equal(agg.native.dirty_bytes, 100_000_000);
+  assert.equal(agg.native.swapped_bytes, 100_000_000);
+  assert.equal(agg.webcontent.dirty_plus_swapped_bytes, 346_015_952);
+  assert.equal(agg.webcontent.dirty_bytes, 1_640_656);
+  assert.equal(agg.webcontent.iosurface_bytes, 24_000_000);
+  assert.equal(agg.webcontent.other_graphics_bytes, 10_000_000);
+  assert.equal(agg.webcontent.graphics_total_bytes, 34_000_000);
+});
+
+test("NON-BLOCKING 1 & 2: footprint raw_sum uses footprint -j snapshot and non-zero exit preserves --out-md", () => {
+  // 1. Timing drift between `footprint -j` (taken first) and `vmmap` (taken later) must NOT
+  //    produce bogus `iosurface_overlap_deducted_bytes`: raw_sum comes from `footprint -j` per-PID footprints.
+  const driftedProcs = [
+    {
+      role: "native",
+      pid: 77200,
+      attribution: "cli_override",
+      footprint_bytes: 210_722_206, // vmmap drifted +10,722,206 bytes after footprint -j
+      iosurface_bytes: 0,
+      other_graphics_bytes: 0,
+      graphics_total_bytes: 0,
+      non_graphics_footprint_bytes: 210_722_206,
+      iosurface_sharing: { status: "unavailable" }
+    },
+    {
+      role: "webcontent",
+      pid: 77201,
+      attribution: "launchctl_procinfo",
+      footprint_bytes: 350_000_000, // vmmap drifted +4,000,000 bytes
+      iosurface_bytes: 20_000_000,
+      other_graphics_bytes: 5_000_000,
+      graphics_total_bytes: 25_000_000,
+      non_graphics_footprint_bytes: 325_000_000,
+      iosurface_sharing: { status: "unavailable" }
+    }
+  ];
+  const fpSnapshot = {
+    status: "available",
+    aggregate_footprint_bytes: 546_000_000,
+    processes_by_pid: new Map([
+      [77200, { pid: 77200, footprint_bytes: 200_000_000 }],
+      [77201, { pid: 77201, footprint_bytes: 346_000_000 }]
+    ])
+  };
+  const agg = aggregateSampleProcesses(driftedProcs, fpSnapshot);
+  assert.equal(agg.overall.iosurface_dedup_method, "footprint_vm_object_dedup");
+  assert.equal(agg.overall.footprint_bytes, 546_000_000);
+  // Raw sum is 200M + 346M = 546M (from footprint -j), NOT 210.7M + 350M (from vmmap)
+  assert.equal(agg.overall.raw_sum_footprint_bytes, 546_000_000);
+  assert.equal(agg.overall.iosurface_overlap_deducted_bytes, 0);
+
+  // 2. Non-zero exit preserves an earlier good capture at `--out-md` and writes `.partial` instead.
+  const dir = mkdtempSync(join(tmpdir(), "koushi-mem-partial-md-test-"));
+  try {
+    const outMd = join(dir, "baseline-capture.md");
+    const goodCapture = `${GENERATED_MD_MARKER}\n# Earlier completed capture\n`;
+    const partialCapture = `${GENERATED_MD_MARKER}\n# Stopped partial run\n`;
+    const newGoodCapture = `${GENERATED_MD_MARKER}\n# New completed capture\n`;
+    writeFileSync(outMd, goodCapture, "utf8");
+
+    const writtenPartial = writeRunMarkdownArtifact(outMd, partialCapture, 1);
+    assert.equal(writtenPartial, `${outMd}.partial`);
+    assert.equal(readFileSync(outMd, "utf8"), goodCapture);
+    assert.equal(readFileSync(`${outMd}.partial`, "utf8"), partialCapture);
+
+    const writtenComplete = writeRunMarkdownArtifact(outMd, newGoodCapture, 0);
+    assert.equal(writtenComplete, outMd);
+    assert.equal(readFileSync(outMd, "utf8"), newGoodCapture);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

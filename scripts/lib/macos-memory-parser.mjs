@@ -106,12 +106,72 @@ export function parseMacSizeToBytes(raw) {
 }
 
 /**
- * Parse `ps -axo pid=,ppid=,comm=,args=` output into structured rows.
+ * Parse `ps -axwwo pid=,ppid=,comm=` (comm last so macOS does not truncate it to
+ * 16 characters or terminal width, preserving spaces in executable paths).
+ */
+export function parsePsCommTable(commOutput) {
+  if (typeof commOutput !== "string") return [];
+  const rows = [];
+  for (const line of commOutput.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const match = /^(\d+)\s+(\d+)\s+(.+)$/.exec(trimmed);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const ppid = Number(match[2]);
+    const comm = match[3].trim();
+    if (!Number.isInteger(pid) || pid <= 0 || !comm) continue;
+    rows.push({
+      pid,
+      ppid,
+      comm,
+      basename: basenameOf(comm),
+      args: ""
+    });
+  }
+  return rows;
+}
+
+/**
+ * Parse `ps -axwwo pid=,args=` into a PID -> args map (empty args allowed).
+ */
+export function parsePsArgsTable(argsOutput) {
+  const argsByPid = new Map();
+  if (typeof argsOutput !== "string") return argsByPid;
+  for (const line of argsOutput.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const match = /^(\d+)(?:\s+(.*))?$/.exec(trimmed);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    argsByPid.set(pid, (match[2] ?? "").trim());
+  }
+  return argsByPid;
+}
+
+/**
+ * Parse macOS `ps` output into structured rows.
+ * - Preferred 2-argument form: `parsePsTable(commOutput, argsOutput)` joins
+ *   `ps -axwwo pid=,ppid=,comm=` (comm last -> full path) and
+ *   `ps -axwwo pid=,args=` by PID.
+ * - Legacy 1-argument form: parses a single `pid ppid comm [args]` table; if
+ *   macOS truncated `comm` to 16 chars (`comm.length === 16`) and `args` starts
+ *   with that prefix, recovers the executable path from `argv[0]`.
+ *
  * Note: `args` and `comm` are used strictly in-memory for process attribution
  * and MUST NEVER be written into aggregate artifacts.
  */
-export function parsePsTable(psOutput) {
+export function parsePsTable(psOutput, psArgsOutput = null) {
   if (typeof psOutput !== "string") return [];
+  if (typeof psArgsOutput === "string") {
+    const commRows = parsePsCommTable(psOutput);
+    const argsByPid = parsePsArgsTable(psArgsOutput);
+    return commRows.map((row) => ({
+      ...row,
+      args: argsByPid.get(row.pid) ?? ""
+    }));
+  }
   const rows = [];
   for (const line of psOutput.split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -120,9 +180,15 @@ export function parsePsTable(psOutput) {
     if (!match) continue;
     const pid = Number(match[1]);
     const ppid = Number(match[2]);
-    const comm = match[3];
+    let comm = match[3];
     const args = (match[4] ?? "").trim();
     if (!Number.isInteger(pid) || pid <= 0) continue;
+    if (comm.length === 16 && args && args.startsWith(comm)) {
+      const argv0 = args.split(/\s+/, 1)[0];
+      if (argv0 && argv0.length > comm.length) {
+        comm = argv0;
+      }
+    }
     rows.push({
       pid,
       ppid,
@@ -986,7 +1052,8 @@ export function parseFootprintJson(jsonText, targetPids = null) {
           ? categories.iosurface_bytes + categories.other_graphics_bytes
           : null,
       dirty_bytes: categories.dirty_bytes,
-      swapped_bytes: categories.swapped_bytes
+      swapped_bytes: categories.swapped_bytes,
+      dirty_plus_swapped_bytes: categories.dirty_plus_swapped_bytes
     });
   }
 
@@ -1028,7 +1095,8 @@ function extractFootprintCategories(categories) {
       iosurface_bytes: null,
       other_graphics_bytes: null,
       dirty_bytes: null,
-      swapped_bytes: null
+      swapped_bytes: null,
+      dirty_plus_swapped_bytes: null
     };
   }
   let iosurface = 0;
@@ -1071,7 +1139,8 @@ function extractFootprintCategories(categories) {
         iosurface_bytes: null,
         other_graphics_bytes: null,
         dirty_bytes: null,
-        swapped_bytes: null
+        swapped_bytes: null,
+        dirty_plus_swapped_bytes: null
       };
     }
 
@@ -1086,12 +1155,10 @@ function extractFootprintCategories(categories) {
       totalSwapped += swapped;
     }
 
-    const footprintContribution =
-      explicitFootprint !== null
-        ? explicitFootprint
-        : dirty !== null && swapped !== null
-          ? dirty + swapped
-          : null;
+    // In `footprint -j`, `swapped` is already counted inside `dirty`
+    // (unlike `vmmap`, where DIRTY excludes SWAPPED). Taking `dirty + swapped`
+    // would double-count compressed memory.
+    const footprintContribution = explicitFootprint !== null ? explicitFootprint : dirty;
 
     if (footprintContribution === null) {
       allHaveContribution = false;
@@ -1111,15 +1178,84 @@ function extractFootprintCategories(categories) {
       iosurface_bytes: null,
       other_graphics_bytes: null,
       dirty_bytes: null,
-      swapped_bytes: null
+      swapped_bytes: null,
+      dirty_plus_swapped_bytes: null
     };
   }
+  // In `footprint -j`, `dirty` is total dirty + compressed/swapped (`dirty_plus_swapped_bytes`)
+  // and non-compressed dirty (`dirty_bytes`, matching `vmmap` DIRTY) is `dirty - swapped`.
+  const dirtyPlusSwapped = allHaveDirty ? totalDirty : null;
+  const swappedBytes = allHaveSwapped ? totalSwapped : null;
+  const nonCompressedDirty =
+    allHaveDirty && allHaveSwapped ? Math.max(0, totalDirty - totalSwapped) : null;
   return {
     failed: false,
     iosurface_bytes: allHaveContribution ? iosurface : null,
     other_graphics_bytes: allHaveContribution ? otherGraphics : null,
-    dirty_bytes: allHaveDirty ? totalDirty : null,
-    swapped_bytes: allHaveSwapped ? totalSwapped : null
+    dirty_bytes: nonCompressedDirty,
+    swapped_bytes: swappedBytes,
+    dirty_plus_swapped_bytes: dirtyPlusSwapped
+  };
+}
+
+/**
+ * Merge per-process `vmmap`, `footprint -j`, `heap -s`, and optional sharing-mode
+ * probe results into one normalized process sample without double-counting
+ * compressed memory or mixing `vmmap` dirty with `footprint -j` swapped.
+ */
+export function mergeProcessProbeMetrics({
+  proc,
+  vm,
+  fp = null,
+  heap,
+  iosurfaceSharing,
+  footprintResultStatus = "unavailable"
+}) {
+  const footprintBytes = vm.physical_footprint_bytes ?? fp?.footprint_bytes ?? null;
+  const hasVmDirty = vm.dirty_bytes !== null;
+  const dirtyBytes = hasVmDirty ? vm.dirty_bytes : (fp?.dirty_bytes ?? null);
+  const swappedBytes = hasVmDirty ? vm.swapped_bytes : (fp?.swapped_bytes ?? null);
+  const dirtyPlusSwappedBytes = hasVmDirty
+    ? vm.dirty_plus_swapped_bytes
+    : (fp?.dirty_plus_swapped_bytes ?? null);
+  const iosurfaceBytes = vm.iosurface_bytes ?? fp?.iosurface_bytes ?? null;
+  const otherGraphicsBytes = vm.other_graphics_bytes ?? fp?.other_graphics_bytes ?? null;
+  const graphicsTotalBytes = vm.graphics_total_bytes ?? fp?.graphics_total_bytes ?? null;
+  const nonGraphicsFootprintBytes =
+    vm.non_graphics_footprint_bytes ??
+    (footprintBytes !== null && graphicsTotalBytes !== null
+      ? Math.max(0, footprintBytes - graphicsTotalBytes)
+      : null);
+
+  return {
+    role: proc.role,
+    pid: proc.pid,
+    attribution: proc.attribution,
+    vmmap_status: vm.status,
+    heap_status: heap.status,
+    footprint_status:
+      fp && typeof fp.footprint_bytes === "number" && Number.isFinite(fp.footprint_bytes)
+        ? "available"
+        : fp
+          ? "failed"
+          : footprintResultStatus,
+    footprint_bytes: footprintBytes,
+    footprint_peak_bytes: vm.physical_footprint_peak_bytes ?? fp?.footprint_peak_bytes ?? null,
+    dirty_bytes: dirtyBytes,
+    swapped_bytes: swappedBytes,
+    dirty_plus_swapped_bytes: dirtyPlusSwappedBytes,
+    live_heap_bytes: heap.live_heap_bytes,
+    live_allocation_count: heap.live_allocation_count,
+    empty_large_realloc_dirty_bytes: vm.empty_large_realloc_dirty_bytes,
+    empty_large_realloc_swapped_bytes: vm.empty_large_realloc_swapped_bytes,
+    empty_large_realloc_dirty_plus_swapped_bytes: vm.empty_large_realloc_dirty_plus_swapped_bytes,
+    all_empty_malloc_dirty_plus_swapped_bytes: vm.all_empty_malloc_dirty_plus_swapped_bytes,
+    iosurface_bytes: iosurfaceBytes,
+    other_graphics_bytes: otherGraphicsBytes,
+    graphics_total_bytes: graphicsTotalBytes,
+    non_graphics_footprint_bytes: nonGraphicsFootprintBytes,
+    webkit_malloc_bytes: vm.webkit_malloc_bytes,
+    iosurface_sharing: iosurfaceSharing
   };
 }
 
@@ -1128,7 +1264,11 @@ function extractFootprintCategories(categories) {
  * IOSurface accounting so shared mappings between WebContent and GPU are never
  * counted twice in `overall`.
  */
-export function aggregateSampleProcesses(processSamples, footprintAggregate = null) {
+export function aggregateSampleProcesses(
+  processSamples,
+  footprintAggregate = null,
+  { requireWebcontent = true } = {}
+) {
   const byRole = {
     native: [],
     webcontent: [],
@@ -1149,22 +1289,31 @@ export function aggregateSampleProcesses(processSamples, footprintAggregate = nu
   const gpuAndNetworking = summarizeGpuAndNetworking(gpu, networking, gpuAndNetworkingProcs);
 
   // IOSurface single-charge overall derivation.
-  // Fail closed: if ANY attributed process has no footprint, do NOT drop it and
-  // report "available"; mark the tick/overall as "partial" or "failed" with null totals.
+  // Fail closed: if ANY attributed process has no footprint — or if a non-one-shot
+  // tick has zero attributed WebContent helpers — do NOT report "available"; mark
+  // the tick/overall as "partial" or "failed" with null totals.
   const totalCount = processSamples.length;
   const measuredProcs = processSamples.filter(
     (p) => typeof p.footprint_bytes === "number" && Number.isFinite(p.footprint_bytes)
   );
   const measuredCount = measuredProcs.length;
   const allMeasured = totalCount > 0 && measuredCount === totalCount;
-  const overallStatus = allMeasured ? "available" : measuredCount > 0 ? "partial" : "failed";
-  const overallStatusDetail = allMeasured
-    ? "available"
-    : measuredCount > 0
-      ? `partial ${measuredCount}/${totalCount}`
-      : `failed 0/${totalCount}`;
+  const missingWebcontent = requireWebcontent && byRole.webcontent.length === 0;
+  const overallComplete = allMeasured && !missingWebcontent;
+  const overallStatus =
+    measuredCount === 0 ? "failed" : overallComplete ? "available" : "partial";
+  const overallStatusDetail =
+    measuredCount === 0
+      ? `failed 0/${totalCount}`
+      : overallComplete
+        ? "available"
+        : allMeasured && missingWebcontent
+          ? "partial (webcontent not attributed)"
+          : missingWebcontent
+            ? `partial ${measuredCount}/${totalCount}; webcontent not attributed`
+            : `partial ${measuredCount}/${totalCount}`;
 
-  const rawSumFootprint = allMeasured
+  let rawSumFootprint = overallComplete
     ? measuredProcs.reduce((acc, p) => acc + p.footprint_bytes, 0)
     : null;
 
@@ -1178,13 +1327,28 @@ export function aggregateSampleProcesses(processSamples, footprintAggregate = nu
     measuredProcs.every((p) => footprintAggregate.processes_by_pid.has(p.pid));
 
   const hasFootprintMultiPid =
-    allMeasured &&
+    overallComplete &&
     footprintAggregate &&
     footprintAggregate.status === "available" &&
     footprintAggregate.aggregate_footprint_bytes !== null &&
     footprintCoversAllMeasured;
 
   if (hasFootprintMultiPid) {
+    // Compute the raw sum from `footprint -j`'s own per-process footprints so
+    // `raw_sum - overall` reflects VM-object deduplication from the same snapshot,
+    // not timing drift between `footprint -j` and `vmmap --summary`.
+    const fpPerProcFootprints =
+      footprintAggregate.processes_by_pid instanceof Map
+        ? measuredProcs.map((p) => footprintAggregate.processes_by_pid.get(p.pid)?.footprint_bytes)
+        : [];
+    const fpRawSum =
+      fpPerProcFootprints.length === measuredProcs.length
+        ? sumComplete(fpPerProcFootprints)
+        : null;
+    if (fpRawSum !== null) {
+      rawSumFootprint = fpRawSum;
+    }
+
     overallFootprintBytes = footprintAggregate.aggregate_footprint_bytes;
     iosurfaceDedupMethod = "footprint_vm_object_dedup";
     const iosurfacePerProc = measuredProcs
@@ -1195,7 +1359,7 @@ export function aggregateSampleProcesses(processSamples, footprintAggregate = nu
     }
     iosurfaceOverlapDeductedBytes =
       rawSumFootprint !== null ? Math.max(0, rawSumFootprint - overallFootprintBytes) : null;
-  } else if (allMeasured) {
+  } else if (overallComplete) {
     const allHaveSharingMode = measuredProcs.every(
       (p) =>
         p.iosurface_sharing &&
@@ -1250,6 +1414,9 @@ export function aggregateSampleProcesses(processSamples, footprintAggregate = nu
     if (bucket.status === "partial" || bucket.status === "failed") {
       incompleteRoles.push(`${roleName}: ${bucket.status_detail}`);
     }
+  }
+  if (missingWebcontent) {
+    incompleteRoles.push("webcontent: not attributed");
   }
 
   return {
@@ -1333,10 +1500,11 @@ function summarizeRoleBucket(procs, { includeHeap = false, includeGraphicsSplit 
   const peak = isComplete ? sumComplete(procs.map((p) => p.footprint_peak_bytes)) : null;
   const dirty = isComplete ? sumComplete(procs.map((p) => p.dirty_bytes)) : null;
   const swapped = isComplete ? sumComplete(procs.map((p) => p.swapped_bytes)) : null;
+  const explicitDirtyPlusSwapped = isComplete
+    ? sumComplete(procs.map((p) => p.dirty_plus_swapped_bytes))
+    : null;
   const dirtyPlusSwapped = isComplete
-    ? dirty !== null && swapped !== null
-      ? dirty + swapped
-      : sumComplete(procs.map((p) => p.dirty_plus_swapped_bytes))
+    ? explicitDirtyPlusSwapped ?? (dirty !== null && swapped !== null ? dirty + swapped : null)
     : null;
 
   const out = {
@@ -1445,6 +1613,15 @@ function summarizeGpuAndNetworking(gpu, networking, procs) {
   };
 }
 
+function isSampleMissingWebcontent(sample) {
+  const wc = sample?.aggregate?.webcontent;
+  if (!wc) return false;
+  if (typeof wc.process_count === "number") return wc.process_count === 0;
+  if (wc.status === "unavailable") return true;
+  if (Array.isArray(wc.pids)) return wc.pids.length === 0;
+  return false;
+}
+
 function isSampleFailed(sample) {
   return (
     sample?.status === "failed" ||
@@ -1455,6 +1632,7 @@ function isSampleFailed(sample) {
 
 function isSamplePartial(sample) {
   if (isSampleFailed(sample)) return false;
+  if (sample?.phase !== "single_shot" && isSampleMissingWebcontent(sample)) return true;
   return (
     sample?.status === "partial" ||
     sample?.aggregate?.status === "partial" ||
@@ -1644,7 +1822,12 @@ export function computeRunSummary(samples, protocol = DEFAULT_PROTOCOL) {
     )
   ];
   const incompleteRoleDetails = [
-    ...new Set(samples.flatMap((s) => s.aggregate?.incomplete_roles ?? []))
+    ...new Set([
+      ...samples.flatMap((s) => s.aggregate?.incomplete_roles ?? []),
+      ...(samples.some((s) => s?.phase !== "single_shot" && isSampleMissingWebcontent(s))
+        ? ["webcontent: not attributed"]
+        : [])
+    ])
   ];
 
   return {
@@ -1781,10 +1964,19 @@ export function evaluateRunOutcome({
     };
   }
 
+  const hasUnattributedWebcontent =
+    (summary?.incomplete_role_details ?? []).includes("webcontent: not attributed") ||
+    samples.some((s) => s?.phase !== "single_shot" && isSampleMissingWebcontent(s));
+
   if (completeSamples === 0) {
     return {
       status: partialSamples > 0 ? "stopped_partial" : "failed",
-      stop_reason: partialSamples > 0 ? "no_complete_idle_samples" : "no_complete_samples",
+      stop_reason:
+        partialSamples > 0
+          ? hasUnattributedWebcontent
+            ? "webcontent_not_attributed"
+            : "no_complete_idle_samples"
+          : "no_complete_samples",
       exit_code: 1
     };
   }
@@ -1792,7 +1984,9 @@ export function evaluateRunOutcome({
   if (completeIdleSamples === 0) {
     return {
       status: "stopped_partial",
-      stop_reason: "no_complete_idle_samples",
+      stop_reason: hasUnattributedWebcontent
+        ? "webcontent_not_attributed"
+        : "no_complete_idle_samples",
       exit_code: 1
     };
   }

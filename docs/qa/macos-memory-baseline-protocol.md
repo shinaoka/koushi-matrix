@@ -27,8 +27,17 @@ to #2505.
 
 On macOS, `WKWebView` XPC helper processes (`com.apple.WebKit.WebContent`,
 `com.apple.WebKit.GPU`, `com.apple.WebKit.Networking`) are `launchd`-parented
-(`PPID = 1`), so parent-PID inspection alone cannot distinguish Koushi's helpers
-from Safari or other WebKit apps.
+(`PPID = 1`) and carry no `-ClientIdentifier` flag in `argv`, so parent-PID
+and command-line inspection alone cannot distinguish Koushi's helpers from
+Safari or other WebKit apps.
+
+> [!IMPORTANT]
+> On macOS (verified on macOS 26), `launchctl procinfo <pid>` **requires root
+> privileges** (`This subcommand requires root privileges: procinfo`). Without
+> `sudo`, automatic helper attribution cannot inspect `responsible pid` or
+> `domain = pid/<native_pid>`, so zero WebKit helpers are attributed unless
+> their PIDs are passed explicitly. Run full baseline captures under `sudo`, or
+> pass `--webcontent-pid`, `--gpu-pid`, and `--networking-pid` explicitly.
 
 [`scripts/desktop-macos-memory-sampler.mjs`](../../scripts/desktop-macos-memory-sampler.mjs)
 resolves the app's process set conservatively:
@@ -39,13 +48,19 @@ resolves the app's process set conservatively:
 2. **WebKit helpers (`webcontent`, `gpu`, `networking`):** attributed only by
    explicit proof, in order:
    - CLI override (`--webcontent-pid`, `--gpu-pid`, `--networking-pid`),
-   - `launchctl procinfo <helper_pid>` matching `responsible pid = <native_pid>`,
-     `domain = pid/<native_pid>`, or `parent pid = <native_pid>`,
+   - `launchctl procinfo <helper_pid>` (requires `sudo` on macOS) matching
+     `responsible pid = <native_pid>`, `domain = pid/<native_pid>`, or
+     `parent pid = <native_pid>`,
    - Direct PPID ancestry under `<native_pid>`, or
    - `-ClientIdentifier chat.koushi.desktop` in argv.
 3. Any WebKit helper lacking attribution proof is skipped and counted in
    `warnings` rather than guessed. PID turnover across samples is counted in
    `pid_changes_by_role`.
+4. In any non-one-shot baseline run, a tick with zero attributed `webcontent`
+   processes is marked incomplete (`incomplete_roles: ["webcontent: not attributed"]`)
+   with `overall.status = "partial"` and `overall.footprint_bytes = null`, so a
+   native-only run without `sudo` or explicit helper PIDs fails closed as
+   `stopped_partial` with exit code `1` instead of reporting `completed`.
 
 ## What is sampled
 
@@ -66,16 +81,20 @@ full `vmmap <pid>` when `--vmmap-regions` is enabled) and records:
 | `overall` | Deduplicated total footprint (**IOSurface charged once only**), raw un-deduplicated sum, and deducted `IOSurface` overlap | `footprint -j` or `vmmap` single-charge rule |
 
 - Fail-closed sampling contract:
-  - If any attributed process lacks a valid footprint measurement on a tick,
-    that role and `overall` are marked `partial` (with the measured/total
-    process count, e.g. `partial 2/3`) or `failed`, with `null` totals rather
-    than dropping the missing process and reporting `available`.
+  - If any attributed process lacks a valid footprint measurement on a tick — or
+    if a non-one-shot tick has zero attributed `webcontent` processes
+    (`webcontent: not attributed`) — that tick and `overall` are marked
+    `partial` (with the measured/total process count or missing-attribution
+    detail) or `failed`, with `null` totals rather than dropping the missing
+    process and reporting `available`.
   - Any unparseable numeric cell in a known `vmmap` or `footprint` column marks
     that probe `failed` rather than substituting `0`.
   - A tick where every probe fails is marked `failed`; a run that stops early,
-    is interrupted, has a shorter complete idle window than requested, or ends
-    with zero complete idle samples records `stopped_partial` / `interrupted_partial`
-    / `failed` with a `stop_reason` and exits non-zero.
+    is interrupted, lacks attributed WebContent helpers, has a shorter complete
+    idle window than requested, or ends with zero complete idle samples records
+    `stopped_partial` / `interrupted_partial` / `failed` with a `stop_reason`,
+    preserves any existing `--out-md` capture by writing to `<out-md>.partial`,
+    and exits non-zero.
 
 ### Avoiding IOSurface double counting (measurement vs. assumption)
 
@@ -227,11 +246,17 @@ once checked; omitting the flag records `unknown`.
 
 The sampler refuses to overwrite hand-authored Markdown files (such as
 `docs/qa/macos-memory-baseline-main.md`) that do not carry its generated marker.
-Always write generated Markdown to a separate capture file:
+Always write generated Markdown to a separate capture file (and if a run exits
+non-zero, the sampler preserves any existing `--out-md` file and writes the
+partial summary to `<out-md>.partial` instead).
+
+Because `launchctl procinfo` requires root privileges on macOS to attribute
+`PPID = 1` WebKit helpers (`WebContent`, `GPU`, `Networking`) to Koushi, run
+the baseline capture under `sudo`:
 
 ```bash
 DISPLAY_SCALE=2 # set to 1 for non-Retina or 2 for Retina/HiDPI
-node scripts/desktop-macos-memory-sampler.mjs \
+sudo node scripts/desktop-macos-memory-sampler.mjs \
   --server=tuwunel \
   --fixture=synthetic-idle-room \
   --webkit-cache-clear=enabled \
@@ -244,24 +269,59 @@ node scripts/desktop-macos-memory-sampler.mjs \
   --out-md=docs/qa/macos-memory-baseline-main-capture.md
 ```
 
+If you cannot run the sampler under `sudo`, pass the helper PIDs explicitly
+(for example after identifying them with Activity Monitor or a one-off
+`sudo launchctl procinfo <pid>` check):
+
+```bash
+DISPLAY_SCALE=2 # set to 1 for non-Retina or 2 for Retina/HiDPI
+node scripts/desktop-macos-memory-sampler.mjs \
+  --pid="$KOUSHI_PID" \
+  --webcontent-pid="$WEBCONTENT_PIDS" \
+  --gpu-pid="$GPU_PIDS" \
+  --networking-pid="$NETWORKING_PIDS" \
+  --server=tuwunel \
+  --fixture=synthetic-idle-room \
+  --webkit-cache-clear=enabled \
+  --window-size=1280x820 \
+  --display-scale="$DISPLAY_SCALE" \
+  --warmup-seconds=300 \
+  --idle-seconds=1800 \
+  --interval-seconds=60 \
+  --out-json=/tmp/koushi-macos-baseline-main.json \
+  --out-md=docs/qa/macos-memory-baseline-main-capture.md
+```
+
+Note: explicit helper PID overrides do not follow WebKit helper restarts during
+a long run; running under `sudo` is preferred so `launchctl procinfo` can
+re-attribute restarted helpers automatically on every tick.
+
 ### 5. Verify completion before committing
 
-Confirm the sampler exited `0`, then verify `metadata.status` and the complete
-idle sample count in the saved JSON before updating
-`docs/qa/macos-memory-baseline-main.md` or committing
+Confirm the sampler exited `0`, then verify `metadata.status`, attributed
+WebContent availability, and the complete idle sample count in the saved JSON
+before updating `docs/qa/macos-memory-baseline-main.md` or committing
 `docs/qa/macos-memory-baseline-main-capture.md`:
 
 ```bash
 node -e '
   const fs = require("node:fs");
   const r = JSON.parse(fs.readFileSync("/tmp/koushi-macos-baseline-main.json", "utf8"));
-  console.log({ status: r.metadata.status, stop_reason: r.metadata.stop_reason ?? null, counts: r.summary.counts });
+  console.log({
+    status: r.metadata.status,
+    stop_reason: r.metadata.stop_reason ?? null,
+    incomplete_role_details: r.summary.incomplete_role_details ?? [],
+    webcontent_status: r.summary.metrics?.webcontent_footprint?.status ?? null,
+    counts: r.summary.counts
+  });
   if (
     r.metadata.status !== "completed" ||
     r.summary.counts.complete_idle_samples < 31 ||
     r.summary.counts.failed_samples !== 0 ||
     r.summary.counts.partial_samples !== 0 ||
-    r.summary.counts.observed_idle_duration_seconds < 1800
+    r.summary.counts.observed_idle_duration_seconds < 1800 ||
+    (r.summary.incomplete_role_details ?? []).length !== 0 ||
+    r.summary.metrics?.webcontent_footprint?.status !== "available"
   ) process.exit(1);
 '
 ```

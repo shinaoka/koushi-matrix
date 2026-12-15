@@ -71,11 +71,13 @@ end-to-end setup and display-scale / `#2479` cache-clear checks.
 
 Write the generated capture to its own file (the sampler refuses to overwrite
 this curated document so the target-revision line, checklist, and historical
-`#2503` context are preserved):
+`#2503` context are preserved). Run under `sudo` so `launchctl procinfo` can
+attribute Koushi's `PPID = 1` WebKit helpers automatically (or pass
+`--webcontent-pid`, `--gpu-pid`, and `--networking-pid` explicitly):
 
 ```bash
 DISPLAY_SCALE=2 # set to 1 for non-Retina or 2 for Retina/HiDPI
-node scripts/desktop-macos-memory-sampler.mjs \
+sudo node scripts/desktop-macos-memory-sampler.mjs \
   --server=tuwunel \
   --fixture=synthetic-idle-room \
   --webkit-cache-clear=enabled \
@@ -90,8 +92,10 @@ node scripts/desktop-macos-memory-sampler.mjs \
 
 Before updating this record or committing the capture, confirm the sampler
 exited `0`, `metadata.status === "completed"`, `summary.counts.complete_idle_samples >= 31`,
-`summary.counts.failed_samples === 0`, `summary.counts.partial_samples === 0`, and
-`summary.counts.observed_idle_duration_seconds >= 1800`.
+`summary.counts.failed_samples === 0`, `summary.counts.partial_samples === 0`,
+`summary.counts.observed_idle_duration_seconds >= 1800`,
+`summary.incomplete_role_details.length === 0`, and
+`summary.metrics.webcontent_footprint.status === "available"`.
 
 ## Historical pre-rebaseline context (from #2503, not a current-`main` measurement)
 
