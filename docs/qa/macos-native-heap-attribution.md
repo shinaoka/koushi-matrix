@@ -2,7 +2,7 @@
 
 - **Issue:** [#2505](https://github.com/shinaoka/koushi-matrix/issues/2505) (Parent tracker: [#2503](https://github.com/shinaoka/koushi-matrix/issues/2503))
 - **Scope:** Native `koushi-desktop` process only (unsigned debug bundle with `get-task-allow` / no hardened runtime). WebKit XPC helper processes (`WebContent`, `GPU`, `Networking`) are explicitly marked `unattributed` / out of scope here (`#2504` owns WebKit graphics attribution).
-- **Host measured:** `macOS 26.7.2` (`25G332`, `arm64`), real `koushi-desktop` against a disposable local `tuwunel` homeserver.
+- **Host measured:** `macOS 26` (`arm64`), real `koushi-desktop` against a disposable local `tuwunel` homeserver.
 - **Target revision:** `main` at `7703080ef` (`vendor/matrix-rust-sdk` `62752c89a`, post-[#2434](https://github.com/shinaoka/koushi-matrix/pull/2434) and post-[#2438](https://github.com/shinaoka/koushi-matrix/pull/2438)).
 - **Fixture:** [`scripts/fixtures/macos-native-heap-workload.json`](../../scripts/fixtures/macos-native-heap-workload.json) (`synthetic-native-heap-2505-v1`, deterministic seed `25052026`).
 - **Runner & parser:** [`scripts/desktop-macos-native-heap-workload.mjs`](../../scripts/desktop-macos-native-heap-workload.mjs) + [`scripts/lib/macos-native-heap-attribution.mjs`](../../scripts/lib/macos-native-heap-attribution.mjs), reusing `parseVmmapSummary`, `parseHeapSummary`, `parseFootprintJson`, `parseMacSizeToBytes`, and `assertPrivateDataFree` from [`scripts/lib/macos-memory-parser.mjs`](../../scripts/lib/macos-memory-parser.mjs).
@@ -53,7 +53,7 @@ node scripts/desktop-macos-native-heap-workload.mjs \
 3. **`index_replay`:** Triggers `RebuildSearchIndex` + fast `StartHistoryCrawl` (`SearchCrawler`) over the already-synced room so persisted event chunks replay through `matrix-sdk-search::RoomIndex::bulk_execute`, followed by `3` deterministic literal search queries (`marker-0025`, `日本語検索テスト`, `synthetic-sync`).
 4. **`edits`:** Sends `120` deterministic `m.replace` edits targeting previously synced messages, exercising `RoomIndexOperation::Edit`, `TimelineActor` replacement, and `SearchDocumentStore`.
 5. **`merges`:** Sends `5` spaced bursts of `100` messages (`500` total, `2.5 s` between bursts) so Tantivy flushes separate encrypted segments and executes `LogMergePolicy(min_num_segments=2)` segment merges, followed by `2` post-merge literal search queries.
-6. **`media`:** Uploads and sends `3` deterministic `256x256` room avatars, `3` deterministic `1280x720` PNG images, and `1` deterministic `16.00 MiB` (`16,777,216` bytes) MP4 attachment; invokes `TimelineCommand::DownloadMedia` into Koushi's managed `media-downloads/` cache; issues `24` AVFoundation-style `Range: bytes=0-1` probes via `koushi-media://`.
+6. **`media`:** Uploads and sends `3` deterministic `256x256` room avatars, `3` deterministic `1280x720` PNG images, and `1` deterministic `16.00 MiB` (`16,777,216` bytes) MP4 attachment; invokes `TimelineCommand::DownloadMedia` into Koushi's managed `media-downloads/` cache; exercises the media protocol handler in-process via the QA control pipe's `ProbeMediaProtocol` (`24` direct calls to `protocol_response` with `Range: bytes=0-1`; neither `WKWebView` nor `AVFoundation` is involved — the real `WKWebView` path is covered by the app-level workload only).
 7. **`idle`:** Hands-off idle with checkpoints at `10 s`, `60 s`, and `120 s` to separate transient peaks and reclaimable empty regions from retained live heap and allocator fragmentation.
 
 Raw captures (`.memgraph`, `vmmap`, `heap -s`/`-z`, `footprint -j`, `malloc_history`, logs) are stored exclusively under `~/work/koushi-2503/2505/` and never committed. Every emitted aggregate JSON is validated through `assertPrivateDataFree()`.
@@ -100,7 +100,7 @@ Key observations from the post-idle deltas:
 
 ### 3.3 Three-Way Non-Logged A/B Comparison (`--stack-logging=off`, `pre-#2434/#2438` vs `main` vs `post-fix`)
 
-To measure true native footprint/peak without the `193.7 MiB` `Performance tool data` stack-logging VM region — and with all `24 × Range: bytes=0-1` `koushi-media://` probes active against the `16.00 MiB` MP4 (`206`, `2`-byte body, `4` cached files) — three identical unsigned debug binaries were executed sequentially under `~/work/koushi-2503/sample.lock` (`--stack-logging=off --idle-checkpoints=10,60`):
+To measure true native footprint/peak without the `193.7 MiB` `Performance tool data` stack-logging VM region — and with all `24` in-process `ProbeMediaProtocol` (`Range: bytes=0-1`) calls to `protocol_response` active against the `16.00 MiB` MP4 (`206`, `2`-byte body, `4` cached files) — three identical unsigned debug binaries were executed sequentially under `~/work/koushi-2503/sample.lock` (`--stack-logging=off --idle-checkpoints=10,60`):
 
 1. **`pre2434`** (`vendor/matrix-rust-sdk` `373c1d3ea`, before `#2434` and `#2438`, before `#2505` fixes)
 2. **`main`** (`7703080ef`, SDK `62752c89a`, post-`#2434`/`#2438`, before `#2505` fixes)
@@ -151,7 +151,7 @@ Every cause below is backed by direct `malloc_history` call stacks, `heap -s --d
 ### Rank 2 (Confirmed Defect — Fixed in This PR): Full-File Buffering Before HTTP `Range` Slicing in `koushi-media://`
 
 - **Code site:** [`apps/desktop/src-tauri/src/media_download.rs`](../../apps/desktop/src-tauri/src/media_download.rs) (`protocol_response`).
-- **VM region evidence (`main-nolog` vs `main-full-v3` and `post-fix`):** Enabling the `24 × Range: bytes=0-1` `koushi-media://` probes against the `16.00 MiB` MP4 doubled `MALLOC_LARGE (empty)` on unfixed `main` from `32.00 MiB` (Defect #1 alone) to `64.00 MiB` (`22.40 MiB` still dirty at `idle_10s`), while the ranged seek fix + Rank #1 reduced it to `38.40 MiB` at `media`, `2.38 MiB` at `idle_10s`, and `0.00 MiB` at `idle_60s`.
+- **VM region evidence (estimated from `main-nolog` vs `main-full-v3`, plus combined `post-fix` A/B):** Comparing `main-full-v3` (`32.00 MiB` `MALLOC_LARGE (empty)` at `media`) against `main-nolog` (`64.00 MiB` at `media`, `22.40 MiB` still dirty at `idle_10s`) provides an **estimate** of roughly `+32 MiB` (about 2×) attributable to Defect #2 when the `24` in-process `ProbeMediaProtocol` (`Range: bytes=0-1`) calls run against the `16.00 MiB` MP4. This Defect #2-only figure is an estimate rather than an isolated A/B because the comparison is confounded: `main-full-v3` ran with stack logging enabled (`MallocStackLoggingNoCompact=1`) and without the probes (due to the `findCachedMediaRef` harness bug), whereas `main-nolog` ran with stack logging off and with the probes active. §3.3's clean A/B (`main` vs `post-fix`) measures both fixes together, reducing `MALLOC_LARGE (empty)` from `64.00 → 38.40 MiB` at `media`, `22.40 → 2.38 MiB` at `idle_10s`, and `4.00 → 0.00 MiB` at `idle_60s`.
 - **Root cause:** `protocol_response` previously called `std::fs::read(&file)` (buffering up to `128 MiB` into a `MALLOC_LARGE` `Vec<u8>`) *before* calling `requested_range(request, total)`. On macOS, `AVFoundation` / `WKWebView` `<video>` and `<audio>` playback issues repeated `Range: bytes=0-1` probes and partial seeks against `koushi-media://`, causing up to `128 MiB` of `MALLOC_LARGE` allocation churn per seek probe (and rejecting bounded ranges on >`128 MiB` files with `413`).
 - **Fix & regression check:** For non-`gif-still` requests, evaluate `requested_range(request, metadata.len())` before reading the file: return `416` reading `0` bytes for unsatisfiable ranges, enforce `range_len <= MAX_PROTOCOL_BODY_BYTES`, and seek+read only `[start..=end]` via `read_file_range` (`File::open` + `seek` + `take(range_len)`). Whole-file requests >`128 MiB` still fail closed with `413`. Covered by headless Rust regression test `media_download::tests::ranged_protocol_request_reads_only_requested_slice_without_buffering_whole_file` (verified **RED** before fix, **GREEN** after fix).
 
@@ -184,18 +184,18 @@ Full subsystem attribution of `07_idle_120s.memgraph` live heap (`34.77 MiB` sta
 
 ## 5. Headless Regression Coverage
 
-All checks were verified **RED** before the fix (pushed on this branch at the first RED commit) and **GREEN** after the fix:
+The regression guard for the `#2505` performance claims is the two headless Rust tests below (both verified **RED** before their respective fixes on this branch and **GREEN** after). The Node test suite covers the attribution harness's fixture, parser, and diff computation rather than running a live workload regression check:
 
-1. **Defect #1 (`crates/koushi-core`):**
+1. **Defect #1 performance regression guard (`crates/koushi-core`):**
    - Test: `cargo test -p koushi-core --lib timeline::media::tests::timeline_media_download_does_not_duplicate_bytes_into_sdk_media_store`
    - **RED:** Failed with `timeline media download must not duplicate bytes into the SDK media store` while `use_cache = true`.
    - **GREEN:** `18/18` `timeline::media::tests` pass with `use_cache = false`.
-2. **Defect #2 (`apps/desktop/src-tauri`):**
+2. **Defect #2 performance regression guard (`apps/desktop/src-tauri`):**
    - Test: `cargo test -p koushi-desktop --lib media_download::tests::ranged_protocol_request_reads_only_requested_slice_without_buffering_whole_file`
    - **RED:** Failed with `assertion left == right failed: left: 413, right: 206` on a `130 MiB` sparse file with `Range: bytes=0-1` (proving `std::fs::read` attempted whole-file buffering before parsing `Range`).
-   - **GREEN:** `17/17` `media_download::tests` pass; bounded ranges return `206` reading only the requested slice, unsatisfiable ranges return `416` reading 0 bytes, and whole-file or >`128 MiB` ranges still return `413`.
-3. **Workload & Attribution Harness (`scripts/`):**
-   - Test: `node --test scripts/desktop-macos-native-heap-workload.test.mjs` (wired into `.github/workflows/ci.yml` alongside `#2506`'s sampler/regression tests) — verifies deterministic fixture/message generation, `vmmap` region parsing (including `Performance tool data` and `MALLOC_LARGE (empty)`/`MALLOC_REALLOC`), `heap -z`/`--diffFrom` parsing, `malloc_history` call-tree sanitization, post-idle delta math, fail-closed unattributed helper-role enforcement, and `assertPrivateDataFree()`.
+   - **GREEN:** `17/17` `media_download::tests` pass; bounded ranges return `206` reading only the requested slice, unsatisfiable ranges return `416` with an empty body and 0 file reads (verified via a read-counting helper), and whole-file or >`128 MiB` ranges still return `413` with 0 file reads.
+3. **Attribution parser & diff tests (`scripts/`):**
+   - Test: `node --test scripts/desktop-macos-native-heap-workload.test.mjs` (wired into `.github/workflows/ci.yml` alongside `#2506`'s sampler/regression tests) — covers deterministic fixture/message generation, `vmmap`/`heap -z`/`--diffFrom`/`malloc_history` parsing, phase and post-idle diff computation, fail-closed unattributed helper-role enforcement, and `assertPrivateDataFree()`. These Node tests cover the parser and diff computation only and are not a workload performance regression check; the regression guard for the performance claim is the two Rust tests above.
 
 ---
 

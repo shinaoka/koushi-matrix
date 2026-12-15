@@ -117,6 +117,7 @@ fn answers_byte_ranges_for_media_elements() {
     let unsatisfiable =
         protocol_response(&ranged_request("bytes=10-"), std::slice::from_ref(&root));
     assert_eq!(unsatisfiable.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert!(unsatisfiable.body().is_empty());
     assert_eq!(
         unsatisfiable
             .headers()
@@ -581,10 +582,22 @@ fn ranged_protocol_request_reads_only_requested_slice_without_buffering_whole_fi
     file.write_all(b"TAIL").expect("write tail");
     drop(file);
 
-    // 2-byte AVFoundation probe must succeed with 206 and exact slice.
-    let probe = protocol_response(&ranged_request("bytes=0-1"), std::slice::from_ref(&root));
+    // 2-byte seek probe must succeed with 206 and read only the 2-byte slice.
+    let mut probe_reads = Vec::new();
+    let probe = protocol_response_with_reader(
+        &ranged_request("bytes=0-1"),
+        std::slice::from_ref(&root),
+        |path, range| {
+            probe_reads.push(range);
+            match range {
+                None => std::fs::read(path),
+                Some((start, len)) => read_file_range(path, start, len),
+            }
+        },
+    );
     assert_eq!(probe.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(probe.body().as_slice(), b"ft");
+    assert_eq!(probe_reads, vec![Some((0, 2))]);
     assert_eq!(
         probe
             .headers()
@@ -607,12 +620,19 @@ fn ranged_protocol_request_reads_only_requested_slice_without_buffering_whole_fi
     assert_eq!(tail.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(tail.body().as_slice(), b"TAIL");
 
-    // Unsatisfiable range must return 416 without reading file bytes.
-    let oob = protocol_response(
+    // Unsatisfiable range must return 416 with an empty body and 0 file reads.
+    let mut oob_reads = 0usize;
+    let oob = protocol_response_with_reader(
         &ranged_request(&format!("bytes={total_len}-")),
         std::slice::from_ref(&root),
+        |_, _| {
+            oob_reads += 1;
+            panic!("416 response must not read any file bytes");
+        },
     );
     assert_eq!(oob.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert!(oob.body().is_empty());
+    assert_eq!(oob_reads, 0);
     assert_eq!(
         oob.headers()
             .get(tauri::http::header::CONTENT_RANGE)
@@ -621,21 +641,34 @@ fn ranged_protocol_request_reads_only_requested_slice_without_buffering_whole_fi
     );
 
     // Whole-file request (no Range) exceeding MAX_PROTOCOL_BODY_BYTES must
-    // still be refused with 413 Payload Too Large.
-    let whole = protocol_response(
+    // still be refused with 413 Payload Too Large and 0 file reads.
+    let mut whole_reads = 0usize;
+    let whole = protocol_response_with_reader(
         &request("/download/mp4/1234567890123456/6543210987654321"),
         std::slice::from_ref(&root),
+        |_, _| {
+            whole_reads += 1;
+            panic!("413 whole-file response must not read any file bytes");
+        },
     );
     assert_eq!(whole.status(), StatusCode::PAYLOAD_TOO_LARGE);
     assert!(whole.body().is_empty());
+    assert_eq!(whole_reads, 0);
 
-    // A single range wider than MAX_PROTOCOL_BODY_BYTES must also be refused.
-    let huge_range = protocol_response(
+    // A single range wider than MAX_PROTOCOL_BODY_BYTES must also be refused
+    // without reading any file bytes.
+    let mut huge_reads = 0usize;
+    let huge_range = protocol_response_with_reader(
         &ranged_request(&format!("bytes=0-{MAX_PROTOCOL_BODY_BYTES}")),
         std::slice::from_ref(&root),
+        |_, _| {
+            huge_reads += 1;
+            panic!("413 ranged response must not read any file bytes");
+        },
     );
     assert_eq!(huge_range.status(), StatusCode::PAYLOAD_TOO_LARGE);
     assert!(huge_range.body().is_empty());
+    assert_eq!(huge_reads, 0);
 
     drop(temp);
 }

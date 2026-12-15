@@ -55,6 +55,20 @@ pub(crate) fn protocol_response(
     request: &Request<Vec<u8>>,
     cache_roots: &[PathBuf],
 ) -> Response<Vec<u8>> {
+    protocol_response_with_reader(request, cache_roots, |path, range| match range {
+        None => std::fs::read(path),
+        Some((start, len)) => read_file_range(path, start, len),
+    })
+}
+
+fn protocol_response_with_reader<F>(
+    request: &Request<Vec<u8>>,
+    cache_roots: &[PathBuf],
+    mut read_bytes: F,
+) -> Response<Vec<u8>>
+where
+    F: FnMut(&Path, Option<(u64, u64)>) -> std::io::Result<Vec<u8>>,
+{
     let path = request.uri().path();
     let Some((token, source_ref)) = parse_protocol_path(path) else {
         return error_response(StatusCode::NOT_FOUND);
@@ -78,7 +92,7 @@ pub(crate) fn protocol_response(
         if metadata.len() > MAX_GIF_STILL_SOURCE_BYTES {
             return error_response(StatusCode::PAYLOAD_TOO_LARGE);
         }
-        let Ok(raw_bytes) = std::fs::read(&file) else {
+        let Ok(raw_bytes) = read_bytes(&file, None) else {
             return error_response(StatusCode::NOT_FOUND);
         };
         let Some(bytes) = koushi_core::gif_provider::extract_gif_first_frame(&raw_bytes) else {
@@ -105,7 +119,7 @@ pub(crate) fn protocol_response(
                 if total > MAX_PROTOCOL_BODY_BYTES {
                     return error_response(StatusCode::PAYLOAD_TOO_LARGE);
                 }
-                let Ok(bytes) = std::fs::read(&file) else {
+                let Ok(bytes) = read_bytes(&file, None) else {
                     return error_response(StatusCode::NOT_FOUND);
                 };
                 (StatusCode::OK, bytes, None)
@@ -115,7 +129,7 @@ pub(crate) fn protocol_response(
                 if range_len > MAX_PROTOCOL_BODY_BYTES {
                     return error_response(StatusCode::PAYLOAD_TOO_LARGE);
                 }
-                let Ok(bytes) = read_file_range(&file, start, range_len) else {
+                let Ok(bytes) = read_bytes(&file, Some((start, range_len))) else {
                     return error_response(StatusCode::NOT_FOUND);
                 };
                 if bytes.is_empty() {
