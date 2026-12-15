@@ -1802,7 +1802,7 @@ async fn account_scoped_server_cancel_and_reschedule_reject_a_replaced_session()
                 scheduled_id: "scheduled-fence".to_owned(),
                 room_id: room_id.to_string(),
                 thread_root_event_id: None,
-                body: "synthetic replacement".to_owned(),
+                document: "synthetic replacement".into(),
                 delay_id: "delay-old".to_owned(),
                 send_at_ms: crate::time::current_epoch_ms().saturating_add(60_000),
                 formatting_options: koushi_state::ComposerFormattingOptions::default(),
