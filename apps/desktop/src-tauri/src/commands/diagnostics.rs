@@ -833,9 +833,28 @@ fn write_qa_control_ack(payload: serde_json::Value) {
     }
 }
 
+#[cfg(all(unix, any(debug_assertions, test)))]
+fn qa_control_pipe_path_is_fifo(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::FileTypeExt as _;
+    std::fs::metadata(path)
+        .map(|meta| meta.file_type().is_fifo())
+        .unwrap_or(false)
+}
+
+#[cfg(all(not(unix), any(debug_assertions, test)))]
+fn qa_control_pipe_path_is_fifo(_path: &std::path::Path) -> bool {
+    // Non-Unix builds assume a plain file path; the reader exits after one EOF.
+    true
+}
+
 #[cfg(any(debug_assertions, test))]
 pub(crate) fn spawn_qa_control_pipe_reader(app: AppHandle, pipe_path: PathBuf) {
     tauri::async_runtime::spawn(async move {
+        // A regular file reaches EOF immediately and would spin this loop.
+        if !qa_control_pipe_path_is_fifo(&pipe_path) {
+            record_qa_login_failure(&app, "QA control pipe path is not a FIFO").await;
+            return;
+        }
         loop {
             let contents = match read_qa_control_pipe(pipe_path.clone()).await {
                 Ok(contents) => contents,
@@ -1062,7 +1081,7 @@ pub(crate) fn spawn_qa_control_pipe_reader(app: AppHandle, pipe_path: PathBuf) {
                     }
                 }
             }
-            if should_stop || !pipe_path.exists() {
+            if should_stop || !qa_control_pipe_path_is_fifo(&pipe_path) {
                 return;
             }
         }

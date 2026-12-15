@@ -46,7 +46,7 @@
     },
     {
       "id": "media",
-      "description": "Deterministic synthetic media upload, native DownloadMedia cache hydration, avatar updates, and repeated AVFoundation-style koushi-media Range probes.",
+      "description": "Deterministic synthetic media upload, native DownloadMedia cache hydration, avatar updates, and 24 in-process ProbeMediaProtocol Range probes against protocol_response (neither WKWebView nor AVFoundation is involved).",
       "large_video_bytes": 16777216,
       "image_count": 3,
       "avatar_count": 3,

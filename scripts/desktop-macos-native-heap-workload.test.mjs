@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { generateDeterministicSyntheticMp4 } from "./desktop-macos-native-heap-workload.mjs";
 import {
   ATTRIBUTION_SCHEMA_VERSION,
   INSTRUMENTATION_LIMITS,
@@ -38,6 +40,7 @@ MALLOC_LARGE_REUSABLE             16.0M     4.0M     4.0M     1.0M       0K     
 MALLOC_REALLOC                    12.0M     6.0M     5.0M     3.0M       0K       0K       0K        3
 SQLite page cache                 16.0M     8.0M     8.0M       0K       0K       0K       0K        4
 MallocStackLogging                64.0M    22.0M    20.0M     2.0M       0K       0K       0K        2
+Performance tool data            256.0M   193.7M   193.7M       0K       0K       0K       0K        1
 mapped file                      120.0M    40.0M     1.0M       0K       0K       0K       0K       80
 ===========                     ======= ========    =====  ======= ========   ======    =====  =======
 TOTAL                            516.0M   180.0M   122.0M    32.0M       0K       0K       0K      137
@@ -88,6 +91,17 @@ test("fixture JSON defines all required workload phases deterministically", () =
   const b = generateSyntheticMessage(24, { phase: "sync", markerEvery: 25, seed: fixture.prng_seed });
   assert.equal(a, b);
   assert.ok(a.includes("marker-0025"));
+  // Golden output pinning the seed-25052026 PRNG sequence across processes/versions.
+  assert.equal(
+    a,
+    "synthetic-sync seq=0025 timeline encrypted merges メモリ計測 footprint メモリ計測 native allocator footprint メモリ計測 segment segment encrypted footprint hex=15efef5605ba2068 marker-0025"
+  );
+  // Golden MP4 prefix hash (16 MiB workload uses seed 25052026 + 300).
+  const mp4Prefix = generateDeterministicSyntheticMp4(4096, fixture.prng_seed + 300);
+  assert.equal(
+    createHash("sha256").update(mp4Prefix).digest("hex"),
+    "a5bdeaa7ab42bf9be2f9d8765ed026a2fb41c84349a692c916ebbfda7c7e84fc"
+  );
 });
 
 test("parseVmmapRegionBreakdown extracts MALLOC regions, empty large+realloc, SQLite, and stack-logging VM", () => {
@@ -101,7 +115,12 @@ test("parseVmmapRegionBreakdown extracts MALLOC regions, empty large+realloc, SQ
     33 * 1024 * 1024
   );
   assert.equal(parsed.sqlite_page_cache_bytes, 8 * 1024 * 1024);
-  assert.equal(parsed.stack_logging_bytes, 22 * 1024 * 1024);
+  // macOS 26 labels stack-logging VM as "Performance tool data", counted with MallocStackLogging.
+  assert.equal(
+    parsed.stack_logging_bytes,
+    Math.round(22 * 1024 * 1024) + Math.round(193.7 * 1024 * 1024)
+  );
+  assert.ok(parsed.regions.some((r) => r.region_type === "Performance tool data"));
   assert.ok(parsed.malloc_regions["MALLOC_LARGE (empty)"]);
   assert.ok(parsed.malloc_regions["MALLOC_REALLOC"]);
 });
@@ -160,7 +179,7 @@ test("buildCheckpointMetrics, phase/post-idle deltas, and validateAttributionRep
     fixture_id: "synthetic-native-heap-2505-v1",
     git_sha: "7703080ef",
     sdk_sha: "62752c89a",
-    platform: { os: "darwin", arch: "arm64", macos_version: "26.7.2", macos_build: "25G332" },
+    platform: { os: "darwin", arch: "arm64", macos_version: "26" },
     stack_logging_mode: "full",
     instrumentation: INSTRUMENTATION_LIMITS,
     phase_metadata: {},

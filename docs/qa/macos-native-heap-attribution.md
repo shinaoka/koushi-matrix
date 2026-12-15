@@ -95,7 +95,7 @@ All values below are direct macOS measurements from the native `koushi-desktop` 
 | vs `07_idle_60s` | 0.00 | +0.04 | 0.00 | 0.00 | 0.00 |
 
 Key observations from the post-idle deltas:
-- **After `idle_10s`, footprint and live heap are flat through `idle_120s`** (`+0.10 MiB` footprint, `-0.35 MiB` live heap over 110 s) — no continuous background leak during hands-off idle on `main`.
+- **After `idle_10s`, footprint and live heap are flat through `idle_120s`** (`+0.10 MiB` footprint, `-0.35 MiB` live heap between the 10 s and 120 s idle checkpoints) — no continuous background leak during hands-off idle on `main`.
 - **Clean `MALLOC_LARGE (empty)` regions (`32.00 MiB` immediately after `media`) are reclaimed to `0.00 MiB` within 10 s of idle** on an unconstrained host, whereas **`DefaultMallocZone` small-zone fragmentation persists** (`57.2 MiB` dirty for `38.6 MiB` live = `18.6 MiB` / `33%` dirty fragmentation, including `4.31 MiB` `MALLOC_SMALL (empty)`), and `malloc_zone_statistics.size_allocated` grows monotonically from `88.63 MiB` to `136.63 MiB` (`+48.00 MiB`) without returning during 120 s idle.
 
 ### 3.3 Three-Way Non-Logged A/B Comparison (`--stack-logging=off`, `pre-#2434/#2438` vs `main` vs `post-fix`)
@@ -116,6 +116,8 @@ To measure true native footprint/peak without the `193.7 MiB` `Performance tool 
 | `06_after_media` | `media` | 171.00 / **174.40** | 165.40 / **167.80** | **131.70** / **133.90** | **80.00** | **64.00** | **38.40** | *(lock busy)* | 84.19 | 96.87 |
 | `07_idle_10s` | `idle` | 152.20 / 174.40 | 111.00 / 167.80 | **86.70** / 133.90 | **64.00** | **22.40** | **2.38** | *(lock busy)* | 101.72 | 101.52 |
 | `07_idle_60s` | `idle` | 80.20 / 174.40 | 89.90 / 167.80 | **80.70** / 133.90 | 0.00 | 4.00 | **0.00** | **170.16** | **101.72** | **101.52** |
+
+Additional raw-capture values cited in §3.4 come from the same three §3.3 runs (not separate table columns): at `04_after_edits`, `all_empty_malloc` was `42.20 MiB` (`20.00 MiB` `MALLOC_LARGE (empty)` + `22.20 MiB` `MALLOC_SMALL (empty)`) in `pre2434` vs `13.48 MiB` in `main`; at `07_idle_60s`, live heap (`heap -s`) was `41.08 → 39.89 MiB` (`-1.19 MiB`, `404` fewer SQLite 5 KiB page-cache buffers) and `DefaultMallocZone` dirty fragmentation (`heap -z`) was `15.1 MiB (28%) → 12.0 MiB (24%)` in `main` → `post-fix`.
 
 ### 3.4 Key Measured Effects (`#2434`/`#2438` and `#2505`)
 
@@ -161,7 +163,7 @@ Every cause below is backed by direct `malloc_history` call stacks, `heap -s --d
   - **Stack evidence (`07_idle_120s.memgraph` + `idle_vs_base` diff):** `pcache1Alloc` + `pcache1InitBulk` + `setupLookaside` via `sqlite3Malloc` / `mallocWithAlarm` is the single largest net live-heap growth source from `baseline` to `idle_120s` (`1,165` allocations, `+4.79 MiB` surviving).
   - **Recommendation:** Owned by `matrix-sdk-sqlite` connection defaults across `state`, `crypto`, and `event_cache` stores. Evaluate explicit SQLite `PRAGMA cache_size` caps and idle `PRAGMA shrink_memory` in `#2509` / `#2510` rather than papering over it here.
 - **`libmalloc` `DefaultMallocZone` fragmentation (`18.6 MiB` dirty fragmentation / `33%` frag at `idle_120s`, `size_allocated = 136.63 MiB`):**
-  - **VM & zone evidence (`07_idle_120s.vmmap-summary.txt`):** `DefaultMallocZone` holds `57.2 MiB` dirty (`47.8 MiB` `MALLOC_SMALL` + `4.31 MiB` `MALLOC_SMALL (empty)` + `4.63 MiB` `MALLOC_LARGE`) for `38.6 MiB` live bytes, while `malloc_zone_statistics.size_allocated` climbs monotonically across phases (`88.63 → 112.63 → 116.63 → 127.09 → 136.63 MiB`).
+  - **VM & zone evidence (`07_idle_120s.vmmap-summary.txt`):** `DefaultMallocZone` holds `57.2 MiB` dirty (`47.8 MiB` `MALLOC_SMALL` + `4.31 MiB` `MALLOC_SMALL (empty)` + `4.63 MiB` `MALLOC_LARGE` + `0.46 MiB` `MALLOC_TINY`) for `38.6 MiB` live bytes, while `malloc_zone_statistics.size_allocated` climbs monotonically across phases (`88.63 → 112.63 → 116.63 → 127.09 → 136.63 MiB`).
   - **Recommendation:** Eliminating `MALLOC_LARGE` / `MALLOC_REALLOC` spikes (Ranks #1 and #2) prevents large-region churn; evaluating staged allocator/cache reclamation (`malloc_zone_pressure_relief` / SQLite `shrink_memory`) under long-session memory pressure belongs to `#2510`.
 
 ### Rank 4 (Bounded Steady-State Residents at `idle_120s` — Attributed for Complete Accounting)
@@ -174,7 +176,7 @@ Full subsystem attribution of `07_idle_120s.memgraph` live heap (`34.77 MiB` sta
 | SQLite page cache & lookaside | 6.40 | 18.4% | `pcache1Alloc`, `pcache1InitBulk`, `setupLookaside` (`+4.79 MiB` baseline → idle; Rank #3). |
 | `TimelineActor` + `display_projection` + `matrix_sdk_ui::TimelineItem` | 5.30 | 15.2% | Resident timeline items (`507` items at `idle_120s`; `0.83 MiB` single `display_projection` Vec + `0.78 MiB` `TimelineItem` Arcs). |
 | Tauri / `tao` / `wry` / `AppKit` / `WKWebView` host | ~5.10 | ~14.7% | `NSWindow`, `InnerWebView`, menus, tray, `CoreFoundation` / `QuartzCore` host-side objects (plus `13.4 MiB` thread stacks in VM). |
-| `CoreEvent` broadcast ring buffer | 4.67 | 13.4% | Single `4,736 KiB` allocation (`tokio::sync::broadcast::channel::<CoreEvent>`, `EVENT_QUEUE_CAPACITY = 16384`, `#1150` budgeted) — **100% of idle `MALLOC_LARGE`**. |
+| `CoreEvent` broadcast ring buffer | 4.63 | 13.3% | Single `4,736 KiB` allocation (`tokio::sync::broadcast::channel::<CoreEvent>`, `EVENT_QUEUE_CAPACITY = 16384`, `#1150` budgeted) — **100% of idle `MALLOC_LARGE`**. |
 | `koushi_diagnostics::DiagnosticBuffer` | 1.93 | 5.6% | Bounded in-memory diagnostic ring buffer. |
 | Other `koushi_core` / `koushi_state` / `serde_json` / `tokio` | ~3.67 | ~10.6% | Actor mailboxes, `ActivityRow`, room/account state, HTTP/TLS pools. |
 | `matrix_sdk_search` / Tantivy | 0.21 | 0.6% | Readers drop after each op (`search_live_decrypted_capacity_bytes = 0.00 MiB`); transient worker/compressor/rayon thread stacks tear down after commits. |

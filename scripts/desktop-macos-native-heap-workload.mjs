@@ -40,7 +40,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
-  rmdirSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync
@@ -175,14 +175,14 @@ export function parseArgs(argv) {
 function checkMacTools() {
   const isMac = process.platform === "darwin";
   const tools = {};
-  for (const bin of ["vmmap", "heap", "footprint", "leaks", "malloc_history", "tuwunel", "mkfifo"]) {
+  for (const bin of ["vmmap", "heap", "footprint", "leaks", "malloc_history", "tuwunel", "mkfifo", "ffmpeg"]) {
     const r = spawnSync("which", [bin], { encoding: "utf8" });
     tools[bin] = r.status === 0;
   }
   const xctrace = spawnSync("xcrun", ["xctrace", "version"], { encoding: "utf8" });
   tools.xctrace = xctrace.status === 0;
   return {
-    ok: isMac && tools.vmmap && tools.heap && tools.footprint && tools.leaks && tools.malloc_history && tools.tuwunel,
+    ok: isMac && tools.vmmap && tools.heap && tools.footprint && tools.leaks && tools.malloc_history && tools.tuwunel && tools.ffmpeg,
     platform: process.platform,
     arch: process.arch,
     tools
@@ -193,6 +193,34 @@ function sleep(ms) {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 }
 
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+function sampleLockIsStale(lockPath) {
+  try {
+    const owner = JSON.parse(readFileSync(join(lockPath, "owner.json"), "utf8"));
+    if (typeof owner?.pid === "number" && !isProcessAlive(owner.pid)) return true;
+    if (typeof owner?.started_at === "number" && Date.now() - owner.started_at > 6 * 60 * 60 * 1000) {
+      return true;
+    }
+    return false;
+  } catch {
+    // Legacy or half-created lock without readable owner metadata.
+    try {
+      return Date.now() - statSync(lockPath).mtimeMs > 60_000;
+    } catch {
+      return false;
+    }
+  }
+}
+
 async function acquireSampleLock(lockPath, timeoutSeconds) {
   mkdirSync(dirname(lockPath), { recursive: true });
   const deadline = Date.now() + timeoutSeconds * 1000;
@@ -200,9 +228,24 @@ async function acquireSampleLock(lockPath, timeoutSeconds) {
   while (true) {
     try {
       mkdirSync(lockPath);
+      writeFileSync(
+        join(lockPath, "owner.json"),
+        JSON.stringify({ pid: process.pid, started_at: Date.now() })
+      );
       return;
     } catch (error) {
       if (error?.code !== "EEXIST") throw error;
+      if (sampleLockIsStale(lockPath)) {
+        const stalePath = `${lockPath}.stale-${process.pid}-${Date.now()}`;
+        try {
+          renameSync(lockPath, stalePath);
+          rmSync(stalePath, { recursive: true, force: true });
+          console.error(`[lock] Removed stale sample lock ${lockPath}`);
+        } catch {
+          // Another waiter already removed or replaced it; retry immediately.
+        }
+        continue;
+      }
       if (Date.now() >= deadline) {
         throw new Error(`Timed out waiting for sample lock ${lockPath} after ${timeoutSeconds}s`);
       }
@@ -217,7 +260,7 @@ async function acquireSampleLock(lockPath, timeoutSeconds) {
 
 function releaseSampleLock(lockPath) {
   try {
-    rmdirSync(lockPath);
+    rmSync(lockPath, { recursive: true, force: true });
   } catch {
     // Ignore if already removed
   }
@@ -466,28 +509,46 @@ async function runPool(items, concurrency, fn) {
 }
 
 /**
- * Generate a deterministic valid PNG (solid/gradient test pattern via ffmpeg if
- * available, or minimal deterministic uncompressed PNG fallback).
+ * Generate a deterministic valid PNG of exact `width`x`height` dimensions from
+ * a seed-driven tiled RGB pattern, encoded with ffmpeg. Fails loudly if ffmpeg
+ * is missing or fails so the workload never silently substitutes a 1x1 image.
  */
 function generateDeterministicPng(width, height, seed, tempDir, filename) {
   const outPath = join(tempDir, filename);
+  const rng = createDeterministicPrng(seed);
+  const tile = 32;
+  const tileRgb = Buffer.alloc(tile * tile * 3);
+  for (let i = 0; i < tileRgb.length; i += 1) {
+    tileRgb[i] = rng() & 0xff;
+  }
+  const rgb = Buffer.alloc(width * height * 3);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const src = ((y % tile) * tile + (x % tile)) * 3;
+      const dst = (y * width + x) * 3;
+      tileRgb.copy(rgb, dst, src, src + 3);
+    }
+  }
   const ff = spawnSync(
     "ffmpeg",
     [
       "-hide_banner", "-loglevel", "error", "-y",
-      "-f", "lavfi", "-i", `testsrc2=size=${width}x${height}:rate=1`,
+      "-f", "rawvideo", "-pix_fmt", "rgb24",
+      "-s", `${width}x${height}`, "-i", "pipe:0",
       "-frames:v", "1", outPath
     ],
-    { env: minimalEnvironment(), stdio: "ignore" }
+    {
+      env: minimalEnvironment(),
+      input: rgb,
+      stdio: ["pipe", "ignore", "pipe"],
+      maxBuffer: 4 * 1024 * 1024
+    }
   );
-  if (ff.status === 0 && existsSync(outPath)) {
-    return readFileSync(outPath);
+  if (ff.status !== 0 || !existsSync(outPath)) {
+    const stderr = (ff.stderr ?? Buffer.alloc(0)).toString().slice(0, 300);
+    throw new Error(`ffmpeg failed to generate deterministic ${width}x${height} PNG: ${stderr}`);
   }
-  // Minimal valid 1x1 PNG fallback
-  return Buffer.from(
-    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f8cfc000000301010018dd8db00000000049454e44ae426082",
-    "hex"
-  );
+  return readFileSync(outPath);
 }
 
 /**
@@ -495,7 +556,7 @@ function generateDeterministicPng(width, height, seed, tempDir, filename) {
  * (exercises DownloadMedia file write + koushi-media Range seek reads without
  * requiring slow video encoding).
  */
-function generateDeterministicSyntheticMp4(byteLength, seed) {
+export function generateDeterministicSyntheticMp4(byteLength, seed) {
   const buf = Buffer.alloc(byteLength);
   // Minimal ISO BMFF ftyp header so media sniffers recognize MP4
   const ftyp = Buffer.from([
@@ -689,15 +750,8 @@ async function runWorkload(opts) {
     opts.captureDir ?? join(defaultWorkRoot, "2505", `${opts.label}-${opts.stackLogging}-${timestamp}`);
   mkdirSync(captureDir, { recursive: true });
 
-  const sandboxDir = mkdtempSync(join(tmpdir(), "koushi-2505-"));
-  const serverDir = join(sandboxDir, "tuwunel");
-  const profileDir = join(sandboxDir, "profile");
-  const mediaTmpDir = join(sandboxDir, "media-gen");
-  mkdirSync(serverDir, { recursive: true });
-  mkdirSync(profileDir, { recursive: true });
-  mkdirSync(mediaTmpDir, { recursive: true });
-
-  await acquireSampleLock(opts.lockPath, opts.lockTimeoutSeconds);
+  let sandboxDir = null;
+  let lockAcquired = false;
   let homeserverChild = null;
   let appChild = null;
   let cleanedUp = false;
@@ -718,14 +772,14 @@ async function runWorkload(opts) {
         // Ignore
       }
     }
-    if (!opts.keepProfile) {
+    if (sandboxDir && !opts.keepProfile) {
       try {
         rmSync(sandboxDir, { recursive: true, force: true });
       } catch {
         // Ignore
       }
     }
-    releaseSampleLock(opts.lockPath);
+    if (lockAcquired) releaseSampleLock(opts.lockPath);
   };
   const onSignal = (signal) => {
     cleanupSync();
@@ -735,6 +789,15 @@ async function runWorkload(opts) {
   process.once("SIGTERM", onSignal);
 
   try {
+    await acquireSampleLock(opts.lockPath, opts.lockTimeoutSeconds);
+    lockAcquired = true;
+    sandboxDir = mkdtempSync(join(tmpdir(), "koushi-2505-"));
+    const serverDir = join(sandboxDir, "tuwunel");
+    const profileDir = join(sandboxDir, "profile");
+    const mediaTmpDir = join(sandboxDir, "media-gen");
+    mkdirSync(serverDir, { recursive: true });
+    mkdirSync(profileDir, { recursive: true });
+    mkdirSync(mediaTmpDir, { recursive: true });
     checkInstalledHomeserver("tuwunel");
     const port = await freePort();
     const homeserver = `http://127.0.0.1:${port}`;
@@ -1099,7 +1162,6 @@ async function runWorkload(opts) {
 
     const deltas = computePhaseAndPostIdleDeltas(checkpoints);
     const swVers = runProbe("sw_vers", ["-productVersion"]).stdout.trim() || "unknown";
-    const swBuild = runProbe("sw_vers", ["-buildVersion"]).stdout.trim() || "unknown";
     const gitSha = runProbe("git", ["-C", repoRoot, "rev-parse", "--short=12", "HEAD"]).stdout.trim() || "unknown";
     const sdkSha = runProbe("git", ["-C", join(repoRoot, "vendor", "matrix-rust-sdk"), "rev-parse", "--short=12", "HEAD"]).stdout.trim() || "unknown";
 
@@ -1112,8 +1174,7 @@ async function runWorkload(opts) {
       platform: {
         os: "darwin",
         arch: process.arch,
-        macos_version: swVers,
-        macos_build: swBuild
+        macos_version: swVers
       },
       stack_logging_mode: opts.stackLogging,
       instrumentation: INSTRUMENTATION_LIMITS,
@@ -1147,10 +1208,10 @@ async function runWorkload(opts) {
       if (homeserverChild) {
         await stopProcess(homeserverChild).catch(() => {});
       }
-      if (!opts.keepProfile) {
+      if (sandboxDir && !opts.keepProfile) {
         rmSync(sandboxDir, { recursive: true, force: true });
       }
-      releaseSampleLock(opts.lockPath);
+      if (lockAcquired) releaseSampleLock(opts.lockPath);
     }
   }
 }
