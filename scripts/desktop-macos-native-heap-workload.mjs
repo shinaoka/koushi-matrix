@@ -700,6 +700,39 @@ async function runWorkload(opts) {
   await acquireSampleLock(opts.lockPath, opts.lockTimeoutSeconds);
   let homeserverChild = null;
   let appChild = null;
+  let cleanedUp = false;
+  const cleanupSync = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (appChild && appChild.exitCode === null) {
+      try {
+        appChild.kill("SIGKILL");
+      } catch {
+        // Ignore
+      }
+    }
+    if (homeserverChild && homeserverChild.exitCode === null) {
+      try {
+        homeserverChild.kill("SIGKILL");
+      } catch {
+        // Ignore
+      }
+    }
+    if (!opts.keepProfile) {
+      try {
+        rmSync(sandboxDir, { recursive: true, force: true });
+      } catch {
+        // Ignore
+      }
+    }
+    releaseSampleLock(opts.lockPath);
+  };
+  const onSignal = (signal) => {
+    cleanupSync();
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
 
   try {
     checkInstalledHomeserver("tuwunel");
@@ -1098,22 +1131,27 @@ async function runWorkload(opts) {
     console.log(`[done] validated private-data-free aggregate report written to ${outJson}`);
     return report;
   } finally {
-    if (appChild && appChild.exitCode === null) {
-      try {
-        appChild.kill("SIGTERM");
-        await sleep(1500);
-        if (appChild.exitCode === null) appChild.kill("SIGKILL");
-      } catch {
-        // Ignore
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+    if (!cleanedUp) {
+      cleanedUp = true;
+      if (appChild && appChild.exitCode === null) {
+        try {
+          appChild.kill("SIGTERM");
+          await sleep(1500);
+          if (appChild.exitCode === null) appChild.kill("SIGKILL");
+        } catch {
+          // Ignore
+        }
       }
+      if (homeserverChild) {
+        await stopProcess(homeserverChild).catch(() => {});
+      }
+      if (!opts.keepProfile) {
+        rmSync(sandboxDir, { recursive: true, force: true });
+      }
+      releaseSampleLock(opts.lockPath);
     }
-    if (homeserverChild) {
-      await stopProcess(homeserverChild).catch(() => {});
-    }
-    if (!opts.keepProfile) {
-      rmSync(sandboxDir, { recursive: true, force: true });
-    }
-    releaseSampleLock(opts.lockPath);
   }
 }
 
