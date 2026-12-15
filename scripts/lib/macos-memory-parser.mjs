@@ -1241,6 +1241,7 @@ export function mergeProcessProbeMetrics({
           : footprintResultStatus,
     footprint_bytes: footprintBytes,
     footprint_peak_bytes: vm.physical_footprint_peak_bytes ?? fp?.footprint_peak_bytes ?? null,
+    resident_bytes: vm.resident_bytes ?? null,
     dirty_bytes: dirtyBytes,
     swapped_bytes: swappedBytes,
     dirty_plus_swapped_bytes: dirtyPlusSwappedBytes,
@@ -1463,6 +1464,7 @@ function summarizeRoleBucket(procs, { includeHeap = false, includeGraphicsSplit 
       attributions: [],
       footprint_bytes: null,
       footprint_peak_bytes: null,
+      resident_bytes: null,
       dirty_bytes: null,
       swapped_bytes: null,
       dirty_plus_swapped_bytes: null
@@ -1498,6 +1500,7 @@ function summarizeRoleBucket(procs, { includeHeap = false, includeGraphicsSplit 
 
   const footprint = isComplete ? sumComplete(procs.map((p) => p.footprint_bytes)) : null;
   const peak = isComplete ? sumComplete(procs.map((p) => p.footprint_peak_bytes)) : null;
+  const resident = isComplete ? sumComplete(procs.map((p) => p.resident_bytes)) : null;
   const dirty = isComplete ? sumComplete(procs.map((p) => p.dirty_bytes)) : null;
   const swapped = isComplete ? sumComplete(procs.map((p) => p.swapped_bytes)) : null;
   const explicitDirtyPlusSwapped = isComplete
@@ -1516,6 +1519,7 @@ function summarizeRoleBucket(procs, { includeHeap = false, includeGraphicsSplit 
     attributions: [...new Set(procs.map((p) => p.attribution))].sort(),
     footprint_bytes: footprint,
     footprint_peak_bytes: peak,
+    resident_bytes: resident,
     dirty_bytes: dirty,
     swapped_bytes: swapped,
     dirty_plus_swapped_bytes: dirtyPlusSwapped
