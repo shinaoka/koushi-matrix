@@ -345,7 +345,7 @@ jobs:
         run: node --test scripts/macos-xcrun-shim.test.mjs
       - name: macOS memory sampler & regression tests
         run: |
-          node --test scripts/desktop-macos-memory-sampler.test.mjs scripts/desktop-macos-memory-regression.test.mjs
+          node --test scripts/desktop-macos-memory-sampler.test.mjs scripts/desktop-macos-memory-regression.test.mjs scripts/desktop-macos-native-heap-workload.test.mjs
           node scripts/desktop-macos-memory-regression.mjs --verify-synthetic
       # Every PR, not only a release PR: a stale Cargo.lock or npm lockfile
       # version is rewritten by the next `cargo` / `npm install` on any branch,

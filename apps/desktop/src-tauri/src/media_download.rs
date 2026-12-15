@@ -74,47 +74,61 @@ pub(crate) fn protocol_response(
     let Ok(metadata) = std::fs::metadata(&file) else {
         return error_response(StatusCode::NOT_FOUND);
     };
-    let max_bytes = if is_gif_still {
-        MAX_GIF_STILL_SOURCE_BYTES
-    } else {
-        MAX_PROTOCOL_BODY_BYTES
-    };
-    if metadata.len() > max_bytes {
-        return error_response(StatusCode::PAYLOAD_TOO_LARGE);
-    }
-    let Ok(raw_bytes) = std::fs::read(&file) else {
-        return error_response(StatusCode::NOT_FOUND);
-    };
-    let bytes = if is_gif_still {
-        let Some(first_frame) = koushi_core::gif_provider::extract_gif_first_frame(&raw_bytes)
-        else {
+    let (status, body, content_range) = if is_gif_still {
+        if metadata.len() > MAX_GIF_STILL_SOURCE_BYTES {
+            return error_response(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        let Ok(raw_bytes) = std::fs::read(&file) else {
+            return error_response(StatusCode::NOT_FOUND);
+        };
+        let Some(bytes) = koushi_core::gif_provider::extract_gif_first_frame(&raw_bytes) else {
             return error_response(StatusCode::UNSUPPORTED_MEDIA_TYPE);
         };
-        first_frame
+        let total = bytes.len() as u64;
+        match requested_range(request, total) {
+            None => (StatusCode::OK, bytes, None),
+            Some(Ok((start, end))) => (
+                StatusCode::PARTIAL_CONTENT,
+                bytes[start as usize..=end as usize].to_vec(),
+                Some(format!("bytes {start}-{end}/{total}")),
+            ),
+            Some(Err(())) => return range_not_satisfiable_response(total),
+        }
     } else {
-        raw_bytes
-    };
-    let total = bytes.len() as u64;
-    // #2096: a media element expects to seek. Answering only whole bodies makes
-    // AVFoundation and WebView2 refuse to start a <video> or <audio> at all, so
-    // one byte range is honoured here. Anything the parser does not understand
-    // falls back to the whole body, which RFC 9110 allows.
-    let wanted = requested_range(request, total);
-    let (status, body, content_range) = match wanted {
-        None => (StatusCode::OK, bytes, None),
-        Some(Ok((start, end))) => (
-            StatusCode::PARTIAL_CONTENT,
-            bytes[start as usize..=end as usize].to_vec(),
-            Some(format!("bytes {start}-{end}/{total}")),
-        ),
-        Some(Err(())) => {
-            let mut response = error_response(StatusCode::RANGE_NOT_SATISFIABLE);
-            if let Ok(value) = tauri::http::HeaderValue::from_str(&format!("bytes */{total}")) {
-                response
-                    .headers_mut()
-                    .insert(tauri::http::header::CONTENT_RANGE, value);
+        let total = metadata.len();
+        // #2096 / #2505: evaluate Range before reading the file so AVFoundation
+        // and WebView seek probes (e.g. `Range: bytes=0-1`) seek and read only
+        // the requested slice instead of buffering the entire cached file into
+        // a temporary `MALLOC_LARGE` allocation.
+        match requested_range(request, total) {
+            None => {
+                if total > MAX_PROTOCOL_BODY_BYTES {
+                    return error_response(StatusCode::PAYLOAD_TOO_LARGE);
+                }
+                let Ok(bytes) = std::fs::read(&file) else {
+                    return error_response(StatusCode::NOT_FOUND);
+                };
+                (StatusCode::OK, bytes, None)
             }
-            return response;
+            Some(Ok((start, end))) => {
+                let range_len = end - start + 1;
+                if range_len > MAX_PROTOCOL_BODY_BYTES {
+                    return error_response(StatusCode::PAYLOAD_TOO_LARGE);
+                }
+                let Ok(bytes) = read_file_range(&file, start, range_len) else {
+                    return error_response(StatusCode::NOT_FOUND);
+                };
+                if bytes.is_empty() {
+                    return range_not_satisfiable_response(total);
+                }
+                let actual_end = start + (bytes.len() as u64) - 1;
+                (
+                    StatusCode::PARTIAL_CONTENT,
+                    bytes,
+                    Some(format!("bytes {start}-{actual_end}/{total}")),
+                )
+            }
+            Some(Err(())) => return range_not_satisfiable_response(total),
         }
     };
 
@@ -174,6 +188,26 @@ fn requested_range(request: &Request<Vec<u8>>, total: u64) -> Option<Result<(u64
             Some(Ok((from, to)))
         }
     }
+}
+
+fn range_not_satisfiable_response(total: u64) -> Response<Vec<u8>> {
+    let mut response = error_response(StatusCode::RANGE_NOT_SATISFIABLE);
+    if let Ok(value) = tauri::http::HeaderValue::from_str(&format!("bytes */{total}")) {
+        response
+            .headers_mut()
+            .insert(tauri::http::header::CONTENT_RANGE, value);
+    }
+    response
+}
+
+fn read_file_range(path: &Path, start: u64, len: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let capacity = usize::try_from(len).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(capacity);
+    file.take(len).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 fn error_response(status: StatusCode) -> Response<Vec<u8>> {

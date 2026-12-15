@@ -878,10 +878,7 @@ pub(crate) fn spawn_qa_control_pipe_reader(app: AppHandle, pipe_path: PathBuf) {
                             .connection
                             .lock()
                             .await
-                            .select_room_and_wait(
-                                room_id,
-                                std::time::Duration::from_secs(15),
-                            )
+                            .select_room_and_wait(room_id, std::time::Duration::from_secs(15))
                             .await;
                         write_qa_control_ack(serde_json::json!({
                             "command": "select_room",
@@ -971,11 +968,9 @@ pub(crate) fn spawn_qa_control_pipe_reader(app: AppHandle, pipe_path: PathBuf) {
                                 None,
                             )
                         }) {
-                            Some(command) => {
-                                super::submit_core_command(state.inner(), command)
-                                    .await
-                                    .is_ok()
-                            }
+                            Some(command) => super::submit_core_command(state.inner(), command)
+                                .await
+                                .is_ok(),
                             None => false,
                         };
                         write_qa_control_ack(serde_json::json!({
@@ -1023,10 +1018,8 @@ pub(crate) fn spawn_qa_control_pipe_reader(app: AppHandle, pipe_path: PathBuf) {
                         let first_retention = retention.iter().find_map(|(_, row)| row.as_ref());
                         let first_timeline = timeline.iter().find_map(|(_, row)| row.as_ref());
                         let snapshot = state.connection.lock().await.snapshot();
-                        let session_ready = matches!(
-                            snapshot.session,
-                            koushi_state::SessionState::Ready(_)
-                        );
+                        let session_ready =
+                            matches!(snapshot.session, koushi_state::SessionState::Ready(_));
                         let room_count = snapshot.rooms.len();
                         let crawler_active = snapshot.search_crawler.rooms.values().any(|s| {
                             matches!(

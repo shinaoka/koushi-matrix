@@ -576,7 +576,8 @@ fn ranged_protocol_request_reads_only_requested_slice_without_buffering_whole_fi
     let mid_offset = 64 * 1024 * 1024;
     file.seek(SeekFrom::Start(mid_offset)).expect("seek mid");
     file.write_all(b"MOOV!").expect("write mid");
-    file.seek(SeekFrom::Start(total_len - 4)).expect("seek tail");
+    file.seek(SeekFrom::Start(total_len - 4))
+        .expect("seek tail");
     file.write_all(b"TAIL").expect("write tail");
     drop(file);
 
@@ -585,7 +586,10 @@ fn ranged_protocol_request_reads_only_requested_slice_without_buffering_whole_fi
     assert_eq!(probe.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(probe.body().as_slice(), b"ft");
     assert_eq!(
-        probe.headers().get(tauri::http::header::CONTENT_RANGE).unwrap(),
+        probe
+            .headers()
+            .get(tauri::http::header::CONTENT_RANGE)
+            .unwrap(),
         &format!("bytes 0-1/{total_len}")
     );
 
@@ -610,7 +614,9 @@ fn ranged_protocol_request_reads_only_requested_slice_without_buffering_whole_fi
     );
     assert_eq!(oob.status(), StatusCode::RANGE_NOT_SATISFIABLE);
     assert_eq!(
-        oob.headers().get(tauri::http::header::CONTENT_RANGE).unwrap(),
+        oob.headers()
+            .get(tauri::http::header::CONTENT_RANGE)
+            .unwrap(),
         &format!("bytes */{total_len}")
     );
 
