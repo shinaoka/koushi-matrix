@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "fixture_id": "synthetic-native-heap-2505-v1",
+  "description": "Deterministic synthetic workload isolating sync, index_replay, edits, merges, media, and idle on the native koushi-desktop process on macOS (Refs #2503, #2505).",
+  "prng_seed": 25052026,
+  "server": "tuwunel",
+  "room_name": "Synthetic Native Heap Room 2505",
+  "phases": [
+    {
+      "id": "baseline",
+      "description": "Fresh disposable profile login, room selection, and initial sync settle."
+    },
+    {
+      "id": "sync",
+      "description": "Single burst of deterministic mixed ASCII+CJK messages synced via Sliding Sync and indexed.",
+      "message_count": 400,
+      "marker_every": 25,
+      "concurrency": 8
+    },
+    {
+      "id": "index_replay",
+      "description": "RebuildSearchIndex + fast SearchCrawler walk replaying already-indexed persisted chunks through matrix-sdk-search plus literal search queries.",
+      "queries": [
+        "marker-0025",
+        "日本語検索テスト",
+        "synthetic-sync"
+      ]
+    },
+    {
+      "id": "edits",
+      "description": "Deterministic m.replace edits targeting previously synced messages, exercising SearchIndex Edit replacement and TimelineActor updates.",
+      "edit_count": 120,
+      "concurrency": 6
+    },
+    {
+      "id": "merges",
+      "description": "Spaced sync batches that flush multiple encrypted Tantivy segments and trigger LogMergePolicy(min_num_segments=2) merges.",
+      "burst_count": 5,
+      "messages_per_burst": 100,
+      "inter_burst_wait_ms": 2500,
+      "concurrency": 8,
+      "post_merge_queries": [
+        "merge-burst-04",
+        "日本語マージ"
+      ]
+    },
+    {
+      "id": "media",
+      "description": "Deterministic synthetic media upload, native DownloadMedia cache hydration, avatar updates, and repeated AVFoundation-style koushi-media Range probes.",
+      "large_video_bytes": 16777216,
+      "image_count": 3,
+      "avatar_count": 3,
+      "range_probe_header": "bytes=0-1",
+      "range_probe_repeats": 24
+    },
+    {
+      "id": "idle",
+      "description": "Hands-off post-workload idle window measuring retained live heap, footprint, and empty/reusable dirty+compressed allocator regions.",
+      "checkpoints_seconds": [10, 60, 120]
+    }
+  ]
+}

@@ -544,3 +544,92 @@ fn serves_static_first_frame_for_gif_still_token_and_rejects_non_gif() {
     assert!(rejected.body().is_empty());
     drop(temp_png);
 }
+
+/// #2505: AVFoundation / WKWebView seek probes issue small byte ranges (such as
+/// `Range: bytes=0-1`) against cached media files. `protocol_response` must seek
+/// and read only the requested slice rather than buffering the entire file into
+/// a `MALLOC_LARGE` allocation first, while still enforcing `MAX_PROTOCOL_BODY_BYTES`
+/// on the response body length.
+#[test]
+fn ranged_protocol_request_reads_only_requested_slice_without_buffering_whole_file() {
+    use std::io::{Seek as _, SeekFrom, Write as _};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().join("media-downloads");
+    let room_dir = root.join("1234567890123456");
+    std::fs::create_dir_all(&room_dir).expect("room dir");
+    let file_path = room_dir.join("6543210987654321.bin");
+
+    // Sparse file larger than MAX_PROTOCOL_BODY_BYTES (128 MiB + 2 MiB): uses
+    // minimal disk blocks, yet any implementation that calls `std::fs::read`
+    // before parsing `Range` must reject it with 413 (or allocate >128 MiB).
+    let total_len = MAX_PROTOCOL_BODY_BYTES + 2 * 1024 * 1024;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&file_path)
+        .expect("open sparse file");
+    file.set_len(total_len).expect("set sparse length");
+    file.seek(SeekFrom::Start(0)).expect("seek start");
+    file.write_all(b"ftyp").expect("write header");
+    let mid_offset = 64 * 1024 * 1024;
+    file.seek(SeekFrom::Start(mid_offset)).expect("seek mid");
+    file.write_all(b"MOOV!").expect("write mid");
+    file.seek(SeekFrom::Start(total_len - 4)).expect("seek tail");
+    file.write_all(b"TAIL").expect("write tail");
+    drop(file);
+
+    // 2-byte AVFoundation probe must succeed with 206 and exact slice.
+    let probe = protocol_response(&ranged_request("bytes=0-1"), std::slice::from_ref(&root));
+    assert_eq!(probe.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(probe.body().as_slice(), b"ft");
+    assert_eq!(
+        probe.headers().get(tauri::http::header::CONTENT_RANGE).unwrap(),
+        &format!("bytes 0-1/{total_len}")
+    );
+
+    // Mid-file seek range must return exact bytes without buffering whole file.
+    let mid_end = mid_offset + 4;
+    let mid = protocol_response(
+        &ranged_request(&format!("bytes={mid_offset}-{mid_end}")),
+        std::slice::from_ref(&root),
+    );
+    assert_eq!(mid.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(mid.body().as_slice(), b"MOOV!");
+
+    // Suffix range must read only the tail bytes.
+    let tail = protocol_response(&ranged_request("bytes=-4"), std::slice::from_ref(&root));
+    assert_eq!(tail.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(tail.body().as_slice(), b"TAIL");
+
+    // Unsatisfiable range must return 416 without reading file bytes.
+    let oob = protocol_response(
+        &ranged_request(&format!("bytes={total_len}-")),
+        std::slice::from_ref(&root),
+    );
+    assert_eq!(oob.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        oob.headers().get(tauri::http::header::CONTENT_RANGE).unwrap(),
+        &format!("bytes */{total_len}")
+    );
+
+    // Whole-file request (no Range) exceeding MAX_PROTOCOL_BODY_BYTES must
+    // still be refused with 413 Payload Too Large.
+    let whole = protocol_response(
+        &request("/download/mp4/1234567890123456/6543210987654321"),
+        std::slice::from_ref(&root),
+    );
+    assert_eq!(whole.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(whole.body().is_empty());
+
+    // A single range wider than MAX_PROTOCOL_BODY_BYTES must also be refused.
+    let huge_range = protocol_response(
+        &ranged_request(&format!("bytes=0-{MAX_PROTOCOL_BODY_BYTES}")),
+        std::slice::from_ref(&root),
+    );
+    assert_eq!(huge_range.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(huge_range.body().is_empty());
+
+    drop(temp);
+}
