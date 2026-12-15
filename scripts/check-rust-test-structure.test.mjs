@@ -156,6 +156,30 @@ test("runs representative migrated state, SDK, and src-tauri source-contract rul
   assert.deepEqual(checkDesktopNativeWindowLifecycleContract(), []);
 });
 
+test("core blocking tasks use the executor port, excluding test modules", () => {
+  assert.deepEqual(checkCoreRuntimeExecutorBlockingPort(), []);
+  const srcRoot = fs.mkdtempSync(path.join(os.tmpdir(), "core-blocking-port-"));
+  try {
+    const blocking = "fn work() { tokio::task::spawn_blocking(|| ()); }";
+    for (const [file, source] of Object.entries({
+      "executor.rs": "pub fn spawn_blocking() { tokio::task::spawn_blocking(|| ()); }",
+      "actor.rs": `#[cfg(test)] mod tests { ${blocking} }`,
+      "tests.rs": blocking,
+      "actor/fixture_tests.rs": blocking,
+      "actor/tests/nested.rs": blocking,
+      "actor/nested.rs": blocking,
+    })) {
+      fs.mkdirSync(path.dirname(path.join(srcRoot, file)), { recursive: true });
+      fs.writeFileSync(path.join(srcRoot, file), source);
+    }
+    const failures = checkCoreRuntimeExecutorBlockingPort({ srcRoot });
+    assert.equal(failures.length, 1);
+    assert.match(JSON.stringify(failures), /actor\/nested.rs bypasses executor::spawn_blocking/u);
+  } finally {
+    fs.rmSync(srcRoot, { recursive: true, force: true });
+  }
+});
+
 function tauriFixture(files) {
   const srcRoot = fs.mkdtempSync(path.join(os.tmpdir(), "tauri-commands-"));
   const write = (relativePath, text) => {
