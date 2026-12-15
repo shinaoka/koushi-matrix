@@ -283,7 +283,7 @@ function printMetricList() {
   for (const item of items) console.log(item);
 }
 
-function checkTools() {
+export function checkTools() {
   const isMac = process.platform === "darwin";
   const toolNames = ["ps", "launchctl", "vmmap", "heap", "footprint", "sw_vers"];
   const tools = {};
@@ -340,7 +340,7 @@ function safeExec(command, args) {
   }
 }
 
-function readRepoMetadata() {
+export function readRepoMetadata() {
   let gitSha = "unknown";
   let appVersion = "unknown";
   try {
@@ -462,7 +462,7 @@ function sampleFootprintMultiPid(pids) {
   }
 }
 
-function collectSingleSampleOnMac(opts, elapsedSeconds, phase) {
+export function collectSingleSampleOnMac(opts, elapsedSeconds, phase) {
   const discovery = discoverProcessesOnMac(opts);
   if (!discovery.ok) {
     return {

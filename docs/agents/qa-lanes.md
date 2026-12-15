@@ -698,3 +698,62 @@ send settle on their own HTTP responses, but the name arrives only by sync),
 then waits for that room-list projection. Host fixtures enable
 `KOUSHI_QA_CLI_FIXTURE=1` only in the existing debug/test-gated QA host mode;
 this is not a product credential injection or executable option.
+
+## macOS desktop memory regression lane
+
+Repeatable per-process memory regression and long-session harness for macOS
+desktop (`#2503`, `#2506`), built on
+[`scripts/desktop-macos-memory-sampler.mjs`](../../scripts/desktop-macos-memory-sampler.mjs)
+and [`scripts/lib/macos-memory-parser.mjs`](../../scripts/lib/macos-memory-parser.mjs).
+Full metric guide, interactive local recipes, and calibration rules live in
+[macos-memory-regression.md](../qa/macos-memory-regression.md) and
+[macos-memory-baseline-protocol.md](../qa/macos-memory-baseline-protocol.md).
+
+- **Cross-platform unit & synthetic trace gate (runs in PR CI):** tests plateau,
+  `#2479` 15-minute cache-clear sawtooth, sustained growth below budget,
+  process-restart PID turnover annotation, calibrated ceiling breaches, missing
+  data / incomplete checkpoints, and repeated-run calibration without requiring
+  macOS hardware.
+
+```bash
+node --test scripts/desktop-macos-memory-sampler.test.mjs scripts/desktop-macos-memory-regression.test.mjs
+node scripts/desktop-macos-memory-regression.mjs --verify-synthetic
+```
+
+- **Real macOS `WKWebView` measurement lane:** runs unattended `smoke` or `idle`
+  captures on `macos-15` via `.github/workflows/macos-memory-regression.yml`
+  (`workflow_dispatch` + weekly observation-only schedule on `main`) or locally
+  against a disposable local Tuwunel/Synapse/dummy sandbox. Interactive UI
+  workloads (`timeline_scroll`, `room_switch`, `window_sidebar_resize`, `media`,
+  `threads`, `search`, `minimize_restore`) and the opt-in 8–24 hour
+  `mixed_long_session` soak (`--opt-in-long-session --duration-hours=8..24`)
+  require a local interactive macOS desktop session and are never automated on
+  worker slots.
+
+```bash
+sudo node scripts/desktop-macos-memory-regression.mjs \
+  --run --workload=smoke --server=tuwunel --mode=observe \
+  --out-trace-json=/tmp/koushi-mem-smoke-trace.json \
+  --out-json=/tmp/koushi-mem-smoke-report.json \
+  --out-md=/tmp/koushi-mem-smoke-report.md
+```
+
+- **Mode & calibration discipline:** Default is `--mode=observe` (never fails on
+  provisional `#2503` targets; fails closed only on missing/partial data or
+  privacy violations). Calibrate across at least 3 repeated complete runs
+  (`--calibrate`) and confirm `ready_for_gating: true` before enabling
+  `--mode=gate --thresholds=<calibrated.json>`.
+- **Closed evidence tokens:** `macos_memory_synthetic_verify=ok` (synthetic
+  suite); `macos_memory_workload=<id>`,
+  `macos_memory_mode=<observe|gate|calibrate|synthetic_verify>`,
+  `macos_memory_checkpoints=<ok|incomplete>`,
+  `macos_memory_trend=<plateau|sustained_growth|missing_data>`,
+  `macos_memory_annotations=cache_clears:<n>,process_restarts:<n>`,
+  `macos_memory_privacy=ok`, `macos_memory_cleanup=<ok|fail>`,
+  `macos_memory_regression=<ok|fail|observe_only>`.
+- **Cleanup and privacy:** Disposable local/dummy servers only; isolated temp
+  profiles (`KOUSHI_RESTORE_SESSION=0`, `KOUSHI_SKIP_SAVED_SESSIONS=1`,
+  `KOUSHI_SKIP_KEYCHAIN_PERSISTENCE=1`) and child process groups are terminated
+  and deleted on exit. Every artifact passes `assertPrivateDataFree()` and never
+  persists raw `vmmap`/`heap`/`footprint` dumps, home paths, machine names,
+  Matrix IDs, tokens, or external URLs.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, hostname, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -77,14 +77,13 @@ test("macos-memory-parser preserves per-process resident_bytes (RSS) in merged p
 Physical footprint:         256.0M
 Physical footprint (peak):  310.0M
 
-REGION TYPE                    START - END         [ VSIZE  RSDNT  DIRTY  SWAP] PRT/MAX SHRMOD PURGE REGION DETAIL
                                 VIRTUAL RESIDENT    DIRTY  SWAPPED ALLOCATION      BYTES DIRTY+SWAP
-REGION TYPE                       SIZE     SIZE     SIZE     SIZE      COUNT  ALLOCATED
-===========                    ======= ======== ======== ======== ========== ==========
-MALLOC_TINY                      16.0M    12.0M    10.0M     0K          100       8.0M
-IOSurface                        64.0M    48.0M    40.0M     0K           10      40.0M
-===========                    ======= ======== ======== ======== ========== ==========
-TOTAL                            80.0M    60.0M    50.0M     0K          110      48.0M
+REGION TYPE                        SIZE     SIZE     SIZE     SIZE      COUNT  ALLOCATED   FRAGMENT  % FRAG
+===========                     ======= ======== ======== ======== ========== ========== ========== =======
+MALLOC_TINY                       16.0M    12.0M    10.0M       0K        100       8.0M       2.0M     20%
+IOSurface                         64.0M    48.0M    40.0M       0K         10      40.0M         0K      0%
+===========                     ======= ======== ======== ======== ========== ========== ========== =======
+TOTAL                             80.0M    60.0M    50.0M       0K        110      48.0M       2.0M      4%
 `;
   const vm = parseVmmapSummary(vmmapSample);
   assert.equal(vm.resident_bytes, 60 * MIB);
@@ -378,8 +377,8 @@ test("CLI argument parsing, opt-in 8-24h guard, isolated launch env, and checkpo
       PATH: "/usr/bin:/bin",
       KOUSHI_DATA_DIR: "/should/not/inherit",
       VITE_KOUSHI_FOO: "1",
-      ACCESS_TOKEN: "syt_secret_should_be_stripped",
-      MY_API_KEY: "secret_key"
+      ACCESS_TOKEN: "synthetic-token-fixture", // secret-scan: allow
+      MY_API_KEY: "synthetic-key-fixture" // secret-scan: allow
     },
     "/tmp/koushi-regression-sandbox"
   );
@@ -505,7 +504,66 @@ test("CLI --list, --verify-synthetic, --analyze, --calibrate, and non-generated 
       refusedOverwrite = err.status !== 0 && /Refusing to overwrite/i.test(String(err.stderr ?? ""));
     }
     assert.equal(refusedOverwrite, true, "CLI must refuse to overwrite non-generated Markdown");
+
+    // Verify generated artifacts never leak machine hostname or home directory
+    const verifyText = readFileSync(verifyJson, "utf8") + readFileSync(verifyMd, "utf8");
+    const host = hostname();
+    const home = homedir();
+    if (host && host.length >= 4) {
+      assert.equal(verifyText.includes(host), false, "artifact must not contain host machine name");
+    }
+    if (home && home.length >= 4) {
+      assert.equal(verifyText.includes(home), false, "artifact must not contain home directory path");
+    }
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test("pure idle workload (activeSeconds=0) avoids duplicate warmup-boundary ticks while resolving on_completion", async () => {
+  let nowMs = 1_700_000_000_000;
+  const loopRes = await runCheckpointSamplingLoop({
+    schedule: {
+      warmupSeconds: 10,
+      activeSeconds: 0,
+      idleCheckpointsSeconds: [10, 60, 300],
+      intervalSeconds: 10
+    },
+    nowFn: () => nowMs,
+    sleepFn: async (ms) => {
+      nowMs += ms;
+    },
+    collectTick: (elapsedS, phase, checkpoint) => ({
+      ok: true,
+      sample: {
+        timestamp_utc: new Date(nowMs).toISOString(),
+        elapsed_s: elapsedS,
+        phase,
+        checkpoint: checkpoint ?? null,
+        status: "available",
+        aggregate: {
+          status: "available",
+          native: { status: "available", pids: [100], footprint_bytes: 120 * MIB },
+          webcontent: { status: "available", pids: [101], footprint_bytes: 180 * MIB },
+          gpu: { status: "available", pids: [102], footprint_bytes: 40 * MIB },
+          networking: { status: "available", pids: [103], footprint_bytes: 20 * MIB },
+          gpu_and_networking: { status: "available", footprint_bytes: 60 * MIB },
+          overall: { status: "available", footprint_bytes: 330 * MIB }
+        }
+      }
+    })
+  });
+  const atWarmupEnd = loopRes.samples.filter((s) => s.elapsed_s === 10);
+  assert.equal(atWarmupEnd.length, 1, "must not duplicate sample at warmup boundary");
+  const ck = extractCheckpoints(loopRes.samples, {
+    warmup_seconds: 10,
+    active_seconds: 0,
+    interval_seconds: 10
+  });
+  assert.equal(ck.checkpoints.after_warmup.status, "available");
+  assert.equal(ck.checkpoints.on_completion.status, "available");
+  assert.equal(ck.checkpoints.idle_10s.status, "available");
+  assert.equal(ck.checkpoints.idle_60s.status, "available");
+  assert.equal(ck.checkpoints.idle_5m.status, "available");
+  assert.equal(ck.missing_checkpoints.length, 0);
 });

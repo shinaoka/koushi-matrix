@@ -343,8 +343,10 @@ jobs:
         run: node --test scripts/desktop-release-assets.test.mjs
       - name: macOS stapler retry shim tests
         run: node --test scripts/macos-xcrun-shim.test.mjs
-      - name: macOS memory sampler tests
-        run: node --test scripts/desktop-macos-memory-sampler.test.mjs
+      - name: macOS memory sampler & regression tests
+        run: |
+          node --test scripts/desktop-macos-memory-sampler.test.mjs scripts/desktop-macos-memory-regression.test.mjs
+          node scripts/desktop-macos-memory-regression.mjs --verify-synthetic
       # Every PR, not only a release PR: a stale Cargo.lock or npm lockfile
       # version is rewritten by the next `cargo` / `npm install` on any branch,
       # so the release bump would otherwise land in an unrelated PR (observed
