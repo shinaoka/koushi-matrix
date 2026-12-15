@@ -552,3 +552,74 @@ test("comparison report includes limits of attribution, renders private-data-fre
   assert.match(listOut, /graphics_charge_bytes/);
   assert.match(listOut, /process_identity/);
 });
+
+test("uninstrumented external app sampling reports unavailable layer counters honestly and rejects private data", () => {
+  const fp = parseFootprintGraphicsBreakdown(makeSharedFootprintFixture(), {
+    webcontentPids: [53587],
+    gpuPids: [53585],
+    nativePid: 53548,
+    networkingPids: [53586]
+  });
+  const vm = parseVmmapGraphicsSummary(SAMPLE_VMMAP_WEB);
+  const externalSample = buildAttributionSample({
+    timestampUtc: "2026-12-15T16:45:00.000Z",
+    elapsedS: 0,
+    checkpoint: "live_sample_1",
+    scenario: "live_app",
+    displayScale: 2,
+    processIdentity: { pid: 53587, start_time: vm.launch_time },
+    footprintBreakdown: fp,
+    vmmapSummary: vm,
+    layers: null,
+    compositingReasons: null
+  });
+
+  assert.doesNotThrow(() => validateAttributionSample(externalSample));
+  assert.equal(externalSample.layers.status, "unavailable");
+  assert.equal(externalSample.layers.live_layer_count, null);
+  assert.equal(externalSample.layers.active_layer_count, null);
+  assert.equal(externalSample.layers.summed_layer_area_px2, null);
+  assert.equal(externalSample.compositing_reasons.status, "unavailable");
+  assert.equal(externalSample.memory.graphics_charge_bytes, 32 * MIB);
+  assert.equal(externalSample.iosurface.count, 19);
+
+  // Private data guard must reject home directory paths or Matrix room IDs
+  const leakedPath = structuredClone(externalSample);
+  leakedPath.checkpoint = "/Users/example/private-room";
+  assert.throws(() => validateAttributionSample(leakedPath), /Private-data guard/i);
+
+  const leakedRoom = structuredClone(externalSample);
+  leakedRoom.scenario = "!secretroom:matrix.org";
+  assert.throws(() => validateAttributionSample(leakedRoom), /Private-data guard/i);
+});
+
+test("vmmap-only fallback reports purgeable/volatile graphics bytes without fabricating footprint dedup", () => {
+  const vm = parseVmmapGraphicsSummary(SAMPLE_VMMAP_WEB);
+  assert.equal(vm.status, "available");
+  assert.equal(vm.launch_time, "2026-12-15 16:42:47.651 +0900");
+  assert.equal(vm.purgeable_bytes, 16 * MIB);
+  assert.equal(vm.graphics_volatile_bytes, 16 * MIB);
+  assert.equal(vm.owned_unmapped_graphics_region_count, 19);
+
+  const fallbackSample = buildAttributionSample({
+    timestampUtc: "2026-12-15T16:46:00.000Z",
+    elapsedS: 0,
+    checkpoint: "before",
+    scenario: "static_control",
+    displayScale: 2,
+    processIdentity: { pid: 53587, start_time: vm.launch_time },
+    footprintBreakdown: null,
+    vmmapSummary: vm,
+    layers: parseCaLayerTree(SAMPLE_CA_LAYER_TREE, { displayScale: 2 }),
+    compositingReasons: summarizeCompositingReasons({
+      scrollingTree: parseScrollingTree(SAMPLE_SCROLLING_TREE),
+      backingTileLayerCount: 3
+    })
+  });
+
+  assert.doesNotThrow(() => validateAttributionSample(fallbackSample));
+  assert.equal(fallbackSample.iosurface.dedup_method, "vmmap_summary_single_charge_bound");
+  assert.equal(fallbackSample.iosurface.count, 19);
+  assert.equal(fallbackSample.memory.purgeable_bytes, 16 * MIB);
+});
+
