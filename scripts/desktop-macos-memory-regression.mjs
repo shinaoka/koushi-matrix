@@ -543,7 +543,8 @@ Run & analysis options:
   --duration-hours=<8..24>         Duration for mixed_long_session (default: 8)
   --mode=<observe|gate>            Evaluation mode (default: observe)
   --thresholds=<calibrated.json>   Calibrated threshold profile JSON (required for --mode=gate)
-  --allow-uncalibrated             Allow synthetic testing with uncalibrated threshold JSON
+  --allow-uncalibrated             Synthetic testing with an uncalibrated profile (waives calibrated:true only; still requires
+                                   ready_for_gating:true, non-empty workloads including target, a thresholds object, and at least one finite positive footprint ceiling)
   --min-runs=<N>                   Minimum repeated runs for --calibrate (default: 3)
   --annotations-json=<path>        Optional external cache-clear / restart annotations JSON
 
