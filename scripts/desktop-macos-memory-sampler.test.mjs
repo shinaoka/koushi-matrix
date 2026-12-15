@@ -1574,6 +1574,25 @@ test("readRepoMetadata passes safe.directory to git and falls back to env SHA or
   });
   assert.equal(fromKoushiEnv.gitSha, "fedcba987654");
 
+  // Empty or whitespace-only KOUSHI_GIT_SHA must fall through to a valid GITHUB_SHA
+  const fromGithubWhenKoushiEmpty = readRepoMetadata({
+    repoRoot: "/tmp/synthetic-checkout",
+    env: { KOUSHI_GIT_SHA: "", GITHUB_SHA: "0123456789abcdef0123456789abcdef01234567" },
+    execGit: () => {
+      throw new Error("fatal: detected dubious ownership");
+    }
+  });
+  assert.equal(fromGithubWhenKoushiEmpty.gitSha, "0123456789ab");
+
+  const fromGithubWhenKoushiWhitespace = readRepoMetadata({
+    repoRoot: "/tmp/synthetic-checkout",
+    env: { KOUSHI_GIT_SHA: "   ", GITHUB_SHA: "0123456789abcdef0123456789abcdef01234567" },
+    execGit: () => {
+      throw new Error("fatal: detected dubious ownership");
+    }
+  });
+  assert.equal(fromGithubWhenKoushiWhitespace.gitSha, "0123456789ab");
+
   // 3. When git fails and env has no valid hex sha, falls back cleanly to "unknown"
   const fallbackUnknown = readRepoMetadata({
     repoRoot: "/tmp/synthetic-checkout",

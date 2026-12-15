@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import * as regressionLib from "./lib/macos-memory-regression.mjs";
 import {
   DEFAULT_CALIBRATION_OPTIONS,
   REGRESSION_GENERATED_MD_MARKER,
@@ -272,7 +273,8 @@ test("calibration requires repeated complete runs, flags high noise, and gate mo
   const uncalibrated = {
     schema_version: REGRESSION_SCHEMA_VERSION,
     calibrated: false,
-    ready_for_gating: false,
+    ready_for_gating: true,
+    workloads: ["smoke"],
     thresholds: {
       overall_footprint_iosurface_once_mib: 800,
       sustained_growth_mib_per_hour: 5
@@ -625,56 +627,178 @@ test("CLI --list prints deterministic_steps for every workload and matches docum
     "--list Closed QA tokens must match docs/qa/macos-memory-regression.md exactly"
   );
 
-  // Every token key emitted across --analyze, --verify-synthetic, and --calibrate must be listed
-  const listTokenKeys = new Set(listTokens.map((t) => t.split("=")[0]));
-  const emittedKeys = new Set();
-  const collectKeys = (text) => {
-    for (const line of text.split("\n")) {
-      const m = line.trim().match(/^(macos_memory_[a-z0-9_]+)=/);
-      if (m) emittedKeys.add(m[1]);
+  // Every token key and value emitted across all modes/branches must match documented specs
+  assert.equal(
+    typeof regressionLib.assertValidQaTokens,
+    "function",
+    "lib must export assertValidQaTokens to enforce closed QA token value specs"
+  );
+  assert.ok(
+    Array.isArray(regressionLib.CLOSED_QA_TOKEN_SPECS),
+    "lib must export CLOSED_QA_TOKEN_SPECS"
+  );
+  assert.deepEqual(
+    regressionLib.CLOSED_QA_TOKEN_SPECS.map((s) => `${s.key}=${s.valueSpec}`),
+    listTokens,
+    "CLOSED_QA_TOKEN_SPECS must match --list Closed QA tokens exactly"
+  );
+
+  // Build independent allowed-value checkers from the documented token specs
+  const knownWorkloadIds = new Set(listWorkloads().map((w) => w.id));
+  const docSpecMap = new Map();
+  const observedValuesByKey = new Map();
+  for (const tokenSpec of docTokens) {
+    const eqIdx = tokenSpec.indexOf("=");
+    assert.ok(eqIdx > 0, `malformed documented token spec: ${tokenSpec}`);
+    const key = tokenSpec.slice(0, eqIdx);
+    const valueSpec = tokenSpec.slice(eqIdx + 1);
+    let enumValues = null;
+    let matcher;
+    if (valueSpec === "<id>") {
+      matcher = (v) => knownWorkloadIds.has(v);
+    } else if (valueSpec === "<n>") {
+      matcher = (v) => /^\d+$/.test(v);
+    } else if (valueSpec === "<passed>/<total>") {
+      matcher = (v) => /^\d+\/\d+$/.test(v);
+    } else if (valueSpec === "cache_clears:<n>,process_restarts:<n>") {
+      matcher = (v) => /^cache_clears:\d+,process_restarts:\d+$/.test(v);
+    } else if (valueSpec.startsWith("<") && valueSpec.endsWith(">")) {
+      enumValues = valueSpec.slice(1, -1).split("|");
+      const allowedSet = new Set(enumValues);
+      matcher = (v) => allowedSet.has(v);
+    } else {
+      enumValues = [valueSpec];
+      matcher = (v) => v === valueSpec;
+    }
+    docSpecMap.set(key, { valueSpec, enumValues, matcher });
+    observedValuesByKey.set(key, new Set());
+  }
+
+  const collectAndValidateTokens = (text) => {
+    regressionLib.assertValidQaTokens(text);
+    for (const rawLine of text.split("\n")) {
+      const line = rawLine.trim();
+      if (!line.startsWith("macos_memory_")) continue;
+      const eqIdx = line.indexOf("=");
+      assert.ok(eqIdx > 0, `malformed emitted token line: ${line}`);
+      const key = line.slice(0, eqIdx);
+      const value = line.slice(eqIdx + 1);
+      const spec = docSpecMap.get(key);
+      assert.ok(spec, `emitted token key ${key} missing from --list and docs`);
+      assert.ok(
+        spec.matcher(value),
+        `emitted token ${key}=${value} does not satisfy documented spec ${key}=${spec.valueSpec}`
+      );
+      observedValuesByKey.get(key).add(value);
     }
   };
 
-  collectKeys(formatQaTokens(analyzeMemoryTrace(generateSyntheticTrace("plateau"))));
-  collectKeys(runSyntheticVerificationSuite().tokens);
+  const calibratedForTokens = calibrateThresholdsFromRuns([
+    generateSyntheticTrace("plateau", { seedOffsetMiB: 0 }),
+    generateSyntheticTrace("plateau", { seedOffsetMiB: 2 }),
+    generateSyntheticTrace("plateau", { seedOffsetMiB: 4 })
+  ]);
+
+  // Exercise all emitted value branches across analyze/gate/observe/calibrate/synthetic_verify
+  collectAndValidateTokens(formatQaTokens(analyzeMemoryTrace(generateSyntheticTrace("plateau"))));
+  collectAndValidateTokens(
+    formatQaTokens(
+      analyzeMemoryTrace(generateSyntheticTrace("plateau"), {
+        mode: "gate",
+        thresholds: calibratedForTokens
+      })
+    )
+  );
+  collectAndValidateTokens(
+    formatQaTokens(
+      analyzeMemoryTrace(generateSyntheticTrace("threshold_breach"), {
+        mode: "gate",
+        thresholds: calibratedForTokens,
+        cleanupOk: false
+      })
+    )
+  );
+  collectAndValidateTokens(
+    formatQaTokens(analyzeMemoryTrace(generateSyntheticTrace("sustained_growth")))
+  );
+  collectAndValidateTokens(
+    formatQaTokens(analyzeMemoryTrace(generateSyntheticTrace("missing_data_checkpoints")))
+  );
+  collectAndValidateTokens(runSyntheticVerificationSuite().tokens);
 
   const tempDir = mkdtempSync(join(tmpdir(), "koushi-mem-list-tokens-"));
   try {
-    const runPaths = [0, 2, 4].map((offset, idx) => {
-      const p = join(tempDir, `run-${idx}.json`);
+    const cleanRunPaths = [0, 2, 4].map((offset, idx) => {
+      const p = join(tempDir, `clean-run-${idx}.json`);
       writeFileSync(p, JSON.stringify(generateSyntheticTrace("plateau", { seedOffsetMiB: offset })), "utf8");
       return p;
     });
-    const calibrateOut = execFileSync(process.execPath, [cliPath, "--calibrate", ...runPaths], {
+    const calibrateCleanOut = execFileSync(process.execPath, [cliPath, "--calibrate", ...cleanRunPaths], {
       encoding: "utf8"
     });
-    collectKeys(calibrateOut);
+    collectAndValidateTokens(calibrateCleanOut);
+
+    const noisyRunPaths = [0, 180, 400].map((offset, idx) => {
+      const p = join(tempDir, `noisy-run-${idx}.json`);
+      writeFileSync(p, JSON.stringify(generateSyntheticTrace("plateau", { seedOffsetMiB: offset })), "utf8");
+      return p;
+    });
+    const calibrateNoisyOut = execFileSync(process.execPath, [cliPath, "--calibrate", ...noisyRunPaths], {
+      encoding: "utf8"
+    });
+    collectAndValidateTokens(calibrateNoisyOut);
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
 
-  for (const key of emittedKeys) {
-    assert.ok(listTokenKeys.has(key), `emitted token key ${key} missing from --list and docs`);
-  }
-  for (const requiredKey of [
-    "macos_memory_calibration_runs",
-    "macos_memory_calibration_ready",
-    "macos_memory_synthetic_cases",
-    "macos_memory_synthetic_verify"
-  ]) {
-    assert.ok(listTokenKeys.has(requiredKey), `expected ${requiredKey} in --list and docs`);
+  for (const [key, spec] of docSpecMap.entries()) {
+    const seen = observedValuesByKey.get(key);
+    assert.ok(seen.size > 0, `documented token ${key} was never emitted by any code path`);
+    if (spec.enumValues) {
+      for (const expectedVal of spec.enumValues) {
+        if (key === "macos_memory_synthetic_verify" && expectedVal === "fail") {
+          // Built-in verification suite passes; verify fail value is accepted by validator separately.
+          assert.doesNotThrow(() =>
+            regressionLib.assertValidQaTokens("macos_memory_synthetic_verify=fail")
+          );
+          continue;
+        }
+        assert.ok(
+          seen.has(expectedVal),
+          `documented allowed value "${expectedVal}" for ${key}=${spec.valueSpec} was never emitted (saw: ${[...seen].join(", ")})`
+        );
+      }
+    }
   }
 
-  // docs/agents/qa-lanes.md must also mention every token key
+  // Validator must reject drifted token values (e.g. 0|1 instead of ok|fail)
+  assert.throws(
+    () => regressionLib.assertValidQaTokens("macos_memory_cleanup=1"),
+    /disallowed value/i
+  );
+  assert.throws(
+    () => regressionLib.assertValidQaTokens("macos_memory_calibration_ready=fail"),
+    /disallowed value/i
+  );
+  assert.throws(
+    () => regressionLib.assertValidQaTokens("macos_memory_synthetic_verify=0"),
+    /disallowed value/i
+  );
+
+  // docs/agents/qa-lanes.md must match the FULL token set including allowed values (not keys only)
   const qaLanesDoc = readFileSync(join(repoRoot, "docs/agents/qa-lanes.md"), "utf8");
   const lanesSectionMatch = qaLanesDoc.match(/## macOS desktop memory regression lane\n([\s\S]*)$/);
   assert.ok(lanesSectionMatch, "docs/agents/qa-lanes.md must contain macOS memory regression section");
-  for (const key of listTokenKeys) {
-    assert.ok(
-      lanesSectionMatch[1].includes(`${key}=`),
-      `docs/agents/qa-lanes.md missing token ${key}`
-    );
-  }
+  const lanesBulletMatch = lanesSectionMatch[1].match(
+    /- \*\*Closed evidence tokens:\*\*([\s\S]*?)(?:\n- |\n## |$)/
+  );
+  assert.ok(lanesBulletMatch, "docs/agents/qa-lanes.md must contain Closed evidence tokens bullet");
+  const lanesTokens = [...lanesBulletMatch[1].matchAll(/`(macos_memory_[^`]+)`/g)].map((m) => m[1]);
+  assert.deepEqual(
+    lanesTokens,
+    listTokens,
+    "docs/agents/qa-lanes.md Closed evidence tokens (including allowed values) must match --list and docs/qa/macos-memory-regression.md exactly"
+  );
 });
 
 test("smoke workload procedure honestly describes pure-idle observation with no synthetic pulse", () => {
@@ -749,5 +873,129 @@ test("gate mode fails closed on missing ready_for_gating, mixed-workload calibra
   assert.throws(
     () => evaluateThresholds(plateauSmoke, emptyWorkloads, { mode: "gate" }),
     /workload/i
+  );
+});
+
+test("gate mode rejects profiles without finite ceilings and --allow-uncalibrated waives only calibrated:true", () => {
+  const plateauSmoke = analyzeMemoryTrace(generateSyntheticTrace("plateau", { workload: "smoke" }));
+  const plateauIdle = analyzeMemoryTrace(generateSyntheticTrace("plateau", { workload: "idle" }));
+
+  // Real calibration output still gates cleanly
+  const calibratedSmoke = calibrateThresholdsFromRuns([
+    generateSyntheticTrace("plateau", { workload: "smoke", seedOffsetMiB: 0 }),
+    generateSyntheticTrace("plateau", { workload: "smoke", seedOffsetMiB: 2 }),
+    generateSyntheticTrace("plateau", { workload: "smoke", seedOffsetMiB: 4 })
+  ]);
+  const realGateEval = evaluateThresholds(plateauSmoke, calibratedSmoke, { mode: "gate" });
+  assert.equal(realGateEval.verdict, "pass");
+  assert.equal(realGateEval.exit_code, 0);
+
+  // Finding 1: Handwritten profile with calibrated:true, ready_for_gating:true, workloads:["smoke"]
+  // but no thresholds object (or empty/non-finite thresholds) must fail closed.
+  const noThresholds = {
+    schema_version: REGRESSION_SCHEMA_VERSION,
+    calibrated: true,
+    ready_for_gating: true,
+    workloads: ["smoke"]
+  };
+  assert.throws(
+    () => evaluateThresholds(plateauSmoke, noThresholds, { mode: "gate" }),
+    /threshold|ceiling/i
+  );
+
+  const emptyThresholds = { ...noThresholds, thresholds: {} };
+  assert.throws(
+    () => evaluateThresholds(plateauSmoke, emptyThresholds, { mode: "gate" }),
+    /threshold|ceiling/i
+  );
+
+  const nonFiniteThresholds = {
+    ...noThresholds,
+    thresholds: {
+      overall_footprint_iosurface_once_mib: "800",
+      native_footprint_mib: null,
+      webcontent_footprint_mib: Number.NaN,
+      gpu_and_networking_footprint_mib: 0
+    }
+  };
+  assert.throws(
+    () => evaluateThresholds(plateauSmoke, nonFiniteThresholds, { mode: "gate" }),
+    /threshold|ceiling/i
+  );
+
+  // Finding 4: --allow-uncalibrated waives calibrated:true only; ready_for_gating, non-empty
+  // workloads, workload membership, and finite ceilings are still enforced.
+  const validSyntheticUncalibrated = {
+    schema_version: REGRESSION_SCHEMA_VERSION,
+    calibrated: false,
+    ready_for_gating: true,
+    workloads: ["smoke"],
+    thresholds: {
+      overall_footprint_iosurface_once_mib: 800,
+      sustained_growth_mib_per_hour: 5
+    }
+  };
+  const allowedEval = evaluateThresholds(plateauSmoke, validSyntheticUncalibrated, {
+    mode: "gate",
+    allowUncalibrated: true
+  });
+  assert.equal(allowedEval.verdict, "pass");
+
+  assert.throws(
+    () =>
+      evaluateThresholds(
+        plateauSmoke,
+        { ...validSyntheticUncalibrated, ready_for_gating: false },
+        { mode: "gate", allowUncalibrated: true }
+      ),
+    /ready_for_gating/i
+  );
+
+  const uncalMissingReady = { ...validSyntheticUncalibrated };
+  delete uncalMissingReady.ready_for_gating;
+  assert.throws(
+    () => evaluateThresholds(plateauSmoke, uncalMissingReady, { mode: "gate", allowUncalibrated: true }),
+    /ready_for_gating/i
+  );
+
+  const uncalMissingWorkloads = { ...validSyntheticUncalibrated };
+  delete uncalMissingWorkloads.workloads;
+  assert.throws(
+    () =>
+      evaluateThresholds(plateauSmoke, uncalMissingWorkloads, {
+        mode: "gate",
+        allowUncalibrated: true
+      }),
+    /workload/i
+  );
+
+  assert.throws(
+    () =>
+      evaluateThresholds(
+        plateauSmoke,
+        { ...validSyntheticUncalibrated, workloads: [] },
+        { mode: "gate", allowUncalibrated: true }
+      ),
+    /workload/i
+  );
+
+  assert.throws(
+    () =>
+      evaluateThresholds(plateauIdle, validSyntheticUncalibrated, {
+        mode: "gate",
+        allowUncalibrated: true
+      }),
+    /workload/i
+  );
+
+  const uncalNoThresholds = { ...validSyntheticUncalibrated };
+  delete uncalNoThresholds.thresholds;
+  assert.throws(
+    () =>
+      evaluateThresholds(plateauSmoke, uncalNoThresholds, {
+        mode: "gate",
+        allowUncalibrated: true
+      }),
+    /threshold|ceiling/i
   );
 });
