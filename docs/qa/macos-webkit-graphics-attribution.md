@@ -169,7 +169,7 @@ checkpoints:
 
 ### Reading the surviving totals against the charged graphics
 
-The `622.7 MiB` (`after_scroll`) and `384.3 MiB` (`after_idle_60s`) IOSurface totals are resident sizes that include the reusable volatile pool (`563.2` / `347.5 MiB`), which is not charged to the physical footprint and can be purged under pressure, so they do not show `backdrop-filter` retention. In the controlled per-PID measurements (closed #2518) the charged graphics after idle matched the live layer contents within 1–4% after scrolling, room changes, width changes and leaving the room; unexplained retention appeared only on the static control. The `.timeline-navigation-bar` sticky `backdrop-filter` therefore stays an unproven candidate, not an identified cause.
+The `622.7 MiB` (`after_scroll`) and `384.3 MiB` (`after_idle_60s`) IOSurface totals are resident sizes that include the reusable volatile pool (`563.2 MiB` and `347.5 MiB`, leaving `59.5 MiB` and `36.8 MiB` of active/dirty IOSurface bytes respectively). Because that volatile pool is not charged to the physical footprint and can be purged under pressure, those headline totals do not establish `backdrop-filter` retention. At the same time, this harness run still shows `39.9 MiB` of charged (non-purgeable dirty) graphics against `16.0 MiB` of active backing layers at `after_idle_60s` (~2.5×): `+23.5 MiB` of non-purgeable dirty graphics over the static control (`0.3 MiB` on the static control vs `23.5 MiB` on the timeline, `13` vs `6` dirty IOSurfaces, with zero decay from `10 s` to `60 s`, and `21.5 MiB` in the repeatability run) with no attribution. The closed `#2518` per-PID run used a different measurement and definition, so its reported low idle delta and no-excess-over-control numbers are not comparable with this harness run, and the two runs have not been reconciled. Because OS counters cannot attribute the remaining `+23.5 MiB` dirty graphics to any specific CSS trigger, the `.timeline-navigation-bar` sticky `backdrop-filter` stays an unproven candidate, not an identified cause.
 
 ### Non-root external process attribution verification (`--sample-app`)
 
@@ -258,7 +258,7 @@ the WebContent graphics charge appears only as the `vmmap --summary` row
 WebContent owns while the GPU process maps them. The parser did not know that
 row, so a real WebContent capture on this host parsed as `graphics = 0`,
 `non-graphics = 52.9 MiB`, when 43 MiB of it was `owned unmapped (graphics)`.
-Both the row and the category now count as "other graphics"; two parser tests
+Both the row and the category now count as "other graphics"; three parser tests
 in `scripts/desktop-macos-memory-sampler.test.mjs` use the macOS 26 output
 shape. Earlier sampler output on macOS 26 under-reports WebContent graphics
 and over-reports its non-graphics footprint by the same amount.
@@ -300,12 +300,15 @@ and over-reports its non-graphics footprint by the same amount.
   `backdrop-filter` or reducing the virtualized backing-layer span remains a
   candidate to test under `#2503` before any reduction PR.
 - **The #2503 historical figure (1,285 MiB graphics after about 15 h) is not
-  reproduced or explained.** In these short runs the *charged* (non-volatile)
-  graphics returns close to the live-layer size after idle, while the
-  *resident* volatile pool stays at several hundred MiB. A 1.3 GiB figure
-  therefore either counted resident or volatile surfaces (or was read
-  mid-activity), or something kept a large set of surfaces non-volatile for
-  hours (continuously animating layers, media rows, a second web view). With
-  the sampler fix above, a long-session capture that records the
+  reproduced or explained.** In this short harness run the *charged*
+  (non-purgeable dirty) graphics settle to `39.9 MiB` after 60 s idle
+  (`+23.5 MiB` unattributed over the static control, against `16.0 MiB` of
+  active backing layers) — well below `1,285 MiB` — while the *resident*
+  reusable volatile pool remains at `347.5 MiB` (`384.3 MiB` total IOSurface,
+  peaking at `622.7 MiB`). A 1.3 GiB figure therefore either counted resident
+  or volatile surfaces (or was read mid-activity), or something kept a large
+  set of surfaces non-volatile for hours (continuously animating layers, media
+  rows, a second web view, or slow accumulation of the unattributed dirty
+  charge). With the sampler fix above, a long-session capture that records the
   `owned unmapped (graphics)` DIRTY vs RESIDENT split is the next measurement;
   it needs no Instruments.
