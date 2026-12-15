@@ -2,10 +2,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use koushi_protocol::SessionKeyId;
 use koushi_sdk::MatrixClientSession;
-use koushi_state::{
-    AppAction, ComposerDocument, ComposerInline, MentionTarget, ScheduledSendHandle,
-    ScheduledSendItem, SessionInfo,
-};
+use koushi_state::{AppAction, ScheduledSendHandle, ScheduledSendItem, SessionInfo};
 
 use tokio::sync::{mpsc, oneshot};
 

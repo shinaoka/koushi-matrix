@@ -6,8 +6,8 @@ use std::pin::Pin;
 use koushi_protocol::SessionKeyId;
 use koushi_sdk::MatrixClientSession;
 use koushi_state::{
-    AppAction, ComposerDocument, ComposerDraftRevision, ScheduledSendCapability,
-    ScheduledSendHandle, ScheduledSendItem,
+    AppAction, ComposerDraftRevision, ScheduledSendCapability, ScheduledSendHandle,
+    ScheduledSendItem,
 };
 use tokio::sync::mpsc;
 
@@ -733,7 +733,7 @@ impl AccountActor {
                 session,
                 &room_id,
                 thread_root_event_id.as_deref(),
-                document,
+                document.clone(),
                 send_at_ms,
                 formatting_options,
             )

@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use koushi_state::{
-    AppAction, AppState, ComposerDocument, ScheduledSendHandle, ScheduledSendItem,
-    ScheduledSendStore, SessionState, reduce,
+    AppAction, AppState, ScheduledSendHandle, ScheduledSendItem, ScheduledSendStore,
+    SessionState, reduce,
 };
 
 use super::composer_draft_session_key;
