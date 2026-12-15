@@ -465,10 +465,21 @@ function collectSingleSampleOnMac(opts, elapsedSeconds, phase) {
       shared_region_count: 0,
       private_region_count: 0
     };
-    if (opts.useVmmapRegions && (proc.role === "webcontent" || proc.role === "gpu" || proc.role === "native")) {
-      const fullRes = safeExec("vmmap", [String(proc.pid)]);
-      if (fullRes.ok) {
-        iosurfaceSharing = parseVmmapIoSurfaceSharing(fullRes.stdout);
+    if (opts.useVmmapRegions) {
+      if (vm.status === "available" && vm.iosurface_bytes === 0) {
+        iosurfaceSharing = {
+          status: "available",
+          shared_bytes: 0,
+          private_bytes: 0,
+          unknown_sharing_bytes: 0,
+          shared_region_count: 0,
+          private_region_count: 0
+        };
+      } else {
+        const fullRes = safeExec("vmmap", [String(proc.pid)]);
+        if (fullRes.ok) {
+          iosurfaceSharing = parseVmmapIoSurfaceSharing(fullRes.stdout);
+        }
       }
     }
 
@@ -491,6 +502,18 @@ function collectSingleSampleOnMac(opts, elapsedSeconds, phase) {
     }
 
     const fp = footprintResult.processes_by_pid.get(proc.pid) ?? null;
+    const footprintBytes = vm.physical_footprint_bytes ?? fp?.footprint_bytes ?? null;
+    const dirtyBytes = vm.dirty_bytes ?? fp?.dirty_bytes ?? null;
+    const swappedBytes = vm.swapped_bytes ?? fp?.swapped_bytes ?? null;
+    const dirtyPlusSwappedBytes =
+      vm.dirty_plus_swapped_bytes ??
+      (dirtyBytes !== null && swappedBytes !== null ? dirtyBytes + swappedBytes : null);
+    const graphicsTotalBytes = vm.graphics_total_bytes ?? fp?.graphics_total_bytes ?? null;
+    const nonGraphicsFootprintBytes =
+      vm.non_graphics_footprint_bytes ??
+      (footprintBytes !== null && graphicsTotalBytes !== null
+        ? Math.max(0, footprintBytes - graphicsTotalBytes)
+        : null);
 
     processSamples.push({
       role: proc.role,
@@ -499,11 +522,11 @@ function collectSingleSampleOnMac(opts, elapsedSeconds, phase) {
       vmmap_status: vm.status,
       heap_status: heap.status,
       footprint_status: fp ? "available" : footprintResult.status,
-      footprint_bytes: vm.physical_footprint_bytes ?? fp?.footprint_bytes ?? null,
+      footprint_bytes: footprintBytes,
       footprint_peak_bytes: vm.physical_footprint_peak_bytes ?? fp?.footprint_peak_bytes ?? null,
-      dirty_bytes: vm.dirty_bytes ?? fp?.dirty_bytes ?? null,
-      swapped_bytes: vm.swapped_bytes ?? fp?.swapped_bytes ?? null,
-      dirty_plus_swapped_bytes: vm.dirty_plus_swapped_bytes,
+      dirty_bytes: dirtyBytes,
+      swapped_bytes: swappedBytes,
+      dirty_plus_swapped_bytes: dirtyPlusSwappedBytes,
       live_heap_bytes: heap.live_heap_bytes,
       live_allocation_count: heap.live_allocation_count,
       empty_large_realloc_dirty_bytes: vm.empty_large_realloc_dirty_bytes,
@@ -512,8 +535,8 @@ function collectSingleSampleOnMac(opts, elapsedSeconds, phase) {
       all_empty_malloc_dirty_plus_swapped_bytes: vm.all_empty_malloc_dirty_plus_swapped_bytes,
       iosurface_bytes: vm.iosurface_bytes ?? fp?.iosurface_bytes ?? null,
       other_graphics_bytes: vm.other_graphics_bytes ?? fp?.other_graphics_bytes ?? null,
-      graphics_total_bytes: vm.graphics_total_bytes ?? fp?.graphics_total_bytes ?? null,
-      non_graphics_footprint_bytes: vm.non_graphics_footprint_bytes,
+      graphics_total_bytes: graphicsTotalBytes,
+      non_graphics_footprint_bytes: nonGraphicsFootprintBytes,
       webkit_malloc_bytes: vm.webkit_malloc_bytes,
       iosurface_sharing: iosurfaceSharing
     });

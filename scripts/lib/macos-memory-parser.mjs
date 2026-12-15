@@ -50,6 +50,11 @@ const OTHER_GRAPHICS_REGION_TYPES = new Set([
   "cg backing stores",
   "cg raster data",
   "cg image",
+  "cg data",
+  "coregraphics",
+  "coreimage",
+  "coreui image data",
+  "image io",
   "imageio",
   "opengl glsl",
   "metal",
@@ -804,7 +809,7 @@ export function parseFootprintJson(jsonText, targetPids = null) {
     if (!Number.isInteger(pid) || pid <= 0) continue;
     if (targetSet && !targetSet.has(pid)) continue;
     const footprint = parseMacSizeToBytes(proc.footprint ?? proc.phys_footprint);
-    const peak = parseMacSizeToBytes(proc.footprint_peak ?? proc.phys_footprint_peak);
+    const peak = parseMacSizeToBytes(proc.footprint_peak ?? proc.phys_footprint_peak ?? proc.peak);
     const categories = extractFootprintCategories(proc.categories);
     processesByPid.set(pid, {
       pid,
@@ -821,7 +826,9 @@ export function parseFootprintJson(jsonText, targetPids = null) {
     });
   }
 
-  const topFootprint = parseMacSizeToBytes(parsed?.footprint ?? parsed?.total_footprint);
+  const topFootprint = parseMacSizeToBytes(
+    parsed?.footprint ?? parsed?.total_footprint ?? parsed?.summary?.footprint
+  );
   const status = processesByPid.size > 0 || topFootprint !== null ? "available" : "failed";
 
   return {
@@ -921,10 +928,15 @@ export function aggregateSampleProcesses(processSamples, footprintAggregate = nu
   let iosurfaceOverlapDeductedBytes = null;
   let iosurfaceDedupMethod = "unavailable";
 
+  const footprintCoversAllMeasured =
+    !(footprintAggregate?.processes_by_pid instanceof Map) ||
+    measuredProcs.every((p) => footprintAggregate.processes_by_pid.has(p.pid));
+
   const hasFootprintMultiPid =
     footprintAggregate &&
     footprintAggregate.status === "available" &&
     footprintAggregate.aggregate_footprint_bytes !== null &&
+    footprintCoversAllMeasured &&
     measuredProcs.length > 0;
 
   if (hasFootprintMultiPid) {
@@ -947,11 +959,13 @@ export function aggregateSampleProcesses(processSamples, footprintAggregate = nu
     if (allHaveSharingMode) {
       const sharedList = measuredProcs.map((p) => p.iosurface_sharing.shared_bytes ?? 0);
       const privateList = measuredProcs.map((p) => p.iosurface_sharing.private_bytes ?? 0);
+      const unknownList = measuredProcs.map((p) => p.iosurface_sharing.unknown_sharing_bytes ?? 0);
       const sumShared = sharedList.reduce((a, b) => a + b, 0);
       const maxShared = sharedList.length > 0 ? Math.max(...sharedList) : 0;
       const sumPrivate = privateList.reduce((a, b) => a + b, 0);
+      const sumUnknown = unknownList.reduce((a, b) => a + b, 0);
       iosurfaceOverlapDeductedBytes = Math.max(0, sumShared - maxShared);
-      iosurfaceChargedOnceBytes = maxShared + sumPrivate;
+      iosurfaceChargedOnceBytes = maxShared + sumPrivate + sumUnknown;
       overallFootprintBytes = Math.max(0, rawSumFootprint - iosurfaceOverlapDeductedBytes);
       iosurfaceDedupMethod = "vmmap_shm_single_charge";
     } else if (allHaveIosurface) {
@@ -1452,6 +1466,8 @@ export function formatBaselineMarkdown(record) {
     `- **Revision:** \`${meta.git_sha ?? "unknown"}\` (version \`${meta.app_version ?? "unknown"}\`)`,
     `- **Platform:** \`${meta.os ?? "unknown"}\` / \`${meta.arch ?? "unknown"}\` (macOS \`${meta.os_version ?? "unavailable"}\`)`,
     `- **Fixture / server:** \`${meta.fixture ?? "unknown"}\` / \`${meta.server ?? "unknown"}\``,
+    `- **WebKit 15-minute memory cache clear (#2479):** \`${meta.webkit_memory_cache_clear_15m ?? "unknown"}\``,
+    `- **Window size / display scale:** \`${meta.window_size ?? "unknown"}\` / \`${meta.display_scale ?? "unavailable"}\``,
     `- **Protocol:** warm-up ${summary.protocol?.warmup_seconds ?? "unavailable"} s, idle ${summary.protocol?.idle_seconds ?? "unavailable"} s, interval ${summary.protocol?.interval_seconds ?? "unavailable"} s`,
     `- **Observed samples:** total ${summary.counts?.total_samples ?? 0} (warm-up ${summary.counts?.warmup_samples ?? 0}, idle ${summary.counts?.idle_samples ?? 0}), observed idle window ${summary.counts?.observed_idle_duration_seconds ?? 0} s`,
     `- **IOSurface deduplication method(s):** ${(summary.iosurface_dedup_methods_observed ?? []).join(", ") || "unavailable"}`,

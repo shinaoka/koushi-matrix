@@ -95,23 +95,24 @@ REGION TYPE                        SIZE     SIZE     SIZE     SIZE      COUNT  A
 IOSurface                       1200.0M  1000.0M  1000.0M     0K                                                  48
 CoreAnimation                    200.0M   185.0M   180.0M     5.0M                                                12
 CG backing stores                100.0M   100.0M   100.0M     0K                                                   4
+Image IO                          16.0M    10.0M     8.0M     2.0M                                                 2
 WebKit Malloc                    240.0M   180.0M   160.0M    20.0M     120000     150.0M      30.0M     16%       22
 MALLOC_LARGE (empty)              32.0M    16.0M    12.0M     4.0M                                                 2
 ===========                     ======= ========    =====  ======= ==========  =========  =========  ======  ======
-TOTAL                           1772.0M  1481.0M  1452.0M    29.0M     120000     150.0M      30.0M     16%       88
-TOTAL, minus reserved VM space  1700.0M  1481.0M  1452.0M    29.0M     120000     150.0M      30.0M     16%       88
+TOTAL                           1788.0M  1491.0M  1460.0M    31.0M     120000     150.0M      30.0M     16%       90
+TOTAL, minus reserved VM space  1716.0M  1491.0M  1460.0M    31.0M     120000     150.0M      30.0M     16%       90
 `;
 
   const parsed = parseVmmapSummary(sample);
   assert.equal(parsed.status, "available");
   assert.equal(parsed.physical_footprint_bytes, 1506 * MIB);
   assert.equal(parsed.physical_footprint_peak_bytes, 1820 * MIB);
-  // Graphics = IOSurface (1000) + CoreAnimation (185) + CG backing stores (100) = 1285 MiB
+  // Graphics = IOSurface (1000) + CoreAnimation (185) + CG backing stores (100) + Image IO (10) = 1295 MiB
   assert.equal(parsed.iosurface_bytes, 1000 * MIB);
-  assert.equal(parsed.other_graphics_bytes, 285 * MIB);
-  assert.equal(parsed.graphics_total_bytes, 1285 * MIB);
-  // Non-graphics WebContent = 1506 - 1285 = 221 MiB
-  assert.equal(parsed.non_graphics_footprint_bytes, 221 * MIB);
+  assert.equal(parsed.other_graphics_bytes, 295 * MIB);
+  assert.equal(parsed.graphics_total_bytes, 1295 * MIB);
+  // Non-graphics WebContent = 1506 - 1295 = 211 MiB
+  assert.equal(parsed.non_graphics_footprint_bytes, 211 * MIB);
   assert.equal(parsed.webkit_malloc_bytes, 180 * MIB);
   assert.equal(parsed.empty_large_realloc_dirty_plus_swapped_bytes, 16 * MIB);
 });
@@ -370,14 +371,31 @@ test("aggregateSampleProcesses avoids double-counting shared IOSurface across We
   assert.equal(shmAgg.overall.iosurface_charged_once_bytes, 320 * MIB);
   assert.equal(shmAgg.overall.footprint_bytes, (1070 - 280) * MIB);
 
-  // 3. footprint multi-PID kernel VM-object dedup overrides estimate
+  // 3. footprint multi-PID kernel VM-object dedup overrides estimate when all PIDs are covered
   const fpAgg = aggregateSampleProcesses(baseProcs, {
     status: "available",
-    aggregate_footprint_bytes: 790 * MIB
+    aggregate_footprint_bytes: 790 * MIB,
+    processes_by_pid: new Map([
+      [100, { pid: 100 }],
+      [101, { pid: 101 }],
+      [102, { pid: 102 }],
+      [103, { pid: 103 }]
+    ])
   });
   assert.equal(fpAgg.overall.iosurface_dedup_method, "footprint_vm_object_dedup");
   assert.equal(fpAgg.overall.footprint_bytes, 790 * MIB);
   assert.equal(fpAgg.overall.iosurface_overlap_deducted_bytes, 280 * MIB);
+
+  // 4. Partial footprint coverage (e.g. only native PID inspected) must NOT override
+  //    all-process overall; fall back to vmmap single-charge bound instead.
+  const partialFpAgg = aggregateSampleProcesses(baseProcs, {
+    status: "available",
+    aggregate_footprint_bytes: 200 * MIB,
+    processes_by_pid: new Map([[100, { pid: 100 }]])
+  });
+  assert.equal(partialFpAgg.overall.iosurface_dedup_method, "vmmap_summary_single_charge_bound");
+  assert.equal(partialFpAgg.overall.footprint_bytes, 770 * MIB);
+  assert.equal(partialFpAgg.overall.iosurface_overlap_deducted_bytes, 300 * MIB);
 });
 
 test("computeRunSummary excludes warm-up from steady-state/OLS slope and derives MiB/hour accurately", () => {
@@ -534,7 +552,10 @@ test("CLI --help, --list, --render-md, and honest non-macOS refusal", () => {
         arch: "arm64",
         os_version: "15.0",
         fixture: "synthetic-unit-fixture",
-        server: "dummy"
+        server: "dummy",
+        webkit_memory_cache_clear_15m: "enabled",
+        window_size: "1280x820",
+        display_scale: 2
       },
       summary: computeRunSummary([], {
         warmup_seconds: 300,
@@ -551,6 +572,8 @@ test("CLI --help, --list, --render-md, and honest non-macOS refusal", () => {
     );
     const md = readFileSync(outMdPath, "utf8");
     assert.match(md, /# macOS Desktop Memory Baseline Record/);
+    assert.match(md, /WebKit 15-minute memory cache clear \(#2479\):.*`enabled`/);
+    assert.match(md, /Window size \/ display scale:.*`1280x820` \/ `2`/);
     assert.match(md, /Overall \(IOSurface charged once\)/);
     assert.match(md, /unavailable/);
     assert.equal(formatBaselineMarkdown(syntheticRecord), md);
