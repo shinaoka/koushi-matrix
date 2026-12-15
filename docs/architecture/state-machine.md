@@ -8553,6 +8553,14 @@ stateDiagram-v2
   only once `is_ended = true`. Neither `TimelinePoll` nor `PollOptionProjection`
   carries per-voter user IDs, and `Debug` implementations redact question text,
   option text, option IDs, and event IDs.
+- **Renderer multi-select:** `PollBubble` accumulates selections from the
+  Rust-projected `own_vote_option_ids` up to `max_selections`, toggles a
+  selected option off, never dispatches an empty selection, and dispatches the
+  full selected option-id list; single-select polls keep dispatching only the
+  clicked option. `PollCreatorDialog` offers `max_selections` from `1` through
+  the number of filled options (clamped when options change) and submits it in
+  `StartPoll`; `validate_poll_vote` and `validate_poll_start` remain
+  authoritative.
 
 ## GIF Playback And Opt-In GIF Picker (#2202)
 
@@ -8585,17 +8593,39 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
     [*] --> Idle
-    Idle --> Loading: GifPickerQueryRequested(request_id) [gif_picker.enabled]
-    Ready --> Loading: GifPickerQueryRequested(request_id) [gif_picker.enabled]
-    Failed --> Loading: GifPickerQueryRequested(request_id) [gif_picker.enabled]
-    Loading --> Loading: newer GifPickerQueryRequested(request_id) [gif_picker.enabled]
-    Loading --> Ready: GifPickerQuerySucceeded(matching request_id, results)
+    Idle --> Loading: GifPickerQueryRequested(request_id, offset=0) [gif_picker.enabled]
+    Ready --> Loading: GifPickerQueryRequested(request_id, offset=0) [gif_picker.enabled]
+    Failed --> Loading: GifPickerQueryRequested(request_id, offset=0) [gif_picker.enabled]
+    Loading --> Loading: newer GifPickerQueryRequested(request_id, offset=0) [gif_picker.enabled]
+    Ready --> LoadingMore: GifPickerQueryRequested(request_id, offset=next_offset) [query_kind matches, has_more]
+    LoadingMore --> LoadingMore: newer GifPickerQueryRequested(request_id, offset=next_offset)
+    LoadingMore --> Loading: fresh GifPickerQueryRequested(request_id, offset=0)
+    Loading --> Ready: GifPickerQuerySucceeded(matching request_id, fresh page)
     Loading --> Failed: GifPickerQueryFailed(matching request_id, failure_kind)
+    LoadingMore --> Ready: GifPickerQuerySucceeded(matching request_id, next page)
+    LoadingMore --> Ready: GifPickerQueryFailed(matching request_id, failure_kind) [keep current page]
     Loading --> Loading: stale request_id ignored
+    LoadingMore --> LoadingMore: stale request_id ignored
     Loading --> Idle: gif_picker.enabled set to false / Reset
+    LoadingMore --> Idle: gif_picker.enabled set to false / Reset
     Ready --> Idle: gif_picker.enabled set to false / Reset
     Failed --> Idle: gif_picker.enabled set to false / Reset
 ```
+
+- **Pagination and request fence:** `GifPickerQueryRequested` carries `offset`.
+  `offset = 0` is a fresh query that discards previous results and enters
+  `Loading`. A continuation is accepted only from `Ready` (or a newer
+  continuation already in `LoadingMore`) whose `query_kind` matches,
+  `has_more` is true, and `offset` equals `next_offset`; it enters
+  `LoadingMore` with the current results preserved, appends the next page on
+  success, and restores the current page with the same `next_offset` on
+  failure so the user can retry. A request id fences stale completions for both
+  `Loading` and `LoadingMore`. Mismatched query kind, offset, or a continuation
+  without `has_more` is ignored without changing state, and the runtime does not
+  issue the provider request. `GifPicker` sends Load more only with the query
+  that produced the displayed ready page and not while a changed query is
+  waiting for its debounce or fresh request, so editing the search input cannot
+  pair the new text with the old page offset.
 
 - **Opt-in default-off guard:** `SettingsValues.gif_picker.enabled` defaults to
   `false`. While `false`, `GifPickerQueryRequested` and

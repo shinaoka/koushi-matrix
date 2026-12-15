@@ -1672,6 +1672,7 @@ export const ko: Catalog = {
   "poll.kindDisclosed": "공개 투표 (실시간 집계)",
   "poll.kindUndisclosed": "비공개 투표 (종료 후 결과 공개)",
   "poll.optionsLabel": "선택지",
+  "poll.maxSelectionsLabel": "선택 가능 개수",
   "poll.optionPlaceholder": "선택지 {index}",
   "poll.addOption": "선택지 추가",
   "poll.removeOption": "선택지 {index} 삭제",

@@ -148,11 +148,17 @@ impl AppActor {
             .reduce_app_action(AppAction::GifPickerQueryRequested {
                 request_id: request_id.sequence,
                 query_kind: kind,
+                offset,
             })
             .await;
         self.handle_ui_event_effects(&effects).await;
         if !gif_settings.enabled {
             return true;
+        }
+        if effects.is_empty() {
+            // The reducer fenced a mismatched query kind/offset continuation;
+            // do not issue a provider request for the stale page.
+            return false;
         }
 
         let provider = shared_gif_provider(gif_settings.provider);

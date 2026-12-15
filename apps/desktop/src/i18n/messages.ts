@@ -1663,6 +1663,7 @@ export type MessageId =
   | "poll.kindDisclosed"
   | "poll.kindUndisclosed"
   | "poll.optionsLabel"
+  | "poll.maxSelectionsLabel"
   | "poll.optionPlaceholder"
   | "poll.addOption"
   | "poll.removeOption"
@@ -4445,6 +4446,7 @@ const en: Catalog = {
   "poll.kindDisclosed": "Open poll (live results)",
   "poll.kindUndisclosed": "Closed poll (results hidden until ended)",
   "poll.optionsLabel": "Options",
+  "poll.maxSelectionsLabel": "Selections allowed",
   "poll.optionPlaceholder": "Option {index}",
   "poll.addOption": "Add option",
   "poll.removeOption": "Remove option {index}",
@@ -7116,6 +7118,7 @@ const ja: Catalog = {
   "poll.kindDisclosed": "公開投票（リアルタイム集計）",
   "poll.kindUndisclosed": "非公開投票（終了後に結果を表示）",
   "poll.optionsLabel": "選択肢",
+  "poll.maxSelectionsLabel": "選択できる数",
   "poll.optionPlaceholder": "選択肢 {index}",
   "poll.addOption": "選択肢を追加",
   "poll.removeOption": "選択肢 {index} を削除",
