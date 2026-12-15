@@ -167,6 +167,10 @@ checkpoints:
 | Reusable buffers (purgeable IOSurface) | 16.3 MiB (6 surfaces) | 563.2 MiB (248 surfaces) | 339.9 MiB (149 surfaces) | **347.5 MiB (151 surfaces)** | Dominant driver of surviving surface count & total IOSurface bytes: WebKit retains a large reclaimable/purgeable tile pool in WebContent long after leaving the room (while GPU helper purgeable drops from `196.0 MiB` to `12.8 MiB` within 10 s). |
 | Unexplained retention (non-purgeable dirty) | 0.3 MiB | 32.4 MiB | 35.4 MiB | **23.5 MiB** (`13` dirty IOSurfaces vs `6` on control) | Non-purgeable dirty graphics charge settles from `51.8 MiB` to `39.9 MiB` in the first 10 s, then shows **zero decay from 10 s to 60 s**, remaining `+23.5 MiB` (`+7` dirty IOSurfaces) above static control despite identical 6-tile active geometry. |
 
+### Reading the surviving totals against the charged graphics
+
+The `622.7 MiB` (`after_scroll`) and `384.3 MiB` (`after_idle_60s`) IOSurface totals are resident sizes that include the reusable volatile pool (`563.2` / `347.5 MiB`), which is not charged to the physical footprint and can be purged under pressure, so they do not show `backdrop-filter` retention. In the controlled per-PID measurements (closed #2518) the charged graphics after idle matched the live layer contents within 1–4% after scrolling, room changes, width changes and leaving the room; unexplained retention appeared only on the static control. The `.timeline-navigation-bar` sticky `backdrop-filter` therefore stays an unproven candidate, not an identified cause.
+
 ### Non-root external process attribution verification (`--sample-app`)
 
 Running `scripts/desktop-macos-webkit-graphics.mjs --sample-app` without `sudo`
@@ -285,14 +289,16 @@ and over-reports its non-graphics footprint by the same amount.
   Decoded image/GIF/video surfaces (`CGImage` / `ImageIO` / `IOSurface` media
   textures) will add a distinct graphics retention class and should be measured
   as a follow-up scenario under `#2503`.
-- **Actionable engineering lead from this attribution:** `.timeline-navigation-bar`
+- **Unproven candidate, not a cause:** `.timeline-navigation-bar`
   combines `position: sticky` with `backdrop-filter: blur(8px)` directly over
   the 449k-px `.timeline-view` overflow scroll container, and scrolling
   generates `273` IOSurface backing tiles (`622.7 MiB` total, `164` / `384.3 MiB`
   surviving 60 s after leaving the room, including `+23.5 MiB` non-purgeable
-  dirty graphics). Removing or scoping `backdrop-filter` / reducing virtualized
-  backing-layer span are prime candidates for a follow-up reduction PR under
-  `#2503`.
+  dirty graphics). Most of those bytes are the reusable volatile pool (see
+  [Reading the surviving totals](#reading-the-surviving-totals-against-the-charged-graphics)),
+  so this does not establish `backdrop-filter` retention. Scoping
+  `backdrop-filter` or reducing the virtualized backing-layer span remains a
+  candidate to test under `#2503` before any reduction PR.
 - **The #2503 historical figure (1,285 MiB graphics after about 15 h) is not
   reproduced or explained.** In these short runs the *charged* (non-volatile)
   graphics returns close to the live-layer size after idle, while the
