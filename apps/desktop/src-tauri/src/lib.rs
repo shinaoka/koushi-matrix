@@ -77,6 +77,8 @@ const QA_LOGIN_PIPE_ENV: &str = "KOUSHI_QA_LOGIN_PIPE";
 const QA_CONTROL_PIPE_ENV: &str = "KOUSHI_QA_CONTROL_PIPE";
 #[cfg(any(debug_assertions, test))]
 const SKIP_KEYCHAIN_PERSISTENCE_ENV: &str = "KOUSHI_SKIP_KEYCHAIN_PERSISTENCE";
+#[cfg(any(debug_assertions, test))]
+const QA_DISABLE_SINGLE_INSTANCE_ENV: &str = "KOUSHI_QA_DISABLE_SINGLE_INSTANCE";
 
 /// Transport-adapter state.
 ///
@@ -657,6 +659,23 @@ fn keychain_persistence_disabled_from_env_value(value: Option<&str>) -> bool {
 fn keychain_persistence_disabled_from_env() -> bool {
     keychain_persistence_disabled_from_env_value(
         std::env::var(SKIP_KEYCHAIN_PERSISTENCE_ENV).ok().as_deref(),
+    )
+}
+
+#[cfg(any(debug_assertions, test))]
+fn single_instance_disabled_from_env_value(value: Option<&str>) -> bool {
+    matches!(
+        value.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("1" | "true" | "yes")
+    )
+}
+
+#[cfg(any(debug_assertions, test))]
+fn single_instance_disabled_from_env() -> bool {
+    single_instance_disabled_from_env_value(
+        std::env::var(QA_DISABLE_SINGLE_INSTANCE_ENV)
+            .ok()
+            .as_deref(),
     )
 }
 
@@ -1506,20 +1525,32 @@ pub fn run() {
 
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            // The deep-link plugin consumes configured callback URLs and emits
-            // them through `on_open_url`; keep this callback side-effect-free so
-            // it never logs authorization callback query strings.
-            koushi_diagnostics::record(
-                DiagnosticEvent::new(
-                    DiagnosticLevel::Info,
-                    "desktop.lifecycle",
-                    "reopen_requested",
-                )
-                .field(DiagnosticField::token("action", "show_main_window")),
-            );
-            ensure_main_window_visible_for_handle(app);
-        }));
+        let single_instance_enabled = {
+            #[cfg(any(debug_assertions, test))]
+            {
+                !single_instance_disabled_from_env()
+            }
+            #[cfg(not(any(debug_assertions, test)))]
+            {
+                true
+            }
+        };
+        if single_instance_enabled {
+            builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+                // The deep-link plugin consumes configured callback URLs and emits
+                // them through `on_open_url`; keep this callback side-effect-free so
+                // it never logs authorization callback query strings.
+                koushi_diagnostics::record(
+                    DiagnosticEvent::new(
+                        DiagnosticLevel::Info,
+                        "desktop.lifecycle",
+                        "reopen_requested",
+                    )
+                    .field(DiagnosticField::token("action", "show_main_window")),
+                );
+                ensure_main_window_visible_for_handle(app);
+            }));
+        }
     }
 
     #[cfg(any(target_os = "macos", windows))]

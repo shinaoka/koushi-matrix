@@ -614,9 +614,15 @@ impl TimelineActor {
         }
 
         trace_media_download_worker("sdk_fetch_started", &request, None, None, None);
+        // #2505: `download_media_for` already caches downloaded bytes on disk
+        // under `media-downloads/` (checked above). Passing `use_cache = true`
+        // caused the SDK to clone, msgpack-encode (`rmp_serde` realloc doubling),
+        // encrypt, and write a duplicate copy into the SQLite media store (~4x
+        // peak MALLOC_LARGE/MALLOC_REALLOC amplification for large attachments).
+        // Local URIs still resolve from the SDK store inside `get_media_content`.
         let bytes = match executor::timeout(
             MEDIA_DOWNLOAD_TIMEOUT,
-            session.client().media().get_media_content(&request, true),
+            session.client().media().get_media_content(&request, false),
         )
         .await
         {

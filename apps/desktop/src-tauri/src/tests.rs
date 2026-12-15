@@ -153,6 +153,16 @@ fn qa_control_pipe_env_uses_path_only() {
     assert_eq!(qa_control_pipe_path_from_env_value(None), None);
 }
 
+#[test]
+fn qa_disable_single_instance_env_is_explicit_opt_in() {
+    assert!(super::single_instance_disabled_from_env_value(Some("1")));
+    assert!(super::single_instance_disabled_from_env_value(Some(
+        " true "
+    )));
+    assert!(!super::single_instance_disabled_from_env_value(Some("0")));
+    assert!(!super::single_instance_disabled_from_env_value(None));
+}
+
 /// Release builds must NEVER read the QA control pipe env var. The pipe is a
 /// debug/test-only logout-cleanup surface, so its const, helpers, and reader
 /// spawn must all sit behind the same `#[cfg(any(debug_assertions, test))]`
