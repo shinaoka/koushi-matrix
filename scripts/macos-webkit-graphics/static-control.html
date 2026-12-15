@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>static control</title>
+    <!--
+      Static, non-virtualized control for #2504: 3,000 timeline-shaped rows
+      (avatar, two text lines, a reaction chip on every fifth row) inside one
+      overflow:auto scroller, so scrolling, "room changes" (content replaced by
+      another 3,000-row set) and width changes exercise WebKit's own tiling and
+      layer reuse without React, virtualization or app state.
+    -->
+    <style>
+      html, body { margin: 0; height: 100%; font: 13px -apple-system, system-ui, sans-serif; }
+      #tl { height: 100vh; overflow-y: auto; }
+      .row { display: flex; gap: 8px; padding: 6px 16px; }
+      .av { flex: none; width: 32px; height: 32px; border-radius: 50%; background: #6a8caf; }
+      .rx { display: inline-block; margin-top: 2px; border: 1px solid #c8c8c8; border-radius: 10px; padding: 0 6px; }
+    </style>
+  </head>
+  <body>
+    <div id="tl"></div>
+    <script>
+      window.fillRows = (seed, count) => {
+        const parts = [];
+        for (let i = 0; i < count; i += 1) {
+          parts.push(
+            `<div class="row"><div class="av"></div><div><b>Sender ${(i + seed) % 7}</b>` +
+              `<div>control row ${seed}-${i}<br>Second line so the row has a stable two-line height.</div>` +
+              (i % 5 === 2 ? `<span class="rx">+2</span>` : "") +
+              `</div></div>`
+          );
+        }
+        const tl = document.getElementById("tl");
+        tl.innerHTML = parts.join("");
+        tl.scrollTop = tl.scrollHeight;
+        return tl.children.length;
+      };
+      window.fillRows(0, 3000);
+    </script>
+  </body>
+</html>
