@@ -170,12 +170,15 @@ debug binary (no Apple hardened runtime, so `vmmap` and `heap -s` can attach):
 git submodule update --init vendor/matrix-rust-sdk
 npm --prefix apps/desktop ci
 npm --prefix apps/desktop run build
-cargo build -p koushi-desktop
+cargo build -p koushi-desktop --features tauri/custom-protocol
 ```
 
-This produces `target/debug/koushi-desktop`. (If you instead need an `.app`
-bundle without Developer ID hardened runtime, build an ad-hoc locally signed
-bundle with `npm --prefix apps/desktop run build:dmg`.)
+This produces `target/debug/koushi-desktop` serving the built `apps/desktop/dist`
+assets (without `--features tauri/custom-protocol`, a debug build expects a
+Vite dev server at `http://127.0.0.1:5173`; equivalently, run
+`npm --prefix apps/desktop run tauri build -- --debug --no-bundle`). If you
+instead need an `.app` bundle without Developer ID hardened runtime, build an
+ad-hoc locally signed bundle with `npm --prefix apps/desktop run build:dmg`.
 
 ### 2. Start the disposable local Tuwunel server and synthetic fixture
 
@@ -253,7 +256,13 @@ node -e '
   const fs = require("node:fs");
   const r = JSON.parse(fs.readFileSync("/tmp/koushi-macos-baseline-main.json", "utf8"));
   console.log({ status: r.metadata.status, stop_reason: r.metadata.stop_reason ?? null, counts: r.summary.counts });
-  if (r.metadata.status !== "completed" || r.summary.counts.complete_idle_samples < 31 || r.summary.counts.observed_idle_duration_seconds < 1800) process.exit(1);
+  if (
+    r.metadata.status !== "completed" ||
+    r.summary.counts.complete_idle_samples < 31 ||
+    r.summary.counts.failed_samples !== 0 ||
+    r.summary.counts.partial_samples !== 0 ||
+    r.summary.counts.observed_idle_duration_seconds < 1800
+  ) process.exit(1);
 '
 ```
 

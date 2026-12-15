@@ -69,6 +69,8 @@ const PRIVATE_SHARING_MODES = new Set(["PRV", "COW", "ZER", "NUL"]);
 const SIZE_UNIT_MULTIPLIERS = Object.freeze({
   "": 1,
   B: 1,
+  BYTE: 1,
+  BYTES: 1,
   K: 1024,
   KB: 1024,
   KIB: 1024,
@@ -630,12 +632,21 @@ function classifyVmmapColumn(label, idx) {
   if (label.includes("ALLOCATION") && label.includes("COUNT")) return "allocation_count";
   if (label.includes("BYTES") && label.includes("ALLOCATED")) return "bytes_allocated";
   if (label.includes("COUNT")) return "count";
+  if (
+    label.includes("SIZE") ||
+    label.includes("VOLATILE") ||
+    label.includes("NONVOL") ||
+    label.includes("EMPTY")
+  ) {
+    return "size_other";
+  }
   return "other";
 }
 
 function parseVmmapRegionRow(line, columns) {
   if (columns.length < 2) return null;
   const dataCols = columns.slice(1);
+  const lastCol = dataCols[dataCols.length - 1];
   const tokens = [];
   for (const match of line.matchAll(/\S+/g)) {
     tokens.push({
@@ -655,6 +666,11 @@ function parseVmmapRegionRow(line, columns) {
 
   for (let i = tokens.length - 1; i >= 0; i -= 1) {
     const token = tokens[i];
+    if (assigned.size === 0 && token.start > lastCol.end + 2) {
+      // Ignore trailing prose notes printed to the right of the last column
+      // (e.g., "see MALLOC ZONE table below", "reserved VM address space (unallocated)").
+      continue;
+    }
     if (token.end <= dataCols[0].start) {
       labelTokens.push(token);
       continue;
@@ -727,6 +743,7 @@ function validateVmmapCell(kind, raw) {
     case "swapped":
     case "bytes_allocated":
     case "frag_size":
+    case "size_other":
       return parseMacSizeToBytes(raw) !== null;
     case "count":
     case "allocation_count":
@@ -835,14 +852,41 @@ export function parseHeapSummary(text) {
   if (totalLineMatch) {
     const count = Number(totalLineMatch[1]);
     const bytes = parseMacSizeToBytes(totalLineMatch[2]);
-    if (bytes !== null) {
+    if (bytes === null) {
       return {
         source: "heap_s",
-        status: "available",
-        live_heap_bytes: bytes,
-        live_allocation_count: Number.isFinite(count) ? count : null
+        status: "failed",
+        live_heap_bytes: null,
+        live_allocation_count: null
       };
     }
+    return {
+      source: "heap_s",
+      status: "available",
+      live_heap_bytes: bytes,
+      live_allocation_count: Number.isFinite(count) ? count : null
+    };
+  }
+
+  // Modern macOS `heap -s` summary line: `All zones: 10982 nodes (1853456 bytes)`
+  const allZonesMatch = /^\s*All zones:\s+(\d+)\s+nodes\s+\(([^)]+)\)/im.exec(text);
+  if (allZonesMatch) {
+    const count = Number(allZonesMatch[1]);
+    const bytes = parseMacSizeToBytes(allZonesMatch[2]);
+    if (bytes === null) {
+      return {
+        source: "heap_s",
+        status: "failed",
+        live_heap_bytes: null,
+        live_allocation_count: null
+      };
+    }
+    return {
+      source: "heap_s",
+      status: "available",
+      live_heap_bytes: bytes,
+      live_allocation_count: Number.isFinite(count) ? count : null
+    };
   }
 
   // Header line fallback: `Process 12345: 412345 nodes malloced for 171008 KB`
@@ -852,14 +896,20 @@ export function parseHeapSummary(text) {
   if (headerMatch) {
     const count = Number(headerMatch[1]);
     const bytes = parseMacSizeToBytes(headerMatch[2]);
-    if (bytes !== null) {
+    if (bytes === null) {
       return {
         source: "heap_s",
-        status: "available",
-        live_heap_bytes: bytes,
-        live_allocation_count: Number.isFinite(count) ? count : null
+        status: "failed",
+        live_heap_bytes: null,
+        live_allocation_count: null
       };
     }
+    return {
+      source: "heap_s",
+      status: "available",
+      live_heap_bytes: bytes,
+      live_allocation_count: Number.isFinite(count) ? count : null
+    };
   }
 
   return {
@@ -906,7 +956,11 @@ export function parseFootprintJson(jsonText, targetPids = null) {
     if (!Number.isInteger(pid) || pid <= 0) continue;
     if (targetSet && !targetSet.has(pid)) continue;
     const rawFootprint = proc.footprint ?? proc.phys_footprint;
-    const rawPeak = proc.footprint_peak ?? proc.phys_footprint_peak ?? proc.peak;
+    const rawPeak =
+      proc.footprint_peak ??
+      proc.phys_footprint_peak ??
+      proc.peak ??
+      proc.auxiliary?.phys_footprint_peak;
     const footprint = parseMacSizeToBytes(rawFootprint);
     const peak = parseMacSizeToBytes(rawPeak);
     if (
@@ -937,7 +991,10 @@ export function parseFootprintJson(jsonText, targetPids = null) {
   }
 
   const rawTopFootprint =
-    parsed?.footprint ?? parsed?.total_footprint ?? parsed?.summary?.footprint;
+    parsed?.footprint ??
+    parsed?.total_footprint ??
+    parsed?.["total footprint"] ??
+    parsed?.summary?.footprint;
   const topFootprint = parseMacSizeToBytes(rawTopFootprint);
   if (rawTopFootprint !== undefined && rawTopFootprint !== null && topFootprint === null) {
     parseFailed = true;
@@ -1132,7 +1189,7 @@ export function aggregateSampleProcesses(processSamples, footprintAggregate = nu
     iosurfaceDedupMethod = "footprint_vm_object_dedup";
     const iosurfacePerProc = measuredProcs
       .map((p) => p.iosurface_bytes)
-      .filter((v) => v !== null);
+      .filter((v) => typeof v === "number" && Number.isFinite(v));
     if (iosurfacePerProc.length === measuredProcs.length && iosurfacePerProc.length > 0) {
       iosurfaceChargedOnceBytes = Math.max(...iosurfacePerProc);
     }
@@ -1140,14 +1197,27 @@ export function aggregateSampleProcesses(processSamples, footprintAggregate = nu
       rawSumFootprint !== null ? Math.max(0, rawSumFootprint - overallFootprintBytes) : null;
   } else if (allMeasured) {
     const allHaveSharingMode = measuredProcs.every(
-      (p) => p.iosurface_sharing && p.iosurface_sharing.status === "available"
+      (p) =>
+        p.iosurface_sharing &&
+        p.iosurface_sharing.status === "available" &&
+        typeof p.iosurface_sharing.shared_bytes === "number" &&
+        Number.isFinite(p.iosurface_sharing.shared_bytes) &&
+        typeof p.iosurface_sharing.private_bytes === "number" &&
+        Number.isFinite(p.iosurface_sharing.private_bytes) &&
+        (p.iosurface_sharing.unknown_sharing_bytes === undefined ||
+          (typeof p.iosurface_sharing.unknown_sharing_bytes === "number" &&
+            Number.isFinite(p.iosurface_sharing.unknown_sharing_bytes)))
     );
-    const allHaveIosurface = measuredProcs.every((p) => p.iosurface_bytes !== null);
+    const allHaveIosurface = measuredProcs.every(
+      (p) => typeof p.iosurface_bytes === "number" && Number.isFinite(p.iosurface_bytes)
+    );
 
     if (allHaveSharingMode) {
-      const sharedList = measuredProcs.map((p) => p.iosurface_sharing.shared_bytes ?? 0);
-      const privateList = measuredProcs.map((p) => p.iosurface_sharing.private_bytes ?? 0);
-      const unknownList = measuredProcs.map((p) => p.iosurface_sharing.unknown_sharing_bytes ?? 0);
+      const sharedList = measuredProcs.map((p) => p.iosurface_sharing.shared_bytes);
+      const privateList = measuredProcs.map((p) => p.iosurface_sharing.private_bytes);
+      const unknownList = measuredProcs.map(
+        (p) => p.iosurface_sharing.unknown_sharing_bytes ?? 0
+      );
       const sumShared = sharedList.reduce((a, b) => a + b, 0);
       const maxShared = sharedList.length > 0 ? Math.max(...sharedList) : 0;
       const sumPrivate = privateList.reduce((a, b) => a + b, 0);

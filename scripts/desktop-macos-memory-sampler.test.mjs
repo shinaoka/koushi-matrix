@@ -1010,3 +1010,83 @@ test("non-blocking guards: empty footprint JSON, --webkit-cache-clear default, a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("real macOS tool formats: vmmap trailing notes, heap All zones, and footprint total footprint", () => {
+  const realStyleVmmap = `
+Physical footprint:         12.3M
+Physical footprint (peak):  15.0M
+
+                                VIRTUAL RESIDENT    DIRTY  SWAPPED VOLATILE   NONVOL    EMPTY   REGION 
+REGION TYPE                        SIZE     SIZE     SIZE     SIZE     SIZE     SIZE     SIZE    COUNT (non-coalesced) 
+===========                     ======= ========    =====  ======= ========   ======    =====  ======= 
+MALLOC_SMALL                      36.0M    3472K    3472K       0K       0K       0K       0K        9         see MALLOC ZONE table below
+MALLOC_SMALL (empty)              4096K      16K      16K       0K       0K       0K       0K        1         see MALLOC ZONE table below
+Memory Tag 255 (reserved)           64K       0K       0K       0K       0K       0K       0K        1         reserved VM address space (unallocated)
+__CTF                               824      824       0K       0K       0K       0K       0K        1 
+IOSurface                         64.0M    32.0M    32.0M       0K       0K       0K       0K        4 
+===========                     ======= ========    =====  ======= ========   ======    =====  ======= 
+TOTAL                            104.0M    35.4M    35.4M       0K       0K       0K       0K       16 
+TOTAL, minus reserved VM space   104.0M    35.4M    35.4M       0K       0K       0K       0K       16 
+`;
+  const parsedVm = parseVmmapSummary(realStyleVmmap);
+  assert.equal(parsedVm.status, "available");
+  assert.equal(parsedVm.physical_footprint_bytes, Math.round(12.3 * MIB));
+  assert.equal(parsedVm.physical_footprint_peak_bytes, 15 * MIB);
+  assert.equal(parsedVm.iosurface_bytes, 32 * MIB);
+  assert.equal(parsedVm.all_empty_malloc_dirty_plus_swapped_bytes, 16 * 1024);
+  assert.equal(parsedVm.region_type_count, 5);
+
+  // Bad unit in VOLATILE SIZE column on a row with trailing notes must still fail closed.
+  const badVolatile = realStyleVmmap.replace(
+    "MALLOC_SMALL                      36.0M    3472K    3472K       0K       0K",
+    "MALLOC_SMALL                      36.0M    3472K    3472K       0K    40.0X"
+  );
+  const parsedBadVolatile = parseVmmapSummary(badVolatile);
+  assert.equal(parsedBadVolatile.status, "failed");
+  assert.equal(parsedBadVolatile.iosurface_bytes, null);
+
+  // Modern macOS `heap -s` uses `All zones: N nodes (M bytes)` without a TOTAL row.
+  const modernHeap = `
+Process 87207: 1 zone
+-----------------------------------------------------------------------
+All zones: 10982 nodes (1853456 bytes)
+
+   COUNT      BYTES       AVG   CLASS_NAME
+   =====      =====       ===   ==========
+    9129    1708944     187.2   non-object
+`;
+  const parsedHeap = parseHeapSummary(modernHeap);
+  assert.equal(parsedHeap.status, "available");
+  assert.equal(parsedHeap.live_heap_bytes, 1_853_456);
+  assert.equal(parsedHeap.live_allocation_count, 10_982);
+
+  // Unparseable size in `All zones` must fail closed.
+  const badHeap = `All zones: 10982 nodes (40.0X)`;
+  assert.equal(parseHeapSummary(badHeap).status, "failed");
+
+  // Real macOS `footprint -j` uses `"total footprint"` (space) and `auxiliary.phys_footprint_peak`.
+  const realStyleFp = JSON.stringify({
+    unit: "byte",
+    "total footprint": 12_486_336,
+    processes: [
+      {
+        name: "koushi-desktop",
+        pid: 4100,
+        footprint: 12_486_336,
+        auxiliary: {
+          phys_footprint: 12_486_336,
+          phys_footprint_peak: 15_124_472
+        },
+        categories: {
+          MALLOC_SMALL: { dirty: 3_358_720, swapped: 0 },
+          IOSurface: { dirty: 1_048_576, swapped: 0 }
+        }
+      }
+    ]
+  });
+  const parsedFp = parseFootprintJson(realStyleFp, [4100]);
+  assert.equal(parsedFp.status, "available");
+  assert.equal(parsedFp.aggregate_footprint_bytes, 12_486_336);
+  assert.equal(parsedFp.processes_by_pid.get(4100).footprint_peak_bytes, 15_124_472);
+  assert.equal(parsedFp.processes_by_pid.get(4100).iosurface_bytes, 1_048_576);
+});

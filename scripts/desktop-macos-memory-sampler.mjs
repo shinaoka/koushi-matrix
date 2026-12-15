@@ -524,7 +524,12 @@ function collectSingleSampleOnMac(opts, elapsedSeconds, phase) {
       attribution: proc.attribution,
       vmmap_status: vm.status,
       heap_status: heap.status,
-      footprint_status: fp ? "available" : footprintResult.status,
+      footprint_status:
+        fp && typeof fp.footprint_bytes === "number" && Number.isFinite(fp.footprint_bytes)
+          ? "available"
+          : fp
+            ? "failed"
+            : footprintResult.status,
       footprint_bytes: footprintBytes,
       footprint_peak_bytes: vm.physical_footprint_peak_bytes ?? fp?.footprint_peak_bytes ?? null,
       dirty_bytes: dirtyBytes,

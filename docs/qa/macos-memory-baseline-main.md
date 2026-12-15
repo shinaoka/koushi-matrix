@@ -61,7 +61,8 @@ against a disposable local server (`tuwunel` or `synapse`) on `main`
 
 ## Command to populate this record on macOS
 
-Build a debug binary (`cargo build -p koushi-desktop` after `npm --prefix apps/desktop run build`),
+Build a standalone debug binary (`cargo build -p koushi-desktop --features tauri/custom-protocol`
+after `npm --prefix apps/desktop run build`, or `npm --prefix apps/desktop run tauri build -- --debug --no-bundle`),
 start the disposable local Tuwunel sandbox (`node scripts/desktop-manual-sandbox.mjs serve`),
 launch Koushi into the synthetic room (`node scripts/desktop-manual-sandbox.mjs launch --binary=target/debug/koushi-desktop`),
 and wait for initial sync to settle at `1280x820`. See
