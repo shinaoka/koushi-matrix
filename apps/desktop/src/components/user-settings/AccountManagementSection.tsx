@@ -57,6 +57,8 @@ export function AccountManagementSection({
 
   const isChangePassword = activeOperation === "changePassword";
   const isDeactivate = activeOperation === "deactivateAccount";
+  const accountManagementInProgress =
+    accountManagement.kind === "working" || accountManagement.kind === "awaitingUia";
 
   const changePasswordEnabled =
     accountManagementCapabilities.change_password.kind === "enabled";
@@ -144,7 +146,7 @@ export function AccountManagementSection({
           <button
             className="trust-action-button secondary"
             type="button"
-            disabled={!changePasswordEnabled || accountManagement.kind === "working"}
+            disabled={!changePasswordEnabled || accountManagementInProgress}
             onClick={() => setShowChangePassword(true)}
             data-testid="change-password-button"
           >
@@ -190,7 +192,7 @@ export function AccountManagementSection({
             <button
               className="trust-action-button primary"
               type="submit"
-              disabled={!passwordFieldsComplete || accountManagement.kind === "working"}
+              disabled={!passwordFieldsComplete || accountManagementInProgress}
               data-testid="change-password-submit"
             >
               {t("settings.changePassword")}
@@ -208,7 +210,7 @@ export function AccountManagementSection({
           <button
             className="trust-action-button danger"
             type="button"
-            disabled={deactivateCapability !== "enabled" || accountManagement.kind === "working"}
+            disabled={deactivateCapability !== "enabled" || accountManagementInProgress}
             onClick={() => setShowDeactivate(true)}
             data-testid="deactivate-account-button"
           >

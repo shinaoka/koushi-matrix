@@ -16,6 +16,7 @@ import type {
   ResolveComposerKeyAction,
   RoomTags,
   TimelineMediaGalleryItem,
+  TimelineMediaKind,
   TimelineMessage
 } from "../domain/types";
 import type { ContextMenuItem } from "../domain/contextMenus";
@@ -223,6 +224,11 @@ export function formatDimensions(width: number | null, height: number | null): s
 
 export function mediaGalleryItemLabel(item: TimelineMediaGalleryItem): string {
   return item.media.filename || item.event_id;
+}
+
+/** Media kinds the UI previews and opens through the image viewer. */
+export function isImageLikeMediaKind(kind: TimelineMediaKind): boolean {
+  return kind === "Image" || kind === "Sticker";
 }
 
 export function composerModeProp(mode: ComposerMode): ComposerModeProp {

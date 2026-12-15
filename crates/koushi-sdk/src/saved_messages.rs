@@ -7,8 +7,8 @@
 use crate::MatrixClientSession;
 use koushi_state::{
     SavedMessageItem, SavedMessagesAccountData, SavedMessagesFailureKind,
-    apply_save_to_saved_messages, apply_unsave_to_saved_messages, normalize_saved_messages,
-    validate_saved_message_target,
+    apply_save_to_saved_messages, apply_unsave_to_saved_messages, is_valid_saved_message_timestamp,
+    normalize_saved_messages, validate_saved_message_target,
 };
 use matrix_sdk::ruma::{
     events::{AnyGlobalAccountDataEventContent, GlobalAccountDataEventType},
@@ -45,12 +45,13 @@ pub async fn get_saved_messages(
 
 /// Parse `app.koushi.saved_messages` content item by item.
 ///
-/// A malformed item (missing or non-integer `ts`, missing or non-string
-/// `room_id`/`event_id`, or a non-object entry) is dropped instead of failing
-/// the whole read, so one bad entry written by another client cannot break
-/// every List/Save/Unsave or skip session hydration. Content that is not an
-/// object, or whose `items` is missing or not an array, reads as empty.
-/// Surviving items are canonicalized by `normalize_saved_messages`.
+/// A malformed item (missing or non-integer `ts`, an out-of-range `ts`,
+/// missing or non-string `room_id`/`event_id`, or a non-object entry) is
+/// dropped instead of failing the whole read, so one bad entry written by
+/// another client cannot break every List/Save/Unsave or skip session
+/// hydration. Content that is not an object, or whose `items` is missing or not
+/// an array, reads as empty. Surviving items are canonicalized by
+/// `normalize_saved_messages`.
 fn parse_saved_messages_content(content: serde_json::Value) -> SavedMessagesAccountData {
     let serde_json::Value::Object(mut object) = content else {
         return SavedMessagesAccountData::default();
@@ -61,6 +62,7 @@ fn parse_saved_messages_content(content: serde_json::Value) -> SavedMessagesAcco
     let items = entries
         .into_iter()
         .filter_map(|entry| serde_json::from_value::<SavedMessageItem>(entry).ok())
+        .filter(|item| is_valid_saved_message_timestamp(item.ts))
         .collect();
     SavedMessagesAccountData {
         items: normalize_saved_messages(items),
@@ -217,6 +219,33 @@ mod tests {
             }));
             assert!(parsed.items.is_empty(), "ts shape {ts} should be dropped");
         }
+    }
+
+    #[test]
+    fn saved_messages_parse_drops_item_with_out_of_range_ts() {
+        const MAX_TS: u64 = 8_640_000_000_000_000;
+        for ts in [MAX_TS + 1, u64::MAX] {
+            let parsed = parse_saved_messages_content(json!({
+                "items": [good(EVENT_1, ts)],
+            }));
+            assert!(parsed.items.is_empty(), "ts {ts} should be dropped");
+        }
+    }
+
+    #[test]
+    fn saved_messages_parse_keeps_max_ts_and_good_items_from_mixed_payload() {
+        const MAX_TS: u64 = 8_640_000_000_000_000;
+        let parsed = parse_saved_messages_content(json!({
+            "items": [
+                good(EVENT_1, MAX_TS),
+                good(EVENT_2, MAX_TS + 1),
+                good(EVENT_2, 2_000),
+            ],
+        }));
+        assert_eq!(
+            parsed.items,
+            vec![item(EVENT_1, MAX_TS), item(EVENT_2, 2_000)]
+        );
     }
 
     #[test]

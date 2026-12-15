@@ -108,7 +108,7 @@ pub enum AppCommand {
         expected_account: crate::SessionKeyId,
         room_id: String,
         thread_root_event_id: Option<String>,
-        body: String,
+        document: koushi_state::ComposerDocument,
         send_at_ms: u64,
         draft_revision: ComposerDraftRevision,
     },
@@ -508,13 +508,14 @@ impl fmt::Debug for AppCommand {
                 .finish(),
             Self::ScheduleSend {
                 request_id,
+                document,
                 send_at_ms,
                 ..
             } => formatter
                 .debug_struct("ScheduleSend")
                 .field("request_id", request_id)
                 .field("room_id", &"RoomId(..)")
-                .field("body", &"MessageBody(..)")
+                .field("document", document)
                 .field("send_at_ms", &send_at_ms)
                 .finish(),
             Self::CancelScheduledSend {

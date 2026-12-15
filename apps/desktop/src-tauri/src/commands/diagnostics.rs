@@ -290,6 +290,21 @@ fn record_event_queue_summaries(
     }
 }
 
+fn append_export_summary_event(
+    snapshot: &mut koushi_diagnostics::DiagnosticSnapshot,
+    event: koushi_diagnostics::DiagnosticEvent,
+) {
+    let timestamp_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0);
+    snapshot.records.push(koushi_diagnostics::DiagnosticRecord {
+        timestamp_ms,
+        event,
+    });
+}
+
+#[cfg(test)]
 fn snapshot_with_media_memory_summaries(
     thumbnail_stats: koushi_core::renderable_thumbnail::RenderableThumbnailCacheStats,
     media_stats: koushi_core::media_preparation::MediaPreparationStats,
@@ -304,6 +319,32 @@ fn snapshot_with_media_memory_summaries(
     )],
     sliding_sync: koushi_core::SlidingSyncDiagnosticsSnapshot,
 ) -> FrontendDiagnosticLogSnapshot {
+    snapshot_with_media_memory_summaries_and_extra(
+        thumbnail_stats,
+        media_stats,
+        memory_audit,
+        retention_rows,
+        timeline_rows,
+        sliding_sync,
+        None,
+    )
+}
+
+fn snapshot_with_media_memory_summaries_and_extra(
+    thumbnail_stats: koushi_core::renderable_thumbnail::RenderableThumbnailCacheStats,
+    media_stats: koushi_core::media_preparation::MediaPreparationStats,
+    memory_audit: &MemoryAuditSample,
+    retention_rows: &[(
+        usize,
+        Option<koushi_core::search::AccountRetentionDiagnostics>,
+    )],
+    timeline_rows: &[(
+        usize,
+        Option<koushi_core::timeline::TimelineResidencyDiagnostics>,
+    )],
+    sliding_sync: koushi_core::SlidingSyncDiagnosticsSnapshot,
+    extra_summary: Option<koushi_diagnostics::DiagnosticEvent>,
+) -> FrontendDiagnosticLogSnapshot {
     // #1344: the native process/allocator audit observes only. It never trims,
     // purges, evicts, or forces a collection while sampling.
     koushi_diagnostics::record(process_memory_audit_event(memory_audit));
@@ -312,11 +353,18 @@ fn snapshot_with_media_memory_summaries(
     koushi_core::renderable_thumbnail::record_renderable_thumbnail_summary(thumbnail_stats);
     koushi_core::media_preparation::record_media_preparation_summary(media_stats);
     koushi_core::session_check_diagnostics::record_session_check_summary();
-    map_snapshot(koushi_diagnostics::snapshot(), sliding_sync)
+    let mut snapshot = koushi_diagnostics::snapshot();
+    // Append eviction-independent export summaries after reading the bounded
+    // detail ring so cumulative counters survive full ring eviction (#2466).
+    if let Some(event) = extra_summary {
+        append_export_summary_event(&mut snapshot, event);
+    }
+    map_snapshot(snapshot, sliding_sync)
 }
 
 #[tauri::command]
 pub async fn get_diagnostic_snapshot(
+    app: AppHandle,
     state: State<'_, CoreRuntimeState>,
 ) -> Result<FrontendDiagnosticLogSnapshot, String> {
     for (index, (_, connection)) in state
@@ -330,13 +378,25 @@ pub async fn get_diagnostic_snapshot(
     let queues = state.runtime.event_queue_diagnostics();
     let receivers = state.connection.cached_event_receiver_diagnostics().await;
     record_event_queue_summaries(&queues, &receivers);
-    Ok(snapshot_with_media_memory_summaries(
+    #[cfg(target_os = "macos")]
+    let webkit_memory_cache_summary = app
+        .try_state::<crate::webkit_memory_cache::WebKitMemoryCacheManager>()
+        .map(|manager| {
+            crate::webkit_memory_cache::summary_diagnostic_event(&manager.diagnostics_snapshot())
+        });
+    #[cfg(not(target_os = "macos"))]
+    let webkit_memory_cache_summary: Option<koushi_diagnostics::DiagnosticEvent> = {
+        let _ = &app;
+        None
+    };
+    Ok(snapshot_with_media_memory_summaries_and_extra(
         koushi_core::renderable_thumbnail::renderable_thumbnail_cache_stats(),
         state.runtime.media_preparation().stats().await,
         &sample_process_memory_audit(),
         &state.runtime.search_retention_diagnostics().await,
         &state.runtime.timeline_residency_diagnostics().await,
         state.runtime.sliding_sync_diagnostics(),
+        webkit_memory_cache_summary,
     ))
 }
 
@@ -425,6 +485,8 @@ struct QaLoginPipePayload {
     password: String,
     device_display_name: Option<String>,
     recovery_secret: Option<String>,
+    #[serde(default)]
+    bootstrap_new_identity: bool,
 }
 
 #[cfg(any(debug_assertions, test))]
@@ -432,6 +494,7 @@ struct QaLoginPipePayload {
 pub(crate) struct QaLoginPipeRequest {
     pub login: LoginRequest,
     pub recovery_secret: Option<AuthSecret>,
+    pub bootstrap_new_identity: bool,
 }
 
 #[cfg(any(debug_assertions, test))]
@@ -456,6 +519,7 @@ pub(crate) fn parse_qa_login_pipe_payload(payload: &str) -> Result<QaLoginPipeRe
             .recovery_secret
             .filter(|secret| !secret.trim().is_empty())
             .map(AuthSecret::new),
+        bootstrap_new_identity: payload.bootstrap_new_identity,
     })
 }
 
@@ -476,6 +540,9 @@ pub(crate) fn spawn_qa_login_pipe_reader(app: AppHandle, pipe_path: PathBuf) {
                 return;
             }
         };
+        let bootstrap_password = request
+            .bootstrap_new_identity
+            .then(|| request.login.password.clone());
         let state = app.state::<CoreRuntimeState>();
         if let Err(message) = super::session::submit_login_request(
             app.clone(),
@@ -488,6 +555,20 @@ pub(crate) fn spawn_qa_login_pipe_reader(app: AppHandle, pipe_path: PathBuf) {
         {
             record_qa_login_failure(&app, &message).await;
             return;
+        }
+        if let Some(password) = bootstrap_password {
+            let state = app.state::<CoreRuntimeState>();
+            if let Err(message) = complete_qa_new_identity_bootstrap(
+                &app,
+                state.inner(),
+                password,
+                QA_RECOVERY_PROMPT_TIMEOUT,
+            )
+            .await
+            {
+                record_qa_login_failure(&app, &message).await;
+                return;
+            }
         }
         if let Some(recovery_secret) = request.recovery_secret {
             let state = app.state::<CoreRuntimeState>();
@@ -538,6 +619,68 @@ async fn record_qa_login_failure(app: &AppHandle, message: &str) {
 }
 
 #[cfg(any(debug_assertions, test))]
+async fn complete_qa_new_identity_bootstrap(
+    app: &AppHandle,
+    state: &CoreRuntimeState,
+    password: AuthSecret,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
+    let started_at = std::time::Instant::now();
+    while started_at.elapsed() < timeout {
+        let snapshot = state.connection.lock().await.snapshot();
+        match &snapshot.session {
+            koushi_state::SessionState::Ready(_) => return Ok(()),
+            koushi_state::SessionState::AwaitingVerification { gate, .. }
+                if gate.account_kind == koushi_state::VerificationAccountKind::NewIdentity =>
+            {
+                let request_id = super::next_request_id(state).await;
+                let flow_id = request_id.sequence;
+                super::submit_core_command(
+                    state,
+                    koushi_protocol::CoreCommand::Account(
+                        koushi_protocol::command::AccountCommand::StartSessionBootstrap {
+                            request_id,
+                            flow_id,
+                            auth: Some(password.clone()),
+                            passphrase: Some(password.clone()),
+                        },
+                    ),
+                )
+                .await?;
+                while started_at.elapsed() < timeout {
+                    let s = state.connection.lock().await.snapshot();
+                    match &s.session {
+                        koushi_state::SessionState::Ready(_) => return Ok(()),
+                        koushi_state::SessionState::AwaitingBootstrapConfirmation {
+                            flow_id: active,
+                            ..
+                        } if *active == flow_id => {
+                            let confirm_id = super::next_request_id(state).await;
+                            super::submit_core_command(
+                                state,
+                                koushi_protocol::CoreCommand::Account(
+                                    koushi_protocol::command::AccountCommand::ConfirmSessionBootstrapSaved {
+                                        request_id: confirm_id,
+                                        flow_id,
+                                    },
+                                ),
+                            )
+                            .await?;
+                            super::update_qa_window_title_from_state(app, state).await;
+                            return Ok(());
+                        }
+                        _ => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
+                    }
+                }
+                return Err("QA new identity bootstrap confirmation timed out".to_owned());
+            }
+            _ => tokio::time::sleep(std::time::Duration::from_millis(250)).await,
+        }
+    }
+    Err("QA new identity gate did not become available".to_owned())
+}
+
+#[cfg(any(debug_assertions, test))]
 async fn wait_for_qa_recovery_prompt(
     app: &AppHandle,
     state: &CoreRuntimeState,
@@ -572,17 +715,53 @@ pub(super) fn qa_recovery_prompt_is_available(state: &koushi_state::AppState) ->
 // is gated to debug/test builds (release builds never read the env var).
 
 #[cfg(any(debug_assertions, test))]
+const QA_CONTROL_ACK_PATH_ENV: &str = "KOUSHI_QA_CONTROL_ACK_PATH";
+
+#[cfg(any(debug_assertions, test))]
 #[derive(serde::Deserialize)]
 struct QaControlPipeCommand {
     command: String,
+    #[serde(default)]
+    room_id: Option<String>,
+    #[serde(default)]
+    event_id: Option<String>,
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    range: Option<String>,
+    #[serde(default)]
+    repeat: Option<usize>,
 }
 
-/// Parsed QA control command. Only logout is supported today; unknown commands
-/// are ignored by the reader rather than treated as failures.
+/// Parsed QA control command (debug/test builds only). Unknown commands are
+/// ignored by the reader rather than treated as failures.
 #[cfg(any(debug_assertions, test))]
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum QaControlCommand {
     Logout,
+    SelectRoom {
+        room_id: String,
+    },
+    StartHistoryCrawl {
+        room_id: String,
+    },
+    RebuildSearchIndex,
+    SearchQuery {
+        query: String,
+        room_id: Option<String>,
+    },
+    DownloadMedia {
+        room_id: String,
+        event_id: String,
+    },
+    ProbeMediaProtocol {
+        path: String,
+        range: Option<String>,
+        repeat: usize,
+    },
+    AuditMemory,
     Unknown(String),
 }
 
@@ -592,48 +771,318 @@ pub(super) fn parse_qa_control_pipe_line(line: &str) -> Result<QaControlCommand,
         serde_json::from_str(line).map_err(|_| "QA control command was invalid".to_owned())?;
     Ok(match parsed.command.as_str() {
         "logout" => QaControlCommand::Logout,
+        "select_room" => QaControlCommand::SelectRoom {
+            room_id: parsed
+                .room_id
+                .filter(|v| !v.trim().is_empty())
+                .ok_or_else(|| "select_room requires room_id".to_owned())?,
+        },
+        "start_history_crawl" => QaControlCommand::StartHistoryCrawl {
+            room_id: parsed
+                .room_id
+                .filter(|v| !v.trim().is_empty())
+                .ok_or_else(|| "start_history_crawl requires room_id".to_owned())?,
+        },
+        "rebuild_search_index" => QaControlCommand::RebuildSearchIndex,
+        "search_query" => QaControlCommand::SearchQuery {
+            query: parsed
+                .query
+                .filter(|v| !v.trim().is_empty())
+                .ok_or_else(|| "search_query requires query".to_owned())?,
+            room_id: parsed.room_id.filter(|v| !v.trim().is_empty()),
+        },
+        "download_media" => QaControlCommand::DownloadMedia {
+            room_id: parsed
+                .room_id
+                .filter(|v| !v.trim().is_empty())
+                .ok_or_else(|| "download_media requires room_id".to_owned())?,
+            event_id: parsed
+                .event_id
+                .filter(|v| !v.trim().is_empty())
+                .ok_or_else(|| "download_media requires event_id".to_owned())?,
+        },
+        "probe_media_protocol" => QaControlCommand::ProbeMediaProtocol {
+            path: parsed
+                .path
+                .filter(|v| !v.trim().is_empty())
+                .ok_or_else(|| "probe_media_protocol requires path".to_owned())?,
+            range: parsed.range.filter(|v| !v.trim().is_empty()),
+            repeat: parsed.repeat.unwrap_or(1).clamp(1, 64),
+        },
+        "audit_memory" => QaControlCommand::AuditMemory,
         other => QaControlCommand::Unknown(other.to_owned()),
     })
 }
 
 #[cfg(any(debug_assertions, test))]
+fn write_qa_control_ack(payload: serde_json::Value) {
+    let Some(ack_path) = std::env::var(QA_CONTROL_ACK_PATH_ENV)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+    else {
+        return;
+    };
+    use std::io::Write as _;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(ack_path)
+    {
+        let _ = writeln!(file, "{payload}");
+    }
+}
+
+#[cfg(all(unix, any(debug_assertions, test)))]
+fn qa_control_pipe_path_is_fifo(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::FileTypeExt as _;
+    std::fs::metadata(path)
+        .map(|meta| meta.file_type().is_fifo())
+        .unwrap_or(false)
+}
+
+#[cfg(all(not(unix), any(debug_assertions, test)))]
+fn qa_control_pipe_path_is_fifo(_path: &std::path::Path) -> bool {
+    // Non-Unix builds assume a plain file path; the reader exits after one EOF.
+    true
+}
+
+#[cfg(any(debug_assertions, test))]
 pub(crate) fn spawn_qa_control_pipe_reader(app: AppHandle, pipe_path: PathBuf) {
     tauri::async_runtime::spawn(async move {
-        let contents = match read_qa_control_pipe(pipe_path).await {
-            Ok(contents) => contents,
-            Err(message) => {
-                record_qa_login_failure(&app, &message).await;
-                return;
-            }
-        };
-        for line in contents.lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            match parse_qa_control_pipe_line(line) {
-                Ok(QaControlCommand::Logout) => {
-                    let state = app.state::<CoreRuntimeState>();
-                    let request_id = super::next_request_id(state.inner()).await;
-                    if let Err(message) = super::submit_core_command(
-                        state.inner(),
-                        super::session::build_logout_command(request_id),
-                    )
-                    .await
-                    {
-                        record_qa_login_failure(&app, &message).await;
-                        continue;
-                    }
-                    // Surface the post-logout state in the QA window title so the
-                    // smoke harness can wait for `session=signedOut`.
-                    super::update_qa_window_title_from_state(&app, state.inner()).await;
-                }
-                Ok(QaControlCommand::Unknown(_)) => {
-                    // Forward-compatible: ignore commands we do not recognise.
-                }
+        // A regular file reaches EOF immediately and would spin this loop.
+        if !qa_control_pipe_path_is_fifo(&pipe_path) {
+            record_qa_login_failure(&app, "QA control pipe path is not a FIFO").await;
+            return;
+        }
+        loop {
+            let contents = match read_qa_control_pipe(pipe_path.clone()).await {
+                Ok(contents) => contents,
                 Err(message) => {
                     record_qa_login_failure(&app, &message).await;
+                    return;
                 }
+            };
+            let mut should_stop = false;
+            for line in contents.lines() {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                match parse_qa_control_pipe_line(line) {
+                    Ok(QaControlCommand::Logout) => {
+                        let state = app.state::<CoreRuntimeState>();
+                        let request_id = super::next_request_id(state.inner()).await;
+                        let result = super::submit_core_command(
+                            state.inner(),
+                            super::session::build_logout_command(request_id),
+                        )
+                        .await;
+                        if let Err(message) = &result {
+                            record_qa_login_failure(&app, message).await;
+                        } else {
+                            // Surface the post-logout state in the QA window title so the
+                            // smoke harness can wait for `session=signedOut`.
+                            super::update_qa_window_title_from_state(&app, state.inner()).await;
+                        }
+                        write_qa_control_ack(serde_json::json!({
+                            "command": "logout",
+                            "ok": result.is_ok(),
+                        }));
+                        should_stop = true;
+                    }
+                    Ok(QaControlCommand::SelectRoom { room_id }) => {
+                        let state = app.state::<CoreRuntimeState>();
+                        let result = state
+                            .connection
+                            .lock()
+                            .await
+                            .select_room_and_wait(room_id, std::time::Duration::from_secs(15))
+                            .await;
+                        write_qa_control_ack(serde_json::json!({
+                            "command": "select_room",
+                            "ok": result.is_ok(),
+                        }));
+                    }
+                    Ok(QaControlCommand::StartHistoryCrawl { room_id }) => {
+                        let state = app.state::<CoreRuntimeState>();
+                        let request_id = super::next_request_id(state.inner()).await;
+                        let mut settings = state
+                            .connection
+                            .lock()
+                            .await
+                            .snapshot()
+                            .settings
+                            .values
+                            .search_crawler
+                            .clone();
+                        settings.speed = koushi_state::SearchCrawlerSpeed::Fast;
+                        let result = super::submit_core_command(
+                            state.inner(),
+                            koushi_protocol::CoreCommand::Search(
+                                koushi_protocol::command::SearchCommand::StartHistoryCrawl {
+                                    request_id,
+                                    room_id,
+                                    settings,
+                                },
+                            ),
+                        )
+                        .await;
+                        write_qa_control_ack(serde_json::json!({
+                            "command": "start_history_crawl",
+                            "ok": result.is_ok(),
+                        }));
+                    }
+                    Ok(QaControlCommand::RebuildSearchIndex) => {
+                        let state = app.state::<CoreRuntimeState>();
+                        let request_id = super::next_request_id(state.inner()).await;
+                        let result = super::submit_core_command(
+                            state.inner(),
+                            koushi_protocol::CoreCommand::App(
+                                koushi_protocol::command::AppCommand::RebuildSearchIndex {
+                                    request_id,
+                                },
+                            ),
+                        )
+                        .await;
+                        write_qa_control_ack(serde_json::json!({
+                            "command": "rebuild_search_index",
+                            "ok": result.is_ok(),
+                        }));
+                    }
+                    Ok(QaControlCommand::SearchQuery { query, room_id }) => {
+                        let state = app.state::<CoreRuntimeState>();
+                        let request_id = super::next_request_id(state.inner()).await;
+                        let scope = match room_id {
+                            Some(room_id) => {
+                                koushi_protocol::command::SearchScope::CurrentRoom { room_id }
+                            }
+                            None => koushi_protocol::command::SearchScope::AllRooms,
+                        };
+                        let result = super::submit_core_command(
+                            state.inner(),
+                            super::search::build_submit_search_command(request_id, query, scope),
+                        )
+                        .await;
+                        write_qa_control_ack(serde_json::json!({
+                            "command": "search_query",
+                            "ok": result.is_ok(),
+                        }));
+                    }
+                    Ok(QaControlCommand::DownloadMedia { room_id, event_id }) => {
+                        let state = app.state::<CoreRuntimeState>();
+                        let request_id = super::next_request_id(state.inner()).await;
+                        let account_key = match &state.connection.lock().await.snapshot().session {
+                            koushi_state::SessionState::Ready(session) => {
+                                Some(koushi_protocol::ids::AccountKey(session.user_id.clone()))
+                            }
+                            _ => None,
+                        };
+                        let ok = match account_key.and_then(|account_key| {
+                            super::timeline::build_download_media_command(
+                                request_id,
+                                account_key,
+                                room_id,
+                                event_id,
+                                None,
+                            )
+                        }) {
+                            Some(command) => super::submit_core_command(state.inner(), command)
+                                .await
+                                .is_ok(),
+                            None => false,
+                        };
+                        write_qa_control_ack(serde_json::json!({
+                            "command": "download_media",
+                            "ok": ok,
+                        }));
+                    }
+                    Ok(QaControlCommand::ProbeMediaProtocol {
+                        path,
+                        range,
+                        repeat,
+                    }) => {
+                        let state = app.state::<CoreRuntimeState>();
+                        let cache_roots = state.runtime.media_cache_dirs();
+                        let mut last_status = 0u16;
+                        let mut last_body_len = 0usize;
+                        for _ in 0..repeat {
+                            let mut builder = tauri::http::Request::builder()
+                                .uri(format!("koushi-media://localhost{path}"));
+                            if let Some(range) = &range {
+                                builder = builder.header(tauri::http::header::RANGE, range);
+                            }
+                            if let Ok(req) = builder.body(Vec::new()) {
+                                let resp =
+                                    crate::media_download::protocol_response(&req, &cache_roots);
+                                last_status = resp.status().as_u16();
+                                last_body_len = resp.body().len();
+                            }
+                        }
+                        write_qa_control_ack(serde_json::json!({
+                            "command": "probe_media_protocol",
+                            "ok": (200..300).contains(&last_status),
+                            "status": last_status,
+                            "body_len": last_body_len,
+                            "repeat": repeat,
+                        }));
+                    }
+                    Ok(QaControlCommand::AuditMemory) => {
+                        let state = app.state::<CoreRuntimeState>();
+                        let mem = sample_process_memory_audit();
+                        let retention = state.runtime.search_retention_diagnostics().await;
+                        let timeline = state.runtime.timeline_residency_diagnostics().await;
+                        let thumbs =
+                            koushi_core::renderable_thumbnail::renderable_thumbnail_cache_stats();
+                        let first_retention = retention.iter().find_map(|(_, row)| row.as_ref());
+                        let first_timeline = timeline.iter().find_map(|(_, row)| row.as_ref());
+                        let snapshot = state.connection.lock().await.snapshot();
+                        let session_ready =
+                            matches!(snapshot.session, koushi_state::SessionState::Ready(_));
+                        let room_count = snapshot.rooms.len();
+                        let crawler_active = snapshot.search_crawler.rooms.values().any(|s| {
+                            matches!(
+                                s,
+                                koushi_state::SearchCrawlerRoomState::Queued
+                                    | koushi_state::SearchCrawlerRoomState::Running { .. }
+                            )
+                        });
+                        write_qa_control_ack(serde_json::json!({
+                            "command": "audit_memory",
+                            "ok": true,
+                            "session_ready": session_ready,
+                            "room_count": room_count,
+                            "crawler_active": crawler_active,
+                            "footprint_bytes": mem.native.footprint_bytes,
+                            "resident_bytes": mem.native.resident_bytes,
+                            "allocator_in_use_bytes": mem.allocator.in_use_bytes,
+                            "allocator_allocated_bytes": mem.allocator.allocated_bytes,
+                            "search_rooms_total": first_retention.map(|r| r.search.rooms_total),
+                            "search_opened_files_total": first_retention.map(|r| r.search.opened_files_total),
+                            "search_decrypted_bytes_total": first_retention.map(|r| r.search.decrypted_bytes_total),
+                            "search_live_decrypted_len_bytes": first_retention.map(|r| r.search.live_decrypted_len_bytes),
+                            "search_live_decrypted_capacity_bytes": first_retention.map(|r| r.search.live_decrypted_capacity_bytes),
+                            "event_cache_rooms": first_retention.map(|r| r.event_cache.rooms),
+                            "event_cache_chunks": first_retention.map(|r| r.event_cache.chunks),
+                            "event_cache_events": first_retention.map(|r| r.event_cache.events),
+                            "resident_event_items": first_timeline.map(|t| t.resident_event_items),
+                            "resident_item_struct_bytes": first_timeline.map(|t| t.resident_item_struct_bytes),
+                            "resident_item_text_bytes": first_timeline.map(|t| t.resident_item_text_bytes),
+                            "thumbnail_entry_count": thumbs.entry_count,
+                            "thumbnail_retained_bytes": thumbs.retained_bytes,
+                            "thumbnail_high_water_bytes": thumbs.high_water_bytes,
+                        }));
+                    }
+                    Ok(QaControlCommand::Unknown(_)) => {
+                        // Forward-compatible: ignore commands we do not recognise.
+                    }
+                    Err(message) => {
+                        record_qa_login_failure(&app, &message).await;
+                    }
+                }
+            }
+            if should_stop || !qa_control_pipe_path_is_fifo(&pipe_path) {
+                return;
             }
         }
     });

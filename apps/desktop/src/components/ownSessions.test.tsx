@@ -122,6 +122,34 @@ it("offers sign-out per session and for all unverified sessions only when enable
   expect(onSignOut).toHaveBeenLastCalledWith([expect.objectContaining({ device_id: "PHONE" })]);
 });
 
+it("disables other-session sign-out while another account-management operation is active", () => {
+  const onSignOut = vi.fn();
+  const { rerender } = render(
+    <OtherOwnSessionsList devices={devices} label="Other sessions" onSignOut={onSignOut} />
+  );
+  const group = screen.getByRole("button", { name: "Sign out all unverified sessions (2)" });
+  expect((group as HTMLButtonElement).disabled).toBe(false);
+
+  rerender(
+    <OtherOwnSessionsList
+      devices={devices}
+      label="Other sessions"
+      onSignOut={onSignOut}
+      signOutDisabled
+    />
+  );
+  expect(
+    (screen.getByRole("button", { name: "Sign out all unverified sessions (2)" }) as HTMLButtonElement)
+      .disabled
+  ).toBe(true);
+  const rows = within(screen.getByRole("list", { name: "Other sessions" })).getAllByRole("listitem");
+  for (const row of rows) {
+    expect(
+      (within(row).getByRole("button", { name: "Sign out" }) as HTMLButtonElement).disabled
+    ).toBe(true);
+  }
+});
+
 it("collects the password, dispatches the targets, and closes on success", () => {
   const onSignOut = vi.fn();
   const onCancel = vi.fn();
@@ -187,6 +215,42 @@ it("collects the password, dispatches the targets, and closes on success", () =>
     />
   );
   expect(onCancel).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the sign-out dialog locked while the submitted attempt awaits UIA", () => {
+  const onSignOut = vi.fn();
+  const onCancel = vi.fn();
+  const targets = [devices[3], devices[2]];
+  const { rerender } = render(
+    <SignOutOwnSessionsDialog
+      userId="@user:example.invalid"
+      targets={targets}
+      auth="noPassword"
+      accountManagement={{ kind: "idle" }}
+      onCancel={onCancel}
+      onSignOut={onSignOut}
+    />
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Sign out sessions" }));
+  expect(onSignOut).toHaveBeenCalledTimes(1);
+  rerender(
+    <SignOutOwnSessionsDialog
+      userId="@user:example.invalid"
+      targets={targets}
+      auth="noPassword"
+      accountManagement={{
+        kind: "awaitingUia",
+        request_id: 3,
+        flow_id: 30,
+        operation: "signOutOtherSessions"
+      }}
+      onCancel={onCancel}
+      onSignOut={onSignOut}
+    />
+  );
+  expect(
+    (screen.getByRole("button", { name: "Sign out sessions" }) as HTMLButtonElement).disabled
+  ).toBe(true);
 });
 
 it("signs out without showing a password field when auth capability is noPassword (#2307)", () => {

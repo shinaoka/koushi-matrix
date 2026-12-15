@@ -560,6 +560,48 @@ async fn sign_out_uia_submission_completes_the_pending_flow() {
 }
 
 #[tokio::test]
+async fn another_account_management_start_is_refused_while_a_uia_continuation_is_pending() {
+    let (handle, mut action_rx) = sign_out_ready_actor(&["ACTORBUSY1"], None).await;
+    assert!(handle.send(sign_out_command(&["ACTORBUSY1"], None)).await);
+    assert!(matches!(
+        next_account_management_outcome(&mut action_rx).await,
+        AppAction::AccountManagementUiaRequired { .. }
+    ));
+    assert!(
+        handle
+            .send(AccountMessage::Command(
+                koushi_protocol::command::AccountCommand::SignOutOtherSessions {
+                    request_id: koushi_protocol::ids::RequestId {
+                        connection_id: koushi_protocol::ids::RuntimeConnectionId(1),
+                        sequence: 79,
+                    },
+                    device_ids: vec!["ACTORBUSY1".to_owned()],
+                    password: None,
+                },
+            ))
+            .await
+    );
+    let outcome = next_account_management_outcome(&mut action_rx).await;
+    assert!(
+        matches!(
+            outcome,
+            AppAction::AccountManagementFailed {
+                request_id: 79,
+                operation: koushi_state::AccountManagementOperation::SignOutOtherSessions,
+                kind: koushi_state::AuthFailureKind::Unsupported,
+            }
+        ),
+        "expected the second start to be refused while UIA is pending, got {outcome:?}"
+    );
+    assert_eq!(
+        delete_devices_bodies_naming("ACTORBUSY1").len(),
+        1,
+        "a refused start must not issue a second homeserver operation"
+    );
+    let _ = handle.send(AccountMessage::Shutdown).await;
+}
+
+#[tokio::test]
 async fn successful_sign_out_replaces_an_in_flight_own_session_check() {
     let (in_flight, aborted) = oneshot::channel();
     let (handle, mut action_rx) = sign_out_ready_actor(&["INFLIGHT1"], Some(in_flight)).await;

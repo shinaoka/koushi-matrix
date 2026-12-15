@@ -249,6 +249,7 @@ pub enum AppAction {
     GifPickerQueryRequested {
         request_id: u64,
         query_kind: crate::state::GifQueryKind,
+        offset: u32,
     },
     GifPickerQuerySucceeded {
         request_id: u64,
@@ -2749,10 +2750,12 @@ impl fmt::Debug for AppAction {
             Self::GifPickerQueryRequested {
                 request_id,
                 query_kind,
+                offset,
             } => formatter
                 .debug_struct("GifPickerQueryRequested")
                 .field("request_id", request_id)
                 .field("query_kind", query_kind)
+                .field("offset", offset)
                 .finish(),
             Self::GifPickerQuerySucceeded {
                 request_id,

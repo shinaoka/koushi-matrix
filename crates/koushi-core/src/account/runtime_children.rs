@@ -596,6 +596,7 @@ impl AccountActor {
         self.stop_contact_security_observer().await;
         self.record_lifecycle_probe("stop_session_change_observer");
         self.stop_session_change_observer().await;
+        self.retire_own_session_check();
         self.stop_active_session_account_management_discovery()
             .await;
         self.record_lifecycle_probe("stop_timeline_manager");

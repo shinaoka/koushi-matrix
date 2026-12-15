@@ -244,8 +244,14 @@ For memory growth, save reports before and after the activity that increases
 memory. Each report samples event-queue retention and renderer DOM, image,
 canvas, Blob URL and timeline-store counts. Image and text byte estimates are
 reference sizes, not measured WebKit or GPU allocations; unavailable engine
-measurements are explicitly marked. Reports sample the current state and do
-not force garbage collection or clear caches.
+measurements are explicitly marked. On macOS, the report also includes
+cumulative WebKit memory-cache clear attempts, successes, and failures since app
+launch, together with the latest clear timestamp, outcome, and observed
+before-minus-after native-process memory changes (in bytes, which can be
+positive, zero, or negative because concurrent activity moves memory rather than
+measuring exact cache bytes freed; WebKit WebContent/GPU process footprint is
+labeled separately as unavailable). Reports sample the current state and do not
+force garbage collection or clear caches.
 
 Never include passwords, recovery keys, access tokens, private messages, or
 key export files. If you are unsure what a diagnostics file contains, open it

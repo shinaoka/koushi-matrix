@@ -107,6 +107,49 @@ fn validation_rejects_missing_and_unknown_arguments() {
     );
 }
 
+/// #2485: an array declared as a string list must reject a non-string item,
+/// even when other items are valid; silently dropping them would widen the
+/// search to every room.
+#[test]
+fn array_arguments_reject_non_string_items() {
+    for arguments in [
+        json!({"account_id": "a", "query": "x", "room_ids": [123]}),
+        json!({"account_id": "a", "query": "x", "room_ids": ["!room:example.invalid", 123]}),
+        json!({"account_id": "a", "query": "x", "room_ids": "!room:example.invalid"}),
+        json!({"account_id": "a", "query": "x", "room_ids": null}),
+    ] {
+        assert!(
+            validate_arguments("search_messages", &arguments).is_err(),
+            "{arguments}"
+        );
+    }
+    assert!(
+        validate_arguments(
+            "search_messages",
+            &json!({"account_id": "a", "query": "x", "room_ids": ["!room:example.invalid"]})
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_arguments(
+            "read_recent_activity",
+            &json!({"account_id": "a", "room_ids": ["!room:example.invalid", false]})
+        )
+        .is_err()
+    );
+    assert!(
+        validate_arguments(
+            "send_message",
+            &json!({
+                "account_id": "a", "room_id": "!room:example.invalid",
+                "client_request_id": "synthetic-1",
+                "attachments": ["/synthetic/file.txt"]
+            })
+        )
+        .is_err()
+    );
+}
+
 #[test]
 fn wait_for_events_publishes_its_coverage_and_cursor_contract() {
     let tool = find("wait_for_events").expect("tool");

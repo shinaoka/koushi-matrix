@@ -78,6 +78,7 @@ function PollCreatorModal({
 }: Omit<PollCreatorDialogProps, "open">) {
   const titleId = useId();
   const questionId = useId();
+  const maxSelectionsId = useId();
   const nextOptionIdRef = useRef(0);
   const createOptionRow = useCallback((): PollOptionRow => {
     const id = nextOptionIdRef.current;
@@ -90,6 +91,7 @@ function PollCreatorModal({
     createOptionRow()
   ]);
   const [kind, setKind] = useState<PollKind>("disclosed");
+  const [maxSelections, setMaxSelections] = useState(1);
   const [submitting, setSubmitting] = useState(false);
   const questionInputRef = useRef<HTMLInputElement>(null);
   const kindOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -159,6 +161,8 @@ function PollCreatorModal({
 
   const trimmedQuestion = question.trim();
   const trimmedOptions = options.map((entry) => entry.value.trim()).filter(Boolean);
+  const maxAllowedSelections = Math.max(1, trimmedOptions.length);
+  const effectiveMaxSelections = Math.min(maxSelections, maxAllowedSelections);
   const canSubmit =
     !submitting &&
     trimmedQuestion.length > 0 &&
@@ -176,7 +180,7 @@ function PollCreatorModal({
         question: trimmedQuestion,
         options: trimmedOptions,
         kind,
-        maxSelections: 1
+        maxSelections: effectiveMaxSelections
       });
       onClose();
     } finally {
@@ -309,6 +313,26 @@ function PollCreatorModal({
                   <span>{t("poll.addOption")}</span>
                 </button>
               ) : null}
+            </div>
+
+            <div className="poll-creator-field">
+              <label htmlFor={maxSelectionsId}>{t("poll.maxSelectionsLabel")}</label>
+              <select
+                id={maxSelectionsId}
+                className="poll-creator-input"
+                value={effectiveMaxSelections}
+                disabled={submitting}
+                data-testid="poll-max-selections"
+                onChange={(event) => setMaxSelections(Number(event.currentTarget.value))}
+              >
+                {Array.from({ length: maxAllowedSelections }, (_, index) => index + 1).map(
+                  (count) => (
+                    <option key={count} value={count}>
+                      {count}
+                    </option>
+                  )
+                )}
+              </select>
             </div>
           </div>
 

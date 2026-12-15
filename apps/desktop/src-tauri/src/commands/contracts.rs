@@ -357,13 +357,25 @@ fn tauri_command_routes_build_expected_core_commands() {
         other => panic!("unexpected command: {other:?}"),
     }
 
+    let scheduled_mention_doc = ComposerDocument::new(vec![
+        koushi_state::ComposerInline::Text {
+            text: "send later ".to_owned(),
+        },
+        koushi_state::ComposerInline::Mention {
+            target: koushi_state::MentionTarget::User {
+                user_id: "@member1:example.invalid".to_owned(),
+                display_label: "Member One".to_owned(),
+            },
+            display_label: "Member One".to_owned(),
+        },
+    ]);
     match build_schedule_send_command(
         fake_request_id(33),
         active_session_key.clone(),
         koushi_state::ComposerTarget::Main {
             room_id: room_id.clone(),
         },
-        "send later body".to_owned(),
+        scheduled_mention_doc.clone(),
         1_900_000_000_000,
         7.into(),
     )
@@ -374,7 +386,7 @@ fn tauri_command_routes_build_expected_core_commands() {
             expected_account,
             room_id: route_room_id,
             thread_root_event_id,
-            body,
+            document,
             send_at_ms,
             draft_revision,
         }) => {
@@ -382,7 +394,7 @@ fn tauri_command_routes_build_expected_core_commands() {
             assert_eq!(expected_account, active_session_key);
             assert_eq!(route_room_id, room_id);
             assert_eq!(thread_root_event_id, None);
-            assert_eq!(body, "send later body");
+            assert_eq!(document, scheduled_mention_doc);
             assert_eq!(send_at_ms, 1_900_000_000_000);
             assert_eq!(draft_revision, 7.into());
         }
@@ -396,7 +408,7 @@ fn tauri_command_routes_build_expected_core_commands() {
             room_id: room_id.clone(),
             root_event_id: "$thread-root:example.test".to_owned(),
         },
-        "thread later body".to_owned(),
+        scheduled_mention_doc.clone(),
         1_900_000_010_000,
         8.into(),
     )
@@ -405,6 +417,7 @@ fn tauri_command_routes_build_expected_core_commands() {
         CoreCommand::App(AppCommand::ScheduleSend {
             room_id: route_room_id,
             thread_root_event_id,
+            document,
             ..
         }) => {
             assert_eq!(route_room_id, room_id);
@@ -412,6 +425,7 @@ fn tauri_command_routes_build_expected_core_commands() {
                 thread_root_event_id.as_deref(),
                 Some("$thread-root:example.test")
             );
+            assert_eq!(document, scheduled_mention_doc);
         }
         other => panic!("unexpected command: {other:?}"),
     }

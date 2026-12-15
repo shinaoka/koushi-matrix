@@ -924,6 +924,143 @@ async fn projection_rejected_restore_emits_one_correlated_failure_without_routin
 }
 
 #[tokio::test]
+async fn projection_rejected_account_management_commands_emit_one_failure_without_routing() {
+    use koushi_state::{AccountManagementOperation, AccountManagementState};
+
+    // Each command variant is refused by the reducer projection: starts while
+    // another operation is active, and a UIA submission for a flow that is not
+    // the pending one.
+    for command_index in 0..4 {
+        let (runtime, _stores) = CoreRuntime::start_isolated_with_event_capacity(16);
+        let mut connection = runtime.attach();
+        let (initial_actions, expected_account_management) = match command_index {
+            3 => (
+                vec![
+                    AppAction::AccountManagementRequested {
+                        request_id: 1,
+                        operation: AccountManagementOperation::ChangePassword,
+                    },
+                    AppAction::AccountManagementUiaRequired {
+                        request_id: 1,
+                        flow_id: 7,
+                        operation: AccountManagementOperation::ChangePassword,
+                    },
+                ],
+                AccountManagementState::AwaitingUia {
+                    request_id: 1,
+                    flow_id: 7,
+                    operation: AccountManagementOperation::ChangePassword,
+                },
+            ),
+            _ => (
+                vec![AppAction::AccountManagementRequested {
+                    request_id: 1,
+                    operation: AccountManagementOperation::ChangePassword,
+                }],
+                AccountManagementState::Working {
+                    request_id: 1,
+                    operation: AccountManagementOperation::ChangePassword,
+                },
+            ),
+        };
+        runtime
+            .inject_actions(vec![
+                AppAction::AppStarted,
+                AppAction::RestoreSessionSucceeded(SessionInfo {
+                    homeserver: "https://example.invalid".to_owned(),
+                    user_id: "@me:example.invalid".to_owned(),
+                    device_id: "DEVICE".to_owned(),
+                    authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+                }),
+                AppAction::CurrentDeviceTrustChanged(
+                    koushi_state::CurrentDeviceTrustState::Verified,
+                ),
+            ])
+            .await;
+        wait_for_runtime_snapshot(&mut connection, |state| {
+            matches!(state.session, SessionState::Ready(_))
+        })
+        .await;
+        runtime.inject_actions(initial_actions).await;
+        wait_for_runtime_snapshot(&mut connection, |state| {
+            state.account_management == expected_account_management
+        })
+        .await;
+
+        let request_id = connection.next_request_id();
+        let command = match command_index {
+            0 => AccountCommand::ChangePassword {
+                request_id,
+                new_password: koushi_state::AuthSecret::new("synthetic-new-password"),
+            },
+            1 => AccountCommand::DeactivateAccount {
+                request_id,
+                erase_data: false,
+                password: None,
+            },
+            2 => AccountCommand::SignOutOtherSessions {
+                request_id,
+                device_ids: vec!["OTHERDEVICE".to_owned()],
+                password: None,
+            },
+            _ => AccountCommand::SubmitAccountManagementUia {
+                request_id,
+                flow_id: 8,
+                auth: koushi_state::IdentityResetAuthRequest::UiaaPassword {
+                    password: koushi_state::AuthSecret::new("synthetic-password"),
+                },
+            },
+        };
+        connection
+            .command(CoreCommand::Account(command))
+            .await
+            .expect("account-management command should enter the bounded runtime inbox");
+        let marker_request_id = connection.next_request_id();
+        connection
+            .command(CoreCommand::Account(AccountCommand::QuerySavedSessions {
+                request_id: marker_request_id,
+            }))
+            .await
+            .expect("ordered marker should enter the bounded runtime inbox");
+
+        let expected_failure = CoreFailure::AccountOperationFailed {
+            kind: koushi_state::AuthFailureKind::Unsupported,
+        };
+        let mut rejection_count = 0;
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(1), connection.recv_event())
+                .await
+                .expect("projection rejection should settle before the ordered marker")
+                .expect("event stream should remain open");
+            match event {
+                CoreEvent::OperationFailed {
+                    request_id: failed,
+                    failure,
+                } if failed == request_id => {
+                    assert_eq!(failure, expected_failure);
+                    rejection_count += 1;
+                }
+                CoreEvent::Account(AccountEvent::SavedSessionsListed {
+                    request_id: listed,
+                    ..
+                }) if listed == marker_request_id => break,
+                _ => {}
+            }
+        }
+        assert_eq!(
+            rejection_count, 1,
+            "a projection-rejected account-management command must have exactly one terminal failure"
+        );
+        assert_eq!(
+            connection.snapshot().account_management,
+            expected_account_management,
+            "the rejected command must not replace the active operation"
+        );
+        runtime.shutdown_handle().abort();
+    }
+}
+
+#[tokio::test]
 async fn actor_profile_changes_emit_timeline_display_label_updates() {
     let (runtime, _stores) = CoreRuntime::start_isolated_with_event_capacity(8);
     let mut connection = runtime.attach();
@@ -5726,6 +5863,7 @@ async fn scheduled_sends_open_command_emits_the_projection_through_the_runtime()
         room_id: "!room:example.invalid".to_owned(),
         thread_root_event_id: None,
         body: "runtime body".to_owned(),
+        document: None,
         send_at_ms: 1_900_000_000_000,
         handle: koushi_state::ScheduledSendHandle::Local,
         is_dispatching: false,

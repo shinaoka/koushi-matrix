@@ -5646,8 +5646,14 @@ stateDiagram-v2
   24-hour window stay suppressed. A due check reads the account's own devices
   through public SDK APIs, persists the check time, re-arms for 24 hours, and
   reduces `OwnSessionsChecked`; a failed check retries after 30 minutes without
-  persisting. Completions are accepted only for the current timer generation,
-  and logout, switch, or runtime stop retire the timer and task.
+  persisting. Trust-gate demotion stops the normal runtime children and retires
+  the check (timer, task, and cached other-session inventory); re-promotion
+  with proven sync connectivity re-arms it from the persisted last-check time.
+  A due notification while the session is not promoted retires the schedule
+  instead of leaving it unarmed, and a schedule whose timer and task are both
+  gone is re-armed on the next promotion or connectivity edge. Completions are
+  accepted only for the current timer generation, and logout, switch, or
+  runtime stop retire the timer, task, and cached inventory.
 - `OwnSessionsChecked` replaces `E2eeTrustState.devices` (display name, last
   seen, current flag, trust level) only while the session is `Ready`. It sets
   `unverified_own_sessions_alert` (total and non-current unverified counts) only
@@ -5676,6 +5682,16 @@ stateDiagram-v2
 - UIA continuation state carries only a local `flow_id`, request id, operation
   enum, and coarse failure kind. Passwords, auth sessions, and identity-server
   secrets remain in the account actor or native adapter.
+- `AccountManagementRequested` is accepted only from `Idle`, `Succeeded`, or
+  `Failed` while the session is `Ready`; `Working` and `AwaitingUia` refuse
+  every new start. Runtime requires reducer acceptance for `ChangePassword`,
+  `DeactivateAccount`, `SignOutOtherSessions`, and
+  `SubmitAccountManagementUia`: a refused projection emits exactly one
+  correlated `OperationFailed` (`AccountOperationFailed` with `Unsupported`
+  in a `Ready` session, `SessionRequired` without one) and never reaches the
+  AccountActor. The actor also refuses a new start while a UIA continuation
+  is pending, and the GUI disables its account-management controls while
+  `Working` or `AwaitingUia`, keeping only the matching UIA form available.
 - `AccountManagementAuthSubmitted` is accepted only from `AwaitingUia` when both
   `request_id` and `flow_id` match the pending UIA state. It transitions back to
   `Working` with the original password-change or deactivation operation so the
@@ -8350,6 +8366,13 @@ stateDiagram-v2
   without mutating `items`, and `AppActor` emits
   `CoreEvent::OperationFailed { failure: CoreFailure::SavedMessagesOperationFailed { kind } }`
   without routing a network request.
+- **Timestamp validation guard:** A saved timestamp is a non-negative Unix
+  epoch-millisecond `ts` no greater than `MAX_SAVED_MESSAGE_TIMESTAMP_MS`
+  (8,640,000,000,000,000, the JavaScript `Date` maximum, so the React webview
+  can render it without `RangeError`). `parse_saved_messages_content` and
+  `normalize_saved_messages` drop entries with an out-of-range `ts`, keeping
+  good entries from mixed payloads, and a local save saturates its clock
+  timestamp to that maximum.
 - **No optimistic mutation & read-modify-write authority:** Valid `Save` /
   `Unsave` requests enter `Working` without mutating `items`. `AccountActor`
   fetches the latest `app.koushi.saved_messages` from the homeserver before
@@ -8548,6 +8571,14 @@ stateDiagram-v2
   only once `is_ended = true`. Neither `TimelinePoll` nor `PollOptionProjection`
   carries per-voter user IDs, and `Debug` implementations redact question text,
   option text, option IDs, and event IDs.
+- **Renderer multi-select:** `PollBubble` accumulates selections from the
+  Rust-projected `own_vote_option_ids` up to `max_selections`, toggles a
+  selected option off, never dispatches an empty selection, and dispatches the
+  full selected option-id list; single-select polls keep dispatching only the
+  clicked option. `PollCreatorDialog` offers `max_selections` from `1` through
+  the number of filled options (clamped when options change) and submits it in
+  `StartPoll`; `validate_poll_vote` and `validate_poll_start` remain
+  authoritative.
 
 ## GIF Playback And Opt-In GIF Picker (#2202)
 
@@ -8580,17 +8611,39 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
     [*] --> Idle
-    Idle --> Loading: GifPickerQueryRequested(request_id) [gif_picker.enabled]
-    Ready --> Loading: GifPickerQueryRequested(request_id) [gif_picker.enabled]
-    Failed --> Loading: GifPickerQueryRequested(request_id) [gif_picker.enabled]
-    Loading --> Loading: newer GifPickerQueryRequested(request_id) [gif_picker.enabled]
-    Loading --> Ready: GifPickerQuerySucceeded(matching request_id, results)
+    Idle --> Loading: GifPickerQueryRequested(request_id, offset=0) [gif_picker.enabled]
+    Ready --> Loading: GifPickerQueryRequested(request_id, offset=0) [gif_picker.enabled]
+    Failed --> Loading: GifPickerQueryRequested(request_id, offset=0) [gif_picker.enabled]
+    Loading --> Loading: newer GifPickerQueryRequested(request_id, offset=0) [gif_picker.enabled]
+    Ready --> LoadingMore: GifPickerQueryRequested(request_id, offset=next_offset) [query_kind matches, has_more]
+    LoadingMore --> LoadingMore: newer GifPickerQueryRequested(request_id, offset=next_offset)
+    LoadingMore --> Loading: fresh GifPickerQueryRequested(request_id, offset=0)
+    Loading --> Ready: GifPickerQuerySucceeded(matching request_id, fresh page)
     Loading --> Failed: GifPickerQueryFailed(matching request_id, failure_kind)
+    LoadingMore --> Ready: GifPickerQuerySucceeded(matching request_id, next page)
+    LoadingMore --> Ready: GifPickerQueryFailed(matching request_id, failure_kind) [keep current page]
     Loading --> Loading: stale request_id ignored
+    LoadingMore --> LoadingMore: stale request_id ignored
     Loading --> Idle: gif_picker.enabled set to false / Reset
+    LoadingMore --> Idle: gif_picker.enabled set to false / Reset
     Ready --> Idle: gif_picker.enabled set to false / Reset
     Failed --> Idle: gif_picker.enabled set to false / Reset
 ```
+
+- **Pagination and request fence:** `GifPickerQueryRequested` carries `offset`.
+  `offset = 0` is a fresh query that discards previous results and enters
+  `Loading`. A continuation is accepted only from `Ready` (or a newer
+  continuation already in `LoadingMore`) whose `query_kind` matches,
+  `has_more` is true, and `offset` equals `next_offset`; it enters
+  `LoadingMore` with the current results preserved, appends the next page on
+  success, and restores the current page with the same `next_offset` on
+  failure so the user can retry. A request id fences stale completions for both
+  `Loading` and `LoadingMore`. Mismatched query kind, offset, or a continuation
+  without `has_more` is ignored without changing state, and the runtime does not
+  issue the provider request. `GifPicker` sends Load more only with the query
+  that produced the displayed ready page and not while a changed query is
+  waiting for its debounce or fresh request, so editing the search input cannot
+  pair the new text with the old page offset.
 
 - **Opt-in default-off guard:** `SettingsValues.gif_picker.enabled` defaults to
   `false`. While `false`, `GifPickerQueryRequested` and

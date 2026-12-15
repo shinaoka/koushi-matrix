@@ -49,7 +49,12 @@ import type {
   TimelineMediaKind
 } from "../domain/types";
 import type { TimelineTransport } from "./timeline/TimelineTransport";
-import { ICON_SIZE, formatDimensions, formatUploadBytes } from "../app/uiShared";
+import {
+  ICON_SIZE,
+  formatDimensions,
+  formatUploadBytes,
+  isImageLikeMediaKind
+} from "../app/uiShared";
 
 /**
  * The per-image actions the timeline supplies for one event (#1810). The
@@ -96,7 +101,7 @@ export function mediaViewerEntryFromGallery(item: TimelineMediaGalleryItem): Med
     mimetype: item.media.mimetype,
     encrypted: item.media.source.encrypted,
     saveName: {
-      kind: item.media.kind === "Image" ? "image" : "file",
+      kind: isImageLikeMediaKind(item.media.kind) ? "image" : "file",
       timestampMs: item.timestamp_ms
     }
   };
@@ -109,7 +114,9 @@ export function mediaViewerEntryFromGallery(item: TimelineMediaGalleryItem): Med
 export function imageViewerEntriesFromGallery(
   items: readonly TimelineMediaGalleryItem[]
 ): MediaViewerEntry[] {
-  return items.filter((item) => item.media.kind === "Image").map(mediaViewerEntryFromGallery);
+  return items
+    .filter((item) => isImageLikeMediaKind(item.media.kind))
+    .map(mediaViewerEntryFromGallery);
 }
 
 /** The viewer entry for one timeline row, used by the single-item fallback. */
@@ -135,7 +142,10 @@ export function mediaViewerEntryFromMedia(
     height: media.height,
     mimetype: media.mimetype,
     encrypted: media.source.encrypted,
-    saveName: { kind: media.kind === "Image" ? "image" : "file", timestampMs }
+    saveName: {
+      kind: isImageLikeMediaKind(media.kind) ? "image" : "file",
+      timestampMs
+    }
   };
 }
 
@@ -298,10 +308,11 @@ export function MediaViewer({
   const safeIndex = Math.min(Math.max(index, 0), Math.max(items.length - 1, 0));
   const item = items[safeIndex];
   const label = item ? item.filename || item.eventId : "";
+  const itemIsImageLike = item ? isImageLikeMediaKind(item.kind) : false;
   // #1784/#1792: the size line carries pixel dimensions for images and videos
   // only; the format is the timeline viewer's (`size · widthxheight`).
   const dimensions =
-    item && (item.kind === "Image" || item.kind === "Video")
+    item && (itemIsImageLike || item.kind === "Video")
       ? formatDimensions(item.width, item.height)
       : null;
   const metadata = [
@@ -318,7 +329,7 @@ export function MediaViewer({
     download?.kind === "ready"
       ? mediaSourceUrl(download.source_ref, readyMimeType)
       : null;
-  const sourceUrl = item && item.kind === "Image" ? readyUrl : null;
+  const sourceUrl = itemIsImageLike ? readyUrl : null;
   const imageAttemptKey =
     item && sourceUrl ? `${item.eventId}\0${sourceUrl}` : null;
   const [failedImageAttemptKey, setFailedImageAttemptKey] = useState<string | null>(null);
@@ -329,7 +340,7 @@ export function MediaViewer({
   }, [imageAttemptKey]);
   const canShowImage = Boolean(sourceUrl) && !imageDecodeFailed;
   const showImageFallback =
-    item?.kind === "Image" && download?.kind === "ready" && !canShowImage;
+    itemIsImageLike && download?.kind === "ready" && !canShowImage;
   const actions = item ? (actionsFor?.(item.eventId) ?? null) : null;
   const timelineFooter = actionsFor !== undefined;
   const canForward = Boolean(actions?.canForward && actions.forwardDestinations.length > 0);
@@ -462,13 +473,13 @@ export function MediaViewer({
     if (download?.kind !== "ready") {
       // #1810: the viewer fetches the image it shows; files and videos keep the
       // gallery's placeholder instead of starting a download.
-      if (item.kind === "Image") {
+      if (isImageLikeMediaKind(item.kind)) {
         request(item.eventId);
       }
       return;
     }
     for (const neighbour of [items[safeIndex - 1], items[safeIndex + 1]]) {
-      if (neighbour?.kind === "Image") {
+      if (neighbour && isImageLikeMediaKind(neighbour.kind)) {
         request(neighbour.eventId);
       }
     }
@@ -778,7 +789,7 @@ export function MediaViewer({
                 );
               }}
             />
-          ) : item.kind === "Image" ? (
+          ) : itemIsImageLike ? (
             <div className="media-viewer-image-placeholder" style={{ transform: `scale(${zoom})` }}>
               <ImageIcon size={ICON_SIZE.emptyState} aria-hidden="true" />
               {/* #1810: the viewer asks for the image it shows, so a not-ready

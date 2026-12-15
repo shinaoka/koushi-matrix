@@ -60,10 +60,12 @@ function sessionName(device: DeviceTrustSummary): string {
 
 function OwnSessionRow({
   device,
-  onSignOut
+  onSignOut,
+  signOutDisabled = false
 }: {
   device: DeviceTrustSummary;
   onSignOut?: (device: DeviceTrustSummary) => void;
+  signOutDisabled?: boolean;
 }) {
   const name = sessionName(device);
   return (
@@ -85,6 +87,7 @@ function OwnSessionRow({
           type="button"
           className="own-session-sign-out"
           onClick={() => onSignOut(device)}
+          disabled={signOutDisabled}
           data-testid="own-session-sign-out"
         >
           {t("ownSessions.signOut")}
@@ -102,11 +105,13 @@ function OwnSessionRow({
 export function OtherOwnSessionsList({
   devices,
   label,
-  onSignOut
+  onSignOut,
+  signOutDisabled = false
 }: {
   devices: readonly DeviceTrustSummary[];
   label: string;
   onSignOut?: (targets: DeviceTrustSummary[]) => void;
+  signOutDisabled?: boolean;
 }) {
   const others = otherOwnSessions(devices);
   if (devices.length === 0) {
@@ -124,6 +129,7 @@ export function OtherOwnSessionsList({
             type="button"
             className="trust-action-button danger"
             onClick={() => onSignOut(unverified)}
+            disabled={signOutDisabled}
             data-testid="own-sessions-sign-out-unverified"
           >
             {t("ownSessions.signOutUnverified", { count: unverified.length })}
@@ -136,6 +142,7 @@ export function OtherOwnSessionsList({
             key={device.device_id}
             device={device}
             onSignOut={onSignOut ? (target) => onSignOut([target]) : undefined}
+            signOutDisabled={signOutDisabled}
           />
         ))}
       </ul>
@@ -211,7 +218,13 @@ export function SignOutOwnSessionsDialog({
   // Waiting for this attempt to settle: the confirm button stays locked.
   // Cancel stays available, so a rejected or dropped request never traps
   // the user.
-  const pending = submitted && !(ownAttempt && accountManagement.kind !== "working");
+  const attemptSettled =
+    ownAttempt &&
+    (accountManagement.kind === "succeeded" || accountManagement.kind === "failed");
+  const pending = submitted && !attemptSettled;
+  const anotherOperationActive =
+    !ownAttempt &&
+    (accountManagement.kind === "working" || accountManagement.kind === "awaitingUia");
 
   useEffect(() => {
     if (failedRequestId !== null) {
@@ -316,7 +329,7 @@ export function SignOutOwnSessionsDialog({
           <button
             type="submit"
             className="dialog-button danger"
-            disabled={(needsPassword && !hasPassword) || pending}
+            disabled={(needsPassword && !hasPassword) || pending || anotherOperationActive}
             data-testid="sign-out-own-sessions-confirm"
           >
             {t("ownSessions.signOutAction")}

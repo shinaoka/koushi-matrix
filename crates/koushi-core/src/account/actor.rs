@@ -338,7 +338,7 @@ pub(crate) enum AccountMessage {
         scheduled_id: String,
         room_id: String,
         thread_root_event_id: Option<String>,
-        body: String,
+        document: koushi_state::ComposerDocument,
         send_at_ms: u64,
         draft_revision: ComposerDraftRevision,
         composer_permit: ForwardedComposerDraftPermit,
@@ -352,7 +352,7 @@ pub(crate) enum AccountMessage {
         scheduled_id: String,
         room_id: String,
         thread_root_event_id: Option<String>,
-        body: String,
+        document: koushi_state::ComposerDocument,
         /// #1348: the live composer formatting for the local fallback dispatch.
         formatting_options: koushi_state::ComposerFormattingOptions,
     },
@@ -384,7 +384,7 @@ pub(crate) enum AccountMessage {
         scheduled_id: String,
         room_id: String,
         thread_root_event_id: Option<String>,
-        body: String,
+        document: koushi_state::ComposerDocument,
         delay_id: String,
         send_at_ms: u64,
         /// #1348: the live composer formatting for the replaced delayed content.
@@ -685,6 +685,12 @@ pub(crate) enum AccountMessage {
     #[cfg(test)]
     InspectOwnSessionCheckGeneration {
         response: oneshot::Sender<u64>,
+    },
+    /// Whether the own-session check schedule is armed and how many other
+    /// Device IDs its last settled inventory holds.
+    #[cfg(test)]
+    InspectOwnSessionSchedule {
+        response: oneshot::Sender<(bool, bool, bool, Option<usize>)>,
     },
     #[cfg(test)]
     InspectCurrentDeviceId {
@@ -2373,7 +2379,7 @@ impl AccountActor {
                     scheduled_id,
                     room_id,
                     thread_root_event_id,
-                    body,
+                    document,
                     send_at_ms,
                     draft_revision,
                     composer_permit,
@@ -2385,7 +2391,7 @@ impl AccountActor {
                         scheduled_id,
                         room_id,
                         thread_root_event_id,
-                        body,
+                        document,
                         send_at_ms,
                         draft_revision,
                         composer_permit,
@@ -2399,7 +2405,7 @@ impl AccountActor {
                     scheduled_id,
                     room_id,
                     thread_root_event_id,
-                    body,
+                    document,
                     formatting_options,
                 } => {
                     self.box_dispatch_local_scheduled_send(
@@ -2408,7 +2414,7 @@ impl AccountActor {
                         scheduled_id,
                         room_id,
                         thread_root_event_id,
-                        body,
+                        document,
                         formatting_options,
                     )
                     .await;
@@ -2463,7 +2469,7 @@ impl AccountActor {
                     scheduled_id,
                     room_id,
                     thread_root_event_id,
-                    body,
+                    document,
                     delay_id,
                     send_at_ms,
                     formatting_options,
@@ -2474,7 +2480,7 @@ impl AccountActor {
                         scheduled_id,
                         room_id,
                         thread_root_event_id,
-                        body,
+                        document,
                         delay_id,
                         send_at_ms,
                         formatting_options,
@@ -3205,6 +3211,18 @@ impl AccountActor {
                 #[cfg(test)]
                 AccountMessage::InspectOwnSessionCheckGeneration { response } => {
                     let _ = response.send(self.own_session_check.generation);
+                }
+                #[cfg(test)]
+                AccountMessage::InspectOwnSessionSchedule { response } => {
+                    let _ = response.send((
+                        self.own_session_check.key_id.is_some(),
+                        self.own_session_check.timer.is_some(),
+                        self.own_session_check.task.is_some(),
+                        self.own_session_check
+                            .other_device_ids
+                            .as_ref()
+                            .map(|device_ids| device_ids.len()),
+                    ));
                 }
                 #[cfg(test)]
                 AccountMessage::InspectCurrentDeviceId { response } => {

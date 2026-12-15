@@ -186,11 +186,14 @@ fn formats_only_structured_fields() {
         &DiagnosticEvent::new(DiagnosticLevel::Debug, "core.timeline", "actor_finish")
             .field(DiagnosticField::token("operation", "send_reaction"))
             .field(DiagnosticField::milliseconds("elapsed_ms", 42))
-            .field(DiagnosticField::boolean("success", true)),
+            .field(DiagnosticField::boolean("success", true))
+            .field(DiagnosticField::signed_count("delta_decrease", 256))
+            .field(DiagnosticField::signed_count("delta_zero", 0))
+            .field(DiagnosticField::signed_count("delta_growth", -128)),
     );
     assert_eq!(
         line,
-        "stage=actor_finish operation=send_reaction elapsed_ms=42 success=true"
+        "stage=actor_finish operation=send_reaction elapsed_ms=42 success=true delta_decrease=256 delta_zero=0 delta_growth=-128"
     );
 }
 
