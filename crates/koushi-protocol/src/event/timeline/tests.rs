@@ -285,11 +285,12 @@ fn unable_to_decrypt_debug_redacts_the_session_id() {
     assert!(!debug.contains("PRIVATE-MEGOLM-SESSION"), "{debug}");
 }
 
-/// #2341: the TypeScript mirror in `coreEvents.ts` reads exactly these keys.
+/// #2341 / #2474: the TypeScript mirror in `coreEvents.ts` reads exactly these keys.
 fn private_composer_preview() -> ComposerPreview {
     ComposerPreview::Message {
         body: Some("private body".to_owned()),
         message_kind: TimelineMessageKind::Emote,
+        sender_label: Some("Private Sender".to_owned()),
         spoiler_spans: Vec::new(),
         formatted: Some(TimelineFormattedBody {
             html: "<em>private body</em>".to_owned(),
@@ -307,6 +308,7 @@ fn composer_preview_wire_shape_matches_the_renderer_mirror() {
     let message = serde_json::to_value(private_composer_preview()).expect("serialize");
     assert_eq!(message["kind"], "message");
     assert_eq!(message["message_kind"], "emote");
+    assert_eq!(message["sender_label"], "Private Sender");
     assert_eq!(message["formatted"]["html"], "<em>private body</em>");
     assert_eq!(message["mentioned_user_ids"][0], PRIVATE_SENDER);
     assert_eq!(message["mentions_room"], true);
@@ -327,5 +329,6 @@ fn composer_preview_wire_shape_matches_the_renderer_mirror() {
 fn composer_preview_debug_redacts_the_draft() {
     let debug = format!("{:?}", private_composer_preview());
     assert!(!debug.contains("private body"), "{debug}");
+    assert!(!debug.contains("Private Sender"), "{debug}");
     assert!(!debug.contains(PRIVATE_SENDER), "{debug}");
 }

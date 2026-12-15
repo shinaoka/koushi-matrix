@@ -861,9 +861,9 @@ pub fn find(name: &str) -> Option<ToolDefinition> {
 
 /// Validates the shape of a `tools/call` argument object.
 ///
-/// This is deliberately shallow: required properties, scalar types, and the
-/// account-id rule. Semantic checks (membership, grant, account state) belong
-/// to the app, which owns that state.
+/// This is deliberately shallow: required properties, scalar types, declared
+/// array item types, and the account-id rule. Semantic checks (membership,
+/// grant, account state) belong to the app, which owns that state.
 pub fn validate_arguments(name: &str, arguments: &Value) -> Result<(), String> {
     let Some(tool) = find(name) else {
         return Err(format!("unknown tool: {name}"));
@@ -886,16 +886,21 @@ pub fn validate_arguments(name: &str, arguments: &Value) -> Result<(), String> {
                 return Err(format!("unknown argument: {key}"));
             };
             let expected = property.get("type").and_then(Value::as_str);
-            let matches = match expected {
-                Some("string") => value.is_string(),
-                Some("integer") => value.is_i64() || value.is_u64(),
-                Some("array") => value.is_array(),
-                Some("object") => value.is_object(),
-                Some("boolean") => value.is_boolean(),
-                _ => true,
-            };
-            if !matches {
+            if !matches_schema_type(value, expected) {
                 return Err(format!("argument {key} has the wrong type"));
+            }
+            if expected == Some("array") {
+                let item_type = property
+                    .get("items")
+                    .and_then(|items| items.get("type"))
+                    .and_then(Value::as_str);
+                if let (Some(item_type), Some(items)) = (item_type, value.as_array())
+                    && items
+                        .iter()
+                        .any(|item| !matches_schema_type(item, Some(item_type)))
+                {
+                    return Err(format!("argument {key} has an item with the wrong type"));
+                }
             }
         }
     }
@@ -908,6 +913,17 @@ pub fn validate_arguments(name: &str, arguments: &Value) -> Result<(), String> {
         return Err("account_id must be a non-empty string".to_owned());
     }
     Ok(())
+}
+
+fn matches_schema_type(value: &Value, expected: Option<&str>) -> bool {
+    match expected {
+        Some("string") => value.is_string(),
+        Some("integer") => value.is_i64() || value.is_u64(),
+        Some("array") => value.is_array(),
+        Some("object") => value.is_object(),
+        Some("boolean") => value.is_boolean(),
+        _ => true,
+    }
 }
 
 #[cfg(test)]

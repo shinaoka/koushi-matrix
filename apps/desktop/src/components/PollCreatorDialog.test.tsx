@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { PollCreatorDialog } from "./PollCreatorDialog";
 
@@ -75,6 +75,90 @@ describe("PollCreatorDialog (#50)", () => {
     expect(remaining1).toBe(option2);
     expect(remaining1.value).toBe("Hojicha");
     expect(document.activeElement).toBe(option2);
+  });
+
+
+  test("lets the creator choose a maximum number of selections and sends it", async () => {
+    const onSubmit = vi.fn(async () => undefined);
+    render(
+      <PollCreatorDialog
+        open={true}
+        onClose={vi.fn()}
+        onSubmit={onSubmit}
+      />
+    );
+
+    fireEvent.change(screen.getByTestId("poll-question-input"), {
+      target: { value: "Synthetic lunch choice?" }
+    });
+    fireEvent.change(screen.getByTestId("poll-option-input-0"), {
+      target: { value: "Ramen" }
+    });
+    fireEvent.change(screen.getByTestId("poll-option-input-1"), {
+      target: { value: "Sushi" }
+    });
+    fireEvent.click(screen.getByTestId("poll-add-option"));
+    fireEvent.change(screen.getByTestId("poll-option-input-2"), {
+      target: { value: "Udon" }
+    });
+
+    const maxSelections = screen.getByTestId("poll-max-selections") as HTMLSelectElement;
+    expect(maxSelections.value).toBe("1");
+    fireEvent.change(maxSelections, { target: { value: "3" } });
+    expect(maxSelections.value).toBe("3");
+
+    fireEvent.click(screen.getByTestId("poll-create-submit"));
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith({
+        question: "Synthetic lunch choice?",
+        options: ["Ramen", "Sushi", "Udon"],
+        kind: "disclosed",
+        maxSelections: 3
+      })
+    );
+  });
+
+  test("clamps the maximum number of selections to the filled option count", async () => {
+    const onSubmit = vi.fn(async () => undefined);
+    render(
+      <PollCreatorDialog
+        open={true}
+        onClose={vi.fn()}
+        onSubmit={onSubmit}
+      />
+    );
+
+    fireEvent.change(screen.getByTestId("poll-question-input"), {
+      target: { value: "Synthetic lunch choice?" }
+    });
+    fireEvent.change(screen.getByTestId("poll-option-input-0"), {
+      target: { value: "Ramen" }
+    });
+    fireEvent.change(screen.getByTestId("poll-option-input-1"), {
+      target: { value: "Sushi" }
+    });
+    fireEvent.click(screen.getByTestId("poll-add-option"));
+    fireEvent.change(screen.getByTestId("poll-option-input-2"), {
+      target: { value: "Udon" }
+    });
+
+    const maxSelections = screen.getByTestId("poll-max-selections") as HTMLSelectElement;
+    fireEvent.change(maxSelections, { target: { value: "3" } });
+    // Clearing the third option leaves only two filled options.
+    fireEvent.change(screen.getByTestId("poll-option-input-2"), {
+      target: { value: "" }
+    });
+    expect(maxSelections.value).toBe("2");
+
+    fireEvent.click(screen.getByTestId("poll-create-submit"));
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith({
+        question: "Synthetic lunch choice?",
+        options: ["Ramen", "Sushi"],
+        kind: "disclosed",
+        maxSelections: 2
+      })
+    );
   });
 
   test("supports roving tabIndex, Arrow/Home/End navigation, and IME guard on poll kind radiogroup", () => {

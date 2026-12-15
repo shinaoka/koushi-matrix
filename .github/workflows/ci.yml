@@ -166,29 +166,44 @@ jobs:
     # step in this job blocks every pull request indefinitely (#2188).
     timeout-minutes: 15
     runs-on: ubuntu-latest
-    container:
-      image: mcr.microsoft.com/playwright:v1.60.0-noble
-      options: --user 0:0
+    env:
+      PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.60.0-noble
+      PLAYWRIGHT_CONTAINER: koushi-readme-screenshot
     steps:
       - uses: actions/checkout@v4
+      # Pull in an explicit bounded/retried step instead of a job-level `container:`:
+      # GitHub Actions' Initialize containers hook runs a single un-retried `docker pull`,
+      # so one stalled mcr.microsoft.com layer stream consumes the entire 15m timeout
+      # (run 49309381223 / job 151722502889).
+      - name: Pull Playwright container image
+        run: bash scripts/ci-docker-pull.sh "$PLAYWRIGHT_IMAGE"
+      - name: Start Playwright container
+        run: |
+          docker run -d --name "$PLAYWRIGHT_CONTAINER" --init --shm-size=2g --user 0:0 \
+            -e CI=true \
+            -v "$GITHUB_WORKSPACE:/work" -w /work \
+            "$PLAYWRIGHT_IMAGE" sleep infinity
       - name: Install desktop dependencies
-        run: npm --prefix apps/desktop ci
+        run: docker exec "$PLAYWRIGHT_CONTAINER" npm --prefix apps/desktop ci
       - name: Assert pinned Playwright version
-        run: node -e 'const p=require("./apps/desktop/node_modules/@playwright/test/package.json"); if (p.version !== "1.60.0") throw new Error(`Unexpected @playwright/test ${p.version}`);'
+        run: docker exec "$PLAYWRIGHT_CONTAINER" node -e 'const p=require("./apps/desktop/node_modules/@playwright/test/package.json"); if (p.version !== "1.60.0") throw new Error(`Unexpected @playwright/test ${p.version}`);'
       - name: Generate README screenshot
         run: |
           screenshot="$GITHUB_WORKSPACE/assets/screenshots/koushi-main.png"
           before_mtime="$(stat -c %Y "$screenshot")"
-          npm --prefix apps/desktop run docs:screenshot
+          docker exec "$PLAYWRIGHT_CONTAINER" npm --prefix apps/desktop run docs:screenshot
           after_mtime="$(stat -c %Y "$screenshot")"
           test "$after_mtime" -gt "$before_mtime"
           test -s "$screenshot"
       # The website lane runs from release tags; exercising it here keeps a tag
       # from shipping a broken lane. The PNGs are discarded.
       - name: Prepare CJK fonts
-        run: bash site/prepare-screenshot-fonts.sh
+        run: docker exec "$PLAYWRIGHT_CONTAINER" bash site/prepare-screenshot-fonts.sh
       - name: Generate website screenshots
-        run: npm --prefix apps/desktop run site:screenshots
+        run: docker exec "$PLAYWRIGHT_CONTAINER" npm --prefix apps/desktop run site:screenshots
+      - name: Stop Playwright container
+        if: always()
+        run: docker rm -f "$PLAYWRIGHT_CONTAINER" >/dev/null 2>&1 || true
 
   browser-headless:
     name: Browser headless (Playwright DOM tier)
@@ -213,7 +228,10 @@ jobs:
       # The config drives headless Chromium against the Vite-served harness
       # page and never launches a Tauri window. A short allow-list of
       # engine-native specs also runs in headless WebKit (#1145), the macOS
-      # and Linux WebView engine family.
+      # and Linux WebView engine family. Drop the runner's unused Microsoft APT
+      # source before Playwright refreshes APT lists (#2439).
+      - name: Prepare APT sources for Playwright system dependencies
+        run: bash ../../scripts/ci-apt-install.sh --update-only
       - name: Install Playwright Chromium and WebKit
         run: npx playwright install --with-deps chromium webkit
       # The repository treats browser-headless DOM proof as a primary gate for
@@ -313,6 +331,8 @@ jobs:
         run: node --test scripts/check-tauri-versions.test.mjs
       - name: CI APT installer tests
         run: node --test scripts/ci-apt-install.test.mjs
+      - name: CI Docker pull helper tests
+        run: node --test scripts/ci-docker-pull.test.mjs
       - name: Updater manifest tests
         run: node --test scripts/desktop-updater-manifest.test.mjs
       - name: Updater config and preflight tests
@@ -323,6 +343,10 @@ jobs:
         run: node --test scripts/desktop-release-assets.test.mjs
       - name: macOS stapler retry shim tests
         run: node --test scripts/macos-xcrun-shim.test.mjs
+      - name: macOS memory sampler, regression & WebKit graphics attribution tests
+        run: |
+          node --test scripts/desktop-macos-memory-sampler.test.mjs scripts/desktop-macos-memory-regression.test.mjs scripts/desktop-macos-native-heap-workload.test.mjs scripts/desktop-macos-webkit-graphics.test.mjs
+          node scripts/desktop-macos-memory-regression.mjs --verify-synthetic
       # Every PR, not only a release PR: a stale Cargo.lock or npm lockfile
       # version is rewritten by the next `cargo` / `npm install` on any branch,
       # so the release bump would otherwise land in an unrelated PR (observed
@@ -461,6 +485,17 @@ jobs:
         run: |
           cargo test --profile ci -p koushi-desktop --lib --locked -- native_attention::notification 2>&1 | tee "$RUNNER_TEMP/notification-tests.log"
           grep -Eq '^test result: ok\. ([1-9][0-9]+) passed' "$RUNNER_TEMP/notification-tests.log"
+      # #2466: exercise the macOS-only 15-minute WebKit memory cache scheduler,
+      # fake-clock/fake-sampler diagnostics, and export snapshot tests for real.
+      # Guard each filter separately so a rename in either module cannot pass
+      # vacuously behind the other filter's test count.
+      - name: macOS WebKit memory cache tests
+        shell: bash
+        run: |
+          cargo test --profile ci -p koushi-desktop --lib --locked -- webkit_memory_cache:: 2>&1 | tee "$RUNNER_TEMP/webkit-memory-cache-tests.log"
+          grep -Eq '^test result: ok\. ([1-9][0-9]+) passed' "$RUNNER_TEMP/webkit-memory-cache-tests.log"
+          cargo test --profile ci -p koushi-desktop --lib --locked -- commands::diagnostics::snapshot_tests:: 2>&1 | tee "$RUNNER_TEMP/diagnostics-snapshot-tests.log"
+          grep -Eq '^test result: ok\. ([1-9][0-9]*) passed' "$RUNNER_TEMP/diagnostics-snapshot-tests.log"
 
   core-invites:
     # Prove invitation projection through the sole Simplified Sliding Sync

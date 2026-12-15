@@ -27,6 +27,7 @@
     ],
     "mentions_room": true,
     "message_kind": "emote",
+    "sender_label": "Member 1",
     "spoiler_spans": [
       {
         "end_utf16": 9,

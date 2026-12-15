@@ -13,6 +13,7 @@ fn preview(text: &str) -> ComposerPreview {
 struct Message {
     body: Option<String>,
     kind: TimelineMessageKind,
+    sender_label: Option<String>,
     html: Option<String>,
     spoilers: usize,
     links: usize,
@@ -25,6 +26,7 @@ fn message(preview: ComposerPreview) -> Message {
         ComposerPreview::Message {
             body,
             message_kind,
+            sender_label,
             spoiler_spans,
             formatted,
             link_ranges,
@@ -33,6 +35,7 @@ fn message(preview: ComposerPreview) -> Message {
         } => Message {
             body,
             kind: message_kind,
+            sender_label,
             html: formatted.map(|formatted| formatted.html),
             spoilers: spoiler_spans.len(),
             links: link_ranges.len(),
@@ -213,4 +216,87 @@ fn empty_and_blank_drafts_preview_as_empty() {
     for text in ["", "   ", "\n\n"] {
         assert_eq!(preview(text), ComposerPreview::Empty, "{text:?}");
     }
+}
+
+#[test]
+fn me_emote_preview_for_state_resolves_sender_label_with_timeline_precedence() {
+    use koushi_state::{AppState, SessionInfo, SessionState, UserProfile};
+    use std::collections::BTreeMap;
+
+    const OWN_USER: &str = "@member1:example.invalid";
+    const ROOM_A: &str = "!room-a:example.invalid";
+    const ROOM_B: &str = "!room-b:example.invalid";
+
+    let mut state = AppState::default();
+    let signed_out = message(super::render_composer_preview_for_state(
+        ComposerDocument::from_plain_text("/me waves"),
+        &state,
+        Some(ROOM_A),
+    ));
+    assert_eq!(signed_out.kind, TimelineMessageKind::Emote);
+    assert_eq!(signed_out.sender_label, None);
+
+    state.session = SessionState::Ready(SessionInfo {
+        user_id: OWN_USER.to_owned(),
+        device_id: "DEVICE1".to_owned(),
+        homeserver: "https://example.invalid".to_owned(),
+        authentication_method: koushi_state::SessionAuthenticationMethod::default(),
+    });
+
+    // No display name set -> account localpart fallback (same as timeline).
+    let localpart = message(super::render_composer_preview_for_state(
+        ComposerDocument::from_plain_text("/me waves"),
+        &state,
+        Some(ROOM_A),
+    ));
+    assert_eq!(localpart.sender_label.as_deref(), Some("member1"));
+
+    // Account-wide own display name applies when the room has no override.
+    state.profile.own.display_name = Some("Member 1".to_owned());
+    let account_name = message(super::render_composer_preview_for_state(
+        ComposerDocument::from_plain_text("/me waves"),
+        &state,
+        Some(ROOM_B),
+    ));
+    assert_eq!(account_name.sender_label.as_deref(), Some("Member 1"));
+
+    // Room-specific display name outranks account-wide own display name in that room only.
+    state.profile.room_users.insert(
+        ROOM_A.to_owned(),
+        BTreeMap::from([(
+            OWN_USER.to_owned(),
+            UserProfile {
+                user_id: OWN_USER.to_owned(),
+                display_name: Some("Room A Nick".to_owned()),
+                display_label: "Room A Nick".to_owned(),
+                original_display_label: "Room A Nick".to_owned(),
+                mention_search_terms: Vec::new(),
+                avatar: None,
+            },
+        )]),
+    );
+    let room_name = message(super::render_composer_preview_for_state(
+        ComposerDocument::from_plain_text("/me waves"),
+        &state,
+        Some(ROOM_A),
+    ));
+    assert_eq!(room_name.sender_label.as_deref(), Some("Room A Nick"));
+    let other_room = message(super::render_composer_preview_for_state(
+        ComposerDocument::from_plain_text("/me waves"),
+        &state,
+        Some(ROOM_B),
+    ));
+    assert_eq!(other_room.sender_label.as_deref(), Some("Member 1"));
+
+    // Local alias outranks room display name.
+    state
+        .profile
+        .local_aliases
+        .insert(OWN_USER.to_owned(), "Own Alias".to_owned());
+    let alias_name = message(super::render_composer_preview_for_state(
+        ComposerDocument::from_plain_text("/me waves"),
+        &state,
+        Some(ROOM_A),
+    ));
+    assert_eq!(alias_name.sender_label.as_deref(), Some("Own Alias"));
 }

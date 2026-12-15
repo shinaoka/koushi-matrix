@@ -269,7 +269,7 @@ const fn target_arch_token() -> &'static str {
 }
 
 #[cfg(target_os = "macos")]
-fn sample_native_process_memory() -> NativeProcessMemory {
+pub(crate) fn sample_native_process_memory() -> NativeProcessMemory {
     let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
     // SAFETY: `proc_pid_rusage` writes the flavor-sized struct we pass for our
     // own pid; the layout comes from the `libc` binding for that flavor.

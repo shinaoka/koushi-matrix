@@ -150,6 +150,12 @@ export function GifPicker({
   const panelRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const hasTriggeredInitialQueryRef = useRef(false);
+  // The query string that produced the currently displayed ready page. Load
+  // more must use that query, not an input changed during the debounce window.
+  const displayedSearchQueryRef = useRef("");
+  const pendingFreshQueryRef = useRef<{ query: string; kind: GifQueryKind } | null>(null);
+  const initialSearchRequestId = state.search.kind === "idle" ? null : state.search.request_id;
+  const observedSearchRequestIdRef = useRef<number | null>(initialSearchRequestId);
 
   const resolvedPlacement = useFloatingPlacement({
     align,
@@ -195,17 +201,35 @@ export function GifPicker({
         void onQueryGifPicker("trending", "", 0, GIF_PICKER_PAGE_LIMIT);
         return;
       }
+      pendingFreshQueryRef.current = { query: "", kind: "trending" };
       const timer = window.setTimeout(() => {
         void onQueryGifPicker("trending", "", 0, GIF_PICKER_PAGE_LIMIT);
       }, GIF_SEARCH_DEBOUNCE_MS);
       return () => window.clearTimeout(timer);
     }
     hasTriggeredInitialQueryRef.current = true;
+    pendingFreshQueryRef.current = { query: trimmed, kind: "search" };
     const timer = window.setTimeout(() => {
       void onQueryGifPicker("search", trimmed, 0, GIF_PICKER_PAGE_LIMIT);
     }, GIF_SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
   }, [query, state.api_key_configured, onQueryGifPicker]);
+
+  const searchRequestId = state.search.kind === "idle" ? null : state.search.request_id;
+  useEffect(() => {
+    if (searchRequestId === null) {
+      return;
+    }
+    if (observedSearchRequestIdRef.current === searchRequestId) {
+      return;
+    }
+    observedSearchRequestIdRef.current = searchRequestId;
+    const pending = pendingFreshQueryRef.current;
+    if (pending !== null) {
+      displayedSearchQueryRef.current = pending.query;
+      pendingFreshQueryRef.current = null;
+    }
+  }, [searchRequestId]);
 
   const panelStyle = resolvedPlacement
     ? floatingPlacementStyle(resolvedPlacement)
@@ -222,9 +246,20 @@ export function GifPicker({
     if (state.search.kind !== "ready" || !state.search.has_more) {
       return;
     }
+    // Ignore pagination while a changed query is waiting for its debounce or
+    // its fresh Rust request; the old ready page's offset no longer matches.
+    if (pendingFreshQueryRef.current !== null) {
+      return;
+    }
+    if (
+      state.search.query_kind !== activeKind ||
+      displayedSearchQueryRef.current !== trimmedQuery
+    ) {
+      return;
+    }
     void onQueryGifPicker(
       state.search.query_kind,
-      trimmedQuery,
+      displayedSearchQueryRef.current,
       state.search.next_offset,
       GIF_PICKER_PAGE_LIMIT
     );
@@ -325,7 +360,7 @@ export function GifPicker({
                 )}
               </div>
             </div>
-          ) : state.search.kind === "ready" ? (
+          ) : state.search.kind === "ready" || state.search.kind === "loading_more" ? (
             state.search.results.length === 0 ? (
               <div className="gif-picker-state" data-testid="gif-picker-empty">
                 <p className="gif-picker-state-message">{t("composer.gifNoResults")}</p>
@@ -348,7 +383,7 @@ export function GifPicker({
                     />
                   ))}
                 </div>
-                {state.search.has_more ? (
+                {state.search.kind === "ready" && state.search.has_more ? (
                   <div className="gif-picker-load-more">
                     <button
                       type="button"
@@ -357,6 +392,12 @@ export function GifPicker({
                     >
                       {t("composer.gifLoadMore")}
                     </button>
+                  </div>
+                ) : state.search.kind === "loading_more" ? (
+                  <div className="gif-picker-load-more" role="status">
+                    <span className="gif-picker-state-message">
+                      {t("composer.gifLoading")}
+                    </span>
                   </div>
                 ) : null}
               </>

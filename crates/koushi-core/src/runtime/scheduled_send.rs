@@ -189,10 +189,7 @@ impl super::AppActor {
         self.handle_ui_event_effects(&effects).await;
 
         let request_id = self.next_internal_request_id();
-        let document = item
-            .document
-            .clone()
-            .unwrap_or_else(|| ComposerDocument::from_plain_text(item.body.clone()));
+        let document = item.composer_document();
         if !self
             .account_actor
             .send(AccountMessage::DispatchLocalScheduledSend {

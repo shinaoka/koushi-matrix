@@ -65,17 +65,17 @@ pub(super) async fn admit_secure_backup_user_content(
 }
 
 fn build_scheduled_message_content(
-    document: &ComposerDocument,
+    document: koushi_state::ComposerDocument,
     thread_root_event_id: Option<&str>,
     formatting_options: koushi_state::ComposerFormattingOptions,
 ) -> Result<matrix_sdk::ruma::events::room::message::RoomMessageEventContent, TimelineFailureKind> {
     use matrix_sdk::ruma::events::{relation::Thread, room::message::Relation};
 
-    // #1348/#2473: scheduled content is built from the typed composer document
-    // under the composer's own formatting options, exactly like an immediate
-    // send.
+    // #1348 / #2473: scheduled content is admitted from the composer's own
+    // document and formatting options (math mode, formatted_body, m.mentions),
+    // identically to an immediate send.
     let mut content = build_room_message_content_from_composer_document_with_options(
-        document.clone(),
+        document,
         formatting_options,
     )?;
     if let Some(root_event_id) = thread_root_event_id {
@@ -112,7 +112,7 @@ impl AccountActor {
         scheduled_id: String,
         room_id: String,
         thread_root_event_id: Option<String>,
-        document: ComposerDocument,
+        document: koushi_state::ComposerDocument,
         send_at_ms: u64,
         draft_revision: ComposerDraftRevision,
         composer_permit: ForwardedComposerDraftPermit,
@@ -143,7 +143,7 @@ impl AccountActor {
         scheduled_id: String,
         room_id: String,
         thread_root_event_id: Option<String>,
-        document: ComposerDocument,
+        document: koushi_state::ComposerDocument,
         send_at_ms: u64,
         draft_revision: ComposerDraftRevision,
         composer_permit: ForwardedComposerDraftPermit,
@@ -165,6 +165,7 @@ impl AccountActor {
             }
         };
 
+        let body = document.plain_body();
         let capability = crate::scheduled_send::detect_capability(&session.client()).await;
         // The delayed-event endpoint accepts event content directly; a homeserver
         // cannot perform client-side room encryption. Encrypted rooms therefore
@@ -177,13 +178,12 @@ impl AccountActor {
                     session,
                     &room_id,
                     thread_root_event_id.as_deref(),
-                    &document,
+                    document.clone(),
                     send_at_ms,
                     formatting_options,
                 )
                 .await
         {
-            let body = document.plain_body();
             send_scheduled_acceptance_actions(
                 &self.action_tx,
                 vec![
@@ -210,7 +210,6 @@ impl AccountActor {
             return;
         }
 
-        let body = document.plain_body();
         send_scheduled_acceptance_actions(
             &self.action_tx,
             vec![
@@ -247,7 +246,7 @@ impl AccountActor {
         scheduled_id: String,
         room_id: String,
         thread_root_event_id: Option<String>,
-        document: ComposerDocument,
+        document: koushi_state::ComposerDocument,
         formatting_options: koushi_state::ComposerFormattingOptions,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(self.handle_dispatch_local_scheduled_send(
@@ -272,7 +271,7 @@ impl AccountActor {
         scheduled_id: String,
         room_id: String,
         thread_root_event_id: Option<String>,
-        document: ComposerDocument,
+        document: koushi_state::ComposerDocument,
         formatting_options: koushi_state::ComposerFormattingOptions,
     ) {
         let retry_at_ms = crate::scheduled_send::local_scheduled_send_retry_at_ms();
@@ -299,7 +298,7 @@ impl AccountActor {
             }
         };
         let content = match build_scheduled_message_content(
-            &document,
+            document,
             thread_root_event_id.as_deref(),
             formatting_options,
         ) {
@@ -649,7 +648,7 @@ impl AccountActor {
         scheduled_id: String,
         room_id: String,
         thread_root_event_id: Option<String>,
-        document: ComposerDocument,
+        document: koushi_state::ComposerDocument,
         delay_id: String,
         send_at_ms: u64,
         formatting_options: koushi_state::ComposerFormattingOptions,
@@ -676,7 +675,7 @@ impl AccountActor {
         scheduled_id: String,
         room_id: String,
         thread_root_event_id: Option<String>,
-        document: ComposerDocument,
+        document: koushi_state::ComposerDocument,
         delay_id: String,
         send_at_ms: u64,
         formatting_options: koushi_state::ComposerFormattingOptions,
@@ -711,8 +710,8 @@ impl AccountActor {
             return;
         }
 
+        let body = document.plain_body();
         if encryption == AuthoritativeRoomEncryption::Encrypted {
-            let body = document.plain_body();
             self.send_actions(vec![
                 AppAction::ScheduledSendCapabilityChanged {
                     capability: ScheduledSendCapability::LocalFallback,
@@ -729,13 +728,12 @@ impl AccountActor {
             return;
         }
 
-        let body = document.plain_body();
         match self
             .send_server_delayed_message(
                 session,
                 &room_id,
                 thread_root_event_id.as_deref(),
-                &document,
+                document,
                 send_at_ms,
                 formatting_options,
             )
@@ -774,7 +772,7 @@ impl AccountActor {
         session: &MatrixClientSession,
         room_id: &str,
         thread_root_event_id: Option<&str>,
-        document: &ComposerDocument,
+        document: koushi_state::ComposerDocument,
         send_at_ms: u64,
         formatting_options: koushi_state::ComposerFormattingOptions,
     ) -> Result<String, ()> {

@@ -53,6 +53,7 @@ fn gif_picker_is_disabled_by_default_and_rejects_queries_when_off() {
         AppAction::GifPickerQueryRequested {
             request_id: 10,
             query_kind: GifQueryKind::Trending,
+            offset: 0,
         },
     );
     assert!(effects.contains(&AppEffect::EmitUiEvent(UiEvent::GifPickerChanged)));
@@ -85,6 +86,7 @@ fn gif_picker_key_mutation_correlates_request_id_and_clears_key_errors() {
         AppAction::GifPickerQueryRequested {
             request_id: 5,
             query_kind: GifQueryKind::Trending,
+            offset: 0,
         },
     );
     let _ = reduce(
@@ -143,6 +145,7 @@ fn gif_picker_query_ignores_stale_results_and_resets_when_disabled() {
         AppAction::GifPickerQueryRequested {
             request_id: 100,
             query_kind: GifQueryKind::Search,
+            offset: 0,
         },
     );
     let _ = reduce(
@@ -150,6 +153,7 @@ fn gif_picker_query_ignores_stale_results_and_resets_when_disabled() {
         AppAction::GifPickerQueryRequested {
             request_id: 101,
             query_kind: GifQueryKind::Search,
+            offset: 0,
         },
     );
 
@@ -253,4 +257,392 @@ fn gif_picker_media_cache_stays_bounded_and_debug_redacts_urls_and_titles() {
     assert!(!debug.contains("https://media.giphy.com"));
     let state_debug = format!("{:?}", state.gif_picker);
     assert!(!state_debug.contains("https://media.giphy.com"));
+}
+
+#[test]
+fn gif_picker_load_more_appends_pages_and_fresh_query_replaces_results() {
+    let mut state = AppState::default();
+    enable_gif_picker(&mut state);
+
+    let _ = reduce(
+        &mut state,
+        AppAction::GifPickerQueryRequested {
+            request_id: 10,
+            query_kind: GifQueryKind::Search,
+            offset: 0,
+        },
+    );
+    let _ = reduce(
+        &mut state,
+        AppAction::GifPickerQuerySucceeded {
+            request_id: 10,
+            query_kind: GifQueryKind::Search,
+            results: vec![sample_result("a")],
+            has_more: true,
+            next_offset: 24,
+        },
+    );
+
+    // A continuation request keeps the current page visible while loading.
+    let continuation_effects = reduce(
+        &mut state,
+        AppAction::GifPickerQueryRequested {
+            request_id: 11,
+            query_kind: GifQueryKind::Search,
+            offset: 24,
+        },
+    );
+    assert_eq!(
+        continuation_effects,
+        vec![AppEffect::EmitUiEvent(UiEvent::GifPickerChanged)]
+    );
+    assert!(matches!(
+        &state.gif_picker.search,
+        GifPickerSearchState::LoadingMore {
+            request_id: 11,
+            query_kind: GifQueryKind::Search,
+            results,
+            has_more: true,
+            next_offset: 24,
+            requested_offset: 24,
+        } if results.len() == 1 && results[0].id == "a"
+    ));
+
+    // A stale completion from the previous page request is ignored.
+    let stale = reduce(
+        &mut state,
+        AppAction::GifPickerQuerySucceeded {
+            request_id: 10,
+            query_kind: GifQueryKind::Search,
+            results: vec![sample_result("stale")],
+            has_more: false,
+            next_offset: 48,
+        },
+    );
+    assert!(stale.is_empty());
+    assert!(matches!(
+        &state.gif_picker.search,
+        GifPickerSearchState::LoadingMore { request_id: 11, .. }
+    ));
+
+    let _ = reduce(
+        &mut state,
+        AppAction::GifPickerQuerySucceeded {
+            request_id: 11,
+            query_kind: GifQueryKind::Search,
+            results: vec![sample_result("b"), sample_result("c")],
+            has_more: false,
+            next_offset: 48,
+        },
+    );
+    match &state.gif_picker.search {
+        GifPickerSearchState::Ready {
+            request_id,
+            query_kind,
+            results,
+            has_more,
+            next_offset,
+        } => {
+            assert_eq!(*request_id, 11);
+            assert_eq!(*query_kind, GifQueryKind::Search);
+            assert_eq!(
+                results
+                    .iter()
+                    .map(|result| result.id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["a", "b", "c"]
+            );
+            assert!(!has_more);
+            assert_eq!(*next_offset, 48);
+        }
+        other => panic!("expected ready appended results, got {other:?}"),
+    }
+
+    // A fresh query still replaces the accumulated pages.
+    let _ = reduce(
+        &mut state,
+        AppAction::GifPickerQueryRequested {
+            request_id: 12,
+            query_kind: GifQueryKind::Search,
+            offset: 0,
+        },
+    );
+    assert!(matches!(
+        state.gif_picker.search,
+        GifPickerSearchState::Loading {
+            request_id: 12,
+            query_kind: GifQueryKind::Search,
+        }
+    ));
+    let _ = reduce(
+        &mut state,
+        AppAction::GifPickerQuerySucceeded {
+            request_id: 12,
+            query_kind: GifQueryKind::Search,
+            results: vec![sample_result("d")],
+            has_more: true,
+            next_offset: 1,
+        },
+    );
+    match &state.gif_picker.search {
+        GifPickerSearchState::Ready { results, .. } => {
+            assert_eq!(
+                results
+                    .iter()
+                    .map(|result| result.id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["d"]
+            );
+        }
+        other => panic!("expected fresh page replacement, got {other:?}"),
+    }
+}
+
+#[test]
+fn gif_picker_continuation_requires_matching_query_kind_offset_and_has_more() {
+    let mut state = AppState::default();
+    enable_gif_picker(&mut state);
+
+    let _ = reduce(
+        &mut state,
+        AppAction::GifPickerQueryRequested {
+            request_id: 1,
+            query_kind: GifQueryKind::Search,
+            offset: 0,
+        },
+    );
+    let _ = reduce(
+        &mut state,
+        AppAction::GifPickerQuerySucceeded {
+            request_id: 1,
+            query_kind: GifQueryKind::Search,
+            results: vec![sample_result("a")],
+            has_more: true,
+            next_offset: 24,
+        },
+    );
+
+    // Wrong offset for the current page is ignored and preserves the ready state.
+    let wrong_offset = reduce(
+        &mut state,
+        AppAction::GifPickerQueryRequested {
+            request_id: 2,
+            query_kind: GifQueryKind::Search,
+            offset: 48,
+        },
+    );
+    assert!(wrong_offset.is_empty());
+    assert!(matches!(
+        &state.gif_picker.search,
+        GifPickerSearchState::Ready {
+            request_id: 1,
+            next_offset: 24,
+            ..
+        }
+    ));
+
+    // Wrong query kind for the current page is ignored.
+    let wrong_kind = reduce(
+        &mut state,
+        AppAction::GifPickerQueryRequested {
+            request_id: 3,
+            query_kind: GifQueryKind::Trending,
+            offset: 24,
+        },
+    );
+    assert!(wrong_kind.is_empty());
+    assert!(matches!(
+        &state.gif_picker.search,
+        GifPickerSearchState::Ready {
+            request_id: 1,
+            next_offset: 24,
+            ..
+        }
+    ));
+
+    // Matching continuation succeeds, then no further continuation is valid.
+    let _ = reduce(
+        &mut state,
+        AppAction::GifPickerQueryRequested {
+            request_id: 4,
+            query_kind: GifQueryKind::Search,
+            offset: 24,
+        },
+    );
+    let stale_while_loading_more = reduce(
+        &mut state,
+        AppAction::GifPickerQueryRequested {
+            request_id: 5,
+            query_kind: GifQueryKind::Search,
+            offset: 48,
+        },
+    );
+    assert!(stale_while_loading_more.is_empty());
+    assert!(matches!(
+        &state.gif_picker.search,
+        GifPickerSearchState::LoadingMore {
+            request_id: 4,
+            requested_offset: 24,
+            ..
+        }
+    ));
+    let _ = reduce(
+        &mut state,
+        AppAction::GifPickerQuerySucceeded {
+            request_id: 4,
+            query_kind: GifQueryKind::Search,
+            results: vec![sample_result("b")],
+            has_more: false,
+            next_offset: 48,
+        },
+    );
+    let after_last_page = reduce(
+        &mut state,
+        AppAction::GifPickerQueryRequested {
+            request_id: 6,
+            query_kind: GifQueryKind::Search,
+            offset: 48,
+        },
+    );
+    assert!(after_last_page.is_empty());
+    match &state.gif_picker.search {
+        GifPickerSearchState::Ready {
+            results,
+            has_more: false,
+            next_offset: 48,
+            ..
+        } => assert_eq!(results.len(), 2),
+        other => panic!("expected ready state at last page, got {other:?}"),
+    }
+}
+
+#[test]
+fn gif_picker_load_more_failure_and_request_fencing_preserve_current_page() {
+    let mut state = AppState::default();
+    enable_gif_picker(&mut state);
+
+    let _ = reduce(
+        &mut state,
+        AppAction::GifPickerQueryRequested {
+            request_id: 10,
+            query_kind: GifQueryKind::Search,
+            offset: 0,
+        },
+    );
+    let _ = reduce(
+        &mut state,
+        AppAction::GifPickerQuerySucceeded {
+            request_id: 10,
+            query_kind: GifQueryKind::Search,
+            results: vec![sample_result("a")],
+            has_more: true,
+            next_offset: 24,
+        },
+    );
+
+    let _ = reduce(
+        &mut state,
+        AppAction::GifPickerQueryRequested {
+            request_id: 20,
+            query_kind: GifQueryKind::Search,
+            offset: 24,
+        },
+    );
+    // A newer continuation request fences the older one.
+    let _ = reduce(
+        &mut state,
+        AppAction::GifPickerQueryRequested {
+            request_id: 21,
+            query_kind: GifQueryKind::Search,
+            offset: 24,
+        },
+    );
+    let stale_success = reduce(
+        &mut state,
+        AppAction::GifPickerQuerySucceeded {
+            request_id: 20,
+            query_kind: GifQueryKind::Search,
+            results: vec![sample_result("stale")],
+            has_more: false,
+            next_offset: 48,
+        },
+    );
+    assert!(stale_success.is_empty());
+    let stale_failure = reduce(
+        &mut state,
+        AppAction::GifPickerQueryFailed {
+            request_id: 20,
+            query_kind: GifQueryKind::Search,
+            failure_kind: GifPickerFailureKind::Timeout,
+        },
+    );
+    assert!(stale_failure.is_empty());
+    assert!(matches!(
+        &state.gif_picker.search,
+        GifPickerSearchState::LoadingMore {
+            request_id: 21,
+            results,
+            ..
+        } if results.len() == 1 && results[0].id == "a"
+    ));
+
+    // The active continuation failing restores the current page for retry.
+    let failed_effects = reduce(
+        &mut state,
+        AppAction::GifPickerQueryFailed {
+            request_id: 21,
+            query_kind: GifQueryKind::Search,
+            failure_kind: GifPickerFailureKind::Timeout,
+        },
+    );
+    assert_eq!(
+        failed_effects,
+        vec![AppEffect::EmitUiEvent(UiEvent::GifPickerChanged)]
+    );
+    match &state.gif_picker.search {
+        GifPickerSearchState::Ready {
+            results,
+            has_more: true,
+            next_offset: 24,
+            ..
+        } => {
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].id, "a");
+        }
+        other => panic!("expected current page restored after failure, got {other:?}"),
+    }
+
+    // A fresh query during an in-flight continuation discards old results and
+    // fences the continuation completion.
+    let _ = reduce(
+        &mut state,
+        AppAction::GifPickerQueryRequested {
+            request_id: 30,
+            query_kind: GifQueryKind::Search,
+            offset: 24,
+        },
+    );
+    let _ = reduce(
+        &mut state,
+        AppAction::GifPickerQueryRequested {
+            request_id: 31,
+            query_kind: GifQueryKind::Search,
+            offset: 0,
+        },
+    );
+    let fenced = reduce(
+        &mut state,
+        AppAction::GifPickerQuerySucceeded {
+            request_id: 30,
+            query_kind: GifQueryKind::Search,
+            results: vec![sample_result("fenced")],
+            has_more: false,
+            next_offset: 48,
+        },
+    );
+    assert!(fenced.is_empty());
+    assert!(matches!(
+        state.gif_picker.search,
+        GifPickerSearchState::Loading { request_id: 31, .. }
+    ));
 }

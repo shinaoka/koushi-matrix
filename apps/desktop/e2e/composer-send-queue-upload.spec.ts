@@ -1222,11 +1222,13 @@ test("scheduled send UI dispatches typed commands and waits for Rust snapshot ch
           draftRevision: string;
         }) => {
           const body = document.inlines
-            .map((inline) => inline.kind === "text" ? inline.text ?? "" : `@${inline.display_label ?? ""}`)
+            .map((inline) =>
+              inline.kind === "text" ? inline.text ?? "" : `@${inline.display_label ?? ""}`
+            )
             .join("");
           const acceptedRevision = (BigInt(draftRevision) + 1n).toString();
           const next = projectScheduled(
-            [{ ...scheduledItem, body: String(body) }],
+            [{ ...scheduledItem, body }],
             "",
             acceptedRevision,
             acceptedRevision

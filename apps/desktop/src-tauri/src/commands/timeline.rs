@@ -253,7 +253,7 @@ pub(super) fn build_schedule_send_command(
     request_id: koushi_protocol::RequestId,
     expected_account: koushi_protocol::SessionKeyId,
     target: koushi_state::ComposerTarget,
-    document: koushi_state::ComposerDocument,
+    document: ComposerDocument,
     send_at_ms: u64,
     draft_revision: ComposerDraftRevision,
 ) -> Option<CoreCommand> {
@@ -948,10 +948,9 @@ pub async fn render_composer_preview(
     let snapshot = account_connection(state.inner(), account_tab_id.as_deref())
         .await?
         .snapshot();
-    Ok(koushi_core::timeline::render_composer_preview_with_packs(
+    Ok(koushi_core::timeline::render_composer_preview_for_state(
         document,
-        snapshot.settings.values.composer.formatting_options(),
-        Some(&snapshot.image_packs),
+        &snapshot,
         room_id.as_deref(),
     ))
 }

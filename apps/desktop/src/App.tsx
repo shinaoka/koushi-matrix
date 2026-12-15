@@ -4168,13 +4168,15 @@ function AccountContent({
     keyEvent,
     options
   ) => api.resolveComposerKeyAction(surface, keyEvent, options);
-  // #2341 / #52: one identity per API, so an open preview is not re-requested on
-  // every render; passes the active room id so room image packs resolve too.
+  // #2341 / #52 / #2474: one identity per API, so an open preview is not
+  // re-requested on every render; prefers the composer's own room id (so a
+  // thread composer resolves its room's image packs and own display name) and
+  // falls back to the active room id.
   const renderComposerPreview = useCallback<RenderComposerPreview>(
-    (draft) =>
+    (draft, roomId) =>
       api.renderComposerPreview(
         draft,
-        snapshotRef.current?.state.ui.navigation.active_room_id ?? null
+        roomId ?? snapshotRef.current?.state.ui.navigation.active_room_id ?? null
       ),
     [api]
   );
@@ -8601,8 +8603,8 @@ function AccountContent({
             onRescheduleScheduledSend={(scheduledId, document, sendAtMs) => {
               runInBackground(rescheduleScheduledSend(scheduledId, document, sendAtMs));
             }}
-            onScheduleSend={(sendAtMs, body) => {
-              runInBackground(scheduleSend(sendAtMs, body));
+            onScheduleSend={(sendAtMs, document) => {
+              runInBackground(scheduleSend(sendAtMs, document));
             }}
             onStartPoll={startPoll}
             onSendText={sendText}
@@ -8696,7 +8698,9 @@ function AccountContent({
           threadsListScope={openThreadsListScope}
           peoplePanelScope={peoplePanelScope}
           selectedProfileUserId={selectedProfileUserId}
-          onOpenMatrixTarget={openMatrixTarget}
+          onOpenMatrixTarget={(target) => {
+            runInBackground(openMatrixTarget(target));
+          }}
           recoverySecretFilled={recoverySecretFilled}
           recoverySecretInputRef={recoverySecretRef}
           snapshot={snapshot}

@@ -692,3 +692,52 @@ async fn a_cached_animated_image_is_not_reused_as_a_static_quote_thumbnail() {
             .is_none()
     );
 }
+
+/// #2505: `TimelineActor::download_media_for` already persists attachments in
+/// Koushi's managed `media-downloads/` cache. Passing `use_cache = true` to the
+/// SDK duplicated every downloaded attachment through `rmp_serde` + encryption
+/// + SQLite (measured ~4x peak MALLOC_LARGE/MALLOC_REALLOC amplification for a
+/// 16 MiB video on macOS). The SDK media store must stay empty after a managed
+/// timeline download.
+#[tokio::test]
+async fn timeline_media_download_does_not_duplicate_bytes_into_sdk_media_store() {
+    use koushi_protocol::command::MediaDownloadSelection;
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    server.mock_authed_media_download().ok_image().mount().await;
+    let session = std::sync::Arc::new(koushi_sdk::MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        koushi_state::SessionInfo {
+            homeserver: server.server().uri(),
+            user_id: client.user_id().expect("user id").to_string(),
+            device_id: client.device_id().expect("device id").to_string(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let selection = MediaDownloadSelection::File;
+    let entry = media_entry();
+    let request = super::media_request_for_download(&entry, &selection).expect("supported request");
+
+    let ready = download_cached(&session, data_dir.path(), &selection).await;
+    assert_eq!(
+        std::fs::read(&ready.path).expect("managed cache file"),
+        b"binaryjpegfullimagedata",
+        "managed disk cache must hold the downloaded attachment"
+    );
+
+    let sdk_cached = client
+        .media_store()
+        .lock()
+        .await
+        .expect("media store lock")
+        .get_media_content(&request)
+        .await
+        .expect("media store query");
+    assert!(
+        sdk_cached.is_none(),
+        "timeline media download must not duplicate bytes into the SDK media store"
+    );
+}

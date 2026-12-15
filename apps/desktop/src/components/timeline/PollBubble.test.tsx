@@ -59,6 +59,114 @@ describe("PollBubble (#50)", () => {
     expect(onEndPoll).toHaveBeenCalledTimes(1);
   });
 
+
+  test("accumulates and toggles multiple selections up to maxSelections", () => {
+    const onCastVote = vi.fn();
+    render(
+      <PollBubble
+        poll={makeDisclosedPoll({
+          maxSelections: 2,
+          options: [
+            { id: "opt-1", text: "Sencha", voteCount: 1, votedByMe: true, isWinner: false },
+            { id: "opt-2", text: "Hojicha", voteCount: 0, votedByMe: false, isWinner: false },
+            { id: "opt-3", text: "Matcha", voteCount: 0, votedByMe: false, isWinner: false }
+          ],
+          ownVoteOptionIds: ["opt-1"],
+          totalVotes: 1
+        })}
+        canWrite={true}
+        onCastVote={onCastVote}
+        onEndPoll={vi.fn()}
+      />
+    );
+
+    const option1 = screen.getByRole("button", { name: /Sencha/ });
+    const option2 = screen.getByRole("button", { name: /Hojicha/ });
+    const option3 = screen.getByRole("button", { name: /Matcha/ });
+
+    // Second selection accumulates onto the Rust-projected own vote.
+    fireEvent.click(option2);
+    expect(onCastVote).toHaveBeenLastCalledWith(["opt-1", "opt-2"]);
+    // Visual state remains Rust-owned until the projection updates.
+    expect(option1.getAttribute("aria-pressed")).toBe("true");
+    expect(option2.getAttribute("aria-pressed")).toBe("false");
+
+    // Selecting beyond maxSelections is ignored.
+    fireEvent.click(option3);
+    expect(onCastVote).toHaveBeenCalledTimes(1);
+
+    // Clicking a selected option toggles it off.
+    fireEvent.click(option2);
+    expect(onCastVote).toHaveBeenLastCalledWith(["opt-1"]);
+
+    // An empty selection is not dispatched; Rust rejects empty votes.
+    fireEvent.click(option1);
+    expect(onCastVote).toHaveBeenCalledTimes(2);
+  });
+
+  test("keeps single-select voting dispatching only the clicked option", () => {
+    const onCastVote = vi.fn();
+    render(
+      <PollBubble
+        poll={makeDisclosedPoll({
+          maxSelections: 1,
+          ownVoteOptionIds: ["opt-1"]
+        })}
+        canWrite={true}
+        onCastVote={onCastVote}
+        onEndPoll={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Sencha/ }));
+    expect(onCastVote).toHaveBeenLastCalledWith(["opt-1"]);
+    fireEvent.click(screen.getByRole("button", { name: /Hojicha/ }));
+    expect(onCastVote).toHaveBeenLastCalledWith(["opt-2"]);
+  });
+
+  test("resets the pending multi-select selection when Rust projects updated own votes", () => {
+    const onCastVote = vi.fn();
+    const { rerender } = render(
+      <PollBubble
+        poll={makeDisclosedPoll({
+          maxSelections: 2,
+          options: [
+            { id: "opt-1", text: "Sencha", voteCount: 1, votedByMe: true, isWinner: false },
+            { id: "opt-2", text: "Hojicha", voteCount: 0, votedByMe: false, isWinner: false }
+          ],
+          ownVoteOptionIds: ["opt-1"],
+          totalVotes: 1
+        })}
+        canWrite={true}
+        onCastVote={onCastVote}
+        onEndPoll={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Hojicha/ }));
+    expect(onCastVote).toHaveBeenLastCalledWith(["opt-1", "opt-2"]);
+
+    rerender(
+      <PollBubble
+        poll={makeDisclosedPoll({
+          maxSelections: 2,
+          options: [
+            { id: "opt-1", text: "Sencha", voteCount: 1, votedByMe: true, isWinner: false },
+            { id: "opt-2", text: "Hojicha", voteCount: 1, votedByMe: true, isWinner: false }
+          ],
+          ownVoteOptionIds: ["opt-1", "opt-2"],
+          totalVotes: 2
+        })}
+        canWrite={true}
+        onCastVote={onCastVote}
+        onEndPoll={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Sencha/ }));
+    expect(onCastVote).toHaveBeenLastCalledWith(["opt-2"]);
+  });
+
   test("hides End poll for non-creators and hides counts while undisclosed poll is open", () => {
     const onCastVote = vi.fn();
     const onEndPoll = vi.fn();

@@ -3,15 +3,23 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ignoreComposerKeyAction } from "../app/uiShared";
+import { openExternalHttpUrl } from "../backend/linkMediaRuntime";
 import type { ComposerPreview } from "../domain/coreEvents";
+import type { MatrixPermalinkTarget } from "../domain/matrixPermalink";
 import { documentFromText, plainBodyFromDocument } from "../domain/composerDocument";
 import type { ComposerDocument } from "../domain/types";
 import { IS_MAC_PLATFORM } from "../domain/composerKeyEvents";
-import { Composer } from "./composer";
+import { Composer, ThreadComposer } from "./composer";
 import {
   ComposerPreviewRendererContext,
   type RenderComposerPreview
 } from "./ComposerPreviewPane";
+
+vi.mock("../backend/linkMediaRuntime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../backend/linkMediaRuntime")>()),
+  openExternalHttpUrl: vi.fn(async () => undefined)
+}));
 
 vi.mock("../backend/clipboardImageRuntime", () => ({
   readClipboardImageFile: vi.fn(async () => null)
@@ -24,14 +32,19 @@ vi.mock("../backend/nativeFileDropRuntime", () => ({
 
 afterEach(() => {
   cleanup();
+  vi.clearAllMocks();
 });
 
 /** Core's answer for a draft, as the Tauri command returns it (synthetic). */
-function formattedPreview(html: string, plainText: string): ComposerPreview {
+function formattedPreview(
+  html: string,
+  plainText: string
+): Extract<ComposerPreview, { kind: "message" }> {
   return {
     kind: "message",
     body: plainText,
     message_kind: "text",
+    sender_label: null,
     spoiler_spans: [],
     formatted: { html, plain_text: plainText, code_blocks: [] },
     link_ranges: [],
@@ -51,13 +64,21 @@ function deferred<T>() {
 function renderComposer({
   renderPreview,
   text = "**bold** draft",
+  document,
   mathModeEnabled = true,
+  codeBlockWrap,
+  roomId,
+  onOpenMatrixTarget,
   onSend = vi.fn(),
   onScheduleSend
 }: {
   renderPreview?: RenderComposerPreview;
   text?: string;
+  document?: ComposerDocument;
   mathModeEnabled?: boolean;
+  codeBlockWrap?: boolean;
+  roomId?: string | null;
+  onOpenMatrixTarget?: (target: MatrixPermalinkTarget) => void;
   onSend?: (document: ComposerDocument) => void;
   onScheduleSend?: (sendAtMs: number, document: ComposerDocument) => void;
 }) {
@@ -65,11 +86,14 @@ function renderComposer({
     composerMode: { kind: "plain" as const },
     isSending: false,
     roomName: "Synthetic room",
-    document: documentFromText(text),
+    document: document ?? documentFromText(text),
     onCancelReply: () => undefined,
     onSend,
     onScheduleSend,
-    onDocumentChange: () => undefined
+    onDocumentChange: () => undefined,
+    ...(codeBlockWrap !== undefined ? { codeBlockWrap } : {}),
+    ...(roomId !== undefined ? { roomId } : {}),
+    ...(onOpenMatrixTarget !== undefined ? { onOpenMatrixTarget } : {})
   };
   const tree = (math: boolean, draftKey: string) => {
     const composer = <Composer {...props} draftKey={draftKey} mathModeEnabled={math} />;
@@ -350,5 +374,291 @@ describe("Composer preview (#2341)", () => {
     expect(plainBodyFromDocument(onScheduleSend.mock.calls[0][1])).toBe("*later*");
     expect(screen.queryByRole("region", { name: "Preview" })).toBeNull();
     expect(editor().hidden).toBe(false);
+  });
+
+  it("carries mention chips on the ComposerDocument when scheduled from preview (#2473)", async () => {
+    const onScheduleSend = vi.fn();
+    const mentionDocument: ComposerDocument = {
+      version: 2,
+      inlines: [
+        { kind: "text", text: "Hello " },
+        {
+          kind: "mention",
+          target: {
+            kind: "user",
+            user_id: "@member1:example.invalid",
+            display_label: "Member One"
+          },
+          display_label: "Member One"
+        }
+      ]
+    };
+    const renderPreview = vi.fn<RenderComposerPreview>(async () => ({
+      ...formattedPreview(
+        'Hello <a href="https://matrix.to/#/%40member1%3Aexample.invalid">@Member One</a>',
+        "Hello @Member One"
+      ),
+      mentioned_user_ids: ["@member1:example.invalid"]
+    }));
+    renderComposer({ renderPreview, document: mentionDocument, onScheduleSend });
+    await openPreview();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send later" }));
+    fireEvent.click(screen.getByRole("button", { name: "Schedule send" }));
+
+    await waitFor(() => expect(onScheduleSend).toHaveBeenCalledTimes(1));
+    expect(onScheduleSend.mock.calls[0][1]).toEqual(mentionDocument);
+  });
+
+  it("renders the sender display label on /me emotes (#2474)", async () => {
+    const emotePreview: ComposerPreview = {
+      ...formattedPreview("waves <em>slowly</em>", "waves *slowly*"),
+      message_kind: "emote",
+      sender_label: "Member 1"
+    };
+    const renderPreview = vi.fn<RenderComposerPreview>(async () => emotePreview);
+    renderComposer({ renderPreview, text: "/me waves *slowly*", roomId: "!room:example.invalid" });
+    const region = await openPreview();
+
+    await waitFor(() =>
+      expect(region.querySelector(".message-emote-sender")?.textContent).toBe("Member 1")
+    );
+    expect(region.querySelector(".message-emote-prefix")?.textContent).toBe("* Member 1");
+    expect(renderPreview).toHaveBeenCalledWith(expect.anything(), "!room:example.invalid");
+  });
+
+  it("falls back to the bare emote marker when /me has no sender label (#2474)", async () => {
+    const emotePreview: ComposerPreview = {
+      ...formattedPreview("waves", "waves"),
+      message_kind: "emote",
+      sender_label: null
+    };
+    const renderPreview = vi.fn<RenderComposerPreview>(async () => emotePreview);
+    renderComposer({ renderPreview, text: "/me waves" });
+    const region = await openPreview();
+
+    await waitFor(() => expect(region.querySelector(".message-emote-prefix")).not.toBeNull());
+    expect(region.querySelector(".message-emote-sender")).toBeNull();
+    expect(region.querySelector(".message-emote-prefix")?.textContent).toBe("* ");
+  });
+
+  it("respects the code-block wrap display setting (#2475)", async () => {
+    const codePreview: ComposerPreview = {
+      kind: "message",
+      body: "const value = 42;",
+      message_kind: "text",
+      sender_label: null,
+      spoiler_spans: [],
+      formatted: {
+        html: "<pre><code>const value = 42;</code></pre>",
+        plain_text: "const value = 42;",
+        code_blocks: [{ language: "ts", body: "const value = 42;" }]
+      },
+      link_ranges: [],
+      mentioned_user_ids: [],
+      mentions_room: false
+    };
+    const renderPreview = vi.fn<RenderComposerPreview>(async () => codePreview);
+    renderComposer({
+      renderPreview,
+      text: "```ts\nconst value = 42;\n```",
+      codeBlockWrap: false
+    });
+    const region = await openPreview();
+    await waitFor(() => expect(region.querySelector(".message-code-block-pre")).not.toBeNull());
+
+    expect(region.querySelector(".message-body")?.getAttribute("data-code-block-wrap")).toBeNull();
+    expect(
+      region.querySelector(".message-code-block-pre")?.getAttribute("data-code-block-wrap")
+    ).toBe("false");
+
+    cleanup();
+    renderComposer({
+      renderPreview,
+      text: "```ts\nconst value = 42;\n```",
+      codeBlockWrap: true
+    });
+    const wrappedRegion = await openPreview();
+    await waitFor(() =>
+      expect(wrappedRegion.querySelector(".message-code-block-pre")).not.toBeNull()
+    );
+    expect(wrappedRegion.querySelector(".message-body")?.getAttribute("data-code-block-wrap")).toBe(
+      "true"
+    );
+    expect(
+      wrappedRegion.querySelector(".message-code-block-pre")?.getAttribute("data-code-block-wrap")
+    ).toBe("true");
+  });
+
+  it("routes matrix.to permalinks in-app instead of to the external browser (#2476)", async () => {
+    const userPermalink = "https://matrix.to/#/%40member2%3Aexample.invalid";
+    const roomPermalink =
+      "https://matrix.to/#/%23lobby%3Aexample.invalid?via=example.invalid";
+    const externalUrl = "https://example.invalid/docs";
+    const renderPreview = vi.fn<RenderComposerPreview>(async () => ({
+      ...formattedPreview(
+        `<a href="${userPermalink}">Member 2</a>, <a href="${roomPermalink}">#lobby:example.invalid</a>, and <a href="${externalUrl}">docs</a>`,
+        "Member 2, #lobby:example.invalid, and docs"
+      ),
+      mentioned_user_ids: ["@member2:example.invalid"]
+    }));
+    const onOpenMatrixTarget = vi.fn();
+    renderComposer({
+      renderPreview,
+      text: "@member2:example.invalid #lobby:example.invalid https://example.invalid/docs",
+      onOpenMatrixTarget
+    });
+    const region = await openPreview();
+    await waitFor(() => expect(region.querySelectorAll("a")).toHaveLength(3));
+
+    fireEvent.click(screen.getByRole("link", { name: "@Member 2" }));
+    expect(onOpenMatrixTarget).toHaveBeenCalledWith({
+      kind: "user",
+      userId: "@member2:example.invalid"
+    });
+    expect(openExternalHttpUrl).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("link", { name: "#lobby:example.invalid" }));
+    expect(onOpenMatrixTarget).toHaveBeenCalledWith({
+      kind: "room",
+      roomIdOrAlias: "#lobby:example.invalid",
+      viaServers: ["example.invalid"]
+    });
+    expect(openExternalHttpUrl).not.toHaveBeenCalled();
+
+    // Ordinary non-matrix.to URLs still open externally.
+    fireEvent.click(screen.getByRole("link", { name: "docs" }));
+    expect(openExternalHttpUrl).toHaveBeenCalledWith(externalUrl);
+    expect(screen.queryByRole("region", { name: "Preview" })).not.toBeNull();
+  });
+
+  it("routes plain-text matrix.to permalinks in-app (#2476)", async () => {
+    const permalink = "https://matrix.to/#/%40member2%3Aexample.invalid";
+    const body = `Ask ${permalink}`;
+    const renderPreview = vi.fn<RenderComposerPreview>(async () => ({
+      kind: "message",
+      body,
+      message_kind: "text",
+      sender_label: null,
+      spoiler_spans: [],
+      formatted: null,
+      link_ranges: [{ url: permalink, start_utf16: "Ask ".length, end_utf16: body.length }],
+      mentioned_user_ids: [],
+      mentions_room: false
+    }));
+    const onOpenMatrixTarget = vi.fn();
+    renderComposer({ renderPreview, text: body, onOpenMatrixTarget });
+    await openPreview();
+    const link = await screen.findByRole("link", { name: permalink });
+
+    fireEvent.click(link);
+    expect(onOpenMatrixTarget).toHaveBeenCalledWith({
+      kind: "user",
+      userId: "@member2:example.invalid"
+    });
+    expect(openExternalHttpUrl).not.toHaveBeenCalled();
+  });
+
+  it("forwards roomId, codeBlockWrap, and onOpenMatrixTarget from ThreadComposer (#2474, #2475, #2476)", async () => {
+    const roomPermalink = "https://matrix.to/#/%23thread-room%3Aexample.invalid";
+    const renderPreview = vi.fn<RenderComposerPreview>(async () => ({
+      kind: "message",
+      body: "code",
+      message_kind: "emote",
+      sender_label: "Thread Member",
+      spoiler_spans: [],
+      formatted: {
+        html: `<pre><code>let x = 1;</code></pre><a href="${roomPermalink}">#thread-room:example.invalid</a>`,
+        plain_text: "let x = 1; #thread-room:example.invalid",
+        code_blocks: [{ language: "rust", body: "let x = 1;" }]
+      },
+      link_ranges: [],
+      mentioned_user_ids: [],
+      mentions_room: false
+    }));
+    const onOpenMatrixTarget = vi.fn();
+    render(
+      <ComposerPreviewRendererContext.Provider value={renderPreview}>
+        <ThreadComposer
+          canEdit
+          document={documentFromText("/me code")}
+          draftKey="thread-room:root"
+          isSending={false}
+          roomId="!thread-room:example.invalid"
+          codeBlockWrap={false}
+          resolveComposerKeyAction={ignoreComposerKeyAction}
+          onDocumentChange={() => undefined}
+          onOpenMatrixTarget={onOpenMatrixTarget}
+          onSend={() => undefined}
+        />
+      </ComposerPreviewRendererContext.Provider>
+    );
+    const region = await openPreview();
+
+    await waitFor(() =>
+      expect(region.querySelector(".message-emote-sender")?.textContent).toBe("Thread Member")
+    );
+    expect(renderPreview).toHaveBeenCalledWith(expect.anything(), "!thread-room:example.invalid");
+    expect(region.querySelector(".message-body")?.getAttribute("data-code-block-wrap")).toBeNull();
+    expect(
+      region.querySelector(".message-code-block-pre")?.getAttribute("data-code-block-wrap")
+    ).toBe("false");
+
+    fireEvent.click(screen.getByRole("link", { name: "#thread-room:example.invalid" }));
+    expect(onOpenMatrixTarget).toHaveBeenCalledWith({
+      kind: "room",
+      roomIdOrAlias: "#thread-room:example.invalid",
+      viaServers: []
+    });
+    expect(openExternalHttpUrl).not.toHaveBeenCalled();
+  });
+
+  it("handles clipboard rejection when copying a code block (#2477)", async () => {
+    const writeText = vi.fn(async () => {
+      throw new Error("clipboard denied");
+    });
+    const previousClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText }
+    });
+    const rejections: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      rejections.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const renderPreview = vi.fn<RenderComposerPreview>(async () => ({
+        kind: "message",
+        body: "fn main() {}",
+        message_kind: "text",
+        sender_label: null,
+        spoiler_spans: [],
+        formatted: {
+          html: "<pre><code>fn main() {}</code></pre>",
+          plain_text: "fn main() {}",
+          code_blocks: [{ language: "rust", body: "fn main() {}" }]
+        },
+        link_ranges: [],
+        mentioned_user_ids: [],
+        mentions_room: false
+      }));
+      renderComposer({ renderPreview, text: "```rust\nfn main() {}\n```" });
+      await openPreview();
+      const copyButton = await screen.findByRole("button", { name: "Copy code" });
+
+      fireEvent.click(copyButton);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(writeText).toHaveBeenCalledWith("fn main() {}");
+      expect(rejections).toEqual([]);
+      expect(screen.queryByRole("region", { name: "Preview" })).not.toBeNull();
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: previousClipboard
+      });
+    }
   });
 });

@@ -3131,6 +3131,7 @@ mock.setCommandResponse(
           kind: "message",
           body,
           message_kind: "text",
+          sender_label: null,
           spoiler_spans: [],
           formatted: null,
           link_ranges: [],

@@ -1,11 +1,12 @@
 //! Reducer and persistence-model tests for personal saved messages (#60).
 
 use koushi_state::{
-    AppAction, AppEffect, AppState, SavedMessageItem, SavedMessagesAccountData,
-    SavedMessagesFailureKind, SavedMessagesLoadState, SavedMessagesOperation,
-    SavedMessagesOperationState, SavedMessagesState, SessionAuthenticationMethod, SessionInfo,
-    SessionState, UiEvent, apply_save_to_saved_messages, apply_unsave_to_saved_messages,
-    normalize_saved_messages, reduce, validate_saved_message_target,
+    AppAction, AppEffect, AppState, MAX_SAVED_MESSAGE_TIMESTAMP_MS, SavedMessageItem,
+    SavedMessagesAccountData, SavedMessagesFailureKind, SavedMessagesLoadState,
+    SavedMessagesOperation, SavedMessagesOperationState, SavedMessagesState,
+    SessionAuthenticationMethod, SessionInfo, SessionState, UiEvent, apply_save_to_saved_messages,
+    apply_unsave_to_saved_messages, normalize_saved_messages, reduce,
+    validate_saved_message_target,
 };
 
 const ROOM_A: &str = "!room-a:example.invalid";
@@ -192,6 +193,38 @@ fn duplicate_save_is_idempotent_and_preserves_existing_timestamp() {
         after_second,
         vec![item(ROOM_A, EVENT_2, 2_500), item(ROOM_A, EVENT_1, 1_500)]
     );
+}
+
+#[test]
+fn out_of_range_timestamps_are_dropped_and_max_ts_is_kept() {
+    assert_eq!(MAX_SAVED_MESSAGE_TIMESTAMP_MS, 8_640_000_000_000_000);
+    let max_ts = MAX_SAVED_MESSAGE_TIMESTAMP_MS;
+    assert_eq!(
+        normalize_saved_messages(vec![
+            item(ROOM_A, EVENT_1, 1_000),
+            item(ROOM_A, EVENT_2, max_ts + 1),
+            item(ROOM_B, EVENT_3, u64::MAX),
+            item(ROOM_B, EVENT_2, max_ts),
+        ]),
+        vec![item(ROOM_B, EVENT_2, max_ts), item(ROOM_A, EVENT_1, 1_000)]
+    );
+
+    let mut state = ready_state();
+    reduce(
+        &mut state,
+        AppAction::SavedMessagesHydrated {
+            items: vec![
+                item(ROOM_A, EVENT_1, u64::MAX),
+                item(ROOM_A, EVENT_2, 2_000),
+            ],
+        },
+    );
+    assert_eq!(state.saved_messages.list(), &[item(ROOM_A, EVENT_2, 2_000)]);
+
+    let (saved, changed) = apply_save_to_saved_messages(Vec::new(), ROOM_A, EVENT_1, u64::MAX)
+        .expect("save should succeed");
+    assert!(changed);
+    assert_eq!(saved, vec![item(ROOM_A, EVENT_1, max_ts)]);
 }
 
 #[test]

@@ -6,7 +6,9 @@
 //! content. Whatever either side changes, the preview follows.
 
 use koushi_protocol::event::ComposerPreview;
-use koushi_state::{ComposerDocument, ComposerFormattingOptions, ImagePacksState};
+use koushi_state::{
+    AppState, ComposerDocument, ComposerFormattingOptions, ImagePacksState, resolve_sender_label,
+};
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
 
 use super::composer::build_room_message_content_without_relation_from_composer_document_with_packs;
@@ -23,6 +25,27 @@ pub fn render_composer_preview(
     render_composer_preview_with_packs(document, formatting_options, None, None)
 }
 
+/// Render a composer draft for `state` and `room_id`, using this account's
+/// formatting settings, Rust-owned image packs, and the timeline's own
+/// sender-label policy so `/me` emotes preview with the same sender label as
+/// the sent row (#2474).
+pub fn render_composer_preview_for_state(
+    document: ComposerDocument,
+    state: &AppState,
+    room_id: Option<&str>,
+) -> ComposerPreview {
+    let own_user_id = crate::event_projection::timeline_projection_own_user_id(state);
+    let sender_label =
+        resolve_sender_label(&state.profile, room_id, own_user_id, None, own_user_id);
+    render_composer_preview_with_packs_and_sender_label(
+        document,
+        state.settings.values.composer.formatting_options(),
+        Some(&state.image_packs),
+        room_id,
+        sender_label,
+    )
+}
+
 /// Render a composer draft with custom-emoji shortcode resolution from
 /// Rust-owned image packs (#52).
 pub fn render_composer_preview_with_packs(
@@ -30,6 +53,22 @@ pub fn render_composer_preview_with_packs(
     formatting_options: ComposerFormattingOptions,
     image_packs: Option<&ImagePacksState>,
     room_id: Option<&str>,
+) -> ComposerPreview {
+    render_composer_preview_with_packs_and_sender_label(
+        document,
+        formatting_options,
+        image_packs,
+        room_id,
+        None,
+    )
+}
+
+fn render_composer_preview_with_packs_and_sender_label(
+    document: ComposerDocument,
+    formatting_options: ComposerFormattingOptions,
+    image_packs: Option<&ImagePacksState>,
+    room_id: Option<&str>,
+    sender_label: Option<String>,
 ) -> ComposerPreview {
     // The send button refuses a blank draft, so nothing would be sent.
     if document.plain_body().trim().is_empty() {
@@ -43,10 +82,13 @@ pub fn render_composer_preview_with_packs(
     ) else {
         return ComposerPreview::NotPreviewable;
     };
-    preview_from_content(&content)
+    preview_from_content(&content, sender_label)
 }
 
-fn preview_from_content(content: &RoomMessageEventContentWithoutRelation) -> ComposerPreview {
+fn preview_from_content(
+    content: &RoomMessageEventContentWithoutRelation,
+    sender_label: Option<String>,
+) -> ComposerPreview {
     let projection = message_projection_from_msgtype(&content.msgtype, content.msgtype.body());
     let link_ranges = link_ranges_for_message_projection(
         projection.body.as_deref(),
@@ -58,6 +100,7 @@ fn preview_from_content(content: &RoomMessageEventContentWithoutRelation) -> Com
     ComposerPreview::Message {
         body: projection.body,
         message_kind: projection.message_kind,
+        sender_label,
         spoiler_spans: projection.spoiler_spans,
         formatted: projection.formatted,
         link_ranges,

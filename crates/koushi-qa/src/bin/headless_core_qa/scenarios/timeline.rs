@@ -773,9 +773,7 @@ pub(super) async fn run_scheduled_send_stage(
                 expected_account: expected_account.clone(),
                 room_id: room_id.to_owned(),
                 thread_root_event_id: None,
-                document: koushi_state::ComposerDocument::from_plain_text(
-                    SCHEDULED_CREATE_BODY.to_owned(),
-                ),
+                document: SCHEDULED_CREATE_BODY.into(),
                 send_at_ms: scheduled_qa_epoch_ms(Duration::from_secs(300)),
                 draft_revision: 0.into(),
             }),
@@ -851,9 +849,7 @@ pub(super) async fn run_scheduled_send_stage(
                 expected_account: expected_account.clone(),
                 room_id: room_id.to_owned(),
                 thread_root_event_id: None,
-                document: koushi_state::ComposerDocument::from_plain_text(
-                    SCHEDULED_FIRE_BODY.to_owned(),
-                ),
+                document: SCHEDULED_FIRE_BODY.into(),
                 send_at_ms: scheduled_qa_epoch_ms(Duration::from_millis(250)),
                 draft_revision: 0.into(),
             }),
@@ -945,9 +941,7 @@ pub(super) async fn run_scheduled_send_stage(
                 expected_account: expected_account.clone(),
                 room_id: room_id.to_owned(),
                 thread_root_event_id: Some(root_event_id.clone()),
-                document: koushi_state::ComposerDocument::from_plain_text(
-                    SCHEDULED_THREAD_REPLY_BODY.to_owned(),
-                ),
+                document: SCHEDULED_THREAD_REPLY_BODY.into(),
                 send_at_ms: scheduled_qa_epoch_ms(Duration::from_millis(250)),
                 draft_revision: 0.into(),
             }),

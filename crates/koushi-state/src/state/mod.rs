@@ -108,9 +108,10 @@ pub use poll::{
 
 // ── Re-exports: saved_messages (#60) ────────────────────────────────────────
 pub use saved_messages::{
-    SavedMessageItem, SavedMessagesAccountData, SavedMessagesFailureKind, SavedMessagesLoadState,
-    SavedMessagesOperation, SavedMessagesOperationState, SavedMessagesPendingMutation,
-    SavedMessagesState, apply_save_to_saved_messages, apply_unsave_to_saved_messages,
+    MAX_SAVED_MESSAGE_TIMESTAMP_MS, SavedMessageItem, SavedMessagesAccountData,
+    SavedMessagesFailureKind, SavedMessagesLoadState, SavedMessagesOperation,
+    SavedMessagesOperationState, SavedMessagesPendingMutation, SavedMessagesState,
+    apply_save_to_saved_messages, apply_unsave_to_saved_messages, is_valid_saved_message_timestamp,
     normalize_saved_messages, validate_saved_message_target,
 };
 

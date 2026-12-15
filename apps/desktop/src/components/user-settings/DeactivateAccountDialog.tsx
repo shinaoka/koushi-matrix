@@ -34,6 +34,9 @@ export function DeactivateAccountDialog({
 
   const isDeactivation =
     accountManagement.kind !== "idle" && accountManagement.operation === "deactivateAccount";
+  const anotherOperationActive =
+    (accountManagement.kind === "working" || accountManagement.kind === "awaitingUia") &&
+    !isDeactivation;
   const working = submitted && isDeactivation && accountManagement.kind === "working";
   const failed = submitted && isDeactivation && accountManagement.kind === "failed";
   const failure = failed ? accountManagement.failureKind : null;
@@ -102,7 +105,7 @@ export function DeactivateAccountDialog({
             <button
               type="button"
               className="dialog-button danger"
-              disabled={locked}
+              disabled={locked || anotherOperationActive}
               onClick={confirmDeactivation}
               data-testid="deactivate-account-confirm"
             >
@@ -183,7 +186,7 @@ export function DeactivateAccountDialog({
           <button
             type="submit"
             className="dialog-button"
-            disabled={!hasPassword}
+            disabled={!hasPassword || anotherOperationActive}
             data-testid="deactivate-account-continue"
           >
             {t("action.continue")}

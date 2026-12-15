@@ -14,13 +14,17 @@ to, collect votes with live tallies, and end polls to lock in final results.
    - **Open poll (live results)**: Shows vote counts live as people vote.
    - **Closed poll (results hidden until ended)**: Keeps vote tallies hidden until the poll ends.
 5. Fill in between 2 and 20 answer **Options** (use **Add option** to add more).
-6. Select **Create** to send the poll to the room.
+6. Choose how many **Selections allowed** voters may make, up to the number of
+   filled options.
+7. Select **Create** to send the poll to the room.
 
 ## Vote in a poll
 
 - Select any option button in the poll bubble to cast your vote.
-- Selecting a different option updates your vote (your latest vote replaces your
-  previous vote).
+- When the poll allows one selection, selecting a different option replaces
+  your previous vote.
+- When the poll allows multiple selections, each selection is added to your
+  vote until you reach the limit; select a chosen option again to remove it.
 - In an **Open poll (live results)**, option bars and vote counts update from
   your homeserver as votes arrive.
 - In a **Closed poll (results hidden until ended)**, your own selection is

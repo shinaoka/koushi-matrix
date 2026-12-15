@@ -3668,6 +3668,10 @@ impl AppActor {
                         | AccountCommand::StartDeviceCleanup { .. }
                         | AccountCommand::SubmitDeviceCleanupUia { .. }
                         | AccountCommand::EraseDeviceCleanupLocalDataAnyway { .. }
+                        | AccountCommand::ChangePassword { .. }
+                        | AccountCommand::DeactivateAccount { .. }
+                        | AccountCommand::SignOutOtherSessions { .. }
+                        | AccountCommand::SubmitAccountManagementUia { .. }
                         | AccountCommand::SubmitRecovery { .. }
                         | AccountCommand::StartSessionBootstrap { .. }
                         | AccountCommand::StartOwnUserSas { .. }
@@ -3687,6 +3691,9 @@ impl AppActor {
                             .or_else(|| history_export_projection_failure(&account_command))
                             .or_else(|| {
                                 contact_security_projection_failure(&self.state, &account_command)
+                            })
+                            .or_else(|| {
+                                account_management_projection_failure(&self.state, &account_command)
                             })
                             .unwrap_or(CoreFailure::SessionRequired);
                     self.emit(CoreEvent::OperationFailed {
@@ -4044,7 +4051,6 @@ impl AppActor {
                             draft_revision,
                         } => {
                             Box::pin(async move {
-                                let body = document.plain_body();
                                 if !composer_draft_account_matches(&self.state, &expected_account) {
                                     self.emit(CoreEvent::OperationFailed {
                                         request_id,
@@ -4074,6 +4080,7 @@ impl AppActor {
                                     });
                                     return false;
                                 }
+                                let body = document.plain_body();
                                 // Issue #450: validate slash semantics BEFORE either
                                 // scheduled-send acceptance path clears the draft — a
                                 // recognized-but-unavailable command (/join, /invite) is
@@ -4276,8 +4283,10 @@ impl AppActor {
                             }
                                 if let Some(item) =
                                     self.state.scheduled_sends.items.get(&scheduled_id).cloned()
-                                    && let ScheduledSendHandle::Server { delay_id } = item.handle
+                                    && let ScheduledSendHandle::Server { ref delay_id } =
+                                        item.handle
                                 {
+                                    let delay_id = delay_id.clone();
                                     if !Box::pin(
                                         self.account_actor.send(
                                             AccountMessage::RescheduleServerDelayedSend {
@@ -7138,6 +7147,28 @@ fn contact_security_projection_failure(
     (matches!(state.session, SessionState::Ready(_))
         && state.e2ee_trust.verification.is_in_progress())
     .then_some(CoreFailure::VerificationInProgress)
+}
+
+/// Account-management and UIA continuation commands refused by the reducer in
+/// a ready session: another operation is active, or the UIA flow does not
+/// match the pending continuation (#2480). Without a ready session the
+/// refusal stays `SessionRequired`.
+fn account_management_projection_failure(
+    state: &AppState,
+    command: &AccountCommand,
+) -> Option<CoreFailure> {
+    if !matches!(
+        command,
+        AccountCommand::ChangePassword { .. }
+            | AccountCommand::DeactivateAccount { .. }
+            | AccountCommand::SignOutOtherSessions { .. }
+            | AccountCommand::SubmitAccountManagementUia { .. }
+    ) {
+        return None;
+    }
+    matches!(state.session, SessionState::Ready(_)).then_some(CoreFailure::AccountOperationFailed {
+        kind: koushi_state::AuthFailureKind::Unsupported,
+    })
 }
 
 fn secure_backup_setup_projection_failure(
