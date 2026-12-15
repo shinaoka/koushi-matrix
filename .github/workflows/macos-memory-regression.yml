@@ -157,6 +157,8 @@ jobs:
           mkdir -p artifacts/macos-memory
           binary="$CARGO_TARGET_DIR/debug/koushi-desktop"
           test -x "$binary"
+          node_bin="$(command -v node)"
+          test -x "$node_bin"
 
           runs="$REPEAT_RUNS"
           if [ "$LANE" = "calibration" ] && [ "$runs" -lt 3 ]; then
@@ -185,6 +187,7 @@ jobs:
                 sleep 2
                 kill -KILL "$app_pid" 2>/dev/null || true
               fi
+              sudo chown -R "$(id -u):$(id -g)" artifacts/macos-memory 2>/dev/null || true
               rm -rf "$sandbox_dir"
             }
             trap cleanup_run EXIT
@@ -215,7 +218,8 @@ jobs:
 
             # Run the sampler under sudo so launchctl procinfo attributes PPID=1
             # com.apple.WebKit.{WebContent,GPU,Networking} helpers accurately.
-            sudo node scripts/desktop-macos-memory-regression.mjs \
+            # Resolve node_bin explicitly because sudo resets PATH via secure_path.
+            sudo "$node_bin" scripts/desktop-macos-memory-regression.mjs \
               --run \
               --workload="$WORKLOAD" \
               --pid="$app_pid" \
@@ -228,11 +232,10 @@ jobs:
               --idle-checkpoints="$IDLE_CHECKPOINTS" \
               --interval-seconds=10 \
               --mode="$EVAL_MODE" \
-              "${gate_args[@]}" \
+              ${gate_args[@]+"${gate_args[@]}"} \
               --out-trace-json="artifacts/macos-memory/run-${i}-trace.json" \
               --out-json="artifacts/macos-memory/run-${i}-report.json" \
               --out-md="artifacts/macos-memory/run-${i}-report.md"
-            sudo chown -R "$(id -u):$(id -g)" artifacts/macos-memory 2>/dev/null || true
 
             cleanup_run
             trap - EXIT

@@ -822,11 +822,12 @@ async function runLiveMacosLane(opts) {
   });
   const md = formatRegressionMarkdown(analysis);
 
+  const isCleanPass = !loopResult.stopReason && analysis.evaluation.exit_code === 0 && cleanupOk;
   if (opts.outJson) {
     writeArtifactSafely(opts.outJson, `${JSON.stringify(analysis, null, 2)}\n`);
   }
   if (opts.outMd) {
-    const targetMd = analysis.evaluation.exit_code === 0 ? opts.outMd : `${opts.outMd}.partial`;
+    const targetMd = isCleanPass ? opts.outMd : `${opts.outMd}.partial`;
     writeGeneratedMarkdown(targetMd, md);
   }
   if (opts.json) {
@@ -835,7 +836,7 @@ async function runLiveMacosLane(opts) {
     console.log(analysis.tokens);
   }
 
-  if (loopResult.stopReason || analysis.evaluation.exit_code !== 0 || !cleanupOk) {
+  if (!isCleanPass) {
     process.exit(1);
   }
 }

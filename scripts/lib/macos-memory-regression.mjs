@@ -747,6 +747,18 @@ export function evaluateThresholds(analysis, thresholdProfile = null, options = 
   const warnings = [];
 
   // Data completeness checks apply fail-closed in EVERY mode.
+  const runStatus = analysis.metadata?.status;
+  if (
+    runStatus === "stopped_partial" ||
+    runStatus === "interrupted_partial" ||
+    runStatus === "failed"
+  ) {
+    failures.push({
+      kind: "missing_data",
+      metric: "run_status",
+      detail: `run ended with incomplete status=${runStatus}${analysis.metadata?.stop_reason ? ` (${analysis.metadata.stop_reason})` : ""}`
+    });
+  }
   const counts = analysis.summary?.counts ?? {};
   if ((counts.failed_samples ?? 0) > 0) {
     failures.push({
@@ -962,8 +974,15 @@ export function analyzeMemoryTrace(record, options = {}) {
     )
   };
 
+  const runStatus = record?.metadata?.status;
+  const incompleteRunStatus =
+    runStatus === "stopped_partial" ||
+    runStatus === "interrupted_partial" ||
+    runStatus === "failed";
+
   let overallTrend = trends.overall_footprint_iosurface_once.classification;
   if (
+    incompleteRunStatus ||
     summary.counts.failed_samples > 0 ||
     summary.counts.partial_samples > 0 ||
     overallTrend === "missing_data"
@@ -1021,7 +1040,11 @@ export function calibrateThresholdsFromRuns(runs, options = {}) {
 
   const analyses = runs.map((run, idx) => {
     const analysis = run?.checkpoints && run?.evaluation ? run : analyzeMemoryTrace(run);
+    const status = analysis.metadata?.status;
     if (
+      status === "stopped_partial" ||
+      status === "interrupted_partial" ||
+      status === "failed" ||
       analysis.overall_trend === "missing_data" ||
       !analysis.checkpoints_summary.all_required_present ||
       analysis.summary.counts.failed_samples > 0 ||

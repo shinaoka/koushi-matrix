@@ -567,3 +567,25 @@ test("pure idle workload (activeSeconds=0) avoids duplicate warmup-boundary tick
   assert.equal(ck.checkpoints.idle_5m.status, "available");
   assert.equal(ck.missing_checkpoints.length, 0);
 });
+
+test("stopped_partial trace fails closed in analyzeMemoryTrace and is rejected by calibration", () => {
+  const stoppedTrace = generateSyntheticTrace("plateau");
+  stoppedTrace.metadata.status = "stopped_partial";
+  stoppedTrace.metadata.stop_reason = "interrupted_by_signal";
+
+  const analysis = analyzeMemoryTrace(stoppedTrace, { mode: "observe" });
+  assert.equal(analysis.overall_trend, "missing_data");
+  assert.equal(analysis.evaluation.verdict, "fail");
+  assert.equal(analysis.evaluation.exit_code, 1);
+  assert.ok(analysis.evaluation.failures.some((f) => f.metric === "run_status"));
+
+  assert.throws(
+    () =>
+      calibrateThresholdsFromRuns([
+        generateSyntheticTrace("plateau"),
+        generateSyntheticTrace("plateau"),
+        stoppedTrace
+      ]),
+    /incomplete|partial|missing/i
+  );
+});
