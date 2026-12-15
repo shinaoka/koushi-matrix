@@ -725,6 +725,9 @@ export function UserSettingsPanel({
               devices={e2eeTrust.devices}
               label={t("ownSessions.otherSessions")}
               onSignOut={signOutRoute === "koushi" ? setSignOutTargets : undefined}
+              signOutDisabled={
+                accountManagement.kind === "working" || accountManagement.kind === "awaitingUia"
+              }
             />
             <p className="profile-settings-hint">{t(SIGN_OUT_HINT_BY_ROUTE[signOutRoute])}</p>
             {signOutTargets && currentSession && signOutAuth ? (

@@ -676,6 +676,12 @@ pub(crate) enum AccountMessage {
     InspectOwnSessionCheckGeneration {
         response: oneshot::Sender<u64>,
     },
+    /// Whether the own-session check schedule is armed and how many other
+    /// Device IDs its last settled inventory holds.
+    #[cfg(test)]
+    InspectOwnSessionSchedule {
+        response: oneshot::Sender<(bool, bool, bool, Option<usize>)>,
+    },
     #[cfg(test)]
     InspectCurrentDeviceId {
         response: oneshot::Sender<Option<String>>,
@@ -3169,6 +3175,18 @@ impl AccountActor {
                 #[cfg(test)]
                 AccountMessage::InspectOwnSessionCheckGeneration { response } => {
                     let _ = response.send(self.own_session_check.generation);
+                }
+                #[cfg(test)]
+                AccountMessage::InspectOwnSessionSchedule { response } => {
+                    let _ = response.send((
+                        self.own_session_check.key_id.is_some(),
+                        self.own_session_check.timer.is_some(),
+                        self.own_session_check.task.is_some(),
+                        self.own_session_check
+                            .other_device_ids
+                            .as_ref()
+                            .map(|device_ids| device_ids.len()),
+                    ));
                 }
                 #[cfg(test)]
                 AccountMessage::InspectCurrentDeviceId { response } => {

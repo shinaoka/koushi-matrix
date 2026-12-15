@@ -119,6 +119,12 @@ impl AccountActor {
         password: Option<koushi_state::AuthSecret>,
     ) {
         let operation = AccountManagementOperation::SignOutOtherSessions;
+        if self.account_management_start_is_blocked() {
+            drop(password);
+            self.reject_account_management_start_while_uia_pending(request_id, operation)
+                .await;
+            return;
+        }
         let Some(session) = self.session.clone() else {
             self.project_account_management_failure(
                 request_id,
@@ -319,6 +325,12 @@ impl AccountActor {
         new_password: koushi_state::AuthSecret,
     ) {
         let operation = AccountManagementOperation::ChangePassword;
+        if self.account_management_start_is_blocked() {
+            drop(new_password);
+            self.reject_account_management_start_while_uia_pending(request_id, operation)
+                .await;
+            return;
+        }
         let session = match &self.session {
             Some(session) => session.clone(),
             None => {
@@ -383,6 +395,12 @@ impl AccountActor {
         password: Option<koushi_state::AuthSecret>,
     ) {
         let operation = AccountManagementOperation::DeactivateAccount;
+        if self.account_management_start_is_blocked() {
+            drop(password);
+            self.reject_account_management_start_while_uia_pending(request_id, operation)
+                .await;
+            return;
+        }
         let session = match &self.session {
             Some(session) => session.clone(),
             None => {
@@ -688,6 +706,29 @@ impl AccountActor {
         }])
         .await;
         self.emit_failure(request_id, failure);
+    }
+
+    /// The actor holds at most one pending account-management UIA
+    /// continuation; a second start must not begin another server operation
+    /// (#2480).
+    fn account_management_start_is_blocked(&self) -> bool {
+        !self.pending_uia_operations.is_empty()
+    }
+
+    async fn reject_account_management_start_while_uia_pending(
+        &mut self,
+        request_id: RequestId,
+        operation: AccountManagementOperation,
+    ) {
+        self.project_account_management_failure(
+            request_id,
+            operation,
+            AuthFailureKind::Unsupported,
+            CoreFailure::AccountOperationFailed {
+                kind: AuthFailureKind::Unsupported,
+            },
+        )
+        .await;
     }
 }
 

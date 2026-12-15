@@ -40,7 +40,9 @@ impl AccountActor {
         let Some(key_id) = self.session_key_id.clone() else {
             return;
         };
-        if self.own_session_check.key_id.as_ref() == Some(&key_id) {
+        let already_armed = self.own_session_check.key_id.as_ref() == Some(&key_id)
+            && (self.own_session_check.timer.is_some() || self.own_session_check.task.is_some());
+        if already_armed {
             return;
         }
         let last_checked_at_ms = self.store.load_own_session_last_checked_at(&key_id);
@@ -70,9 +72,14 @@ impl AccountActor {
         }
         self.own_session_check.timer = None;
         let Some(session) = self.session.clone() else {
+            self.retire_own_session_check();
             return;
         };
-        if !self.session_promoted || self.own_session_check.task.is_some() {
+        if !self.session_promoted {
+            self.retire_own_session_check();
+            return;
+        }
+        if self.own_session_check.task.is_some() {
             return;
         }
         let tx = self.self_tx.clone();
@@ -148,3 +155,6 @@ impl AccountActor {
         self.own_session_check.generation = self.own_session_check.generation.wrapping_add(1);
     }
 }
+
+#[cfg(test)]
+mod tests;

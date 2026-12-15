@@ -248,6 +248,110 @@ fn password_change_failure_settles_state() {
 }
 
 #[test]
+fn a_request_while_working_is_rejected_without_effects_or_state_change() {
+    let mut state = AppState {
+        session: ready_session(),
+        account_management: AccountManagementState::Working {
+            request_id: 10,
+            operation: AccountManagementOperation::ChangePassword,
+        },
+        ..Default::default()
+    };
+    let before = state.clone();
+
+    for (request_id, operation) in [
+        (11, AccountManagementOperation::ChangePassword),
+        (12, AccountManagementOperation::DeactivateAccount),
+        (13, AccountManagementOperation::SignOutOtherSessions),
+    ] {
+        let effects = reduce(
+            &mut state,
+            AppAction::AccountManagementRequested {
+                request_id,
+                operation,
+            },
+        );
+        assert!(effects.is_empty());
+        assert_eq!(state, before);
+    }
+}
+
+#[test]
+fn a_request_while_awaiting_uia_is_rejected_without_effects_or_state_change() {
+    let mut state = AppState {
+        session: ready_session(),
+        account_management: AccountManagementState::AwaitingUia {
+            request_id: 20,
+            flow_id: 200,
+            operation: AccountManagementOperation::ChangePassword,
+        },
+        ..Default::default()
+    };
+    let before = state.clone();
+
+    for (request_id, operation) in [
+        (21, AccountManagementOperation::ChangePassword),
+        (22, AccountManagementOperation::DeactivateAccount),
+        (23, AccountManagementOperation::SignOutOtherSessions),
+    ] {
+        let effects = reduce(
+            &mut state,
+            AppAction::AccountManagementRequested {
+                request_id,
+                operation,
+            },
+        );
+        assert!(effects.is_empty());
+        assert_eq!(state, before);
+    }
+}
+
+#[test]
+fn auth_submission_is_rejected_unless_it_matches_the_pending_uia_flow() {
+    let awaiting = AppState {
+        session: ready_session(),
+        account_management: AccountManagementState::AwaitingUia {
+            request_id: 30,
+            flow_id: 300,
+            operation: AccountManagementOperation::ChangePassword,
+        },
+        ..Default::default()
+    };
+    for (request_id, flow_id) in [(30, 301), (31, 300), (301, 300)] {
+        let mut state = awaiting.clone();
+        let before = state.clone();
+        let effects = reduce(
+            &mut state,
+            AppAction::AccountManagementAuthSubmitted {
+                request_id,
+                flow_id,
+            },
+        );
+        assert!(effects.is_empty());
+        assert_eq!(state, before);
+    }
+
+    let mut working = AppState {
+        session: ready_session(),
+        account_management: AccountManagementState::Working {
+            request_id: 30,
+            operation: AccountManagementOperation::ChangePassword,
+        },
+        ..Default::default()
+    };
+    let before = working.clone();
+    let effects = reduce(
+        &mut working,
+        AppAction::AccountManagementAuthSubmitted {
+            request_id: 30,
+            flow_id: 300,
+        },
+    );
+    assert!(effects.is_empty());
+    assert_eq!(working, before);
+}
+
+#[test]
 fn logout_clears_capabilities() {
     let mut state = AppState {
         session: ready_session(),
