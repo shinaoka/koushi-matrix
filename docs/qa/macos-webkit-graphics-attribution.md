@@ -66,7 +66,7 @@ attribution (#2505) is a separate document.
 | `heap -s` | WebContent | Worked (malloc zones only, no graphics). |
 | `leaks` | WebContent | **Unavailable**: "Process is not debuggable" (no `get-task-allow`). |
 | `launchctl procinfo` | helpers | **Unavailable** without root (as the baseline protocol already notes). |
-| `ps`, `memory_pressure`, `system` APIs | — | Worked. `log show` / `log stream` were not needed. `sample` was not used (no CPU question here). |
+| `ps`, `memory_pressure` | — | Worked. `log show` / `log stream` were not needed. `sample` was not used (no CPU question here). |
 | Layer tree / compositing reasons (`layerTreeAsText`, Web Inspector Layers tab, Instruments Core Animation) | — | **Unavailable** from the CLI. Replaced by a CALayer census in the UI process and a computed-style scan in the page (see below). |
 
 ## Method
@@ -96,8 +96,8 @@ exact, needs no `sudo`, and catches a replaced helper (the driver records
 three helpers kept the same PID and WebContent was never terminated. An
 unattributed role would be recorded as `unattributed` and never guessed. For
 the shipped app, the baseline protocol's `sudo launchctl procinfo` path is
-still the only proof-grade attribution. A non-root alternative is described
-under [Shipped app cross-check](#shipped-app-cross-check).
+still the only proof-grade attribution. A non-root heuristic, which was not run
+here, is described under [Shipped app cross-check](#shipped-app-cross-check).
 
 ### What a sample records
 
@@ -264,7 +264,30 @@ page does not show it.
 
 ## Shipped app cross-check
 
-_Pending: see the section added after the shipped-binary run below._
+**This was not measured.** A debug `koushi-desktop` built from `main`,
+launched from a throwaway profile and `.app` bundle, exits within 2 s. On
+macOS, `tauri-plugin-single-instance` keys on the app identifier, and a
+regular Koushi install was already running on this host. The new process
+handed its launch to that instance (whose only action is to show its main
+window) and quit. `main` has no QA switch to disable single-instance, and
+closing someone else's running app was out of scope. The shipped binary's
+helpers were therefore never sampled here.
+
+The probe's accounting applies to the shipped app as far as it uses the same
+system WebKit (it does: wry hosts a plain `WKWebView`). The numbers above have
+not been confirmed for the shipped binary. To repeat this on a host with no
+other Koushi instance running, without `sudo`:
+
+1. Record the PIDs of all `com.apple.WebKit.{WebContent,GPU,Networking}`
+   processes.
+2. Launch Koushi.
+3. After about 15 s, take the helpers that were not there before. Accept
+   exactly one per role, and treat any other count as unattributed.
+
+This launch-window diff is a heuristic. A helper started by another WebKit app
+in the same window would be misattributed, so `sudo launchctl procinfo` stays
+the proof-grade path. Then read `owned unmapped (graphics)` DIRTY vs RESIDENT
+from WebContent and the `PURGE=` split from GPU, as in the tables above.
 
 ## Sampler fix
 
@@ -283,7 +306,9 @@ owner is charged and the mappers are not.
 
 ## Limits of the attribution
 
-- **A probe host, not the shipped binary.** The page is Koushi's real frontend
+- **A probe host, not the shipped binary.** The shipped binary could not be
+  sampled on this host (see [Shipped app cross-check](#shipped-app-cross-check)).
+  The page is Koushi's real frontend
   over mock IPC, in the same system WebKit and window style. Not exercised:
   wry/Tauri `WKWebViewConfiguration` details, the native 15-minute
   `WKWebsiteDataTypeMemoryCache` clear (#2479, which in any case targets the

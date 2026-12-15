@@ -395,9 +395,6 @@ async function sample(probe, label, phase) {
       if (phase === "peak_mark") surfaceFirst.set(role, surfaces.keys);
     }
   }
-  const multi = await run("footprint", Object.values(pids).filter(Boolean).map(String));
-  const total = /^\s*([\d.]+\s*[KMGT]?B)\s+TOTAL/m.exec(multi.stdout);
-  const dedup = /Footprint:\s+([\d.]+\s*[KMGT]?B)/g;
   const rec = {
     label,
     phase,
@@ -407,8 +404,7 @@ async function sample(probe, label, phase) {
     window: { backing_scale: layers.backing_scale, occlusion_visible: layers.occlusion_visible, w: layers.frame_w, h: layers.frame_h },
     layers: layers.census,
     dom,
-    processes: procs,
-    footprint_multi: { ok: multi.ok, total_dirty: total ? size(total[1].replace(/\s+/g, "")) : null, per_process: [...multi.stdout.matchAll(dedup)].length }
+    processes: procs
   };
   const prevPids = samples.at(-1)?.pids;
   rec.pids = pids;
