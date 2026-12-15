@@ -589,3 +589,165 @@ test("stopped_partial trace fails closed in analyzeMemoryTrace and is rejected b
     /incomplete|partial|missing/i
   );
 });
+
+test("CLI --list prints deterministic_steps for every workload and matches documented and emitted QA tokens", () => {
+  const listOut = execFileSync(process.execPath, [cliPath, "--list"], { encoding: "utf8" });
+
+  // Every workload's deterministic_steps must appear in --list output
+  for (const w of listWorkloads()) {
+    assert.ok(listOut.includes(w.id), `--list missing workload ${w.id}`);
+    for (const step of w.deterministic_steps) {
+      assert.ok(listOut.includes(step), `--list missing deterministic step "${step}" for workload ${w.id}`);
+    }
+  }
+
+  // Parse "Closed QA tokens:" section from --list
+  const tokenSectionMatch = listOut.match(/Closed QA tokens:\n([\s\S]*)$/);
+  assert.ok(tokenSectionMatch, "--list must print a Closed QA tokens section");
+  const listTokens = tokenSectionMatch[1]
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("macos_memory_"));
+
+  // Parse documented token list from docs/qa/macos-memory-regression.md
+  const regressionDoc = readFileSync(join(repoRoot, "docs/qa/macos-memory-regression.md"), "utf8");
+  const docSectionMatch = regressionDoc.match(/## Closed QA evidence tokens\n([\s\S]*?)(?:\n## |$)/);
+  assert.ok(docSectionMatch, "docs/qa/macos-memory-regression.md must contain Closed QA evidence tokens section");
+  const docTokens = [];
+  for (const line of docSectionMatch[1].split("\n")) {
+    const m = line.match(/^\s*-\s+`(macos_memory_[^`]+)`/);
+    if (m) docTokens.push(m[1]);
+  }
+
+  assert.deepEqual(
+    listTokens,
+    docTokens,
+    "--list Closed QA tokens must match docs/qa/macos-memory-regression.md exactly"
+  );
+
+  // Every token key emitted across --analyze, --verify-synthetic, and --calibrate must be listed
+  const listTokenKeys = new Set(listTokens.map((t) => t.split("=")[0]));
+  const emittedKeys = new Set();
+  const collectKeys = (text) => {
+    for (const line of text.split("\n")) {
+      const m = line.trim().match(/^(macos_memory_[a-z0-9_]+)=/);
+      if (m) emittedKeys.add(m[1]);
+    }
+  };
+
+  collectKeys(formatQaTokens(analyzeMemoryTrace(generateSyntheticTrace("plateau"))));
+  collectKeys(runSyntheticVerificationSuite().tokens);
+
+  const tempDir = mkdtempSync(join(tmpdir(), "koushi-mem-list-tokens-"));
+  try {
+    const runPaths = [0, 2, 4].map((offset, idx) => {
+      const p = join(tempDir, `run-${idx}.json`);
+      writeFileSync(p, JSON.stringify(generateSyntheticTrace("plateau", { seedOffsetMiB: offset })), "utf8");
+      return p;
+    });
+    const calibrateOut = execFileSync(process.execPath, [cliPath, "--calibrate", ...runPaths], {
+      encoding: "utf8"
+    });
+    collectKeys(calibrateOut);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+
+  for (const key of emittedKeys) {
+    assert.ok(listTokenKeys.has(key), `emitted token key ${key} missing from --list and docs`);
+  }
+  for (const requiredKey of [
+    "macos_memory_calibration_runs",
+    "macos_memory_calibration_ready",
+    "macos_memory_synthetic_cases",
+    "macos_memory_synthetic_verify"
+  ]) {
+    assert.ok(listTokenKeys.has(requiredKey), `expected ${requiredKey} in --list and docs`);
+  }
+
+  // docs/agents/qa-lanes.md must also mention every token key
+  const qaLanesDoc = readFileSync(join(repoRoot, "docs/agents/qa-lanes.md"), "utf8");
+  const lanesSectionMatch = qaLanesDoc.match(/## macOS desktop memory regression lane\n([\s\S]*)$/);
+  assert.ok(lanesSectionMatch, "docs/agents/qa-lanes.md must contain macOS memory regression section");
+  for (const key of listTokenKeys) {
+    assert.ok(
+      lanesSectionMatch[1].includes(`${key}=`),
+      `docs/agents/qa-lanes.md missing token ${key}`
+    );
+  }
+});
+
+test("smoke workload procedure honestly describes pure-idle observation with no synthetic pulse", () => {
+  const smoke = getWorkloadDefinition("smoke");
+  assert.equal(
+    smoke.deterministic_steps.some((step) => /pulse/i.test(step)),
+    false,
+    "smoke workload must not claim an unimplemented synthetic pulse step"
+  );
+  assert.ok(
+    smoke.deterministic_steps.some((step) => /pure_idle/i.test(step)),
+    "smoke workload must explicitly describe pure-idle observation"
+  );
+});
+
+test("gate mode fails closed on missing ready_for_gating, mixed-workload calibration, and workload mismatch", () => {
+  const plateauSmoke = analyzeMemoryTrace(generateSyntheticTrace("plateau", { workload: "smoke" }));
+  const plateauIdle = analyzeMemoryTrace(generateSyntheticTrace("plateau", { workload: "idle" }));
+
+  // (a) Missing or non-boolean-true ready_for_gating must be rejected in gate mode
+  const calibratedSmoke = calibrateThresholdsFromRuns([
+    generateSyntheticTrace("plateau", { workload: "smoke", seedOffsetMiB: 0 }),
+    generateSyntheticTrace("plateau", { workload: "smoke", seedOffsetMiB: 2 }),
+    generateSyntheticTrace("plateau", { workload: "smoke", seedOffsetMiB: 4 })
+  ]);
+
+  const missingReady = { ...calibratedSmoke };
+  delete missingReady.ready_for_gating;
+  assert.throws(
+    () => evaluateThresholds(plateauSmoke, missingReady, { mode: "gate" }),
+    /ready_for_gating/i
+  );
+
+  const nullReady = { ...calibratedSmoke, ready_for_gating: null };
+  assert.throws(
+    () => evaluateThresholds(plateauSmoke, nullReady, { mode: "gate" }),
+    /ready_for_gating/i
+  );
+
+  const stringReady = { ...calibratedSmoke, ready_for_gating: "true" };
+  assert.throws(
+    () => evaluateThresholds(plateauSmoke, stringReady, { mode: "gate" }),
+    /ready_for_gating/i
+  );
+
+  // (b) Calibration must refuse mixed-workload trace sets
+  assert.throws(
+    () =>
+      calibrateThresholdsFromRuns([
+        generateSyntheticTrace("plateau", { workload: "smoke", seedOffsetMiB: 0 }),
+        generateSyntheticTrace("plateau", { workload: "smoke", seedOffsetMiB: 2 }),
+        generateSyntheticTrace("plateau", { workload: "idle", seedOffsetMiB: 4 })
+      ]),
+    /single workload|mixed/i
+  );
+
+  // (b) Gate mode must reject an analyzed workload not listed in profile.workloads
+  assert.throws(
+    () => evaluateThresholds(plateauIdle, calibratedSmoke, { mode: "gate" }),
+    /workload/i
+  );
+
+  // Gate mode must also fail closed when profile.workloads is missing or empty
+  const missingWorkloads = { ...calibratedSmoke };
+  delete missingWorkloads.workloads;
+  assert.throws(
+    () => evaluateThresholds(plateauSmoke, missingWorkloads, { mode: "gate" }),
+    /workload/i
+  );
+
+  const emptyWorkloads = { ...calibratedSmoke, workloads: [] };
+  assert.throws(
+    () => evaluateThresholds(plateauSmoke, emptyWorkloads, { mode: "gate" }),
+    /workload/i
+  );
+});

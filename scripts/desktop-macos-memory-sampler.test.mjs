@@ -32,6 +32,7 @@ import {
   assertSafeMarkdownTarget,
   discoverProcessesOnMac,
   parseCliArgs,
+  readRepoMetadata,
   runSamplingLoop,
   writeRunMarkdownArtifact
 } from "./desktop-macos-memory-sampler.mjs";
@@ -1536,4 +1537,50 @@ test("NON-BLOCKING 1 & 2: footprint raw_sum uses footprint -j snapshot and non-z
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("readRepoMetadata passes safe.directory to git and falls back to env SHA or unknown", () => {
+  // 1. Passes -c safe.directory=<dir> so root/sudo inside runner-owned checkout resolves git_sha
+  let seenArgs = null;
+  const fromGit = readRepoMetadata({
+    repoRoot: "/tmp/synthetic-checkout",
+    env: {},
+    execGit: (args) => {
+      seenArgs = args;
+      return "abcdef123456\n";
+    }
+  });
+  assert.ok(Array.isArray(seenArgs), "readRepoMetadata must call execGit");
+  assert.equal(seenArgs[0], "-c");
+  assert.match(seenArgs[1], /^safe\.directory=/);
+  assert.equal(fromGit.gitSha, "abcdef123456");
+
+  // 2. When git fails (e.g. dubious ownership / missing git), falls back to GITHUB_SHA / KOUSHI_GIT_SHA
+  const fromGithubEnv = readRepoMetadata({
+    repoRoot: "/tmp/synthetic-checkout",
+    env: { GITHUB_SHA: "0123456789abcdef0123456789abcdef01234567" },
+    execGit: () => {
+      throw new Error("fatal: detected dubious ownership");
+    }
+  });
+  assert.equal(fromGithubEnv.gitSha, "0123456789ab");
+
+  const fromKoushiEnv = readRepoMetadata({
+    repoRoot: "/tmp/synthetic-checkout",
+    env: { KOUSHI_GIT_SHA: "fedcba9876543210" },
+    execGit: () => {
+      throw new Error("git unavailable");
+    }
+  });
+  assert.equal(fromKoushiEnv.gitSha, "fedcba987654");
+
+  // 3. When git fails and env has no valid hex sha, falls back cleanly to "unknown"
+  const fallbackUnknown = readRepoMetadata({
+    repoRoot: "/tmp/synthetic-checkout",
+    env: { GITHUB_SHA: "not-a-sha" },
+    execGit: () => {
+      throw new Error("git unavailable");
+    }
+  });
+  assert.equal(fallbackUnknown.gitSha, "unknown");
 });
