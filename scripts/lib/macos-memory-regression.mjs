@@ -29,20 +29,110 @@ export const REQUIRED_CHECKPOINTS = Object.freeze([
   "idle_5m"
 ]);
 
-export const CLOSED_QA_TOKENS = Object.freeze([
-  "macos_memory_workload=<id>",
-  "macos_memory_mode=<observe|gate|calibrate|synthetic_verify>",
-  "macos_memory_checkpoints=<ok|incomplete>",
-  "macos_memory_trend=<plateau|sustained_growth|missing_data>",
-  "macos_memory_annotations=cache_clears:<n>,process_restarts:<n>",
-  "macos_memory_privacy=ok",
-  "macos_memory_cleanup=<ok|fail>",
-  "macos_memory_regression=<ok|fail|observe_only>",
-  "macos_memory_calibration_runs=<n>",
-  "macos_memory_calibration_ready=<ok|noisy>",
-  "macos_memory_synthetic_cases=<passed>/<total>",
-  "macos_memory_synthetic_verify=<ok|fail>"
+export const CLOSED_QA_TOKEN_SPECS = Object.freeze([
+  Object.freeze({
+    key: "macos_memory_workload",
+    valueSpec: "<id>",
+    pattern: /^[a-z0-9_-]+$/i
+  }),
+  Object.freeze({
+    key: "macos_memory_mode",
+    valueSpec: "<observe|gate|calibrate|synthetic_verify>",
+    allowedValues: Object.freeze(["observe", "gate", "calibrate", "synthetic_verify"])
+  }),
+  Object.freeze({
+    key: "macos_memory_checkpoints",
+    valueSpec: "<ok|incomplete>",
+    allowedValues: Object.freeze(["ok", "incomplete"])
+  }),
+  Object.freeze({
+    key: "macos_memory_trend",
+    valueSpec: "<plateau|sustained_growth|missing_data>",
+    allowedValues: Object.freeze(["plateau", "sustained_growth", "missing_data"])
+  }),
+  Object.freeze({
+    key: "macos_memory_annotations",
+    valueSpec: "cache_clears:<n>,process_restarts:<n>",
+    pattern: /^cache_clears:\d+,process_restarts:\d+$/
+  }),
+  Object.freeze({
+    key: "macos_memory_privacy",
+    valueSpec: "ok",
+    allowedValues: Object.freeze(["ok"])
+  }),
+  Object.freeze({
+    key: "macos_memory_cleanup",
+    valueSpec: "<ok|fail>",
+    allowedValues: Object.freeze(["ok", "fail"])
+  }),
+  Object.freeze({
+    key: "macos_memory_regression",
+    valueSpec: "<ok|fail|observe_only>",
+    allowedValues: Object.freeze(["ok", "fail", "observe_only"])
+  }),
+  Object.freeze({
+    key: "macos_memory_calibration_runs",
+    valueSpec: "<n>",
+    pattern: /^\d+$/
+  }),
+  Object.freeze({
+    key: "macos_memory_calibration_ready",
+    valueSpec: "<ok|noisy>",
+    allowedValues: Object.freeze(["ok", "noisy"])
+  }),
+  Object.freeze({
+    key: "macos_memory_synthetic_cases",
+    valueSpec: "<passed>/<total>",
+    pattern: /^\d+\/\d+$/
+  }),
+  Object.freeze({
+    key: "macos_memory_synthetic_verify",
+    valueSpec: "<ok|fail>",
+    allowedValues: Object.freeze(["ok", "fail"])
+  })
 ]);
+
+export const CLOSED_QA_TOKENS = Object.freeze(
+  CLOSED_QA_TOKEN_SPECS.map((spec) => `${spec.key}=${spec.valueSpec}`)
+);
+
+const CLOSED_QA_TOKEN_SPEC_BY_KEY = new Map(
+  CLOSED_QA_TOKEN_SPECS.map((spec) => [spec.key, spec])
+);
+
+export function assertValidQaTokens(tokenText) {
+  const lines = String(tokenText ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length === 0) {
+    throw new Error("QA token output must not be empty.");
+  }
+  for (const line of lines) {
+    const eqIdx = line.indexOf("=");
+    if (eqIdx <= 0) {
+      throw new Error(`Malformed QA token line: "${line}"`);
+    }
+    const key = line.slice(0, eqIdx);
+    const value = line.slice(eqIdx + 1);
+    const spec = CLOSED_QA_TOKEN_SPEC_BY_KEY.get(key);
+    if (!spec) {
+      throw new Error(`Unknown QA token key "${key}" in "${line}"`);
+    }
+    if (spec.allowedValues) {
+      if (!spec.allowedValues.includes(value)) {
+        throw new Error(
+          `QA token "${key}" emitted disallowed value "${value}" (expected ${spec.valueSpec}).`
+        );
+      }
+    } else if (spec.pattern && !spec.pattern.test(value)) {
+      throw new Error(
+        `QA token "${key}" emitted value "${value}" that does not match ${spec.valueSpec}.`
+      );
+    }
+  }
+  return tokenText;
+}
 
 export const IDLE_CHECKPOINT_OFFSETS_SECONDS = Object.freeze([
   { name: "idle_10s", offset_s: 10 },
@@ -856,39 +946,53 @@ export function evaluateThresholds(analysis, thresholdProfile = null, options = 
     ? thresholdProfile.workloads.filter((w) => typeof w === "string" && w.length > 0)
     : [];
 
-  if (!allowUncalibrated) {
-    if (thresholdProfile.calibrated !== true) {
-      throw new Error(
-        "Refusing to gate on an uncalibrated threshold profile. Calibrate across repeated runs first (--calibrate) or pass --allow-uncalibrated for synthetic testing."
-      );
-    }
-    if (thresholdProfile.ready_for_gating !== true) {
-      throw new Error(
-        `Refusing to gate on a calibration profile without ready_for_gating=true (got ${String(thresholdProfile.ready_for_gating)}).`
-      );
-    }
-    if (profileWorkloads.length === 0) {
-      throw new Error(
-        "Refusing to gate on a calibration profile with no recorded workloads."
-      );
-    }
-  }
-  if (
-    (!allowUncalibrated || thresholdProfile.workloads !== undefined) &&
-    !profileWorkloads.includes(analysis.workload)
-  ) {
+  if (!allowUncalibrated && thresholdProfile.calibrated !== true) {
     throw new Error(
-      `Refusing to gate workload "${analysis.workload}" against threshold profile calibrated for [${profileWorkloads.join(", ") || "none"}].`
+      "Refusing to gate on an uncalibrated threshold profile. Calibrate across repeated runs first (--calibrate) or pass --allow-uncalibrated for synthetic testing."
+    );
+  }
+  if (thresholdProfile.ready_for_gating !== true) {
+    throw new Error(
+      `Refusing to gate on a calibration profile without ready_for_gating=true (got ${String(thresholdProfile.ready_for_gating)}).`
+    );
+  }
+  if (profileWorkloads.length === 0) {
+    throw new Error(
+      "Refusing to gate on a calibration profile with no recorded workloads."
+    );
+  }
+  if (!profileWorkloads.includes(analysis.workload)) {
+    throw new Error(
+      `Refusing to gate workload "${analysis.workload}" against threshold profile calibrated for [${profileWorkloads.join(", ")}].`
     );
   }
 
-  const limits = thresholdProfile.thresholds ?? {};
+  const limits =
+    thresholdProfile.thresholds &&
+    typeof thresholdProfile.thresholds === "object" &&
+    !Array.isArray(thresholdProfile.thresholds)
+      ? thresholdProfile.thresholds
+      : null;
+  if (!limits) {
+    throw new Error(
+      "Refusing to gate on a threshold profile without a thresholds object."
+    );
+  }
   const ceilingChecks = [
     ["native_footprint_mib", steadyCkpt.native_footprint_bytes],
     ["webcontent_footprint_mib", steadyCkpt.webcontent_footprint_bytes],
     ["gpu_and_networking_footprint_mib", steadyCkpt.gpu_and_networking_footprint_bytes],
     ["overall_footprint_iosurface_once_mib", steadyCkpt.overall_footprint_bytes]
   ];
+  const hasFiniteCeiling = ceilingChecks.some(([key]) => {
+    const val = finiteOrNull(limits[key]);
+    return val !== null && val > 0;
+  });
+  if (!hasFiniteCeiling) {
+    throw new Error(
+      "Refusing to gate on a threshold profile with no finite positive footprint ceiling."
+    );
+  }
   for (const [key, observedBytes] of ceilingChecks) {
     const limitMiB = finiteOrNull(limits[key]);
     if (limitMiB === null) continue;
@@ -1223,16 +1327,18 @@ export function formatQaTokens(analysis) {
   const regressionToken =
     verdict === "pass" ? "ok" : verdict === "observe_only" ? "observe_only" : "fail";
 
-  return [
-    `macos_memory_workload=${analysis.workload}`,
-    `macos_memory_mode=${mode}`,
-    `macos_memory_checkpoints=${checkpointsToken}`,
-    `macos_memory_trend=${trendToken}`,
-    `macos_memory_annotations=cache_clears:${cacheClears},process_restarts:${restarts}`,
-    "macos_memory_privacy=ok",
-    `macos_memory_cleanup=${cleanupToken}`,
-    `macos_memory_regression=${regressionToken}`
-  ].join("\n");
+  return assertValidQaTokens(
+    [
+      `macos_memory_workload=${analysis.workload}`,
+      `macos_memory_mode=${mode}`,
+      `macos_memory_checkpoints=${checkpointsToken}`,
+      `macos_memory_trend=${trendToken}`,
+      `macos_memory_annotations=cache_clears:${cacheClears},process_restarts:${restarts}`,
+      "macos_memory_privacy=ok",
+      `macos_memory_cleanup=${cleanupToken}`,
+      `macos_memory_regression=${regressionToken}`
+    ].join("\n")
+  );
 }
 
 function makeSyntheticTick({
@@ -1748,12 +1854,14 @@ export function runSyntheticVerificationSuite() {
     ok,
     mode: "synthetic_verify",
     cases,
-    tokens: [
-      "macos_memory_mode=synthetic_verify",
-      `macos_memory_synthetic_cases=${cases.filter((c) => c.passed).length}/${cases.length}`,
-      "macos_memory_privacy=ok",
-      `macos_memory_synthetic_verify=${ok ? "ok" : "fail"}`
-    ].join("\n")
+    tokens: assertValidQaTokens(
+      [
+        "macos_memory_mode=synthetic_verify",
+        `macos_memory_synthetic_cases=${cases.filter((c) => c.passed).length}/${cases.length}`,
+        "macos_memory_privacy=ok",
+        `macos_memory_synthetic_verify=${ok ? "ok" : "fail"}`
+      ].join("\n")
+    )
   };
   assertPrivateDataFree(suite);
   return suite;

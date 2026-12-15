@@ -724,6 +724,9 @@ test("CLI --list prints deterministic_steps for every workload and matches docum
   collectAndValidateTokens(
     formatQaTokens(analyzeMemoryTrace(generateSyntheticTrace("missing_data_checkpoints")))
   );
+  collectAndValidateTokens(
+    formatQaTokens(analyzeMemoryTrace(generateSyntheticTrace("missing_data_partial")))
+  );
   collectAndValidateTokens(runSyntheticVerificationSuite().tokens);
 
   const tempDir = mkdtempSync(join(tmpdir(), "koushi-mem-list-tokens-"));

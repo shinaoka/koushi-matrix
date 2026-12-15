@@ -379,7 +379,9 @@ export function readRepoMetadata(options = {}) {
     // fall back to workflow/caller env SHA below
   }
   if (gitSha === "unknown") {
-    const envSha = String(env?.KOUSHI_GIT_SHA ?? env?.GITHUB_SHA ?? "").trim();
+    const koushiSha = String(env?.KOUSHI_GIT_SHA ?? "").trim();
+    const githubSha = String(env?.GITHUB_SHA ?? "").trim();
+    const envSha = koushiSha || githubSha;
     if (GIT_SHA_RE.test(envSha)) {
       gitSha = envSha.slice(0, 12);
     }

@@ -32,6 +32,7 @@ import {
   REGRESSION_SCHEMA_VERSION,
   REQUIRED_CHECKPOINTS,
   analyzeMemoryTrace,
+  assertValidQaTokens,
   calibrateThresholdsFromRuns,
   formatCalibrationMarkdown,
   formatRegressionMarkdown,
@@ -901,12 +902,14 @@ async function main() {
         console.log(JSON.stringify(profile, null, 2));
       } else {
         console.log(
-          [
-            "macos_memory_mode=calibrate",
-            `macos_memory_calibration_runs=${profile.run_count}`,
-            `macos_memory_calibration_ready=${profile.ready_for_gating ? "ok" : "noisy"}`,
-            "macos_memory_privacy=ok"
-          ].join("\n")
+          assertValidQaTokens(
+            [
+              "macos_memory_mode=calibrate",
+              `macos_memory_calibration_runs=${profile.run_count}`,
+              `macos_memory_calibration_ready=${profile.ready_for_gating ? "ok" : "noisy"}`,
+              "macos_memory_privacy=ok"
+            ].join("\n")
+          )
         );
       }
       process.exit(0);
