@@ -223,6 +223,83 @@ test("parseFootprintJson extracts multi-PID deduplicated footprint and per-PID p
   assert.equal(p4101.dirty_bytes, 300 * MIB);
 });
 
+test("parseVmmapSummary counts macOS 26 owned-but-unmapped WebContent graphics as graphics (#2504)", () => {
+  // Shape of `vmmap --summary` for com.apple.WebKit.WebContent on macOS 26.7
+  // (VOLATILE / NONVOL / EMPTY columns; layer backing stores are owned by
+  // WebContent but mapped only by the GPU process).
+  const sample = `
+Physical footprint:         52.9M
+Physical footprint (peak):  70.6M
+
+                                VIRTUAL RESIDENT    DIRTY  SWAPPED VOLATILE   NONVOL    EMPTY   REGION 
+REGION TYPE                        SIZE     SIZE     SIZE     SIZE     SIZE     SIZE     SIZE    COUNT (non-coalesced) 
+===========                     ======= ========    =====  ======= ========   ======    =====  ======= 
+JS JIT generated code            512.0M     208K     208K       0K       0K       0K       0K        3 
+MALLOC_SMALL                      9840K    2384K    1264K       0K       0K       0K       0K      235         see MALLOC ZONE table below
+WebKit Malloc                     96.0M    6032K    4480K       0K       0K       0K       0K        3 
+owned unmapped (graphics)         59.4M    59.4M    43.0M       0K       0K       0K       0K       22 
+===========                     ======= ========    =====  ======= ========   ======    =====  ======= 
+TOTAL                             70.8G   829.2M    52.9M       0K       0K     128K       0K     3923 
+`;
+  const parsed = parseVmmapSummary(sample);
+  assert.equal(parsed.status, "available");
+  assert.equal(parsed.iosurface_bytes, 0);
+  assert.equal(parsed.other_graphics_bytes, 43 * MIB);
+  assert.equal(parsed.graphics_total_bytes, 43 * MIB);
+  assert.equal(parsed.non_graphics_footprint_bytes, Math.round(52.9 * MIB) - 43 * MIB);
+});
+
+test("parseVmmapSummary counts macOS 26 SWAPPED-only owned-unmapped graphics as graphics (#2504)", () => {
+  // Real macOS 26 capture shape where WebContent's owned unmapped (graphics)
+  // row has DIRTY 0K and the entire charge in SWAPPED (compressed).
+  const sample = `
+Physical footprint:         42.6M
+Physical footprint (peak):  70.6M
+
+                                VIRTUAL RESIDENT    DIRTY  SWAPPED VOLATILE   NONVOL    EMPTY   REGION 
+REGION TYPE                        SIZE     SIZE     SIZE     SIZE     SIZE     SIZE     SIZE    COUNT (non-coalesced) 
+===========                     ======= ========    =====  ======= ========   ======    =====  ======= 
+JS JIT generated code            512.0M     208K     208K       0K       0K       0K       0K        3 
+MALLOC_SMALL                      9840K    2384K    1264K       0K       0K       0K       0K      235         see MALLOC ZONE table below
+WebKit Malloc                     96.0M    6032K    4480K       0K       0K       0K       0K        3 
+owned unmapped (graphics)         59.4M       0K       0K    29.6M       0K       0K       0K       22 
+===========                     ======= ========    =====  ======= ========   ======    =====  ======= 
+TOTAL                             70.8G   770.0M    13.0M    29.6M       0K     128K       0K     3923 
+`;
+  const parsed = parseVmmapSummary(sample);
+  const expectedGraphics = Math.round(29.6 * MIB);
+  assert.equal(parsed.status, "available");
+  assert.equal(parsed.iosurface_bytes, 0);
+  assert.equal(parsed.other_graphics_bytes, expectedGraphics);
+  assert.equal(parsed.graphics_total_bytes, expectedGraphics);
+  assert.equal(parsed.non_graphics_footprint_bytes, Math.round(42.6 * MIB) - expectedGraphics);
+});
+
+test("parseFootprintJson counts the owned unmapped graphics category as graphics (#2504)", () => {
+  const jsonText = JSON.stringify({
+    processes: [
+      {
+        pid: 4201,
+        footprint: 55 * MIB,
+        categories: {
+          "Owned physical footprint (unmapped) (graphics)": {
+            dirty: 43 * MIB,
+            swapped: 0,
+            clean: 0,
+            reclaimable: 16 * MIB,
+            regions: 22
+          },
+          "WebKit malloc": { dirty: 5 * MIB, swapped: 0 }
+        }
+      }
+    ]
+  });
+  const p = parseFootprintJson(jsonText, [4201]).processes_by_pid.get(4201);
+  assert.equal(p.iosurface_bytes, 0);
+  assert.equal(p.other_graphics_bytes, 43 * MIB);
+  assert.equal(p.graphics_total_bytes, 43 * MIB);
+});
+
 test("attributeAppProcesses links launchd-parented WebKit helpers via procinfo and skips unattributed Safari helpers", () => {
   const psOutput = `
   4100     1 /Applications/Koushi.app/Contents/MacOS/koushi-desktop
