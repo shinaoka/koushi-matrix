@@ -26,10 +26,17 @@ always hold, because two classes of entry are exempt:
   younger than `MEDIA_DOWNLOAD_CACHE_MIN_RESIDENCY` (`300 s`). A `source_ref`
   handed to the renderer has to keep resolving while the row, a player or a
   `Save` dialog holds it — holding the session `Arc` does not pin the file — so
-  the pass never unlinks a fresh entry. A burst of downloads therefore leaves the
-  directory above budget for at most one residency window, and the pass reports
-  `entries_protected` and the over-budget `bytes_after` instead of claiming the
-  budget was met.
+  the pass never unlinks a fresh entry. A burst of downloads can therefore leave
+  the directory above budget, and the pass reports `entries_protected` and the
+  over-budget `bytes_after` instead of claiming the budget was met. Expiry of the
+  window (or release of a pin or lease) only makes a file **eligible**; nothing
+  is removed until a pass runs. A pass runs after every successful download
+  write, and — only while the cache root's last pass ended over budget — also on
+  a cache hit, at the earliest residency expiry (one deferred pass per root) and
+  when the last pin on an entry is released. A root that is within budget is
+  not rescanned by hits or idle time, and an over-budget root whose deferred
+  pass found every remaining entry pinned or leased stays over budget until one
+  of those holds ends or another write runs.
 - **Held entries**: any entry a consumer holds a `MediaCachePin` on. A download
   takes the pin *before* its cache-hit check and hands it out with the
   `source_ref`; the pass decides and removes each candidate under the pin
@@ -47,7 +54,10 @@ always hold, because two classes of entry are exempt:
   `hold_downloaded_media` *before* its destination dialog opens and releases it
   (`release_downloaded_media`) after the copy, on cancel and on failure, so the
   entry stays resolvable even if its row leaves the window while the dialog is
-  open. Leases are bounded: at most `MEDIA_CACHE_LEASE_MAX_COUNT` (`64`, the
+  open. The media viewer holds one for the file it shows
+  (`useDownloadedMediaHold`) until the source changes or the viewer closes, so
+  its player's range requests keep resolving after the row is gone; the inline
+  player reads the file once into a `blob:` URL and needs no hold afterwards. Leases are bounded: at most `MEDIA_CACHE_LEASE_MAX_COUNT` (`64`, the
   oldest is released first) and `MEDIA_CACHE_LEASE_MAX_AGE` (`30 min`) each.
 
 Every one of these protections ends, and each end re-runs the pass on a cache
@@ -114,6 +124,11 @@ back as a cache hit. Before this change nothing ever removed a file: the `#2506`
   well, whatever its age. When only protected entries are left, the pass reports the
   over-budget `bytes_after` and stops: the budget is a best-effort post-write
   target, not a hard ceiling.
+- **Commit and pass in one job:** the rename and the budget pass for the entry
+  it published run in one blocking job that owns the staging guard, so aborting
+  a download during its commit can neither race the guard's cleanup against the
+  rename nor publish an entry that skipped the pass
+  (`cancellation_at_publication_still_runs_the_budget_pass`).
 - **Staging:** the fetched buffer is moved into the blocking staging job, not
   cloned, so a cache miss holds one copy of the attachment. Each attempt stages
   into its own `<entry>.<pid>-<sequence>.part`,
@@ -175,11 +190,16 @@ avatars (tens of KiB) are untouched — the existing
 `avatar_download_survives_restart_and_offline_via_keyed_sdk_media_store` test
 still passes.
 
-A source the avatar path **rejects** — undecodable, or refused by the `256 KiB`
-avatar entry cap — has its store row **removed** (`Media::remove_media_content`):
-the SDK caches the fetched bytes before preparation runs, so without this the
-rejected row stayed in the persistent store and every retry was served the same
-bytes from it, bypassing the cap. `a_rejected_avatar_source_is_removed_from_the_sdk_media_store`
+**Ordering (review round 2).** The fetch no longer lets the SDK write the store
+before preparation: the store is read first (offline/restart), a network fetch
+uses `use_cache = false`, and the store is written only after the avatar cache
+accepted the prepared entry — with the source itself when it is within the cap,
+or the bounded thumbnail otherwise. A source that fails preparation, or a fetch
+cancelled before that final write, therefore leaves no row. A rejected row an
+older build already stored is **removed** (`Media::remove_media_content`) the
+first time it is read (`a_rejected_row_left_by_an_older_build_is_removed_on_read`);
+before, every retry was served the same rejected bytes from the store, bypassing
+the cap. `a_rejected_avatar_source_is_removed_from_the_sdk_media_store`
 (an oversized undecodable blob and a small corrupt PNG, two attempts each) fails
 without the removal.
 
@@ -293,10 +313,9 @@ Other tests run for this change:
    direct attachment while its `FetchedAttachment` lives), so a cache hit — even
    an aged one — is not evicted before the row or its inline player opens it.
    The desktop `Save` holds its own lease from before the dialog until the copy
-   is done. A player that keeps a ref after its row scrolled out of the resident
-   window (for example a detached viewer) has no lease of its own and is covered
-   by the `300 s` residency window; the end-to-end macOS playback/Save path under
-   eviction pressure is unverified here (needs a Mac). An
+   is done, and the media viewer holds one while it shows the file. The
+   end-to-end macOS playback/Save path under eviction pressure is unverified
+   here (needs a Mac). An
    open file survives unlink on macOS/Linux; on Windows the removal fails while
    the file is open. A later request is a cache miss and re-downloads. The
    end-to-end read under budget pressure on macOS or Windows is unverified here.

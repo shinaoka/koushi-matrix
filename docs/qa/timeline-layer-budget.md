@@ -2,6 +2,10 @@
 
 - **Issue:** [#2507](https://github.com/shinaoka/koushi-matrix/issues/2507) (Parent tracker: [#2503](https://github.com/shinaoka/koushi-matrix/issues/2503))
 - **Evidence used:** [#2504](macos-webkit-graphics-attribution.md) WebKit graphics attribution (macOS `WKWebView`, 3,000-row fixture), [#2506](macos-memory-regression.md) regression workloads.
+- **Status:** `#2507` stays **open**. This page does not establish its layer-area
+  criterion or its repeated room/width churn criterion; both are **not yet
+  measured** and **unverified on macOS** (§5). PR `#2521` lands only the headless
+  geometry checks below.
 - **What this page is:** the headless half of `#2507` — what the renderer's geometry hands to the compositor, measured as history grows, with the invariants that keep scrolling correct. The macOS numbers it is compared against come from `#2504` and are **not** reproduced on this worker (no Mac).
 
 ## 1. What `#2504` measured on macOS (baseline, not reproduced here)
@@ -135,7 +139,10 @@ These need a Mac worker and `#2504`'s harness (`scripts/desktop-macos-webkit-gra
 2. **Surviving surface charges after repeated width and room changes.** `#2504`
    measured one room change and one width change (`622.7 → 409.1 → 388.5 MiB`
    resident IOSurface, `563.2 → 353.1 → 340.9 MiB` reusable pool); the "repeated"
-   comparison the issue asks for was not run.
+   comparison the issue asks for was not run. **Churn criterion: not yet
+   measured, unverified on macOS** — no headless check in this repository stands
+   in for it (the §2/§3 tests are steady-state geometry), and `#2507` stays open
+   until a Mac run of the `#2504` harness records it.
 3. **Stale offscreen layers**: whether the `347.5 MiB` reusable purgeable pool and
    the `+23.5 MiB` non-purgeable dirty graphics decay after 5 minutes of idle or
    across the `#2479` 15-minute memory-cache clear.
