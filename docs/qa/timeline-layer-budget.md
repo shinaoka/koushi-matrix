@@ -37,7 +37,9 @@ Two facts follow from that table and drive the headless measurement below:
 `npx vitest run src/components/timeline/TimelineLayerBudget.test.ts` — 7 tests,
 `1280x820` viewport at `2x` (width `2,560 px`), rows at the frozen `72 px`
 estimate, one screen of overscan (`TIMELINE_VIRTUAL_OVERSCAN_SCREENS = 1`),
-window placed mid-history.
+window placed mid-history. The figures below are the fixture outputs that
+`TimelineLayerBudget.test.ts` asserts exactly (mounted rows, mounted span,
+mounted area, scroll extent); they are modelled geometry, not an OS report.
 
 | History rows | Mounted rows | Mounted span | Mounted area | Scroll extent | Scroll extent area |
 | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -52,8 +54,8 @@ Reading:
   `6,451,200 px²` at 147 rows and at 100,000 rows. (The model's 35 rows at the
   72 px estimate is the geometric bound; the real fixture measured 9–12 because
   its rows are taller than 72 px. Both are bounded by the viewport.)
-- **The scroll extent is the one term that grows**: ×20 from 3,000 to 30,000
-  rows, ×100 from 147 rows to 100,000 rows. That is the geometry WebKit tiles,
+- **The scroll extent is the one term that grows**: ×10 from 3,000 to 30,000
+  rows, ×680 from 147 rows to 100,000 rows. That is the geometry WebKit tiles,
   and it is why the `#2504` layer area is proportional to history.
 - The headless model is not calibrated to the OS report: it says
   `552,960,000 px²` for the 3,000-row fixture where `#2504` reports

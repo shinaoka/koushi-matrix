@@ -12,12 +12,27 @@ This page is the inventory `#2509` asks for: for each cache or temporary buffer,
 
 | Cache / buffer | Where | Byte cost | Peak capacity | Eviction rule | `Arc` owners |
 | --- | --- | ---: | ---: | --- | --- |
-| Managed media download cache (`media-downloads/`) | `crates/koushi-core/src/timeline/media_cache_budget.rs` | bytes on disk, one file per requested media selection | **512 MiB per account** (`MEDIA_DOWNLOAD_CACHE_BUDGET_BYTES`) | oldest-mtime files first, after each successful download; the entry just published is never evicted by its own pass | none: paths are opaque `source_ref` strings handed to the platform adapter, the file itself is the state |
-| SDK keyed media store (avatars) | `vendor/matrix-rust-sdk` via `crates/koushi-core/src/account/profile.rs` | encrypted SQLite row per cached media request | **1 MiB per avatar source** (`AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES`); no global eviction (upstream) | a fetched avatar source larger than the cap is removed from the store immediately after the fetch; smaller sources stay for offline/restart rendering | `Arc<MatrixClientSession>` in the account actor |
+| Managed media download cache (`media-downloads/`) | `crates/koushi-core/src/timeline/media_cache_budget.rs` | bytes on disk, one file per requested media selection | **512 MiB per account, best-effort post-write target** (`MEDIA_DOWNLOAD_CACHE_BUDGET_BYTES`) — not a peak or allocated-byte guarantee | oldest-mtime files first, after each successful download, over **directory metadata only** | none: paths are opaque `source_ref` strings handed to the platform adapter, the file itself is the state |
+| SDK keyed media store (avatars) | `vendor/matrix-rust-sdk` via `crates/koushi-core/src/account/profile.rs` | encrypted SQLite row per cached media request | **1 MiB per avatar source** (`AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES`); no global eviction (upstream) | a fetched avatar source larger than the cap is **replaced in place** by the bounded `120 px` WebP the account already retains; smaller sources stay as served, for offline/restart rendering | `Arc<MatrixClientSession>` in the account actor |
 | Account teardown | `crates/koushi-core/src/store.rs` (`delete_account_credentials`) | the whole account root, including `media-downloads/` | — | `remove_dir_all` of the account root on logout / account removal | none survives; `AccountCleanupIncomplete` reports a partial cleanup |
 | Core event broadcast ring | `crates/koushi-core/src/runtime.rs` (`EVENT_QUEUE_CAPACITY`) | one slot per capacity entry per account, `size_of::<CoreEvent>()` asserted against a static slot budget (`#1150`) | 16,384 slots; `4,736 KiB` measured at `idle_120s` in `#2505` §4 | ring overwrite; a lagging consumer gets an explicit lag event | `Arc<Runtime>` per account connection |
 | Diagnostic ring buffer | `crates/koushi-diagnostics` (`DiagnosticBuffer`) | fixed record capacity | `1.93 MiB` measured at `idle_120s` (`#2505` §4) | ring overwrite | runtime-owned |
 | View budget (resident projections) | `crates/koushi-core/src/view_budget.rs` | reserved bytes per resident view | `256 MiB` total, `64` scopes (`koushi_state::VIEW_SCOPE_CAPACITY`) | reservation fails closed: a view that cannot be reserved is not kept resident | `ViewBudget` clones share one `Arc<Mutex<Usage>>` |
+
+The media cache budget is a target the pass tries to reach, not a ceiling it can
+always hold, because two classes of entry are exempt:
+
+- **Protected entries**: the entry a download just published, and any entry
+  younger than `MEDIA_DOWNLOAD_CACHE_MIN_RESIDENCY` (`300 s`). A `source_ref`
+  handed to the renderer has to keep resolving while the row, a player or a
+  `Save` dialog holds it — holding the session `Arc` does not pin the file — so
+  the pass never unlinks a fresh entry. A burst of downloads therefore leaves the
+  directory above budget for at most one residency window, and the pass reports
+  `entries_protected` and the over-budget `bytes_after` instead of claiming the
+  budget was met.
+- **Staging files** (`*.part`): never budget entries, never budgeted bytes. Each
+  write attempt owns a unique staging name, and the pass only removes an orphan
+  older than `MEDIA_DOWNLOAD_STAGING_STALE_AFTER` (`3600 s`).
 
 ### 1.2 Room lifetime
 
@@ -63,14 +78,26 @@ back as a cache hit. Before this change nothing ever removed a file: the `#2506`
 - **Eviction rule:** after each successful write, scan the directory's metadata
   (no file content is read — the budget pass never allocates attachment bytes),
   and delete oldest-mtime entries until the directory fits. The file the pass
-  just published is never its own victim, so a single attachment larger than the
-  whole budget stays until newer media displaces it.
+  just published is never its own victim, and neither is any entry inside the
+  `300 s` residency window, so a single attachment larger than the whole budget
+  stays until newer media displaces it, and a `source_ref` that was just handed
+  out keeps resolving. When only protected entries are left, the pass reports the
+  over-budget `bytes_after` and stops: the budget is a best-effort post-write
+  target, not a hard ceiling.
+- **Staging:** each attempt stages into its own `<entry>.<pid>-<sequence>.part`
+  and publishes with a rename. Two attempts for one destination therefore never
+  share a file, an attempt that is cancelled removes its own staging file, and
+  the pass never evicts a staging file as a budget entry (an orphan older than
+  the staging window is collected).
 - **Concurrency:** budget passes are serialised by one process-wide mutex, so two
-  simultaneous downloads cannot both evict against a stale scan.
+  simultaneous downloads cannot both evict against a stale scan, and publications
+  are protected by the residency window rather than by the mutex.
 - **Observability:** every pass that evicts records one
   `core.media_download_cache action=evict` diagnostic event with
   `entries`, `bytes`, `entries_evicted`, `bytes_evicted`, `bytes_after`,
-  `budget_bytes`, `cache_hits`, `cache_misses`, `cache_hit_rate_percent`.
+  `budget_bytes`, `entries_protected`, `staging_removed`,
+  `min_residency_seconds`, `cache_hits`, `cache_misses`,
+  `cache_hit_rate_percent`.
   `koushi_core::timeline::media_download_cache_stats()` exposes the same counters,
   and the `qa_control` `audit_memory` acknowledgement now carries
   `media_download_cache_hits|misses|hit_rate_percent|evictions|evicted_bytes`.
@@ -82,7 +109,9 @@ or failed download left a partially written file there, and the cache-hit check
 accepts any non-empty file under that name — so a half-written attachment would
 be served as a hit for the rest of the account's life. Entries are now written to
 a sibling `.part` file and renamed into place (`write_cache_entry_atomically`);
-a `.part` file is never a cache hit and is removed when the write fails.
+a `.part` file is never a cache hit and is removed when the write fails or the
+task is cancelled after staging started. The staging name is unique per attempt,
+so two concurrent downloads of the same selection cannot truncate one another.
 
 ### 2.3 Fixed here: oversized avatar sources were pinned in the SDK media store
 
@@ -92,29 +121,37 @@ a restart. That store has no eviction. The rendered avatar is a `120 px` WebP
 (this module re-encodes before storing), but the *source* is whatever the server
 returned: a server that answers the `File` fallback with a multi-MiB original
 would pin that original for the lifetime of the account. A source larger than
-`AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES` (`1 MiB`) is now removed from the store
-right after the fetch (`remove_media_content`), while the bounded thumbnail is
-retained. Normal avatars (tens of KiB) keep their offline copy — the existing
+`AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES` (`1 MiB`) is now **replaced in the store**
+by the bounded `120 px` WebP this module already retains
+(`media_store().lock().add_media_content(..., IgnoreMediaRetentionPolicy::Yes)`),
+not deleted: deleting the only persistent copy would regress offline rendering
+after a restart or once the in-memory thumbnail cache is evicted. The avatar
+still renders offline; what is stored is bounded instead of server-sized. Normal
+avatars (tens of KiB) are untouched — the existing
 `avatar_download_survives_restart_and_offline_via_keyed_sdk_media_store` test
 still passes.
 
 ## 3. Headless evidence (this repository, Linux, no macOS)
 
-`cargo test -p koushi-core --lib media_cache_budget` — 12 tests:
+`cargo test -p koushi-core --lib media_cache_budget` — 16 tests:
 
 | Test | What it proves |
 | --- | --- |
 | `evicts_oldest_entries_until_the_byte_budget_fits` | exact byte accounting; oldest-first order |
+| `never_evicts_an_entry_inside_the_residency_window` | a young entry (or the publishing entry) is never evicted; the pass reports `entries_protected` and the over-budget `bytes_after` |
+| `staging_files_are_never_budget_entries_and_only_orphans_are_collected` | staging bytes are not budgeted; a live staging file is untouched; a staging orphan past the window is removed |
 | `a_cache_within_budget_is_left_untouched` | a pass under budget is a no-op |
 | `never_evicts_the_entry_the_download_just_wrote` | the publishing entry survives even when it is the oldest |
 | `an_entry_larger_than_the_whole_budget_survives_its_own_download` | one oversized attachment is not deleted by its own write |
 | `a_missing_cache_directory_is_a_no_op` | teardown / never-created directory does not error and is not recreated |
 | `bounds_a_large_directory_in_one_pass` | 400 entries / 1.6 GiB → 64 MiB in one pass |
 | `the_account_budget_bounds_freshly_written_entries` | the shipped `512 MiB` budget shrinks 640 MiB of entries |
-| `concurrent_downloads_share_one_budget_pass` | four concurrent passes leave one consistent directory |
+| `concurrent_publications_over_budget_only_evict_aged_entries` | four concurrent publish+evict workers over budget: every published entry survives complete, aged filler pays for the budget, no staging is left |
+| `overlapping_writers_to_one_destination_never_share_a_staging_file` | two attempts for one entry stage into different files and each publishes a complete payload |
 | `hit_rate_reports_percent_over_requests` | hit-rate accounting and its `None` before the first request |
-| `a_published_entry_is_written_through_a_part_file` | no `.part` survives a successful publish |
-| `a_failed_write_publishes_nothing` | a failed/cancelled write leaves neither an entry nor a temp file |
+| `a_published_entry_is_written_through_a_part_file` | no staging file survives a successful publish |
+| `a_failed_write_publishes_nothing` | a failed write leaves neither an entry nor a staging file |
+| `cancellation_after_staging_started_leaves_no_staging_file` | a cancelled attempt publishes nothing and removes the staging it had started |
 | `reports_byte_budget_evidence` | the measurement below |
 
 Measured on this worker (`cargo test … -- --nocapture`), 256 sparse entries of
@@ -141,10 +178,11 @@ Other tests run for this change:
 - `cargo test -p koushi-core --lib account::profile` — 32 tests, including
   `avatar_download_survives_restart_and_offline_via_keyed_sdk_media_store`
   (normal source: fetched once, then served from the store),
-  `oversized_avatar_sources_are_released_from_the_sdk_media_store` (a `1.4 MiB`
-  BMP source: two display fetches, `expect(2)` on the media mock — the second is
-  served from the network, not from the store; verified to fail when the release
-  call is removed), and
+  `an_oversized_avatar_source_is_stored_bounded_and_still_renders_offline` (a
+  `1.4 MiB` BMP source: the store row is re-read and asserted to be within the
+  `1 MiB` cap, then a restarted session with `expect(1)` on the media mock renders
+  the avatar with no second network request — verified to fail when the
+  replacement is skipped), and
   `the_avatar_store_persist_cap_is_one_mebibyte_and_excludes_only_larger_sources`
   (the cap boundary).
 
@@ -179,3 +217,12 @@ Other tests run for this change:
    displaces it. That is deliberate (evicting a file the user just asked to open
    would break the download), and the `koushi-media://` protocol already refuses
    whole-file reads above `128 MiB`.
+6. **A `source_ref` held longer than the residency window.** The `300 s` window
+   covers handing a `source_ref` to the renderer and recent use, but a playback
+   or `Save` that keeps reading one entry for longer than that can still lose it
+   when newer media needs the bytes, because nothing in core knows when the
+   platform adapter is done with a file. The next request for that selection is a
+   cache miss and re-downloads it (`download_media_for`), so this is a
+   re-download, not a broken row — but the in-flight read itself is unverified
+   here: it needs a macOS or Windows run with a >5 min playback under budget
+   pressure.

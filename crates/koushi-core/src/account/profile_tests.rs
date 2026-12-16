@@ -1625,9 +1625,7 @@ async fn an_oversized_avatar_source_is_stored_bounded_and_still_renders_offline(
         .client()
         .media()
         .get_cached_media_content(&matrix_sdk::media::MediaRequestParameters {
-            source: matrix_sdk::ruma::events::room::MediaSource::Plain(
-                mxc_uri.try_into().expect("mxc uri"),
-            ),
+            source: matrix_sdk::ruma::events::room::MediaSource::Plain(mxc_uri.into()),
             format: matrix_sdk::media::MediaFormat::File,
         })
         .await

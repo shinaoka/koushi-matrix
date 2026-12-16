@@ -235,11 +235,9 @@ impl StagedCacheEntry {
             destination: destination.to_path_buf(),
             published: false,
         };
-        if let Err(error) = tokio::fs::write(&entry.staging, bytes).await {
-            // The guard's `Drop` removes whatever part of the staging file the
-            // write created.
-            return Err(error);
-        }
+        // On failure the guard's `Drop` removes whatever part of the staging
+        // file the write created.
+        tokio::fs::write(&entry.staging, bytes).await?;
         Ok(entry)
     }
 

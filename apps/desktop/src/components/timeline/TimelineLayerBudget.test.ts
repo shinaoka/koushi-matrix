@@ -117,7 +117,13 @@ describe("timeline layer budget (#2507)", () => {
       return window;
     });
 
+    // The exact figures this file prints (and that
+    // `docs/qa/timeline-layer-budget.md` §2 tabulates) are the fixture outputs;
+    // the bounds below are what the code guarantees beyond them.
     for (const window of windows) {
+      expect(window.mountedRows).toBe(35);
+      expect(window.mountedSpanPx).toBe(2_520);
+      expect(window.mountedAreaPx2).toBe(6_451_200);
       // #2504 measured 9–12 mounted rows on the real 3,000-row fixture.
       expect(window.mountedRows).toBeLessThanOrEqual(40);
       // A screen of overscan each side plus the viewport: three screens of
@@ -142,7 +148,7 @@ describe("timeline layer budget (#2507)", () => {
     expect(windows[3]!.scrollAreaPx2 / windows[0]!.scrollAreaPx2).toBeCloseTo(100_000 / 147, 6);
   });
 
-  it("trades one variable: an extra overscan screen doubles the mounted area", () => {
+  it("trades one variable: an extra overscan screen adds 66% more mounted area", () => {
     const historyRows = rows(3_000);
     const scrollTop = 36_000;
     const oneScreen = mountedWindow(historyRows, scrollTop, { overscanScreens: 1 });
@@ -151,11 +157,14 @@ describe("timeline layer budget (#2507)", () => {
     report("overscan_2", twoScreens);
 
     expect(TIMELINE_VIRTUAL_OVERSCAN_SCREENS).toBe(1);
+    // Exact fixture outputs for both arms of the comparison.
+    expect([oneScreen.mountedRows, oneScreen.mountedSpanPx]).toEqual([35, 2_520]);
+    expect([twoScreens.mountedRows, twoScreens.mountedSpanPx]).toEqual([58, 4_176]);
     expect(twoScreens.mountedRows).toBeGreaterThan(oneScreen.mountedRows);
     // #1890 measured the reason one screen is enough: with one screen of
     // overscan no frame showed a non-empty spacer while the scroll frame
     // committed its window synchronously (16 such frames without it). Two
-    // screens buy no coverage and mount ~2x the rows, so the layer area that
+    // screens buy no coverage and mount 66% more rows, so the layer area that
     // follows the mounted window grows with it.
     expect(twoScreens.mountedSpanPx).toBeGreaterThan(oneScreen.mountedSpanPx * 1.5);
     // The overscan variable is the only difference: history and extent match.
