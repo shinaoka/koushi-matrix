@@ -160,6 +160,9 @@ pub struct MatrixRoomLatestEventSummary {
     pub sender_label: Option<String>,
     pub sender_avatar_mxc_uri: Option<String>,
     pub preview: Option<String>,
+    /// HTML of the message the preview was read from, so Core can hide its
+    /// spoiler spans (#2515). `None` for anything that is not an HTML message.
+    pub formatted_body: Option<String>,
     pub formatted_mentions: Option<MatrixFormattedMentions>,
     /// #1427: the decrypted body when the latest event is a plain text message this
     /// device can read, and `None` for anything else. The room-list `preview` above is
@@ -200,6 +203,10 @@ impl fmt::Debug for MatrixRoomLatestEventSummary {
                 &self.sender_avatar_mxc_uri.as_ref().map(|_| "MxcUri(..)"),
             )
             .field("preview", &self.preview.as_ref().map(|_| "Preview(..)"))
+            .field(
+                "formatted_body",
+                &self.formatted_body.as_ref().map(|_| "FormattedBody(..)"),
+            )
             .field(
                 "message_text",
                 &self.message_text.as_ref().map(|_| "MessageText(..)"),
@@ -3302,6 +3309,12 @@ async fn matrix_room_latest_remote_event_projection(
                     .and_then(matrix_latest_event_preview)
             })
             .flatten(),
+        formatted_body: preview_content
+            .as_ref()
+            .filter(|_| !is_redacted)
+            .and_then(|content| content.as_message())
+            .and_then(|message| formatted_message_html(message.msgtype()))
+            .map(str::to_owned),
         formatted_mentions: replacement_mentions.or_else(|| {
             preview_content
                 .as_ref()
@@ -3421,6 +3434,7 @@ fn matrix_local_latest_event_projection(
         sender_label: sender_id,
         sender_avatar_mxc_uri: None,
         preview,
+        formatted_body: matrix_local_latest_event_formatted_body(&value.content),
         formatted_mentions,
         message_text: matrix_local_latest_event_message_text(&value.content),
         timestamp_ms,
@@ -3676,6 +3690,17 @@ fn matrix_local_latest_event_preview(
             MatrixFormattedMentions::from_message(&message.msgtype, message.mentions.as_ref()),
         ),
         _ => (None, None),
+    }
+}
+
+fn matrix_local_latest_event_formatted_body(
+    content: &matrix_sdk::store::SerializableEventContent,
+) -> Option<String> {
+    match content.deserialize() {
+        Ok(matrix_sdk::ruma::events::AnyMessageLikeEventContent::RoomMessage(message)) => {
+            formatted_message_html(&message.msgtype).map(str::to_owned)
+        }
+        _ => None,
     }
 }
 

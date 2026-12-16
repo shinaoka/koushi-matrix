@@ -133,6 +133,10 @@ impl fmt::Debug for MatrixResolvedMessage {
             .field("timestamp_ms", &self.timestamp_ms)
             .field("body", &self.body.as_ref().map(|_| "MessageBody(..)"))
             .field(
+                "formatted_body",
+                &self.formatted_body.as_ref().map(|_| "FormattedBody(..)"),
+            )
+            .field(
                 "attachment_filename",
                 &self
                     .attachment_filename

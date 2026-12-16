@@ -119,10 +119,16 @@ pub(super) fn normalize_rooms_with_previous(
                         sender_label: event.sender_label.clone(),
                         sender_avatar: avatar_from_mxc_uri(event.sender_avatar_mxc_uri.as_deref()),
                         preview: event.preview.as_deref().map(|body| {
-                            crate::timeline::message_preview_from_mention_facts(
-                                body,
-                                event.formatted_mentions.as_ref(),
-                            )
+                            event
+                                .formatted_body
+                                .as_deref()
+                                .and_then(crate::timeline::formatted_spoiler_preview)
+                                .unwrap_or_else(|| {
+                                    crate::timeline::message_preview_from_mention_facts(
+                                        body,
+                                        event.formatted_mentions.as_ref(),
+                                    )
+                                })
                         }),
                         // #1427: the delivery prefix source, in memory only. The
                         // room-list `preview` above is the sidebar's row and is
