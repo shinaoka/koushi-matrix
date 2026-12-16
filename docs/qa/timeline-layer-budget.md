@@ -2,11 +2,17 @@
 
 - **Issue:** [#2507](https://github.com/shinaoka/koushi-matrix/issues/2507) (Parent tracker: [#2503](https://github.com/shinaoka/koushi-matrix/issues/2503))
 - **Evidence used:** [#2504](macos-webkit-graphics-attribution.md) WebKit graphics attribution (macOS `WKWebView`, 3,000-row fixture), [#2506](macos-memory-regression.md) regression workloads.
-- **Status:** `#2507` stays **open**. This page does not establish its layer-area
-  criterion or its repeated room/width churn criterion; both are **not yet
-  measured** and **unverified on macOS** (§5). PR `#2521` lands only the headless
-  geometry checks below.
-- **What this page is:** the headless half of `#2507` — what the renderer's geometry hands to the compositor, measured as history grows, with the invariants that keep scrolling correct. The macOS numbers it is compared against come from `#2504` and are **not** reproduced on this worker (no Mac).
+- **Status:** `#2507` production code is unchanged after `#2521`: the follow-up
+  Playwright DOM-tier run below measured no renderer-side growth left to remove,
+  so no speculative CSS or layout change was landed. The macOS layer-area and
+  surviving IOSurface criteria remain **unverified / needs a Mac** (§5).
+- **Remainder:** `#2507` closes with this DOM-tier evidence, but its macOS
+  surface-charge churn item stays open in
+  [#2531](https://github.com/shinaoka/koushi-matrix/issues/2531): IOSurface
+  resident/reusable bytes across repeated width-and-room cycles, WebKit/Mac
+  frame pacing, and upstream evidence if WebKit owns the remaining growth. No
+  production change is landed here.
+- **What this page is:** the headless half of `#2507` — what the renderer's geometry hands to the compositor, measured as history grows and under repeated width/room churn, with the invariants that keep scrolling correct. The macOS numbers it is compared against come from `#2504` and are **not** reproduced on this worker (no Mac).
 
 ## 1. What `#2504` measured on macOS (baseline, not reproduced here)
 
@@ -47,9 +53,9 @@ mounted area, scroll extent); they are modelled geometry, not an OS report.
 
 These are steady-state, fixed-input checks: one scroll position per case, with
 no scrolling, prepends or focus jumps in sequence. They bound the mounted window
-for a given history length and overscan; they are not a layer budget under
-churn and say nothing about what the compositor retains while the window moves
-(unverified; needs a Mac and the `#2504` harness).
+for a given history length and overscan; §2.2 adds the DOM-tier churn check,
+while what the WebKit compositor retains while the window moves remains
+unverified (needs a Mac and the `#2504` harness).
 
 | History rows | Mounted rows | Mounted span | Mounted area | Scroll extent | Scroll extent area |
 | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -87,9 +93,57 @@ spacer (`16` such frames without it), so a second screen only adds mounted rows.
 `TIMELINE_VIRTUAL_OVERSCAN_SCREENS` stays at `1`, and the test now asserts the
 trade-off so a future change has to argue with the number.
 
+### 2.2 Playwright DOM tier: history growth and repeated width/room churn
+
+`npx playwright test e2e/timeline-layer-retention.spec.ts --project=chromium`
+(2 tests, Linux headless Chromium, 2026-12-16, `1280x800` viewport, real
+`TimelineView` harness, `DejaVu Sans` font family pinned via
+`e2e/fontconfig/fonts.conf`; the `24 px` line metric follows from it). Rows are
+`layoutBudgetItem`
+single-line fixtures (~67 px tall at this width); the viewport's timeline client
+box is `890x502`, parked away from the live edge so both spacers are in play.
+The spec asserts the bounds below and prints these figures with
+`KOUSHI_TIMELINE_LAYER_REPORT=1`.
+
+| History rows | Mounted rows | Timeline DOM nodes | Mounted area | Scroll extent |
+| ---: | ---: | ---: | ---: | ---: |
+| 600 | 23 | 719 | 1,368,611 px² | 40,162 px |
+| 6,000 | 23 | 719 | 1,368,611 px² | 401,203 px |
+
+- Mounted rows, mounted area and timeline DOM nodes are identical across a
+  ten-times larger history; only the scroll extent grows (x9.99), the same term
+  WebKit tiles on macOS.
+- Explicit compositing triggers are identical at both histories and every
+  mounted window: `overflow_scroll = 1`, `position_sticky = 1`,
+  `backdrop_filter = 1`, `contain: layout style = mounted rows` (23),
+  `will-change = 0`.
+- Repeated churn: 4 cycles of width `1280 -> 1440 -> 960 -> 1120 -> 1280` plus
+  room switches between a 600-row room and a 120-row room. Mounted rows stayed at
+  `23-24` in room A and `15` in room B, mounted area tracked only the client
+  width (`1,368,611 px²` at `890 px` wide, `1,614,654 px²` at `1050 px`,
+  `876,526 px²` at `570 px`), and every mounted frame belonged to the current
+  room. After the last cycle room B returned to its exact baseline (`15` rows /
+  `471` nodes / `892,573 px²` / `8,064 px` extent). In room A the mounted window
+  returned to its prior shape (`23` rows / `719` nodes / `1,368,611 px²`), while
+  the scroll extent grew monotonically with each cycle as the bottom spacer grew
+  (`2,479 → 14,451 px`); that growth is the spacer, not the renderer layer, and
+  is exactly the macOS surface-charge item now tracked in `#2531`.
+  Across the observed cycles the window stayed at `23-24` rows (`719-750`
+  timeline nodes, `1076-1107` DOM elements) in room A and `15` rows (`471` nodes,
+  `828` DOM elements) in room B; the check bounds every checkpoint against the
+  first (`domElements <= baseline + 80`). Observer instances, listeners and
+  detached-node listeners stayed at `2` resize observers, `33` event listeners,
+  `0` detached-node listeners and `0` object URLs; the ledger counts live
+  observer sets, not observer target accumulation.
+- An exploratory Chromium CDP `LayerTree` read (`7` layers, `4,226,611 px²`
+  summed layer bounds at `1280x800`) did not change when
+  `backdrop-filter: none` or `position: static` was injected, and headless
+  software compositing is not WebKit's tiling layer; no compositing CSS was
+  changed from that evidence.
+
 ## 3. Invariants the budget must not break (headless checks)
 
-All four are asserted in `TimelineLayerBudget.test.ts`:
+The five invariants below are asserted across `TimelineLayerBudget.test.ts` and `timeline-layer-retention.spec.ts`:
 
 1. **Scroll anchoring / accounting identity.** At five scroll positions over
    3,000 rows, `paddingTop + Σ(mounted row heights) + paddingBottom` equals the
@@ -106,6 +160,9 @@ All four are asserted in `TimelineLayerBudget.test.ts`:
 4. **Frame pacing.** `scheduleTimelineFrame` commits once per frame even when
    both the `requestAnimationFrame` callback and the timeout fallback reach it,
    and `cancel()` never commits.
+5. **Churn.** `timeline-layer-retention.spec.ts` keeps the DOM-tier history and
+   repeated width/room-change bounds above (mounted rows/area, no stale room
+   rows, flat observers/listeners/DOM nodes).
 
 `TimelineViewportVirtualization.test.ts` continues to cover the 100,000-event
 window (bounded to one screen of overscan each side) and the frozen height
@@ -113,7 +170,10 @@ estimate; `TimelineView.scrollback.test.tsx` covers scrollback behaviour.
 
 ## 4. Not landed, and why
 
-The compositing candidates `#2504` lists are **not** changed by this PR:
+The compositing candidates `#2504` lists are **not** changed: the DOM-tier
+follow-up above found no improvement in mounted rows, mounted area, trigger
+counts or Chromium headless layer bounds to land, and WebKit still needs a Mac
+to measure.
 
 - **`backdrop-filter: blur(8px)` on `.timeline-navigation-bar`** (the only
   `backdrop_filter` trigger in the app). `#2504` calls it an *unproven candidate*
@@ -134,15 +194,17 @@ The compositing candidates `#2504` lists are **not** changed by this PR:
 
 These need a Mac worker and `#2504`'s harness (`scripts/desktop-macos-webkit-graphics.mjs --compare`):
 
-1. **Layer area after this PR.** The headless numbers in §2 are geometry, not
+1. **Layer area after this change.** The headless numbers in §2 are geometry, not
    IOSurface bytes; nothing here proves a reduction in `summed_layer_area_px2`.
 2. **Surviving surface charges after repeated width and room changes.** `#2504`
    measured one room change and one width change (`622.7 → 409.1 → 388.5 MiB`
    resident IOSurface, `563.2 → 353.1 → 340.9 MiB` reusable pool); the "repeated"
-   comparison the issue asks for was not run. **Churn criterion: not yet
-   measured, unverified on macOS** — no headless check in this repository stands
-   in for it (the §2/§3 tests are steady-state geometry), and `#2507` stays open
-   until a Mac run of the `#2504` harness records it.
+   comparison the issue asks for was not run on macOS. The headless DOM-tier
+   churn check in §2.2 bounds the recorded run's mounted rows/area, stale room
+   rows, explicit compositing triggers and live observer-instance/listener/DOM
+   counts across repeated width and room changes (it does not observe observer
+   target accumulation or IOSurface charges). **IOSurface churn criterion:
+   unverified / needs a Mac** with the `#2504` harness.
 3. **Stale offscreen layers**: whether the `347.5 MiB` reusable purgeable pool and
    the `+23.5 MiB` non-purgeable dirty graphics decay after 5 minutes of idle or
    across the `#2479` 15-minute memory-cache clear.
@@ -152,6 +214,13 @@ These need a Mac worker and `#2504`'s harness (`scripts/desktop-macos-webkit-gra
    any candidate change — the `#2504` harness reports them per checkpoint
    (`overflow_scroll`, `position_sticky`, `backdrop_filter`,
    `scrolling_tree_overflow_nodes`, `scrolling_tree_sticky_nodes`).
+
+`#2507` closes with the DOM-tier evidence in §2, but the macOS surface-charge
+churn item above stays open in
+[#2531](https://github.com/shinaoka/koushi-matrix/issues/2531): IOSurface
+resident/reusable bytes across repeated width-and-room cycles, WebKit/Mac frame
+pacing, and upstream evidence if WebKit owns the remaining growth. No production
+change is landed here.
 
 ## 6. Upstream evidence for the remaining growth
 
