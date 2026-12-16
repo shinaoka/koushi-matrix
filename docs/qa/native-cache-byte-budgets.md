@@ -139,8 +139,14 @@ Other tests run for this change:
   `timeline_media_download_does_not_duplicate_bytes_into_sdk_media_store`
   (`#2505` Rank 1 guard) and `a_cached_video_original_is_not_reused_as_a_quote_thumbnail`.
 - `cargo test -p koushi-core --lib account::profile` — 32 tests, including
-  `avatar_download_survives_restart_and_offline_via_keyed_sdk_media_store` and
-  the new `oversized_avatar_sources_are_not_persisted_in_the_sdk_media_store`.
+  `avatar_download_survives_restart_and_offline_via_keyed_sdk_media_store`
+  (normal source: fetched once, then served from the store),
+  `oversized_avatar_sources_are_released_from_the_sdk_media_store` (a `1.4 MiB`
+  BMP source: two display fetches, `expect(2)` on the media mock — the second is
+  served from the network, not from the store; verified to fail when the release
+  call is removed), and
+  `the_avatar_store_persist_cap_is_one_mebibyte_and_excludes_only_larger_sources`
+  (the cap boundary).
 
 ## 4. Not verified here / owned upstream
 

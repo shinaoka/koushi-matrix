@@ -241,7 +241,7 @@ async fn release_oversized_avatar_source(
     );
 }
 
-async fn download_avatar_thumbnail(
+pub(super) async fn download_avatar_thumbnail(
     session: &MatrixClientSession,
     mxc_uri: &str,
 ) -> Result<AvatarThumbnailState, AvatarThumbnailFailureKind> {

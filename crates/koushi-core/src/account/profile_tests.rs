@@ -1513,8 +1513,11 @@ fn undecodable_avatar_content_is_rejected_by_the_avatar_entry_cap() {
 /// avatar renders offline and after a restart. Only a source that fits an avatar
 /// slot is worth that encrypted, never-evicted SQLite row; anything larger is
 /// released and the bounded thumbnail is what survives.
+///
+/// The boundary only; the release itself is exercised end-to-end by
+/// `account::profile::tests::oversized_avatar_sources_are_released_from_the_sdk_media_store`.
 #[test]
-fn oversized_avatar_sources_are_not_persisted_in_the_sdk_media_store() {
+fn the_avatar_store_persist_cap_is_one_mebibyte_and_excludes_only_larger_sources() {
     use super::profile::{
         AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES, avatar_source_exceeds_store_persist_cap,
     };
@@ -1529,4 +1532,73 @@ fn oversized_avatar_sources_are_not_persisted_in_the_sdk_media_store() {
         AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES + 1
     ));
     assert!(avatar_source_exceeds_store_persist_cap(16 * 1024 * 1024));
+}
+
+/// An uncompressed 24-bit BMP of `width x width` pixels.
+///
+/// Used as an avatar *source* that is larger than
+/// [`super::profile::AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES`] but still decodable, so the
+/// download yields a retained `120 px` thumbnail either way.
+fn uncompressed_bmp(width: usize) -> Vec<u8> {
+    let row_bytes = width * 3;
+    let pixel_bytes = row_bytes * width;
+    let mut bytes = Vec::with_capacity(54 + pixel_bytes);
+    bytes.extend_from_slice(b"BM");
+    bytes.extend_from_slice(&((54 + pixel_bytes) as u32).to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&54u32.to_le_bytes());
+    bytes.extend_from_slice(&40u32.to_le_bytes());
+    bytes.extend_from_slice(&(width as i32).to_le_bytes());
+    bytes.extend_from_slice(&(width as i32).to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&24u16.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
+    bytes.extend_from_slice(&2835i32.to_le_bytes());
+    bytes.extend_from_slice(&2835i32.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    for y in 0..width {
+        for x in 0..width {
+            bytes.extend_from_slice(&[(x % 256) as u8, (y % 256) as u8, 0x40]);
+        }
+    }
+    bytes
+}
+
+/// `#2509`: an oversized avatar source is released from the keyed SDK media
+/// store, so a second display of the same avatar fetches it again instead of
+/// reading a never-evicted encrypted SQLite row.
+///
+/// The contrast case is
+/// `avatar_download_survives_restart_and_offline_via_keyed_sdk_media_store`:
+/// a normal-sized source is fetched exactly `once` and served from the store
+/// afterwards, which is what keeps avatars rendering offline.
+#[tokio::test]
+async fn oversized_avatar_sources_are_released_from_the_sdk_media_store() {
+    let _cache_guard = crate::renderable_thumbnail::test_cache_lock_async().await;
+    let server = MatrixMockServer::new().await;
+    server.mock_versions().ok().mount().await;
+    let source = uncompressed_bmp(700);
+    assert!(source.len() > super::profile::AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES);
+    server
+        .mock_authed_media_download()
+        .ok_bytes(source)
+        .named("oversized avatar source: released from the store, so fetched again")
+        .expect(2)
+        .mount()
+        .await;
+    let mxc_uri = "mxc://localhost/oversized-avatar";
+    let session = test_session(&server).await;
+
+    for attempt in ["first", "second"] {
+        let state = super::profile::download_avatar_thumbnail(&session, mxc_uri)
+            .await
+            .unwrap_or_else(|error| panic!("{attempt} oversized avatar fetch failed: {error:?}"));
+        let AvatarThumbnailState::Ready { source_ref, .. } = state else {
+            panic!("{attempt} oversized avatar should be ready");
+        };
+        assert!(source_ref.starts_with("avatar/"));
+        crate::renderable_thumbnail::clear_renderable_thumbnail_cache();
+    }
 }
