@@ -275,7 +275,7 @@ async fn download_cached(
     )
     .await
     {
-        super::MediaDownloadOutcome::Ready(ready) => ready,
+        super::MediaDownloadOutcome::Ready(ready) => *ready,
         super::MediaDownloadOutcome::Failed(kind) => panic!("download failed: {kind:?}"),
     }
 }

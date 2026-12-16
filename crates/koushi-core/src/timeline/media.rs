@@ -118,7 +118,9 @@ pub(super) struct MediaDownloadReady {
 }
 
 pub(super) enum MediaDownloadOutcome {
-    Ready(MediaDownloadReady),
+    /// Boxed: the handoff (paths, metadata and its `MediaCachePin`) is far
+    /// larger than a failure kind, and outcomes travel through actor messages.
+    Ready(Box<MediaDownloadReady>),
     Failed(TimelineFailureKind),
 }
 
@@ -645,7 +647,7 @@ impl TimelineActor {
             };
             media_cache_budget::record_cache_hit();
             trace_media_download_worker("cache_hit", &request, Some(byte_count), None, None);
-            return MediaDownloadOutcome::Ready(MediaDownloadReady {
+            return MediaDownloadOutcome::Ready(Box::new(MediaDownloadReady {
                 download_state: TimelineMediaDownloadState::Ready {
                     source_ref: source_ref.clone(),
                     width,
@@ -659,7 +661,7 @@ impl TimelineActor {
                 mimetype,
                 width,
                 height,
-            });
+            }));
         }
 
         media_cache_budget::record_cache_miss();
@@ -739,7 +741,7 @@ impl TimelineActor {
         // covers refs whose holder (the platform adapter) core cannot see.
         media_cache_budget::evict_after_download(&data_dir, &path);
         trace_media_download_worker("completed", &request, Some(byte_count), None, None);
-        MediaDownloadOutcome::Ready(MediaDownloadReady {
+        MediaDownloadOutcome::Ready(Box::new(MediaDownloadReady {
             download_state: TimelineMediaDownloadState::Ready {
                 source_ref: source_ref.clone(),
                 width,
@@ -753,7 +755,7 @@ impl TimelineActor {
             mimetype,
             width,
             height,
-        })
+        }))
     }
     /// #1769: the private source for a quoted original. A resident original
     /// uses `media_sources`; an off-window one uses the hydration ledger.
@@ -906,7 +908,7 @@ impl TimelineActor {
         }
         match outcome {
             MediaDownloadOutcome::Ready(ready) => {
-                self.emit_reply_quote_thumbnail_ready(request_id, &quoted_event_id, ready)
+                self.emit_reply_quote_thumbnail_ready(request_id, &quoted_event_id, *ready)
                     .await;
             }
             MediaDownloadOutcome::Failed(kind) => {
