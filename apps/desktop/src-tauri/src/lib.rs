@@ -2034,6 +2034,8 @@ pub fn run() {
             commands::timeline::paginate_media_gallery,
             commands::timeline::default_media_save_path,
             commands::timeline::save_downloaded_media,
+            commands::timeline::hold_downloaded_media,
+            commands::timeline::release_downloaded_media,
             commands::timeline::read_downloaded_media_text,
             commands::timeline::read_downloaded_media_markdown,
             commands::timeline::read_downloaded_media_markdown_diff,

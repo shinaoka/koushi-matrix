@@ -41,6 +41,12 @@ window placed mid-history. The figures below are the fixture outputs that
 `TimelineLayerBudget.test.ts` asserts exactly (mounted rows, mounted span,
 mounted area, scroll extent); they are modelled geometry, not an OS report.
 
+These are steady-state, fixed-input checks: one scroll position per case, with
+no scrolling, prepends or focus jumps in sequence. They bound the mounted window
+for a given history length and overscan; they are not a layer budget under
+churn and say nothing about what the compositor retains while the window moves
+(unverified; needs a Mac and the `#2504` harness).
+
 | History rows | Mounted rows | Mounted span | Mounted area | Scroll extent | Scroll extent area |
 | ---: | ---: | ---: | ---: | ---: | ---: |
 | 147 | 35 | 2,520 px | 6,451,200 px² | 10,584 px | 27,095,040 px² |
@@ -89,7 +95,10 @@ All four are asserted in `TimelineLayerBudget.test.ts`:
    absolute offset by exactly the page height (`500 × 72 px`), and the row under
    the viewport top is still the same row.
 3. **Focus.** `timelineRangeIncludingIndex` widens the window to keep a focused
-   target mounted (`startIndex` → the target, `paddingTop` → its offset).
+   target mounted (`startIndex` → the target, `paddingTop` → its offset). This
+   is an exception to the bound, not an instance of it: the fixture focuses a
+   row 200 rows above the window, which mounts those 200 extra rows. The test
+   asserts the widened geometry is exact, not that it stays within budget.
 4. **Frame pacing.** `scheduleTimelineFrame` commits once per frame even when
    both the `requestAnimationFrame` callback and the timeout fallback reach it,
    and `cancel()` never commits.

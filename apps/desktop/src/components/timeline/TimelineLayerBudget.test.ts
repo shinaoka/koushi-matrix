@@ -26,6 +26,14 @@ import {
  * correct while the geometry changes. The macOS WebKit numbers (IOSurface bytes,
  * tiled backing layers, dirty graphics charge) are #2504's measurement, recorded
  * in `docs/qa/timeline-layer-budget.md`; none of them is produced here.
+ *
+ * Scope: these are fixed-input, steady-state geometry checks — one scroll
+ * position per case, no scrolling, prepends or focus jumps in sequence. They
+ * show that the mounted window and its modelled area are bounded for a given
+ * history length and overscan; they are not a layer budget under churn, and
+ * they do not bound what the compositor retains while the window moves. The
+ * focus case below deliberately widens the window by 200 rows, i.e. it
+ * documents an exception to the steady-state bound, not a guarantee of it.
  */
 
 /** The #2504 comparison fixture: `1280x820` logical at `2x` Retina. */
@@ -106,7 +114,7 @@ function report(label: string, window: MountedWindow) {
   );
 }
 
-describe("timeline layer budget (#2507)", () => {
+describe("timeline layer budget (#2507): steady-state headless geometry", () => {
   it("bounds mounted rows and their backing area as history grows", () => {
     const histories = [147, 3_000, 30_000, 100_000];
     const windows = histories.map((count) => {
@@ -172,7 +180,7 @@ describe("timeline layer budget (#2507)", () => {
   });
 });
 
-describe("timeline invariants the layer budget must not break", () => {
+describe("timeline geometry invariants (fixed inputs, not churn)", () => {
   it("keeps the mounted rows, both spacers and the model in one accounting identity", () => {
     const historyRows = rows(3_000);
     const model = buildTimelineHeightModel(
@@ -225,7 +233,10 @@ describe("timeline invariants the layer budget must not break", () => {
     expect([...older, ...newer][anchorAfter]!.row_id).toBe(anchorRow.row_id);
   });
 
-  it("keeps a focused target mounted when the window would shrink past it", () => {
+  // Not a budget check: focusing a row 200 rows above the window widens the
+  // mounted range by those 200 rows. This asserts the widened geometry is
+  // exact, so the extra mounted area is accounted for rather than bounded.
+  it("widens the window exactly to a focused target above it (unbounded by the budget)", () => {
     const historyRows = rows(3_000);
     const model = buildTimelineHeightModel(
       historyRows,

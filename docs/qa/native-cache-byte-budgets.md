@@ -37,8 +37,25 @@ always hold, because two classes of entry are exempt:
   never evicted between handoff and the consumer opening it. The timeline actor
   holds the pin while the event's media metadata is kept (resident, or still
   downloading) and drops it when the event leaves the window or the actor
-  stops; reply-quote previews are held for the actor's lifetime; a direct
-  attachment fetch carries the pin inside `FetchedAttachment`.
+  stops; a reply-quote preview is held while a resident row quotes its event
+  (by reply relation or projected quote) and released after the batch in which
+  the last such row leaves the window; a direct attachment fetch carries the pin
+  inside `FetchedAttachment`.
+- **Leased entries**: a platform consumer that reads the file after an
+  interaction core cannot see holds a lease (`acquire_media_cache_lease`, a
+  `MediaCachePin` kept in a core registry). The desktop `Save` takes one through
+  `hold_downloaded_media` *before* its destination dialog opens and releases it
+  (`release_downloaded_media`) after the copy, on cancel and on failure, so the
+  entry stays resolvable even if its row leaves the window while the dialog is
+  open. Leases are bounded: at most `MEDIA_CACHE_LEASE_MAX_COUNT` (`64`, the
+  oldest is released first) and `MEDIA_CACHE_LEASE_MAX_AGE` (`30 min`) each.
+
+Every one of these protections ends, and each end re-runs the pass on a cache
+root whose last pass finished over budget, so a burst converges back to the
+target without waiting for another successful download: a cache hit runs the
+pass (one map lookup when the root is within budget), the earliest residency
+expiry runs a deferred pass (one timer per root), and releasing the last pin on
+an entry runs a pass.
 - **Staging files** (`*.part`): never budget entries, never budgeted bytes. Each
   write attempt owns a unique staging name, and the pass only removes an orphan
   older than `MEDIA_DOWNLOAD_STAGING_STALE_AFTER` (`3600 s`).
@@ -84,7 +101,9 @@ back as a cache hit. Before this change nothing ever removed a file: the `#2506`
 - **Budget:** `MEDIA_DOWNLOAD_CACHE_BUDGET_BYTES = 512 MiB` per account data
   directory. Sized from the `#2505` `media` phase (a `16.00 MiB` video and six
   images) and the `#2503` long-session rooms, which are text-and-image rooms.
-- **Eviction rule:** after each successful write, scan the directory's metadata
+- **Eviction rule:** after each successful write — and, while the root is over
+  budget, on a cache hit, at the next residency expiry and when a pin is
+  released — scan the directory's metadata
   (no file content is read — the budget pass never allocates attachment bytes),
   and delete oldest-mtime entries until the directory fits. The file the pass
   just published is never its own victim, and neither is any entry inside the
@@ -95,7 +114,9 @@ back as a cache hit. Before this change nothing ever removed a file: the `#2506`
   well, whatever its age. When only protected entries are left, the pass reports the
   over-budget `bytes_after` and stops: the budget is a best-effort post-write
   target, not a hard ceiling.
-- **Staging:** each attempt stages into its own `<entry>.<pid>-<sequence>.part`,
+- **Staging:** the fetched buffer is moved into the blocking staging job, not
+  cloned, so a cache miss holds one copy of the attachment. Each attempt stages
+  into its own `<entry>.<pid>-<sequence>.part`,
   created with `create_new` (a leftover under a reused PID name is skipped, never
   truncated), and publishes with a rename. The create, the write and the failure
   cleanup run in one blocking job that owns the file until it returns, so a task
@@ -103,7 +124,9 @@ back as a cache hit. Before this change nothing ever removed a file: the `#2506`
   exists. Two attempts for one destination therefore never
   share a file, an attempt that is cancelled removes its own staging file, and
   the pass never evicts a staging file as a budget entry (an orphan older than
-  the staging window is collected).
+  the staging window is collected). The rename is the commit point: before it
+  returns `Ok` nothing is published, and when it fails (or the task is cancelled
+  while it is pending) the unpublished guard removes the staging file.
 - **Concurrency:** budget passes are serialised by one process-wide mutex, so two
   simultaneous downloads cannot both evict against a stale scan, and publications
   are protected by the residency window rather than by the mutex.
@@ -144,6 +167,7 @@ would pin that original for the lifetime of the account. A source larger than
 `AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES` (`1 MiB`) is now **replaced in the store**
 by the bounded `120 px` WebP this module already retains
 (`media_store().lock().add_media_content(..., IgnoreMediaRetentionPolicy::Yes)`),
+after the bounded thumbnail has been accepted by the avatar cache,
 not deleted: deleting the only persistent copy would regress offline rendering
 after a restart or once the in-memory thumbnail cache is evicted. The avatar
 still renders offline; what is stored is bounded instead of server-sized. Normal
@@ -151,9 +175,17 @@ avatars (tens of KiB) are untouched — the existing
 `avatar_download_survives_restart_and_offline_via_keyed_sdk_media_store` test
 still passes.
 
+A source the avatar path **rejects** — undecodable, or refused by the `256 KiB`
+avatar entry cap — has its store row **removed** (`Media::remove_media_content`):
+the SDK caches the fetched bytes before preparation runs, so without this the
+rejected row stayed in the persistent store and every retry was served the same
+bytes from it, bypassing the cap. `a_rejected_avatar_source_is_removed_from_the_sdk_media_store`
+(an oversized undecodable blob and a small corrupt PNG, two attempts each) fails
+without the removal.
+
 ## 3. Headless evidence (this repository, Linux, no macOS)
 
-`cargo test -p koushi-core --lib media_cache_budget` — 18 tests:
+`cargo test -p koushi-core --lib media_cache_budget` — 25 tests:
 
 | Test | What it proves |
 | --- | --- |
@@ -168,12 +200,19 @@ still passes.
 | `the_account_budget_bounds_freshly_written_entries` | the shipped `512 MiB` budget shrinks 640 MiB of entries |
 | `concurrent_publications_over_budget_only_evict_aged_entries` | four concurrent publish+evict workers over budget: every published entry survives complete, aged filler pays for the budget, no staging is left |
 | `overlapping_writers_to_one_destination_never_share_a_staging_file` | two attempts for one entry stage into different files and each publishes a complete payload |
-| `hit_rate_reports_percent_over_requests` | hit-rate accounting and its `None` before the first request |
+| `hit_rate_reports_percent_over_requests` | hit-rate arithmetic on a local value (and its `None` before the first request); the shared process counters are only checked to increase, so parallel tests cannot flake it |
 | `a_published_entry_is_written_through_a_part_file` | no staging file survives a successful publish |
 | `a_failed_write_publishes_nothing` | a failed write leaves neither an entry nor a staging file |
 | `cancellation_after_staging_started_leaves_no_staging_file` | a cancelled attempt publishes nothing and removes the staging it had started |
-| `cancellation_while_the_staging_write_is_pending_leaves_no_orphan` | the task is aborted while its staging write is still queued on a held single-thread blocking pool; after the write runs, no `.part` orphan remains (failed before the fix) |
-| `staging_never_truncates_a_leftover_file_with_a_reused_name` | leftovers under the next staging names of this PID stay byte-identical; the attempt skips them (failed before the fix) |
+| `cancellation_while_the_staging_write_is_pending_leaves_no_orphan` | the single blocking thread is proven busy (it signals), the staging job is proven submitted (a hook fires after `spawn_blocking`) and only then is the task aborted; after the write runs, no `.part` orphan remains |
+| `staging_never_truncates_a_leftover_file_with_a_reused_name` | with a staging-sequence source local to the test, eight leftovers seeded at exactly the names the attempt will try are all tried, skipped and left byte-identical (the ninth name is used) |
+| `a_failed_commit_rename_leaves_neither_an_entry_nor_a_staging_file` | the commit rename fails (a directory occupies the destination): nothing is published and the staging file is removed |
+| `a_cache_hit_converges_a_cache_left_over_budget_by_a_burst` | a burst inside the residency window leaves the root over budget; once the window ends, a cache hit alone evicts down to budget |
+| `residency_expiry_converges_a_cache_left_over_budget` | with no hit and no download, the deferred residency-expiry pass brings the root within budget |
+| `releasing_the_last_pin_converges_a_cache_held_over_budget` | a root held over budget by a pin converges when the last clone of the pin is dropped |
+| `a_consumer_lease_keeps_an_aged_entry_until_released` | a leased aged entry survives the pass; after release it is evicted; a gone file yields no lease |
+| `an_unreleased_lease_expires_after_its_age_cap` | a lease whose release never arrives is dropped at `MEDIA_CACHE_LEASE_MAX_AGE` |
+| `the_pass_reports_when_the_residency_window_next_frees_an_entry` | the pass reports the time left on the youngest-protected entry |
 | `reports_byte_budget_evidence` | the measurement below |
 
 `timeline::media` adds the consumer-pin tests:
@@ -181,7 +220,10 @@ still passes.
 the residency window is handed out as a real `download_media_for` cache hit; a
 pass under budget pressure leaves it intact, and after the handoff is dropped the
 same pass evicts it — failed before the fix) and
-`the_actor_releases_a_consumer_pin_when_its_event_is_no_longer_resident`.
+`the_actor_releases_a_consumer_pin_when_its_event_is_no_longer_resident`, and
+`reply_quote_pins_are_released_with_the_rows_that_quote_them` (a quote preview's
+pin is kept while a resident row quotes the event and released when the last
+quoting row leaves; the released preview is then evictable).
 
 Measured on this worker (`cargo test … -- --nocapture`), 256 sparse entries of
 `4 MiB` across 16 room directories, budget `128 MiB`:
@@ -249,10 +291,12 @@ Other tests run for this change:
 6. **A `source_ref` held after its event left the timeline.** A handed-out
    entry is pinned while its event is resident in the timeline actor (and a
    direct attachment while its `FetchedAttachment` lives), so a cache hit — even
-   an aged one — is not evicted before the row, its player or `Save` opens it.
-   Core cannot see the platform adapter itself: a player or `Save` that keeps a
-   ref after the event scrolled out of the resident window (or after the
-   timeline actor stopped) is covered only by the `300 s` residency window. An
+   an aged one — is not evicted before the row or its inline player opens it.
+   The desktop `Save` holds its own lease from before the dialog until the copy
+   is done. A player that keeps a ref after its row scrolled out of the resident
+   window (for example a detached viewer) has no lease of its own and is covered
+   by the `300 s` residency window; the end-to-end macOS playback/Save path under
+   eviction pressure is unverified here (needs a Mac). An
    open file survives unlink on macOS/Linux; on Windows the removal fails while
    the file is open. A later request is a cache miss and re-downloads. The
    end-to-end read under budget pressure on macOS or Windows is unverified here.
