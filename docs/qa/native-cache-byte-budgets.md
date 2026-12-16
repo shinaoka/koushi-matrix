@@ -163,11 +163,11 @@ media_cache_evidence post_eviction_bytes=134217728
 media_cache_evidence entries=256
 media_cache_evidence entries_evicted=224
 media_cache_evidence bytes_evicted=939524096
-media_cache_evidence eviction_micros=1246
+media_cache_evidence eviction_micros=1609
 ```
 
 Reading: peak footprint `1024 MiB` → post-pass `128 MiB` (`-93.75%`), 256 entries
-scanned in `1.25 ms` (metadata only, `~4.9 µs` per entry). The sparse files mean
+scanned in `1.61 ms` (metadata only, `~6.3 µs` per entry). The sparse files mean
 this measures the eviction pass, not the disk write latency of a real download.
 
 Other tests run for this change:
