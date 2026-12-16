@@ -49,6 +49,7 @@ import type {
   TimelineMediaKind
 } from "../domain/types";
 import type { TimelineTransport } from "./timeline/TimelineTransport";
+import { useDownloadedMediaHold } from "./useDownloadedMediaHold";
 import {
   ICON_SIZE,
   formatDimensions,
@@ -329,6 +330,9 @@ export function MediaViewer({
     download?.kind === "ready"
       ? mediaSourceUrl(download.source_ref, readyMimeType)
       : null;
+  // #2509: the viewer can outlive the row that pinned this file, and its player
+  // reads it in ranges for as long as it is open; hold it until then.
+  useDownloadedMediaHold(download?.kind === "ready" ? download.source_ref : null);
   const sourceUrl = itemIsImageLike ? readyUrl : null;
   const imageAttemptKey =
     item && sourceUrl ? `${item.eventId}\0${sourceUrl}` : null;
