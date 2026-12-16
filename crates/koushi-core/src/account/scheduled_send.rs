@@ -763,8 +763,36 @@ impl AccountActor {
         }
     }
 
+    // The mailbox serializes server mutations, but their results are projected
+    // asynchronously. Fence retired handles until the snapshot catches up.
+    fn validate_server_delay(
+        &mut self,
+        scheduled_id: &str,
+        delay_id: &str,
+    ) -> Result<bool, TimelineFailureKind> {
+        let snapshot = self.snapshot_rx.borrow();
+        let items = &snapshot.state.scheduled_sends.items;
+        let matches_handle = |id: &str, expected: &str| {
+            matches!(items.get(id).map(|item| &item.handle),
+                Some(ScheduledSendHandle::Server { delay_id }) if delay_id == expected)
+        };
+        self.retired_scheduled_send_delays
+            .retain(|id, (retired, _)| matches_handle(id, retired));
+        if !items.contains_key(scheduled_id) {
+            return Ok(false);
+        }
+        if !matches_handle(scheduled_id, delay_id) {
+            return Err(TimelineFailureKind::InvalidSendState);
+        }
+        match self.retired_scheduled_send_delays.get(scheduled_id) {
+            Some((_, true)) => Ok(false), // Duplicate cancel before projection.
+            Some((_, false)) => Err(TimelineFailureKind::InvalidSendState),
+            None => Ok(true),
+        }
+    }
+
     pub(super) fn handle_cancel_server_delayed_send(
-        &self,
+        &mut self,
         request_id: RequestId,
         origin_session_key: SessionKeyId,
         scheduled_id: String,
@@ -778,20 +806,30 @@ impl AccountActor {
                 self.emit_failure(request_id, CoreFailure::SessionRequired);
                 return;
             }
-            let Some(session) = &self.session else {
+            let Some(session) = self.session.clone() else {
                 self.emit_failure(request_id, CoreFailure::SessionRequired);
                 return;
             };
+            match self.validate_server_delay(&scheduled_id, &delay_id) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(kind) => {
+                    self.emit_failure(request_id, CoreFailure::TimelineOperationFailed { kind });
+                    return;
+                }
+            }
 
             match self
                 .update_server_delayed_event(
-                    session,
+                    &session,
                     delay_id.clone(),
                     matrix_sdk::ruma::api::client::delayed_events::update_delayed_event::UpdateAction::Cancel,
                 )
                 .await
             {
                 Ok(()) => {
+                    self.retired_scheduled_send_delays
+                        .insert(scheduled_id.clone(), (delay_id.clone(), true));
                     self.send_actions(vec![AppAction::ScheduledSendCancelled {
                         scheduled_id,
                         delay_id: Some(delay_id),
@@ -813,7 +851,7 @@ impl AccountActor {
         reason = "actor message handler: parameters are the destructured message fields"
     )]
     pub(super) fn box_reschedule_server_delayed_send(
-        &self,
+        &mut self,
         request_id: RequestId,
         origin_session_key: SessionKeyId,
         scheduled_id: String,
@@ -842,7 +880,7 @@ impl AccountActor {
         reason = "actor message handler: parameters are the destructured message fields"
     )]
     async fn handle_reschedule_server_delayed_send(
-        &self,
+        &mut self,
         request_id: RequestId,
         origin_session_key: SessionKeyId,
         scheduled_id: String,
@@ -860,11 +898,20 @@ impl AccountActor {
             self.emit_failure(request_id, CoreFailure::SessionRequired);
             return;
         }
-        let Some(session) = &self.session else {
+        let Some(session) = self.session.clone() else {
             self.emit_failure(request_id, CoreFailure::SessionRequired);
             return;
         };
-        let (_, encryption) = match admit_secure_backup_user_content(session, &room_id).await {
+        if self.validate_server_delay(&scheduled_id, &delay_id) != Ok(true) {
+            self.emit_failure(
+                request_id,
+                CoreFailure::TimelineOperationFailed {
+                    kind: TimelineFailureKind::InvalidSendState,
+                },
+            );
+            return;
+        }
+        let (_, encryption) = match admit_secure_backup_user_content(&session, &room_id).await {
             Ok(admitted) => admitted,
             Err(kind) => {
                 self.emit_failure(request_id, CoreFailure::TimelineOperationFailed { kind });
@@ -874,8 +921,8 @@ impl AccountActor {
 
         if self
             .update_server_delayed_event(
-                session,
-                delay_id,
+                &session,
+                delay_id.clone(),
                 matrix_sdk::ruma::api::client::delayed_events::update_delayed_event::UpdateAction::Cancel,
             )
             .await
@@ -890,6 +937,8 @@ impl AccountActor {
             return;
         }
 
+        self.retired_scheduled_send_delays
+            .insert(scheduled_id.clone(), (delay_id.clone(), false));
         let body = document.plain_body();
         if encryption == AuthoritativeRoomEncryption::Encrypted {
             self.send_actions(vec![
@@ -910,7 +959,7 @@ impl AccountActor {
 
         match self
             .send_server_delayed_message(
-                session,
+                &session,
                 &room_id,
                 thread_root_event_id.as_deref(),
                 document.clone(),
@@ -919,13 +968,18 @@ impl AccountActor {
             )
             .await
         {
-            Ok(delay_id) => {
+            Ok(new_delay_id) => {
+                if new_delay_id == delay_id {
+                    self.retired_scheduled_send_delays.remove(&scheduled_id);
+                }
                 self.send_actions(vec![AppAction::ScheduledSendRescheduled {
                     scheduled_id,
                     body,
                     document: Some(document),
                     send_at_ms,
-                    handle: ScheduledSendHandle::Server { delay_id },
+                    handle: ScheduledSendHandle::Server {
+                        delay_id: new_delay_id,
+                    },
                 }])
                 .await;
             }

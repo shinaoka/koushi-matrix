@@ -1848,10 +1848,10 @@ async fn account_scoped_server_cancel_and_reschedule_reject_a_replaced_session()
     let _ = handle.send(AccountMessage::Shutdown).await;
 }
 
-/// #2488: a successful server cancel carries the delay_id it targeted so the
-/// reducer can ignore a result for a handle a reschedule has replaced.
+/// #2524: only the current handle can issue a server cancel, even if a
+/// duplicate reaches the mailbox before AppActor projects the result.
 #[tokio::test]
-async fn server_cancel_success_reports_the_targeted_delay_id() {
+async fn server_cancel_validates_the_current_delay_id() {
     use wiremock::matchers::path_regex;
 
     let server = MatrixMockServer::new().await;
@@ -1878,10 +1878,43 @@ async fn server_cancel_success_reports_the_targeted_delay_id() {
     );
     let credential_dir = tempdir().expect("credential tempdir");
     let data_dir = tempdir().expect("data tempdir");
-    let (handle, mut action_rx, _event_rx) = spawn_actor_with_dirs_and_registry(
-        credential_dir.path(),
-        data_dir.path(),
+    let item = ScheduledSendItem {
+        scheduled_id: "scheduled-cancel-id".into(),
+        room_id: "!room:localhost".into(),
+        thread_root_event_id: None,
+        body: "rescheduled message".into(),
+        document: None,
+        send_at_ms: 1234,
+        handle: ScheduledSendHandle::Server {
+            delay_id: "delay-target".into(),
+        },
+        is_dispatching: false,
+    };
+    let mut state = koushi_state::AppState::default();
+    state.scheduled_sends.insert(item.clone());
+    let (snapshot_tx, snapshot_rx) =
+        tokio::sync::watch::channel(koushi_protocol::state_update::VersionedAppStateSnapshot {
+            generation: 1,
+            state,
+        });
+    let (action_tx, mut action_rx) = mpsc::channel(16);
+    let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(32);
+    let handle = super::AccountActor::spawn_with_diagnostics_and_native_artifacts(
+        crate::store::StoreActor::with_backend(
+            koushi_store::CredentialStoreBackend::FileDir(koushi_store::FileCredentialStore::new(
+                credential_dir.path(),
+            )),
+            data_dir.path(),
+        ),
+        action_tx,
+        event_tx,
+        crate::link_preview::LinkPreviewContext::default(),
         Arc::new(ComposerDraftLeaseRegistry::new()),
+        true,
+        crate::SlidingSyncDiagnostics::default(),
+        Arc::new(crate::native_artifact::RejectingNativeArtifactPort),
+        crate::account_work::AccountWorkScheduler::default(),
+        snapshot_rx,
     );
     configure_synthetic_oidc_session(
         &handle,
@@ -1904,23 +1937,57 @@ async fn server_cancel_success_reports_the_targeted_delay_id() {
     .await
     .expect("the synthetic session must log in");
 
-    let _update_mock = wiremock::Mock::given(path_regex("/delayed_events/delay-target"))
+    let _update_mock = wiremock::Mock::given(path_regex("/delayed_events/delay-target$"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+        .expect(1)
         .mount_as_scoped(server.server())
         .await;
-    assert!(
-        handle
-            .send(AccountMessage::CancelServerDelayedSend {
-                request_id: RequestId {
-                    connection_id: RuntimeConnectionId(71),
-                    sequence: 2,
-                },
-                origin_session_key: account.clone(),
-                scheduled_id: "scheduled-cancel-id".to_owned(),
-                delay_id: "delay-target".to_owned(),
-            })
-            .await
+    let _stale_mock = wiremock::Mock::given(path_regex("/delayed_events/delay-stale$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+        .expect(0)
+        .mount_as_scoped(server.server())
+        .await;
+    let cancel = |sequence, delay_id: &str| AccountMessage::CancelServerDelayedSend {
+        request_id: RequestId {
+            connection_id: RuntimeConnectionId(71),
+            sequence,
+        },
+        origin_session_key: account.clone(),
+        scheduled_id: item.scheduled_id.clone(),
+        delay_id: delay_id.into(),
+    };
+    assert!(handle.send(cancel(2, "delay-stale")).await);
+    let failure = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let CoreEvent::OperationFailed {
+                request_id,
+                failure,
+            } = event_rx.recv().await.unwrap()
+                && request_id.sequence == 2
+            {
+                break failure;
+            }
+        }
+    })
+    .await
+    .expect("stale cancel must be rejected");
+    assert_eq!(
+        failure,
+        CoreFailure::TimelineOperationFailed {
+            kind: koushi_protocol::failure::TimelineFailureKind::InvalidSendState,
+        }
     );
+    assert_eq!(
+        snapshot_tx
+            .borrow()
+            .state
+            .scheduled_sends
+            .items
+            .get(&item.scheduled_id),
+        Some(&item)
+    );
+    assert!(handle.send(cancel(3, "delay-target")).await);
+    assert!(handle.send(cancel(4, "delay-target")).await);
     let action = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let Some(actions) = action_rx.recv().await else {
@@ -1943,8 +2010,38 @@ async fn server_cancel_success_reports_the_targeted_delay_id() {
         ),
         "a server cancel must report the delay_id it targeted: {action:?}"
     );
-
-    let _ = handle.send(AccountMessage::Shutdown).await;
+    shutdown_and_ack(&handle).await;
+    while let Ok(actions) = action_rx.try_recv() {
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, AppAction::ScheduledSendCancelled { .. }))
+        );
+    }
+    let AppAction::ScheduledSendCancelled {
+        scheduled_id,
+        delay_id,
+    } = action
+    else {
+        unreachable!("only cancellation actions were selected");
+    };
+    snapshot_tx.send_modify(|snapshot| {
+        assert_eq!(
+            snapshot
+                .state
+                .scheduled_sends
+                .remove_cancelled(&scheduled_id, delay_id.as_deref()),
+            Some(item.clone()),
+        );
+    });
+    assert!(
+        !snapshot_tx
+            .borrow()
+            .state
+            .scheduled_sends
+            .items
+            .contains_key(&item.scheduled_id)
+    );
 }
 
 /// #2491: a held delayed-event HTTP check must not block unrelated

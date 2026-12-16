@@ -1504,6 +1504,7 @@ pub struct AccountActor {
     /// #2491: actor-owned server delivery-check tasks, bounded by the check
     /// timeout and aborted on session teardown and shutdown. Each task keeps
     /// the item it checks so an abort can still release that item.
+    pub(super) retired_scheduled_send_delays: HashMap<String, (String, bool)>,
     pub(super) server_scheduled_send_check_tasks:
         Vec<super::scheduled_send::ServerScheduledSendCheckTask>,
     /// The room-history export task, retained until cancel, teardown, or
@@ -1872,6 +1873,7 @@ impl AccountActor {
             focused_projection_tx,
             account_work,
             activity_resolution_task: None,
+            retired_scheduled_send_delays: HashMap::new(),
             server_scheduled_send_check_tasks: Vec::new(),
             history_export: None,
             last_history_export: None,
