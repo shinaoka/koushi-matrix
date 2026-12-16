@@ -28,12 +28,9 @@ fn staged_reclamation_native_cache_clear_and_refill_cost() {
     let fill_started = Instant::now();
     for index in 0..ENTRY_COUNT {
         let source = format!("@user{index}:example.invalid");
-        let state = store_renderable_thumbnail(
-            RenderableThumbnailKind::Avatar,
-            &source,
-            filler.clone(),
-        )
-        .expect("an entry below the avatar caps is stored");
+        let state =
+            store_renderable_thumbnail(RenderableThumbnailKind::Avatar, &source, filler.clone())
+                .expect("an entry below the avatar caps is stored");
         assert!(matches!(state, AvatarThumbnailState::Ready { .. }));
     }
     let fill_elapsed = fill_started.elapsed();
@@ -52,9 +49,14 @@ fn staged_reclamation_native_cache_clear_and_refill_cost() {
     let refill_cpu_started = Instant::now();
     let mut prepared = Vec::with_capacity(ENTRY_COUNT);
     for _ in 0..ENTRY_COUNT {
-        let variant =
-            prepare_image_output_fitted(&source_png, "avatar", 120, ImageOutputFormat::WebP, &policy)
-                .expect("a synthetic 512x512 PNG becomes a 120 px WebP");
+        let variant = prepare_image_output_fitted(
+            &source_png,
+            "avatar",
+            120,
+            ImageOutputFormat::WebP,
+            &policy,
+        )
+        .expect("a synthetic 512x512 PNG becomes a 120 px WebP");
         prepared.push(variant.bytes);
     }
     let refill_cpu_elapsed = refill_cpu_started.elapsed();
