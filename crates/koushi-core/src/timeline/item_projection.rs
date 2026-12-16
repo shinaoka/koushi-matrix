@@ -2887,7 +2887,7 @@ pub(super) fn reply_quote_from_timeline_item_with_media(
                 .or_else(|| item.media.as_ref().map(|media| media.filename.as_str())),
         };
         (
-            source.and_then(|source| collapsed_preview(source, REPLY_QUOTE_PREVIEW_MAX_CHARS)),
+            reply_quote_body_preview(source, item.formatted.as_ref(), &item.spoiler_spans),
             item.formatted
                 .as_ref()
                 .map(reply_quote_formatted_body_from_timeline),
@@ -3107,8 +3107,24 @@ fn reply_quote_preview_from_message_projection(
                 .as_ref()
                 .map(|media| media.filename.as_str())
         }),
-    }?;
-    collapsed_preview(source, REPLY_QUOTE_PREVIEW_MAX_CHARS)
+    };
+    reply_quote_body_preview(
+        source,
+        projection.formatted.as_ref(),
+        &projection.spoiler_spans,
+    )
+}
+
+fn reply_quote_body_preview(
+    source: Option<&str>,
+    formatted: Option<&koushi_protocol::event::TimelineFormattedBody>,
+    spoiler_spans: &[TimelineSpoilerSpan],
+) -> Option<String> {
+    let masked = formatted
+        .map(|body| body.plain_text.as_str())
+        .or(source)
+        .and_then(|text| mask_spoiler_spans(text, spoiler_spans));
+    collapsed_preview(masked.as_deref().or(source)?, REPLY_QUOTE_PREVIEW_MAX_CHARS)
 }
 
 /// #2041: which class of state change a notice row reports, when the

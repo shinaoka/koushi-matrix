@@ -50,7 +50,7 @@ import {
   renderableThumbnailSourceUrl,
   renderableThumbnailStillSourceUrl
 } from "../backend/linkMediaRuntime";
-import type { ReplyQuote } from "../domain/coreEvents";
+import type { ComposerReplyQuote } from "../domain/composerReplyQuote";
 import {
   ReplyQuoteThumbnail,
   replyQuoteBody
@@ -111,7 +111,12 @@ import {
   ComposerPreviewRendererContext,
   isComposerPreviewToggleKey
 } from "./ComposerPreviewPane";
-import type { OpenMatrixTargetHandler } from "./timeline/TimelineMessageBody";
+import {
+  type OpenMatrixTargetHandler,
+  renderMessageBody,
+  useSpoilerReveal,
+  writeClipboardText
+} from "./timeline/TimelineMessageBody";
 import {
   attachmentPasteNeedsNativeImageRead,
   attachmentTransferHasFiles,
@@ -152,6 +157,30 @@ function inlineFormatFromKey(key: string): InlineFormat | null {
     default:
       return null;
   }
+}
+
+function ComposerReplyBody({
+  quote,
+  text,
+  codeBlockWrap,
+  onOpenMatrixTarget
+}: {
+  quote: ComposerReplyQuote;
+  text: string;
+  codeBlockWrap: boolean;
+  onOpenMatrixTarget?: OpenMatrixTargetHandler;
+}) {
+  const spoilerState = useSpoilerReveal();
+  return (
+    <div className="composer-reply-quote-body" dir="auto">
+      {renderMessageBody(quote, text, {
+        codeBlockWrap,
+        onCopyText: (value) => void writeClipboardText(value).catch(() => undefined),
+        spoilerState,
+        onOpenMatrixTarget
+      })}
+    </div>
+  );
 }
 
 export const Composer = memo(function Composer({
@@ -223,7 +252,7 @@ export const Composer = memo(function Composer({
   roomName: string;
   onCancel?: () => void;
   onCancelReply: () => void;
-  replyQuote?: ReplyQuote | null;
+  replyQuote?: ComposerReplyQuote | null;
   replyQuoteThumbnail?: TimelineMediaDownloadState;
   onAttachFiles?: (files: File[]) => void | Promise<void>;
   onDocumentChange: (document: ComposerDocument) => void;
@@ -1498,10 +1527,14 @@ export const Composer = memo(function Composer({
                 <span className="composer-reply-quote-sender" dir="auto">
                   {peopleFacingLabel(replyQuote.sender_label)}
                 </span>
-                {replyQuoteText !== null ? (
-                  <span className="composer-reply-quote-body" dir="auto">
-                    {replyQuoteText}
-                  </span>
+                {replyQuote.formatted || replyQuoteText !== null ? (
+                  <ComposerReplyBody
+                    key={replyQuote.event_id}
+                    quote={replyQuote}
+                    text={replyQuoteText ?? ""}
+                    codeBlockWrap={codeBlockWrap}
+                    onOpenMatrixTarget={onOpenMatrixTarget}
+                  />
                 ) : null}
               </div>
               <ReplyQuoteThumbnail
@@ -2053,7 +2086,7 @@ const ThreadComposer = memo(function ThreadComposer({
   resolveComposerKeyAction: ResolveComposerKeyAction;
   onAttachFiles?: (files: File[]) => void | Promise<void>;
   onCancelReply?: () => void;
-  replyQuote?: ReplyQuote | null;
+  replyQuote?: ComposerReplyQuote | null;
   replyQuoteThumbnail?: TimelineMediaDownloadState;
   onDocumentChange: (document: ComposerDocument) => void;
   onMathModeChange?: (enabled: boolean) => void | Promise<void>;

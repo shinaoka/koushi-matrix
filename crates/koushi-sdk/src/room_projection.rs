@@ -148,6 +148,10 @@ pub(crate) fn formatted_message_html(
         MessageType::Text(content) => content.formatted.as_ref(),
         MessageType::Notice(content) => content.formatted.as_ref(),
         MessageType::Emote(content) => content.formatted.as_ref(),
+        MessageType::Audio(content) => content.formatted_caption(),
+        MessageType::File(content) => content.formatted_caption(),
+        MessageType::Image(content) => content.formatted_caption(),
+        MessageType::Video(content) => content.formatted_caption(),
         _ => None,
     }?;
     (formatted.format == MessageFormat::Html).then_some(formatted.body.as_str())

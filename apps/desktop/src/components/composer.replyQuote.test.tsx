@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { ReplyQuote } from "../domain/coreEvents";
@@ -70,6 +70,35 @@ describe("composer reply quote", () => {
     expect(
       screen.getByRole("button", { name: t("composer.cancelReply") })
     ).toBeTruthy();
+  });
+
+  it("conceals the formatted quote until its spoiler is revealed", () => {
+    render(
+      <Composer
+        composerMode={{ kind: "reply", in_reply_to_event_id: quote.event_id }}
+        isSending={false}
+        roomName="Lab"
+        document={document}
+        draftKey="!lab"
+        onAttachFiles={asyncNoop}
+        onCancelReply={noop}
+        onSend={noop}
+        onDocumentChange={noop}
+        resolveComposerKeyAction={resolveNoop}
+        replyQuote={{
+          ...quote,
+          body_preview: "a secret",
+          formatted: {
+            html: "a <span data-mx-spoiler>secret</span>",
+            plain_text: "a secret",
+            code_blocks: []
+          }
+        }}
+      />
+    );
+    expect(screen.queryByText(/secret/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: t("timeline.revealSpoiler") }));
+    expect(screen.getByText("secret")).toBeTruthy();
   });
 
   it("falls back to the existing replying label without a quote projection", () => {

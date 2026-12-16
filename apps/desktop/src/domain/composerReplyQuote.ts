@@ -2,6 +2,8 @@ import type { ReplyQuote, TimelineItem, TimelineKey } from "./coreEvents";
 import { timelineKeyIdentity } from "./coreEvents";
 import type { TimelineStoreState } from "./timelineStore";
 
+export type ComposerReplyQuote = ReplyQuote & Pick<TimelineItem, "spoiler_spans">;
+
 function quoteMedia(item: TimelineItem): ReplyQuote["media"] {
   const media = item.media;
   if (!media) {
@@ -42,7 +44,7 @@ export function composerReplyQuote(
   store: TimelineStoreState | null | undefined,
   key: TimelineKey | null,
   eventId: string | null
-): ReplyQuote | null {
+): ComposerReplyQuote | null {
   if (!store || !key || !eventId) {
     return null;
   }
@@ -63,6 +65,7 @@ export function composerReplyQuote(
     sender_label: item.sender_label,
     body_preview: quoteState === "ready" ? quoteBody(item, media) : null,
     formatted: quoteState === "ready" ? item.formatted : undefined,
+    spoiler_spans: quoteState === "ready" && item.body != null ? item.spoiler_spans : undefined,
     mentioned_user_ids: item.mentioned_user_ids,
     media: quoteState === "ready" ? media : null,
     permalink: item.actions?.permalink ?? null,
