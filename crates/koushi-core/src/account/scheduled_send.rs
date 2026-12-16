@@ -683,8 +683,9 @@ impl AccountActor {
             let task_delay_id = delay_id.clone();
             let task = crate::executor::spawn(async move {
                 #[cfg(test)]
-                if PANIC_NEXT_DELIVERY_CHECK_FOR_TESTING
-                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+                if task_scheduled_id == "scheduled-panic"
+                    && PANIC_NEXT_DELIVERY_CHECK_FOR_TESTING
+                        .swap(false, std::sync::atomic::Ordering::SeqCst)
                 {
                     PANICKED_DELIVERY_CHECKS_FOR_TESTING
                         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
