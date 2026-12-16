@@ -2886,6 +2886,7 @@ async fn verify_literal_candidates(
             ) else {
                 continue;
             };
+            let body = search_preview_body(body, resolved.formatted_body.as_deref());
             let event = SearchableEvent {
                 room_id: candidate.room_id.clone(),
                 event_id: resolved.event_id.clone(),
@@ -2926,6 +2927,10 @@ async fn verify_literal_candidates(
     }
 
     Ok(verification)
+}
+
+fn search_preview_body(body: Option<String>, formatted_body: Option<&str>) -> Option<String> {
+    body.map(|body| crate::timeline::spoiler_masked_preview(&body, formatted_body).unwrap_or(body))
 }
 
 /// Whether a settings change alters what the verifier may match.

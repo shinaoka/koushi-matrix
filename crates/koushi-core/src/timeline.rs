@@ -124,6 +124,7 @@ pub use item_projection::sdk_item_to_timeline_item;
 pub(crate) use item_projection::timeline_item_is_hidden;
 pub(crate) use item_projection::{
     mention_marked_message_preview, message_preview_from_mention_facts,
+    raw_content_spoiler_preview, spoiler_masked_preview,
 };
 pub(crate) use manager::TimelineMessage;
 pub use manager::{

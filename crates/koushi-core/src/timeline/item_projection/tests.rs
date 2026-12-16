@@ -72,10 +72,10 @@ use super::{
     msgtype_carries_editable_caption, project_local_megolm_rotation_reason,
     raw_event_reply_quote_media, reaction_groups_from_sdk, reply_quote_from_message_projection,
     reply_quote_from_timeline_item, reset_loading_link_previews_to_pending,
-    room_name_notice_projection, state_event_notice_body, state_event_notice_projection,
-    timeline_item_can_edit, timeline_item_can_react, timeline_item_can_redact,
-    timeline_item_should_be_hidden, validate_cancel_send, validate_redact_reaction,
-    validate_retry_send, validate_send_reaction,
+    room_name_notice_projection, spoiler_masked_preview, state_event_notice_body,
+    state_event_notice_projection, timeline_item_can_edit, timeline_item_can_react,
+    timeline_item_can_redact, timeline_item_should_be_hidden, validate_cancel_send,
+    validate_redact_reaction, validate_retry_send, validate_send_reaction,
 };
 
 use super::super::test_support::{fake_rid, room_key, timeline_item};
@@ -752,6 +752,38 @@ fn room_name_notice_projects_redacted_content_as_safe_generic_notice() {
 }
 
 #[test]
+fn thread_title_preview_hides_spoiler() {
+    use matrix_sdk::ruma::events::room::message::{MessageType, TextMessageEventContent};
+
+    let body = "Winner: hidden words.";
+    let msgtype = MessageType::Text(TextMessageEventContent::html(
+        body,
+        "Winner: <span data-mx-spoiler>hidden words</span>.",
+    ));
+    assert_eq!(
+        mention_marked_message_preview(&msgtype, body, None),
+        "Winner: █████."
+    );
+}
+
+#[test]
+fn spoiler_masked_preview_handles_formatted_and_plain_bodies() {
+    assert_eq!(
+        spoiler_masked_preview(
+            "Winner: Team Blue.",
+            Some("Winner: <span data-mx-spoiler>Team Blue</span>.")
+        )
+        .as_deref(),
+        Some("Winner: █████.")
+    );
+    assert_eq!(
+        spoiler_masked_preview("Winner: ||Team Blue||.", None).as_deref(),
+        Some("Winner: █████.")
+    );
+    assert_eq!(spoiler_masked_preview("Winner: Team Blue.", None), None);
+}
+
+#[test]
 fn message_projection_extracts_formatted_spoiler_spans_with_reason() {
     let msgtype = MessageType::Emote(EmoteMessageEventContent::html(
         "plain fallback",
@@ -881,6 +913,25 @@ fn reply_quote_projection_retains_sanitized_formatted_body() {
     assert_eq!(formatted.code_blocks.len(), 1);
     assert_eq!(formatted.code_blocks[0].language.as_deref(), Some("rust"));
     assert_eq!(formatted.code_blocks[0].body, "fn main() {}");
+}
+
+#[test]
+fn reply_quote_preview_masks_spoilers_before_collapsing() {
+    for message in [
+        TextMessageEventContent::html("a secret", "a <span data-mx-spoiler>secret</span>"),
+        TextMessageEventContent::plain("a ||secret||"),
+    ] {
+        let body = message.body.clone();
+        let projection = message_projection_from_msgtype(&MessageType::Text(message), &body);
+        let quote = reply_quote_from_message_projection(
+            "!room:test",
+            "$reply:test",
+            None,
+            Some(projection),
+            Vec::new(),
+        );
+        assert_eq!(quote.body_preview.as_deref(), Some("a █████"));
+    }
 }
 
 #[test]
@@ -2374,4 +2425,50 @@ fn live_receipt_summary_omits_ignored_readers_from_list_and_count() {
     assert_eq!(summaries[0].total_count, 1);
     assert_eq!(summaries[0].readers.len(), 1);
     assert_eq!(summaries[0].readers[0].user_id, "@good:example.invalid");
+}
+
+/// #2515: the timeline-backed Activity row and the thread-root title read
+/// `eligible_activity_preview`; the spoiler the room row hides stays hidden.
+#[test]
+fn activity_preview_hides_spoiler_spans() {
+    let body = "The best answer came from Dana.";
+    let msgtype = MessageType::Text(
+        matrix_sdk::ruma::events::room::message::TextMessageEventContent::html(
+            body,
+            "The best answer came from <span data-mx-spoiler>Dana</span>.",
+        ),
+    );
+    let projection = message_projection_from_msgtype(&msgtype, body);
+    let mut item = timeline_item(
+        "$reply:example.test",
+        Some(body),
+        "@bob:example.test",
+        false,
+    );
+    item.formatted = projection.formatted;
+    item.spoiler_spans = projection.spoiler_spans;
+
+    assert_eq!(
+        eligible_activity_preview(&item).as_deref(),
+        Some("The best answer came from █████.")
+    );
+
+    let raw_plain_body = "The best answer came from ||Dana||.";
+    let plain_msgtype = MessageType::Text(
+        matrix_sdk::ruma::events::room::message::TextMessageEventContent::plain(raw_plain_body),
+    );
+    let projection = message_projection_from_msgtype(&plain_msgtype, raw_plain_body);
+    let rendered_plain_body = projection.body.as_deref().expect("projected plain body");
+    let mut plain_item = timeline_item(
+        "$plain-reply:example.test",
+        Some(rendered_plain_body),
+        "@bob:example.test",
+        false,
+    );
+    plain_item.formatted = projection.formatted;
+    plain_item.spoiler_spans = projection.spoiler_spans;
+    assert_eq!(
+        eligible_activity_preview(&plain_item).as_deref(),
+        Some("The best answer came from █████.")
+    );
 }

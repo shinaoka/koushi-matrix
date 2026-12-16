@@ -119,15 +119,29 @@ pub(super) fn normalize_rooms_with_previous(
                         sender_label: event.sender_label.clone(),
                         sender_avatar: avatar_from_mxc_uri(event.sender_avatar_mxc_uri.as_deref()),
                         preview: event.preview.as_deref().map(|body| {
-                            crate::timeline::message_preview_from_mention_facts(
+                            crate::timeline::spoiler_masked_preview(
                                 body,
-                                event.formatted_mentions.as_ref(),
+                                event.formatted_body.as_deref(),
                             )
+                            .unwrap_or_else(|| {
+                                crate::timeline::message_preview_from_mention_facts(
+                                    body,
+                                    event.formatted_mentions.as_ref(),
+                                )
+                            })
                         }),
                         // #1427: the delivery prefix source, in memory only. The
                         // room-list `preview` above is the sidebar's row and is
-                        // serialized; this field is skipped by serde.
-                        message_text: event.message_text.clone(),
+                        // serialized; this field is skipped by serde. It feeds
+                        // OS notification banners and delivery digests, so
+                        // spoilers are masked here as on every other preview.
+                        message_text: event.message_text.as_deref().map(|text| {
+                            crate::timeline::spoiler_masked_preview(
+                                text,
+                                event.formatted_body.as_deref(),
+                            )
+                            .unwrap_or_else(|| text.to_owned())
+                        }),
                         timestamp_ms: event.timestamp_ms,
                         is_redacted: event.is_redacted,
                     }

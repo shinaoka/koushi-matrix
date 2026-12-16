@@ -1,3 +1,25 @@
+#[test]
+fn formatted_media_captions_keep_spoilers_for_previews() {
+    let html = r#"a <span data-mx-spoiler>secret</span>"#;
+    for msgtype in ["m.audio", "m.file", "m.image", "m.video"] {
+        let content: matrix_sdk::ruma::events::room::message::RoomMessageEventContent =
+            serde_json::from_value(serde_json::json!({
+                "msgtype": msgtype,
+                "body": "a secret",
+                "filename": "attachment",
+                "url": "mxc://example.org/attachment",
+                "format": "org.matrix.custom.html",
+                "formatted_body": html,
+            }))
+            .unwrap();
+        assert_eq!(
+            super::formatted_message_html(&content.msgtype),
+            Some(html),
+            "{msgtype}"
+        );
+    }
+}
+
 use super::{
     MatrixConversationActivity, MatrixConversationActivitySource, MatrixRoomTagInfo,
     MatrixRoomTags, SdkUnreadTrace, SpaceMemberLookupStatus, classify_space_member_ids,
@@ -1144,6 +1166,7 @@ fn unread_diagnostic_snapshot_rejects_private_synthetic_inputs() {
         sender_id: Some("@user:example.invalid".to_owned()),
         sender_label: None,
         sender_avatar_mxc_uri: None,
+        formatted_body: None,
         formatted_mentions: None,
         preview: Some("secret message".to_owned()),
         message_text: Some("secret message".to_owned()),
@@ -1201,6 +1224,7 @@ fn test_latest_event(event_id: &str) -> crate::MatrixRoomLatestEventSummary {
         sender_id: None,
         sender_label: None,
         sender_avatar_mxc_uri: None,
+        formatted_body: None,
         formatted_mentions: None,
         preview: None,
         message_text: None,

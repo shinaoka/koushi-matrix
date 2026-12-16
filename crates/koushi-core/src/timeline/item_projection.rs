@@ -1205,6 +1205,15 @@ fn reset_loading_link_previews_to_pending(item: &mut TimelineItem) -> bool {
 }
 
 pub(super) fn eligible_activity_preview(item: &TimelineItem) -> Option<String> {
+    if let Some(source) = item
+        .formatted
+        .as_ref()
+        .map(|body| body.plain_text.as_str())
+        .or(item.body.as_deref())
+        && let Some(masked) = mask_spoiler_spans(source, &item.spoiler_spans)
+    {
+        return collapsed_preview(&masked, REPLY_QUOTE_PREVIEW_MAX_CHARS);
+    }
     if let Some(formatted) = item.formatted.as_ref()
         && !item.mentioned_user_ids.is_empty()
     {
@@ -1232,6 +1241,16 @@ pub(crate) fn mention_marked_message_preview(
     body: &str,
     mentions: Option<&matrix_sdk::ruma::events::Mentions>,
 ) -> String {
+    let projection = message_projection_from_msgtype(msgtype, body);
+    if let Some(source) = projection
+        .formatted
+        .as_ref()
+        .map(|body| body.plain_text.as_str())
+        .or(projection.body.as_deref())
+        && let Some(masked) = mask_spoiler_spans(source, &projection.spoiler_spans)
+    {
+        return masked;
+    }
     let facts = koushi_sdk::MatrixFormattedMentions::from_message(msgtype, mentions);
     message_preview_from_mention_facts(body, facts.as_ref())
 }
@@ -2868,7 +2887,7 @@ pub(super) fn reply_quote_from_timeline_item_with_media(
                 .or_else(|| item.media.as_ref().map(|media| media.filename.as_str())),
         };
         (
-            source.and_then(|source| collapsed_preview(source, REPLY_QUOTE_PREVIEW_MAX_CHARS)),
+            reply_quote_body_preview(source, item.formatted.as_ref(), &item.spoiler_spans),
             item.formatted
                 .as_ref()
                 .map(reply_quote_formatted_body_from_timeline),
@@ -3088,8 +3107,24 @@ fn reply_quote_preview_from_message_projection(
                 .as_ref()
                 .map(|media| media.filename.as_str())
         }),
-    }?;
-    collapsed_preview(source, REPLY_QUOTE_PREVIEW_MAX_CHARS)
+    };
+    reply_quote_body_preview(
+        source,
+        projection.formatted.as_ref(),
+        &projection.spoiler_spans,
+    )
+}
+
+fn reply_quote_body_preview(
+    source: Option<&str>,
+    formatted: Option<&koushi_protocol::event::TimelineFormattedBody>,
+    spoiler_spans: &[TimelineSpoilerSpan],
+) -> Option<String> {
+    let masked = formatted
+        .map(|body| body.plain_text.as_str())
+        .or(source)
+        .and_then(|text| mask_spoiler_spans(text, spoiler_spans));
+    collapsed_preview(masked.as_deref().or(source)?, REPLY_QUOTE_PREVIEW_MAX_CHARS)
 }
 
 /// #2041: which class of state change a notice row reports, when the
@@ -3786,6 +3821,77 @@ fn collect_plain_text_from_nodes(
             collect_plain_text_from_nodes(node.children(), out);
         }
     }
+}
+
+/// What a one-line preview shows in place of a spoiler span (#2515).
+///
+/// Previews are plain strings rendered on several surfaces (Pinned, Threads,
+/// search, Activity, room list), so the mask is a language-neutral fixed-width
+/// block, the text form of the room's black box: it needs no catalog entry and
+/// does not reveal the hidden text's length.
+pub(crate) const SPOILER_PREVIEW_MASK: &str = "\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}";
+
+/// One-line preview of a message body, with every spoiler span masked.
+///
+/// `body` is the sender's plain body and `formatted_body` is its optional HTML
+/// rendering. Both go through the timeline's own message projection so a plain
+/// `||spoiler||` message is masked exactly like an HTML one; `None` means the
+/// message has no spoiler and the caller should keep its normal preview path.
+pub(crate) fn spoiler_masked_preview(body: &str, formatted_body: Option<&str>) -> Option<String> {
+    let formatted = formatted_body.map(FormattedBody::html);
+    let projection = message_projection_from_body_and_formatted(
+        Some(body),
+        formatted.as_ref(),
+        TimelineMessageKind::Text,
+        None,
+    );
+    let source = projection
+        .formatted
+        .as_ref()
+        .map(|formatted| formatted.plain_text.as_str())
+        .or(projection.body.as_deref())?;
+    mask_spoiler_spans(source, &projection.spoiler_spans)
+}
+
+/// One-line preview of a raw event `content` object, with spoiler spans masked.
+///
+/// Used by JSON-only projections that never build a full timeline item (pinned
+/// rows and hydrated thread roots). `None` when the content carries no body.
+pub(crate) fn raw_content_spoiler_preview(content: &serde_json::Value) -> Option<String> {
+    let body = content.get("body").and_then(serde_json::Value::as_str)?;
+    let formatted_body = (content.get("format").and_then(serde_json::Value::as_str)
+        == Some("org.matrix.custom.html"))
+    .then(|| {
+        content
+            .get("formatted_body")
+            .and_then(serde_json::Value::as_str)
+    })
+    .flatten();
+    spoiler_masked_preview(body, formatted_body).or_else(|| Some(body.to_owned()))
+}
+
+fn mask_spoiler_spans(text: &str, spans: &[TimelineSpoilerSpan]) -> Option<String> {
+    let mut spans = spans.iter().peekable();
+    spans.peek()?;
+    let mut preview = String::new();
+    let mut offset = 0;
+    let mut hidden = false;
+    for ch in text.chars() {
+        while spans.peek().is_some_and(|span| span.end_utf16 <= offset) {
+            spans.next();
+        }
+        let conceal = spans.peek().is_some_and(|span| span.start_utf16 <= offset);
+        if conceal {
+            if !hidden {
+                preview.push_str(SPOILER_PREVIEW_MASK);
+            }
+        } else {
+            preview.push(ch);
+        }
+        hidden = conceal;
+        offset += ch.len_utf16();
+    }
+    Some(preview)
 }
 
 fn spoiler_spans_from_html(html: &Html) -> Vec<TimelineSpoilerSpan> {

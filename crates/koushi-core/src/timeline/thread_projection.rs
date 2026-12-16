@@ -1848,9 +1848,7 @@ fn thread_summary_from_loaded_root_raw(raw: &serde_json::Value) -> Option<Thread
         latest_sender_label: None,
         latest_body_preview: latest
             .and_then(|event| event.get("content"))
-            .and_then(|content| content.get("body"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned),
+            .and_then(crate::timeline::raw_content_spoiler_preview),
         latest_timestamp_ms: latest
             .and_then(|event| event.get("origin_server_ts"))
             .and_then(serde_json::Value::as_u64),

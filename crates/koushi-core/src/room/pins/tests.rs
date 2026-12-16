@@ -112,6 +112,17 @@ fn replacement(body: &str, timestamp_ms: u64) -> String {
     .to_string()
 }
 
+#[test]
+fn pinned_preview_hides_spoiler() {
+    let raw = r#"{"type":"m.room.message","content":{"body":"🦀 Winner: Team Blue.","format":"org.matrix.custom.html","formatted_body":"🦀 Winner: <span data-mx-spoiler>Team Blue</span>."}}"#;
+    let pin = pinned_event_from_raw("$winner".to_owned(), raw, None);
+    assert_eq!(pin.body_preview.as_deref(), Some("🦀 Winner: █████."));
+
+    let raw = r#"{"type":"m.room.message","content":{"body":"Winner: ||Team Blue||.","msgtype":"m.text"}}"#;
+    let pin = pinned_event_from_raw("$plain".to_owned(), raw, None);
+    assert_eq!(pin.body_preview.as_deref(), Some("Winner: █████."));
+}
+
 /// #2514: the panel kept the text a pinned message had before it was
 /// edited. The pinned row must carry the replacement's current text.
 #[test]

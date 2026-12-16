@@ -740,17 +740,29 @@ impl MatrixClientSession {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct MatrixTimelineItem {
     pub room_id: String,
     pub event_id: String,
     pub sender: String,
     pub timestamp_ms: u64,
     pub body: String,
+    pub formatted_body: Option<String>,
     pub formatted_mentions: Option<crate::MatrixFormattedMentions>,
     /// Thread root when this item is a thread reply, so unread-resolved
     /// Activity rows route to the Thread panel (#965).
     pub thread_root: Option<String>,
+}
+
+impl std::fmt::Debug for MatrixTimelineItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MatrixTimelineItem")
+            .field("room_id", &self.room_id)
+            .field("event_id", &self.event_id)
+            .field("timestamp_ms", &self.timestamp_ms)
+            .field("thread_root", &self.thread_root)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -449,3 +449,74 @@ fn write_json(stream: &mut std::net::TcpStream, status: u16, body: &str) {
         .write_all(response.as_bytes())
         .expect("test server should write response");
 }
+
+/// #2515: a message whose current text comes from an edit that exists only in
+/// the root's bundled replacement still resolves with that edit's HTML, so the
+/// search preview can hide its spoiler span.
+#[tokio::test]
+async fn resolved_search_message_reads_html_from_a_bundled_edit() {
+    use matrix_sdk::ruma::{
+        event_id, events::room::message::RoomMessageEventContentWithoutRelation,
+    };
+    use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+    let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = matrix_sdk::ruma::room_id!("!spoiler-fixture:example.invalid");
+    let session = koushi_sdk::MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        koushi_state::SessionInfo {
+            homeserver: server.uri(),
+            user_id: "@spoiler-fixture:example.invalid".to_owned(),
+            device_id: "SPOILER-FIXTURE".to_owned(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    );
+    koushi_sdk::enable_event_cache(&session)
+        .await
+        .expect("event cache should enable");
+
+    let root = event_id!("$spoiler-root:example.invalid");
+    let edit = event_id!("$spoiler-edit:example.invalid");
+    let factory = EventFactory::new()
+        .room(room_id)
+        .sender(matrix_sdk::ruma::user_id!("@bob:example.invalid"));
+    let event = factory
+        .text_msg("Winner: unknown.")
+        .event_id(root)
+        .server_ts(1_000)
+        .with_bundled_edit(
+            factory
+                .text_html(
+                    "* Winner: Team Blue.",
+                    "* Winner: <span data-mx-spoiler>Team Blue</span>.",
+                )
+                .event_id(edit)
+                .server_ts(2_000)
+                .edit(
+                    root,
+                    RoomMessageEventContentWithoutRelation::text_html(
+                        "Winner: Team Blue.",
+                        "Winner: <span data-mx-spoiler>Team Blue</span>.",
+                    ),
+                ),
+        );
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(event),
+        )
+        .await;
+
+    let resolved = koushi_sdk::resolve_cached_message(&session, room_id.as_str(), root.as_str())
+        .await
+        .expect("cache read should succeed")
+        .expect("the root should resolve");
+
+    assert_eq!(resolved.current_event_id, edit.as_str());
+    assert_eq!(resolved.body.as_deref(), Some("Winner: Team Blue."));
+    assert_eq!(
+        resolved.formatted_body.as_deref(),
+        Some("Winner: <span data-mx-spoiler>Team Blue</span>.")
+    );
+}

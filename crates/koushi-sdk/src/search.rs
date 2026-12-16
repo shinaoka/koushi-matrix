@@ -117,6 +117,8 @@ pub struct MatrixResolvedMessage {
     pub timestamp_ms: Option<u64>,
     /// Visible text: the body of a text message, or a media caption.
     pub body: Option<String>,
+    /// HTML for the current body, including any spoiler spans.
+    pub formatted_body: Option<String>,
     /// Filename of a media message; never logged.
     pub attachment_filename: Option<String>,
 }
@@ -130,6 +132,10 @@ impl fmt::Debug for MatrixResolvedMessage {
             .field("sender", &"UserId(..)")
             .field("timestamp_ms", &self.timestamp_ms)
             .field("body", &self.body.as_ref().map(|_| "MessageBody(..)"))
+            .field(
+                "formatted_body",
+                &self.formatted_body.as_ref().map(|_| "FormattedBody(..)"),
+            )
             .field(
                 "attachment_filename",
                 &self
@@ -552,12 +558,56 @@ pub async fn resolve_cached_message(
         .await
         .map_err(|_| MatrixSearchError::Internal)?;
 
-    Ok(resolved.map(|message| MatrixResolvedMessage {
+    let Some(message) = resolved else {
+        return Ok(None);
+    };
+    let (cache, _handles) = room
+        .client()
+        .event_cache()
+        .ok_or(MatrixSearchError::Internal)?
+        .room(room.room_id())
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?;
+    let mut current = cache
+        .find_event(&message.current_event_id)
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?;
+    if current.is_none() && message.current_event_id != message.event_id {
+        current = cache
+            .find_event(&message.event_id)
+            .await
+            .map_err(|_| MatrixSearchError::Internal)?
+            .and_then(|root| root.bundled_replacement())
+            .filter(|edit| edit.event_id() == Some(message.current_event_id.as_ref()))
+            .map(|edit| *edit);
+    }
+    let Some(current) = current else {
+        return Ok(None);
+    };
+    use matrix_sdk::ruma::events::{
+        AnySyncMessageLikeEvent, AnySyncTimelineEvent, room::message::Relation,
+    };
+    let formatted_body = match current.raw().deserialize() {
+        Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(event))) => {
+            let Some(event) = event.as_original() else {
+                return Ok(None);
+            };
+            let msgtype = match &event.content.relates_to {
+                Some(Relation::Replacement(edit)) => &edit.new_content.msgtype,
+                _ => &event.content.msgtype,
+            };
+            crate::room_projection::formatted_message_html(msgtype).map(str::to_owned)
+        }
+        Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::Sticker(_))) => None,
+        _ => return Ok(None),
+    };
+    Ok(Some(MatrixResolvedMessage {
         event_id: message.event_id.to_string(),
         current_event_id: message.current_event_id.to_string(),
         sender: message.sender.to_string(),
         timestamp_ms: message.timestamp_millis,
         body: message.body,
+        formatted_body,
         attachment_filename: message.attachment_filename,
     }))
 }

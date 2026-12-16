@@ -269,17 +269,21 @@ fn pinned_event_from_raw(
         .map(str::to_owned);
     let is_encrypted =
         raw.get("type").and_then(serde_json::Value::as_str) == Some("m.room.encrypted");
+    let replacement_content = edit_raw_json
+        .and_then(|edit| serde_json::from_str::<serde_json::Value>(edit).ok())
+        .and_then(|edit| edit.get("content")?.get("m.new_content").cloned())
+        .filter(|content| {
+            content
+                .get("body")
+                .and_then(serde_json::Value::as_str)
+                .is_some()
+        });
     let body_preview = if redacted {
         None
     } else {
-        edit_raw_json
-            .and_then(replacement_body_from_raw)
-            .or_else(|| {
-                content
-                    .get("body")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-            })
+        crate::timeline::raw_content_spoiler_preview(
+            replacement_content.as_ref().unwrap_or(content),
+        )
     };
     PinnedEvent {
         event_id,
