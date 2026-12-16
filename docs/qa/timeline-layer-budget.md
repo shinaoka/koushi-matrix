@@ -97,7 +97,9 @@ trade-off so a future change has to argue with the number.
 
 `npx playwright test e2e/timeline-layer-retention.spec.ts --project=chromium`
 (2 tests, Linux headless Chromium, 2026-12-16, `1280x800` viewport, real
-`TimelineView` harness, `24 px` font pinned). Rows are `layoutBudgetItem`
+`TimelineView` harness, `DejaVu Sans` font family pinned via
+`e2e/fontconfig/fonts.conf`; the `24 px` line metric follows from it). Rows are
+`layoutBudgetItem`
 single-line fixtures (~67 px tall at this width); the viewport's timeline client
 box is `890x502`, parked away from the live edge so both spacers are in play.
 The spec asserts the bounds below and prints these figures with
@@ -121,8 +123,11 @@ The spec asserts the bounds below and prints these figures with
   width (`1,368,611 px²` at `890 px` wide, `1,614,654 px²` at `1050 px`,
   `876,526 px²` at `570 px`), and every mounted frame belonged to the current
   room. After the last cycle room B returned to its exact baseline (`15` rows /
-  `471` nodes / `892,573 px²` / `8,064 px` extent) and room A to its prior window
-  (`23` rows / `719` nodes / `1,368,611 px²`, extent `40,168 px` vs `40,162 px`).
+  `471` nodes / `892,573 px²` / `8,064 px` extent). In room A the mounted window
+  returned to its prior shape (`23` rows / `719` nodes / `1,368,611 px²`), while
+  the scroll extent grew monotonically with each cycle as the bottom spacer grew
+  (`2,479 → 14,451 px`); that growth is the spacer, not the renderer layer, and
+  is exactly the macOS surface-charge item now tracked in `#2531`.
   Across the observed cycles the window stayed at `23-24` rows (`719-750`
   timeline nodes, `1076-1107` DOM elements) in room A and `15` rows (`471` nodes,
   `828` DOM elements) in room B; the check bounds every checkpoint against the

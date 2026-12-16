@@ -362,8 +362,12 @@ test("repeated width and room changes retain no stale rows or observer instances
     expect(measured.resource.domElements).toBeLessThanOrEqual(baseline.resource.domElements + 80);
   }
 
-  // Returning to the same room and width reproduces the same footprint:
-  // repeated width and room churn leaves no growing row, area, node or observer.
+  // Room B returns to its exact baseline footprint. In room A the mounted rows,
+  // mounted area and DOM nodes stay flat, while only the scroll extent grows
+  // monotonically per cycle as the bottom spacer grows (2,479 → 14,451 px); that
+  // growth is the spacer, not the renderer layer, and is the macOS item tracked
+  // in #2531. Repeated width and room churn leaves no growing row, area, node or
+  // observer.
   expect(lastCycle[1]!.mountedRows).toBeLessThanOrEqual(firstCycle[1]!.mountedRows + 2);
   expect(lastCycle[1]!.mountedAreaPx2).toBeLessThanOrEqual(firstCycle[1]!.mountedAreaPx2 * 1.15);
   expect(lastCycle[1]!.timelineDomNodes).toBeLessThanOrEqual(
