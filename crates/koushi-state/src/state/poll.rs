@@ -246,6 +246,12 @@ pub struct TimelinePoll {
     pub options: Vec<PollOptionProjection>,
     #[serde(default)]
     pub own_vote_option_ids: Vec<String>,
+    /// Rust-owned multi-select selection that has been dispatched as a
+    /// `CastVote` payload but is not yet confirmed by `own_vote_option_ids`
+    /// (#2519). `None` means the selection equals the confirmed own vote.
+    /// Driven only by [`TimelinePoll::reduce_selection`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_option_ids: Option<Vec<String>>,
     /// Total counted votes when results are visible (`Disclosed` or `is_ended`);
     /// `None` while an `Undisclosed` poll is still open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -269,6 +275,10 @@ impl fmt::Debug for TimelinePoll {
             .field("max_selections", &self.max_selections)
             .field("option_count", &self.options.len())
             .field("own_vote_count", &self.own_vote_option_ids.len())
+            .field(
+                "pending_count",
+                &self.pending_option_ids.as_ref().map(Vec::len),
+            )
             .field("total_votes", &self.total_votes)
             .field("results_visible", &self.results_visible)
             .field("is_ended", &self.is_ended)
@@ -277,6 +287,99 @@ impl fmt::Debug for TimelinePoll {
             .field("can_vote", &self.can_vote)
             .field("can_end", &self.can_end)
             .finish()
+    }
+}
+
+/// Serializable input to the Rust-owned poll selection reducer (#2519).
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PollSelectionEvent {
+    /// The viewer clicked an option.
+    #[serde(rename_all = "camelCase")]
+    Toggle { option_id: String },
+    /// The `CastVote` dispatched for the pending selection failed or was
+    /// rejected; the selection falls back to the confirmed own vote.
+    VoteFailed,
+}
+
+impl fmt::Debug for PollSelectionEvent {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Toggle { .. } => formatter
+                .debug_struct("Toggle")
+                .field("option_id", &"PollOptionId(..)")
+                .finish(),
+            Self::VoteFailed => formatter.write_str("VoteFailed"),
+        }
+    }
+}
+
+impl TimelinePoll {
+    /// The selection the next toggle starts from: the pending selection when
+    /// one is outstanding, otherwise the confirmed own vote.
+    pub fn effective_selection(&self) -> &[String] {
+        self.pending_option_ids
+            .as_deref()
+            .unwrap_or(&self.own_vote_option_ids)
+    }
+
+    /// Carry an outstanding pending selection over from the previous
+    /// projection of the same poll, unless the confirmed own vote changed
+    /// (a confirmed vote supersedes the pending one).
+    pub fn carry_pending_selection_from(&mut self, previous: &TimelinePoll) {
+        if self.pending_option_ids.is_none()
+            && previous.own_vote_option_ids == self.own_vote_option_ids
+        {
+            self.pending_option_ids
+                .clone_from(&previous.pending_option_ids);
+        }
+    }
+
+    /// Apply a selection event and return the `CastVote` option IDs to
+    /// dispatch, if any.
+    ///
+    /// Policy: single-select polls dispatch the clicked option; multi-select
+    /// polls toggle the option in the effective selection, ignore a selection
+    /// beyond `max_selections`, and never dispatch an empty selection. Ended,
+    /// non-votable polls and unknown options dispatch nothing. `VoteFailed`
+    /// drops the pending selection and dispatches nothing.
+    pub fn reduce_selection(&mut self, event: PollSelectionEvent) -> Option<Vec<String>> {
+        let option_id = match event {
+            PollSelectionEvent::VoteFailed => {
+                self.pending_option_ids = None;
+                return None;
+            }
+            PollSelectionEvent::Toggle { option_id } => option_id,
+        };
+        if self.is_ended
+            || !self.can_vote
+            || !self.options.iter().any(|option| option.id == option_id)
+        {
+            return None;
+        }
+        let next = if self.max_selections <= 1 {
+            vec![option_id]
+        } else {
+            let current = self.effective_selection();
+            if current.contains(&option_id) {
+                current
+                    .iter()
+                    .filter(|id| **id != option_id)
+                    .cloned()
+                    .collect()
+            } else if current.len() < usize::from(self.max_selections) {
+                let mut next = current.to_vec();
+                next.push(option_id);
+                next
+            } else {
+                return None;
+            }
+        };
+        if next.is_empty() {
+            return None;
+        }
+        self.pending_option_ids = (next != self.own_vote_option_ids).then(|| next.clone());
+        Some(next)
     }
 }
 
@@ -449,6 +552,7 @@ pub fn project_poll_from_votes(
         max_selections: clamped_max,
         options: projected_options,
         own_vote_option_ids,
+        pending_option_ids: None,
         total_votes: results_visible.then_some(total_count),
         results_visible,
         is_ended,

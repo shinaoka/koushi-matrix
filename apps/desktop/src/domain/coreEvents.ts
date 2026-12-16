@@ -383,6 +383,8 @@ export interface TimelinePoll {
   maxSelections: number;
   options: PollOptionProjection[];
   ownVoteOptionIds: string[];
+  /** Rust-owned unconfirmed multi-select selection (#2519); absent when it equals ownVoteOptionIds. */
+  pendingOptionIds?: string[];
   totalVotes?: number | null;
   resultsVisible: boolean;
   isEnded: boolean;
