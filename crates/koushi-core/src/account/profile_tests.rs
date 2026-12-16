@@ -1508,3 +1508,25 @@ fn undecodable_avatar_content_is_rejected_by_the_avatar_entry_cap() {
         )
     );
 }
+
+/// #2509: the keyed SDK media store keeps the bytes the homeserver served so an
+/// avatar renders offline and after a restart. Only a source that fits an avatar
+/// slot is worth that encrypted, never-evicted SQLite row; anything larger is
+/// released and the bounded thumbnail is what survives.
+#[test]
+fn oversized_avatar_sources_are_not_persisted_in_the_sdk_media_store() {
+    use super::profile::{
+        AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES, avatar_source_exceeds_store_persist_cap,
+    };
+
+    assert_eq!(AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES, 1024 * 1024);
+    assert!(!avatar_source_exceeds_store_persist_cap(0));
+    assert!(!avatar_source_exceeds_store_persist_cap(48 * 1024));
+    assert!(!avatar_source_exceeds_store_persist_cap(
+        AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES
+    ));
+    assert!(avatar_source_exceeds_store_persist_cap(
+        AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES + 1
+    ));
+    assert!(avatar_source_exceeds_store_persist_cap(16 * 1024 * 1024));
+}

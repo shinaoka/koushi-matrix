@@ -31,6 +31,23 @@ pub(super) const AVATAR_DOWNLOAD_CONCURRENCY: usize = 6;
 pub(super) const AVATAR_DOWNLOAD_QUEUE_CAPACITY: usize = 256;
 const AVATAR_DOWNLOAD_MAX_ATTEMPTS: usize = 2;
 
+/// Largest fetched avatar source that may stay in the keyed SDK media store
+/// (#2509).
+///
+/// The store is what makes an avatar render offline and after a restart, and it
+/// retains the bytes the homeserver served — not the `120 px` WebP this module
+/// keeps in the byte-budgeted [`RenderableThumbnailCache`]. A server that
+/// serves an unfitted original on the `File` fallback (or a thumbnail far larger
+/// than an avatar slot) would otherwise pin that original in encrypted SQLite
+/// for the lifetime of the account. Oversized sources are still decoded and
+/// retained as a bounded thumbnail; only the store copy is released.
+pub(super) const AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES: usize = 1024 * 1024;
+
+/// Whether a fetched avatar source is too large to keep in the SDK media store.
+pub(super) fn avatar_source_exceeds_store_persist_cap(byte_count: usize) -> bool {
+    byte_count > AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum AvatarAdmission {
     Active,
@@ -180,6 +197,50 @@ fn avatar_thumbnail_for_request(
     }
 }
 
+/// Drop the SDK media store copy of an avatar source that is larger than
+/// [`AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES`] (#2509).
+///
+/// A store failure is not a download failure: the avatar is already in hand and
+/// will be retained as a bounded thumbnail, so the release is best-effort.
+async fn release_oversized_avatar_source(
+    session: &MatrixClientSession,
+    uri: &OwnedMxcUri,
+    format: &MediaFormat,
+    byte_count: usize,
+) {
+    if !avatar_source_exceeds_store_persist_cap(byte_count) {
+        return;
+    }
+    let removed = session
+        .client()
+        .media()
+        .remove_media_content(&MediaRequestParameters {
+            source: SdkMediaSource::Plain(uri.clone()),
+            format: format.clone(),
+        })
+        .await
+        .is_ok();
+    koushi_diagnostics::record(
+        koushi_diagnostics::DiagnosticEvent::new(
+            koushi_diagnostics::DiagnosticLevel::Info,
+            "core.avatar_media_store",
+            if removed {
+                "oversize_released"
+            } else {
+                "oversize_release_failed"
+            },
+        )
+        .field(koushi_diagnostics::DiagnosticField::count(
+            "byte_count",
+            byte_count as u64,
+        ))
+        .field(koushi_diagnostics::DiagnosticField::count(
+            "max_bytes",
+            AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES as u64,
+        )),
+    );
+}
+
 async fn download_avatar_thumbnail(
     session: &MatrixClientSession,
     mxc_uri: &str,
@@ -212,17 +273,21 @@ async fn download_avatar_thumbnail(
     // original, and that original is resized before it is retained.
     let avatar_long_edge = matrix_sdk::ruma::UInt::try_from(u64::from(AVATAR_THUMBNAIL_LONG_EDGE))
         .expect("the avatar long edge fits a UInt");
-    let (source_bytes, resolution) = match fetch(MediaFormat::Thumbnail(
-        MediaThumbnailSettings::new(avatar_long_edge, avatar_long_edge),
-    ))
-    .await
-    {
-        Ok(bytes) => (bytes, AvatarResolution::ServerThumbnail),
+    let thumbnail_format = MediaFormat::Thumbnail(MediaThumbnailSettings::new(
+        avatar_long_edge,
+        avatar_long_edge,
+    ));
+    let (source_bytes, resolution, source_format) = match fetch(thumbnail_format.clone()).await {
+        Ok(bytes) => (bytes, AvatarResolution::ServerThumbnail, thumbnail_format),
         Err(_) => {
             let bytes = fetch(MediaFormat::File).await?;
-            (bytes, AvatarResolution::LocalResize)
+            (bytes, AvatarResolution::LocalResize, MediaFormat::File)
         }
     };
+    // #2509: release an oversized source from the SDK media store instead of
+    // pinning it in encrypted SQLite for the account's lifetime. The rendered
+    // thumbnail is unaffected; only the offline copy of the raw source goes.
+    release_oversized_avatar_source(session, &uri, &source_format, source_bytes.len()).await;
 
     let policy = koushi_media::ImagePreparationPolicy {
         target_long_edge: AVATAR_THUMBNAIL_LONG_EDGE,

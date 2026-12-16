@@ -29,6 +29,7 @@ use koushi_protocol::ids::{RequestId, TimelineKey, TimelineKind};
 
 // BEGIN GENERATED SIBLING IMPORTS
 use super::actor::{TimelineActor, TimelineActorMessage};
+use super::media_cache_budget;
 use super::item_projection::{
     cache_sdk_item_media_source, media_request_for_download, sanitize_matrix_id_for_path,
 };
@@ -596,6 +597,7 @@ impl TimelineActor {
                 Some(mimetype) => Some(mimetype),
                 None => sniff_image_mime(&path).await,
             };
+            media_cache_budget::record_cache_hit();
             trace_media_download_worker("cache_hit", &request, Some(byte_count), None, None);
             return MediaDownloadOutcome::Ready(MediaDownloadReady {
                 download_state: TimelineMediaDownloadState::Ready {
@@ -613,6 +615,7 @@ impl TimelineActor {
             });
         }
 
+        media_cache_budget::record_cache_miss();
         trace_media_download_worker("sdk_fetch_started", &request, None, None, None);
         // #2505: `download_media_for` already caches downloaded bytes on disk
         // under `media-downloads/` (checked above). Passing `use_cache = true`
@@ -663,7 +666,9 @@ impl TimelineActor {
             );
             return MediaDownloadOutcome::Failed(TimelineFailureKind::Sdk);
         }
-        if let Err(error) = tokio::fs::write(&path, &bytes).await {
+        if let Err(error) =
+            media_cache_budget::write_cache_entry_atomically(&path, &bytes).await
+        {
             trace_media_download_file_write_failed(
                 &request,
                 byte_count,
@@ -682,6 +687,10 @@ impl TimelineActor {
             Some(mimetype) => Some(mimetype),
             None => koushi_media::image_kind(&bytes).map(|kind| kind.mime_type.to_owned()),
         };
+        // #2509: the managed cache is a re-downloadable copy, so it is bounded
+        // by bytes here, at the layer that writes it. The entry just written is
+        // never evicted by its own download.
+        media_cache_budget::evict_after_download(&data_dir, &path);
         trace_media_download_worker("completed", &request, Some(byte_count), None, None);
         MediaDownloadOutcome::Ready(MediaDownloadReady {
             download_state: TimelineMediaDownloadState::Ready {
