@@ -207,7 +207,7 @@ without the removal.
 
 ## 3. Headless evidence (this repository, Linux, no macOS)
 
-`cargo test -p koushi-core --lib media_cache_budget` — 25 tests:
+`cargo test -p koushi-core --lib media_cache_budget` — 27 tests:
 
 | Test | What it proves |
 | --- | --- |
@@ -234,6 +234,7 @@ without the removal.
 | `releasing_the_last_pin_converges_a_cache_held_over_budget` | a root held over budget by a pin converges when the last clone of the pin is dropped |
 | `a_consumer_lease_keeps_an_aged_entry_until_released` | a leased aged entry survives the pass; after release it is evicted; a gone file yields no lease |
 | `an_unreleased_lease_expires_after_its_age_cap` | a lease whose release never arrives is denied protection at `MEDIA_CACHE_LEASE_MAX_AGE`; expiry only makes the file **eligible** for eviction (the expiry sweep drops the lease and records a `lease_expired` diagnostic, then a pass removes the file) |
+| `an_expired_lease_converges_a_cache_without_another_hit_or_download` | an over-budget root protected only by a lease converges at the age cap without a hit or download, drops the lease, and records the `lease_expired` diagnostic |
 | `the_pass_reports_when_the_residency_window_next_frees_an_entry` | the pass reports the time left on the youngest-protected entry |
 | `reports_byte_budget_evidence` | the measurement below |
 

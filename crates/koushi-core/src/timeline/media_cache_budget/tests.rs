@@ -882,10 +882,9 @@ async fn an_expired_lease_converges_a_cache_without_another_hit_or_download() {
     let report = enforce_budget(&root, Some(&saved), policy).expect("pass");
     assert_eq!(report.entries_evicted, 0);
     assert!(is_over_budget(&root));
-    let start = std::time::Instant::now()
-        - (super::MEDIA_CACHE_LEASE_MAX_AGE - Duration::from_millis(150));
-    let lease =
-        super::acquire_media_cache_lease_for_path(&saved, start).expect("lease an entry");
+    let start =
+        std::time::Instant::now() - (super::MEDIA_CACHE_LEASE_MAX_AGE - Duration::from_millis(150));
+    let lease = super::acquire_media_cache_lease_for_path(&saved, start).expect("lease an entry");
     assert!(saved.exists());
 
     assert!(
@@ -893,7 +892,10 @@ async fn an_expired_lease_converges_a_cache_without_another_hit_or_download() {
         "the deferred lease-expiry pass evicted the entry ({} bytes)",
         total_bytes(&root)
     );
-    assert!(!saved.exists(), "the expired lease no longer protects the entry");
+    assert!(
+        !saved.exists(),
+        "the expired lease no longer protects the entry"
+    );
     assert!(!is_over_budget(&root));
     assert!(
         !super::lease_is_held(lease),

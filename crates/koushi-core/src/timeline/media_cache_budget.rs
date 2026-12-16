@@ -514,9 +514,7 @@ fn schedule_pass_if_over_budget(root: PathBuf, delay: Duration) {
     let mut pending = DEFERRED_PASS_ROOTS
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
-    if let Some(entry) = pending
-        .as_mut()
-        .and_then(|pending| pending.get_mut(&root))
+    if let Some(entry) = pending.as_mut().and_then(|pending| pending.get_mut(&root))
         && entry.generation == generation
     {
         entry.task = Some(task);
