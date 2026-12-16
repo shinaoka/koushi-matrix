@@ -160,10 +160,17 @@ pub(crate) fn activity_row(item: &MatrixTimelineItem) -> ActivityRow {
         Some(item.sender.clone()),
         String::new(),
         None,
-        Some(crate::timeline::message_preview_from_mention_facts(
-            &item.body,
-            item.formatted_mentions.as_ref(),
-        )),
+        Some(
+            item.formatted_body
+                .as_deref()
+                .and_then(crate::timeline::formatted_spoiler_preview)
+                .unwrap_or_else(|| {
+                    crate::timeline::message_preview_from_mention_facts(
+                        &item.body,
+                        item.formatted_mentions.as_ref(),
+                    )
+                }),
+        ),
         item.timestamp_ms,
         false,
         false,
@@ -176,12 +183,24 @@ pub(crate) fn activity_row(item: &MatrixTimelineItem) -> ActivityRow {
 mod tests {
     use super::*;
 
+    #[test]
+    fn resolved_activity_preview_hides_spoiler() {
+        let mut message = item("$winner", 30);
+        message.body = "Winner: Team Blue.".to_owned();
+        message.formatted_body = Some("Winner: <span data-mx-spoiler>Team Blue</span>.".to_owned());
+        assert_eq!(
+            activity_row(&message).preview.as_deref(),
+            Some("Winner: [Spoiler].")
+        );
+    }
+
     fn item(event_id: &str, timestamp_ms: u64) -> MatrixTimelineItem {
         MatrixTimelineItem {
             room_id: "!private:example.invalid".to_owned(),
             event_id: event_id.to_owned(),
             sender: "@private:example.invalid".to_owned(),
             timestamp_ms,
+            formatted_body: None,
             formatted_mentions: None,
             body: "private body".to_owned(),
             thread_root: None,

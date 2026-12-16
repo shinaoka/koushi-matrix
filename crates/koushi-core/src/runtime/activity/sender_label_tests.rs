@@ -90,6 +90,7 @@ fn ingest_resolver_row(projection: &mut ActivityProjection, state: &AppState, in
         sender: PEER.to_owned(),
         timestamp_ms: 5_000 + index as u64,
         body: "synthetic body".to_owned(),
+        formatted_body: None,
         formatted_mentions: None,
         thread_root: None,
     });

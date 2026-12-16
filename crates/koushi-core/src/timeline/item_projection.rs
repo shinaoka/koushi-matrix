@@ -1205,6 +1205,15 @@ fn reset_loading_link_previews_to_pending(item: &mut TimelineItem) -> bool {
 }
 
 pub(super) fn eligible_activity_preview(item: &TimelineItem) -> Option<String> {
+    if let Some(source) = item
+        .formatted
+        .as_ref()
+        .map(|body| body.plain_text.as_str())
+        .or(item.body.as_deref())
+        && let Some(masked) = mask_spoiler_spans(source, &item.spoiler_spans)
+    {
+        return collapsed_preview(&masked, REPLY_QUOTE_PREVIEW_MAX_CHARS);
+    }
     if let Some(formatted) = item.formatted.as_ref()
         && !item.mentioned_user_ids.is_empty()
     {

@@ -129,22 +129,28 @@ impl MatrixFormattedMentions {
         msgtype: &matrix_sdk::ruma::events::room::message::MessageType,
         mentions: Option<&matrix_sdk::ruma::events::Mentions>,
     ) -> Option<Self> {
-        use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType};
         let ids = &mentions?.user_ids;
         if ids.is_empty() {
             return None;
         }
-        let formatted = match msgtype {
-            MessageType::Text(content) => content.formatted.as_ref(),
-            MessageType::Notice(content) => content.formatted.as_ref(),
-            MessageType::Emote(content) => content.formatted.as_ref(),
-            _ => None,
-        }?;
-        (formatted.format == MessageFormat::Html).then(|| Self {
-            html: formatted.body.clone(),
+        Some(Self {
+            html: formatted_message_html(msgtype)?.to_owned(),
             user_ids: ids.iter().map(ToString::to_string).collect(),
         })
     }
+}
+
+fn formatted_message_html(
+    msgtype: &matrix_sdk::ruma::events::room::message::MessageType,
+) -> Option<&str> {
+    use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType};
+    let formatted = match msgtype {
+        MessageType::Text(content) => content.formatted.as_ref(),
+        MessageType::Notice(content) => content.formatted.as_ref(),
+        MessageType::Emote(content) => content.formatted.as_ref(),
+        _ => None,
+    }?;
+    (formatted.format == MessageFormat::Html).then_some(formatted.body.as_str())
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -2568,6 +2574,7 @@ pub(super) fn matrix_timeline_update_from_ui(
             sender: event.sender().to_string(),
             timestamp_ms: event.timestamp().0.into(),
             body: content.body().to_owned(),
+            formatted_body: formatted_message_html(content.msgtype()).map(str::to_owned),
             formatted_mentions: MatrixFormattedMentions::from_message(
                 content.msgtype(),
                 content.mentions(),
