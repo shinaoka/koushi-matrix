@@ -5928,9 +5928,13 @@ function AccountContent({
     }
   }
 
-  async function rescheduleScheduledSend(scheduledId: string, body: string, sendAtMs: number) {
+  async function rescheduleScheduledSend(
+    scheduledId: string,
+    document: ComposerDocument,
+    sendAtMs: number
+  ) {
     try {
-      await settleCommand(api.rescheduleScheduledSend(scheduledId, body, sendAtMs));
+      await settleCommand(api.rescheduleScheduledSend(scheduledId, document, sendAtMs));
     } catch {
       // Command failures are surfaced through the Rust-owned error/event path.
     }
@@ -8596,8 +8600,8 @@ function AccountContent({
             onReply={(roomId, eventId) => {
               runInBackground(setComposerReplyTarget(roomId, eventId));
             }}
-            onRescheduleScheduledSend={(scheduledId, body, sendAtMs) => {
-              runInBackground(rescheduleScheduledSend(scheduledId, body, sendAtMs));
+            onRescheduleScheduledSend={(scheduledId, document, sendAtMs) => {
+              runInBackground(rescheduleScheduledSend(scheduledId, document, sendAtMs));
             }}
             onScheduleSend={(sendAtMs, document) => {
               runInBackground(scheduleSend(sendAtMs, document));
@@ -8791,8 +8795,8 @@ function AccountContent({
           onCancelScheduledSend={(scheduledId) => {
             runInBackground(cancelScheduledSend(scheduledId));
           }}
-          onRescheduleScheduledSend={(scheduledId, body, sendAtMs) => {
-            runInBackground(rescheduleScheduledSend(scheduledId, body, sendAtMs));
+          onRescheduleScheduledSend={(scheduledId, document, sendAtMs) => {
+            runInBackground(rescheduleScheduledSend(scheduledId, document, sendAtMs));
           }}
           onOpenRecovery={() => {
             runInBackground(setRightPanelModeClosingFocusedContext("recovery"));

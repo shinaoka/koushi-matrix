@@ -801,18 +801,19 @@ pub(super) async fn run_scheduled_send_stage(
     println!("scheduled_capability=matches_server");
     println!("scheduled_create=ok");
 
-    let scheduled_id = created
+    let scheduled = created
         .timeline
         .scheduled_sends
         .first()
-        .map(|item| item.scheduled_id.clone())
         .ok_or_else(|| "scheduled_send: created item was missing from projection".to_owned())?;
+    let scheduled_id = scheduled.scheduled_id.clone();
+    let rescheduled_document = scheduled.composer_document();
     let rescheduled_at_ms = scheduled_qa_epoch_ms(Duration::from_secs(600));
     let reschedule_id = conn.next_request_id();
     conn.command(CoreCommand::App(AppCommand::RescheduleScheduledSend {
         request_id: reschedule_id,
         scheduled_id: scheduled_id.clone(),
-        body: SCHEDULED_CREATE_BODY.to_owned(),
+        document: rescheduled_document,
         send_at_ms: rescheduled_at_ms,
     }))
     .await

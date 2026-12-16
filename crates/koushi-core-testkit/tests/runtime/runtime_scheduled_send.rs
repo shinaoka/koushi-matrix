@@ -227,7 +227,9 @@ async fn app_command_schedules_cancel_and_reschedules_local_fallback_send() {
     conn.command(CoreCommand::App(AppCommand::RescheduleScheduledSend {
         request_id: conn.next_request_id(),
         scheduled_id: scheduled_id.clone(),
-        body: "edited scheduled body".to_owned(),
+        document: koushi_state::ComposerDocument::from_plain_text(
+            "edited scheduled body".to_owned(),
+        ),
         send_at_ms: future_epoch_ms(Duration::from_secs(120)),
     }))
     .await
@@ -529,6 +531,112 @@ async fn local_fallback_scheduled_send_persists_mention_document_across_restart(
     assert_eq!(
         snapshot.timeline.scheduled_sends[0].document,
         Some(mention_doc)
+    );
+}
+
+#[tokio::test]
+async fn local_fallback_scheduled_send_reschedule_preserves_mention_document_across_restart() {
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let credential_dir = tempfile::tempdir().expect("credential dir");
+    let initial_send_at_ms = future_epoch_ms(Duration::from_secs(60));
+    let rescheduled_send_at_ms = future_epoch_ms(Duration::from_secs(180));
+    let mention_doc = koushi_state::ComposerDocument::new(vec![
+        koushi_state::ComposerInline::Text {
+            text: "Rescheduled for ".to_owned(),
+        },
+        koushi_state::ComposerInline::Mention {
+            target: koushi_state::MentionTarget::User {
+                user_id: "@member1:example.invalid".to_owned(),
+                display_label: "Member One".to_owned(),
+            },
+            display_label: "Member One".to_owned(),
+        },
+    ]);
+
+    {
+        let runtime = CoreRuntime::start_with_data_dir_and_file_credentials(
+            data_dir.path().to_path_buf(),
+            credential_dir.path().to_path_buf(),
+        );
+        let mut conn = runtime.attach();
+        inject_ready_local_fallback_room(&runtime, "!room:example.test").await;
+        wait_for_state(&mut conn, |state| {
+            matches!(state.session, SessionState::Ready(_))
+                && state.timeline.room_id.as_deref() == Some("!room:example.test")
+                && state.timeline.scheduled_send_capability
+                    == ScheduledSendCapability::LocalFallback
+        })
+        .await;
+
+        submit_composer_command(
+            &conn,
+            CoreCommand::App(AppCommand::ScheduleSend {
+                request_id: conn.next_request_id(),
+                expected_account: session_key(),
+                room_id: "!room:example.test".to_owned(),
+                thread_root_event_id: None,
+                document: "initial body".into(),
+                send_at_ms: initial_send_at_ms,
+                draft_revision: 0.into(),
+            }),
+        )
+        .await
+        .expect("schedule initial send");
+        let scheduled =
+            wait_for_state(&mut conn, |state| state.timeline.scheduled_sends.len() == 1).await;
+        let scheduled_id = scheduled.timeline.scheduled_sends[0].scheduled_id.clone();
+
+        conn.command(CoreCommand::App(AppCommand::RescheduleScheduledSend {
+            request_id: conn.next_request_id(),
+            scheduled_id,
+            document: mention_doc.clone(),
+            send_at_ms: rescheduled_send_at_ms,
+        }))
+        .await
+        .expect("reschedule mention send");
+
+        let rescheduled = wait_for_state(&mut conn, |state| {
+            state
+                .timeline
+                .scheduled_sends
+                .first()
+                .is_some_and(|item| item.send_at_ms == rescheduled_send_at_ms)
+        })
+        .await;
+        assert_eq!(
+            rescheduled.timeline.scheduled_sends[0].document,
+            Some(mention_doc.clone())
+        );
+        assert_eq!(
+            rescheduled.timeline.scheduled_sends[0].body,
+            "Rescheduled for @Member One"
+        );
+        drop(conn);
+        runtime.shutdown_checked().await.expect("ordered shutdown");
+    }
+
+    let restarted = CoreRuntime::start_with_data_dir_and_file_credentials(
+        data_dir.path().to_path_buf(),
+        credential_dir.path().to_path_buf(),
+    );
+    let mut conn = restarted.attach();
+    inject_ready_local_fallback_room(&restarted, "!room:example.test").await;
+
+    let snapshot = wait_for_state(&mut conn, |state| {
+        state
+            .timeline
+            .scheduled_sends
+            .first()
+            .is_some_and(|item| item.send_at_ms == rescheduled_send_at_ms)
+    })
+    .await;
+    assert_eq!(
+        snapshot.timeline.scheduled_sends[0].document,
+        Some(mention_doc)
+    );
+    assert_eq!(
+        snapshot.timeline.scheduled_sends[0].body,
+        "Rescheduled for @Member One"
     );
 }
 
@@ -903,7 +1011,9 @@ async fn rescheduling_to_a_recognized_unavailable_command_is_rejected_and_preser
     conn.command(CoreCommand::App(AppCommand::RescheduleScheduledSend {
         request_id,
         scheduled_id: scheduled_id.clone(),
-        body: "/join #room:example.test".to_owned(),
+        document: koushi_state::ComposerDocument::from_plain_text(
+            "/join #room:example.test".to_owned(),
+        ),
         send_at_ms: future_epoch_ms(Duration::from_secs(120)),
     }))
     .await
@@ -1046,7 +1156,7 @@ async fn a_failed_local_scheduled_send_save_is_reported_and_cleared_by_a_later_s
     conn.command(CoreCommand::App(AppCommand::RescheduleScheduledSend {
         request_id: conn.next_request_id(),
         scheduled_id: scheduled_id.clone(),
-        body: "unsaved edit".to_owned(),
+        document: koushi_state::ComposerDocument::from_plain_text("unsaved edit".to_owned()),
         send_at_ms: future_epoch_ms(Duration::from_secs(120)),
     }))
     .await
@@ -1071,7 +1181,7 @@ async fn a_failed_local_scheduled_send_save_is_reported_and_cleared_by_a_later_s
     conn.command(CoreCommand::App(AppCommand::RescheduleScheduledSend {
         request_id: conn.next_request_id(),
         scheduled_id,
-        body: "saved edit".to_owned(),
+        document: koushi_state::ComposerDocument::from_plain_text("saved edit".to_owned()),
         send_at_ms: future_epoch_ms(Duration::from_secs(180)),
     }))
     .await

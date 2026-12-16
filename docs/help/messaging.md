@@ -119,6 +119,9 @@ its own delivery label, and a **Thread reply** marker when it sends into a
 thread. **Edit** changes the time or text; **Cancel scheduled send** removes the
 reservation.
 
+Scheduled messages keep the draft's formatting and mentions; **Preview** before
+**Schedule send** shows the same body that delivery will produce.
+
 Two limits matter:
 
 - Koushi lists only the scheduled messages this device created. Reservations

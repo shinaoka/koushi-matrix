@@ -190,7 +190,7 @@ fn send_admission_covers_every_composer_surface() {
         CoreCommand::App(AppCommand::RescheduleScheduledSend {
             request_id: id,
             scheduled_id: "scheduled".to_owned(),
-            body: "synthetic".to_owned(),
+            document: koushi_state::ComposerDocument::from_plain_text("synthetic".to_owned()),
             send_at_ms: 2,
         }),
     ] {

@@ -1296,7 +1296,10 @@ test("scheduled send UI dispatches typed commands and waits for Rust snapshot ch
     )
     .toEqual({
       scheduledId: "scheduled-harness-1",
-      body: "Phase B edited scheduled body",
+      document: {
+        version: 2,
+        inlines: [{ kind: "text", text: "Phase B edited scheduled body" }]
+      },
       sendAtMs: editedSendAt
     });
   await expect(page.getByRole("region", { name: "Scheduled messages" })).not.toContainText(

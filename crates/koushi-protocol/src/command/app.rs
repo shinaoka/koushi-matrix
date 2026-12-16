@@ -119,7 +119,7 @@ pub enum AppCommand {
     RescheduleScheduledSend {
         request_id: RequestId,
         scheduled_id: String,
-        body: String,
+        document: ComposerDocument,
         send_at_ms: u64,
     },
     OpenThread {
@@ -529,12 +529,13 @@ impl fmt::Debug for AppCommand {
             Self::RescheduleScheduledSend {
                 request_id,
                 scheduled_id,
-                body: _,
+                document: _,
                 send_at_ms,
             } => formatter
                 .debug_struct("RescheduleScheduledSend")
                 .field("request_id", request_id)
                 .field("scheduled_id", scheduled_id)
+                .field("document", &"ComposerDocument(..)")
                 .field("send_at_ms", send_at_ms)
                 .finish(),
             Self::OpenThread {
