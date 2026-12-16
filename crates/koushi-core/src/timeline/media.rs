@@ -751,7 +751,16 @@ impl TimelineActor {
             Some(mimetype) => Some(mimetype),
             None => koushi_media::image_kind(&bytes).map(|kind| kind.mime_type.to_owned()),
         };
-        if let Err(error) = media_cache_budget::write_cache_entry_atomically(&path, bytes).await {
+        // #2509: the managed cache is a re-downloadable copy, so it is bounded
+        // by bytes here, at the layer that writes it. Publication and the
+        // budget pass run in one blocking job (a cancelled download cannot
+        // publish past the pass). The entry just written is never evicted by
+        // its own download; every other handed-out entry is protected by its
+        // consumer's `MediaCachePin` or lease, and the residency window covers
+        // refs whose holder core cannot see.
+        if let Err(error) =
+            media_cache_budget::write_cache_entry_and_enforce_budget(&data_dir, &path, bytes).await
+        {
             trace_media_download_file_write_failed(
                 &request,
                 byte_count,
@@ -764,12 +773,6 @@ impl TimelineActor {
             return MediaDownloadOutcome::Failed(TimelineFailureKind::Sdk);
         }
 
-        // #2509: the managed cache is a re-downloadable copy, so it is bounded
-        // by bytes here, at the layer that writes it. The entry just written is
-        // never evicted by its own download; every other handed-out entry is
-        // protected by its consumer's `MediaCachePin`, and the residency window
-        // covers refs whose holder (the platform adapter) core cannot see.
-        media_cache_budget::evict_after_download(&data_dir, &path);
         trace_media_download_worker("completed", &request, Some(byte_count), None, None);
         MediaDownloadOutcome::Ready(Box::new(MediaDownloadReady {
             download_state: TimelineMediaDownloadState::Ready {

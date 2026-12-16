@@ -382,10 +382,10 @@ async fn overlapping_writers_to_one_destination_never_share_a_staging_file() {
     let path = root.join("room-a").join("entry.bin");
     std::fs::create_dir_all(path.parent().expect("parent")).expect("room dir");
 
-    let mut first = StagedCacheEntry::stage(&path, b"first attempt bytes".to_vec())
+    let first = StagedCacheEntry::stage(&path, b"first attempt bytes".to_vec())
         .await
         .expect("first stage");
-    let mut second = StagedCacheEntry::stage(&path, b"second attempt bytes".to_vec())
+    let second = StagedCacheEntry::stage(&path, b"second attempt bytes".to_vec())
         .await
         .expect("second stage");
     assert_ne!(first.staging_path(), second.staging_path());
@@ -617,7 +617,7 @@ async fn staging_never_truncates_a_leftover_file_with_a_reused_name() {
 
     let tried = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(FIRST));
     let counter = tried.clone();
-    let mut staged = StagedCacheEntry::stage_with(
+    let staged = StagedCacheEntry::stage_with(
         &path,
         b"attachment".to_vec(),
         move || counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -658,13 +658,12 @@ async fn a_failed_commit_rename_leaves_neither_an_entry_nor_a_staging_file() {
     // after staging succeeded.
     std::fs::create_dir_all(path.join("occupied")).expect("blocking directory");
 
-    let mut staged = StagedCacheEntry::stage(&path, b"attachment".to_vec())
+    let staged = StagedCacheEntry::stage(&path, b"attachment".to_vec())
         .await
         .expect("stage");
     let staging = staged.staging_path().to_path_buf();
     assert!(staging.exists(), "staging succeeded");
     staged.publish().await.expect_err("the commit rename fails");
-    drop(staged);
 
     assert!(
         !staging.exists(),
@@ -893,4 +892,78 @@ fn the_pass_reports_when_the_residency_window_next_frees_an_entry() {
     .expect("pass");
     assert_eq!(report.entries_evicted, 0);
     assert_eq!(report.next_residency_expiry, Some(Duration::from_secs(50)));
+}
+
+/// Review round 2 (media_cache_budget.rs:372): a download aborted while its
+/// commit is in flight. The rename and the budget pass run in one blocking job
+/// that owns the guard, so the abort cannot race the cleanup against the rename,
+/// and a rename that wins is still followed by the pass: the entry is published
+/// complete, the aged filler is evicted down to budget, and no staging remains.
+#[test]
+fn cancellation_at_publication_still_runs_the_budget_pass() {
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let root = cache_dir(data_dir.path());
+    let path = root.join("room-a").join("entry.bin");
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("room dir");
+    let aged_filler = SystemTime::now() - Duration::from_secs(7200);
+    for index in 0..4_u64 {
+        sparse_file(
+            &root.join("room-filler").join(format!("{index}.bin")),
+            4 * MIB,
+            aged_filler - Duration::from_secs(index),
+        );
+    }
+    let policy = small_policy(4 * MIB, Duration::from_secs(3600));
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let staged = StagedCacheEntry::stage(&path, b"published despite the abort".to_vec())
+            .await
+            .expect("stage");
+        let staging = staged.staging_path().to_path_buf();
+
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (blocker_started_tx, blocker_started_rx) = tokio::sync::oneshot::channel::<()>();
+        let blocker = tokio::task::spawn_blocking(move || {
+            let _ = blocker_started_tx.send(());
+            let _ = release_rx.recv();
+        });
+        blocker_started_rx.await.expect("blocker started");
+
+        let (submitted_tx, submitted_rx) = tokio::sync::oneshot::channel::<()>();
+        let job_root = root.clone();
+        let task = tokio::spawn(async move {
+            staged
+                .publish_with(Some((job_root, policy)), move || {
+                    let _ = submitted_tx.send(());
+                })
+                .await
+                .expect("publish");
+        });
+        // The commit job is queued behind the blocker; abort the download now.
+        submitted_rx.await.expect("commit job submitted");
+        assert!(staging.exists() && !path.exists(), "nothing committed yet");
+        task.abort();
+        let _ = task.await;
+
+        release_tx.send(()).expect("release");
+        blocker.await.expect("blocker");
+        tokio::task::spawn_blocking(|| {}).await.expect("drain");
+    });
+    drop(runtime);
+
+    assert_eq!(
+        std::fs::read(&path).expect("the commit completed"),
+        b"published despite the abort"
+    );
+    assert!(staging_files(&root).is_empty(), "no staging is left behind");
+    assert!(
+        total_bytes(&root) <= 4 * MIB,
+        "the pass ran after the aborted commit ({} bytes left)",
+        total_bytes(&root)
+    );
 }

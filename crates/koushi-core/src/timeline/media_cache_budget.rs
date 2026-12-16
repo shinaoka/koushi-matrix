@@ -448,6 +448,7 @@ fn schedule_pass_if_over_budget(root: PathBuf, delay: Duration) {
 ///
 /// Errors are reported, not propagated: a failed eviction must not turn a
 /// successful download into a failure. The next download retries the pass.
+#[cfg(test)]
 pub(super) fn evict_after_download(data_dir: &Path, keep: &Path) {
     enforce_budget(
         &data_dir.join("media-downloads"),
@@ -675,13 +676,44 @@ impl StagedCacheEntry {
     /// The commit point: the rename is the only step that makes the entry
     /// visible under its real name, and it is atomic on one filesystem (the
     /// staging file sits next to the destination). Before it returns `Ok`,
-    /// nothing is published; if it fails — or the task is cancelled while it is
-    /// pending — the guard is still unpublished and dropping it removes the
-    /// staging file, so a failed commit leaves neither an entry nor an orphan.
-    pub(super) async fn publish(&mut self) -> io::Result<()> {
-        tokio::fs::rename(&self.staging, &self.destination).await?;
-        self.published = true;
-        Ok(())
+    /// nothing is published; if it fails the guard is still unpublished and
+    /// dropping it removes the staging file, so a failed commit leaves neither
+    /// an entry nor an orphan.
+    ///
+    /// The guard moves into one blocking job that renames and then, when a
+    /// `budget` is given, runs the budget pass for the entry it just published.
+    /// Cancelling the caller cannot split those steps: the job always runs to
+    /// the end, so a rename that wins against an abort is still followed by the
+    /// pass, and a cleanup can never race a rename in flight (#2509 review).
+    pub(super) async fn publish(self) -> io::Result<()> {
+        self.publish_with(None, || {}).await
+    }
+
+    /// [`Self::publish`] followed by the budget pass on `root`, in one job.
+    pub(super) async fn publish_and_enforce(
+        self,
+        root: PathBuf,
+        policy: BudgetPolicy,
+    ) -> io::Result<()> {
+        self.publish_with(Some((root, policy)), || {}).await
+    }
+
+    pub(super) async fn publish_with(
+        self,
+        budget: Option<(PathBuf, BudgetPolicy)>,
+        on_submitted: impl FnOnce(),
+    ) -> io::Result<()> {
+        let job = crate::executor::spawn_blocking(move || {
+            let mut staged = self;
+            std::fs::rename(&staged.staging, &staged.destination)?;
+            staged.published = true;
+            if let Some((root, policy)) = budget {
+                enforce_budget(&root, Some(&staged.destination), policy);
+            }
+            Ok(())
+        });
+        on_submitted();
+        job.await.map_err(io::Error::other)?
     }
 
     #[cfg(test)]
@@ -726,9 +758,25 @@ fn is_staging_path(path: &Path) -> bool {
 /// A cancelled or failed download must not leave a truncated file under the
 /// entry's name: a later request reads any non-empty file there as a cache hit,
 /// so a partial write would serve half an attachment forever.
+#[cfg(test)]
 pub(super) async fn write_cache_entry_atomically(path: &Path, bytes: Vec<u8>) -> io::Result<()> {
-    let mut staged = StagedCacheEntry::stage(path, bytes).await?;
-    staged.publish().await
+    StagedCacheEntry::stage(path, bytes).await?.publish().await
+}
+
+/// [`write_cache_entry_atomically`] for a download: the entry under
+/// `<data_dir>/media-downloads` is published and the account budget is then
+/// enforced in the same blocking job, so even a download cancelled during its
+/// commit cannot leave a published entry that skipped the budget pass. The pass
+/// never evicts the entry it just published.
+pub(super) async fn write_cache_entry_and_enforce_budget(
+    data_dir: &Path,
+    path: &Path,
+    bytes: Vec<u8>,
+) -> io::Result<()> {
+    StagedCacheEntry::stage(path, bytes)
+        .await?
+        .publish_and_enforce(data_dir.join("media-downloads"), BudgetPolicy::PRODUCTION)
+        .await
 }
 
 fn media_cache_eviction_error_token(error: &io::Error) -> &'static str {
