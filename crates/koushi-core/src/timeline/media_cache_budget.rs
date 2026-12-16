@@ -228,6 +228,14 @@ pub(super) fn acquire_media_cache_lease_for_path(
     };
     // Dropped outside the lease lock: a released pin may schedule a pass.
     drop(evicted);
+    // A lease bounds an entry the consumer holds outside the core's view; if
+    // the root is over budget, schedule a deferred pass for when this lease
+    // reaches its age cap so the root converges without another hit or write.
+    if let Some(root) = cache_root_of_entry(path) {
+        let age = std::time::Instant::now().saturating_duration_since(now);
+        let remaining = MEDIA_CACHE_LEASE_MAX_AGE.saturating_sub(age);
+        schedule_pass_if_over_budget(root.to_path_buf(), remaining);
+    }
     Some(id)
 }
 
@@ -270,6 +278,38 @@ pub(super) fn sweep_expired_leases_at(now: std::time::Instant) {
         .as_mut()
         .map(|leases| take_expired_leases(leases, now))
         .unwrap_or_default();
+    finish_expired_leases(expired);
+}
+
+/// Expire only `id` at `now` (a test scoped sweep so one test cannot release
+/// another test's lease through the process-global registry).
+#[cfg(test)]
+pub(super) fn expire_lease_at(id: u64, now: std::time::Instant) {
+    let expired = LEASES
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .as_mut()
+        .and_then(|leases| {
+            let expired = leases.get(&id).is_some_and(|lease| {
+                now.saturating_duration_since(lease.acquired) >= MEDIA_CACHE_LEASE_MAX_AGE
+            });
+            expired.then(|| leases.remove(&id)).flatten()
+        });
+    finish_expired_leases(expired.into_iter().collect());
+}
+
+fn finish_expired_leases(expired: Vec<Lease>) {
+    let expired_count = expired.len() as u64;
+    if expired_count > 0 {
+        koushi_diagnostics::record(
+            DiagnosticEvent::new(
+                DiagnosticLevel::Info,
+                "core.media_download_cache",
+                "lease_expired",
+            )
+            .field(DiagnosticField::count("leases_expired", expired_count)),
+        );
+    }
     drop(expired);
 }
 
@@ -380,9 +420,18 @@ impl BudgetPolicy {
 /// waiting for another successful download.
 static OVER_BUDGET_ROOTS: Mutex<Option<HashMap<PathBuf, BudgetPolicy>>> = Mutex::new(None);
 
-/// Roots with a deferred (residency-expiry) pass already scheduled, so a burst
-/// schedules one timer per root rather than one per download.
-static DEFERRED_PASS_ROOTS: Mutex<Option<std::collections::HashSet<PathBuf>>> = Mutex::new(None);
+/// Roots with a deferred (residency/lease expiry or pin release) pass already
+/// scheduled, with its deadline and task, so a burst schedules one pass per
+/// root rather than one per download, expiry or pin.
+static DEFERRED_PASS_ROOTS: Mutex<Option<HashMap<PathBuf, PendingPass>>> = Mutex::new(None);
+
+struct PendingPass {
+    deadline: std::time::Instant,
+    generation: u64,
+    task: Option<crate::executor::JoinHandle<()>>,
+}
+
+static NEXT_DEFERRED_PASS_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 fn over_budget_policy(root: &Path) -> Option<BudgetPolicy> {
     OVER_BUDGET_ROOTS
@@ -399,48 +448,79 @@ pub(super) fn is_over_budget(root: &Path) -> bool {
 
 /// Run a pass on `root` after `delay` if its last pass ended over budget.
 ///
+/// At most one pass is pending per root: a later deadline leaves the existing
+/// timer alone, while an earlier (or immediate) request cancels the old timer
+/// and replaces it with the earlier one.
+///
 /// Needs a Tokio runtime; without one (a pin dropped on a plain thread) nothing
 /// is scheduled and the next touch or download runs the pass instead.
 fn schedule_pass_if_over_budget(root: PathBuf, delay: Duration) {
-    let Some(policy) = over_budget_policy(&root) else {
+    if over_budget_policy(&root).is_none() {
         return;
-    };
+    }
     if tokio::runtime::Handle::try_current().is_err() {
         return;
     }
-    if delay.is_zero() {
-        crate::executor::spawn_blocking(move || {
-            enforce_budget(&root, None, policy);
-        });
-        return;
-    }
+    let deadline = std::time::Instant::now() + delay;
+    let generation = NEXT_DEFERRED_PASS_GENERATION.fetch_add(1, Ordering::Relaxed);
     {
         let mut pending = DEFERRED_PASS_ROOTS
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        if !pending
-            .get_or_insert_with(Default::default)
-            .insert(root.clone())
-        {
-            return;
+        let pending = pending.get_or_insert_with(HashMap::new);
+        if let Some(existing) = pending.get(&root) {
+            if existing.deadline <= deadline {
+                return;
+            }
+            if let Some(task) = &existing.task {
+                task.abort();
+            }
         }
+        pending.insert(
+            root.clone(),
+            PendingPass {
+                deadline,
+                generation,
+                task: None,
+            },
+        );
     }
-    crate::executor::spawn(async move {
+    let task_root = root.clone();
+    let task = crate::executor::spawn(async move {
         crate::executor::sleep(delay).await;
         let _ = crate::executor::spawn_blocking(move || {
-            if let Some(pending) = DEFERRED_PASS_ROOTS
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .as_mut()
-            {
-                pending.remove(&root);
-            }
-            if let Some(policy) = over_budget_policy(&root) {
-                enforce_budget(&root, None, policy);
+            let run = {
+                let mut pending = DEFERRED_PASS_ROOTS
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                pending.as_mut().is_some_and(|pending| {
+                    if pending
+                        .get(&task_root)
+                        .is_some_and(|entry| entry.generation == generation)
+                    {
+                        pending.remove(&task_root);
+                        true
+                    } else {
+                        false
+                    }
+                })
+            };
+            if run && let Some(policy) = over_budget_policy(&task_root) {
+                enforce_budget(&task_root, None, policy);
             }
         })
         .await;
     });
+    let mut pending = DEFERRED_PASS_ROOTS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if let Some(entry) = pending
+        .as_mut()
+        .and_then(|pending| pending.get_mut(&root))
+        && entry.generation == generation
+    {
+        entry.task = Some(task);
+    }
 }
 
 /// Enforce the budget on `<data_dir>/media-downloads` after a download published
@@ -581,10 +661,33 @@ fn record_budget_state(
             roots.remove(root);
         }
     }
-    if over_budget && let Some(expiry) = next_residency_expiry {
+    let next_expiry = match (next_residency_expiry, next_lease_expiry_under(root)) {
+        (Some(residency), Some(lease)) => Some(residency.min(lease)),
+        (residency, lease) => residency.or(lease),
+    };
+    if over_budget && let Some(expiry) = next_expiry {
         // Slack past the boundary so the deferred pass sees the entry aged out.
         schedule_pass_if_over_budget(root.to_path_buf(), expiry + Duration::from_millis(50));
     }
+}
+
+/// Time until the earliest lease on an entry under `root` reaches its age cap.
+fn next_lease_expiry_under(root: &Path) -> Option<Duration> {
+    let now = std::time::Instant::now();
+    LEASES
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .as_ref()
+        .and_then(|leases| {
+            leases
+                .values()
+                .filter(|lease| cache_root_of_entry(lease._pin.path()) == Some(root))
+                .map(|lease| {
+                    MEDIA_CACHE_LEASE_MAX_AGE
+                        .saturating_sub(now.saturating_duration_since(lease.acquired))
+                })
+                .min()
+        })
 }
 
 /// The staging file one write attempt owns.

@@ -857,10 +857,55 @@ fn an_unreleased_lease_expires_after_its_age_cap() {
     let start = std::time::Instant::now();
 
     let lease = super::acquire_media_cache_lease_for_path(&saved, start).expect("lease an entry");
-    super::sweep_expired_leases_at(start + super::MEDIA_CACHE_LEASE_MAX_AGE / 2);
+    super::expire_lease_at(lease, start + super::MEDIA_CACHE_LEASE_MAX_AGE / 2);
     assert!(super::lease_is_held(lease));
-    super::sweep_expired_leases_at(start + super::MEDIA_CACHE_LEASE_MAX_AGE);
+    super::expire_lease_at(lease, start + super::MEDIA_CACHE_LEASE_MAX_AGE);
     assert!(!super::lease_is_held(lease), "the age cap released it");
+}
+
+/// A root left above budget only by a lease converges when that lease reaches
+/// its age cap, without another hit or download, and records the expiry.
+#[tokio::test]
+async fn an_expired_lease_converges_a_cache_without_another_hit_or_download() {
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let root = cache_dir(data_dir.path());
+    let saved = root.join("room-a").join("saved.bin");
+    sparse_file(
+        &saved,
+        8 * MIB,
+        SystemTime::now() - Duration::from_secs(7200),
+    );
+    let policy = small_policy(4 * MIB, Duration::from_secs(3600));
+
+    // The root is already over budget (the entry was the one just published),
+    // then a lease on it acquires just before its age cap.
+    let report = enforce_budget(&root, Some(&saved), policy).expect("pass");
+    assert_eq!(report.entries_evicted, 0);
+    assert!(is_over_budget(&root));
+    let start = std::time::Instant::now()
+        - (super::MEDIA_CACHE_LEASE_MAX_AGE - Duration::from_millis(150));
+    let lease =
+        super::acquire_media_cache_lease_for_path(&saved, start).expect("lease an entry");
+    assert!(saved.exists());
+
+    assert!(
+        converges_within(&root, 4 * MIB).await,
+        "the deferred lease-expiry pass evicted the entry ({} bytes)",
+        total_bytes(&root)
+    );
+    assert!(!saved.exists(), "the expired lease no longer protects the entry");
+    assert!(!is_over_budget(&root));
+    assert!(
+        !super::lease_is_held(lease),
+        "the expiry sweep dropped the lease"
+    );
+    assert!(
+        koushi_diagnostics::snapshot().records.iter().any(|record| {
+            record.event.source == "core.media_download_cache"
+                && record.event.stage == "lease_expired"
+        }),
+        "lease expiry records a diagnostic"
+    );
 }
 
 /// A pass that ends within budget reports no pending residency expiry, and

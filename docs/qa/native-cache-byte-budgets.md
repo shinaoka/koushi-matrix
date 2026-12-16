@@ -32,11 +32,13 @@ always hold, because two classes of entry are exempt:
   window (or release of a pin or lease) only makes a file **eligible**; nothing
   is removed until a pass runs. A pass runs after every successful download
   write, and — only while the cache root's last pass ended over budget — also on
-  a cache hit, at the earliest residency expiry (one deferred pass per root) and
-  when the last pin on an entry is released. A root that is within budget is
-  not rescanned by hits or idle time, and an over-budget root whose deferred
-  pass found every remaining entry pinned or leased stays over budget until one
-  of those holds ends or another write runs.
+  a cache hit, at the earliest residency or lease expiry (one deferred pass per
+  root) and when the last pin on an entry is released. A root that is within
+  budget is not rescanned by hits or idle time, and an over-budget root whose
+  deferred pass found every remaining entry pinned or leased stays over budget
+  until one of those holds ends or another write runs. A lease reaching its age
+  cap only becomes eligible then: the expiry sweep drops it and records a
+  `lease_expired` diagnostic, and the deferred pass removes the file.
 - **Held entries**: any entry a consumer holds a `MediaCachePin` on. A download
   takes the pin *before* its cache-hit check and hands it out with the
   `source_ref`; the pass decides and removes each candidate under the pin
@@ -63,9 +65,9 @@ always hold, because two classes of entry are exempt:
 Every one of these protections ends, and each end re-runs the pass on a cache
 root whose last pass finished over budget, so a burst converges back to the
 target without waiting for another successful download: a cache hit runs the
-pass (one map lookup when the root is within budget), the earliest residency
-expiry runs a deferred pass (one timer per root), and releasing the last pin on
-an entry runs a pass.
+pass (one map lookup when the root is within budget), the earliest residency or
+lease expiry runs a deferred pass (one timer per root), and releasing the last
+pin on an entry runs a pass.
 - **Staging files** (`*.part`): never budget entries, never budgeted bytes. Each
   write attempt owns a unique staging name, and the pass only removes an orphan
   older than `MEDIA_DOWNLOAD_STAGING_STALE_AFTER` (`3600 s`).
@@ -231,7 +233,7 @@ without the removal.
 | `residency_expiry_converges_a_cache_left_over_budget` | with no hit and no download, the deferred residency-expiry pass brings the root within budget |
 | `releasing_the_last_pin_converges_a_cache_held_over_budget` | a root held over budget by a pin converges when the last clone of the pin is dropped |
 | `a_consumer_lease_keeps_an_aged_entry_until_released` | a leased aged entry survives the pass; after release it is evicted; a gone file yields no lease |
-| `an_unreleased_lease_expires_after_its_age_cap` | a lease whose release never arrives is dropped at `MEDIA_CACHE_LEASE_MAX_AGE` |
+| `an_unreleased_lease_expires_after_its_age_cap` | a lease whose release never arrives is denied protection at `MEDIA_CACHE_LEASE_MAX_AGE`; expiry only makes the file **eligible** for eviction (the expiry sweep drops the lease and records a `lease_expired` diagnostic, then a pass removes the file) |
 | `the_pass_reports_when_the_residency_window_next_frees_an_entry` | the pass reports the time left on the youngest-protected entry |
 | `reports_byte_budget_evidence` | the measurement below |
 

@@ -672,8 +672,15 @@ impl TimelineActor {
             };
             media_cache_budget::record_cache_hit();
             // #2509: a hit is also a budget touch. If an earlier burst left the
-            // cache above its target, the pass runs now (this entry is pinned).
-            media_cache_budget::enforce_budget_on_touch(&data_dir, &path);
+            // cache above its target, the pass runs now (this entry is pinned)
+            // in a blocking job: the scan and eviction lock must not block a
+            // Tokio worker thread.
+            let touch_data_dir = data_dir.clone();
+            let touch_path = path.clone();
+            let _ = crate::executor::spawn_blocking(move || {
+                media_cache_budget::enforce_budget_on_touch(&touch_data_dir, &touch_path);
+            })
+            .await;
             trace_media_download_worker("cache_hit", &request, Some(byte_count), None, None);
             return MediaDownloadOutcome::Ready(Box::new(MediaDownloadReady {
                 download_state: TimelineMediaDownloadState::Ready {
