@@ -752,6 +752,21 @@ fn room_name_notice_projects_redacted_content_as_safe_generic_notice() {
 }
 
 #[test]
+fn thread_title_preview_hides_spoiler() {
+    use matrix_sdk::ruma::events::room::message::{MessageType, TextMessageEventContent};
+
+    let body = "Winner: hidden words.";
+    let msgtype = MessageType::Text(TextMessageEventContent::html(
+        body,
+        "Winner: <span data-mx-spoiler>hidden words</span>.",
+    ));
+    assert_eq!(
+        mention_marked_message_preview(&msgtype, body, None),
+        "Winner: [Spoiler]."
+    );
+}
+
+#[test]
 fn message_projection_extracts_formatted_spoiler_spans_with_reason() {
     let msgtype = MessageType::Emote(EmoteMessageEventContent::html(
         "plain fallback",
