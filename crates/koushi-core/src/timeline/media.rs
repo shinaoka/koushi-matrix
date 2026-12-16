@@ -70,12 +70,47 @@ impl std::fmt::Debug for PrivateMediaEntry {
     }
 }
 
+/// Consumer pins this actor holds on managed cache entries, by event id
+/// (#2509). One pin per handed-out path: a thumbnail and the file of one event
+/// are separate entries.
+#[derive(Default)]
+pub(super) struct MediaCachePins {
+    by_event: HashMap<String, Vec<media_cache_budget::MediaCachePin>>,
+}
+
+impl MediaCachePins {
+    /// Hold `pin` for `event_id`, replacing an older hold on the same path.
+    pub(super) fn hold(&mut self, event_id: &str, pin: media_cache_budget::MediaCachePin) {
+        let pins = self.by_event.entry(event_id.to_owned()).or_default();
+        pins.retain(|held| held.path() != pin.path());
+        pins.push(pin);
+    }
+
+    /// Release every hold of an event whose media metadata is gone.
+    pub(super) fn retain_events(&mut self, media_sources: &HashMap<String, PrivateMediaEntry>) {
+        self.by_event
+            .retain(|event_id, _| media_sources.contains_key(event_id));
+    }
+
+    pub(super) fn release_event(&mut self, event_id: &str) {
+        self.by_event.remove(event_id);
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_holding(&self, event_id: &str) -> bool {
+        self.by_event.contains_key(event_id)
+    }
+}
+
 pub(super) struct MediaDownloadReady {
     download_state: TimelineMediaDownloadState,
     /// Opaque cache handle for Core state/events; the local path stays private.
     source_ref: String,
     /// Managed cache file, kept actor-private for save/open callers.
     path: PathBuf,
+    /// Hold on `path` taken before the cache check: no budget pass evicts the
+    /// file while the consumer of this handoff keeps the pin (#2509).
+    pin: media_cache_budget::MediaCachePin,
     byte_count: u64,
     mimetype: Option<String>,
     width: Option<u64>,
@@ -415,6 +450,9 @@ async fn reply_quote_thumbnail_from_cached_file(
         &event_hash,
         &MediaDownloadSelection::File,
     )?;
+    // Pin before the existence check, so a pass either sees the hold or has
+    // already removed the file (then this is a miss).
+    let pin = media_cache_budget::MediaCachePin::acquire(&path);
     let metadata = tokio::fs::metadata(&path).await.ok()?;
     if !metadata.is_file() || metadata.len() == 0 {
         return None;
@@ -441,6 +479,7 @@ async fn reply_quote_thumbnail_from_cached_file(
         },
         source_ref,
         path,
+        pin,
         byte_count,
         mimetype,
         width: entry.width,
@@ -582,6 +621,13 @@ impl TimelineActor {
             return MediaDownloadOutcome::Failed(TimelineFailureKind::Sdk);
         };
         let dir = data_dir.join("media-downloads").join(&room_hash);
+        // #2509: the consumer's hold on the entry is taken before the cache
+        // check and travels with the handoff. A budget pass run by another
+        // download either sees this pin or has already removed the file, in
+        // which case the check below misses and the entry is re-downloaded; a
+        // handed-out entry — even one older than the residency window — is
+        // never evicted before its consumer is done.
+        let pin = media_cache_budget::MediaCachePin::acquire(&path);
         // A hit means this selection was requested before, so a thumbnail no
         // longer answers a `File` request (#1770). The `File` name is unchanged,
         // so existing caches keep hitting — including one a pre-fix thumbnail
@@ -608,6 +654,7 @@ impl TimelineActor {
                 },
                 source_ref,
                 path,
+                pin,
                 byte_count,
                 mimetype,
                 width,
@@ -687,9 +734,9 @@ impl TimelineActor {
         };
         // #2509: the managed cache is a re-downloadable copy, so it is bounded
         // by bytes here, at the layer that writes it. The entry just written is
-        // never evicted by its own download, and the residency window keeps every
-        // other `source_ref` this actor hands to the renderer resolvable for
-        // playback and Save.
+        // never evicted by its own download; every other handed-out entry is
+        // protected by its consumer's `MediaCachePin`, and the residency window
+        // covers refs whose holder (the platform adapter) core cannot see.
         media_cache_budget::evict_after_download(&data_dir, &path);
         trace_media_download_worker("completed", &request, Some(byte_count), None, None);
         MediaDownloadOutcome::Ready(MediaDownloadReady {
@@ -701,6 +748,7 @@ impl TimelineActor {
             },
             source_ref,
             path,
+            pin,
             byte_count,
             mimetype,
             width,
@@ -878,11 +926,12 @@ impl TimelineActor {
     }
 
     async fn emit_reply_quote_thumbnail_ready(
-        &self,
+        &mut self,
         request_id: RequestId,
         quoted_event_id: &str,
         ready: MediaDownloadReady,
     ) {
+        self.reply_quote_media_pins.hold(quoted_event_id, ready.pin);
         self.emit(CoreEvent::Timeline(TimelineEvent::MediaDownloadCompleted {
             request_id,
             key: self.key.clone(),
@@ -949,6 +998,7 @@ impl TimelineActor {
                     width: ready.width,
                     height: ready.height,
                 }));
+                self.media_cache_pins.hold(&event_id, ready.pin);
                 self.emit_action_reliable(AppAction::MediaDownloadUpdated {
                     room_id: self.key.room_id().to_owned(),
                     event_id: event_id.clone(),
@@ -964,6 +1014,9 @@ impl TimelineActor {
         // reconciliation keeps in-flight entries, so completion releases the
         // metadata once nothing needs it anymore.
         release_removed_media_source(&mut self.media_sources, &self.navigation_items, &event_id);
+        if !self.media_sources.contains_key(&event_id) {
+            self.media_cache_pins.release_event(&event_id);
+        }
     }
     async fn emit_media_download_current_state(&self, request_id: RequestId, event_id: &str) {
         let total = self
@@ -1242,7 +1295,8 @@ fn managed_media_download_entry(
 }
 
 /// Download one media event into the account's managed cache, without a
-/// resident timeline (#1524). Returns the cache path of the written file.
+/// resident timeline (#1524). Returns the cache path of the written file and
+/// the caller's [`MediaCachePin`](media_cache_budget::MediaCachePin) on it.
 pub(super) async fn download_media_to_cache(
     session: Arc<MatrixClientSession>,
     data_dir: std::path::PathBuf,
@@ -1250,7 +1304,15 @@ pub(super) async fn download_media_to_cache(
     event_id: String,
     entry: PrivateMediaEntry,
     selection: &MediaDownloadSelection,
-) -> Result<(std::path::PathBuf, u64, Option<String>), TimelineFailureKind> {
+) -> Result<
+    (
+        std::path::PathBuf,
+        u64,
+        Option<String>,
+        media_cache_budget::MediaCachePin,
+    ),
+    TimelineFailureKind,
+> {
     let Some(request) = super::item_projection::media_request_for_download(&entry, selection)
     else {
         return Err(TimelineFailureKind::Sdk);
@@ -1266,7 +1328,9 @@ pub(super) async fn download_media_to_cache(
     )
     .await;
     match outcome {
-        MediaDownloadOutcome::Ready(ready) => Ok((ready.path, ready.byte_count, ready.mimetype)),
+        MediaDownloadOutcome::Ready(ready) => {
+            Ok((ready.path, ready.byte_count, ready.mimetype, ready.pin))
+        }
         MediaDownloadOutcome::Failed(kind) => Err(kind),
     }
 }

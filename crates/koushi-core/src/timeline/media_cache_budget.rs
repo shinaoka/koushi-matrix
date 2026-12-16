@@ -21,16 +21,26 @@
 //!   therefore a best-effort *post-write target* over entries that have been
 //!   resident long enough, not a hard peak-byte guarantee: a burst of downloads
 //!   can leave the directory above budget for one residency window.
+//! * **an entry a consumer holds** ([`MediaCachePin`]). A download hands its
+//!   `source_ref` out with a pin taken *before* the cache-hit check, and the
+//!   pass decides and removes each candidate under the pin registry lock, so a
+//!   hit on an entry older than the residency window is never the victim of
+//!   another download's pass between handoff and the consumer opening it. The
+//!   timeline actor holds the pin while the event is resident (the row, its
+//!   player or `Save` can still resolve the ref) and the direct-attachment
+//!   caller holds it inside the [`FetchedAttachment`](crate::FetchedAttachment)
+//!   it receives.
 //! * **staging files** (`*.part`). Each write attempt stages into its own
 //!   uniquely named file and publishes with a rename, so two attempts for the
 //!   same destination never share a staging path; a staging file left behind by
 //!   a killed process is removed once it is older than
 //!   [`MEDIA_DOWNLOAD_STAGING_STALE_AFTER`].
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel};
@@ -68,6 +78,76 @@ static EVICTION_LOCK: Mutex<()> = Mutex::new(());
 /// Distinguishes the staging files of concurrent attempts in one process.
 static STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+/// Cache entries a consumer currently holds, with their holder count.
+///
+/// Eviction checks and removes each candidate while holding this lock, and
+/// [`MediaCachePin::acquire`] takes it to register a holder, so a pin is either
+/// registered before the pass looks at that entry (the pass skips it) or after
+/// the entry is gone (the caller's existence check then misses and re-downloads).
+static PINNED_ENTRIES: Mutex<Option<HashMap<PathBuf, usize>>> = Mutex::new(None);
+
+fn pinned_entries() -> std::sync::MutexGuard<'static, Option<HashMap<PathBuf, usize>>> {
+    PINNED_ENTRIES
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// A consumer's hold on one managed cache entry: while any clone of it is
+/// alive, no budget pass evicts that file.
+///
+/// Acquire it **before** checking that the entry exists and hand it out with
+/// the `source_ref`; drop it when the consumer is done with the file. Clones
+/// share one hold.
+#[derive(Clone)]
+pub(crate) struct MediaCachePin(Arc<PinnedPath>);
+
+struct PinnedPath(PathBuf);
+
+impl MediaCachePin {
+    pub(super) fn acquire(path: &Path) -> Self {
+        let mut pinned = pinned_entries();
+        *pinned
+            .get_or_insert_with(HashMap::new)
+            .entry(path.to_path_buf())
+            .or_insert(0) += 1;
+        Self(Arc::new(PinnedPath(path.to_path_buf())))
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.0.0
+    }
+}
+
+impl Drop for PinnedPath {
+    fn drop(&mut self) {
+        let mut pinned = pinned_entries();
+        if let Some(map) = pinned.as_mut()
+            && let Some(count) = map.get_mut(&self.0)
+        {
+            *count -= 1;
+            if *count == 0 {
+                map.remove(&self.0);
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for MediaCachePin {
+    // The path is private account data; only the fact of the hold is shown.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("MediaCachePin(..)")
+    }
+}
+
+/// A pin is a lifetime, not part of the value it travels with.
+impl PartialEq for MediaCachePin {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for MediaCachePin {}
+
 static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
 static CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
 
@@ -103,8 +183,8 @@ pub(super) struct MediaDownloadCacheEviction {
     pub entries_evicted: usize,
     pub bytes_evicted: u64,
     pub bytes_after: u64,
-    /// Entries inside the residency window (or the publishing entry) that the
-    /// pass refused to evict.
+    /// Entries inside the residency window, the publishing entry, or an entry a
+    /// consumer holds ([`MediaCachePin`]) that the pass refused to evict.
     pub entries_protected: usize,
     /// Orphaned staging files removed by the pass.
     pub staging_removed: usize,
@@ -150,7 +230,12 @@ pub(super) fn evict_after_download(data_dir: &Path, keep: &Path) {
         .unwrap_or_else(|poison| poison.into_inner());
     match evict_managed_media_download_cache(&root, MEDIA_DOWNLOAD_CACHE_BUDGET_BYTES, Some(keep)) {
         Ok(report) => {
-            if report.entries_evicted > 0 || report.staging_removed > 0 {
+            // A pass that removed something is reported, and so is one that
+            // ended over budget because everything left was protected
+            // (residency window, the publishing entry or a consumer pin): the
+            // directory is then above its target and the event says so.
+            let over_budget = report.bytes_after > MEDIA_DOWNLOAD_CACHE_BUDGET_BYTES;
+            if report.entries_evicted > 0 || report.staging_removed > 0 || over_budget {
                 EVICTIONS.fetch_add(report.entries_evicted as u64, Ordering::Relaxed);
                 EVICTED_BYTES.fetch_add(report.bytes_evicted, Ordering::Relaxed);
                 let stats = cache_stats();
@@ -171,6 +256,10 @@ pub(super) fn evict_after_download(data_dir: &Path, keep: &Path) {
                         report.bytes_evicted,
                     ))
                     .field(DiagnosticField::count("bytes_after", report.bytes_after))
+                    .field(DiagnosticField::count(
+                        "over_budget",
+                        u64::from(over_budget),
+                    ))
                     .field(DiagnosticField::count(
                         "budget_bytes",
                         MEDIA_DOWNLOAD_CACHE_BUDGET_BYTES,
@@ -348,7 +437,8 @@ struct CacheEntry {
 ///
 /// `keep` (the entry a download just published) is never evicted by the pass
 /// that wrote it, and neither is any entry younger than
-/// [`MEDIA_DOWNLOAD_CACHE_MIN_RESIDENCY`]. Staging files are never evicted as
+/// [`MEDIA_DOWNLOAD_CACHE_MIN_RESIDENCY`] or any entry a consumer holds a
+/// [`MediaCachePin`] on. Staging files are never evicted as
 /// entries; one older than [`MEDIA_DOWNLOAD_STAGING_STALE_AFTER`] is an orphan
 /// and is removed.
 pub(super) fn evict_managed_media_download_cache(
@@ -421,7 +511,19 @@ fn evict_managed_media_download_cache_at(
         if report.bytes_after <= budget_bytes {
             break;
         }
-        match std::fs::remove_file(&entry.path) {
+        // Decide and remove under the pin lock: a consumer that pins this entry
+        // concurrently either is seen here or finds the file already gone.
+        let pinned = pinned_entries();
+        if pinned
+            .as_ref()
+            .is_some_and(|map| map.contains_key(&entry.path))
+        {
+            report.entries_protected += 1;
+            continue;
+        }
+        let removed = std::fs::remove_file(&entry.path);
+        drop(pinned);
+        match removed {
             Ok(()) => {
                 report.entries_evicted += 1;
                 report.bytes_evicted += entry.bytes;

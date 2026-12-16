@@ -30,6 +30,15 @@ always hold, because two classes of entry are exempt:
   directory above budget for at most one residency window, and the pass reports
   `entries_protected` and the over-budget `bytes_after` instead of claiming the
   budget was met.
+- **Held entries**: any entry a consumer holds a `MediaCachePin` on. A download
+  takes the pin *before* its cache-hit check and hands it out with the
+  `source_ref`; the pass decides and removes each candidate under the pin
+  registry lock, so a cache hit on an entry older than the residency window is
+  never evicted between handoff and the consumer opening it. The timeline actor
+  holds the pin while the event's media metadata is kept (resident, or still
+  downloading) and drops it when the event leaves the window or the actor
+  stops; reply-quote previews are held for the actor's lifetime; a direct
+  attachment fetch carries the pin inside `FetchedAttachment`.
 - **Staging files** (`*.part`): never budget entries, never budgeted bytes. Each
   write attempt owns a unique staging name, and the pass only removes an orphan
   older than `MEDIA_DOWNLOAD_STAGING_STALE_AFTER` (`3600 s`).
@@ -81,21 +90,28 @@ back as a cache hit. Before this change nothing ever removed a file: the `#2506`
   just published is never its own victim, and neither is any entry inside the
   `300 s` residency window, so a single attachment larger than the whole budget
   stays until newer media displaces it, and a `source_ref` that was just handed
-  out keeps resolving. When only protected entries are left, the pass reports the
+  out keeps resolving. An entry a consumer holds (`MediaCachePin`, pinned before
+  the cache-hit check and released when the consumer is done) is skipped as
+  well, whatever its age. When only protected entries are left, the pass reports the
   over-budget `bytes_after` and stops: the budget is a best-effort post-write
   target, not a hard ceiling.
-- **Staging:** each attempt stages into its own `<entry>.<pid>-<sequence>.part`
-  and publishes with a rename. Two attempts for one destination therefore never
+- **Staging:** each attempt stages into its own `<entry>.<pid>-<sequence>.part`,
+  created with `create_new` (a leftover under a reused PID name is skipped, never
+  truncated), and publishes with a rename. The create, the write and the failure
+  cleanup run in one blocking job that owns the file until it returns, so a task
+  cancelled while that job is still queued cannot clean up before the file
+  exists. Two attempts for one destination therefore never
   share a file, an attempt that is cancelled removes its own staging file, and
   the pass never evicts a staging file as a budget entry (an orphan older than
   the staging window is collected).
 - **Concurrency:** budget passes are serialised by one process-wide mutex, so two
   simultaneous downloads cannot both evict against a stale scan, and publications
   are protected by the residency window rather than by the mutex.
-- **Observability:** every pass that evicts records one
+- **Observability:** every pass that evicts, or that ends over budget because
+  only protected entries are left (`over_budget=1`), records one
   `core.media_download_cache action=evict` diagnostic event with
   `entries`, `bytes`, `entries_evicted`, `bytes_evicted`, `bytes_after`,
-  `budget_bytes`, `entries_protected`, `staging_removed`,
+  `over_budget`, `budget_bytes`, `entries_protected`, `staging_removed`,
   `min_residency_seconds`, `cache_hits`, `cache_misses`,
   `cache_hit_rate_percent`.
   `koushi_core::timeline::media_download_cache_stats()` exposes the same counters,
@@ -111,7 +127,11 @@ be served as a hit for the rest of the account's life. Entries are now written t
 a sibling `.part` file and renamed into place (`write_cache_entry_atomically`);
 a `.part` file is never a cache hit and is removed when the write fails or the
 task is cancelled after staging started. The staging name is unique per attempt,
-so two concurrent downloads of the same selection cannot truncate one another.
+so two concurrent downloads of the same selection cannot truncate one another,
+and it is created exclusively inside the blocking job that writes it, which also
+owns its cleanup until the write has finished (a cancellation that lands while
+the write is still queued drops the job's result after it completes, and that
+drop removes the file).
 
 ### 2.3 Fixed here: oversized avatar sources were pinned in the SDK media store
 
@@ -133,7 +153,7 @@ still passes.
 
 ## 3. Headless evidence (this repository, Linux, no macOS)
 
-`cargo test -p koushi-core --lib media_cache_budget` — 16 tests:
+`cargo test -p koushi-core --lib media_cache_budget` — 18 tests:
 
 | Test | What it proves |
 | --- | --- |
@@ -152,7 +172,16 @@ still passes.
 | `a_published_entry_is_written_through_a_part_file` | no staging file survives a successful publish |
 | `a_failed_write_publishes_nothing` | a failed write leaves neither an entry nor a staging file |
 | `cancellation_after_staging_started_leaves_no_staging_file` | a cancelled attempt publishes nothing and removes the staging it had started |
+| `cancellation_while_the_staging_write_is_pending_leaves_no_orphan` | the task is aborted while its staging write is still queued on a held single-thread blocking pool; after the write runs, no `.part` orphan remains (failed before the fix) |
+| `staging_never_truncates_a_leftover_file_with_a_reused_name` | leftovers under the next staging names of this PID stay byte-identical; the attempt skips them (failed before the fix) |
 | `reports_byte_budget_evidence` | the measurement below |
+
+`timeline::media` adds the consumer-pin tests:
+`an_aged_cache_hit_is_not_evicted_while_its_consumer_holds_it` (an entry aged past
+the residency window is handed out as a real `download_media_for` cache hit; a
+pass under budget pressure leaves it intact, and after the handoff is dropped the
+same pass evicts it — failed before the fix) and
+`the_actor_releases_a_consumer_pin_when_its_event_is_no_longer_resident`.
 
 Measured on this worker (`cargo test … -- --nocapture`), 256 sparse entries of
 `4 MiB` across 16 room directories, budget `128 MiB`:
@@ -217,12 +246,13 @@ Other tests run for this change:
    displaces it. That is deliberate (evicting a file the user just asked to open
    would break the download), and the `koushi-media://` protocol already refuses
    whole-file reads above `128 MiB`.
-6. **A `source_ref` held longer than the residency window.** The `300 s` window
-   covers handing a `source_ref` to the renderer and recent use, but a playback
-   or `Save` that keeps reading one entry for longer than that can still lose it
-   when newer media needs the bytes, because nothing in core knows when the
-   platform adapter is done with a file. The next request for that selection is a
-   cache miss and re-downloads it (`download_media_for`), so this is a
-   re-download, not a broken row — but the in-flight read itself is unverified
-   here: it needs a macOS or Windows run with a >5 min playback under budget
-   pressure.
+6. **A `source_ref` held after its event left the timeline.** A handed-out
+   entry is pinned while its event is resident in the timeline actor (and a
+   direct attachment while its `FetchedAttachment` lives), so a cache hit — even
+   an aged one — is not evicted before the row, its player or `Save` opens it.
+   Core cannot see the platform adapter itself: a player or `Save` that keeps a
+   ref after the event scrolled out of the resident window (or after the
+   timeline actor stopped) is covered only by the `300 s` residency window. An
+   open file survives unlink on macOS/Linux; on Windows the removal fails while
+   the file is open. A later request is a cache miss and re-downloads. The
+   end-to-end read under budget pressure on macOS or Windows is unverified here.

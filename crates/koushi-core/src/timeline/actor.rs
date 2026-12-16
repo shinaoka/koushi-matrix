@@ -1064,6 +1064,16 @@ pub(super) struct TimelineActor {
     /// In-flight reply-quote thumbnail workers, keyed by quoted event; the
     /// map is also the coalescing gate and is aborted on actor drop.
     pub(super) reply_quote_thumbnail_tasks: HashMap<String, executor::JoinHandle<()>>,
+    /// #2509: the managed cache entries this actor handed to the renderer, by
+    /// event id. A held pin keeps the budget pass from evicting a `source_ref`
+    /// the row, its player or `Save` may still resolve; it is released when the
+    /// event leaves `media_sources` (no longer resident) or the actor drops.
+    pub(super) media_cache_pins: super::media::MediaCachePins,
+    /// #2509: the reply-quote thumbnail entry handed out per quoted event. The
+    /// quoted original is usually not resident, so these are held for the
+    /// actor's lifetime (one bounded preview per quoted event) and replaced on
+    /// a refresh.
+    pub(super) reply_quote_media_pins: super::media::MediaCachePins,
     /// Reliable Files metadata mutation sender; absent before a search session.
     pub(super) search_index_tx: Option<mpsc::Sender<crate::search::SearchIndexMessage>>,
     /// Rust-owned pane-level thread attention read-state tracker. Only thread
@@ -2609,6 +2619,8 @@ impl TimelineActor {
             media_downloads_in_progress: HashSet::new(),
             media_download_tasks: HashMap::new(),
             reply_quote_thumbnail_tasks: HashMap::new(),
+            media_cache_pins: Default::default(),
+            reply_quote_media_pins: Default::default(),
             search_index_tx,
             thread_attention,
             thread_delivery_diagnosed: false,

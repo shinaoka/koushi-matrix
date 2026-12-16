@@ -741,3 +741,129 @@ async fn timeline_media_download_does_not_duplicate_bytes_into_sdk_media_store()
         "timeline media download must not duplicate bytes into the SDK media store"
     );
 }
+
+/// Review finding (p180.13) 2: a cache hit on an entry older than the residency
+/// window is handed to a consumer; another download's pass under budget pressure
+/// must not evict it before that consumer is done. Once the consumer releases
+/// the handoff, the same entry is evictable again.
+#[tokio::test]
+async fn an_aged_cache_hit_is_not_evicted_while_its_consumer_holds_it() {
+    use super::super::media_cache_budget::{
+        MEDIA_DOWNLOAD_CACHE_MIN_RESIDENCY, evict_managed_media_download_cache,
+    };
+    use koushi_protocol::command::MediaDownloadSelection;
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    server.mock_authed_media_download().ok_image().mount().await;
+    let session = std::sync::Arc::new(koushi_sdk::MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        koushi_state::SessionInfo {
+            homeserver: server.server().uri(),
+            user_id: client.user_id().expect("user id").to_string(),
+            device_id: client.device_id().expect("device id").to_string(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let root = data_dir.path().join("media-downloads");
+    let selection = MediaDownloadSelection::File;
+    let aged = |seconds: u64| {
+        std::time::SystemTime::now()
+            - MEDIA_DOWNLOAD_CACHE_MIN_RESIDENCY
+            - std::time::Duration::from_secs(seconds)
+    };
+
+    // The first download publishes the entry; the consumer of that download
+    // is done with it, and the entry then ages past the residency window — the
+    // oldest entry in the directory.
+    let first = download_cached(&session, data_dir.path(), &selection).await;
+    let path = first.path.clone();
+    drop(first);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .expect("entry")
+        .set_modified(aged(3_600))
+        .expect("age the entry");
+
+    // A later request is a cache hit on that aged entry and is handed out.
+    let hit = download_cached(&session, data_dir.path(), &selection).await;
+    assert_eq!(hit.path, path, "the second request is a cache hit");
+
+    // Budget pressure from other downloads: aged filler plus a fresh entry,
+    // and a pass whose budget only leaves room for the fresh entry.
+    let filler_dir = root.join("room-filler");
+    std::fs::create_dir_all(&filler_dir).expect("filler dir");
+    for index in 0..4_u64 {
+        let file = std::fs::File::create(filler_dir.join(format!("{index}.bin"))).expect("filler");
+        file.set_len(1024 * 1024).expect("filler length");
+        file.set_modified(aged(60 + index)).expect("filler mtime");
+    }
+    let fresh = filler_dir.join("fresh.bin");
+    std::fs::File::create(&fresh)
+        .expect("fresh")
+        .set_len(1024 * 1024)
+        .expect("fresh length");
+    evict_managed_media_download_cache(&root, 1024 * 1024, Some(&fresh)).expect("eviction");
+
+    assert_eq!(
+        std::fs::read(&hit.path).expect("the handed-out cache hit survives the pass"),
+        b"binaryjpegfullimagedata"
+    );
+
+    // The consumer is done: the entry is an ordinary aged entry again.
+    drop(hit);
+    evict_managed_media_download_cache(&root, 1024 * 1024, Some(&fresh)).expect("eviction");
+    assert!(
+        !path.exists(),
+        "an entry nobody holds is evictable again once it has aged"
+    );
+}
+
+/// Review finding (p180.13) 2, the release side: the actor holds a handed-out
+/// entry's pin while the event's media metadata is kept, and releases it when
+/// the event leaves `media_sources`; only then can an aged entry be evicted.
+#[test]
+fn the_actor_releases_a_consumer_pin_when_its_event_is_no_longer_resident() {
+    use super::super::media_cache_budget::{
+        MEDIA_DOWNLOAD_CACHE_MIN_RESIDENCY, MediaCachePin, evict_managed_media_download_cache,
+    };
+
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let root = data_dir.path().join("media-downloads");
+    let room = root.join("room-a");
+    std::fs::create_dir_all(&room).expect("room dir");
+    let held = room.join("held.bin");
+    let file = std::fs::File::create(&held).expect("entry");
+    file.set_len(1024 * 1024).expect("length");
+    file.set_modified(
+        std::time::SystemTime::now()
+            - MEDIA_DOWNLOAD_CACHE_MIN_RESIDENCY
+            - std::time::Duration::from_secs(60),
+    )
+    .expect("age");
+
+    let mut pins = super::MediaCachePins::default();
+    pins.hold("$event:test", MediaCachePin::acquire(&held));
+    // A second handoff of the same path replaces the hold rather than stacking.
+    pins.hold("$event:test", MediaCachePin::acquire(&held));
+    let mut media_sources = std::collections::HashMap::new();
+    media_sources.insert("$event:test".to_owned(), media_entry());
+
+    pins.retain_events(&media_sources);
+    assert!(pins.is_holding("$event:test"), "resident: still held");
+    let report = evict_managed_media_download_cache(&root, 0, None).expect("eviction");
+    assert!(held.exists(), "a held entry is never the victim");
+    assert_eq!(report.entries_protected, 1);
+
+    media_sources.clear();
+    pins.retain_events(&media_sources);
+    assert!(
+        !pins.is_holding("$event:test"),
+        "no longer resident: released"
+    );
+    evict_managed_media_download_cache(&root, 0, None).expect("eviction");
+    assert!(!held.exists(), "released and aged: evictable");
+}

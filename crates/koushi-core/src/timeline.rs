@@ -81,6 +81,7 @@ mod mutation;
 pub(crate) use direct_attachment::{AttachmentFailure, fetch_attachment};
 pub(crate) use direct_message::run_direct_message_action;
 pub(crate) use direct_room_messages::read_room_messages;
+pub(crate) use media_cache_budget::MediaCachePin;
 mod navigation;
 mod outbound_send;
 mod read_state;
