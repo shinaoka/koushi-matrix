@@ -333,7 +333,7 @@ impl StagedCacheEntry {
     pub(super) async fn stage(destination: &Path, bytes: &[u8]) -> io::Result<Self> {
         let destination = destination.to_path_buf();
         let bytes = bytes.to_vec();
-        tokio::task::spawn_blocking(move || Self::stage_blocking(destination, &bytes))
+        crate::executor::spawn_blocking(move || Self::stage_blocking(destination, &bytes))
             .await
             .map_err(io::Error::other)?
     }
