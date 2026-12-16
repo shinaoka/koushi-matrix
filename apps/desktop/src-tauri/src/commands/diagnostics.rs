@@ -1034,8 +1034,7 @@ pub(crate) fn spawn_qa_control_pipe_reader(app: AppHandle, pipe_path: PathBuf) {
                         let timeline = state.runtime.timeline_residency_diagnostics().await;
                         let thumbs =
                             koushi_core::renderable_thumbnail::renderable_thumbnail_cache_stats();
-                        let media_cache =
-                            koushi_core::timeline::media_download_cache_stats();
+                        let media_cache = koushi_core::timeline::media_download_cache_stats();
                         let first_retention = retention.iter().find_map(|(_, row)| row.as_ref());
                         let first_timeline = timeline.iter().find_map(|(_, row)| row.as_ref());
                         let snapshot = state.connection.lock().await.snapshot();

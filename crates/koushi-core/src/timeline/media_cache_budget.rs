@@ -18,8 +18,8 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel};
@@ -108,7 +108,9 @@ pub(super) fn reset_cache_stats() {
 /// successful download into a failure. The next download retries the pass.
 pub(super) fn evict_after_download(data_dir: &Path, keep: &Path) {
     let root = data_dir.join("media-downloads");
-    let _guard = EVICTION_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let _guard = EVICTION_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     match evict_managed_media_download_cache(&root, MEDIA_DOWNLOAD_CACHE_BUDGET_BYTES, Some(keep)) {
         Ok(report) => {
             if report.entries_evicted > 0 {
@@ -131,10 +133,7 @@ pub(super) fn evict_after_download(data_dir: &Path, keep: &Path) {
                         "bytes_evicted",
                         report.bytes_evicted,
                     ))
-                    .field(DiagnosticField::count(
-                        "bytes_after",
-                        report.bytes_after,
-                    ))
+                    .field(DiagnosticField::count("bytes_after", report.bytes_after))
                     .field(DiagnosticField::count(
                         "budget_bytes",
                         MEDIA_DOWNLOAD_CACHE_BUDGET_BYTES,
@@ -145,10 +144,7 @@ pub(super) fn evict_after_download(data_dir: &Path, keep: &Path) {
                         "cache_hit_rate_percent",
                         stats.hit_rate_percent().unwrap_or(0),
                     ))
-                    .field(DiagnosticField::count(
-                        "evictions_total",
-                        stats.evictions,
-                    ))
+                    .field(DiagnosticField::count("evictions_total", stats.evictions))
                     .field(DiagnosticField::count(
                         "evicted_bytes_total",
                         stats.evicted_bytes,

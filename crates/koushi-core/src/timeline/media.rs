@@ -29,10 +29,10 @@ use koushi_protocol::ids::{RequestId, TimelineKey, TimelineKind};
 
 // BEGIN GENERATED SIBLING IMPORTS
 use super::actor::{TimelineActor, TimelineActorMessage};
-use super::media_cache_budget;
 use super::item_projection::{
     cache_sdk_item_media_source, media_request_for_download, sanitize_matrix_id_for_path,
 };
+use super::media_cache_budget;
 // END GENERATED SIBLING IMPORTS
 
 const MEDIA_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
@@ -666,9 +666,7 @@ impl TimelineActor {
             );
             return MediaDownloadOutcome::Failed(TimelineFailureKind::Sdk);
         }
-        if let Err(error) =
-            media_cache_budget::write_cache_entry_atomically(&path, &bytes).await
-        {
+        if let Err(error) = media_cache_budget::write_cache_entry_atomically(&path, &bytes).await {
             trace_media_download_file_write_failed(
                 &request,
                 byte_count,

@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use super::{
-    MediaDownloadCacheStats, cache_stats, evict_after_download,
-    evict_managed_media_download_cache, record_cache_hit, record_cache_miss, reset_cache_stats,
+    MediaDownloadCacheStats, cache_stats, evict_after_download, evict_managed_media_download_cache,
+    record_cache_hit, record_cache_miss, reset_cache_stats,
 };
 
 const MIB: u64 = 1024 * 1024;
@@ -69,7 +69,11 @@ fn evicts_oldest_entries_until_the_byte_budget_fits() {
 fn a_cache_within_budget_is_left_untouched() {
     let data_dir = tempfile::tempdir().expect("data dir");
     let root = cache_dir(data_dir.path());
-    sparse_file(&root.join("room-a").join("entry.bin"), MIB, SystemTime::now());
+    sparse_file(
+        &root.join("room-a").join("entry.bin"),
+        MIB,
+        SystemTime::now(),
+    );
 
     let report = evict_managed_media_download_cache(&root, 8 * MIB, None).expect("eviction");
 
@@ -142,7 +146,9 @@ fn bounds_a_large_directory_in_one_pass() {
     let now = SystemTime::now();
     for index in 0..400_u64 {
         sparse_file(
-            &root.join(format!("room-{}", index % 8)).join(format!("{index}.bin")),
+            &root
+                .join(format!("room-{}", index % 8))
+                .join(format!("{index}.bin")),
             4 * MIB,
             now - Duration::from_secs(400 - index),
         );
@@ -186,7 +192,9 @@ fn concurrent_downloads_share_one_budget_pass() {
     let now = SystemTime::now();
     for index in 0..32_u64 {
         sparse_file(
-            &root.join(format!("room-{}", index % 4)).join(format!("{index}.bin")),
+            &root
+                .join(format!("room-{}", index % 4))
+                .join(format!("{index}.bin")),
             8 * MIB,
             now - Duration::from_secs(32 - index),
         );
@@ -196,7 +204,9 @@ fn concurrent_downloads_share_one_budget_pass() {
         .map(|worker| {
             let data_dir = data_dir.clone();
             std::thread::spawn(move || {
-                let keep = cache_dir(&data_dir).join(format!("room-{}", worker % 4)).join("31.bin");
+                let keep = cache_dir(&data_dir)
+                    .join(format!("room-{}", worker % 4))
+                    .join("31.bin");
                 evict_after_download(&data_dir, &keep);
             })
         })
@@ -257,7 +267,9 @@ async fn a_published_entry_is_written_through_a_part_file() {
 #[tokio::test]
 async fn a_failed_write_publishes_nothing() {
     let data_dir = tempfile::tempdir().expect("data dir");
-    let path = cache_dir(data_dir.path()).join("missing-room").join("entry.bin");
+    let path = cache_dir(data_dir.path())
+        .join("missing-room")
+        .join("entry.bin");
 
     super::write_cache_entry_atomically(&path, b"attachment")
         .await
@@ -277,7 +289,9 @@ fn reports_byte_budget_evidence() {
     let now = SystemTime::now();
     for index in 0..256_u64 {
         sparse_file(
-            &root.join(format!("room-{}", index % 16)).join(format!("{index}.bin")),
+            &root
+                .join(format!("room-{}", index % 16))
+                .join(format!("{index}.bin")),
             4 * MIB,
             now - Duration::from_secs(256 - index),
         );
@@ -289,10 +303,19 @@ fn reports_byte_budget_evidence() {
     let elapsed = started.elapsed();
 
     println!("media_cache_evidence peak_bytes={peak}");
-    println!("media_cache_evidence post_eviction_bytes={}", report.bytes_after);
+    println!(
+        "media_cache_evidence post_eviction_bytes={}",
+        report.bytes_after
+    );
     println!("media_cache_evidence entries={}", report.entries);
-    println!("media_cache_evidence entries_evicted={}", report.entries_evicted);
-    println!("media_cache_evidence bytes_evicted={}", report.bytes_evicted);
+    println!(
+        "media_cache_evidence entries_evicted={}",
+        report.entries_evicted
+    );
+    println!(
+        "media_cache_evidence bytes_evicted={}",
+        report.bytes_evicted
+    );
     println!(
         "media_cache_evidence eviction_micros={}",
         elapsed.as_micros()
