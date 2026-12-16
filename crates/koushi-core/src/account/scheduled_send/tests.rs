@@ -1855,6 +1855,7 @@ async fn spawn_logged_in_server_send_actor(
     device_id: &str,
     connection: u64,
     mut state: koushi_state::AppState,
+    registry: Arc<ComposerDraftLeaseRegistry>,
 ) -> (
     MatrixMockServer,
     SessionKeyId,
@@ -1912,7 +1913,7 @@ async fn spawn_logged_in_server_send_actor(
         action_tx,
         event_tx,
         crate::link_preview::LinkPreviewContext::default(),
-        Arc::new(ComposerDraftLeaseRegistry::new()),
+        registry,
         true,
         crate::SlidingSyncDiagnostics::default(),
         Arc::new(crate::native_artifact::RejectingNativeArtifactPort),
@@ -1992,6 +1993,7 @@ async fn server_cancel_validates_the_current_delay_id() {
             "SCHEDULE-CANCEL-ID",
             71,
             state,
+            Arc::new(ComposerDraftLeaseRegistry::new()),
         )
         .await;
 
@@ -2159,6 +2161,280 @@ async fn server_cancel_validates_the_current_delay_id() {
     }
 }
 
+/// #2524: a cancel that races a just-created server handle before the
+/// projection sees the item resolves with InvalidSendState and does not issue
+/// a delayed-event HTTP request.
+#[tokio::test]
+async fn server_cancel_before_projection_resolves_without_http_send() {
+    use wiremock::matchers::path_regex;
+
+    let registry = Arc::new(ComposerDraftLeaseRegistry::new());
+    let (server, account, snapshot_tx, handle, mut action_rx, mut event_rx, _dirs) =
+        spawn_logged_in_server_send_actor(
+            "@schedule-race:localhost",
+            "SCHEDULE-RACE",
+            77,
+            koushi_state::AppState::default(),
+            registry.clone(),
+        )
+        .await;
+
+    let _send_mock = wiremock::Mock::given(path_regex("/send/m.room.message/"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "delay_id": "delay-race" })),
+        )
+        .expect(1)
+        .mount_as_scoped(server.server())
+        .await;
+    let _cancel_mock = wiremock::Mock::given(path_regex("/delayed_events/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+        .expect(0)
+        .mount_as_scoped(server.server())
+        .await;
+
+    let schedule_request = RequestId {
+        connection_id: RuntimeConnectionId(77),
+        sequence: 2,
+    };
+    let scope = crate::composer_draft_lifecycle::ComposerDraftScope {
+        account: account.clone(),
+        target: koushi_state::ComposerTarget::Main {
+            room_id: "!room:localhost".to_owned(),
+        },
+    };
+    let renderer_generation = registry
+        .begin_renderer_generation()
+        .expect("begin renderer generation");
+    let lease_id = registry
+        .acquire(renderer_generation, scope.clone())
+        .expect("acquire schedule lease");
+    let command_permit = registry
+        .try_command_permit(renderer_generation, lease_id, &scope)
+        .expect("admit schedule command");
+    registry
+        .release(renderer_generation, lease_id)
+        .expect("release activation after schedule admission");
+    let (rejected_tx, _rejected_rx) = mpsc::unbounded_channel();
+    let forwarded_permit =
+        ForwardedComposerDraftPermit::new(schedule_request, command_permit, rejected_tx);
+    assert!(
+        handle
+            .send(AccountMessage::ScheduleServerDelayedSend {
+                request_id: schedule_request,
+                expected_account: account.clone(),
+                scheduled_id: "scheduled-race".to_owned(),
+                room_id: "!room:localhost".to_owned(),
+                thread_root_event_id: None,
+                document: "racing scheduled message".into(),
+                send_at_ms: crate::time::current_epoch_ms().saturating_add(60_000),
+                draft_revision: 1.into(),
+                composer_permit: forwarded_permit,
+                formatting_options: koushi_state::ComposerFormattingOptions::default(),
+            })
+            .await
+    );
+
+    let created = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let Some(actions) = action_rx.recv().await else {
+                panic!("account actor stopped before answering the schedule");
+            };
+            for action in actions {
+                if let AppAction::ScheduledSendCreatedAtRevision { item, .. } = action {
+                    return item;
+                }
+            }
+        }
+    })
+    .await
+    .expect("the schedule must be answered");
+    let ScheduledSendHandle::Server { delay_id } = created.handle else {
+        panic!("the plaintext room must produce a server handle");
+    };
+    assert!(
+        !snapshot_tx
+            .borrow()
+            .state
+            .scheduled_sends
+            .items
+            .contains_key(&created.scheduled_id),
+        "the test must cancel before the projection sees the created item"
+    );
+
+    let cancel_request = RequestId {
+        connection_id: RuntimeConnectionId(77),
+        sequence: 3,
+    };
+    assert!(
+        handle
+            .send(AccountMessage::CancelServerDelayedSend {
+                request_id: cancel_request,
+                origin_session_key: account,
+                scheduled_id: created.scheduled_id.clone(),
+                delay_id,
+            })
+            .await
+    );
+    let failure = next_operation_failure(&mut event_rx, cancel_request).await;
+    assert_eq!(
+        failure,
+        CoreFailure::TimelineOperationFailed {
+            kind: koushi_protocol::failure::TimelineFailureKind::InvalidSendState,
+        },
+        "a cancel before the projection sees the item must resolve explicitly"
+    );
+    let delayed_requests = server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|request| request.url.path().contains("/delayed_events/"))
+        .collect::<Vec<_>>();
+    assert!(
+        delayed_requests.is_empty(),
+        "a rejected pre-projection cancel must not issue delayed-event HTTP: {delayed_requests:?}"
+    );
+    shutdown_and_ack(&handle).await;
+}
+
+/// #2524: once the projection removes a cancelled item, validation prunes the
+/// Cancelled-state retired entry. A later item reusing the same id and handle
+/// is then accepted instead of being rejected as a duplicate cancel.
+#[tokio::test]
+async fn server_cancel_pruning_drops_cancelled_retired_entry() {
+    use wiremock::matchers::path_regex;
+
+    let item = ScheduledSendItem {
+        scheduled_id: "scheduled-cancel-prune".into(),
+        room_id: "!room:localhost".into(),
+        thread_root_event_id: None,
+        body: "cancelled message".into(),
+        document: None,
+        send_at_ms: 1234,
+        handle: ScheduledSendHandle::Server {
+            delay_id: "delay-pruned".into(),
+        },
+        is_dispatching: false,
+    };
+    let room: koushi_state::RoomSummary = serde_json::from_value(serde_json::json!({
+        "room_id": "!room:localhost",
+        "display_name": "Room",
+        "display_label": "Room",
+        "is_dm": false,
+        "unread_count": 0,
+        "notification_count": 0,
+        "highlight_count": 0,
+        "parent_space_ids": [],
+    }))
+    .expect("synthetic room summary");
+    let mut state = koushi_state::AppState {
+        rooms: vec![room],
+        ..koushi_state::AppState::default()
+    };
+    state.scheduled_sends.insert(item.clone());
+    let (server, account, snapshot_tx, handle, mut action_rx, mut event_rx, _dirs) =
+        spawn_logged_in_server_send_actor(
+            "@schedule-cancel-prune:localhost",
+            "SCHEDULE-CANCEL-PRUNE",
+            78,
+            state,
+            Arc::new(ComposerDraftLeaseRegistry::new()),
+        )
+        .await;
+
+    let _update_mock = wiremock::Mock::given(path_regex("/delayed_events/delay-pruned$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+        .expect(2)
+        .mount_as_scoped(server.server())
+        .await;
+    let request = |sequence| RequestId {
+        connection_id: RuntimeConnectionId(78),
+        sequence,
+    };
+    let cancel = |sequence| AccountMessage::CancelServerDelayedSend {
+        request_id: request(sequence),
+        origin_session_key: account.clone(),
+        scheduled_id: item.scheduled_id.clone(),
+        delay_id: "delay-pruned".into(),
+    };
+
+    assert!(handle.send(cancel(2)).await);
+    let action = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let Some(actions) = action_rx.recv().await else {
+                panic!("account actor stopped before answering the cancel");
+            };
+            for action in actions {
+                if matches!(action, AppAction::ScheduledSendCancelled { .. }) {
+                    return action;
+                }
+            }
+        }
+    })
+    .await
+    .expect("the first cancel must be answered");
+    project_action(&snapshot_tx, action);
+    assert!(
+        !snapshot_tx
+            .borrow()
+            .state
+            .scheduled_sends
+            .items
+            .contains_key(&item.scheduled_id),
+        "the cancellation projection removes the item"
+    );
+
+    assert!(handle.send(cancel(3)).await);
+    let absent_failure = next_operation_failure(&mut event_rx, request(3)).await;
+    assert_eq!(
+        absent_failure,
+        CoreFailure::TimelineOperationFailed {
+            kind: koushi_protocol::failure::TimelineFailureKind::InvalidSendState,
+        },
+        "the absent handle must fail explicitly while the entry is pruned"
+    );
+
+    project_action(
+        &snapshot_tx,
+        AppAction::ScheduledSendCreatedAtRevision {
+            item: item.clone(),
+            draft_revision: 0.into(),
+        },
+    );
+    assert!(
+        snapshot_tx
+            .borrow()
+            .state
+            .scheduled_sends
+            .items
+            .contains_key(&item.scheduled_id),
+        "the same id and handle must be present again before the second cancel"
+    );
+
+    assert!(handle.send(cancel(4)).await);
+    let second_action = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let Some(actions) = action_rx.recv().await else {
+                panic!("account actor stopped before answering the second cancel");
+            };
+            for action in actions {
+                if matches!(action, AppAction::ScheduledSendCancelled { .. }) {
+                    return action;
+                }
+            }
+        }
+    })
+    .await
+    .expect("a pruned Cancelled entry must not reject the same handle as a duplicate");
+    assert!(matches!(
+        &second_action,
+        AppAction::ScheduledSendCancelled { scheduled_id, delay_id: Some(delay_id) }
+            if scheduled_id == "scheduled-cancel-prune" && delay_id == "delay-pruned"
+    ));
+    shutdown_and_ack(&handle).await;
+}
+
 /// #2524: while a reschedule's replacement send is in flight, the retired
 /// handle stays fenced for both cancel and reschedule. Once the async
 /// projection catches up to the replacement handle, validation prunes the
@@ -2187,6 +2463,7 @@ async fn server_reschedule_fence_prunes_once_projection_catches_up() {
             "SCHEDULE-RESCHEDULE-ID",
             76,
             state,
+            Arc::new(ComposerDraftLeaseRegistry::new()),
         )
         .await;
 
