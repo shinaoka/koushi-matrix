@@ -1821,7 +1821,11 @@ async fn edit_only_sync_republishes_the_pinned_row() {
         .await;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let event = event_rx.recv().await.expect("core event");
+            let event = match event_rx.recv().await {
+                Ok(event) => event,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(error) => panic!("core event: {error}"),
+            };
             if pinned_body(&event).as_deref() == Some("The meeting is at nine.") {
                 break;
             }
@@ -1842,7 +1846,11 @@ async fn edit_only_sync_republishes_the_pinned_row() {
         .await;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let event = event_rx.recv().await.expect("core event");
+            let event = match event_rx.recv().await {
+                Ok(event) => event,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(error) => panic!("core event: {error}"),
+            };
             if pinned_body(&event).as_deref() == Some("The meeting is at ten.") {
                 break;
             }
