@@ -1039,11 +1039,7 @@ function MessageMathFormula({
       setOverwide(rendered.scrollWidth > available);
     };
     measure();
-    void document.fonts?.ready
-      .then(() => {
-        if (!cancelled) measure();
-      })
-      .catch(() => undefined);
+    void document.fonts?.ready.then(measure).catch(() => undefined);
     const observer =
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     observer?.observe(pane);

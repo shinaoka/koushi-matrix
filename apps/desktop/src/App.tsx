@@ -1457,6 +1457,15 @@ function AccountContent({
   const [spaceLeaveInFlight, setSpaceLeaveInFlight] = useState(false);
   const mainComposerOverlayRef = useRef<ComposerDraftOverlay | null>(null);
   const threadComposerOverlayRef = useRef<ComposerDraftOverlay | null>(null);
+  const windowResizeDragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(
+    () => () => {
+      windowResizeDragCleanupRef.current?.();
+      windowResizeDragCleanupRef.current = null;
+    },
+    []
+  );
+
   const drainComposerForAccountSwitchRef = useRef<() => Promise<boolean>>(async () => true);
   const openedNotificationActivationRef = useRef<DesktopNotificationActivation | null>(null);
   // The composer documents below are derived from these refs during render, so
@@ -8203,40 +8212,44 @@ function AccountContent({
     });
   }
 
-  function beginSidebarResize(event: PointerEvent<HTMLButtonElement>) {
+  function beginWindowResize(
+    event: PointerEvent<HTMLButtonElement>,
+    onMove: (moveEvent: globalThis.PointerEvent) => void
+  ) {
     event.preventDefault();
-    const startX = event.clientX;
-    const startWidth = fittedShellWidths.sidebarWidth;
-
-    function onPointerMove(moveEvent: globalThis.PointerEvent) {
-      setSidebarWidth(clampSidebarWidth(startWidth + moveEvent.clientX - startX));
-    }
-
-    function onPointerUp() {
+    windowResizeDragCleanupRef.current?.();
+    const cleanup = () => {
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
+      if (windowResizeDragCleanupRef.current === cleanup) {
+        windowResizeDragCleanupRef.current = null;
+      }
+    };
+    function onPointerMove(moveEvent: globalThis.PointerEvent) {
+      onMove(moveEvent);
     }
-
+    function onPointerUp() {
+      cleanup();
+    }
+    windowResizeDragCleanupRef.current = cleanup;
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp, { once: true });
   }
 
+  function beginSidebarResize(event: PointerEvent<HTMLButtonElement>) {
+    const startX = event.clientX;
+    const startWidth = fittedShellWidths.sidebarWidth;
+    beginWindowResize(event, (moveEvent) => {
+      setSidebarWidth(clampSidebarWidth(startWidth + moveEvent.clientX - startX));
+    });
+  }
+
   function beginRightPanelResize(event: PointerEvent<HTMLButtonElement>) {
-    event.preventDefault();
     const startX = event.clientX;
     const startWidth = fittedShellWidths.rightPanelWidth;
-
-    function onPointerMove(moveEvent: globalThis.PointerEvent) {
-      setRightPanelWidth(clampRightPanelWidth(startWidth - (moveEvent.clientX - startX)));
-    }
-
-    function onPointerUp() {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-    }
-
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", onPointerUp, { once: true });
+    beginWindowResize(event, (moveEvent) => {
+      setRightPanelWidth(clampRightPanelWidth(startWidth - moveEvent.clientX + startX));
+    });
   }
 
   return (

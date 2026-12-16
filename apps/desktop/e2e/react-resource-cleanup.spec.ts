@@ -37,6 +37,21 @@ function syntheticWav(): number[] {
 
 const WAV = syntheticWav();
 
+async function drainMicrotasks(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        queueMicrotask(() => {
+          queueMicrotask(() => {
+            queueMicrotask(() => {
+              queueMicrotask(() => resolve());
+            });
+          });
+        });
+      })
+  );
+}
+
 async function warmResourceHarness(page: Page): Promise<void> {
   await page.evaluate(() => {
     window.__resourceHarness.mount("empty");
@@ -83,6 +98,31 @@ test("composer cancels a pending reply-focus frame on draft switch and unmount",
   });
   await expect.poll(async () => (await resourceSnapshot(page)).animationFrames).toBe(1);
   await page.evaluate(() => window.__resourceHarness.unmount());
+  await expect.poll(async () => (await resourceSnapshot(page)).animationFrames).toBe(0);
+
+  await page.evaluate(() => {
+    window.__resourceLedger.flushAnimationFrames();
+    window.__resourceLedger.resumeAnimationFrames();
+  });
+});
+
+test("composer cancels a formatting focus frame when the draft switches away and back", async ({
+  page
+}) => {
+  await installResourceLedger(page);
+  await page.goto(RESOURCE_HARNESS);
+  await page.evaluate(() => window.__resourceHarness.mount("composer"));
+  await expect(page.locator(".composer-inline-editor")).toBeVisible();
+  await page.evaluate(() => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    window.__resourceLedger.pauseAnimationFrames();
+    (document.querySelector('button[aria-label="Bold"]') as HTMLButtonElement | null)?.click();
+  });
+  await expect.poll(async () => (await resourceSnapshot(page)).animationFrames).toBe(1);
+
+  await page.evaluate(() => window.__resourceHarness.composerSetDraft("draft-b", null));
+  await expect.poll(async () => (await resourceSnapshot(page)).animationFrames).toBe(0);
+  await page.evaluate(() => window.__resourceHarness.composerSetDraft("draft-a", null));
   await expect.poll(async () => (await resourceSnapshot(page)).animationFrames).toBe(0);
 
   await page.evaluate(() => {
@@ -146,7 +186,7 @@ test("an inline media read completing after unmount creates no URL or media stat
   const before = await resourceSnapshot(page);
   await page.evaluate(() => window.__resourceHarness.unmount());
   await page.evaluate((bytes) => window.__resourceHarness.inlineResolve(bytes), WAV);
-  await page.waitForTimeout(50);
+  await drainMicrotasks(page);
   const after = await resourceSnapshot(page);
   expect(after.objectUrlCreates).toBe(before.objectUrlCreates);
   expect(after.objectUrls).toBe(0);
@@ -205,7 +245,7 @@ test("observers and a deferred PDF read release after unmount", async ({ page })
     activeResources(baseline)
   );
   await page.evaluate(() => window.__resourceHarness.pdfReject());
-  await page.waitForTimeout(50);
+  await drainMicrotasks(page);
   expect(activeResources(await resourceSnapshot(page))).toEqual(activeResources(baseline));
 });
 
@@ -335,7 +375,7 @@ test("receipt avatar resources revoke once when an in-flight read completes afte
     const pending = (window as any).__receiptResourcePending as Array<() => void>;
     pending.shift()?.();
   });
-  await page.waitForTimeout(100);
+  await expect.poll(async () => (await resourceSnapshot(page)).objectUrlRevokes).toBe(2);
   const after = await resourceSnapshot(page);
   expect(after.objectUrls).toBe(0);
   expect(after.objectUrlDoubleRevokes).toBe(0);
@@ -348,12 +388,25 @@ test("repeated full-shell mount/unmount returns owned resources to baseline", as
   await installResourceLedger(page);
   await gotoReadyShell(page);
   await page.evaluate(() => window.__harness.unmountApp());
-  await page.waitForTimeout(100);
+  await expect
+    .poll(async () => {
+      const snap = await resourceSnapshot(page);
+      return {
+        tauriEventListeners: snap.tauriEventListeners,
+        detachedNodeListeners: snap.detachedNodeListeners,
+        animationFrames: snap.animationFrames,
+        playingMedia: snap.playingMedia,
+        objectUrls: snap.objectUrls
+      };
+    })
+    .toEqual({
+      tauriEventListeners: 0,
+      detachedNodeListeners: 0,
+      animationFrames: 0,
+      playingMedia: 0,
+      objectUrls: 0
+    });
   const baseline = activeResources(await resourceSnapshot(page));
-  expect(baseline.playingMedia).toBe(0);
-  expect(baseline.objectUrls).toBe(0);
-  expect(baseline.detachedNodeListeners).toBe(0);
-  expect(baseline.tauriEventListeners).toBe(0);
 
   for (let cycle = 0; cycle < 3; cycle += 1) {
     await page.evaluate(() => window.__harness.mountApp());
@@ -365,10 +418,10 @@ test("repeated full-shell mount/unmount returns owned resources to baseline", as
         })
     );
     await page.evaluate(() => window.__harness.unmountApp());
-    await page.waitForTimeout(50);
-    const after = await resourceSnapshot(page);
-    expect(activeResources(after)).toEqual(baseline);
-    expect(after.objectUrlDoubleRevokes).toBe(0);
+    await expect
+      .poll(async () => activeResources(await resourceSnapshot(page)))
+      .toEqual(baseline);
+    expect((await resourceSnapshot(page)).objectUrlDoubleRevokes).toBe(0);
   }
 });
 
@@ -378,7 +431,24 @@ test("rapid room and thread transitions release resources when the shell unmount
   await installResourceLedger(page);
   await gotoReadyShell(page);
   await page.evaluate(() => window.__harness.unmountApp());
-  await page.waitForTimeout(100);
+  await expect
+    .poll(async () => {
+      const snap = await resourceSnapshot(page);
+      return {
+        tauriEventListeners: snap.tauriEventListeners,
+        detachedNodeListeners: snap.detachedNodeListeners,
+        animationFrames: snap.animationFrames,
+        playingMedia: snap.playingMedia,
+        objectUrls: snap.objectUrls
+      };
+    })
+    .toEqual({
+      tauriEventListeners: 0,
+      detachedNodeListeners: 0,
+      animationFrames: 0,
+      playingMedia: 0,
+      objectUrls: 0
+    });
   const baseline = activeResources(await resourceSnapshot(page));
 
   await page.evaluate(() => window.__harness.mountApp());
@@ -422,10 +492,65 @@ test("rapid room and thread transitions release resources when the shell unmount
     }
   });
   await page.evaluate(() => window.__harness.unmountApp());
-  await page.waitForTimeout(100);
-  const after = await resourceSnapshot(page);
-  expect(activeResources(after)).toEqual(baseline);
-  expect(after.objectUrlDoubleRevokes).toBe(0);
+  await expect
+    .poll(async () => activeResources(await resourceSnapshot(page)))
+    .toEqual(baseline);
+  expect((await resourceSnapshot(page)).objectUrlDoubleRevokes).toBe(0);
+});
+
+test("unmounting during a window resize drag releases the window listeners", async ({
+  page
+}) => {
+  await installResourceLedger(page);
+  await gotoReadyShell(page);
+  await page.evaluate(() => window.__harness.unmountApp());
+  await expect
+    .poll(async () => {
+      const snap = await resourceSnapshot(page);
+      return {
+        tauriEventListeners: snap.tauriEventListeners,
+        detachedNodeListeners: snap.detachedNodeListeners,
+        animationFrames: snap.animationFrames,
+        playingMedia: snap.playingMedia,
+        objectUrls: snap.objectUrls
+      };
+    })
+    .toEqual({
+      tauriEventListeners: 0,
+      detachedNodeListeners: 0,
+      animationFrames: 0,
+      playingMedia: 0,
+      objectUrls: 0
+    });
+  const baseline = activeResources(await resourceSnapshot(page));
+
+  await page.evaluate(() => window.__harness.mountApp());
+  await expect(page.getByRole("main", { name: "Conversation timeline" })).toBeVisible();
+  const resizer = page.locator(".app-grid-resizer");
+  await expect(resizer).toBeVisible();
+  await page.evaluate(() => {
+    document.querySelector(".app-grid-resizer")?.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        buttons: 1,
+        clientX: 240,
+        clientY: 200,
+        pointerId: 1,
+        pointerType: "mouse",
+        isPrimary: true
+      })
+    );
+  });
+  await expect
+    .poll(async () => (await resourceSnapshot(page)).eventListeners)
+    .toBeGreaterThan(baseline.eventListeners);
+
+  await page.evaluate(() => window.__harness.unmountApp());
+  await expect
+    .poll(async () => activeResources(await resourceSnapshot(page)))
+    .toEqual(baseline);
 });
 
 test("synthetic component mount/unmount cycles keep DOM and JS heap bounded", async ({
@@ -457,7 +582,6 @@ test("synthetic component mount/unmount cycles keep DOM and JS heap bounded", as
 
   async function heapBytes(): Promise<number> {
     await client.send("HeapProfiler.collectGarbage");
-    await page.waitForTimeout(20);
     const metrics = await client.send("Performance.getMetrics");
     const metric = metrics.metrics.find((entry) => entry.name === "JSHeapUsedSize");
     return metric?.value ?? 0;

@@ -9,6 +9,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useId,
   useMemo,
   useRef,
@@ -473,6 +474,7 @@ export const Composer = memo(function Composer({
   const mountedRef = useRef(true);
   const sectionRef = useRef<HTMLElement>(null);
   const draftKeyRef = useRef(draftKey);
+  const draftEpochRef = useRef(0);
   const pendingAnimationFramesRef = useRef<Set<number>>(new Set());
   const scheduleAnimationFrame = useCallback((callback: FrameRequestCallback) => {
     const frame = requestAnimationFrame((time) => {
@@ -489,9 +491,9 @@ export const Composer = memo(function Composer({
   }, []);
   const scheduleEditorFocus = useCallback(
     (selection?: DocumentSelection) => {
-      const scheduledDraftKey = draftKeyRef.current;
+      const scheduledDraftEpoch = draftEpochRef.current;
       scheduleAnimationFrame(() => {
-        if (draftKeyRef.current !== scheduledDraftKey) return;
+        if (draftEpochRef.current !== scheduledDraftEpoch) return;
         const handle = editorRef.current;
         if (!handle) return;
         handle.focus();
@@ -500,6 +502,14 @@ export const Composer = memo(function Composer({
     },
     [editorRef, scheduleAnimationFrame]
   );
+  // A draft change owns the next frame, not whichever room the focus frame
+  // was scheduled from. Drop every pending editor-focus frame before paint.
+  useLayoutEffect(() => {
+    for (const frame of pendingAnimationFramesRef.current) {
+      cancelAnimationFrame(frame);
+    }
+    pendingAnimationFramesRef.current.clear();
+  }, [draftKey]);
   // Read by the reply-focus frame, which runs after the commit it was scheduled in.
   const localDocumentRef = useRef(localDocument);
   localDocumentRef.current = localDocument;
@@ -507,6 +517,7 @@ export const Composer = memo(function Composer({
   if (localDraftKey !== draftKey) {
     const end = documentLength(document);
     draftKeyRef.current = draftKey;
+    draftEpochRef.current += 1;
     setLocalDraftKey(draftKey);
     setLocalDocument(document);
     setDocumentSelection({ start: end, end });
@@ -623,9 +634,9 @@ export const Composer = memo(function Composer({
     if (editorRef.current?.isComposing()) return;
     // `document` here is the draft prop, so the DOM document is explicit.
     if (sectionRef.current?.contains(window.document.activeElement)) return;
-    const scheduledDraftKey = draftKeyRef.current;
+    const scheduledDraftEpoch = draftEpochRef.current;
     const frame = scheduleAnimationFrame(() => {
-      if (draftKeyRef.current !== scheduledDraftKey) return;
+      if (draftEpochRef.current !== scheduledDraftEpoch) return;
       const handle = editorRef.current;
       if (!handle) return;
       const end = documentLength(localDocumentRef.current);

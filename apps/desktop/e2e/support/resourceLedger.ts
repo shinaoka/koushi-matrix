@@ -268,9 +268,16 @@ export async function installResourceLedger(page: Page): Promise<void> {
     };
 
     const playingMedia = new Set<HTMLMediaElement>();
+    const nativePlay = HTMLMediaElement.prototype.play;
     const nativePause = HTMLMediaElement.prototype.pause;
     HTMLMediaElement.prototype.play = function (this: HTMLMediaElement): Promise<void> {
       playingMedia.add(this);
+      try {
+        const native = nativePlay.call(this);
+        void native?.catch(() => undefined);
+      } catch {
+        // Synthetic fixtures may not decode every stub source.
+      }
       return Promise.resolve();
     };
     HTMLMediaElement.prototype.pause = function (this: HTMLMediaElement): void {

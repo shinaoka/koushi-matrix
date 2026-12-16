@@ -108,6 +108,8 @@ export function InlineMediaPlayer({
     if (readyUrl === null) return;
     const media = mediaRef.current;
     if (!media) return;
+    // StrictMode rehearses effects: restore the source the cleanup removed.
+    if (media.getAttribute("src") !== readyUrl) media.setAttribute("src", readyUrl);
     return () => {
       media.pause();
       media.removeAttribute("src");

@@ -255,11 +255,13 @@ function ViewerVideo({ src, label }: { src: string; label: string }) {
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
+    // StrictMode rehearses effects: restore the source the cleanup removed.
+    if (video.getAttribute("src") !== src) video.setAttribute("src", src);
     return () => {
       video.pause();
       video.removeAttribute("src");
     };
-  }, []);
+  }, [src]);
   return (
     <video
       ref={videoRef}
