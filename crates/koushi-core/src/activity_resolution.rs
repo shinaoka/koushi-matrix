@@ -161,9 +161,7 @@ pub(crate) fn activity_row(item: &MatrixTimelineItem) -> ActivityRow {
         String::new(),
         None,
         Some(
-            item.formatted_body
-                .as_deref()
-                .and_then(crate::timeline::formatted_spoiler_preview)
+            crate::timeline::spoiler_masked_preview(&item.body, item.formatted_body.as_deref())
                 .unwrap_or_else(|| {
                     crate::timeline::message_preview_from_mention_facts(
                         &item.body,
@@ -190,6 +188,13 @@ mod tests {
         message.formatted_body = Some("Winner: <span data-mx-spoiler>Team Blue</span>.".to_owned());
         assert_eq!(
             activity_row(&message).preview.as_deref(),
+            Some("Winner: █████.")
+        );
+
+        let mut plain = item("$plain-winner", 30);
+        plain.body = "Winner: ||Team Blue||.".to_owned();
+        assert_eq!(
+            activity_row(&plain).preview.as_deref(),
             Some("Winner: █████.")
         );
     }

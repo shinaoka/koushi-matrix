@@ -113,16 +113,20 @@ fn pinned_event_from_raw(event_id: String, raw_json: &str) -> PinnedEvent {
         .map(str::to_owned);
     let is_encrypted =
         raw.get("type").and_then(serde_json::Value::as_str) == Some("m.room.encrypted");
+    let formatted_body = (content.get("format").and_then(serde_json::Value::as_str)
+        == Some("org.matrix.custom.html"))
+    .then(|| {
+        content
+            .get("formatted_body")
+            .and_then(serde_json::Value::as_str)
+    })
+    .flatten();
     let body_preview = content
         .get("body")
         .and_then(serde_json::Value::as_str)
         .map(|body| {
-            let masked = (content.get("format").and_then(serde_json::Value::as_str)
-                == Some("org.matrix.custom.html"))
-            .then(|| content.get("formatted_body")?.as_str())
-            .flatten()
-            .and_then(crate::timeline::formatted_spoiler_preview);
-            masked.unwrap_or_else(|| body.to_owned())
+            crate::timeline::spoiler_masked_preview(body, formatted_body)
+                .unwrap_or_else(|| body.to_owned())
         });
     PinnedEvent {
         event_id,
@@ -321,6 +325,10 @@ mod tests {
         let raw = r#"{"type":"m.room.message","content":{"body":"🦀 Winner: Team Blue.","format":"org.matrix.custom.html","formatted_body":"🦀 Winner: <span data-mx-spoiler>Team Blue</span>."}}"#;
         let pin = pinned_event_from_raw("$winner".to_owned(), raw);
         assert_eq!(pin.body_preview.as_deref(), Some("🦀 Winner: █████."));
+
+        let raw = r#"{"type":"m.room.message","content":{"body":"Winner: ||Team Blue||.","msgtype":"m.text"}}"#;
+        let pin = pinned_event_from_raw("$plain".to_owned(), raw);
+        assert_eq!(pin.body_preview.as_deref(), Some("Winner: █████."));
     }
 
     use koushi_protocol::command::RoomCommand;

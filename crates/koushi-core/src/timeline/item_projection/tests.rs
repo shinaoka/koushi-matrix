@@ -72,10 +72,10 @@ use super::{
     msgtype_carries_editable_caption, project_local_megolm_rotation_reason,
     raw_event_reply_quote_media, reaction_groups_from_sdk, reply_quote_from_message_projection,
     reply_quote_from_timeline_item, reset_loading_link_previews_to_pending,
-    room_name_notice_projection, state_event_notice_body, state_event_notice_projection,
-    timeline_item_can_edit, timeline_item_can_react, timeline_item_can_redact,
-    timeline_item_should_be_hidden, validate_cancel_send, validate_redact_reaction,
-    validate_retry_send, validate_send_reaction,
+    room_name_notice_projection, spoiler_masked_preview, state_event_notice_body,
+    state_event_notice_projection, timeline_item_can_edit, timeline_item_can_react,
+    timeline_item_can_redact, timeline_item_should_be_hidden, validate_cancel_send,
+    validate_redact_reaction, validate_retry_send, validate_send_reaction,
 };
 
 use super::super::test_support::{fake_rid, room_key, timeline_item};
@@ -764,6 +764,23 @@ fn thread_title_preview_hides_spoiler() {
         mention_marked_message_preview(&msgtype, body, None),
         "Winner: █████."
     );
+}
+
+#[test]
+fn spoiler_masked_preview_handles_formatted_and_plain_bodies() {
+    assert_eq!(
+        spoiler_masked_preview(
+            "Winner: Team Blue.",
+            Some("Winner: <span data-mx-spoiler>Team Blue</span>.")
+        )
+        .as_deref(),
+        Some("Winner: █████.")
+    );
+    assert_eq!(
+        spoiler_masked_preview("Winner: ||Team Blue||.", None).as_deref(),
+        Some("Winner: █████.")
+    );
+    assert_eq!(spoiler_masked_preview("Winner: Team Blue.", None), None);
 }
 
 #[test]

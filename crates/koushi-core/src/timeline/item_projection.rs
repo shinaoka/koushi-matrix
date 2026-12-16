@@ -3831,9 +3831,26 @@ fn collect_plain_text_from_nodes(
 /// does not reveal the hidden text's length.
 pub(crate) const SPOILER_PREVIEW_MASK: &str = "\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}";
 
-pub(crate) fn formatted_spoiler_preview(html: &str) -> Option<String> {
-    let projection = project_formatted_body(&FormattedBody::html(html))?;
-    mask_spoiler_spans(&projection.formatted.plain_text, &projection.spoiler_spans)
+/// One-line preview of a message body, with every spoiler span masked.
+///
+/// `body` is the sender's plain body and `formatted_body` is its optional HTML
+/// rendering. Both go through the timeline's own message projection so a plain
+/// `||spoiler||` message is masked exactly like an HTML one; `None` means the
+/// message has no spoiler and the caller should keep its normal preview path.
+pub(crate) fn spoiler_masked_preview(body: &str, formatted_body: Option<&str>) -> Option<String> {
+    let formatted = formatted_body.map(FormattedBody::html);
+    let projection = message_projection_from_body_and_formatted(
+        Some(body),
+        formatted.as_ref(),
+        TimelineMessageKind::Text,
+        None,
+    );
+    let source = projection
+        .formatted
+        .as_ref()
+        .map(|formatted| formatted.plain_text.as_str())
+        .or(projection.body.as_deref())?;
+    mask_spoiler_spans(source, &projection.spoiler_spans)
 }
 
 fn mask_spoiler_spans(text: &str, spans: &[TimelineSpoilerSpan]) -> Option<String> {

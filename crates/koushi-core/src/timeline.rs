@@ -123,7 +123,7 @@ pub use item_projection::sdk_item_to_timeline_item;
 /// timeline actor's projection and the consumer export.
 pub(crate) use item_projection::timeline_item_is_hidden;
 pub(crate) use item_projection::{
-    formatted_spoiler_preview, mention_marked_message_preview, message_preview_from_mention_facts,
+    mention_marked_message_preview, message_preview_from_mention_facts, spoiler_masked_preview,
 };
 pub(crate) use manager::TimelineMessage;
 pub use manager::{

@@ -827,7 +827,7 @@ fn normalize_rooms_hides_spoiler_in_latest_event_preview() {
                 formatted_body: Some(
                     "🦀 Winner: <span data-mx-spoiler>Team Blue</span>.".to_owned(),
                 ),
-                message_text: None,
+                message_text: Some("🦀 Winner: Team Blue.".to_owned()),
                 timestamp_ms: 42,
                 event_type: Some("m.room.message".to_owned()),
                 relation_type: None,
@@ -847,13 +847,18 @@ fn normalize_rooms_hides_spoiler_in_latest_event_preview() {
         ..MatrixRoomListSnapshot::default()
     };
 
-    let preview = |snapshot: &MatrixRoomListSnapshot| {
-        normalize_rooms(snapshot)[0]
-            .latest_event
-            .as_ref()
-            .and_then(|event| event.preview.clone())
-    };
+    let latest_event =
+        |snapshot: &MatrixRoomListSnapshot| normalize_rooms(snapshot)[0].latest_event.clone();
+    let preview =
+        |snapshot: &MatrixRoomListSnapshot| latest_event(snapshot).and_then(|event| event.preview);
     assert_eq!(preview(&snapshot).as_deref(), Some("🦀 Winner: █████."));
+    assert_eq!(
+        latest_event(&snapshot)
+            .and_then(|event| event.message_text)
+            .as_deref(),
+        Some("🦀 Winner: █████."),
+        "the OS notification banner and delivery digest use message_text"
+    );
 
     let latest = snapshot.rooms[0]
         .latest_event
@@ -861,4 +866,19 @@ fn normalize_rooms_hides_spoiler_in_latest_event_preview() {
         .expect("latest event");
     latest.formatted_body = Some("<b>Winner</b>: Team Blue.".to_owned());
     assert_eq!(preview(&snapshot).as_deref(), Some("🦀 Winner: Team Blue."));
+
+    let latest = snapshot.rooms[0]
+        .latest_event
+        .as_mut()
+        .expect("latest event");
+    latest.preview = Some("Winner: ||Team Blue||.".to_owned());
+    latest.message_text = Some("Winner: ||Team Blue||.".to_owned());
+    latest.formatted_body = None;
+    assert_eq!(preview(&snapshot).as_deref(), Some("Winner: █████."));
+    assert_eq!(
+        latest_event(&snapshot)
+            .and_then(|event| event.message_text)
+            .as_deref(),
+        Some("Winner: █████.")
+    );
 }

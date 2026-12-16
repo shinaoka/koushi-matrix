@@ -1849,16 +1849,17 @@ fn thread_summary_from_loaded_root_raw(raw: &serde_json::Value) -> Option<Thread
         latest_body_preview: latest
             .and_then(|event| event.get("content"))
             .and_then(|content| {
-                let masked = (content.get("format").and_then(serde_json::Value::as_str)
+                let body = content.get("body").and_then(serde_json::Value::as_str);
+                let formatted_body = (content.get("format").and_then(serde_json::Value::as_str)
                     == Some("org.matrix.custom.html"))
                 .then(|| {
                     content
                         .get("formatted_body")
                         .and_then(serde_json::Value::as_str)
                 })
-                .flatten()
-                .and_then(crate::timeline::formatted_spoiler_preview);
-                masked.or_else(|| content.get("body")?.as_str().map(str::to_owned))
+                .flatten();
+                crate::timeline::spoiler_masked_preview(body.unwrap_or(""), formatted_body)
+                    .or_else(|| body.map(str::to_owned))
             }),
         latest_timestamp_ms: latest
             .and_then(|event| event.get("origin_server_ts"))

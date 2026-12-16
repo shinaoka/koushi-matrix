@@ -976,6 +976,10 @@ fn search_preview_hides_spoiler() {
         Some("🦀 Winner: █████.")
     );
     assert_eq!(
+        super::search_preview_body(Some("Winner: ||hidden words||.".to_owned()), None).as_deref(),
+        Some("Winner: █████.")
+    );
+    assert_eq!(
         super::search_preview_body(Some(body.to_owned()), Some("<b>ordinary formatting</b>")),
         Some(body.to_owned())
     );

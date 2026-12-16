@@ -2930,11 +2930,7 @@ async fn verify_literal_candidates(
 }
 
 fn search_preview_body(body: Option<String>, formatted_body: Option<&str>) -> Option<String> {
-    body.map(|body| {
-        formatted_body
-            .and_then(crate::timeline::formatted_spoiler_preview)
-            .unwrap_or(body)
-    })
+    body.map(|body| crate::timeline::spoiler_masked_preview(&body, formatted_body).unwrap_or(body))
 }
 
 /// Whether a settings change alters what the verifier may match.
