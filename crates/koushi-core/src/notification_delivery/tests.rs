@@ -113,6 +113,15 @@ fn quoted(body: &str) -> Vec<&str> {
 }
 
 #[test]
+fn digest_source_keeps_spoilers_masked() {
+    let masked = crate::timeline::spoiler_masked_preview("Winner: ||Team Blue||.", None)
+        .expect("a spoiler span is masked");
+    let body = text_body(&masked, NotificationDeliveryContent::Full);
+    assert_eq!(quoted(&body), vec!["Winner: █████."]);
+    assert!(!body.contains("Team Blue"));
+}
+
+#[test]
 fn an_unread_room_that_stays_unread_is_delivered_exactly_once() {
     let mut tracker = DwellTracker::new(DWELL);
     let start = Instant::now();

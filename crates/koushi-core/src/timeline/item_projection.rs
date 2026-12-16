@@ -3853,6 +3853,23 @@ pub(crate) fn spoiler_masked_preview(body: &str, formatted_body: Option<&str>) -
     mask_spoiler_spans(source, &projection.spoiler_spans)
 }
 
+/// One-line preview of a raw event `content` object, with spoiler spans masked.
+///
+/// Used by JSON-only projections that never build a full timeline item (pinned
+/// rows and hydrated thread roots). `None` when the content carries no body.
+pub(crate) fn raw_content_spoiler_preview(content: &serde_json::Value) -> Option<String> {
+    let body = content.get("body").and_then(serde_json::Value::as_str)?;
+    let formatted_body = (content.get("format").and_then(serde_json::Value::as_str)
+        == Some("org.matrix.custom.html"))
+    .then(|| {
+        content
+            .get("formatted_body")
+            .and_then(serde_json::Value::as_str)
+    })
+    .flatten();
+    spoiler_masked_preview(body, formatted_body).or_else(|| Some(body.to_owned()))
+}
+
 fn mask_spoiler_spans(text: &str, spans: &[TimelineSpoilerSpan]) -> Option<String> {
     let mut spans = spans.iter().peekable();
     spans.peek()?;

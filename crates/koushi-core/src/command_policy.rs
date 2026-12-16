@@ -361,6 +361,7 @@ impl CoreCommandPolicy for CoreCommand {
                     | TimelineCommand::RedactReaction { .. }
                     | TimelineCommand::StartPoll { .. }
                     | TimelineCommand::CastVote { .. }
+                    | TimelineCommand::TogglePollOption { .. }
                     | TimelineCommand::EndPoll { .. }
             ),
             Self::App(

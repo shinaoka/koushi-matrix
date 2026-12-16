@@ -22,8 +22,8 @@ use koushi_protocol::{
     ids::{RequestId, TimelineKey},
 };
 use koushi_state::{
-    CatalogLocale, PollKind, PollStartInput, PollVoteValidationError, poll_ended_fallback_text,
-    validate_poll_start, validate_poll_vote,
+    CatalogLocale, PollKind, PollSelectionEvent, PollStartInput, PollVoteValidationError,
+    TimelinePoll, poll_ended_fallback_text, validate_poll_start, validate_poll_vote,
 };
 use matrix_sdk::ruma::events::{
     AnyMessageLikeEventContent,
@@ -47,6 +47,9 @@ use std::{
 
 pub(in crate::timeline) type SentEventTransactions =
     Arc<Mutex<HashMap<String, matrix_sdk::ruma::OwnedTransactionId>>>;
+/// #2519: poll event id -> last Rust-reduced poll projection carrying the
+/// pending (dispatched, not yet confirmed) multi-select selection.
+pub(in crate::timeline) type PollSelections = Arc<Mutex<HashMap<String, TimelinePoll>>>;
 #[derive(Clone)]
 pub(in crate::timeline) struct MutationContext {
     pub key: TimelineKey,
@@ -55,6 +58,7 @@ pub(in crate::timeline) struct MutationContext {
     pub timeline: Arc<Timeline>,
     pub account_work: AccountWorkScheduler,
     pub sent_event_txns: SentEventTransactions,
+    pub poll_selections: PollSelections,
 }
 impl MutationContext {
     pub fn is_current(&self) -> bool {
@@ -175,6 +179,10 @@ impl MutationContext {
             } => Box::pin(self.cast_vote(request_id, &poll_event_id, option_ids))
                 .await
                 .map(Some),
+            Mutation::TogglePollOption {
+                poll_event_id,
+                option_id,
+            } => Box::pin(self.toggle_poll_option(request_id, &poll_event_id, option_id)).await,
             Mutation::EndPoll {
                 poll_event_id,
                 locale,
@@ -355,12 +363,7 @@ impl MutationContext {
         })
     }
 
-    async fn cast_vote(
-        &self,
-        request_id: RequestId,
-        poll_event_id: &str,
-        option_ids: Vec<String>,
-    ) -> Result<TimelineEvent, TimelineFailureKind> {
+    async fn project_poll(&self, poll_event_id: &str) -> Result<TimelinePoll, TimelineFailureKind> {
         let parsed_event_id = matrix_sdk::ruma::EventId::parse(poll_event_id)
             .map_err(|_| TimelineFailureKind::InvalidPollTarget)?;
         let items = self.timeline.items().await;
@@ -374,12 +377,61 @@ impl MutationContext {
                 )
             })
             .ok_or(TimelineFailureKind::InvalidPollTarget)?;
-        let projected =
-            sdk_item_to_timeline_item(&self.key, target, Some(self.timeline.room().own_user_id()));
-        let poll = projected
+        sdk_item_to_timeline_item(&self.key, target, Some(self.timeline.room().own_user_id()))
             .poll
-            .as_ref()
-            .ok_or(TimelineFailureKind::InvalidPollTarget)?;
+            .ok_or(TimelineFailureKind::InvalidPollTarget)
+    }
+
+    /// #2519: derive the `CastVote` payload from the Rust-owned pending
+    /// selection. The fresh projection inherits the stored pending selection
+    /// unless the confirmed own vote changed; a failed or rejected vote
+    /// (`VoteFailed`) drops it so the next toggle starts from the confirmed
+    /// vote. A toggle the policy ignores (selection limit, empty selection)
+    /// sends nothing.
+    async fn toggle_poll_option(
+        &self,
+        request_id: RequestId,
+        poll_event_id: &str,
+        option_id: String,
+    ) -> Result<Option<TimelineEvent>, TimelineFailureKind> {
+        let mut poll = self.project_poll(poll_event_id).await?;
+        let option_ids = {
+            let mut selections = self
+                .poll_selections
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(previous) = selections.get(poll_event_id) {
+                poll.carry_pending_selection_from(previous);
+            }
+            let option_ids = poll.reduce_selection(PollSelectionEvent::Toggle { option_id });
+            selections.insert(poll_event_id.to_owned(), poll);
+            option_ids
+        };
+        let Some(option_ids) = option_ids else {
+            return Ok(None);
+        };
+        let result = Box::pin(self.cast_vote(request_id, poll_event_id, option_ids)).await;
+        if result.is_err()
+            && let Some(stored) = self
+                .poll_selections
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_mut(poll_event_id)
+        {
+            stored.reduce_selection(PollSelectionEvent::VoteFailed);
+        }
+        result.map(Some)
+    }
+
+    async fn cast_vote(
+        &self,
+        request_id: RequestId,
+        poll_event_id: &str,
+        option_ids: Vec<String>,
+    ) -> Result<TimelineEvent, TimelineFailureKind> {
+        let parsed_event_id = matrix_sdk::ruma::EventId::parse(poll_event_id)
+            .map_err(|_| TimelineFailureKind::InvalidPollTarget)?;
+        let poll = &self.project_poll(poll_event_id).await?;
         let validated_ids = validate_poll_vote(poll, &option_ids).map_err(|err| match err {
             PollVoteValidationError::PollEnded => TimelineFailureKind::PollAlreadyEnded,
             PollVoteValidationError::NotVotable => TimelineFailureKind::InvalidPollTarget,

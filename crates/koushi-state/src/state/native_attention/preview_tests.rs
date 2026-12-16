@@ -104,6 +104,14 @@ fn a_verified_decrypted_message_becomes_the_body() {
 }
 
 #[test]
+fn a_masked_spoiler_preview_reaches_the_native_notification_payload() {
+    assert_eq!(
+        live_body(&room(Some("Winner: █████.")), true).as_deref(),
+        Some("Winner: █████.")
+    );
+}
+
+#[test]
 fn undecryptable_non_text_redacted_and_edited_events_keep_the_count() {
     // An undecryptable or non-text event has no message text.
     assert_eq!(live_body(&room(None), true).as_deref(), Some("1 unread"));

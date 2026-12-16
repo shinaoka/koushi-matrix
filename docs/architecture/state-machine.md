@@ -8538,7 +8538,8 @@ MSC3381 polls (`org.matrix.msc3381.poll.start`, `org.matrix.msc3381.poll.respons
 `org.matrix.msc3381.poll.end`, matching Element Web and Element X) are Rust-owned
 timeline item state (`TimelineItem.poll: Option<TimelinePoll>`). React renders
 the projected `TimelinePoll` DTO and dispatches typed `TimelineCommand`s; it
-never aggregates votes, computes winners, or decides creator permissions.
+never aggregates votes, accumulates a selection, computes winners, or decides
+creator permissions.
 
 ### Poll Lifecycle
 
@@ -8555,7 +8556,8 @@ stateDiagram-v2
     Ended --> Ended: late org.matrix.msc3381.poll.response [ts > ended_at_ms ignored]
 ```
 
-- **Send admission:** `TimelineCommand::StartPoll`, `CastVote`, and `EndPoll`
+- **Send admission:** `TimelineCommand::StartPoll`, `CastVote`,
+  `TogglePollOption`, and `EndPoll`
   require `requires_send_admission` in `command_policy`, and execute through
   the session-owned `MutationLane` serialized per target poll (or `"poll:start"`
   for creation) with generation fencing and bounded deadlines.
@@ -8576,14 +8578,26 @@ stateDiagram-v2
   only once `is_ended = true`. Neither `TimelinePoll` nor `PollOptionProjection`
   carries per-voter user IDs, and `Debug` implementations redact question text,
   option text, option IDs, and event IDs.
-- **Renderer multi-select:** `PollBubble` accumulates selections from the
-  Rust-projected `own_vote_option_ids` up to `max_selections`, toggles a
-  selected option off, never dispatches an empty selection, and dispatches the
-  full selected option-id list; single-select polls keep dispatching only the
-  clicked option. `PollCreatorDialog` offers `max_selections` from `1` through
+- **Rust-owned multi-select selection (#2519):** `PollBubble` keeps no
+  selection state; a click dispatches the clicked option only
+  (`cast_poll_vote { optionId }` → `TimelineCommand::TogglePollOption`). The
+  mutation lane keeps a per-timeline pending selection keyed by poll event id,
+  re-bases it on each fresh projection with
+  `TimelinePoll::carry_pending_selection_from` (a changed confirmed
+  `own_vote_option_ids` drops it), and derives the `CastVote` payload with
+  `TimelinePoll::reduce_selection(PollSelectionEvent::Toggle)`: single-select
+  sends the clicked option; multi-select toggles it in the pending (or
+  confirmed) selection, ignores a pick beyond `max_selections`, and sends
+  nothing for an empty selection, an unknown option, or an ended/non-votable
+  poll. A failed or rejected vote applies `PollSelectionEvent::VoteFailed`, so
+  the next click starts from the confirmed own vote, never from the
+  unconfirmed one. `validate_poll_vote` still validates the derived payload.
+  `TimelineCommand::CastVote` with an explicit option list remains for headless
+  callers. This supersedes the renderer-side accumulation recorded in
+  `docs/worklogs/2026-12-14-issue2483-2484-polls-gif.md` (#2483).
+- **Poll creator:** `PollCreatorDialog` offers `max_selections` from `1` through
   the number of filled options (clamped when options change) and submits it in
-  `StartPoll`; `validate_poll_vote` and `validate_poll_start` remain
-  authoritative.
+  `StartPoll`; `validate_poll_start` remains authoritative.
 
 ## GIF Playback And Opt-In GIF Picker (#2202)
 

@@ -1,9 +1,10 @@
 //! Executor abstraction (Platform Portability rule 2).
 //!
-//! All task spawning and timing in core goes through this module. Today it
-//! wraps tokio; a wasm backend swaps these implementations without touching
-//! actor logic. Direct `tokio::spawn`/`tokio::time` calls elsewhere in this
-//! crate are a portability violation.
+//! All task spawning and timing in core goes through this module. It wraps the
+//! native Tokio-backed executor and keeps task/timer mechanics separate from
+//! actor logic; it does not promise a browser executor. Direct
+//! `tokio::spawn`/`tokio::time` calls elsewhere in this crate are a
+//! portability violation.
 
 use std::future::Future;
 use std::time::Duration;

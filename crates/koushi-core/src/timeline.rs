@@ -77,7 +77,7 @@ mod media_browser;
 pub use media_browser::MEDIA_BROWSER_START_SETTLE_TIMEOUT;
 mod mutation;
 pub(crate) use direct_attachment::{AttachmentFailure, fetch_attachment};
-pub(crate) use direct_message::run_direct_message_action;
+pub(crate) use direct_message::{latest_valid_edit_matching, run_direct_message_action};
 pub(crate) use direct_room_messages::read_room_messages;
 mod navigation;
 mod outbound_send;
@@ -123,7 +123,8 @@ pub use item_projection::sdk_item_to_timeline_item;
 /// timeline actor's projection and the consumer export.
 pub(crate) use item_projection::timeline_item_is_hidden;
 pub(crate) use item_projection::{
-    mention_marked_message_preview, message_preview_from_mention_facts, spoiler_masked_preview,
+    mention_marked_message_preview, message_preview_from_mention_facts,
+    raw_content_spoiler_preview, spoiler_masked_preview,
 };
 pub(crate) use manager::TimelineMessage;
 pub use manager::{

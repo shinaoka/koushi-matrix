@@ -49,7 +49,7 @@ describe("PollBubble (#50)", () => {
     expect(option2.getAttribute("aria-pressed")).toBe("false");
 
     fireEvent.click(option2);
-    expect(onCastVote).toHaveBeenCalledWith(["opt-2"]);
+    expect(onCastVote).toHaveBeenCalledWith("opt-2");
     // React must not mutate tally locally before Rust projects the update.
     expect(option1.getAttribute("aria-pressed")).toBe("true");
     expect(option2.getAttribute("aria-pressed")).toBe("false");
@@ -60,7 +60,7 @@ describe("PollBubble (#50)", () => {
   });
 
 
-  test("accumulates and toggles multiple selections up to maxSelections", () => {
+  test("forwards only the clicked option; Rust owns multi-select pending selection (#2519)", () => {
     const onCastVote = vi.fn();
     render(
       <PollBubble
@@ -84,87 +84,30 @@ describe("PollBubble (#50)", () => {
     const option2 = screen.getByRole("button", { name: /Hojicha/ });
     const option3 = screen.getByRole("button", { name: /Matcha/ });
 
-    // Second selection accumulates onto the Rust-projected own vote.
+    // No renderer-side accumulation, limit or never-empty policy: every click
+    // is forwarded as the single clicked option and Rust decides the payload.
     fireEvent.click(option2);
-    expect(onCastVote).toHaveBeenLastCalledWith(["opt-1", "opt-2"]);
+    fireEvent.click(option3);
+    fireEvent.click(option1);
+    expect(onCastVote.mock.calls).toEqual([["opt-2"], ["opt-3"], ["opt-1"]]);
     // Visual state remains Rust-owned until the projection updates.
     expect(option1.getAttribute("aria-pressed")).toBe("true");
     expect(option2.getAttribute("aria-pressed")).toBe("false");
-
-    // Selecting beyond maxSelections is ignored.
-    fireEvent.click(option3);
-    expect(onCastVote).toHaveBeenCalledTimes(1);
-
-    // Clicking a selected option toggles it off.
-    fireEvent.click(option2);
-    expect(onCastVote).toHaveBeenLastCalledWith(["opt-1"]);
-
-    // An empty selection is not dispatched; Rust rejects empty votes.
-    fireEvent.click(option1);
-    expect(onCastVote).toHaveBeenCalledTimes(2);
   });
 
-  test("keeps single-select voting dispatching only the clicked option", () => {
+  test("does not dispatch when voting is not allowed", () => {
     const onCastVote = vi.fn();
     render(
       <PollBubble
-        poll={makeDisclosedPoll({
-          maxSelections: 1,
-          ownVoteOptionIds: ["opt-1"]
-        })}
-        canWrite={true}
-        onCastVote={onCastVote}
-        onEndPoll={vi.fn()}
-      />
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: /Sencha/ }));
-    expect(onCastVote).toHaveBeenLastCalledWith(["opt-1"]);
-    fireEvent.click(screen.getByRole("button", { name: /Hojicha/ }));
-    expect(onCastVote).toHaveBeenLastCalledWith(["opt-2"]);
-  });
-
-  test("resets the pending multi-select selection when Rust projects updated own votes", () => {
-    const onCastVote = vi.fn();
-    const { rerender } = render(
-      <PollBubble
-        poll={makeDisclosedPoll({
-          maxSelections: 2,
-          options: [
-            { id: "opt-1", text: "Sencha", voteCount: 1, votedByMe: true, isWinner: false },
-            { id: "opt-2", text: "Hojicha", voteCount: 0, votedByMe: false, isWinner: false }
-          ],
-          ownVoteOptionIds: ["opt-1"],
-          totalVotes: 1
-        })}
-        canWrite={true}
+        poll={makeDisclosedPoll({ maxSelections: 2 })}
+        canWrite={false}
         onCastVote={onCastVote}
         onEndPoll={vi.fn()}
       />
     );
 
     fireEvent.click(screen.getByRole("button", { name: /Hojicha/ }));
-    expect(onCastVote).toHaveBeenLastCalledWith(["opt-1", "opt-2"]);
-
-    rerender(
-      <PollBubble
-        poll={makeDisclosedPoll({
-          maxSelections: 2,
-          options: [
-            { id: "opt-1", text: "Sencha", voteCount: 1, votedByMe: true, isWinner: false },
-            { id: "opt-2", text: "Hojicha", voteCount: 1, votedByMe: true, isWinner: false }
-          ],
-          ownVoteOptionIds: ["opt-1", "opt-2"],
-          totalVotes: 2
-        })}
-        canWrite={true}
-        onCastVote={onCastVote}
-        onEndPoll={vi.fn()}
-      />
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: /Sencha/ }));
-    expect(onCastVote).toHaveBeenLastCalledWith(["opt-2"]);
+    expect(onCastVote).not.toHaveBeenCalled();
   });
 
   test("hides End poll for non-creators and hides counts while undisclosed poll is open", () => {

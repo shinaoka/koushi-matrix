@@ -1150,7 +1150,7 @@ async fn run_live_room_list_observation_with_sources(
                         updated_joined_room_ids.extend(
                             updates.joined.keys().map(ToString::to_string),
                         );
-                        pinned_event_room_ids.extend(crate::room::pins::pinned_event_room_ids(&updates));
+                        pinned_event_room_ids.extend(crate::room::pins::pinned_event_room_ids(&session, &updates));
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => lagged = true,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {
@@ -1169,7 +1169,7 @@ async fn run_live_room_list_observation_with_sources(
                             updated_joined_room_ids.extend(
                                 updates.joined.keys().map(ToString::to_string),
                             );
-                            pinned_event_room_ids.extend(crate::room::pins::pinned_event_room_ids(&updates));
+                            pinned_event_room_ids.extend(crate::room::pins::pinned_event_room_ids(&session, &updates));
                         }
                         Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
                             lagged = true;

@@ -63,7 +63,8 @@ export interface TimelineTransport {
   /** Remove a timeline event from the user's personal saved messages (#60). */
   unsaveMessage?(roomId: string, eventId: string): Promise<void>;
   /** Cast a vote on an MSC3381 poll (#50). */
-  castPollVote?(roomId: string, pollEventId: string, optionIds: string[]): Promise<void>;
+  /** #2519: the clicked option; Rust owns the pending selection and vote payload. */
+  castPollVote?(roomId: string, pollEventId: string, optionId: string): Promise<void>;
   /** End an MSC3381 poll (creator-only, #50). */
   endPoll?(roomId: string, pollEventId: string): Promise<void>;
   /** Fetch a Rust-allowlisted remote GIF URL into the bounded cache (#2202). */
