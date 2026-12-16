@@ -427,6 +427,94 @@ mod pending_selection_tests {
         assert_eq!(toggle(&mut first, "a"), None);
         assert_eq!(toggle(&mut second, "a"), Some(vec!["c".into()]));
     }
+
+    fn poll(max_selections: u8, own: &[&str]) -> TimelinePoll {
+        let options = ["a", "b", "c"]
+            .into_iter()
+            .map(|id| PollOptionSpec {
+                id: id.into(),
+                text: id.into(),
+            })
+            .collect();
+        let mut poll = PollAggregate::new(
+            "creator".into(),
+            "q".into(),
+            PollKind::Disclosed,
+            max_selections,
+            options,
+        )
+        .project(Some("viewer"), true, false);
+        poll.own_vote_option_ids = own.iter().map(|id| (*id).to_owned()).collect();
+        poll
+    }
+
+    fn toggle(id: &str) -> PollSelectionEvent {
+        PollSelectionEvent::Toggle {
+            option_id: id.into(),
+        }
+    }
+
+    #[test]
+    fn single_select_dispatches_clicked_option_only() {
+        let mut single = poll(1, &["a"]);
+        assert_eq!(single.reduce_selection(toggle("b")), Some(vec!["b".into()]));
+        assert_eq!(single.reduce_selection(toggle("c")), Some(vec!["c".into()]));
+        assert_eq!(single.reduce_selection(toggle("a")), Some(vec!["a".into()]));
+        assert_eq!(single.pending_option_ids, None);
+    }
+
+    #[test]
+    fn guards_reject_unknown_ended_and_non_votable_polls() {
+        let mut open = poll(2, &[]);
+        assert_eq!(open.reduce_selection(toggle("zzz")), None);
+        assert_eq!(open.pending_option_ids, None);
+        let mut ended = poll(2, &[]);
+        ended.is_ended = true;
+        assert_eq!(ended.reduce_selection(toggle("a")), None);
+        let mut locked = poll(2, &[]);
+        locked.can_vote = false;
+        assert_eq!(locked.reduce_selection(toggle("a")), None);
+    }
+
+    #[test]
+    fn pending_survives_reprojection_until_own_vote_changes() {
+        let mut previous = poll(3, &["a"]);
+        assert_eq!(
+            previous.reduce_selection(toggle("b")),
+            Some(vec!["a".into(), "b".into()])
+        );
+        let mut unrelated = poll(3, &["a"]);
+        unrelated.carry_pending_selection_from(&previous);
+        assert_eq!(unrelated.effective_selection(), ["a", "b"]);
+        let mut confirmed = poll(3, &["a", "b"]);
+        confirmed.carry_pending_selection_from(&previous);
+        assert_eq!(confirmed.pending_option_ids, None);
+        assert_eq!(confirmed.effective_selection(), ["a", "b"]);
+    }
+
+    #[test]
+    fn wire_shape_is_tagged_camel_case_and_pending_is_omitted_when_none() {
+        assert_eq!(
+            serde_json::to_value(toggle("a")).unwrap(),
+            serde_json::json!({"kind": "toggle", "optionId": "a"})
+        );
+        assert_eq!(
+            serde_json::to_value(PollSelectionEvent::VoteFailed).unwrap(),
+            serde_json::json!({"kind": "voteFailed"})
+        );
+        let mut multi = poll(2, &["a"]);
+        assert!(
+            serde_json::to_value(&multi)
+                .unwrap()
+                .get("pendingOptionIds")
+                .is_none()
+        );
+        multi.reduce_selection(toggle("b"));
+        assert_eq!(
+            serde_json::to_value(&multi).unwrap()["pendingOptionIds"],
+            serde_json::json!(["a", "b"])
+        );
+    }
 }
 
 /// Validation failures for casting a vote (`CastVote`).
