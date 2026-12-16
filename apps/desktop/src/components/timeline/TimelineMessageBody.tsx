@@ -1027,7 +1027,9 @@ function MessageMathFormula({
     if (!element || !pane) {
       return;
     }
+    let cancelled = false;
     const measure = () => {
+      if (cancelled) return;
       const rendered = element.querySelector<HTMLElement>(".katex");
       const available = pane.clientWidth;
       if (!rendered || available <= 0) {
@@ -1038,12 +1040,13 @@ function MessageMathFormula({
     };
     measure();
     void document.fonts?.ready.then(measure).catch(() => undefined);
-    if (typeof ResizeObserver === "undefined") {
-      return;
-    }
-    const observer = new ResizeObserver(measure);
-    observer.observe(pane);
-    return () => observer.disconnect();
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(pane);
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+    };
   }, [displayMode, renderedHtml]);
 
   const className = `message-math${displayMode ? " is-block" : ""}${overwide ? " is-overwide" : ""}`;

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { StrictMode } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -239,6 +240,50 @@ describe("media viewer image surface", () => {
 });
 
 describe("media viewer media kinds (#1810)", () => {
+  it("keeps a video source through StrictMode's effect replay", () => {
+    const videoItems = [{ ...items[0], kind: "Video" as const, mimetype: "video/mp4" }];
+    render(
+      <StrictMode>
+        <MediaViewer
+          index={0}
+          items={videoItems}
+          mediaDownloads={mediaDownloads}
+          onClose={vi.fn()}
+          onSelectIndex={vi.fn()}
+        />
+      </StrictMode>
+    );
+    const video = document.querySelector<HTMLVideoElement>(".media-viewer-video");
+    expect(video).not.toBeNull();
+    expect(video?.getAttribute("src")).toContain("data:image/png;base64,320");
+  });
+
+  it("stops and clears the video element when the viewer switches or unmounts", () => {
+    const twoVideos = [
+      { ...items[0], kind: "Video" as const, mimetype: "video/mp4" },
+      { ...items[1], kind: "Video" as const, mimetype: "video/mp4" }
+    ];
+    const pause = vi.spyOn(HTMLMediaElement.prototype, "pause");
+    const view = renderViewer(0, { items: twoVideos });
+    const first = document.querySelector<HTMLVideoElement>(".media-viewer-video");
+    expect(first).not.toBeNull();
+    view.rerender(
+      <MediaViewer
+        index={1}
+        items={twoVideos}
+        mediaDownloads={mediaDownloads}
+        onClose={vi.fn()}
+        onSelectIndex={vi.fn()}
+      />
+    );
+    expect(pause).toHaveBeenCalled();
+    expect(first?.hasAttribute("src")).toBe(false);
+    const second = document.querySelector<HTMLVideoElement>(".media-viewer-video");
+    expect(second).not.toBe(first);
+    view.unmount();
+    expect(second?.hasAttribute("src")).toBe(false);
+  });
+
   it("plays a ready video in the stage the retired timeline viewer used", () => {
     renderViewer(0, {
       items: [{ ...items[0], kind: "Video", mimetype: "video/mp4" }]
