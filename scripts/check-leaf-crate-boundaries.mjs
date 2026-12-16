@@ -69,6 +69,7 @@ export const coreLocalIntegrationTargets = [
   // Exercise the production runtime without the testkit's test-hooks feature.
   "runtime_stack.rs",
   "sliding_sync_diagnostics.rs",
+  "staged_reclamation.rs",
   "webview_memory_cache.rs"
 ].map((file) => `core/${file}`).concat(["core/main.rs"]);
 

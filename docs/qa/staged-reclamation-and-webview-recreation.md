@@ -118,11 +118,33 @@ quoted):
   `12.8 MiB` within 10 s (static control: `141.2 MiB` → `5.2 MiB`) with no app
   action — the OS/WebKit reclaim path is already working on the purgeable part.
 
-**Allocator relief has little left to take** (`#2505`, quoted): at `idle_10s`
-the native `MALLOC_LARGE (empty)` + `MALLOC_REALLOC` term is `0.00 MiB`, live
-heap is `38.95 MiB`, and the idle footprint is `277.8 MiB`. The empty/returned
-regions the proposed stage would target are already gone by the first idle
-sample.
+**Allocator relief has little left to take from large empty regions**
+(`#2505`, quoted): at `idle_10s` the native `MALLOC_LARGE (empty)` +
+`MALLOC_REALLOC` term is `0.00 MiB`, live heap is `39.30 MiB`, and the idle
+footprint is `277.70 MiB`; at `idle_120s` the live heap is `38.95 MiB` and the
+idle footprint is `277.80 MiB`. The empty large/realloc regions the proposed
+stage would target are already gone by the first idle sample.
+
+**What `#2505` hands to `#2510` beyond allocator relief** (quoted):
+
+- **SQLite page cache:** `6.40 MiB` live at `idle_120s` (`18.4%` of attributed
+  live heap), `+4.79 MiB` net live growth from `baseline` to `idle_120s`
+  (`pcache1Alloc` / `pcache1InitBulk` / `setupLookaside`). The mechanism is
+  explicit SQLite `PRAGMA cache_size` caps and idle `PRAGMA shrink_memory` on
+  the `state`, `crypto` and `event_cache` stores (owned by `matrix-sdk-sqlite`
+  connection defaults).
+- **`DefaultMallocZone` small-zone fragmentation:** `18.6 MiB` dirty
+  fragmentation (`33%` frag) at `idle_120s`, including `4.31 MiB`
+  `MALLOC_SMALL (empty)`, while
+  `malloc_zone_statistics.size_allocated` grows from `88.63 MiB` to
+  `136.63 MiB` (`+48.00 MiB`) without returning during 120 s idle. Unlike
+  `MALLOC_LARGE (empty)`, this is not cleared by the 10 s idle drop.
+
+**Requested `#2510` measurements that were NOT made:** repeated pressure cycles
+(no macOS memory-pressure simulation or repeated reclaim/regrowth run was
+performed), and UI latency of a reclamation path against a no-op baseline (no
+UI latency measurement exists; this worker has no macOS UI run). The Linux
+harness below measures only the clear/refill cost of the thumbnail cache.
 
 ### Refill latency cost
 
@@ -134,8 +156,10 @@ network fetch is included, so this is a **lower bound** on a real refill: a
 real avatar that is not on disk must be fetched from the homeserver first. The
 refill is lazy (next display), not a blocking startup path.
 
-The trade is the point: the whole native cache set is capped at `80 MiB`
-against a `277.8 MiB` idle native footprint (and a `719 MiB` long-session
+The trade is the point: the four renderable-thumbnail caches are capped at
+`80 MiB` in total — not the whole native cache set, since `#2505` also records
+`6.40 MiB` SQLite page cache and `18.6 MiB` small-zone fragmentation — against
+a `277.80 MiB` `idle_120s` native footprint (and a `719 MiB` long-session
 figure), while the multi-hundred-MiB resident item is the WebKit **purgeable**
 pool the app cannot address with a public API.
 
@@ -143,10 +167,15 @@ pool the app cannot address with a public API.
 
 Numbers behind it:
 
-1. **Reclaimable by this mechanism ≤ 80 MiB**, by construction, and typically
-   far less (the shipped avatar cache is 8 MiB; the harness's 6 MiB clear is
-   representative). Allocator relief targets regions that `#2505` already
-   measured as `0.00 MiB` at 10 s idle.
+1. **Reclaimable by this mechanism ≤ 80 MiB** from the four thumbnail caches,
+   by construction, and typically far less. The harness's `6 MiB` clear is a
+   synthetic fixture sized to the shipped `8 MiB` avatar budget, not a
+   measurement of a real session's retention. Allocator relief targets
+   `MALLOC_LARGE (empty)` regions that `#2505` already measured as `0.00 MiB`
+   at 10 s idle; `#2505`'s remaining `6.40 MiB` SQLite page cache and `18.6 MiB`
+   `DefaultMallocZone` small-zone fragmentation are the only other native
+   reclaimable candidates it recorded, and no repeated-pressure run shows the
+   staged path would recover them durably.
 2. **The large resident term is already reclaimable and already reclaimed.**
    `347.5 MiB` of the `384.3 MiB` surviving IOSurface bytes is purgeable, and
    the GPU helper's purgeable pool drops by `~183 MiB` within 10 s on its own.
@@ -158,8 +187,9 @@ Numbers behind it:
    helper PIDs and footprints are not exposed through public API, so a
    host-process pressure event/RSS threshold cannot tell whether the pressure
    comes from WebContent graphics or from the host.
-5. **No macOS pressure-simulation evidence exists**, and this worker cannot
-   produce it. A GO would be based on an unmeasured incremental benefit.
+5. **No macOS pressure-simulation or repeated-pressure evidence exists**, nor
+   any UI-latency measurement against a no-op baseline, and this worker cannot
+   produce them. A GO would be based on an unmeasured incremental benefit.
 
 What to do instead: keep `#2479` as the only periodic clear, keep the existing
 count/byte bounds, and revisit only if a macOS long-session capture shows the
@@ -280,15 +310,19 @@ staged_reclamation entries=256 entry_bytes=24576 retained_before=6291456 \
 Interpretation: clearing the `6 MiB` cache takes `0.67 ms`; rebuilding the same
 `256` entries from source bytes costs `1.72 s` of CPU in a release build
 (`6.7 ms` per avatar decode + `120 px` WebP encode, excluding the network
-fetch). The per-entry cost is small, but the whole reclaimable native cache set
-is capped at `80 MiB`, while the dominant resident term is WebKit's purgeable
-pool, which this mechanism does not touch at all.
+fetch). The per-entry cost is small, but the four renderable-thumbnail caches
+are capped at `80 MiB` in total (not the whole native cache set), while the
+dominant resident term is WebKit's purgeable pool, which this mechanism does
+not touch at all.
 
 ## Unverified / limits
 
 - Every macOS number above is quoted from `#2504`/`#2505`; **not re-measured**
   by this worker, and macOS pressure behaviour, `WKWebView` destruction and
   helper lifetime remain **unverified**.
+- The `#2510` requested measurements of **repeated pressure cycles** and **UI
+  latency against a no-op** were **not made**; neither was any macOS
+  pressure-simulation run.
 - The refill cost excludes the network fetch and the UI re-render; it is a
   lower bound for a cache miss in a real session.
 - The release measurement ran on a 24-CPU shared Linux host; wall-clock values

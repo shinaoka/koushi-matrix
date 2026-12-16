@@ -2,10 +2,12 @@
 //! `docs/qa/staged-reclamation-and-webview-recreation.md`.
 //!
 //! Fixed inputs: 256 avatar-cache entries of 24 KiB and one synthetic
-//! `512x512` PNG re-prepared as a `120 px` WebP per entry. Prints the
-//! reclaimable bytes, the clear cost and the CPU cost of rebuilding the
-//! dropped entries. Deliberately `#[ignore]`d: it is an evidence run, not a
-//! regression gate, and wall-clock numbers do not belong in CI.
+//! `512x512` PNG re-prepared as a `120 px` WebP 256 times (one re-encode per
+//! entry), with no network fetch and no UI. Prints the reclaimable bytes, the
+//! clear cost and the CPU cost of rebuilding the dropped entries. The refill
+//! time is therefore a lower bound on a real cache miss. Deliberately
+//! `#[ignore]`d: it is an evidence run, not a regression gate, and wall-clock
+//! numbers do not belong in CI.
 
 use std::time::Instant;
 
