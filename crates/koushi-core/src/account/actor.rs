@@ -358,6 +358,7 @@ pub(crate) enum AccountMessage {
     },
     CancelServerDelayedSend {
         request_id: RequestId,
+        origin_session_key: SessionKeyId,
         scheduled_id: String,
         delay_id: String,
     },
@@ -369,8 +370,17 @@ pub(crate) enum AccountMessage {
         thread_root_event_id: Option<String>,
         delay_id: String,
     },
+    /// #2491: an actor-owned delivery-check task finished; the actor reduces
+    /// its outcome only after rechecking the originating session.
+    ServerScheduledSendCheckFinished {
+        origin_session_key: SessionKeyId,
+        scheduled_id: String,
+        delay_id: String,
+        outcome: Option<crate::scheduled_send::ServerSendOutcome>,
+    },
     RescheduleServerDelayedSend {
         request_id: RequestId,
+        origin_session_key: SessionKeyId,
         scheduled_id: String,
         room_id: String,
         thread_root_event_id: Option<String>,
@@ -1491,6 +1501,11 @@ pub struct AccountActor {
     /// pagination has priority over background search-history crawling.
     pub(super) account_work: crate::account_work::AccountWorkScheduler,
     pub(super) activity_resolution_task: Option<crate::executor::JoinHandle<()>>,
+    /// #2491: actor-owned server delivery-check tasks, bounded by the check
+    /// timeout and aborted on session teardown and shutdown. Each task keeps
+    /// the item it checks so an abort can still release that item.
+    pub(super) server_scheduled_send_check_tasks:
+        Vec<super::scheduled_send::ServerScheduledSendCheckTask>,
     /// The room-history export task, retained until cancel, teardown, or
     /// replacement by the next export.
     pub(super) history_export: Option<super::history_export::ActiveHistoryExport>,
@@ -1857,6 +1872,7 @@ impl AccountActor {
             focused_projection_tx,
             account_work,
             activity_resolution_task: None,
+            server_scheduled_send_check_tasks: Vec::new(),
             history_export: None,
             last_history_export: None,
             history_export_fs: super::history_export::default_history_export_fs(),
@@ -2421,16 +2437,37 @@ impl AccountActor {
                     )
                     .await;
                 }
+                AccountMessage::ServerScheduledSendCheckFinished {
+                    origin_session_key,
+                    scheduled_id,
+                    delay_id,
+                    outcome,
+                } => {
+                    self.handle_server_scheduled_send_check_finished(
+                        origin_session_key,
+                        scheduled_id,
+                        delay_id,
+                        outcome,
+                    )
+                    .await;
+                }
                 AccountMessage::CancelServerDelayedSend {
                     request_id,
+                    origin_session_key,
                     scheduled_id,
                     delay_id,
                 } => {
-                    self.handle_cancel_server_delayed_send(request_id, scheduled_id, delay_id)
-                        .await;
+                    self.handle_cancel_server_delayed_send(
+                        request_id,
+                        origin_session_key,
+                        scheduled_id,
+                        delay_id,
+                    )
+                    .await;
                 }
                 AccountMessage::RescheduleServerDelayedSend {
                     request_id,
+                    origin_session_key,
                     scheduled_id,
                     room_id,
                     thread_root_event_id,
@@ -2441,6 +2478,7 @@ impl AccountActor {
                 } => {
                     self.box_reschedule_server_delayed_send(
                         request_id,
+                        origin_session_key,
                         scheduled_id,
                         room_id,
                         thread_root_event_id,

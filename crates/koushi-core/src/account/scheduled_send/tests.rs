@@ -1,19 +1,22 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use koushi_protocol::SessionKeyId;
+use koushi_protocol::event::CoreEvent;
+use koushi_protocol::failure::CoreFailure;
 use koushi_sdk::MatrixClientSession;
 use koushi_state::{AppAction, ScheduledSendHandle, ScheduledSendItem, SessionInfo};
 
 use tokio::sync::{mpsc, oneshot};
 
 use super::{
-    AuthoritativeRoomEncryption, build_scheduled_message_content,
+    AuthoritativeRoomEncryption, bounded_server_send_check, build_scheduled_message_content,
     scheduled_dispatch_targets_active_session, send_scheduled_acceptance_actions,
-    server_delayed_events_are_safe, user_content_is_admitted,
+    server_delayed_events_are_safe, server_send_check_action, user_content_is_admitted,
 };
 use crate::account::actor::{AccountActorHandle, AccountMessage};
 use crate::account::test_support::{
-    recv_account_action_with_sliding_sync_effects, spawn_actor_with_dirs_and_registry,
+    recv_account_action_with_sliding_sync_effects, shutdown_and_ack,
+    spawn_actor_with_dirs_and_registry,
 };
 use crate::composer_draft_lifecycle::ComposerDraftLeaseRegistry;
 use koushi_protocol::command::AccountCommand;
@@ -1690,6 +1693,637 @@ async fn next_server_check_result(
         }
     })
     .await
+}
+
+/// #2487: cancel/reschedule carry the originating account key; a command
+/// belonging to a replaced session must fail without reaching the homeserver.
+#[tokio::test]
+async fn account_scoped_server_cancel_and_reschedule_reject_a_replaced_session() {
+    use wiremock::matchers::path_regex;
+
+    let server = MatrixMockServer::new().await;
+    server
+        .mock_versions()
+        .with_feature(crate::scheduled_send::MSC4140_FEATURE, true)
+        .with_feature("org.matrix.simplified_msc3575", true)
+        .ok()
+        .mount()
+        .await;
+    server.mock_room_state_encryption().plain().mount().await;
+    let account = SessionKeyId {
+        homeserver: server.uri(),
+        user_id: "@schedule-fence:localhost".to_owned(),
+        device_id: "SCHEDULE-FENCE".to_owned(),
+    };
+    let client = server.client_builder().build().await;
+    let room_id =
+        matrix_sdk::ruma::RoomId::parse("!scheduled-fence:localhost").expect("synthetic room id");
+    server.sync_joined_room(&client, &room_id).await;
+    client
+        .reset_supported_versions()
+        .await
+        .expect("reset versions cache");
+    let session = MatrixClientSession::from_client_for_testing(
+        client,
+        SessionInfo {
+            homeserver: account.homeserver.clone(),
+            user_id: account.user_id.clone(),
+            device_id: account.device_id.clone(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    );
+    let credential_dir = tempdir().expect("credential tempdir");
+    let data_dir = tempdir().expect("data tempdir");
+    let (handle, mut action_rx, mut event_rx) = spawn_actor_with_dirs_and_registry(
+        credential_dir.path(),
+        data_dir.path(),
+        Arc::new(ComposerDraftLeaseRegistry::new()),
+    );
+    configure_synthetic_oidc_session(
+        &handle,
+        session,
+        RequestId {
+            connection_id: RuntimeConnectionId(70),
+            sequence: 1,
+        },
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let actions =
+                recv_account_action_with_sliding_sync_effects(&handle, &mut action_rx).await;
+            if matches!(actions.as_slice(), [AppAction::LoginSucceeded { .. }]) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the synthetic session must log in");
+
+    let _update_mock = wiremock::Mock::given(path_regex("/delayed_events/delay-old"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+        .mount_as_scoped(server.server())
+        .await;
+    let _send_mock = wiremock::Mock::given(path_regex("/send/m.room.message/"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "delay_id": "delay-new" })),
+        )
+        .mount_as_scoped(server.server())
+        .await;
+
+    let wrong_session = SessionKeyId {
+        device_id: "OTHER-DEVICE".to_owned(),
+        ..account.clone()
+    };
+    let cancel_request = RequestId {
+        connection_id: RuntimeConnectionId(70),
+        sequence: 2,
+    };
+    let reschedule_request = RequestId {
+        connection_id: RuntimeConnectionId(70),
+        sequence: 3,
+    };
+    assert!(
+        handle
+            .send(AccountMessage::CancelServerDelayedSend {
+                request_id: cancel_request,
+                origin_session_key: wrong_session.clone(),
+                scheduled_id: "scheduled-fence".to_owned(),
+                delay_id: "delay-old".to_owned(),
+            })
+            .await
+    );
+    assert!(
+        handle
+            .send(AccountMessage::RescheduleServerDelayedSend {
+                request_id: reschedule_request,
+                origin_session_key: wrong_session,
+                scheduled_id: "scheduled-fence".to_owned(),
+                room_id: room_id.to_string(),
+                thread_root_event_id: None,
+                document: "synthetic replacement".into(),
+                delay_id: "delay-old".to_owned(),
+                send_at_ms: crate::time::current_epoch_ms().saturating_add(60_000),
+                formatting_options: koushi_state::ComposerFormattingOptions::default(),
+            })
+            .await
+    );
+    let (barrier_tx, barrier_rx) = oneshot::channel();
+    assert!(
+        handle
+            .send(AccountMessage::InspectSessionRuntime {
+                response: barrier_tx,
+            })
+            .await
+    );
+    barrier_rx.await.expect("account actor mailbox barrier");
+
+    let new_requests = server
+        .received_requests()
+        .await
+        .expect("recorded Matrix requests")
+        .into_iter()
+        .filter(|request| {
+            let path = request.url.path();
+            path.contains("/delayed_events/") || path.contains("/send/m.room.message/")
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        new_requests.is_empty(),
+        "a command for a replaced session must not issue delayed-event HTTP: {new_requests:?}"
+    );
+
+    let cancel_failure = next_operation_failure(&mut event_rx, cancel_request).await;
+    assert!(
+        matches!(cancel_failure, CoreFailure::SessionRequired),
+        "a stale-session cancel must fail as SessionRequired: {cancel_failure:?}"
+    );
+    let reschedule_failure = next_operation_failure(&mut event_rx, reschedule_request).await;
+    assert!(
+        matches!(reschedule_failure, CoreFailure::SessionRequired),
+        "a stale-session reschedule must fail as SessionRequired: {reschedule_failure:?}"
+    );
+
+    let _ = handle.send(AccountMessage::Shutdown).await;
+}
+
+/// #2488: a successful server cancel carries the delay_id it targeted so the
+/// reducer can ignore a result for a handle a reschedule has replaced.
+#[tokio::test]
+async fn server_cancel_success_reports_the_targeted_delay_id() {
+    use wiremock::matchers::path_regex;
+
+    let server = MatrixMockServer::new().await;
+    server
+        .mock_versions()
+        .with_feature(crate::scheduled_send::MSC4140_FEATURE, true)
+        .with_feature("org.matrix.simplified_msc3575", true)
+        .ok()
+        .mount()
+        .await;
+    let account = SessionKeyId {
+        homeserver: server.uri(),
+        user_id: "@schedule-cancel-id:localhost".to_owned(),
+        device_id: "SCHEDULE-CANCEL-ID".to_owned(),
+    };
+    let session = MatrixClientSession::from_client_for_testing(
+        server.client_builder().build().await,
+        SessionInfo {
+            homeserver: account.homeserver.clone(),
+            user_id: account.user_id.clone(),
+            device_id: account.device_id.clone(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    );
+    let credential_dir = tempdir().expect("credential tempdir");
+    let data_dir = tempdir().expect("data tempdir");
+    let (handle, mut action_rx, _event_rx) = spawn_actor_with_dirs_and_registry(
+        credential_dir.path(),
+        data_dir.path(),
+        Arc::new(ComposerDraftLeaseRegistry::new()),
+    );
+    configure_synthetic_oidc_session(
+        &handle,
+        session,
+        RequestId {
+            connection_id: RuntimeConnectionId(71),
+            sequence: 1,
+        },
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let actions =
+                recv_account_action_with_sliding_sync_effects(&handle, &mut action_rx).await;
+            if matches!(actions.as_slice(), [AppAction::LoginSucceeded { .. }]) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the synthetic session must log in");
+
+    let _update_mock = wiremock::Mock::given(path_regex("/delayed_events/delay-target"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+        .mount_as_scoped(server.server())
+        .await;
+    assert!(
+        handle
+            .send(AccountMessage::CancelServerDelayedSend {
+                request_id: RequestId {
+                    connection_id: RuntimeConnectionId(71),
+                    sequence: 2,
+                },
+                origin_session_key: account.clone(),
+                scheduled_id: "scheduled-cancel-id".to_owned(),
+                delay_id: "delay-target".to_owned(),
+            })
+            .await
+    );
+    let action = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let Some(actions) = action_rx.recv().await else {
+                panic!("account actor stopped before answering the cancel");
+            };
+            for action in actions {
+                if matches!(action, AppAction::ScheduledSendCancelled { .. }) {
+                    return action;
+                }
+            }
+        }
+    })
+    .await
+    .expect("the cancel must be answered");
+    assert!(
+        matches!(
+            &action,
+            AppAction::ScheduledSendCancelled { scheduled_id, delay_id: Some(delay_id) }
+                if scheduled_id == "scheduled-cancel-id" && delay_id == "delay-target"
+        ),
+        "a server cancel must report the delay_id it targeted: {action:?}"
+    );
+
+    let _ = handle.send(AccountMessage::Shutdown).await;
+}
+
+/// #2491: a held delayed-event HTTP check must not block unrelated
+/// AccountActor messages behind it.
+#[tokio::test]
+async fn held_server_send_check_http_does_not_block_the_account_actor_loop() {
+    use wiremock::matchers::{method, path};
+
+    const LISTING: &str = "/_matrix/client/unstable/org.matrix.msc4140/delayed_events";
+    let (server, account, handle, _action_rx, _dirs) =
+        logged_in_delivery_check_actor("@schedule-liveness:localhost", "SCHEDULE-LIVENESS", 72)
+            .await;
+
+    let (arrived_tx, mut arrived_rx) = tokio::sync::mpsc::unbounded_channel();
+    let _held_listing = wiremock::Mock::given(method("GET"))
+        .and(path(LISTING))
+        .respond_with(HeldDelayedEventListing {
+            arrived: arrived_tx,
+        })
+        .mount_as_scoped(server.server())
+        .await;
+
+    assert!(
+        handle
+            .send(AccountMessage::CheckServerScheduledSend {
+                origin_session_key: account.clone(),
+                scheduled_id: "scheduled-liveness".to_owned(),
+                room_id: "!scheduled-liveness:localhost".to_owned(),
+                thread_root_event_id: None,
+                delay_id: "delay-liveness".to_owned(),
+            })
+            .await
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), arrived_rx.recv())
+        .await
+        .expect("the held delayed-event check must reach the homeserver")
+        .expect("held listing arrival signal");
+
+    let (response_tx, response_rx) = oneshot::channel();
+    assert!(
+        handle
+            .send(AccountMessage::InspectSessionRuntime {
+                response: response_tx,
+            })
+            .await
+    );
+    let inspected = tokio::time::timeout(std::time::Duration::from_secs(2), response_rx)
+        .await
+        .expect("an unrelated account message must not wait for the held check HTTP");
+    assert!(inspected.is_ok(), "runtime inspection reply channel");
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), shutdown_and_ack(&handle))
+        .await
+        .expect("shutdown must abort the owned delivery-check task");
+}
+
+/// An AccountActor logged in to a mock homeserver that advertises MSC4140, for
+/// the delivery-check tests that need a live session.
+async fn logged_in_delivery_check_actor(
+    user_id: &str,
+    device_id: &str,
+    connection: u64,
+) -> (
+    MatrixMockServer,
+    SessionKeyId,
+    AccountActorHandle,
+    mpsc::Receiver<Vec<AppAction>>,
+    (tempfile::TempDir, tempfile::TempDir),
+) {
+    let server = MatrixMockServer::new().await;
+    server
+        .mock_versions()
+        .with_feature(crate::scheduled_send::MSC4140_FEATURE, true)
+        .with_feature("org.matrix.simplified_msc3575", true)
+        .ok()
+        .mount()
+        .await;
+    let account = SessionKeyId {
+        homeserver: server.uri(),
+        user_id: user_id.to_owned(),
+        device_id: device_id.to_owned(),
+    };
+    let session = MatrixClientSession::from_client_for_testing(
+        server.client_builder().build().await,
+        SessionInfo {
+            homeserver: account.homeserver.clone(),
+            user_id: account.user_id.clone(),
+            device_id: account.device_id.clone(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    );
+    let credential_dir = tempdir().expect("credential tempdir");
+    let data_dir = tempdir().expect("data tempdir");
+    let (handle, mut action_rx, _event_rx) = spawn_actor_with_dirs_and_registry(
+        credential_dir.path(),
+        data_dir.path(),
+        Arc::new(ComposerDraftLeaseRegistry::new()),
+    );
+    configure_synthetic_oidc_session(
+        &handle,
+        session,
+        RequestId {
+            connection_id: RuntimeConnectionId(connection),
+            sequence: 1,
+        },
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let actions =
+                recv_account_action_with_sliding_sync_effects(&handle, &mut action_rx).await;
+            if matches!(actions.as_slice(), [AppAction::LoginSucceeded { .. }]) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the synthetic session must log in");
+    (
+        server,
+        account,
+        handle,
+        action_rx,
+        (credential_dir, data_dir),
+    )
+}
+
+/// #2491: a check outcome that arrives after its originating session was
+/// replaced must not retire the item; it reads as deferred. The same outcome
+/// for the active session is reduced as reported, so the fence is what turns
+/// it into a deferral.
+///
+/// This fences a session check that already existed before PR #2496, so it is
+/// coverage of that fence, not evidence for the aborted-check release change.
+#[tokio::test]
+async fn check_outcome_from_a_replaced_session_reads_as_deferred() {
+    use crate::scheduled_send::ServerSendOutcome;
+
+    let (_server, account, handle, mut action_rx, _dirs) =
+        logged_in_delivery_check_actor("@schedule-refence:localhost", "SCHEDULE-REFENCE", 73).await;
+    let replaced = SessionKeyId {
+        device_id: "SCHEDULE-REFENCE-OLD".to_owned(),
+        ..account.clone()
+    };
+
+    for (origin, scheduled_id, delay_id) in [
+        (replaced, "scheduled-old", "delay-old"),
+        (account, "scheduled-live", "delay-live"),
+    ] {
+        assert!(
+            handle
+                .send(AccountMessage::ServerScheduledSendCheckFinished {
+                    origin_session_key: origin,
+                    scheduled_id: scheduled_id.to_owned(),
+                    delay_id: delay_id.to_owned(),
+                    outcome: Some(ServerSendOutcome::Delivered),
+                })
+                .await
+        );
+        let action = next_server_check_result(&mut action_rx)
+            .await
+            .expect("the finished check must be reduced");
+        match (scheduled_id, action) {
+            (
+                "scheduled-old",
+                AppAction::ScheduledSendServerCheckDeferred {
+                    scheduled_id,
+                    delay_id,
+                    ..
+                },
+            ) => {
+                assert_eq!(scheduled_id, "scheduled-old");
+                assert_eq!(delay_id, "delay-old");
+            }
+            (
+                "scheduled-live",
+                AppAction::ScheduledSendServerDelivered {
+                    scheduled_id,
+                    delay_id,
+                },
+            ) => {
+                assert_eq!(scheduled_id, "scheduled-live");
+                assert_eq!(delay_id, "delay-live");
+            }
+            (expected, other) => panic!("unexpected outcome for {expected}: {other:?}"),
+        }
+    }
+
+    shutdown_and_ack(&handle).await;
+}
+
+/// #2491: aborting an in-flight delivery check on teardown must still release
+/// its item; the cancelled task never reports, so the owner reduces the
+/// deferred outcome for it.
+#[tokio::test]
+async fn aborted_server_send_check_releases_its_item_as_deferred() {
+    use wiremock::matchers::{method, path};
+
+    const LISTING: &str = "/_matrix/client/unstable/org.matrix.msc4140/delayed_events";
+    let (server, account, handle, mut action_rx, _dirs) =
+        logged_in_delivery_check_actor("@schedule-abort:localhost", "SCHEDULE-ABORT", 74).await;
+    let (arrived_tx, mut arrived_rx) = tokio::sync::mpsc::unbounded_channel();
+    let _held_listing = wiremock::Mock::given(method("GET"))
+        .and(path(LISTING))
+        .respond_with(HeldDelayedEventListing {
+            arrived: arrived_tx,
+        })
+        .mount_as_scoped(server.server())
+        .await;
+
+    assert!(
+        handle
+            .send(AccountMessage::CheckServerScheduledSend {
+                origin_session_key: account,
+                scheduled_id: "scheduled-abort".to_owned(),
+                room_id: "!scheduled-abort:localhost".to_owned(),
+                thread_root_event_id: None,
+                delay_id: "delay-abort".to_owned(),
+            })
+            .await
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), arrived_rx.recv())
+        .await
+        .expect("the held delayed-event check must reach the homeserver")
+        .expect("held listing arrival signal");
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), shutdown_and_ack(&handle))
+        .await
+        .expect("shutdown must abort the owned delivery-check task");
+    let action = next_server_check_result(&mut action_rx)
+        .await
+        .expect("the aborted check must release its item");
+    let AppAction::ScheduledSendServerCheckDeferred {
+        scheduled_id,
+        delay_id,
+        ..
+    } = action
+    else {
+        panic!("an aborted check must defer, got {action:?}");
+    };
+    assert_eq!(scheduled_id, "scheduled-abort");
+    assert_eq!(delay_id, "delay-abort");
+}
+
+/// #2491: a delivery-check task that panics never sends its completion, so it
+/// must release its item exactly like an aborted one; otherwise the item keeps
+/// its in-flight check marker until the store is reloaded.
+#[tokio::test]
+async fn panicked_server_send_check_releases_its_item_as_deferred() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    type PanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
+    struct RestorePanicHook(Arc<PanicHook>);
+    impl Drop for RestorePanicHook {
+        fn drop(&mut self) {
+            let previous = Arc::clone(&self.0);
+            std::panic::set_hook(Box::new(move |info| previous(info)));
+        }
+    }
+
+    let (_server, account, handle, mut action_rx, _dirs) =
+        logged_in_delivery_check_actor("@schedule-panic:localhost", "SCHEDULE-PANIC", 75).await;
+
+    let panicked = Arc::new(AtomicBool::new(false));
+    let previous: Arc<PanicHook> = Arc::new(std::panic::take_hook());
+    let previous_for_hook = Arc::clone(&previous);
+    let panicked_for_hook = Arc::clone(&panicked);
+    std::panic::set_hook(Box::new(move |info| {
+        if info.payload().downcast_ref::<&str>()
+            == Some(&"delivery check task panicked (test hook)")
+        {
+            panicked_for_hook.store(true, Ordering::SeqCst);
+        } else {
+            previous_for_hook(info);
+        }
+    }));
+    let _restore_panic_hook = RestorePanicHook(previous);
+    assert!(
+        handle
+            .send(AccountMessage::CheckServerScheduledSend {
+                origin_session_key: account,
+                scheduled_id: "scheduled-panic".to_owned(),
+                room_id: "!scheduled-panic:localhost".to_owned(),
+                thread_root_event_id: None,
+                delay_id: "delay-panic".to_owned(),
+            })
+            .await
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !panicked.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the panicking check task must run before shutdown");
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), shutdown_and_ack(&handle))
+        .await
+        .expect("shutdown must settle the owned delivery-check task");
+    let action = next_server_check_result(&mut action_rx)
+        .await
+        .expect("the panicked check must release its item");
+    let AppAction::ScheduledSendServerCheckDeferred {
+        scheduled_id,
+        delay_id,
+        ..
+    } = action
+    else {
+        panic!("a panicked check must defer, got {action:?}");
+    };
+    assert_eq!(scheduled_id, "scheduled-panic");
+    assert_eq!(delay_id, "delay-panic");
+}
+
+/// #2491: one delivery check is bounded by the total check timeout. A check
+/// still pending at the bound reads as `None` (deferred); one that answers
+/// just inside it keeps its outcome.
+#[tokio::test(start_paused = true)]
+async fn server_send_check_total_timeout_defers() {
+    use crate::scheduled_send::{SERVER_SCHEDULED_SEND_CHECK_TIMEOUT, ServerSendOutcome};
+
+    let just_inside = SERVER_SCHEDULED_SEND_CHECK_TIMEOUT - std::time::Duration::from_millis(1);
+    let answered = bounded_server_send_check(async {
+        tokio::time::sleep(just_inside).await;
+        Some(ServerSendOutcome::Delivered)
+    })
+    .await;
+    assert!(matches!(answered, Some(ServerSendOutcome::Delivered)));
+
+    let started = tokio::time::Instant::now();
+    let held = bounded_server_send_check(std::future::pending()).await;
+    assert!(
+        held.is_none(),
+        "a check held past the bound must not retire"
+    );
+    assert_eq!(started.elapsed(), SERVER_SCHEDULED_SEND_CHECK_TIMEOUT);
+    assert!(matches!(
+        server_send_check_action("scheduled".to_owned(), "delay".to_owned(), held),
+        AppAction::ScheduledSendServerCheckDeferred { .. }
+    ));
+}
+
+/// Holds the delayed-event listing response open so the test can observe what
+/// the AccountActor loop does while the HTTP call is in flight.
+struct HeldDelayedEventListing {
+    arrived: tokio::sync::mpsc::UnboundedSender<()>,
+}
+
+impl wiremock::Respond for HeldDelayedEventListing {
+    fn respond(&self, _request: &wiremock::Request) -> ResponseTemplate {
+        let _ = self.arrived.send(());
+        ResponseTemplate::new(200)
+            .set_body_json(serde_json::json!({ "delayed_events": [] }))
+            .set_delay(std::time::Duration::from_secs(30))
+    }
+}
+
+async fn next_operation_failure(
+    event_rx: &mut tokio::sync::broadcast::Receiver<CoreEvent>,
+    request_id: RequestId,
+) -> CoreFailure {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match event_rx.recv().await {
+                Ok(CoreEvent::OperationFailed {
+                    request_id: failed_request_id,
+                    failure,
+                }) if failed_request_id == request_id => return failure,
+                Ok(_) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    panic!("account event channel closed before the failure")
+                }
+            }
+        }
+    })
+    .await
+    .expect("operation failure in time")
 }
 
 #[test]

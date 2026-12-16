@@ -17,6 +17,13 @@ pub(crate) const SERVER_SCHEDULED_SEND_CHECK_GRACE: Duration = Duration::from_se
 /// How long Core waits before asking again when the homeserver still holds the
 /// delayed event as scheduled, or could not be asked.
 pub(crate) const SERVER_SCHEDULED_SEND_RECHECK_DELAY: Duration = Duration::from_secs(10);
+/// #2491: upper bound on one server delayed-event delivery check, including
+/// its HTTP lookups and timeline visibility queries. A check that exceeds it
+/// reports the deferred outcome rather than retiring the item.
+pub(crate) const SERVER_SCHEDULED_SEND_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+/// #2491: upper bound on one timeline visibility query, covering both waiting
+/// for manager-mailbox capacity and waiting for its response.
+pub(crate) const SERVER_SCHEDULED_SEND_TIMELINE_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) fn capability_from_unstable_features(
     features: &BTreeSet<FeatureFlag>,

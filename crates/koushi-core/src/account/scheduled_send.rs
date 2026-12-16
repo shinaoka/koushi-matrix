@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use koushi_protocol::SessionKeyId;
 use koushi_sdk::MatrixClientSession;
@@ -16,7 +17,7 @@ use crate::timeline::composer::build_room_message_content_from_composer_document
 use koushi_protocol::failure::{CoreFailure, TimelineFailureKind};
 use koushi_protocol::ids::RequestId;
 
-use super::actor::AccountActor;
+use super::actor::{AccountActor, AccountMessage};
 
 fn scheduled_dispatch_targets_active_session(
     active_session_key: Option<&SessionKeyId>,
@@ -97,6 +98,285 @@ async fn send_scheduled_acceptance_actions(
     composer_permit.acceptance_projection_reached();
     if action_tx.send(actions).await.is_ok() {
         composer_permit.acceptance_enqueued();
+    }
+}
+
+/// #2491: the actor-owned snapshot a delivery check reads. The task never
+/// borrows the AccountActor loop, so a slow HTTP request or a crowded timeline
+/// manager mailbox cannot stall account-level messages.
+struct ServerDeliveryCheck {
+    session: Arc<MatrixClientSession>,
+    timeline_manager: mpsc::Sender<crate::timeline::TimelineMessage>,
+    account_key: koushi_protocol::ids::AccountKey,
+    #[cfg(test)]
+    timeline_shown_events_for_testing: Option<std::collections::HashSet<String>>,
+    #[cfg(test)]
+    timeline_shown_delayed_events_for_testing: Option<std::collections::HashSet<String>>,
+}
+
+/// #2491: an actor-owned delivery-check task and the item it checks. Aborting
+/// the task drops its completion message, so the owner keeps the identifiers
+/// needed to release the item's in-flight check marker itself.
+pub(crate) struct ServerScheduledSendCheckTask {
+    scheduled_id: String,
+    delay_id: String,
+    task: crate::executor::JoinHandle<()>,
+}
+
+/// #2491: bound one delivery check by the total check timeout. A check that
+/// does not finish in time reads as `None`, which defers like a check that
+/// could not consult the homeserver.
+async fn bounded_server_send_check<F>(check: F) -> Option<crate::scheduled_send::ServerSendOutcome>
+where
+    F: Future<Output = Option<crate::scheduled_send::ServerSendOutcome>>,
+{
+    crate::executor::timeout(
+        crate::scheduled_send::SERVER_SCHEDULED_SEND_CHECK_TIMEOUT,
+        check,
+    )
+    .await
+    .ok()
+    .flatten()
+}
+
+fn server_send_check_action(
+    scheduled_id: String,
+    delay_id: String,
+    outcome: Option<crate::scheduled_send::ServerSendOutcome>,
+) -> AppAction {
+    use crate::scheduled_send::ServerSendOutcome;
+
+    match outcome {
+        Some(ServerSendOutcome::Delivered) => AppAction::ScheduledSendServerDelivered {
+            scheduled_id,
+            delay_id,
+        },
+        Some(ServerSendOutcome::CancelledElsewhere) => {
+            AppAction::ScheduledSendServerCancelledElsewhere {
+                scheduled_id,
+                delay_id,
+            }
+        }
+        Some(ServerSendOutcome::Defer) | None => AppAction::ScheduledSendServerCheckDeferred {
+            scheduled_id,
+            delay_id,
+            recheck_at_ms: crate::scheduled_send::server_scheduled_send_recheck_at_ms(),
+        },
+    }
+}
+
+impl ServerDeliveryCheck {
+    /// Queries `GET /delayed_events` and falls back to
+    /// `GET /delayed_events/{delay_id}` when the entry is absent or the bulk
+    /// listing fails; returns `None` when neither endpoint can be read. An
+    /// entry finalised as sent without error retires as `Delivered` only when
+    /// its `event_id` is visible in the room/thread timeline projection; an
+    /// entry absent from both endpoints after a readable bulk listing retires
+    /// as `Delivered` only when the room/thread timeline projection shows a
+    /// self-authored event tagged with
+    /// `unsigned.org.matrix.msc4140.delay_id == delay_id`; an error-free
+    /// finalised cancel returns `CancelledElsewhere`. Otherwise the check
+    /// defers.
+    async fn server_delayed_event_outcome(
+        &self,
+        room_id: &str,
+        thread_root_event_id: Option<&str>,
+        delay_id: &str,
+    ) -> Option<crate::scheduled_send::ServerSendOutcome> {
+        use crate::scheduled_send::{
+            DelayedEventListing, GetSingleDelayedEventRequest, classify_delayed_event,
+            classify_single_delayed_event,
+        };
+        use matrix_sdk::ruma::api::client::delayed_events::get_all_delayed_events;
+
+        let bulk_response = self
+            .session
+            .client()
+            .send(get_all_delayed_events::msc4140::Request::new())
+            .await
+            .ok();
+        let bulk_answered = bulk_response.is_some();
+        let listing = match bulk_response {
+            Some(response)
+                if response
+                    .delayed_events
+                    .iter()
+                    .any(|event| event.delay_id == delay_id) =>
+            {
+                classify_delayed_event(&response.delayed_events, delay_id)
+            }
+            _ => {
+                // Tuwunel 2.0.0 drops finalised records from the bulk listing and
+                // retains them only on the per-delay endpoint. Fall back to the
+                // per-delay lookup when absent or when the bulk listing fails.
+                // If the per-delay lookup also has no record after a readable bulk
+                // listing, classify as `Absent` so delivery can still retire when
+                // the room/thread timeline shows a self-authored event tagged with
+                // `unsigned.org.matrix.msc4140.delay_id`, and defer otherwise.
+                match self
+                    .session
+                    .client()
+                    .send(GetSingleDelayedEventRequest::new(delay_id.to_owned()))
+                    .await
+                {
+                    Ok(single) => classify_single_delayed_event(&single.delayed_event, delay_id),
+                    Err(_) if bulk_answered => DelayedEventListing::Absent,
+                    Err(_) => return None,
+                }
+            }
+        };
+        let event_visible = match &listing {
+            DelayedEventListing::Sent { room_id, event_id } => {
+                self.timeline_shows_event(room_id, thread_root_event_id, event_id)
+                    .await
+            }
+            DelayedEventListing::Absent => {
+                self.timeline_shows_delayed_event(room_id, thread_root_event_id, delay_id)
+                    .await
+            }
+            DelayedEventListing::NotRetirable | DelayedEventListing::CancelledElsewhere => false,
+        };
+        Some(crate::scheduled_send::server_send_outcome(
+            &listing,
+            event_visible,
+        ))
+    }
+
+    /// Whether the active account's room (or matching thread) timeline
+    /// projection shows `event_id` (the same lookup the reply-quote navigation
+    /// uses, #1981). A timeline that is not retained, or that does not answer
+    /// in time, reads as absent. Intended: a sent item in a room that was never
+    /// opened stays pending on the 10 s recheck until its timeline is retained;
+    /// this is not a bug.
+    async fn timeline_shows_event(
+        &self,
+        room_id: &str,
+        thread_root_event_id: Option<&str>,
+        event_id: &str,
+    ) -> bool {
+        #[cfg(test)]
+        if let Some(shown) = &self.timeline_shown_events_for_testing {
+            return shown.contains(event_id);
+        }
+        let room_key = koushi_protocol::ids::TimelineKey {
+            account_key: self.account_key.clone(),
+            kind: koushi_protocol::ids::TimelineKind::Room {
+                room_id: room_id.to_owned(),
+            },
+        };
+        if self.timeline_key_shows_event(room_key, event_id).await {
+            return true;
+        }
+        let Some(root_event_id) = thread_root_event_id else {
+            return false;
+        };
+        let thread_key = koushi_protocol::ids::TimelineKey {
+            account_key: self.account_key.clone(),
+            kind: koushi_protocol::ids::TimelineKind::Thread {
+                room_id: room_id.to_owned(),
+                root_event_id: root_event_id.to_owned(),
+            },
+        };
+        self.timeline_key_shows_event(thread_key, event_id).await
+    }
+
+    async fn timeline_key_shows_event(
+        &self,
+        key: koushi_protocol::ids::TimelineKey,
+        event_id: &str,
+    ) -> bool {
+        let (response_tx, response_rx) = tokio::sync::oneshot::channel();
+        let query = async {
+            if self
+                .timeline_manager
+                .send(crate::timeline::TimelineMessage::TimelineShowsEvent {
+                    key,
+                    event_id: event_id.to_owned(),
+                    response: response_tx,
+                })
+                .await
+                .is_err()
+            {
+                return false;
+            }
+            response_rx.await.unwrap_or(false)
+        };
+        crate::executor::timeout(
+            crate::scheduled_send::SERVER_SCHEDULED_SEND_TIMELINE_QUERY_TIMEOUT,
+            query,
+        )
+        .await
+        .unwrap_or(false)
+    }
+
+    /// #1634: whether the active account's room (or matching thread) timeline
+    /// projection displays a self-authored event tagged with
+    /// `unsigned.org.matrix.msc4140.delay_id == delay_id`.
+    async fn timeline_shows_delayed_event(
+        &self,
+        room_id: &str,
+        thread_root_event_id: Option<&str>,
+        delay_id: &str,
+    ) -> bool {
+        #[cfg(test)]
+        if let Some(shown) = &self.timeline_shown_delayed_events_for_testing {
+            return shown.contains(delay_id);
+        }
+        let room_key = koushi_protocol::ids::TimelineKey {
+            account_key: self.account_key.clone(),
+            kind: koushi_protocol::ids::TimelineKind::Room {
+                room_id: room_id.to_owned(),
+            },
+        };
+        if self
+            .timeline_key_shows_delayed_event(room_key, delay_id)
+            .await
+        {
+            return true;
+        }
+        let Some(root_event_id) = thread_root_event_id else {
+            return false;
+        };
+        let thread_key = koushi_protocol::ids::TimelineKey {
+            account_key: self.account_key.clone(),
+            kind: koushi_protocol::ids::TimelineKind::Thread {
+                room_id: room_id.to_owned(),
+                root_event_id: root_event_id.to_owned(),
+            },
+        };
+        self.timeline_key_shows_delayed_event(thread_key, delay_id)
+            .await
+    }
+
+    async fn timeline_key_shows_delayed_event(
+        &self,
+        key: koushi_protocol::ids::TimelineKey,
+        delay_id: &str,
+    ) -> bool {
+        let (response_tx, response_rx) = tokio::sync::oneshot::channel();
+        let query = async {
+            if self
+                .timeline_manager
+                .send(
+                    crate::timeline::TimelineMessage::TimelineShowsDelayedEvent {
+                        key,
+                        delay_id: delay_id.to_owned(),
+                        response: response_tx,
+                    },
+                )
+                .await
+                .is_err()
+            {
+                return false;
+            }
+            response_rx.await.unwrap_or(false)
+        };
+        crate::executor::timeout(
+            crate::scheduled_send::SERVER_SCHEDULED_SEND_TIMELINE_QUERY_TIMEOUT,
+            query,
+        )
+        .await
+        .unwrap_or(false)
     }
 }
 
@@ -355,8 +635,13 @@ impl AccountActor {
     /// (still scheduled, finalised with an error, absent without timeline
     /// evidence, not yet visible, or neither endpoint readable) the check is
     /// deferred. Nothing is sent here.
+    ///
+    /// #2491: the HTTP and timeline work runs in an actor-owned task bounded by
+    /// one total timeout (and each timeline query by its own send+response
+    /// timeout), then reports back through the mailbox. The AccountActor loop
+    /// stays free for unrelated account messages while the check is in flight.
     pub(super) fn handle_check_server_scheduled_send(
-        &self,
+        &mut self,
         origin_session_key: SessionKeyId,
         scheduled_id: String,
         room_id: String,
@@ -364,253 +649,135 @@ impl AccountActor {
         delay_id: String,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
-            use crate::scheduled_send::ServerSendOutcome;
-
-            let outcome = match &self.session {
-                Some(session)
-                    if scheduled_dispatch_targets_active_session(
-                        self.session_key_id.as_ref(),
-                        &origin_session_key,
-                    ) =>
-                {
-                    self.server_delayed_event_outcome(
-                        session,
+            let Some(session) = self.session.clone().filter(|_| {
+                scheduled_dispatch_targets_active_session(
+                    self.session_key_id.as_ref(),
+                    &origin_session_key,
+                )
+            }) else {
+                let action = server_send_check_action(scheduled_id, delay_id, None);
+                self.send_actions(vec![action]).await;
+                return;
+            };
+            let account_key = koushi_protocol::ids::AccountKey(session.info.user_id.clone());
+            let timeline_manager = self.timeline_manager.sender();
+            let completion_tx = self.self_tx.clone();
+            #[cfg(test)]
+            let timeline_shown_events_for_testing = self.timeline_shown_events_for_testing.clone();
+            #[cfg(test)]
+            let timeline_shown_delayed_events_for_testing =
+                self.timeline_shown_delayed_events_for_testing.clone();
+            self.server_scheduled_send_check_tasks
+                .retain(|check| !check.task.is_finished());
+            let task_scheduled_id = scheduled_id.clone();
+            let task_delay_id = delay_id.clone();
+            let task = crate::executor::spawn(async move {
+                #[cfg(test)]
+                if task_scheduled_id == "scheduled-panic" {
+                    panic!("delivery check task panicked (test hook)");
+                }
+                let check = ServerDeliveryCheck {
+                    session,
+                    timeline_manager,
+                    account_key,
+                    #[cfg(test)]
+                    timeline_shown_events_for_testing,
+                    #[cfg(test)]
+                    timeline_shown_delayed_events_for_testing,
+                };
+                // Box the delivery-check future so the spawned task's own
+                // state stays small (Rust stack budget).
+                let outcome = Box::pin(bounded_server_send_check(
+                    check.server_delayed_event_outcome(
                         &room_id,
                         thread_root_event_id.as_deref(),
-                        &delay_id,
-                    )
-                    .await
-                }
-                _ => None,
-            };
-            let action = match outcome {
-                Some(ServerSendOutcome::Delivered) => AppAction::ScheduledSendServerDelivered {
+                        &task_delay_id,
+                    ),
+                ))
+                .await;
+                let _ = completion_tx
+                    .send(AccountMessage::ServerScheduledSendCheckFinished {
+                        origin_session_key,
+                        scheduled_id: task_scheduled_id,
+                        delay_id: task_delay_id,
+                        outcome,
+                    })
+                    .await;
+            });
+            self.server_scheduled_send_check_tasks
+                .push(ServerScheduledSendCheckTask {
                     scheduled_id,
                     delay_id,
-                },
-                Some(ServerSendOutcome::CancelledElsewhere) => {
-                    AppAction::ScheduledSendServerCancelledElsewhere {
-                        scheduled_id,
-                        delay_id,
-                    }
-                }
-                Some(ServerSendOutcome::Defer) | None => {
-                    AppAction::ScheduledSendServerCheckDeferred {
-                        scheduled_id,
-                        delay_id,
-                        recheck_at_ms: crate::scheduled_send::server_scheduled_send_recheck_at_ms(),
-                    }
-                }
-            };
-            self.send_actions(vec![action]).await;
+                    task,
+                });
         })
     }
 
-    /// Queries `GET /delayed_events` and falls back to
-    /// `GET /delayed_events/{delay_id}` when the entry is absent or the bulk
-    /// listing fails; returns `None` when neither endpoint can be read. An
-    /// entry finalised as sent without error retires as `Delivered` only when
-    /// its `event_id` is visible in the room/thread timeline projection; an
-    /// entry absent from both endpoints after a readable bulk listing retires
-    /// as `Delivered` only when the room/thread timeline projection shows a
-    /// self-authored event tagged with
-    /// `unsigned.org.matrix.msc4140.delay_id == delay_id`; an error-free
-    /// finalised cancel returns `CancelledElsewhere`. Otherwise the check
-    /// defers.
-    async fn server_delayed_event_outcome(
+    /// #2491: reduce a delivery-check outcome only when the task's originating
+    /// session is still the active one; a retired session reads as deferred,
+    /// exactly like a check that could not consult the homeserver.
+    pub(super) async fn handle_server_scheduled_send_check_finished(
         &self,
-        session: &MatrixClientSession,
-        room_id: &str,
-        thread_root_event_id: Option<&str>,
-        delay_id: &str,
-    ) -> Option<crate::scheduled_send::ServerSendOutcome> {
-        use crate::scheduled_send::{
-            DelayedEventListing, GetSingleDelayedEventRequest, classify_delayed_event,
-            classify_single_delayed_event,
+        origin_session_key: SessionKeyId,
+        scheduled_id: String,
+        delay_id: String,
+        outcome: Option<crate::scheduled_send::ServerSendOutcome>,
+    ) {
+        let outcome = if self.session.is_some()
+            && scheduled_dispatch_targets_active_session(
+                self.session_key_id.as_ref(),
+                &origin_session_key,
+            ) {
+            outcome
+        } else {
+            None
         };
-        use matrix_sdk::ruma::api::client::delayed_events::get_all_delayed_events;
-
-        let bulk_response = session
-            .client()
-            .send(get_all_delayed_events::msc4140::Request::new())
-            .await
-            .ok();
-        let bulk_answered = bulk_response.is_some();
-        let listing = match bulk_response {
-            Some(response)
-                if response
-                    .delayed_events
-                    .iter()
-                    .any(|event| event.delay_id == delay_id) =>
-            {
-                classify_delayed_event(&response.delayed_events, delay_id)
-            }
-            _ => {
-                // Tuwunel 2.0.0 drops finalised records from the bulk listing and
-                // retains them only on the per-delay endpoint. Fall back to the
-                // per-delay lookup when absent or when the bulk listing fails.
-                // If the per-delay lookup also has no record after a readable bulk
-                // listing, classify as `Absent` so delivery can still retire when
-                // the room/thread timeline shows a self-authored event tagged with
-                // `unsigned.org.matrix.msc4140.delay_id`, and defer otherwise.
-                match session
-                    .client()
-                    .send(GetSingleDelayedEventRequest::new(delay_id.to_owned()))
-                    .await
-                {
-                    Ok(single) => classify_single_delayed_event(&single.delayed_event, delay_id),
-                    Err(_) if bulk_answered => DelayedEventListing::Absent,
-                    Err(_) => return None,
-                }
-            }
-        };
-        let event_visible = match &listing {
-            DelayedEventListing::Sent { room_id, event_id } => {
-                self.timeline_shows_event(room_id, thread_root_event_id, event_id)
-                    .await
-            }
-            DelayedEventListing::Absent => {
-                self.timeline_shows_delayed_event(room_id, thread_root_event_id, delay_id)
-                    .await
-            }
-            DelayedEventListing::NotRetirable | DelayedEventListing::CancelledElsewhere => false,
-        };
-        Some(crate::scheduled_send::server_send_outcome(
-            &listing,
-            event_visible,
-        ))
+        let action = server_send_check_action(scheduled_id, delay_id, outcome);
+        self.send_actions(vec![action]).await;
     }
 
-    /// Whether the active account's room (or matching thread) timeline
-    /// projection shows `event_id` (the same lookup the reply-quote navigation
-    /// uses, #1981). A timeline that is not retained, or that does not answer
-    /// in time, reads as absent. Intended: a sent item in a room that was never
-    /// opened stays pending on the 10 s recheck until its timeline is retained;
-    /// this is not a bug.
-    async fn timeline_shows_event(
-        &self,
-        room_id: &str,
-        thread_root_event_id: Option<&str>,
-        event_id: &str,
-    ) -> bool {
-        #[cfg(test)]
-        if let Some(shown) = &self.timeline_shown_events_for_testing {
-            return shown.contains(event_id);
+    /// #2491: the actor owns every delivery-check task; session teardown and
+    /// shutdown abort and settle them before child actors stop. A task that
+    /// was cancelled before it reported never reaches
+    /// `ServerScheduledSendCheckFinished`, so its item is released here with
+    /// the same deferred outcome; otherwise the item would keep its in-flight
+    /// check marker and never be checked again while the store is retained.
+    /// A task that panicked never reports either, so any join error releases.
+    /// A task that had already finished has queued its own completion, and its
+    /// `Ok` join is left alone: releasing it would double-complete the item.
+    pub(super) async fn abort_server_scheduled_send_checks(&mut self) {
+        let checks: Vec<_> = self.server_scheduled_send_check_tasks.drain(..).collect();
+        let mut released = Vec::new();
+        for check in checks {
+            check.task.abort();
+            if Box::pin(check.task).await.is_err() {
+                released.push(server_send_check_action(
+                    check.scheduled_id,
+                    check.delay_id,
+                    None,
+                ));
+            }
         }
-        let Some(account_key) = self.active_account_key() else {
-            return false;
-        };
-        let room_key = koushi_protocol::ids::TimelineKey {
-            account_key: account_key.clone(),
-            kind: koushi_protocol::ids::TimelineKind::Room {
-                room_id: room_id.to_owned(),
-            },
-        };
-        if self.timeline_key_shows_event(room_key, event_id).await {
-            return true;
+        if !released.is_empty() {
+            self.send_actions(released).await;
         }
-        let Some(root_event_id) = thread_root_event_id else {
-            return false;
-        };
-        let thread_key = koushi_protocol::ids::TimelineKey {
-            account_key,
-            kind: koushi_protocol::ids::TimelineKind::Thread {
-                room_id: room_id.to_owned(),
-                root_event_id: root_event_id.to_owned(),
-            },
-        };
-        self.timeline_key_shows_event(thread_key, event_id).await
-    }
-
-    async fn timeline_key_shows_event(
-        &self,
-        key: koushi_protocol::ids::TimelineKey,
-        event_id: &str,
-    ) -> bool {
-        let (response_tx, response_rx) = tokio::sync::oneshot::channel();
-        let sent = self
-            .timeline_manager
-            .send(crate::timeline::TimelineMessage::TimelineShowsEvent {
-                key,
-                event_id: event_id.to_owned(),
-                response: response_tx,
-            })
-            .await;
-        sent && crate::executor::timeout(std::time::Duration::from_secs(2), response_rx)
-            .await
-            .is_ok_and(|shown| shown.unwrap_or(false))
-    }
-
-    /// #1634: whether the active account's room (or matching thread) timeline
-    /// projection displays a self-authored event tagged with
-    /// `unsigned.org.matrix.msc4140.delay_id == delay_id`.
-    async fn timeline_shows_delayed_event(
-        &self,
-        room_id: &str,
-        thread_root_event_id: Option<&str>,
-        delay_id: &str,
-    ) -> bool {
-        #[cfg(test)]
-        if let Some(shown) = &self.timeline_shown_delayed_events_for_testing {
-            return shown.contains(delay_id);
-        }
-        let Some(account_key) = self.active_account_key() else {
-            return false;
-        };
-        let room_key = koushi_protocol::ids::TimelineKey {
-            account_key: account_key.clone(),
-            kind: koushi_protocol::ids::TimelineKind::Room {
-                room_id: room_id.to_owned(),
-            },
-        };
-        if self
-            .timeline_key_shows_delayed_event(room_key, delay_id)
-            .await
-        {
-            return true;
-        }
-        let Some(root_event_id) = thread_root_event_id else {
-            return false;
-        };
-        let thread_key = koushi_protocol::ids::TimelineKey {
-            account_key,
-            kind: koushi_protocol::ids::TimelineKind::Thread {
-                room_id: room_id.to_owned(),
-                root_event_id: root_event_id.to_owned(),
-            },
-        };
-        self.timeline_key_shows_delayed_event(thread_key, delay_id)
-            .await
-    }
-
-    async fn timeline_key_shows_delayed_event(
-        &self,
-        key: koushi_protocol::ids::TimelineKey,
-        delay_id: &str,
-    ) -> bool {
-        let (response_tx, response_rx) = tokio::sync::oneshot::channel();
-        let sent = self
-            .timeline_manager
-            .send(
-                crate::timeline::TimelineMessage::TimelineShowsDelayedEvent {
-                    key,
-                    delay_id: delay_id.to_owned(),
-                    response: response_tx,
-                },
-            )
-            .await;
-        sent && crate::executor::timeout(std::time::Duration::from_secs(2), response_rx)
-            .await
-            .is_ok_and(|shown| shown.unwrap_or(false))
     }
 
     pub(super) fn handle_cancel_server_delayed_send(
         &self,
         request_id: RequestId,
+        origin_session_key: SessionKeyId,
         scheduled_id: String,
         delay_id: String,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
+            if !scheduled_dispatch_targets_active_session(
+                self.session_key_id.as_ref(),
+                &origin_session_key,
+            ) {
+                self.emit_failure(request_id, CoreFailure::SessionRequired);
+                return;
+            }
             let Some(session) = &self.session else {
                 self.emit_failure(request_id, CoreFailure::SessionRequired);
                 return;
@@ -619,14 +786,17 @@ impl AccountActor {
             match self
                 .update_server_delayed_event(
                     session,
-                    delay_id,
+                    delay_id.clone(),
                     matrix_sdk::ruma::api::client::delayed_events::update_delayed_event::UpdateAction::Cancel,
                 )
                 .await
             {
                 Ok(()) => {
-                    self.send_actions(vec![AppAction::ScheduledSendCancelled { scheduled_id }])
-                        .await;
+                    self.send_actions(vec![AppAction::ScheduledSendCancelled {
+                        scheduled_id,
+                        delay_id: Some(delay_id),
+                    }])
+                    .await;
                 }
                 Err(()) => self.emit_failure(
                     request_id,
@@ -645,6 +815,7 @@ impl AccountActor {
     pub(super) fn box_reschedule_server_delayed_send(
         &self,
         request_id: RequestId,
+        origin_session_key: SessionKeyId,
         scheduled_id: String,
         room_id: String,
         thread_root_event_id: Option<String>,
@@ -655,6 +826,7 @@ impl AccountActor {
     ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(self.handle_reschedule_server_delayed_send(
             request_id,
+            origin_session_key,
             scheduled_id,
             room_id,
             thread_root_event_id,
@@ -672,6 +844,7 @@ impl AccountActor {
     async fn handle_reschedule_server_delayed_send(
         &self,
         request_id: RequestId,
+        origin_session_key: SessionKeyId,
         scheduled_id: String,
         room_id: String,
         thread_root_event_id: Option<String>,
@@ -680,6 +853,13 @@ impl AccountActor {
         send_at_ms: u64,
         formatting_options: koushi_state::ComposerFormattingOptions,
     ) {
+        if !scheduled_dispatch_targets_active_session(
+            self.session_key_id.as_ref(),
+            &origin_session_key,
+        ) {
+            self.emit_failure(request_id, CoreFailure::SessionRequired);
+            return;
+        }
         let Some(session) = &self.session else {
             self.emit_failure(request_id, CoreFailure::SessionRequired);
             return;

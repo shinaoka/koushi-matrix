@@ -301,6 +301,7 @@ fn scheduled_send_cancel_and_reschedule_update_store_and_projection() {
         &mut state,
         AppAction::ScheduledSendCancelled {
             scheduled_id: "sched-1".to_owned(),
+            delay_id: Some("server-delay-id".to_owned()),
         },
     );
     assert!(state.timeline.scheduled_sends.is_empty());
@@ -752,6 +753,101 @@ fn deferred_server_check_waits_until_the_recheck_time() {
     assert_eq!(
         state.scheduled_sends.next_server_send_at_ms(),
         Some(1_900_000_010_000)
+    );
+}
+
+/// #2488: a cancel result is fenced by the delay_id it targeted. A reschedule
+/// replaces the server handle, so a late cancel result for the old handle must
+/// not remove the item while the new server event is still alive.
+#[test]
+fn cancel_result_for_a_replaced_server_handle_is_ignored() {
+    let mut state = selected_room_state("room-a");
+    reduce(
+        &mut state,
+        AppAction::ScheduledSendCreated {
+            item: server_item("sched-1", "room-a", 1_900_000_000_000, "delay-old"),
+        },
+    );
+    reduce(
+        &mut state,
+        AppAction::ScheduledSendRescheduled {
+            scheduled_id: "sched-1".to_owned(),
+            body: "rescheduled".to_owned(),
+            document: None,
+            send_at_ms: 1_900_000_060_000,
+            handle: ScheduledSendHandle::Server {
+                delay_id: "delay-new".to_owned(),
+            },
+        },
+    );
+
+    let effects = reduce(
+        &mut state,
+        AppAction::ScheduledSendCancelled {
+            scheduled_id: "sched-1".to_owned(),
+            delay_id: Some("delay-old".to_owned()),
+        },
+    );
+    assert!(
+        effects.is_empty(),
+        "a stale cancel result must not change the projection"
+    );
+    let item = &state.scheduled_sends.items["sched-1"];
+    assert_eq!(item.body, "rescheduled");
+    assert_eq!(item.send_at_ms, 1_900_000_060_000);
+    assert_eq!(
+        item.handle,
+        ScheduledSendHandle::Server {
+            delay_id: "delay-new".to_owned()
+        }
+    );
+    assert_eq!(state.timeline.scheduled_sends.len(), 1);
+
+    let effects = reduce(
+        &mut state,
+        AppAction::ScheduledSendCancelled {
+            scheduled_id: "sched-1".to_owned(),
+            delay_id: Some("delay-new".to_owned()),
+        },
+    );
+    assert!(state.scheduled_sends.items.is_empty());
+    assert!(state.timeline.scheduled_sends.is_empty());
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            koushi_state::AppEffect::EmitUiEvent(UiEvent::TimelineChanged { room_id })
+                if room_id == "room-a"
+        )),
+        "the matching cancel must refresh the room projection"
+    );
+}
+
+/// A local cancel only matches a local item; a cancel without a delay_id must
+/// not remove a server-handle item whose handle replaced the local one.
+#[test]
+fn local_cancel_does_not_remove_a_server_handle_item() {
+    let mut state = selected_room_state("room-a");
+    reduce(
+        &mut state,
+        AppAction::ScheduledSendCreated {
+            item: server_item("sched-1", "room-a", 1_900_000_000_000, "delay-1"),
+        },
+    );
+    assert!(
+        reduce(
+            &mut state,
+            AppAction::ScheduledSendCancelled {
+                scheduled_id: "sched-1".to_owned(),
+                delay_id: None,
+            },
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        state.scheduled_sends.items["sched-1"].handle,
+        ScheduledSendHandle::Server {
+            delay_id: "delay-1".to_owned()
+        }
     );
 }
 

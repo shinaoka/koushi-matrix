@@ -500,6 +500,7 @@ async fn reset_local_data_clears_current_account_persistence_and_signs_out_local
         focused_projection_tx,
         account_work,
         activity_resolution_task: None,
+        server_scheduled_send_check_tasks: Vec::new(),
         history_export: None,
         last_history_export: None,
         history_export_fs: Arc::new(crate::room_history_export::NativeHistoryExportFilesystem),

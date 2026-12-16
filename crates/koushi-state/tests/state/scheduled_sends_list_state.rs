@@ -267,6 +267,7 @@ fn open_list_reflects_create_reschedule_cancel_and_dispatch_without_reopen() {
         &mut state,
         AppAction::ScheduledSendCancelled {
             scheduled_id: "sched-1".to_owned(),
+            delay_id: Some("delay-1".to_owned()),
         },
     );
     assert_eq!(listed_ids(&state), Vec::<String>::new());

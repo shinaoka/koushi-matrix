@@ -206,6 +206,7 @@ impl AccountActor {
         self.stop_contact_security_observer().await;
         self.retire_own_session_check();
         self.stop_session_change_observer().await;
+        self.abort_server_scheduled_send_checks().await;
         self.record_lifecycle_probe("shutdown_stop_timeline_actor");
         self.stop_timeline_actor().await;
         self.stop_read_persistence_worker().await;

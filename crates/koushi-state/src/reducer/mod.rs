@@ -1770,9 +1770,12 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
             send_at_ms,
             handle,
         ),
-        AppAction::ScheduledSendCancelled { scheduled_id }
-        | AppAction::ScheduledSendDispatched { scheduled_id } => {
-            timeline::handle_scheduled_send_cancelled_or_dispatched(state, scheduled_id)
+        AppAction::ScheduledSendCancelled {
+            scheduled_id,
+            delay_id,
+        } => timeline::handle_scheduled_send_cancelled(state, scheduled_id, delay_id),
+        AppAction::ScheduledSendDispatched { scheduled_id } => {
+            timeline::handle_scheduled_send_dispatched(state, scheduled_id)
         }
         AppAction::ScheduledSendServerCheckStarted {
             scheduled_id,
