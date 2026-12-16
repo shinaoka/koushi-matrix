@@ -123,6 +123,37 @@ pub(crate) struct ServerScheduledSendCheckTask {
     task: crate::executor::JoinHandle<()>,
 }
 
+/// #2524: the result of validating a server delayed-send handle against the
+/// current async projection and the retired-handle fence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ServerDelayValidation {
+    /// The handle matches the projected item and has not been retired.
+    Valid,
+    /// A cancel for this handle already succeeded and awaits projection.
+    DuplicateCancel,
+    /// The item or handle is absent from the projection, or a reschedule has
+    /// already retired this handle while its replacement is in flight.
+    StaleOrUnknown,
+}
+
+/// #2524: a server delayed-event handle whose mutation the homeserver
+/// acknowledged but whose result has not reached the async projection yet.
+/// Keyed by `scheduled_id` in `AccountActor::retired_scheduled_send_delays`.
+pub(super) struct RetiredScheduledSendDelay {
+    pub(super) delay_id: String,
+    pub(super) state: RetiredScheduledSendDelayState,
+}
+
+/// #2524: which mutation retired a server delayed-event handle.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum RetiredScheduledSendDelayState {
+    /// Cancel succeeded; the item is awaiting removal from the projection.
+    Cancelled,
+    /// Reschedule cancelled this handle and is sending its replacement; the
+    /// item is awaiting the handle update in the projection.
+    ResendInFlight,
+}
+
 /// #2491: bound one delivery check by the total check timeout. A check that
 /// does not finish in time reads as `None`, which defers like a check that
 /// could not consult the homeserver.
@@ -763,13 +794,21 @@ impl AccountActor {
         }
     }
 
-    // The mailbox serializes server mutations, but their results are projected
-    // asynchronously. Fence retired handles until the snapshot catches up.
+    // #2524: the mailbox serializes server mutations, but their results are
+    // projected asynchronously, so each retired handle stays fenced until the
+    // snapshot catches up. Validation intentionally reads the async projection
+    // (`snapshot_rx`) instead of an actor-owned in-flight record: AppActor owns
+    // the reducer state, and a parallel pending-mutation model here would
+    // duplicate it. This trade-off is accepted because a lagging projection
+    // can only keep a retired handle fenced longer (failing closed as
+    // InvalidSendState); it never lets a stale handle through. Entries are
+    // pruned once the projection reflects the retired handle (item removed or
+    // handle replaced).
     fn validate_server_delay(
         &mut self,
         scheduled_id: &str,
         delay_id: &str,
-    ) -> Result<bool, TimelineFailureKind> {
+    ) -> ServerDelayValidation {
         let snapshot = self.snapshot_rx.borrow();
         let items = &snapshot.state.scheduled_sends.items;
         let matches_handle = |id: &str, expected: &str| {
@@ -777,17 +816,19 @@ impl AccountActor {
                 Some(ScheduledSendHandle::Server { delay_id }) if delay_id == expected)
         };
         self.retired_scheduled_send_delays
-            .retain(|id, (retired, _)| matches_handle(id, retired));
+            .retain(|id, retired| matches_handle(id, &retired.delay_id));
         if !items.contains_key(scheduled_id) {
-            return Ok(false);
+            return ServerDelayValidation::StaleOrUnknown;
         }
         if !matches_handle(scheduled_id, delay_id) {
-            return Err(TimelineFailureKind::InvalidSendState);
+            return ServerDelayValidation::StaleOrUnknown;
         }
         match self.retired_scheduled_send_delays.get(scheduled_id) {
-            Some((_, true)) => Ok(false), // Duplicate cancel before projection.
-            Some((_, false)) => Err(TimelineFailureKind::InvalidSendState),
-            None => Ok(true),
+            Some(retired) if retired.state == RetiredScheduledSendDelayState::Cancelled => {
+                ServerDelayValidation::DuplicateCancel
+            }
+            Some(_) => ServerDelayValidation::StaleOrUnknown,
+            None => ServerDelayValidation::Valid,
         }
     }
 
@@ -811,10 +852,20 @@ impl AccountActor {
                 return;
             };
             match self.validate_server_delay(&scheduled_id, &delay_id) {
-                Ok(true) => {}
-                Ok(false) => return,
-                Err(kind) => {
-                    self.emit_failure(request_id, CoreFailure::TimelineOperationFailed { kind });
+                ServerDelayValidation::Valid => {}
+                // #2524: a duplicate cancel before the projection removes the
+                // item, an absent/stale handle, and a reschedule whose resend
+                // is still in flight all resolve identically to
+                // InvalidSendState on the cancel and reschedule paths; the
+                // first mutation already answered, and operating on a retired
+                // handle is not valid.
+                ServerDelayValidation::DuplicateCancel | ServerDelayValidation::StaleOrUnknown => {
+                    self.emit_failure(
+                        request_id,
+                        CoreFailure::TimelineOperationFailed {
+                            kind: TimelineFailureKind::InvalidSendState,
+                        },
+                    );
                     return;
                 }
             }
@@ -828,8 +879,13 @@ impl AccountActor {
                 .await
             {
                 Ok(()) => {
-                    self.retired_scheduled_send_delays
-                        .insert(scheduled_id.clone(), (delay_id.clone(), true));
+                    self.retired_scheduled_send_delays.insert(
+                        scheduled_id.clone(),
+                        RetiredScheduledSendDelay {
+                            delay_id: delay_id.clone(),
+                            state: RetiredScheduledSendDelayState::Cancelled,
+                        },
+                    );
                     self.send_actions(vec![AppAction::ScheduledSendCancelled {
                         scheduled_id,
                         delay_id: Some(delay_id),
@@ -902,7 +958,7 @@ impl AccountActor {
             self.emit_failure(request_id, CoreFailure::SessionRequired);
             return;
         };
-        if self.validate_server_delay(&scheduled_id, &delay_id) != Ok(true) {
+        if self.validate_server_delay(&scheduled_id, &delay_id) != ServerDelayValidation::Valid {
             self.emit_failure(
                 request_id,
                 CoreFailure::TimelineOperationFailed {
@@ -937,8 +993,13 @@ impl AccountActor {
             return;
         }
 
-        self.retired_scheduled_send_delays
-            .insert(scheduled_id.clone(), (delay_id.clone(), false));
+        self.retired_scheduled_send_delays.insert(
+            scheduled_id.clone(),
+            RetiredScheduledSendDelay {
+                delay_id: delay_id.clone(),
+                state: RetiredScheduledSendDelayState::ResendInFlight,
+            },
+        );
         let body = document.plain_body();
         if encryption == AuthoritativeRoomEncryption::Encrypted {
             self.send_actions(vec![
