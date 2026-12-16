@@ -876,7 +876,6 @@ export const Composer = memo(function Composer({
     const { start, end } = captured ?? selectionRange();
     emojiInsertionSelectionRef.current = null;
     replaceTextRange(start, end, emoji);
-    scheduleEditorFocus();
   }
 
   function acceptMention(candidate: MentionCandidate) {

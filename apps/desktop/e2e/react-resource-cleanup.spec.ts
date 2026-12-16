@@ -163,12 +163,31 @@ test("inline media tracks, pauses and revokes its resource across switches and t
     await page.evaluate(() => window.__resourceHarness.objectUrlDiagnostics().objectUrls)
   ).toBe(1);
   await page.evaluate(() => {
-    void document.querySelector("audio")?.play();
+    const audio = document.querySelector("audio");
+    if (audio) (window as any).__retainedAudio = audio;
+    void audio?.play();
   });
   expect((await resourceSnapshot(page)).playingMedia).toBe(1);
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as any).__retainedAudio?.readyState ?? 0)
+    )
+    .toBeGreaterThanOrEqual(1);
 
   await page.evaluate(() => window.__resourceHarness.unmount());
   await expect.poll(async () => (await resourceSnapshot(page)).playingMedia).toBe(0);
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const audio = (window as any).__retainedAudio as HTMLAudioElement | undefined;
+        return {
+          hasSrc: audio?.hasAttribute("src") ?? true,
+          readyState: audio?.readyState ?? -1,
+          networkState: audio?.networkState ?? -1
+        };
+      })
+    )
+    .toEqual({ hasSrc: false, readyState: 0, networkState: 0 });
   await expect
     .poll(async () => page.evaluate(() => window.__resourceHarness.objectUrlDiagnostics().objectUrls))
     .toBe(0);

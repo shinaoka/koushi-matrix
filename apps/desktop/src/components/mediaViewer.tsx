@@ -260,6 +260,7 @@ function ViewerVideo({ src, label }: { src: string; label: string }) {
     return () => {
       video.pause();
       video.removeAttribute("src");
+      video.load();
     };
   }, [src]);
   return (

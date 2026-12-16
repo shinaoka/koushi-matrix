@@ -113,6 +113,7 @@ export function InlineMediaPlayer({
     return () => {
       media.pause();
       media.removeAttribute("src");
+      media.load();
     };
   }, [readyUrl]);
 
