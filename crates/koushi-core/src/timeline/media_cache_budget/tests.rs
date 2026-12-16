@@ -867,6 +867,8 @@ fn an_unreleased_lease_expires_after_its_age_cap() {
 /// its age cap, without another hit or download, and records the expiry.
 #[tokio::test]
 async fn an_expired_lease_converges_a_cache_without_another_hit_or_download() {
+    // The diagnostic assertion reads the process-wide ring.
+    let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
     let data_dir = tempfile::tempdir().expect("data dir");
     let root = cache_dir(data_dir.path());
     let saved = root.join("room-a").join("saved.bin");
