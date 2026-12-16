@@ -239,6 +239,32 @@ describe("media viewer image surface", () => {
 });
 
 describe("media viewer media kinds (#1810)", () => {
+  it("stops and clears the video element when the viewer switches or unmounts", () => {
+    const twoVideos = [
+      { ...items[0], kind: "Video" as const, mimetype: "video/mp4" },
+      { ...items[1], kind: "Video" as const, mimetype: "video/mp4" }
+    ];
+    const pause = vi.spyOn(HTMLMediaElement.prototype, "pause");
+    const view = renderViewer(0, { items: twoVideos });
+    const first = document.querySelector<HTMLVideoElement>(".media-viewer-video");
+    expect(first).not.toBeNull();
+    view.rerender(
+      <MediaViewer
+        index={1}
+        items={twoVideos}
+        mediaDownloads={mediaDownloads}
+        onClose={vi.fn()}
+        onSelectIndex={vi.fn()}
+      />
+    );
+    expect(pause).toHaveBeenCalled();
+    expect(first?.hasAttribute("src")).toBe(false);
+    const second = document.querySelector<HTMLVideoElement>(".media-viewer-video");
+    expect(second).not.toBe(first);
+    view.unmount();
+    expect(second?.hasAttribute("src")).toBe(false);
+  });
+
   it("plays a ready video in the stage the retired timeline viewer used", () => {
     renderViewer(0, {
       items: [{ ...items[0], kind: "Video", mimetype: "video/mp4" }]

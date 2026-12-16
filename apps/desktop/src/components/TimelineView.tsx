@@ -679,6 +679,7 @@ export const TimelineView = memo(function TimelineView({
   } | null>(null);
   const [pendingQuotedMediaViewer, setPendingQuotedMediaViewer] = useState<ReplyQuote | null>(null);
   const mediaViewerReturnFocusRef = useRef<HTMLElement | null>(null);
+  const mediaViewerReturnFocusTimerRef = useRef<number | null>(null);
   const [viewportAtBottom, setViewportAtBottom] = useState(false);
   const [aliasTarget, setAliasTarget] = useState<TimelineAliasTarget | null>(null);
   const [aliasDraft, setAliasDraft] = useState("");
@@ -824,8 +825,23 @@ export const TimelineView = memo(function TimelineView({
     const returnFocusTarget = mediaViewerReturnFocusRef.current;
     setMediaViewer(null);
     mediaViewerReturnFocusRef.current = null;
-    window.setTimeout(() => returnFocusTarget?.focus(), 0);
+    if (mediaViewerReturnFocusTimerRef.current !== null) {
+      window.clearTimeout(mediaViewerReturnFocusTimerRef.current);
+    }
+    mediaViewerReturnFocusTimerRef.current = window.setTimeout(() => {
+      mediaViewerReturnFocusTimerRef.current = null;
+      if (returnFocusTarget?.isConnected) returnFocusTarget.focus();
+    }, 0);
   }, []);
+  useEffect(
+    () => () => {
+      if (mediaViewerReturnFocusTimerRef.current !== null) {
+        window.clearTimeout(mediaViewerReturnFocusTimerRef.current);
+        mediaViewerReturnFocusTimerRef.current = null;
+      }
+    },
+    []
+  );
   const quotedMediaViewerEntry = useCallback(
     (quote: ReplyQuote, state: TimelineMediaDownloadState): MediaViewerEntry | null => {
       if (state.kind !== "ready") {

@@ -249,6 +249,29 @@ function panLimits(
  * sequence and supplies per-event actions, the gallery supplies its own index
  * and no actions.
  */
+/** A video in the viewer stage; stops its element before unmount or switch. */
+function ViewerVideo({ src, label }: { src: string; label: string }) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    return () => {
+      video.pause();
+      video.removeAttribute("src");
+    };
+  }, []);
+  return (
+    <video
+      ref={videoRef}
+      className="media-viewer-video"
+      src={src}
+      aria-label={label}
+      controls
+      playsInline
+    />
+  );
+}
+
 export function MediaViewer({
   index,
   items,
@@ -726,13 +749,7 @@ export function MediaViewer({
           }}
         >
           {item.kind === "Video" && readyUrl ? (
-            <video
-              className="media-viewer-video"
-              src={readyUrl}
-              aria-label={label}
-              controls
-              playsInline
-            />
+            <ViewerVideo key={item.eventId} src={readyUrl} label={label} />
           ) : canShowImage && sourceUrl ? (
             isGifMimeType(readyMimeType) ? (
               <AnimatedGifImage

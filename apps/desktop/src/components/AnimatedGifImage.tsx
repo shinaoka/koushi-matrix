@@ -248,6 +248,9 @@ export const AnimatedGifImage = forwardRef<HTMLImageElement, AnimatedGifImagePro
       probe.src = src;
       return () => {
         cancelled = true;
+        probe.onload = null;
+        probe.onerror = null;
+        probe.src = "";
       };
     }, [needsStill, usableRustStill, src, width, height]);
 

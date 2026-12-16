@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState, type SyntheticEvent } from "react";
 
 import { MediaPlayerTooLargeError } from "../../backend/linkMediaPort";
+import {
+  createTrackedObjectURL,
+  revokeTrackedObjectURL
+} from "../../domain/objectUrlDiagnostics";
 import { t } from "../../i18n/messages";
 
 /** `MediaError` codes for a source the media stack cannot decode. */
@@ -8,11 +12,11 @@ const MEDIA_ERR_DECODE = 3;
 const MEDIA_ERR_SRC_NOT_SUPPORTED = 4;
 
 /** Revoke and clear a tracked object URL at most once. */
-function revokeTrackedObjectUrl(ref: { current: string | null }): void {
+function revokeOwnedObjectUrl(ref: { current: string | null }): void {
   const url = ref.current;
   if (url !== null) {
     ref.current = null;
-    URL.revokeObjectURL(url);
+    revokeTrackedObjectURL(url);
   }
 }
 
@@ -59,11 +63,12 @@ export function InlineMediaPlayer({
     | { kind: "failed" }
   >({ kind: "loading" });
   const objectUrlRef = useRef<string | null>(null);
+  const mediaRef = useRef<HTMLMediaElement | null>(null);
   /** The media stack cannot decode this source (#2350); do not guess why. */
   const onMediaError = (event: SyntheticEvent<HTMLMediaElement>) => {
     const code = event.currentTarget.error?.code;
     if (code === MEDIA_ERR_DECODE || code === MEDIA_ERR_SRC_NOT_SUPPORTED) {
-      revokeTrackedObjectUrl(objectUrlRef);
+      revokeOwnedObjectUrl(objectUrlRef);
       setState({ kind: "unsupportedFormat" });
     }
   };
@@ -78,7 +83,9 @@ export function InlineMediaPlayer({
         if (cancelled) {
           return;
         }
-        const objectUrl = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeType ?? "" }));
+        const objectUrl = createTrackedObjectURL(
+          new Blob([bytes as BlobPart], { type: mimeType ?? "" })
+        );
         objectUrlRef.current = objectUrl;
         setState({ kind: "ready", url: objectUrl });
       },
@@ -90,9 +97,22 @@ export function InlineMediaPlayer({
     );
     return () => {
       cancelled = true;
-      revokeTrackedObjectUrl(objectUrlRef);
+      revokeOwnedObjectUrl(objectUrlRef);
     };
   }, [sourceRef, mimeType]);
+
+  const readyUrl = state.kind === "ready" ? state.url : null;
+  // Stop the actual media element before its blob URL disappears. A detached
+  // media element can keep decoding or playing in a WebView until GC.
+  useEffect(() => {
+    if (readyUrl === null) return;
+    const media = mediaRef.current;
+    if (!media) return;
+    return () => {
+      media.pause();
+      media.removeAttribute("src");
+    };
+  }, [readyUrl]);
 
   if (state.kind === "tooLarge") {
     return (
@@ -113,6 +133,7 @@ export function InlineMediaPlayer({
   }
   return kind === "audio" ? (
     <audio
+      ref={(element) => { mediaRef.current = element; }}
       className="message-media-audio-player"
       src={state.url}
       controls
@@ -122,6 +143,7 @@ export function InlineMediaPlayer({
     />
   ) : (
     <video
+      ref={(element) => { mediaRef.current = element; }}
       className="message-media-video-player"
       src={state.url}
       controls

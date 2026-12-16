@@ -68,6 +68,7 @@ test("composer cancels a pending reply-focus frame on draft switch and unmount",
   await expect(page.locator(".composer-inline-editor")).toBeVisible();
 
   await page.evaluate(() => {
+    (document.activeElement as HTMLElement | null)?.blur();
     window.__resourceLedger.pauseAnimationFrames();
     window.__resourceHarness.composerSetDraft("draft-a", "$reply:example.invalid");
   });
@@ -76,9 +77,10 @@ test("composer cancels a pending reply-focus frame on draft switch and unmount",
   await page.evaluate(() => window.__resourceHarness.composerSetDraft("draft-b", null));
   await expect.poll(async () => (await resourceSnapshot(page)).animationFrames).toBe(0);
 
-  await page.evaluate(() =>
-    window.__resourceHarness.composerSetDraft("draft-b", "$reply:example.invalid")
-  );
+  await page.evaluate(() => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    window.__resourceHarness.composerSetDraft("draft-b", "$reply:example.invalid");
+  });
   await expect.poll(async () => (await resourceSnapshot(page)).animationFrames).toBe(1);
   await page.evaluate(() => window.__resourceHarness.unmount());
   await expect.poll(async () => (await resourceSnapshot(page)).animationFrames).toBe(0);

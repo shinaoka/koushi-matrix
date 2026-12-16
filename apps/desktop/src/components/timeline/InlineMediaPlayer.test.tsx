@@ -50,8 +50,12 @@ describe("InlineMediaPlayer (#2315)", () => {
     expect(blob.type).toBe("video/mp4");
     expect(blob.size).toBe(3);
     expect(revokeObjectURL).not.toHaveBeenCalled();
+    const pause = vi.spyOn(HTMLMediaElement.prototype, "pause");
     view.unmount();
+    expect(pause).toHaveBeenCalled();
+    expect(player.hasAttribute("src")).toBe(false);
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:koushi/video-1");
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1);
   });
 
   it.each([

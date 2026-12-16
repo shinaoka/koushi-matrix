@@ -473,6 +473,33 @@ export const Composer = memo(function Composer({
   const mountedRef = useRef(true);
   const sectionRef = useRef<HTMLElement>(null);
   const draftKeyRef = useRef(draftKey);
+  const pendingAnimationFramesRef = useRef<Set<number>>(new Set());
+  const scheduleAnimationFrame = useCallback((callback: FrameRequestCallback) => {
+    const frame = requestAnimationFrame((time) => {
+      pendingAnimationFramesRef.current.delete(frame);
+      callback(time);
+    });
+    pendingAnimationFramesRef.current.add(frame);
+    return frame;
+  }, []);
+  const cancelScheduledAnimationFrame = useCallback((frame: number) => {
+    if (pendingAnimationFramesRef.current.delete(frame)) {
+      cancelAnimationFrame(frame);
+    }
+  }, []);
+  const scheduleEditorFocus = useCallback(
+    (selection?: DocumentSelection) => {
+      const scheduledDraftKey = draftKeyRef.current;
+      scheduleAnimationFrame(() => {
+        if (draftKeyRef.current !== scheduledDraftKey) return;
+        const handle = editorRef.current;
+        if (!handle) return;
+        handle.focus();
+        if (selection) handle.setSelection(selection);
+      });
+    },
+    [editorRef, scheduleAnimationFrame]
+  );
   // Read by the reply-focus frame, which runs after the commit it was scheduled in.
   const localDocumentRef = useRef(localDocument);
   localDocumentRef.current = localDocument;
@@ -558,6 +585,16 @@ export const Composer = memo(function Composer({
     };
   }, []);
 
+  useEffect(
+    () => () => {
+      for (const frame of pendingAnimationFramesRef.current) {
+        cancelAnimationFrame(frame);
+      }
+      pendingAnimationFramesRef.current.clear();
+    },
+    []
+  );
+
   useEffect(() => {
     const previousDocument = previousDocumentRef.current;
     previousDocumentRef.current = document;
@@ -586,7 +623,9 @@ export const Composer = memo(function Composer({
     if (editorRef.current?.isComposing()) return;
     // `document` here is the draft prop, so the DOM document is explicit.
     if (sectionRef.current?.contains(window.document.activeElement)) return;
-    requestAnimationFrame(() => {
+    const scheduledDraftKey = draftKeyRef.current;
+    const frame = scheduleAnimationFrame(() => {
+      if (draftKeyRef.current !== scheduledDraftKey) return;
       const handle = editorRef.current;
       if (!handle) return;
       const end = documentLength(localDocumentRef.current);
@@ -596,7 +635,15 @@ export const Composer = memo(function Composer({
       // the mention popup, so it has to move with it.
       setDocumentSelection({ start: end, end });
     });
-  }, [replyTargetId, draftKey, assistantDraftRevision, editorRef]);
+    return () => cancelScheduledAnimationFrame(frame);
+  }, [
+    replyTargetId,
+    draftKey,
+    assistantDraftRevision,
+    editorRef,
+    scheduleAnimationFrame,
+    cancelScheduledAnimationFrame
+  ]);
 
   useEffect(() => {
     setActiveMentionIndex(0);
@@ -654,9 +701,7 @@ export const Composer = memo(function Composer({
     );
     const cursor = start + cursorOffset;
     commitEditorMutation({ document: nextDocument, selection: { start: cursor, end: cursor } });
-    requestAnimationFrame(() => {
-      editorRef.current?.focus();
-    });
+    scheduleEditorFocus();
   }
 
   function closeAutocompleteForCurrentQuery() {
@@ -684,13 +729,7 @@ export const Composer = memo(function Composer({
   /** #2341: back to the same draft, with the caret where it was. */
   function closePreview() {
     setPreviewOpen(false);
-    const selection = documentSelection;
-    requestAnimationFrame(() => {
-      const handle = editorRef.current;
-      if (!handle) return;
-      handle.focus();
-      handle.setSelection(selection);
-    });
+    scheduleEditorFocus(documentSelection);
   }
 
   function appendSubmitDiagnostic(stage: string, details: string) {
@@ -826,9 +865,7 @@ export const Composer = memo(function Composer({
     const { start, end } = captured ?? selectionRange();
     emojiInsertionSelectionRef.current = null;
     replaceTextRange(start, end, emoji);
-    requestAnimationFrame(() => {
-      editorRef.current?.focus();
-    });
+    scheduleEditorFocus();
   }
 
   function acceptMention(candidate: MentionCandidate) {
@@ -862,9 +899,7 @@ export const Composer = memo(function Composer({
     ).document;
     const cursor = activeMention.start + 2;
     commitEditorMutation({ document: nextDocument, selection: { start: cursor, end: cursor } });
-    requestAnimationFrame(() => {
-      editorRef.current?.focus();
-    });
+    scheduleEditorFocus();
   }
 
   async function onAttachFileChange(event: ChangeEvent<HTMLInputElement>) {
@@ -1254,11 +1289,9 @@ export const Composer = memo(function Composer({
     (gif: GifSearchResult) => {
       setPendingGif(gif);
       void gifPickerRuntime.fetchRemoteGifMedia(gif.media_url);
-      requestAnimationFrame(() => {
-        editorRef.current?.focus();
-      });
+      scheduleEditorFocus();
     },
-    [editorRef, gifPickerRuntime]
+    [gifPickerRuntime, scheduleEditorFocus]
   );
 
   const gifControl =

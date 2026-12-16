@@ -9,8 +9,10 @@ export function createTrackedObjectURL(blob: Blob): string {
 }
 
 export function revokeTrackedObjectURL(url: string): void {
+  // Cleanup can meet an async completion that already cancelled: revoke each
+  // owned URL once so a double cleanup cannot double-revoke it.
+  if (!liveUrls.delete(url)) return;
   URL.revokeObjectURL(url);
-  liveUrls.delete(url);
 }
 
 export function objectUrlDiagnostics(): { objectUrls: number; objectUrlBlobBytes: number } {
