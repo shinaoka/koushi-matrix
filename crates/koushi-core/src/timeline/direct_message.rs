@@ -168,7 +168,7 @@ fn relations_of(
 /// displayed text; an invalid one is ignored, exactly as the timeline ignores
 /// it. The room timeline's hydration of an out-of-window thread root reuses
 /// this selector (#2205), so both reads pick the same edit.
-pub(super) fn latest_valid_edit<'a>(
+pub(crate) fn latest_valid_edit<'a>(
     target: &TimelineEvent,
     relations: &'a [TimelineEvent],
 ) -> Option<&'a TimelineEvent> {
