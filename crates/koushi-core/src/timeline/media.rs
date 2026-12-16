@@ -92,6 +92,16 @@ impl MediaCachePins {
             .retain(|event_id, _| media_sources.contains_key(event_id));
     }
 
+    /// Release every reply-quote hold whose quoted event no resident row
+    /// quotes anymore (#2509 review round 2): a quote preview is consumed by
+    /// the rows that reply to it, so its pin lives exactly as long as one of
+    /// them is in the window, and quote churn cannot grow the protected set.
+    pub(super) fn retain_quoted_by(&mut self, resident_items: &[TimelineItem]) {
+        let quoted = quoted_event_ids(resident_items);
+        self.by_event
+            .retain(|event_id, _| quoted.contains(event_id.as_str()));
+    }
+
     pub(super) fn release_event(&mut self, event_id: &str) {
         self.by_event.remove(event_id);
     }
@@ -100,6 +110,20 @@ impl MediaCachePins {
     pub(super) fn is_holding(&self, event_id: &str) -> bool {
         self.by_event.contains_key(event_id)
     }
+}
+
+/// The events the resident rows quote, by either the reply relation or the
+/// projected quote.
+fn quoted_event_ids(resident_items: &[TimelineItem]) -> HashSet<&str> {
+    resident_items
+        .iter()
+        .flat_map(|item| {
+            item.in_reply_to_event_id
+                .as_deref()
+                .into_iter()
+                .chain(item.reply_quote.as_ref().map(|quote| quote.event_id.as_str()))
+        })
+        .collect()
 }
 
 pub(super) struct MediaDownloadReady {
@@ -646,6 +670,9 @@ impl TimelineActor {
                 None => sniff_image_mime(&path).await,
             };
             media_cache_budget::record_cache_hit();
+            // #2509: a hit is also a budget touch. If an earlier burst left the
+            // cache above its target, the pass runs now (this entry is pinned).
+            media_cache_budget::enforce_budget_on_touch(&data_dir, &path);
             trace_media_download_worker("cache_hit", &request, Some(byte_count), None, None);
             return MediaDownloadOutcome::Ready(Box::new(MediaDownloadReady {
                 download_state: TimelineMediaDownloadState::Ready {
@@ -715,7 +742,15 @@ impl TimelineActor {
             );
             return MediaDownloadOutcome::Failed(TimelineFailureKind::Sdk);
         }
-        if let Err(error) = media_cache_budget::write_cache_entry_atomically(&path, &bytes).await {
+        let (declared_mimetype, width, height) =
+            media_download_selection_metadata(&entry, selection);
+        // Sniffed before the write: the buffer moves into the staging job
+        // instead of being copied, so it is not read afterwards (#2509).
+        let mimetype = match declared_mimetype {
+            Some(mimetype) => Some(mimetype),
+            None => koushi_media::image_kind(&bytes).map(|kind| kind.mime_type.to_owned()),
+        };
+        if let Err(error) = media_cache_budget::write_cache_entry_atomically(&path, bytes).await {
             trace_media_download_file_write_failed(
                 &request,
                 byte_count,
@@ -728,12 +763,6 @@ impl TimelineActor {
             return MediaDownloadOutcome::Failed(TimelineFailureKind::Sdk);
         }
 
-        let (declared_mimetype, width, height) =
-            media_download_selection_metadata(&entry, selection);
-        let mimetype = match declared_mimetype {
-            Some(mimetype) => Some(mimetype),
-            None => koushi_media::image_kind(&bytes).map(|kind| kind.mime_type.to_owned()),
-        };
         // #2509: the managed cache is a re-downloadable copy, so it is bounded
         // by bytes here, at the layer that writes it. The entry just written is
         // never evicted by its own download; every other handed-out entry is

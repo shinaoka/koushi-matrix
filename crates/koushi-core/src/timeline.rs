@@ -76,7 +76,11 @@ mod media;
 mod media_browser;
 mod media_cache_budget;
 pub use media_browser::MEDIA_BROWSER_START_SETTLE_TIMEOUT;
-pub use media_cache_budget::{MediaDownloadCacheStats, cache_stats as media_download_cache_stats};
+pub use media_cache_budget::{
+    MEDIA_CACHE_LEASE_MAX_AGE, MEDIA_CACHE_LEASE_MAX_COUNT, MediaDownloadCacheStats,
+    acquire_media_cache_lease, cache_stats as media_download_cache_stats,
+    release_media_cache_lease,
+};
 mod mutation;
 pub(crate) use direct_attachment::{AttachmentFailure, fetch_attachment};
 pub(crate) use direct_message::run_direct_message_action;

@@ -120,16 +120,31 @@ impl MediaCachePin {
 
 impl Drop for PinnedPath {
     fn drop(&mut self) {
-        let mut pinned = pinned_entries();
-        if let Some(map) = pinned.as_mut()
-            && let Some(count) = map.get_mut(&self.0)
-        {
-            *count -= 1;
-            if *count == 0 {
-                map.remove(&self.0);
+        let released = {
+            let mut pinned = pinned_entries();
+            let mut released = false;
+            if let Some(map) = pinned.as_mut()
+                && let Some(count) = map.get_mut(&self.0)
+            {
+                *count -= 1;
+                if *count == 0 {
+                    map.remove(&self.0);
+                    released = true;
+                }
             }
+            released
+        };
+        // The last holder is gone: if this entry kept its cache above budget,
+        // the pass that could not evict it runs again now (outside the pin lock).
+        if released && let Some(root) = cache_root_of_entry(&self.0) {
+            schedule_pass_if_over_budget(root.to_path_buf(), Duration::ZERO);
         }
     }
+}
+
+/// `<root>/<room hash>/<entry>` → `<root>`.
+fn cache_root_of_entry(entry: &Path) -> Option<&Path> {
+    entry.parent()?.parent()
 }
 
 impl std::fmt::Debug for MediaCachePin {
@@ -147,6 +162,123 @@ impl PartialEq for MediaCachePin {
 }
 
 impl Eq for MediaCachePin {}
+
+/// How long a platform consumer's lease ([`acquire_media_cache_lease`]) may
+/// hold an entry before the budget gives up on it.
+///
+/// A lease is released by its consumer when it is done (a `Save` copies the
+/// file after the user picks a destination); the age cap only bounds a lease
+/// whose release never arrives (a renderer reload mid-dialog).
+pub const MEDIA_CACHE_LEASE_MAX_AGE: Duration = Duration::from_secs(30 * 60);
+
+/// Most leases held at once; acquiring beyond this releases the oldest.
+pub const MEDIA_CACHE_LEASE_MAX_COUNT: usize = 64;
+
+struct Lease {
+    /// Held only for its `Drop`: the lease is the pin's lifetime.
+    _pin: MediaCachePin,
+    acquired: std::time::Instant,
+}
+
+static NEXT_LEASE_ID: AtomicU64 = AtomicU64::new(1);
+static LEASES: Mutex<Option<std::collections::BTreeMap<u64, Lease>>> = Mutex::new(None);
+
+/// A platform consumer's hold on a managed entry it is about to read outside
+/// any timeline row (#2509 review round 2): the desktop `Save` opens the
+/// destination dialog *before* it copies the file, so the entry must stay
+/// resolvable until the copy is done, not just while its row is resident.
+///
+/// Resolves `source_ref` under `cache_root`, pins the entry and returns a lease
+/// id when the entry exists; `None` when the ref is invalid or the file is
+/// already gone (the caller then fails exactly as an unpinned read would).
+/// Release it with [`release_media_cache_lease`] when the consumer is done.
+pub fn acquire_media_cache_lease(cache_root: &Path, source_ref: &str) -> Option<u64> {
+    let path = crate::media_download_ref::media_download_cache_path(cache_root, source_ref)?;
+    acquire_media_cache_lease_for_path(&path, std::time::Instant::now())
+}
+
+pub(super) fn acquire_media_cache_lease_for_path(
+    path: &Path,
+    now: std::time::Instant,
+) -> Option<u64> {
+    // Pin first, then check: a pass either sees the pin or already removed it.
+    let pin = MediaCachePin::acquire(path);
+    if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        return None;
+    }
+    let id = NEXT_LEASE_ID.fetch_add(1, Ordering::Relaxed);
+    let evicted = {
+        let mut leases = LEASES.lock().unwrap_or_else(|poison| poison.into_inner());
+        let leases = leases.get_or_insert_with(Default::default);
+        let mut evicted = take_expired_leases(leases, now);
+        while leases.len() >= MEDIA_CACHE_LEASE_MAX_COUNT {
+            // Ids are monotonic, so the first key is the oldest lease.
+            if let Some((_, oldest)) = leases.pop_first() {
+                evicted.push(oldest);
+            }
+        }
+        leases.insert(
+            id,
+            Lease {
+                _pin: pin,
+                acquired: now,
+            },
+        );
+        evicted
+    };
+    // Dropped outside the lease lock: a released pin may schedule a pass.
+    drop(evicted);
+    Some(id)
+}
+
+/// Release a lease from [`acquire_media_cache_lease`]. Returns whether it was
+/// still held (an expired or unknown id is a no-op).
+pub fn release_media_cache_lease(id: u64) -> bool {
+    let released = LEASES
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .as_mut()
+        .and_then(|leases| leases.remove(&id));
+    released.is_some()
+}
+
+fn take_expired_leases(
+    leases: &mut std::collections::BTreeMap<u64, Lease>,
+    now: std::time::Instant,
+) -> Vec<Lease> {
+    let expired: Vec<u64> = leases
+        .iter()
+        .filter(|(_, lease)| now.saturating_duration_since(lease.acquired) >= MEDIA_CACHE_LEASE_MAX_AGE)
+        .map(|(id, _)| *id)
+        .collect();
+    expired
+        .into_iter()
+        .filter_map(|id| leases.remove(&id))
+        .collect()
+}
+
+fn sweep_expired_leases() {
+    sweep_expired_leases_at(std::time::Instant::now());
+}
+
+pub(super) fn sweep_expired_leases_at(now: std::time::Instant) {
+    let expired = LEASES
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .as_mut()
+        .map(|leases| take_expired_leases(leases, now))
+        .unwrap_or_default();
+    drop(expired);
+}
+
+#[cfg(test)]
+pub(super) fn lease_is_held(id: u64) -> bool {
+    LEASES
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .as_ref()
+        .is_some_and(|leases| leases.contains_key(&id))
+}
 
 static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
 static CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
@@ -188,6 +320,11 @@ pub(super) struct MediaDownloadCacheEviction {
     pub entries_protected: usize,
     /// Orphaned staging files removed by the pass.
     pub staging_removed: usize,
+    /// Time until the youngest-protected entry leaves the residency window:
+    /// when a pass ends over budget, this is when the next pass can make
+    /// progress without any new download. `None` when no entry is held by the
+    /// window.
+    pub next_residency_expiry: Option<Duration>,
 }
 
 pub(super) fn record_cache_hit() {
@@ -210,12 +347,98 @@ pub fn cache_stats() -> MediaDownloadCacheStats {
 static EVICTIONS: AtomicU64 = AtomicU64::new(0);
 static EVICTED_BYTES: AtomicU64 = AtomicU64::new(0);
 
+/// The budget, the residency window and the staging window one cache root is
+/// enforced with. Production uses [`BudgetPolicy::PRODUCTION`]; a test gives a
+/// root its own small policy, and every follow-up pass on that root (touch,
+/// residency expiry, pin release) reuses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct BudgetPolicy {
+    pub budget_bytes: u64,
+    pub min_residency: Duration,
+    pub staging_stale_after: Duration,
+}
+
+impl BudgetPolicy {
+    pub(super) const PRODUCTION: Self = Self {
+        budget_bytes: MEDIA_DOWNLOAD_CACHE_BUDGET_BYTES,
+        min_residency: MEDIA_DOWNLOAD_CACHE_MIN_RESIDENCY,
+        staging_stale_after: MEDIA_DOWNLOAD_STAGING_STALE_AFTER,
+    };
+}
+
+/// Cache roots whose last pass ended above budget, with the policy it ran
+/// under (#2509 review round 2).
+///
+/// A pass can end over budget only because what is left is protected — inside
+/// the residency window, the publishing entry, or pinned by a consumer. Each of
+/// those protections has an end, and each end re-runs the pass on a root listed
+/// here: a cache hit ([`enforce_budget_on_touch`]), the earliest residency
+/// expiry (a deferred pass) and the last pin on an entry being released. So a
+/// burst that leaves the cache over budget converges back to the target without
+/// waiting for another successful download.
+static OVER_BUDGET_ROOTS: Mutex<Option<HashMap<PathBuf, BudgetPolicy>>> = Mutex::new(None);
+
+/// Roots with a deferred (residency-expiry) pass already scheduled, so a burst
+/// schedules one timer per root rather than one per download.
+static DEFERRED_PASS_ROOTS: Mutex<Option<std::collections::HashSet<PathBuf>>> = Mutex::new(None);
+
+fn over_budget_policy(root: &Path) -> Option<BudgetPolicy> {
+    OVER_BUDGET_ROOTS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .as_ref()
+        .and_then(|roots| roots.get(root).copied())
+}
+
 #[cfg(test)]
-pub(super) fn reset_cache_stats() {
-    CACHE_HITS.store(0, Ordering::Relaxed);
-    CACHE_MISSES.store(0, Ordering::Relaxed);
-    EVICTIONS.store(0, Ordering::Relaxed);
-    EVICTED_BYTES.store(0, Ordering::Relaxed);
+pub(super) fn is_over_budget(root: &Path) -> bool {
+    over_budget_policy(root).is_some()
+}
+
+/// Run a pass on `root` after `delay` if its last pass ended over budget.
+///
+/// Needs a Tokio runtime; without one (a pin dropped on a plain thread) nothing
+/// is scheduled and the next touch or download runs the pass instead.
+fn schedule_pass_if_over_budget(root: PathBuf, delay: Duration) {
+    let Some(policy) = over_budget_policy(&root) else {
+        return;
+    };
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    if delay.is_zero() {
+        handle.spawn_blocking(move || {
+            enforce_budget(&root, None, policy);
+        });
+        return;
+    }
+    {
+        let mut pending = DEFERRED_PASS_ROOTS
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if !pending
+            .get_or_insert_with(Default::default)
+            .insert(root.clone())
+        {
+            return;
+        }
+    }
+    handle.spawn(async move {
+        tokio::time::sleep(delay).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(pending) = DEFERRED_PASS_ROOTS
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .as_mut()
+            {
+                pending.remove(&root);
+            }
+            if let Some(policy) = over_budget_policy(&root) {
+                enforce_budget(&root, None, policy);
+            }
+        })
+        .await;
+    });
 }
 
 /// Enforce the budget on `<data_dir>/media-downloads` after a download published
@@ -224,17 +447,54 @@ pub(super) fn reset_cache_stats() {
 /// Errors are reported, not propagated: a failed eviction must not turn a
 /// successful download into a failure. The next download retries the pass.
 pub(super) fn evict_after_download(data_dir: &Path, keep: &Path) {
+    enforce_budget(
+        &data_dir.join("media-downloads"),
+        Some(keep),
+        BudgetPolicy::PRODUCTION,
+    );
+}
+
+/// A cache hit on `hit` under `<data_dir>/media-downloads`: if the cache is
+/// still above budget from an earlier burst, run the pass now (the hit itself
+/// is pinned by its caller). Under budget this is one map lookup, no scan.
+pub(super) fn enforce_budget_on_touch(data_dir: &Path, hit: &Path) {
     let root = data_dir.join("media-downloads");
+    enforce_budget_on_touch_of_root(&root, hit);
+}
+
+pub(super) fn enforce_budget_on_touch_of_root(root: &Path, hit: &Path) {
+    if let Some(policy) = over_budget_policy(root) {
+        enforce_budget(root, Some(hit), policy);
+    }
+}
+
+/// One budget pass on `root` under `policy`: evict, report, and record whether
+/// the root is still above budget (scheduling the residency-expiry pass if so).
+pub(super) fn enforce_budget(
+    root: &Path,
+    keep: Option<&Path>,
+    policy: BudgetPolicy,
+) -> Option<MediaDownloadCacheEviction> {
+    sweep_expired_leases();
     let _guard = EVICTION_LOCK
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
-    match evict_managed_media_download_cache(&root, MEDIA_DOWNLOAD_CACHE_BUDGET_BYTES, Some(keep)) {
+    let result = evict_managed_media_download_cache_at(
+        root,
+        policy.budget_bytes,
+        keep,
+        SystemTime::now(),
+        policy.min_residency,
+        policy.staging_stale_after,
+    );
+    match result {
         Ok(report) => {
             // A pass that removed something is reported, and so is one that
             // ended over budget because everything left was protected
             // (residency window, the publishing entry or a consumer pin): the
             // directory is then above its target and the event says so.
-            let over_budget = report.bytes_after > MEDIA_DOWNLOAD_CACHE_BUDGET_BYTES;
+            let over_budget = report.bytes_after > policy.budget_bytes;
+            record_budget_state(root, policy, over_budget, report.next_residency_expiry);
             if report.entries_evicted > 0 || report.staging_removed > 0 || over_budget {
                 EVICTIONS.fetch_add(report.entries_evicted as u64, Ordering::Relaxed);
                 EVICTED_BYTES.fetch_add(report.bytes_evicted, Ordering::Relaxed);
@@ -262,7 +522,7 @@ pub(super) fn evict_after_download(data_dir: &Path, keep: &Path) {
                     ))
                     .field(DiagnosticField::count(
                         "budget_bytes",
-                        MEDIA_DOWNLOAD_CACHE_BUDGET_BYTES,
+                        policy.budget_bytes,
                     ))
                     .field(DiagnosticField::count(
                         "entries_protected",
@@ -274,7 +534,7 @@ pub(super) fn evict_after_download(data_dir: &Path, keep: &Path) {
                     ))
                     .field(DiagnosticField::count(
                         "min_residency_seconds",
-                        MEDIA_DOWNLOAD_CACHE_MIN_RESIDENCY.as_secs(),
+                        policy.min_residency.as_secs(),
                     ))
                     .field(DiagnosticField::count("cache_hits", stats.hits))
                     .field(DiagnosticField::count("cache_misses", stats.misses))
@@ -289,6 +549,7 @@ pub(super) fn evict_after_download(data_dir: &Path, keep: &Path) {
                     )),
                 );
             }
+            Some(report)
         }
         Err(error) => {
             koushi_diagnostics::record(
@@ -298,9 +559,34 @@ pub(super) fn evict_after_download(data_dir: &Path, keep: &Path) {
                         media_cache_eviction_error_token(&error),
                     )),
             );
+            None
         }
     }
 }
+
+fn record_budget_state(
+    root: &Path,
+    policy: BudgetPolicy,
+    over_budget: bool,
+    next_residency_expiry: Option<Duration>,
+) {
+    {
+        let mut roots = OVER_BUDGET_ROOTS
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let roots = roots.get_or_insert_with(HashMap::new);
+        if over_budget {
+            roots.insert(root.to_path_buf(), policy);
+        } else {
+            roots.remove(root);
+        }
+    }
+    if over_budget && let Some(expiry) = next_residency_expiry {
+        // Slack past the boundary so the deferred pass sees the entry aged out.
+        schedule_pass_if_over_budget(root.to_path_buf(), expiry + Duration::from_millis(50));
+    }
+}
+
 
 /// The staging file one write attempt owns.
 ///
@@ -330,19 +616,38 @@ impl StagedCacheEntry {
     /// job still finishes, and its result (this guard) is dropped by the runtime,
     /// which removes the file. Cleanup can therefore never run before the file
     /// exists and leave the write to create an orphan afterwards.
-    pub(super) async fn stage(destination: &Path, bytes: &[u8]) -> io::Result<Self> {
-        let destination = destination.to_path_buf();
-        let bytes = bytes.to_vec();
-        crate::executor::spawn_blocking(move || Self::stage_blocking(destination, &bytes))
-            .await
-            .map_err(io::Error::other)?
+    ///
+    /// `bytes` is moved into the blocking job, not copied: the fetched buffer is
+    /// the only copy of the attachment in memory while it is staged.
+    pub(super) async fn stage(destination: &Path, bytes: Vec<u8>) -> io::Result<Self> {
+        Self::stage_with(destination, bytes, next_staging_sequence, || {}).await
     }
 
-    fn stage_blocking(destination: PathBuf, bytes: &[u8]) -> io::Result<Self> {
+    /// [`Self::stage`] with the staging sequence source and a hook that runs
+    /// once the blocking job has been submitted, so a test can pin both.
+    pub(super) async fn stage_with(
+        destination: &Path,
+        bytes: Vec<u8>,
+        next_sequence: impl FnMut() -> u64 + Send + 'static,
+        on_submitted: impl FnOnce(),
+    ) -> io::Result<Self> {
+        let destination = destination.to_path_buf();
+        let job = crate::executor::spawn_blocking(move || {
+            Self::stage_blocking(destination, &bytes, next_sequence)
+        });
+        on_submitted();
+        job.await.map_err(io::Error::other)?
+    }
+
+    fn stage_blocking(
+        destination: PathBuf,
+        bytes: &[u8],
+        mut next_sequence: impl FnMut() -> u64,
+    ) -> io::Result<Self> {
         use std::io::Write;
         let mut last_collision = None;
         for _ in 0..STAGING_NAME_ATTEMPTS {
-            let sequence = STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let sequence = next_sequence();
             let staging = staging_path_for(&destination, std::process::id(), sequence);
             let mut file = match std::fs::OpenOptions::new()
                 .write(true)
@@ -369,6 +674,12 @@ impl StagedCacheEntry {
         Err(last_collision.unwrap_or_else(|| io::Error::from(io::ErrorKind::AlreadyExists)))
     }
 
+    /// The commit point: the rename is the only step that makes the entry
+    /// visible under its real name, and it is atomic on one filesystem (the
+    /// staging file sits next to the destination). Before it returns `Ok`,
+    /// nothing is published; if it fails — or the task is cancelled while it is
+    /// pending — the guard is still unpublished and dropping it removes the
+    /// staging file, so a failed commit leaves neither an entry nor an orphan.
     pub(super) async fn publish(&mut self) -> io::Result<()> {
         tokio::fs::rename(&self.staging, &self.destination).await?;
         self.published = true;
@@ -393,6 +704,10 @@ impl Drop for StagedCacheEntry {
     }
 }
 
+fn next_staging_sequence() -> u64 {
+    STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+}
+
 /// The staging path one attempt owns. Unique per `(destination, process,
 /// sequence)` so overlapping attempts never share it.
 pub(super) fn staging_path_for(destination: &Path, process_id: u32, sequence: u64) -> PathBuf {
@@ -413,7 +728,7 @@ fn is_staging_path(path: &Path) -> bool {
 /// A cancelled or failed download must not leave a truncated file under the
 /// entry's name: a later request reads any non-empty file there as a cache hit,
 /// so a partial write would serve half an attachment forever.
-pub(super) async fn write_cache_entry_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) async fn write_cache_entry_atomically(path: &Path, bytes: Vec<u8>) -> io::Result<()> {
     let mut staged = StagedCacheEntry::stage(path, bytes).await?;
     staged.publish().await
 }
@@ -441,6 +756,7 @@ struct CacheEntry {
 /// [`MediaCachePin`] on. Staging files are never evicted as
 /// entries; one older than [`MEDIA_DOWNLOAD_STAGING_STALE_AFTER`] is an orphan
 /// and is removed.
+#[cfg(test)]
 pub(super) fn evict_managed_media_download_cache(
     root: &Path,
     budget_bytes: u64,
@@ -494,9 +810,13 @@ fn evict_managed_media_download_cache_at(
         return Ok(report);
     }
 
+    let residency_left = |entry: &CacheEntry| {
+        min_residency.checked_sub(now.duration_since(entry.modified).unwrap_or_default())
+            .filter(|left| !left.is_zero())
+    };
+    report.next_residency_expiry = entries.iter().filter_map(residency_left).min();
     let protected = |entry: &CacheEntry| {
-        keep == Some(entry.path.as_path())
-            || now.duration_since(entry.modified).unwrap_or_default() < min_residency
+        keep == Some(entry.path.as_path()) || residency_left(entry).is_some()
     };
     let mut candidates: Vec<&CacheEntry> =
         entries.iter().filter(|entry| !protected(entry)).collect();
