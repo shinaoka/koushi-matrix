@@ -114,6 +114,31 @@ struct ServerDeliveryCheck {
     timeline_shown_delayed_events_for_testing: Option<std::collections::HashSet<String>>,
 }
 
+/// #2491: an actor-owned delivery-check task and the item it checks. Aborting
+/// the task drops its completion message, so the owner keeps the identifiers
+/// needed to release the item's in-flight check marker itself.
+pub(crate) struct ServerScheduledSendCheckTask {
+    scheduled_id: String,
+    delay_id: String,
+    task: crate::executor::JoinHandle<()>,
+}
+
+/// #2491: bound one delivery check by the total check timeout. A check that
+/// does not finish in time reads as `None`, which defers like a check that
+/// could not consult the homeserver.
+async fn bounded_server_send_check<F>(check: F) -> Option<crate::scheduled_send::ServerSendOutcome>
+where
+    F: Future<Output = Option<crate::scheduled_send::ServerSendOutcome>>,
+{
+    crate::executor::timeout(
+        crate::scheduled_send::SERVER_SCHEDULED_SEND_CHECK_TIMEOUT,
+        check,
+    )
+    .await
+    .ok()
+    .flatten()
+}
+
 fn server_send_check_action(
     scheduled_id: String,
     delay_id: String,
@@ -643,40 +668,44 @@ impl AccountActor {
             let timeline_shown_delayed_events_for_testing =
                 self.timeline_shown_delayed_events_for_testing.clone();
             self.server_scheduled_send_check_tasks
-                .retain(|task| !task.is_finished());
+                .retain(|check| !check.task.is_finished());
+            let task_scheduled_id = scheduled_id.clone();
+            let task_delay_id = delay_id.clone();
+            let task = crate::executor::spawn(async move {
+                let check = ServerDeliveryCheck {
+                    session,
+                    timeline_manager,
+                    account_key,
+                    #[cfg(test)]
+                    timeline_shown_events_for_testing,
+                    #[cfg(test)]
+                    timeline_shown_delayed_events_for_testing,
+                };
+                // Box the delivery-check future so the spawned task's own
+                // state stays small (Rust stack budget).
+                let outcome = Box::pin(bounded_server_send_check(
+                    check.server_delayed_event_outcome(
+                        &room_id,
+                        thread_root_event_id.as_deref(),
+                        &task_delay_id,
+                    ),
+                ))
+                .await;
+                let _ = completion_tx
+                    .send(AccountMessage::ServerScheduledSendCheckFinished {
+                        origin_session_key,
+                        scheduled_id: task_scheduled_id,
+                        delay_id: task_delay_id,
+                        outcome,
+                    })
+                    .await;
+            });
             self.server_scheduled_send_check_tasks
-                .push(crate::executor::spawn(async move {
-                    let check = ServerDeliveryCheck {
-                        session,
-                        timeline_manager,
-                        account_key,
-                        #[cfg(test)]
-                        timeline_shown_events_for_testing,
-                        #[cfg(test)]
-                        timeline_shown_delayed_events_for_testing,
-                    };
-                    // Box the delivery-check future so the spawned task's own
-                    // state stays small (Rust stack budget).
-                    let outcome = Box::pin(crate::executor::timeout(
-                        crate::scheduled_send::SERVER_SCHEDULED_SEND_CHECK_TIMEOUT,
-                        check.server_delayed_event_outcome(
-                            &room_id,
-                            thread_root_event_id.as_deref(),
-                            &delay_id,
-                        ),
-                    ))
-                    .await
-                    .ok()
-                    .flatten();
-                    let _ = completion_tx
-                        .send(AccountMessage::ServerScheduledSendCheckFinished {
-                            origin_session_key,
-                            scheduled_id,
-                            delay_id,
-                            outcome,
-                        })
-                        .await;
-                }));
+                .push(ServerScheduledSendCheckTask {
+                    scheduled_id,
+                    delay_id,
+                    task,
+                });
         })
     }
 
@@ -704,11 +733,30 @@ impl AccountActor {
     }
 
     /// #2491: the actor owns every delivery-check task; session teardown and
-    /// shutdown abort and settle them before child actors stop.
+    /// shutdown abort and settle them before child actors stop. A task that
+    /// was cancelled before it reported never reaches
+    /// `ServerScheduledSendCheckFinished`, so its item is released here with
+    /// the same deferred outcome; otherwise the item would keep its in-flight
+    /// check marker and never be checked again while the store is retained.
+    /// A task that had already finished has queued its own completion.
     pub(super) async fn abort_server_scheduled_send_checks(&mut self) {
-        for task in self.server_scheduled_send_check_tasks.drain(..) {
-            task.abort();
-            let _ = Box::pin(task).await;
+        let checks: Vec<_> = self.server_scheduled_send_check_tasks.drain(..).collect();
+        let mut released = Vec::new();
+        for check in checks {
+            check.task.abort();
+            if Box::pin(check.task)
+                .await
+                .is_err_and(|error| error.is_cancelled())
+            {
+                released.push(server_send_check_action(
+                    check.scheduled_id,
+                    check.delay_id,
+                    None,
+                ));
+            }
+        }
+        if !released.is_empty() {
+            self.send_actions(released).await;
         }
     }
 

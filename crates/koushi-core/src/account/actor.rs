@@ -1502,8 +1502,10 @@ pub struct AccountActor {
     pub(super) account_work: crate::account_work::AccountWorkScheduler,
     pub(super) activity_resolution_task: Option<crate::executor::JoinHandle<()>>,
     /// #2491: actor-owned server delivery-check tasks, bounded by the check
-    /// timeout and aborted on session teardown and shutdown.
-    pub(super) server_scheduled_send_check_tasks: Vec<crate::executor::JoinHandle<()>>,
+    /// timeout and aborted on session teardown and shutdown. Each task keeps
+    /// the item it checks so an abort can still release that item.
+    pub(super) server_scheduled_send_check_tasks:
+        Vec<super::scheduled_send::ServerScheduledSendCheckTask>,
     /// The room-history export task, retained until cancel, teardown, or
     /// replacement by the next export.
     pub(super) history_export: Option<super::history_export::ActiveHistoryExport>,
