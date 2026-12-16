@@ -625,8 +625,7 @@ pub(super) fn build_cast_poll_vote_command(
     poll_event_id: String,
     option_id: String,
 ) -> Option<CoreCommand> {
-    if room_id.trim().is_empty() || poll_event_id.trim().is_empty() || option_id.trim().is_empty()
-    {
+    if room_id.trim().is_empty() || poll_event_id.trim().is_empty() || option_id.trim().is_empty() {
         return None;
     }
     Some(CoreCommand::Timeline(TimelineCommand::TogglePollOption {
