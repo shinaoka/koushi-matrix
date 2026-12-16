@@ -24,7 +24,9 @@ to, collect votes with live tallies, and end polls to lock in final results.
 - When the poll allows one selection, selecting a different option replaces
   your previous vote.
 - When the poll allows multiple selections, each selection is added to your
-  vote until you reach the limit; select a chosen option again to remove it.
+  vote until you reach the limit. Select a chosen option again to remove it
+  only if another option remains selected. Selecting your last remaining option
+  again leaves your vote unchanged.
 - In an **Open poll (live results)**, option bars and vote counts update from
   your homeserver as votes arrive.
 - In a **Closed poll (results hidden until ended)**, your own selection is
