@@ -77,7 +77,7 @@ mod media_browser;
 pub use media_browser::MEDIA_BROWSER_START_SETTLE_TIMEOUT;
 mod mutation;
 pub(crate) use direct_attachment::{AttachmentFailure, fetch_attachment};
-pub(crate) use direct_message::run_direct_message_action;
+pub(crate) use direct_message::{latest_valid_edit_matching, run_direct_message_action};
 pub(crate) use direct_room_messages::read_room_messages;
 mod navigation;
 mod outbound_send;
