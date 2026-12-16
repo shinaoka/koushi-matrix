@@ -687,7 +687,9 @@ impl TimelineActor {
         };
         // #2509: the managed cache is a re-downloadable copy, so it is bounded
         // by bytes here, at the layer that writes it. The entry just written is
-        // never evicted by its own download.
+        // never evicted by its own download, and the residency window keeps every
+        // other `source_ref` this actor hands to the renderer resolvable for
+        // playback and Save.
         media_cache_budget::evict_after_download(&data_dir, &path);
         trace_media_download_worker("completed", &request, Some(byte_count), None, None);
         MediaDownloadOutcome::Ready(MediaDownloadReady {
