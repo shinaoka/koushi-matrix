@@ -316,6 +316,13 @@ impl RoomActor {
 mod tests {
     use super::pinned_event_from_raw;
 
+    #[test]
+    fn pinned_preview_hides_spoiler() {
+        let raw = r#"{"type":"m.room.message","content":{"body":"🦀 Winner: Team Blue.","format":"org.matrix.custom.html","formatted_body":"🦀 Winner: <span data-mx-spoiler>Team Blue</span>."}}"#;
+        let pin = pinned_event_from_raw("$winner".to_owned(), raw);
+        assert_eq!(pin.body_preview.as_deref(), Some("🦀 Winner: [Spoiler]."));
+    }
+
     use koushi_protocol::command::RoomCommand;
 
     use koushi_protocol::event::CoreEvent;
