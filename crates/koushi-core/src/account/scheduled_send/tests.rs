@@ -2077,8 +2077,8 @@ async fn logged_in_delivery_check_actor(
 /// for the active session is reduced as reported, so the fence is what turns
 /// it into a deferral.
 ///
-/// This fences a session check that already existed at 32cc397a, so it is
-/// coverage of that fence, not evidence for 388d7e2aa.
+/// This fences a session check that already existed before PR #2496, so it is
+/// coverage of that fence, not evidence for the aborted-check release change.
 #[tokio::test]
 async fn check_outcome_from_a_replaced_session_reads_as_deferred() {
     use crate::scheduled_send::ServerSendOutcome;
