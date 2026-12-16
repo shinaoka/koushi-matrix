@@ -685,6 +685,7 @@ impl StagedCacheEntry {
     /// Cancelling the caller cannot split those steps: the job always runs to
     /// the end, so a rename that wins against an abort is still followed by the
     /// pass, and a cleanup can never race a rename in flight (#2509 review).
+    #[cfg(test)]
     pub(super) async fn publish(self) -> io::Result<()> {
         self.publish_with(None, || {}).await
     }
