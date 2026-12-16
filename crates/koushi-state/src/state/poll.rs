@@ -249,7 +249,8 @@ pub struct TimelinePoll {
     /// Rust-owned multi-select selection that has been dispatched as a
     /// `CastVote` payload but is not yet confirmed by `own_vote_option_ids`
     /// (#2519). `None` means the selection equals the confirmed own vote.
-    /// Driven only by [`TimelinePoll::reduce_selection`].
+    /// Driven only by [`TimelinePoll::reduce_selection`]; the core mutation
+    /// lane holds the reduced copy, so projected timeline items carry `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_option_ids: Option<Vec<String>>,
     /// Total counted votes when results are visible (`Disclosed` or `is_ended`);
