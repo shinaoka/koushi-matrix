@@ -21,6 +21,41 @@ pub(super) fn pinned_event_room_ids(
         .collect()
 }
 
+pub(super) fn replaced_event_ids(
+    updates: &matrix_sdk_base::sync::RoomUpdates,
+) -> std::collections::BTreeMap<String, BTreeSet<String>> {
+    let mut replaced = std::collections::BTreeMap::new();
+    for (room_id, update) in &updates.joined {
+        for event in &update.timeline.events {
+            let Ok(json) = serde_json::from_str::<serde_json::Value>(event.raw().json().get())
+            else {
+                continue;
+            };
+            let relation = json
+                .get("content")
+                .and_then(|content| content.get("m.relates_to"));
+            if relation
+                .and_then(|relation| relation.get("rel_type"))
+                .and_then(serde_json::Value::as_str)
+                != Some("m.replace")
+            {
+                continue;
+            }
+            let Some(target) = relation
+                .and_then(|relation| relation.get("event_id"))
+                .and_then(serde_json::Value::as_str)
+            else {
+                continue;
+            };
+            replaced
+                .entry(room_id.to_string())
+                .or_insert_with(BTreeSet::new)
+                .insert(target.to_owned());
+        }
+    }
+    replaced
+}
+
 async fn load_pinned_events_for_room(
     session: &MatrixClientSession,
     room_id: &str,
@@ -60,12 +95,21 @@ async fn load_pinned_events(
             continue;
         };
         let pinned = match room.load_or_fetch_event(&parsed_event_id, None).await {
-            Ok(event) => pinned_event_from_raw(event_id.clone(), event.raw().json().get()),
+            Ok(event) => pinned_event_from_raw(
+                event_id.clone(),
+                event.raw().json().get(),
+                &load_pinned_edits(&room, &parsed_event_id).await,
+            ),
             Err(_) => pinned_event_unavailable(event_id),
         };
         projected.push(pinned);
     }
     projected
+}
+
+async fn load_pinned_edits(room: &matrix_sdk::Room, event_id: &matrix_sdk::ruma::EventId) -> Vec<String> {
+    let _ = (room, event_id);
+    Vec::new()
 }
 
 fn pinned_event_unavailable(event_id: String) -> PinnedEvent {
@@ -81,7 +125,12 @@ fn pinned_event_unavailable(event_id: String) -> PinnedEvent {
     }
 }
 
-fn pinned_event_from_raw(event_id: String, raw_json: &str) -> PinnedEvent {
+fn pinned_event_from_raw(
+    event_id: String,
+    raw_json: &str,
+    edit_raw_jsons: &[String],
+) -> PinnedEvent {
+    let _ = edit_raw_jsons;
     let Ok(raw) = serde_json::from_str::<serde_json::Value>(raw_json) else {
         return pinned_event_unavailable(event_id);
     };
@@ -307,7 +356,7 @@ impl RoomActor {
 
 #[cfg(test)]
 mod tests {
-    use super::pinned_event_from_raw;
+    use super::{pinned_event_from_raw, replaced_event_ids};
 
     use koushi_protocol::command::RoomCommand;
 
@@ -394,6 +443,131 @@ mod tests {
         }
     }
 
+    const PINNED_EVENT: &str = r#"{
+        "event_id":"$pinned:example.invalid",
+        "sender":"@alice:example.invalid",
+        "origin_server_ts":1800000000000,
+        "type":"m.room.message",
+        "content":{"msgtype":"m.text","body":"The meeting is at nine."}
+    }"#;
+
+    fn replacement(body: &str, timestamp_ms: u64) -> String {
+        serde_json::json!({
+            "event_id": format!("$edit-{timestamp_ms}:example.invalid"),
+            "sender": "@alice:example.invalid",
+            "origin_server_ts": timestamp_ms,
+            "type": "m.room.message",
+            "content": {
+                "msgtype": "m.text",
+                "body": format!("* {body}"),
+                "m.new_content": {"msgtype":"m.text","body": body},
+                "m.relates_to": {
+                    "rel_type": "m.replace",
+                    "event_id": "$pinned:example.invalid"
+                }
+            }
+        })
+        .to_string()
+    }
+
+    /// #2514: the panel kept the text a pinned message had before it was
+    /// edited. The pinned row must carry the replacement's current text.
+    #[test]
+    fn pinned_row_shows_the_message_text_after_an_edit() {
+        let event = pinned_event_from_raw(
+            "$pinned:example.invalid".to_owned(),
+            PINNED_EVENT,
+            &[replacement("The meeting is at ten.", 1_800_000_100_000)],
+        );
+
+        assert_eq!(
+            event.body_preview.as_deref(),
+            Some("The meeting is at ten.")
+        );
+        assert_eq!(event.state, PinnedEventState::Ready);
+    }
+
+    #[test]
+    fn pinned_row_uses_the_newest_edit_when_replacements_arrive_out_of_order() {
+        let event = pinned_event_from_raw(
+            "$pinned:example.invalid".to_owned(),
+            PINNED_EVENT,
+            &[
+                replacement("The meeting is at eleven.", 1_800_000_300_000),
+                replacement("The meeting is at ten.", 1_800_000_200_000),
+            ],
+        );
+
+        assert_eq!(
+            event.body_preview.as_deref(),
+            Some("The meeting is at eleven.")
+        );
+    }
+
+    #[test]
+    fn pinned_row_keeps_the_original_text_when_an_edit_is_unusable() {
+        let mut without_new_content = serde_json::from_str::<serde_json::Value>(&replacement(
+            "The meeting is at ten.",
+            1_800_000_200_000,
+        ))
+        .expect("replacement json");
+        without_new_content["content"].as_object_mut().unwrap().remove("m.new_content");
+
+        let event = pinned_event_from_raw(
+            "$pinned:example.invalid".to_owned(),
+            PINNED_EVENT,
+            &[
+                "not json".to_owned(),
+                without_new_content.to_string(),
+                serde_json::json!({
+                    "type": "m.room.message",
+                    "content": {
+                        "body": "a reaction",
+                        "m.relates_to": {
+                            "rel_type": "m.annotation",
+                            "event_id": "$pinned:example.invalid"
+                        }
+                    }
+                })
+                .to_string(),
+            ],
+        );
+
+        assert_eq!(
+            event.body_preview.as_deref(),
+            Some("The meeting is at nine.")
+        );
+    }
+
+    #[test]
+    fn a_room_update_reports_the_events_its_timeline_replaces() {
+        use matrix_sdk_base::sync::{JoinedRoomUpdate, RoomUpdates};
+
+        let raw: matrix_sdk::ruma::serde::Raw<
+            matrix_sdk::ruma::events::AnySyncTimelineEvent,
+        > = serde_json::from_str(&replacement("The meeting is at ten.", 1_800_000_200_000))
+            .expect("raw replacement");
+        let mut joined = JoinedRoomUpdate::default();
+        joined
+            .timeline
+            .events
+            .push(matrix_sdk::deserialized_responses::TimelineEvent::from_plaintext(raw));
+        let mut updates = RoomUpdates::default();
+        updates.joined.insert(
+            matrix_sdk::ruma::owned_room_id!("!room:example.invalid"),
+            joined,
+        );
+
+        let replaced = replaced_event_ids(&updates);
+
+        assert_eq!(
+            replaced
+                .get("!room:example.invalid")
+                .map(|targets| targets.iter().cloned().collect::<Vec<_>>()),
+            Some(vec!["$pinned:example.invalid".to_owned()])
+        );
+    }
+
     #[test]
     fn pinned_raw_projection_preserves_event_order_metadata_and_thread_relation() {
         let event = pinned_event_from_raw(
@@ -409,6 +583,7 @@ mod tests {
                     "m.relates_to":{"rel_type":"m.thread","event_id":"$root:example.invalid"}
                 }
             }"#,
+            &[],
         );
 
         assert_eq!(event.event_id, "$reply:example.invalid");
