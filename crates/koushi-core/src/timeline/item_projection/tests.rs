@@ -2390,3 +2390,30 @@ fn live_receipt_summary_omits_ignored_readers_from_list_and_count() {
     assert_eq!(summaries[0].readers.len(), 1);
     assert_eq!(summaries[0].readers[0].user_id, "@good:example.invalid");
 }
+
+/// #2515: the timeline-backed Activity row and the thread-root title read
+/// `eligible_activity_preview`; the spoiler the room row hides stays hidden.
+#[test]
+fn activity_preview_hides_spoiler_spans() {
+    let body = "The best answer came from Dana.";
+    let msgtype = MessageType::Text(
+        matrix_sdk::ruma::events::room::message::TextMessageEventContent::html(
+            body,
+            "The best answer came from <span data-mx-spoiler>Dana</span>.",
+        ),
+    );
+    let projection = message_projection_from_msgtype(&msgtype, body);
+    let mut item = timeline_item(
+        "$reply:example.test",
+        Some(body),
+        "@bob:example.test",
+        false,
+    );
+    item.formatted = projection.formatted;
+    item.spoiler_spans = projection.spoiler_spans;
+
+    assert_eq!(
+        eligible_activity_preview(&item).as_deref(),
+        Some("The best answer came from [Spoiler].")
+    );
+}

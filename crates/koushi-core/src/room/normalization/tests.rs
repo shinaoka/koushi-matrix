@@ -855,7 +855,10 @@ fn normalize_rooms_hides_spoiler_in_latest_event_preview() {
     };
     assert_eq!(preview(&snapshot).as_deref(), Some("🦀 Winner: [Spoiler]."));
 
-    let latest = snapshot.rooms[0].latest_event.as_mut().expect("latest event");
+    let latest = snapshot.rooms[0]
+        .latest_event
+        .as_mut()
+        .expect("latest event");
     latest.formatted_body = Some("<b>Winner</b>: Team Blue.".to_owned());
     assert_eq!(preview(&snapshot).as_deref(), Some("🦀 Winner: Team Blue."));
 }
