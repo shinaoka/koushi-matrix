@@ -1232,6 +1232,16 @@ pub(crate) fn mention_marked_message_preview(
     body: &str,
     mentions: Option<&matrix_sdk::ruma::events::Mentions>,
 ) -> String {
+    let projection = message_projection_from_msgtype(msgtype, body);
+    if let Some(source) = projection
+        .formatted
+        .as_ref()
+        .map(|body| body.plain_text.as_str())
+        .or(projection.body.as_deref())
+        && let Some(masked) = mask_spoiler_spans(source, &projection.spoiler_spans)
+    {
+        return masked;
+    }
     let facts = koushi_sdk::MatrixFormattedMentions::from_message(msgtype, mentions);
     message_preview_from_mention_facts(body, facts.as_ref())
 }
