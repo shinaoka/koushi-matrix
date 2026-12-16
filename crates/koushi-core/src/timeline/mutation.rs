@@ -21,7 +21,7 @@ use std::{
 };
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, watch};
 mod context;
-pub(super) use context::{MutationContext, SentEventTransactions};
+pub(super) use context::{MutationContext, PollSelections, SentEventTransactions};
 
 pub(super) const MUTATION_CAPACITY: usize = 64;
 pub(super) const MUTATION_QUEUE_CAPACITY: usize = 8;
@@ -73,6 +73,10 @@ pub(super) enum Mutation {
         poll_event_id: String,
         option_ids: Vec<String>,
     },
+    TogglePollOption {
+        poll_event_id: String,
+        option_id: String,
+    },
     EndPoll {
         poll_event_id: String,
         locale: CatalogLocale,
@@ -97,6 +101,7 @@ impl Mutation {
             Self::RemoveReaction { .. } => "redact_reaction",
             Self::StartPoll { .. } => "start_poll",
             Self::CastVote { .. } => "cast_vote",
+            Self::TogglePollOption { .. } => "toggle_poll_option",
             Self::EndPoll { .. } => "end_poll",
             Self::Forward { .. } => "forward_message",
             #[cfg(test)]
@@ -110,9 +115,9 @@ impl Mutation {
             | Self::AddReaction { event_id, .. }
             | Self::RemoveReaction { event_id, .. } => event_id,
             Self::StartPoll { .. } => "poll:start",
-            Self::CastVote { poll_event_id, .. } | Self::EndPoll { poll_event_id, .. } => {
-                poll_event_id
-            }
+            Self::CastVote { poll_event_id, .. }
+            | Self::TogglePollOption { poll_event_id, .. }
+            | Self::EndPoll { poll_event_id, .. } => poll_event_id,
             Self::Forward {
                 source_event_id, ..
             } => source_event_id,

@@ -2540,6 +2540,7 @@ impl TimelineActor {
                 cleanup: Some(actor_cleanup_tx),
                 diagnostic_trace: None,
                 sent_event_txns: sent_event_txns.clone(),
+                poll_selections: Default::default(),
             }));
         let (position_tx, position_rx) = watch::channel(Arc::new(
             TimelinePositionIndex::from_items(actor_generation, generation, &navigation_items),

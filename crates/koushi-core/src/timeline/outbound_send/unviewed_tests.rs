@@ -341,6 +341,7 @@ async fn direct_reply_in_a_viewed_room_stays_in_the_thread_outside_the_loaded_wi
             cleanup: None,
             diagnostic_trace: None,
             sent_event_txns: Default::default(),
+            poll_selections: Default::default(),
         },
     )));
     manager.timelines.insert(key.clone(), handle);

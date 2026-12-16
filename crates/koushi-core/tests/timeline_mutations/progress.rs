@@ -142,6 +142,7 @@ async fn cross_view_reaction_removal_refuses_instead_of_toggling() {
         timeline: other_timeline,
         account_work: fixture.context.account_work.clone(),
         sent_event_txns: fixture.context.sent_event_txns.clone(),
+        poll_selections: fixture.context.poll_selections.clone(),
     };
     let mut lane = MutationLane::default();
     let (events, mut terminal) = broadcast::channel(16);

@@ -163,6 +163,8 @@ pub(super) struct MatrixTimelineSendEnqueueContext {
     pub(super) cleanup: Option<TimelineActorCleanupIngress>,
     pub(super) diagnostic_trace: Option<SendLifecycleTrace>,
     pub(super) sent_event_txns: super::mutation::SentEventTransactions,
+    /// #2519: Rust-owned pending poll selections for this timeline actor.
+    pub(super) poll_selections: super::mutation::PollSelections,
 }
 
 #[derive(Clone)]
@@ -1622,6 +1624,7 @@ impl TimelineManagerActor {
                 cleanup: None,
                 diagnostic_trace: None,
                 sent_event_txns: Default::default(),
+                poll_selections: Default::default(),
             }))
         }))
     }

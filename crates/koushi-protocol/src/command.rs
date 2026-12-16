@@ -247,6 +247,7 @@ impl CoreCommand {
                 | TimelineCommand::RedactReaction { request_id, .. }
                 | TimelineCommand::StartPoll { request_id, .. }
                 | TimelineCommand::CastVote { request_id, .. }
+                | TimelineCommand::TogglePollOption { request_id, .. }
                 | TimelineCommand::EndPoll { request_id, .. }
                 | TimelineCommand::SendReadReceipt { request_id, .. }
                 | TimelineCommand::SetFullyRead { request_id, .. }
