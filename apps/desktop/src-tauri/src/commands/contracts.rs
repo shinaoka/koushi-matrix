@@ -797,19 +797,19 @@ fn tauri_command_routes_build_expected_core_commands() {
         active_account_key.clone(),
         room_id.clone(),
         "$poll".to_owned(),
-        vec!["opt-1".to_owned()],
+        "opt-1".to_owned(),
     )
     .expect("cast_poll_vote should build a command")
     {
-        CoreCommand::Timeline(TimelineCommand::CastVote {
+        CoreCommand::Timeline(TimelineCommand::TogglePollOption {
             request_id,
             poll_event_id,
-            option_ids,
+            option_id,
             ..
         }) => {
             assert_eq!(request_id, fake_request_id(252));
             assert_eq!(poll_event_id, "$poll");
-            assert_eq!(option_ids, vec!["opt-1"]);
+            assert_eq!(option_id, "opt-1");
         }
         other => panic!("unexpected command: {other:?}"),
     }

@@ -136,7 +136,7 @@ test("composer + creates poll, vote updates only from Rust projection, and creat
         args: {
           roomId: HARNESS_ROOM_ID,
           pollEventId: POLL_EVENT_ID,
-          optionIds: ["opt-2"]
+          optionId: "opt-2"
         }
       }
     ]);

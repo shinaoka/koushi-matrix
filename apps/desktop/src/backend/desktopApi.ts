@@ -502,10 +502,11 @@ export interface DesktopApi {
     kind: PollKind,
     maxSelections?: number
   ): Promise<CommandAdmission>;
+  /** #2519: reports the clicked option; Rust derives the vote payload. */
   castPollVote(
     roomId: string,
     pollEventId: string,
-    optionIds: string[]
+    optionId: string
   ): Promise<CommandAdmission>;
   endPoll(roomId: string, pollEventId: string): Promise<CommandAdmission>;
   sendReadReceipt(roomId: string, eventId: string, threadRootEventId?: string | null): Promise<void>;

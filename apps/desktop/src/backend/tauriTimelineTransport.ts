@@ -115,8 +115,8 @@ export function createTauriTimelineTransport(accountTabId?: string): TimelineTra
         reactionEventId
       });
     },
-    async castPollVote(roomId: string, pollEventId: string, optionIds: string[]) {
-      await invokeAccount("cast_poll_vote", { roomId, pollEventId, optionIds });
+    async castPollVote(roomId: string, pollEventId: string, optionId: string) {
+      await invokeAccount("cast_poll_vote", { roomId, pollEventId, optionId });
     },
     async endPoll(roomId: string, pollEventId: string) {
       await invokeAccount("end_poll", { roomId, pollEventId });

@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react";
 import { BarChart3, Check, Lock } from "lucide-react";
 
 import type { TimelinePoll } from "../../domain/coreEvents";
@@ -8,7 +7,7 @@ import { ICON_SIZE } from "../../app/uiShared";
 export interface PollBubbleProps {
   poll: TimelinePoll;
   canWrite: boolean;
-  onCastVote: (optionIds: string[]) => void;
+  onCastVote: (optionId: string) => void;
   onEndPoll: () => void;
 }
 
@@ -23,35 +22,14 @@ export function PollBubble({ poll, canWrite, onCastVote, onEndPoll }: PollBubble
   const totalVotes = poll.totalVotes ?? 0;
   const votingAllowed = canWrite && poll.canVote;
   const endingAllowed = canWrite && poll.canEnd;
-  const maxSelections = Math.max(1, poll.maxSelections);
-  const ownVoteKey = poll.ownVoteOptionIds.join("\u0000");
-  const [pendingSelection, setPendingSelection] = useState<string[]>(poll.ownVoteOptionIds);
 
-  useEffect(() => {
-    setPendingSelection(poll.ownVoteOptionIds);
-    // Reset only when Rust's projected own votes change, not on unrelated renders.
-  }, [ownVoteKey]);
-
+  // #2519: the pending multi-select selection, its toggle / limit / never-empty
+  // policy and the resulting `CastVote` payload are owned by Rust
+  // (`TimelinePoll::reduce_selection`). React reports only the clicked option.
   const handleOptionClick = (optionId: string) => {
-    if (!votingAllowed) {
-      return;
+    if (votingAllowed) {
+      onCastVote(optionId);
     }
-    if (maxSelections <= 1) {
-      onCastVote([optionId]);
-      return;
-    }
-    const isSelected = pendingSelection.includes(optionId);
-    const nextSelection = isSelected
-      ? pendingSelection.filter((id) => id !== optionId)
-      : pendingSelection.length < maxSelections
-        ? [...pendingSelection, optionId]
-        : null;
-    // Ignore selections beyond maxSelections and never dispatch an empty vote.
-    if (!nextSelection || nextSelection.length === 0) {
-      return;
-    }
-    setPendingSelection(nextSelection);
-    onCastVote(nextSelection);
   };
 
   return (
