@@ -3788,6 +3788,35 @@ fn collect_plain_text_from_nodes(
     }
 }
 
+pub(crate) fn formatted_spoiler_preview(html: &str) -> Option<String> {
+    let projection = project_formatted_body(&FormattedBody::html(html))?;
+    mask_spoiler_spans(&projection.formatted.plain_text, &projection.spoiler_spans)
+}
+
+fn mask_spoiler_spans(text: &str, spans: &[TimelineSpoilerSpan]) -> Option<String> {
+    let mut spans = spans.iter().peekable();
+    spans.peek()?;
+    let mut preview = String::new();
+    let mut offset = 0;
+    let mut hidden = false;
+    for ch in text.chars() {
+        while spans.peek().is_some_and(|span| span.end_utf16 <= offset) {
+            spans.next();
+        }
+        let conceal = spans.peek().is_some_and(|span| span.start_utf16 <= offset);
+        if conceal {
+            if !hidden {
+                preview.push_str("[Spoiler]");
+            }
+        } else {
+            preview.push(ch);
+        }
+        hidden = conceal;
+        offset += ch.len_utf16();
+    }
+    Some(preview)
+}
+
 fn spoiler_spans_from_html(html: &Html) -> Vec<TimelineSpoilerSpan> {
     let mut spans = Vec::new();
     let mut offset_utf16 = 0;
