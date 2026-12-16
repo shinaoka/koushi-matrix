@@ -2,11 +2,19 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use super::{
-    MediaDownloadCacheStats, cache_stats, evict_after_download, evict_managed_media_download_cache,
-    record_cache_hit, record_cache_miss, reset_cache_stats,
+    MEDIA_DOWNLOAD_CACHE_MIN_RESIDENCY, MEDIA_DOWNLOAD_STAGING_STALE_AFTER,
+    MediaDownloadCacheStats, StagedCacheEntry, cache_stats, evict_after_download,
+    evict_managed_media_download_cache, record_cache_hit, record_cache_miss, reset_cache_stats,
+    staging_path_for,
 };
 
 const MIB: u64 = 1024 * 1024;
+
+/// Age every entry in a budget test is given: outside the residency window, so
+/// the pass may evict it.
+fn aged(index: u64) -> SystemTime {
+    SystemTime::now() - MEDIA_DOWNLOAD_CACHE_MIN_RESIDENCY - Duration::from_secs(index)
+}
 
 /// A sparse file of `bytes`: `set_len` costs no write for the file content, so a
 /// budget test can build a directory larger than RAM in milliseconds.
@@ -37,16 +45,39 @@ fn total_bytes(root: &Path) -> u64 {
     total
 }
 
+/// Every staging (`*.part`) file under `root`.
+fn staging_files(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let Ok(rooms) = std::fs::read_dir(root) else {
+        return found;
+    };
+    for room in rooms.flatten() {
+        let Ok(files) = std::fs::read_dir(room.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let path = file.path();
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".part"))
+            {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
 #[test]
 fn evicts_oldest_entries_until_the_byte_budget_fits() {
     let data_dir = tempfile::tempdir().expect("data dir");
     let root = cache_dir(data_dir.path());
-    let now = SystemTime::now();
     for (index, age) in [300_u64, 200, 100, 10].into_iter().enumerate() {
         sparse_file(
             &root.join("room-a").join(format!("entry-{index}.bin")),
             4 * MIB,
-            now - Duration::from_secs(age),
+            aged(age),
         );
     }
 
@@ -86,16 +117,11 @@ fn a_cache_within_budget_is_left_untouched() {
 fn never_evicts_the_entry_the_download_just_wrote() {
     let data_dir = tempfile::tempdir().expect("data dir");
     let root = cache_dir(data_dir.path());
-    let now = SystemTime::now();
     // The just-written entry is the oldest by mtime, as a cached re-download of
     // an old attachment is; it still must survive its own download.
     let keep = root.join("room-a").join("kept.bin");
-    sparse_file(&keep, 4 * MIB, now - Duration::from_secs(600));
-    sparse_file(
-        &root.join("room-a").join("newer.bin"),
-        4 * MIB,
-        now - Duration::from_secs(60),
-    );
+    sparse_file(&keep, 4 * MIB, aged(600));
+    sparse_file(&root.join("room-a").join("newer.bin"), 4 * MIB, aged(60));
 
     let report = evict_managed_media_download_cache(&root, 4 * MIB, Some(&keep)).expect("eviction");
 
@@ -110,11 +136,7 @@ fn an_entry_larger_than_the_whole_budget_survives_its_own_download() {
     let root = cache_dir(data_dir.path());
     let keep = root.join("room-a").join("huge.bin");
     sparse_file(&keep, 8 * MIB, SystemTime::now());
-    sparse_file(
-        &root.join("room-b").join("small.bin"),
-        MIB,
-        SystemTime::now() - Duration::from_secs(60),
-    );
+    sparse_file(&root.join("room-b").join("small.bin"), MIB, aged(60));
 
     let report = evict_managed_media_download_cache(&root, MIB, Some(&keep)).expect("eviction");
 
@@ -143,14 +165,13 @@ fn a_missing_cache_directory_is_a_no_op() {
 fn bounds_a_large_directory_in_one_pass() {
     let data_dir = tempfile::tempdir().expect("data dir");
     let root = cache_dir(data_dir.path());
-    let now = SystemTime::now();
     for index in 0..400_u64 {
         sparse_file(
             &root
                 .join(format!("room-{}", index % 8))
                 .join(format!("{index}.bin")),
             4 * MIB,
-            now - Duration::from_secs(400 - index),
+            aged(400 - index),
         );
     }
 
@@ -160,6 +181,7 @@ fn bounds_a_large_directory_in_one_pass() {
     assert_eq!(report.bytes, 1600 * MIB);
     assert_eq!(report.bytes_after, 64 * MIB);
     assert_eq!(report.entries_evicted, 384);
+    assert_eq!(report.entries_protected, 0);
     assert_eq!(total_bytes(&root), 64 * MIB);
 }
 
@@ -169,12 +191,11 @@ fn bounds_a_large_directory_in_one_pass() {
 fn the_account_budget_bounds_freshly_written_entries() {
     let data_dir = tempfile::tempdir().expect("data dir");
     let root = cache_dir(data_dir.path());
-    let now = SystemTime::now();
     for index in 0..10_u64 {
         sparse_file(
             &root.join("room-a").join(format!("{index}.bin")),
             64 * MIB,
-            now - Duration::from_secs(100 - index),
+            aged(100 - index),
         );
     }
     let keep = root.join("room-a").join("9.bin");
@@ -185,39 +206,80 @@ fn the_account_budget_bounds_freshly_written_entries() {
     assert!(keep.exists());
 }
 
+/// A `source_ref` that was just handed to the renderer must keep resolving: an
+/// entry inside the residency window is never evicted, even over budget, and the
+/// pass says so (`entries_protected`, `bytes_after` above the budget).
 #[test]
-fn concurrent_downloads_share_one_budget_pass() {
+fn never_evicts_an_entry_inside_the_residency_window() {
     let data_dir = tempfile::tempdir().expect("data dir");
     let root = cache_dir(data_dir.path());
-    let now = SystemTime::now();
-    for index in 0..32_u64 {
-        sparse_file(
-            &root
-                .join(format!("room-{}", index % 4))
-                .join(format!("{index}.bin")),
-            8 * MIB,
-            now - Duration::from_secs(32 - index),
-        );
-    }
-    let data_dir = data_dir.path().to_path_buf();
-    let handles: Vec<_> = (0..4)
-        .map(|worker| {
-            let data_dir = data_dir.clone();
-            std::thread::spawn(move || {
-                let keep = cache_dir(&data_dir)
-                    .join(format!("room-{}", worker % 4))
-                    .join("31.bin");
-                evict_after_download(&data_dir, &keep);
-            })
-        })
-        .collect();
-    for handle in handles {
-        handle.join().expect("eviction worker");
-    }
+    let fresh = root.join("room-a").join("fresh.bin");
+    sparse_file(&fresh, 4 * MIB, SystemTime::now());
+    let just_published = root.join("room-a").join("published.bin");
+    sparse_file(&just_published, 4 * MIB, SystemTime::now());
+    sparse_file(&root.join("room-b").join("old.bin"), 4 * MIB, aged(60));
 
-    // 32 * 8 = 256 MiB, under the 512 MiB account budget: every pass is a
-    // no-op and the directory stays whole.
-    assert_eq!(total_bytes(&root), 256 * MIB);
+    let report = evict_managed_media_download_cache(&root, 4 * MIB, Some(&just_published))
+        .expect("eviction");
+
+    assert!(fresh.exists(), "a young entry is not evictable");
+    assert!(just_published.exists());
+    assert!(!root.join("room-b").join("old.bin").exists());
+    assert_eq!(report.entries_evicted, 1);
+    assert_eq!(report.entries_protected, 2);
+    // The pass stops when only protected entries are left, so it reports the
+    // over-budget result instead of pretending the budget was met.
+    assert_eq!(report.bytes_after, 8 * MIB);
+}
+
+/// A staging file left behind by a killed process is collected once it is older
+/// than the staging window; one inside the window belongs to a live attempt and
+/// is left alone — and neither is ever evicted as a budget entry.
+#[test]
+fn staging_files_are_never_budget_entries_and_only_orphans_are_collected() {
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let root = cache_dir(data_dir.path());
+    let destination = root.join("room-a").join("entry.bin");
+    let orphan = staging_path_for(&destination, 1, 7);
+    sparse_file(&orphan, 8 * MIB, SystemTime::now());
+    let active = staging_path_for(&destination, 1, 8);
+    sparse_file(&active, 8 * MIB, SystemTime::now());
+    std::fs::File::options()
+        .write(true)
+        .open(&active)
+        .expect("active staging")
+        .set_modified(SystemTime::now())
+        .expect("mtime");
+    sparse_file(&root.join("room-a").join("old.bin"), MIB, aged(60));
+
+    let report = evict_managed_media_download_cache(&root, MIB, None).expect("eviction");
+
+    // Only the published entry is budgeted, so the pass already fits and evicts
+    // nothing — the two staging files are not counted as 16 MiB of cache.
+    assert_eq!(report.entries, 1);
+    assert_eq!(report.bytes, MIB);
+    assert_eq!(report.entries_evicted, 0);
+    assert_eq!(report.staging_removed, 0);
+    assert!(active.exists(), "a live staging file is never collected");
+    assert!(
+        orphan.exists(),
+        "a young staging file stays inside the window"
+    );
+
+    // Age the orphan past the staging window: the next pass collects it and
+    // leaves the active attempt's file alone.
+    std::fs::File::options()
+        .write(true)
+        .open(&orphan)
+        .expect("orphan staging")
+        .set_modified(
+            SystemTime::now() - MEDIA_DOWNLOAD_STAGING_STALE_AFTER - Duration::from_secs(1),
+        )
+        .expect("mtime");
+    let report = evict_managed_media_download_cache(&root, MIB, None).expect("eviction");
+    assert_eq!(report.staging_removed, 1);
+    assert!(!orphan.exists());
+    assert!(active.exists());
 }
 
 #[test]
@@ -248,7 +310,8 @@ fn hit_rate_reports_percent_over_requests() {
 #[tokio::test]
 async fn a_published_entry_is_written_through_a_part_file() {
     let data_dir = tempfile::tempdir().expect("data dir");
-    let path = cache_dir(data_dir.path()).join("room-a").join("entry.bin");
+    let root = cache_dir(data_dir.path());
+    let path = root.join("room-a").join("entry.bin");
     std::fs::create_dir_all(path.parent().expect("parent")).expect("room dir");
 
     super::write_cache_entry_atomically(&path, b"attachment")
@@ -257,13 +320,13 @@ async fn a_published_entry_is_written_through_a_part_file() {
 
     assert_eq!(std::fs::read(&path).expect("entry"), b"attachment");
     assert!(
-        !super::temporary_cache_path(&path).exists(),
-        "the .part file is renamed away"
+        staging_files(&root).is_empty(),
+        "the staging file is renamed away"
     );
 }
 
-/// A cancelled or failed write leaves neither a servable entry nor a temp file:
-/// a truncated entry under the real name would be served as a cache hit forever.
+/// A cancelled or failed write leaves neither a servable entry nor a staging
+/// file: a truncated entry under the real name would be served as a hit forever.
 #[tokio::test]
 async fn a_failed_write_publishes_nothing() {
     let data_dir = tempfile::tempdir().expect("data dir");
@@ -276,7 +339,137 @@ async fn a_failed_write_publishes_nothing() {
         .expect_err("a write into a missing directory fails");
 
     assert!(!path.exists());
-    assert!(!super::temporary_cache_path(&path).exists());
+}
+
+/// Cancellation after staging has started: the guard is dropped mid-write (a
+/// cancelled task drops its future the same way), and neither the staging file
+/// nor an entry survives.
+#[tokio::test]
+async fn cancellation_after_staging_started_leaves_no_staging_file() {
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let root = cache_dir(data_dir.path());
+    let path = root.join("room-a").join("entry.bin");
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("room dir");
+
+    {
+        let staged = StagedCacheEntry::stage(&path, b"half an attachment")
+            .await
+            .expect("stage");
+        assert!(staged.staging_path().exists(), "staging started");
+        assert!(!path.exists(), "nothing is published yet");
+        // Dropped without `publish()`: this is the cancelled-download case.
+    }
+
+    assert!(!path.exists(), "a cancelled download publishes nothing");
+    assert!(
+        staging_files(&root).is_empty(),
+        "cancellation removes its own staging file"
+    );
+}
+
+/// Two attempts for one destination never share a staging path: each writes its
+/// own bytes and publishes a complete file, so an interleaving cannot truncate
+/// the other attempt's staging file or write through a published entry.
+#[tokio::test]
+async fn overlapping_writers_to_one_destination_never_share_a_staging_file() {
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let root = cache_dir(data_dir.path());
+    let path = root.join("room-a").join("entry.bin");
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("room dir");
+
+    let mut first = StagedCacheEntry::stage(&path, b"first attempt bytes")
+        .await
+        .expect("first stage");
+    let mut second = StagedCacheEntry::stage(&path, b"second attempt bytes")
+        .await
+        .expect("second stage");
+    assert_ne!(first.staging_path(), second.staging_path());
+
+    // The second attempt publishes first, the first attempt afterwards: both
+    // staging files still hold their own complete bytes.
+    second.publish().await.expect("second publish");
+    assert_eq!(
+        std::fs::read(&path).expect("entry"),
+        b"second attempt bytes"
+    );
+    assert_eq!(
+        std::fs::read(first.staging_path()).expect("first staging"),
+        b"first attempt bytes"
+    );
+    first.publish().await.expect("first publish");
+
+    // A whole payload won, never a mix or a truncation, and no staging remains.
+    assert_eq!(std::fs::read(&path).expect("entry"), b"first attempt bytes");
+    assert!(staging_files(&root).is_empty());
+}
+
+/// Over budget, with concurrent publications: every file a worker published
+/// still exists when the passes are done, the aged filler is what pays for the
+/// budget, and no staging file is left behind. (The previous concurrent test
+/// stayed under budget and therefore deleted nothing.)
+#[test]
+fn concurrent_publications_over_budget_only_evict_aged_entries() {
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let root = cache_dir(data_dir.path());
+    let now = SystemTime::now();
+    // 512 MiB of aged filler: evictable, and enough to fund the budget.
+    for index in 0..8_u64 {
+        sparse_file(
+            &root.join("room-filler").join(format!("{index}.bin")),
+            64 * MIB,
+            now - MEDIA_DOWNLOAD_CACHE_MIN_RESIDENCY - Duration::from_secs(600 - index),
+        );
+    }
+
+    for worker in 0..4_u64 {
+        std::fs::create_dir_all(root.join(format!("room-{worker}"))).expect("worker room dir");
+    }
+
+    let data_dir = data_dir.path().to_path_buf();
+    let handles: Vec<_> = (0..4_u64)
+        .map(|worker| {
+            let data_dir = data_dir.clone();
+            std::thread::spawn(move || {
+                let root = cache_dir(&data_dir);
+                let published = root.join(format!("room-{worker}")).join("entry.bin");
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("runtime");
+                runtime
+                    .block_on(super::write_cache_entry_atomically(
+                        &published,
+                        &vec![7_u8; (16 * MIB) as usize],
+                    ))
+                    .expect("publish");
+                // Each worker runs its own pass against the shared directory,
+                // with the entry it just published protected and every other
+                // worker's fresh entry protected by the residency window.
+                evict_after_download(&data_dir, &published);
+                published
+            })
+        })
+        .collect();
+    let published: Vec<PathBuf> = handles
+        .into_iter()
+        .map(|handle| handle.join().expect("publish worker"))
+        .collect();
+
+    for path in &published {
+        let metadata = std::fs::metadata(path).expect("a published entry survives the passes");
+        assert_eq!(metadata.len(), 16 * MIB, "and survives it complete");
+    }
+    assert!(
+        staging_files(&root).is_empty(),
+        "no attempt leaves staging behind"
+    );
+    // The aged filler paid for the budget, so the directory is bounded by
+    // `budget + the four young entries` rather than by the filler's full size.
+    let filler = total_bytes(&root.join("room-filler"));
+    assert!(
+        filler < 512 * MIB,
+        "aged filler was evicted ({filler} bytes left)"
+    );
 }
 
 /// Headless byte-budget evidence for the #2509 report: peak cache bytes before
@@ -286,14 +479,13 @@ async fn a_failed_write_publishes_nothing() {
 fn reports_byte_budget_evidence() {
     let data_dir = tempfile::tempdir().expect("data dir");
     let root = cache_dir(data_dir.path());
-    let now = SystemTime::now();
     for index in 0..256_u64 {
         sparse_file(
             &root
                 .join(format!("room-{}", index % 16))
                 .join(format!("{index}.bin")),
             4 * MIB,
-            now - Duration::from_secs(256 - index),
+            aged(256 - index),
         );
     }
     let peak = total_bytes(&root);

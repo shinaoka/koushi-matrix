@@ -1566,16 +1566,37 @@ fn uncompressed_bmp(width: usize) -> Vec<u8> {
     bytes
 }
 
-/// `#2509`: an oversized avatar source is released from the keyed SDK media
-/// store, so a second display of the same avatar fetches it again instead of
-/// reading a never-evicted encrypted SQLite row.
-///
-/// The contrast case is
-/// `avatar_download_survives_restart_and_offline_via_keyed_sdk_media_store`:
-/// a normal-sized source is fetched exactly `once` and served from the store
-/// afterwards, which is what keeps avatars rendering offline.
+/// A session over a persisted keyed store, so the avatar's persistent copy can
+/// be read back after a restart.
+async fn restore_persisted_avatar_session(
+    server: &MatrixMockServer,
+    data_dir: &std::path::Path,
+) -> MatrixClientSession {
+    let persisted = koushi_sdk::PersistableMatrixSession::from_json(
+        &serde_json::json!({
+            "homeserver": server.uri(),
+            "access_token": "1234",
+            "device_id": "OVERSIZEAVATARDEVICE",
+            "user_id": "@oversize-avatar:localhost"
+        })
+        .to_string(),
+    )
+    .expect("synthetic Matrix session");
+    let store_config = koushi_sdk::MatrixClientStoreConfig::new(
+        data_dir.join("matrix-store"),
+        koushi_sdk::MatrixClientStoreKey::new([43; 32]),
+    )
+    .with_cache_path(data_dir.join("matrix-cache"));
+    koushi_sdk::restore_session_with_store(&persisted, Some(&store_config))
+        .await
+        .expect("restore avatar test session")
+}
+
+/// `#2509`: an oversized avatar source does not stay in the keyed SDK media store
+/// as the bytes the homeserver served, but a bounded copy does, so the avatar
+/// still renders after a restart with no network.
 #[tokio::test]
-async fn oversized_avatar_sources_are_released_from_the_sdk_media_store() {
+async fn an_oversized_avatar_source_is_stored_bounded_and_still_renders_offline() {
     let _cache_guard = crate::renderable_thumbnail::test_cache_lock_async().await;
     let server = MatrixMockServer::new().await;
     server.mock_versions().ok().mount().await;
@@ -1584,21 +1605,47 @@ async fn oversized_avatar_sources_are_released_from_the_sdk_media_store() {
     server
         .mock_authed_media_download()
         .ok_bytes(source)
-        .named("oversized avatar source: released from the store, so fetched again")
-        .expect(2)
+        .named("oversized avatar source fetched once, then served from the bounded store copy")
+        .expect(1)
         .mount()
         .await;
+    let data_dir = tempdir().expect("data tempdir");
     let mxc_uri = "mxc://localhost/oversized-avatar";
-    let session = test_session(&server).await;
 
-    for attempt in ["first", "second"] {
-        let state = super::profile::download_avatar_thumbnail(&session, mxc_uri)
-            .await
-            .unwrap_or_else(|error| panic!("{attempt} oversized avatar fetch failed: {error:?}"));
-        let AvatarThumbnailState::Ready { source_ref, .. } = state else {
-            panic!("{attempt} oversized avatar should be ready");
-        };
-        assert!(source_ref.starts_with("avatar/"));
-        crate::renderable_thumbnail::clear_renderable_thumbnail_cache();
-    }
+    let online = restore_persisted_avatar_session(&server, data_dir.path()).await;
+    let state = super::profile::download_avatar_thumbnail(&online, mxc_uri)
+        .await
+        .expect("oversized avatar fetch");
+    let AvatarThumbnailState::Ready { source_ref, .. } = state else {
+        panic!("oversized avatar should be ready");
+    };
+    assert!(source_ref.starts_with("avatar/"));
+    // What the store kept is the bounded thumbnail, not the 1.4 MiB source.
+    let stored = online
+        .client()
+        .media()
+        .get_cached_media_content(&matrix_sdk::media::MediaRequestParameters {
+            source: matrix_sdk::ruma::events::room::MediaSource::Plain(
+                mxc_uri.try_into().expect("mxc uri"),
+            ),
+            format: matrix_sdk::media::MediaFormat::File,
+        })
+        .await
+        .expect("read the stored avatar copy")
+        .expect("a persistent avatar copy stays in the store");
+    assert!(
+        stored.len() <= super::profile::AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES,
+        "the persistent copy is bounded ({} bytes)",
+        stored.len()
+    );
+    drop(online);
+    crate::renderable_thumbnail::clear_renderable_thumbnail_cache();
+
+    // Restart: the in-memory thumbnail cache is empty and the network is not
+    // expected a second time, so the avatar has to come from the store copy.
+    let offline = restore_persisted_avatar_session(&server, data_dir.path()).await;
+    let state = super::profile::download_avatar_thumbnail(&offline, mxc_uri)
+        .await
+        .expect("the bounded store copy renders offline after a restart");
+    assert!(matches!(state, AvatarThumbnailState::Ready { .. }));
 }
