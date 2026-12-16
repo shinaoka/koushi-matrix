@@ -853,7 +853,7 @@ fn normalize_rooms_hides_spoiler_in_latest_event_preview() {
             .as_ref()
             .and_then(|event| event.preview.clone())
     };
-    assert_eq!(preview(&snapshot).as_deref(), Some("🦀 Winner: [Spoiler]."));
+    assert_eq!(preview(&snapshot).as_deref(), Some("🦀 Winner: █████."));
 
     let latest = snapshot.rooms[0]
         .latest_event

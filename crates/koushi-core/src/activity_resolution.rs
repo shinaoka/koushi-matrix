@@ -190,7 +190,7 @@ mod tests {
         message.formatted_body = Some("Winner: <span data-mx-spoiler>Team Blue</span>.".to_owned());
         assert_eq!(
             activity_row(&message).preview.as_deref(),
-            Some("Winner: [Spoiler].")
+            Some("Winner: █████.")
         );
     }
 

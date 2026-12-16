@@ -3807,6 +3807,14 @@ fn collect_plain_text_from_nodes(
     }
 }
 
+/// What a one-line preview shows in place of a spoiler span (#2515).
+///
+/// Previews are plain strings rendered on several surfaces (Pinned, Threads,
+/// search, Activity, room list), so the mask is a language-neutral fixed-width
+/// block, the text form of the room's black box: it needs no catalog entry and
+/// does not reveal the hidden text's length.
+pub(crate) const SPOILER_PREVIEW_MASK: &str = "\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}";
+
 pub(crate) fn formatted_spoiler_preview(html: &str) -> Option<String> {
     let projection = project_formatted_body(&FormattedBody::html(html))?;
     mask_spoiler_spans(&projection.formatted.plain_text, &projection.spoiler_spans)
@@ -3825,7 +3833,7 @@ fn mask_spoiler_spans(text: &str, spans: &[TimelineSpoilerSpan]) -> Option<Strin
         let conceal = spans.peek().is_some_and(|span| span.start_utf16 <= offset);
         if conceal {
             if !hidden {
-                preview.push_str("[Spoiler]");
+                preview.push_str(SPOILER_PREVIEW_MASK);
             }
         } else {
             preview.push(ch);

@@ -973,7 +973,7 @@ fn search_preview_hides_spoiler() {
     let html = "🦀 Winner: <span data-mx-spoiler>hidden words</span>.";
     assert_eq!(
         super::search_preview_body(Some(body.to_owned()), Some(html)).as_deref(),
-        Some("🦀 Winner: [Spoiler].")
+        Some("🦀 Winner: █████.")
     );
     assert_eq!(
         super::search_preview_body(Some(body.to_owned()), Some("<b>ordinary formatting</b>")),

@@ -762,7 +762,7 @@ fn thread_title_preview_hides_spoiler() {
     ));
     assert_eq!(
         mention_marked_message_preview(&msgtype, body, None),
-        "Winner: [Spoiler]."
+        "Winner: █████."
     );
 }
 
@@ -2414,6 +2414,6 @@ fn activity_preview_hides_spoiler_spans() {
 
     assert_eq!(
         eligible_activity_preview(&item).as_deref(),
-        Some("The best answer came from [Spoiler].")
+        Some("The best answer came from █████.")
     );
 }
