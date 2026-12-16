@@ -46,36 +46,47 @@ pub(super) fn pinned_event_room_ids(
     room_ids
 }
 
+#[derive(serde::Deserialize)]
+struct TimelineEventRelation {
+    content: EventContentRelation,
+}
+
+#[derive(serde::Deserialize)]
+struct EventContentRelation {
+    #[serde(rename = "m.relates_to")]
+    relates_to: Option<ReplacementRelation>,
+}
+
+#[derive(serde::Deserialize)]
+struct ReplacementRelation {
+    rel_type: Option<String>,
+    event_id: Option<String>,
+}
+
 pub(super) fn replaced_event_ids(
     updates: &matrix_sdk_base::sync::RoomUpdates,
 ) -> std::collections::BTreeMap<String, BTreeSet<String>> {
     let mut replaced = std::collections::BTreeMap::new();
     for (room_id, update) in &updates.joined {
         for event in &update.timeline.events {
-            let Ok(json) = serde_json::from_str::<serde_json::Value>(event.raw().json().get())
+            let Ok(parsed) =
+                serde_json::from_str::<TimelineEventRelation>(event.raw().json().get())
             else {
                 continue;
             };
-            let relation = json
-                .get("content")
-                .and_then(|content| content.get("m.relates_to"));
-            if relation
-                .and_then(|relation| relation.get("rel_type"))
-                .and_then(serde_json::Value::as_str)
-                != Some("m.replace")
-            {
+            let Some(relation) = parsed.content.relates_to else {
+                continue;
+            };
+            if relation.rel_type.as_deref() != Some("m.replace") {
                 continue;
             }
-            let Some(target) = relation
-                .and_then(|relation| relation.get("event_id"))
-                .and_then(serde_json::Value::as_str)
-            else {
+            let Some(target) = relation.event_id else {
                 continue;
             };
             replaced
                 .entry(room_id.to_string())
                 .or_insert_with(BTreeSet::new)
-                .insert(target.to_owned());
+                .insert(target);
         }
     }
     replaced
@@ -121,7 +132,10 @@ async fn load_pinned_events(
         };
         let pinned = match room.load_or_fetch_event(&parsed_event_id, None).await {
             Ok(event) => {
-                let edit = latest_cached_edit(&room, &event).await;
+                let edit = match latest_cached_edit(&room, &event).await {
+                    Some(edit) => Some(edit),
+                    None => latest_bundled_edit(&event),
+                };
                 pinned_event_from_raw(
                     event_id.clone(),
                     event.raw().json().get(),
@@ -160,6 +174,25 @@ async fn latest_cached_edit(
         .await
         .ok()?;
     latest_usable_pinned_edit(event, &relations).cloned()
+}
+
+/// A replacement bundled by the homeserver in `unsigned.m.relations.m.replace`.
+///
+/// #2514: a fetched pinned event (or one fetched after a limited-sync gap) is
+/// not in the event cache, so its bundled replacement is the same edit the SDK
+/// timeline applies. It goes through the same validity and usable-body checks.
+fn latest_bundled_edit(
+    target: &matrix_sdk::deserialized_responses::TimelineEvent,
+) -> Option<matrix_sdk::deserialized_responses::TimelineEvent> {
+    use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::ruma::events::AnySyncTimelineEvent;
+    use matrix_sdk::ruma::serde::Raw;
+
+    let raw_unsigned: Raw<serde_json::Value> = target.raw().get_field("unsigned").ok()??;
+    let raw_relations: Raw<serde_json::Value> = raw_unsigned.get_field("m.relations").ok()??;
+    let raw_replace: Raw<AnySyncTimelineEvent> = raw_relations.get_field("m.replace").ok()??;
+    let bundled = TimelineEvent::from_plaintext(raw_replace);
+    latest_usable_pinned_edit(target, std::slice::from_ref(&bundled)).cloned()
 }
 
 /// The replacement a pinned row can display, ranked only among usable edits.
@@ -236,14 +269,18 @@ fn pinned_event_from_raw(
         .map(str::to_owned);
     let is_encrypted =
         raw.get("type").and_then(serde_json::Value::as_str) == Some("m.room.encrypted");
-    let body_preview = edit_raw_json
-        .and_then(replacement_body_from_raw)
-        .or_else(|| {
-            content
-                .get("body")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        });
+    let body_preview = if redacted {
+        None
+    } else {
+        edit_raw_json
+            .and_then(replacement_body_from_raw)
+            .or_else(|| {
+                content
+                    .get("body")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+    };
     PinnedEvent {
         event_id,
         sender,

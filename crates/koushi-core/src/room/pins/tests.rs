@@ -280,6 +280,129 @@ async fn pinned_projection_shows_the_edit_that_arrived_through_sync() {
     );
 }
 
+/// #2514: a pinned event fetched via /event is not in the event cache; the
+/// homeserver bundles the edit in `unsigned.m.relations.m.replace`. The row
+/// must show the edited text the SDK timeline shows.
+#[tokio::test]
+async fn pinned_projection_applies_the_bundled_edit_from_a_fetched_event() {
+    use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::ruma::events::{AnySyncStateEvent, AnySyncTimelineEvent};
+    use matrix_sdk::ruma::serde::Raw;
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use matrix_sdk_test::JoinedRoomBuilder;
+    use wiremock::{
+        Mock, ResponseTemplate,
+        matchers::{method, path_regex},
+    };
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = matrix_sdk::ruma::room_id!("!pinned-fetch-edit:example.invalid");
+    server.sync_joined_room(&client, room_id).await;
+
+    let pinned_state = serde_json::json!({
+        "type": "m.room.pinned_events",
+        "state_key": "",
+        "event_id": "$pins:example.invalid",
+        "sender": "@alice:example.invalid",
+        "origin_server_ts": 1_800_000_050_000u64,
+        "content": {"pinned": ["$pinned:example.invalid"]}
+    });
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_joined_room(
+                JoinedRoomBuilder::new(room_id).add_state_event(
+                    serde_json::from_value::<Raw<AnySyncStateEvent>>(pinned_state)
+                        .expect("raw pinned state"),
+                ),
+            );
+        })
+        .await;
+
+    // The pinned message is absent from the local cache: it is only available
+    // through GET /event, whose response carries the bundled replacement.
+    let fetched = serde_json::json!({
+        "event_id": "$pinned:example.invalid",
+        "sender": "@alice:example.invalid",
+        "origin_server_ts": 1_800_000_000_000u64,
+        "type": "m.room.message",
+        "content": {"msgtype": "m.text", "body": "The meeting is at nine."},
+        "unsigned": {
+            "m.relations": {
+                "m.replace": serde_json::from_str::<serde_json::Value>(&replacement(
+                    "The meeting is at ten.",
+                    1_800_000_100_000,
+                ))
+                .expect("replacement json")
+            }
+        }
+    });
+    let fetched_raw =
+        serde_json::from_value::<Raw<AnySyncTimelineEvent>>(fetched).expect("raw fetched event");
+    server
+        .mock_room_event()
+        .ok(TimelineEvent::from_plaintext(fetched_raw))
+        .mock_once()
+        .mount()
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path_regex(
+            r"^/_matrix/client/v3/rooms/.*/state/m.room.pinned_events/?$",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "pinned": ["$pinned:example.invalid"]
+        })))
+        .mount(&server)
+        .await;
+
+    let session = koushi_sdk::MatrixClientSession::from_client_for_testing(
+        client,
+        koushi_state::SessionInfo {
+            homeserver: server.uri(),
+            user_id: "@alice:example.invalid".to_owned(),
+            device_id: "ALICE".to_owned(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    );
+
+    let pinned = super::load_pinned_events_for_room(&session, room_id.as_str())
+        .await
+        .expect("pinned projection");
+
+    assert_eq!(pinned.len(), 1);
+    assert_eq!(
+        pinned[0].body_preview.as_deref(),
+        Some("The meeting is at ten.")
+    );
+}
+
+/// A redacted pinned event must not show edited text, even when a replacement
+/// is supplied alongside it.
+#[test]
+fn a_redacted_pinned_row_does_not_leak_edited_text() {
+    let redacted = r#"{
+        "event_id":"$pinned:example.invalid",
+        "sender":"@alice:example.invalid",
+        "origin_server_ts":1800000000000,
+        "type":"m.room.message",
+        "content":{"msgtype":"m.text","body":"The meeting is at nine."},
+        "unsigned":{"redacted_because":{
+            "event_id":"$redaction:example.invalid",
+            "sender":"@moderator:example.invalid",
+            "origin_server_ts":1800000002000,
+            "type":"m.room.message",
+            "content":{}
+        }}
+    }"#;
+    let edit = replacement("The meeting is at ten.", 1_800_000_100_000);
+    let event = pinned_event_from_raw("$pinned:example.invalid".to_owned(), redacted, Some(&edit));
+
+    assert!(event.redacted);
+    assert_eq!(event.body_preview, None);
+}
+
 #[test]
 fn pinned_raw_projection_preserves_event_order_metadata_and_thread_relation() {
     let event = pinned_event_from_raw(
