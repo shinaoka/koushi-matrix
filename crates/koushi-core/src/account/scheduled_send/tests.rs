@@ -2014,6 +2014,20 @@ async fn server_cancel_validates_the_current_delay_id() {
         scheduled_id: item.scheduled_id.clone(),
         delay_id: delay_id.into(),
     };
+    let reschedule = |sequence, delay_id: &str| AccountMessage::RescheduleServerDelayedSend {
+        request_id: RequestId {
+            connection_id: RuntimeConnectionId(71),
+            sequence,
+        },
+        origin_session_key: account.clone(),
+        scheduled_id: item.scheduled_id.clone(),
+        room_id: item.room_id.clone(),
+        thread_root_event_id: None,
+        document: "replacement message".into(),
+        delay_id: delay_id.into(),
+        send_at_ms: crate::time::current_epoch_ms().saturating_add(60_000),
+        formatting_options: koushi_state::ComposerFormattingOptions::default(),
+    };
     assert!(handle.send(cancel(2, "delay-stale")).await);
     let failure = next_operation_failure(
         &mut event_rx,
@@ -2077,20 +2091,23 @@ async fn server_cancel_validates_the_current_delay_id() {
         },
         "a duplicate cancel before projection must resolve with InvalidSendState"
     );
-    let AppAction::ScheduledSendCancelled {
-        scheduled_id,
-        delay_id,
-    } = action
-    else {
-        unreachable!("only cancellation actions were selected");
-    };
-    project_action(
-        &snapshot_tx,
-        AppAction::ScheduledSendCancelled {
-            scheduled_id,
-            delay_id,
+    assert!(handle.send(reschedule(5, "delay-target")).await);
+    let duplicate_reschedule_failure = next_operation_failure(
+        &mut event_rx,
+        RequestId {
+            connection_id: RuntimeConnectionId(71),
+            sequence: 5,
         },
+    )
+    .await;
+    assert_eq!(
+        duplicate_reschedule_failure,
+        CoreFailure::TimelineOperationFailed {
+            kind: koushi_protocol::failure::TimelineFailureKind::InvalidSendState,
+        },
+        "the reschedule path must reject the same duplicate handle as the cancel path"
     );
+    project_action(&snapshot_tx, action);
     assert!(
         !snapshot_tx
             .borrow()
@@ -2100,12 +2117,12 @@ async fn server_cancel_validates_the_current_delay_id() {
             .contains_key(&item.scheduled_id),
         "the reducer projection removes the cancelled item"
     );
-    assert!(handle.send(cancel(5, "delay-target")).await);
+    assert!(handle.send(cancel(6, "delay-target")).await);
     let absent_failure = next_operation_failure(
         &mut event_rx,
         RequestId {
             connection_id: RuntimeConnectionId(71),
-            sequence: 5,
+            sequence: 6,
         },
     )
     .await;
@@ -2115,6 +2132,22 @@ async fn server_cancel_validates_the_current_delay_id() {
             kind: koushi_protocol::failure::TimelineFailureKind::InvalidSendState,
         },
         "a cancel for a handle absent from the projection must resolve explicitly"
+    );
+    assert!(handle.send(reschedule(7, "delay-target")).await);
+    let absent_reschedule_failure = next_operation_failure(
+        &mut event_rx,
+        RequestId {
+            connection_id: RuntimeConnectionId(71),
+            sequence: 7,
+        },
+    )
+    .await;
+    assert_eq!(
+        absent_reschedule_failure,
+        CoreFailure::TimelineOperationFailed {
+            kind: koushi_protocol::failure::TimelineFailureKind::InvalidSendState,
+        },
+        "a reschedule for a handle absent from the projection must agree with cancel"
     );
     shutdown_and_ack(&handle).await;
     while let Ok(actions) = action_rx.try_recv() {
