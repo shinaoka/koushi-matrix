@@ -163,7 +163,7 @@ export interface TimelineRowActionHandlers {
   onUnpin: (roomId: string, eventId: string) => void;
   onSaveMessage?: (roomId: string, eventId: string) => void;
   onUnsaveMessage?: (roomId: string, eventId: string) => void;
-  onCastPollVote?: (roomId: string, pollEventId: string, optionIds: string[]) => void;
+  onCastPollVote?: (roomId: string, pollEventId: string, optionId: string) => void;
   onEndPoll?: (roomId: string, pollEventId: string) => void;
   onDownloadMedia: (roomId: string, eventId: string) => void;
   onLoadMessageSource: (roomId: string, eventId: string) => void;
@@ -1218,9 +1218,9 @@ function TimelineItemRowView({
     <PollBubble
       poll={item.poll}
       canWrite={canWrite}
-      onCastVote={(optionIds) => {
+      onCastVote={(optionId) => {
         if (eventId) {
-          onCastPollVote?.(roomId, eventId, optionIds);
+          onCastPollVote?.(roomId, eventId, optionId);
         }
       }}
       onEndPoll={() => {

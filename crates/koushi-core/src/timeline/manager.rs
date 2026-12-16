@@ -2136,6 +2136,22 @@ impl TimelineManagerActor {
                     },
                 );
             }
+            TimelineCommand::TogglePollOption {
+                request_id,
+                key,
+                poll_event_id,
+                option_id,
+            } => {
+                trace_timeline_route("manager_received", "toggle_poll_option", request_id, &key);
+                self.route_mutation(
+                    request_id,
+                    &key,
+                    super::mutation::Mutation::TogglePollOption {
+                        poll_event_id,
+                        option_id,
+                    },
+                );
+            }
             TimelineCommand::EndPoll {
                 request_id,
                 key,
@@ -3294,6 +3310,7 @@ impl TimelineManagerActor {
                             timeline: context.timeline.clone()?,
                             account_work: self.account_work.clone(),
                             sent_event_txns: context.sent_event_txns.clone(),
+                            poll_selections: context.poll_selections.clone(),
                         })
                     }
                     _ => None,

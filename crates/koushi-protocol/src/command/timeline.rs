@@ -406,6 +406,15 @@ pub enum TimelineCommand {
         poll_event_id: String,
         option_ids: Vec<String>,
     },
+    /// #2519: the viewer clicked one poll option. Rust derives the `CastVote`
+    /// payload from its own pending selection (`TimelinePoll::reduce_selection`)
+    /// so the renderer never assembles the option list.
+    TogglePollOption {
+        request_id: RequestId,
+        key: TimelineKey,
+        poll_event_id: String,
+        option_id: String,
+    },
     EndPoll {
         request_id: RequestId,
         key: TimelineKey,
@@ -720,6 +729,13 @@ impl fmt::Debug for TimelineCommand {
                 .field("key", &"TimelineKey(..)")
                 .field("poll_event_id", &"EventId(..)")
                 .field("option_count", &option_ids.len())
+                .finish(),
+            Self::TogglePollOption { request_id, .. } => formatter
+                .debug_struct("TogglePollOption")
+                .field("request_id", request_id)
+                .field("key", &"TimelineKey(..)")
+                .field("poll_event_id", &"EventId(..)")
+                .field("option_id", &"PollOptionId(..)")
                 .finish(),
             Self::EndPoll { request_id, .. } => formatter
                 .debug_struct("EndPoll")

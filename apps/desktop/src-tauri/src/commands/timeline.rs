@@ -616,21 +616,23 @@ pub(super) fn build_start_poll_command(
     }))
 }
 
+/// #2519: the renderer reports the clicked option only; Rust derives the
+/// `CastVote` payload from its pending selection (`TogglePollOption`).
 pub(super) fn build_cast_poll_vote_command(
     request_id: koushi_protocol::RequestId,
     account_key: AccountKey,
     room_id: String,
     poll_event_id: String,
-    option_ids: Vec<String>,
+    option_id: String,
 ) -> Option<CoreCommand> {
-    if room_id.trim().is_empty() || poll_event_id.trim().is_empty() || option_ids.is_empty() {
+    if room_id.trim().is_empty() || poll_event_id.trim().is_empty() || option_id.trim().is_empty() {
         return None;
     }
-    Some(CoreCommand::Timeline(TimelineCommand::CastVote {
+    Some(CoreCommand::Timeline(TimelineCommand::TogglePollOption {
         request_id,
         key: build_timeline_key(account_key, room_id),
         poll_event_id,
-        option_ids,
+        option_id,
     }))
 }
 
@@ -2218,7 +2220,7 @@ pub async fn cast_poll_vote(
     account_tab_id: Option<String>,
     room_id: String,
     poll_event_id: String,
-    option_ids: Vec<String>,
+    option_id: String,
     app: AppHandle,
     state: State<'_, CoreRuntimeState>,
 ) -> Result<FrontendCommandAdmission, String> {
@@ -2228,7 +2230,7 @@ pub async fn cast_poll_vote(
     trace_tauri_timeline_command("submit", "cast_poll_vote", request_id);
     let admission = submit_required_admission(
         state.inner(),
-        build_cast_poll_vote_command(request_id, account_key, room_id, poll_event_id, option_ids),
+        build_cast_poll_vote_command(request_id, account_key, room_id, poll_event_id, option_id),
         "poll target and vote option must not be blank",
     )
     .await?;

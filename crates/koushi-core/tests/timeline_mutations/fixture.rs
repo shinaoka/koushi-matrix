@@ -182,10 +182,11 @@ impl Fixture {
             Default::default(),
         )
         .await;
-        let sent_event_txns = match handle.enqueue_context.as_ref().unwrap() {
-            crate::timeline::outbound_send::TimelineSendEnqueueContext::Matrix(context) => {
-                context.sent_event_txns.clone()
-            }
+        let (sent_event_txns, poll_selections) = match handle.enqueue_context.as_ref().unwrap() {
+            crate::timeline::outbound_send::TimelineSendEnqueueContext::Matrix(context) => (
+                context.sent_event_txns.clone(),
+                context.poll_selections.clone(),
+            ),
             _ => unreachable!(),
         };
         let context = crate::timeline::mutation::MutationContext {
@@ -195,6 +196,7 @@ impl Fixture {
             gate: manager.timeline_actor_generations.clone(),
             account_work: manager.account_work.clone(),
             sent_event_txns,
+            poll_selections,
         };
         let actor = handle.tx.clone();
         let actor_abort = handle

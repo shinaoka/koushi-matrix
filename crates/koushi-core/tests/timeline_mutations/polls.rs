@@ -439,3 +439,158 @@ async fn poll_projection_vote_and_creator_only_end_flow() {
 
     fixture.stop().await;
 }
+
+/// #2519: confirmed own vote `["opt-1"]`, `max_selections = 2`. Clicking
+/// `opt-2` sends `["opt-1", "opt-2"]`; that vote fails. The Rust pending
+/// selection must fall back to the confirmed vote, so clicking `opt-1` next
+/// sends nothing (never-empty) instead of the stale `["opt-2"]`, and a later
+/// click on `opt-3` builds on the confirmed `["opt-1"]`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn toggle_poll_option_failed_vote_restores_confirmed_selection() {
+    const MULTI_POLL_EVENT_ID: &str = "$poll-multi:example.invalid";
+    let mut fixture = Fixture::new(false).await;
+    let client = fixture.context.timeline.room().client();
+    let room_id = fixture.context.timeline.room().room_id().to_owned();
+
+    let poll = raw_sync_event(
+        MULTI_POLL_EVENT_ID,
+        User::Bob.as_str(),
+        "org.matrix.msc3381.poll.start",
+        10_000,
+        json!({
+            "org.matrix.msc3381.poll.start": {
+                "question": { "org.matrix.msc1767.text": "Synthetic multi poll?" },
+                "kind": "org.matrix.msc3381.poll.disclosed",
+                "max_selections": 2,
+                "answers": [
+                    { "id": "opt-1", "org.matrix.msc1767.text": "One" },
+                    { "id": "opt-2", "org.matrix.msc1767.text": "Two" },
+                    { "id": "opt-3", "org.matrix.msc1767.text": "Three" }
+                ]
+            },
+            "org.matrix.msc1767.text": "Synthetic multi poll?"
+        }),
+    );
+    let confirmed_vote = raw_sync_event(
+        "$vote-confirmed:example.invalid",
+        User::Alice.as_str(),
+        "org.matrix.msc3381.poll.response",
+        11_000,
+        json!({
+            "m.relates_to": { "rel_type": "m.reference", "event_id": MULTI_POLL_EVENT_ID },
+            "org.matrix.msc3381.poll.response": { "answers": ["opt-1"] }
+        }),
+    );
+    fixture
+        .server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(&room_id)
+                .add_timeline_event(poll)
+                .add_timeline_event(confirmed_vote),
+        )
+        .await;
+    fixture
+        .wait_for(|event| {
+            matches!(
+                event,
+                CoreEvent::Timeline(TimelineEvent::ItemsUpdated { diffs, .. })
+                    if diffs.iter().any(|diff| match diff {
+                        TimelineDiff::PushBack { item } | TimelineDiff::Insert { item, .. } | TimelineDiff::Set { item, .. } => {
+                            matches!(&item.id, TimelineItemId::Event { event_id } if event_id == MULTI_POLL_EVENT_ID)
+                                && item.poll.as_ref().is_some_and(|p| {
+                                    p.max_selections == 2 && p.own_vote_option_ids == vec!["opt-1"]
+                                })
+                        }
+                        _ => false,
+                    })
+            )
+        })
+        .await;
+
+    // The first vote is rejected by the server; later votes succeed.
+    Mock::given(method("PUT"))
+        .and(path_regex(
+            r"/_matrix/client/v3/rooms/.+/send/org\.matrix\.msc3381\.poll\.response/",
+        ))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "errcode": "M_FORBIDDEN",
+            "error": "synthetic rejection"
+        })))
+        .up_to_n_times(1)
+        .mount(fixture.server.server())
+        .await;
+    Mock::given(method("PUT"))
+        .and(path_regex(
+            r"/_matrix/client/v3/rooms/.+/send/org\.matrix\.msc3381\.poll\.response/",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "event_id": "$vote-after-failure:example.invalid"
+        })))
+        .mount(fixture.server.server())
+        .await;
+
+    let key = fixture.key.clone();
+    let toggle = |request: u64, option_id: &str| TimelineCommand::TogglePollOption {
+        request_id: fake_rid(request),
+        key: key.clone(),
+        poll_event_id: MULTI_POLL_EVENT_ID.to_owned(),
+        option_id: option_id.to_owned(),
+    };
+
+    // Click opt-2: Rust sends ["opt-1", "opt-2"], which fails.
+    fixture.command(toggle(901, "opt-2")).await;
+    fixture
+        .wait_for(|event| {
+            matches!(
+                event,
+                CoreEvent::OperationFailed {
+                    request_id,
+                    failure: CoreFailure::TimelineOperationFailed { .. }
+                } if *request_id == fake_rid(901)
+            )
+        })
+        .await;
+
+    // Click opt-1: the pending ["opt-1", "opt-2"] was dropped, so this would
+    // empty the confirmed ["opt-1"]; nothing is sent.
+    fixture.command(toggle(902, "opt-1")).await;
+    // Click opt-3: builds on the confirmed ["opt-1"].
+    fixture.command(toggle(903, "opt-3")).await;
+    fixture
+        .wait_for(|event| {
+            matches!(
+                event,
+                CoreEvent::Timeline(TimelineEvent::PollVoteCast { request_id, .. })
+                    if *request_id == fake_rid(903)
+            )
+        })
+        .await;
+
+    let sent: Vec<serde_json::Value> = fixture
+        .server
+        .server()
+        .received_requests()
+        .await
+        .expect("request recording is enabled")
+        .into_iter()
+        .filter(|request| {
+            request
+                .url
+                .path()
+                .contains("/send/org.matrix.msc3381.poll.response/")
+        })
+        .map(|request| {
+            serde_json::from_slice::<serde_json::Value>(&request.body)
+                .expect("poll response body is JSON")["org.matrix.msc3381.poll.response"]["answers"]
+                .clone()
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        vec![json!(["opt-1", "opt-2"]), json!(["opt-1", "opt-3"])],
+        "a failed vote must not leave a stale pending selection behind"
+    );
+
+    fixture.stop().await;
+}

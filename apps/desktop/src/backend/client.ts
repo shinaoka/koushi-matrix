@@ -1150,12 +1150,12 @@ export class TauriDesktopApi implements DesktopApi {
   async castPollVote(
     roomId: string,
     pollEventId: string,
-    optionIds: string[]
+    optionId: string
   ): Promise<CommandAdmission> {
     return this.invokeCommand<CommandAdmission>("cast_poll_vote", {
       roomId,
       pollEventId,
-      optionIds
+      optionId
     });
   }
 

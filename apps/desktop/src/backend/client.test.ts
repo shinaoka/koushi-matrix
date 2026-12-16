@@ -745,7 +745,7 @@ describe("TauriDesktopApi", () => {
       "undisclosed",
       1
     );
-    await api.castPollVote("!room:example.invalid", "$poll:example.invalid", ["opt-1"]);
+    await api.castPollVote("!room:example.invalid", "$poll:example.invalid", "opt-1");
     await api.endPoll("!room:example.invalid", "$poll:example.invalid");
 
     expect(invoke).toHaveBeenCalledWith("start_poll", {
@@ -758,7 +758,7 @@ describe("TauriDesktopApi", () => {
     expect(invoke).toHaveBeenCalledWith("cast_poll_vote", {
       roomId: "!room:example.invalid",
       pollEventId: "$poll:example.invalid",
-      optionIds: ["opt-1"]
+      optionId: "opt-1"
     });
     expect(invoke).toHaveBeenCalledWith("end_poll", {
       roomId: "!room:example.invalid",

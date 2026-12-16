@@ -1267,6 +1267,7 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
                 },
             ],
             own_vote_option_ids: vec!["opt-a".to_owned()],
+            pending_option_ids: None,
             total_votes: Some(3),
             results_visible: true,
             is_ended: false,

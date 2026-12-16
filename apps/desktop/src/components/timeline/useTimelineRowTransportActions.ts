@@ -96,8 +96,10 @@ export function useTimelineRowTransportActions(
     [transport]
   );
   const onCastPollVote = useCallback(
-    (targetRoomId: string, pollEventId: string, optionIds: string[]) => {
-      void transport.castPollVote?.(targetRoomId, pollEventId, optionIds)?.catch(() => undefined);
+    (targetRoomId: string, pollEventId: string, optionId: string) => {
+      // Rust applies `VoteFailed` to its pending selection when the vote fails,
+      // so the renderer has no selection state to roll back here (#2519).
+      void transport.castPollVote?.(targetRoomId, pollEventId, optionId)?.catch(() => undefined);
     },
     [transport]
   );
