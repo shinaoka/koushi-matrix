@@ -172,11 +172,27 @@ pub(crate) fn latest_valid_edit<'a>(
     target: &TimelineEvent,
     relations: &'a [TimelineEvent],
 ) -> Option<&'a TimelineEvent> {
+    latest_valid_edit_matching(target, relations, |_| true)
+}
+
+/// [`latest_valid_edit`] restricted to replacements `usable` accepts.
+///
+/// A caller that can only display part of a replacement's content passes its
+/// own predicate so an unusable newer edit cannot hide an older usable one;
+/// ranking happens after filtering.
+pub(crate) fn latest_valid_edit_matching<'a>(
+    target: &TimelineEvent,
+    relations: &'a [TimelineEvent],
+    usable: impl Fn(&TimelineEvent) -> bool,
+) -> Option<&'a TimelineEvent> {
     // Same ordering as the SDK's own replacement picker: newer timestamp wins,
     // and the event id breaks a tie so two edits in the same millisecond are
     // still decided deterministically.
     let mut latest: Option<((u64, String), &'a TimelineEvent)> = None;
     for relation in relations {
+        if !usable(relation) {
+            continue;
+        }
         if matrix_sdk::check_validity_of_replacement_events(
             target.raw(),
             target.encryption_info().map(|info| info.as_ref()),

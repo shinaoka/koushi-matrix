@@ -308,3 +308,49 @@ fn pinned_raw_projection_preserves_event_order_metadata_and_thread_relation() {
     );
     assert_eq!(event.state, PinnedEventState::Ready);
 }
+
+/// #2514 review: a newer replacement whose text the row cannot use must not
+/// hide an older usable one. The selector filters before it ranks; when no
+/// replacement is usable, the row keeps the original text.
+#[test]
+fn an_older_usable_edit_beats_a_newer_unusable_one() {
+    use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::ruma::events::AnySyncTimelineEvent;
+    use matrix_sdk::ruma::serde::Raw;
+
+    let timeline_event = |raw: &str| {
+        let raw = serde_json::from_str::<Raw<AnySyncTimelineEvent>>(raw).expect("raw event");
+        TimelineEvent::from_plaintext(raw)
+    };
+
+    let target = timeline_event(PINNED_EVENT);
+    let usable = timeline_event(&replacement("The meeting is at ten.", 1_800_000_100_000));
+    let mut newer_unusable = serde_json::from_str::<serde_json::Value>(&replacement(
+        "The meeting is at eleven.",
+        1_800_000_300_000,
+    ))
+    .expect("replacement json");
+    newer_unusable["content"]
+        .as_object_mut()
+        .unwrap()
+        .remove("m.new_content");
+    let newer_unusable = timeline_event(&newer_unusable.to_string());
+
+    let relations = [newer_unusable.clone(), usable];
+    let selected = super::latest_usable_pinned_edit(&target, &relations)
+        .expect("the older usable edit is still selected");
+    assert_eq!(
+        super::replacement_body_from_raw(selected.raw().json().get()).as_deref(),
+        Some("The meeting is at ten.")
+    );
+
+    let only_unusable = [newer_unusable];
+    let none = super::latest_usable_pinned_edit(&target, &only_unusable);
+    assert!(none.is_none(), "no usable replacement means no edit");
+    let row = pinned_event_from_raw("$pinned:example.invalid".to_owned(), PINNED_EVENT, None);
+    assert_eq!(
+        row.body_preview.as_deref(),
+        Some("The meeting is at nine."),
+        "the original text survives when no replacement is usable"
+    );
+}

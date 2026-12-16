@@ -159,7 +159,32 @@ async fn latest_cached_edit(
         )
         .await
         .ok()?;
-    crate::timeline::latest_valid_edit(event, &relations).cloned()
+    latest_usable_pinned_edit(event, &relations).cloned()
+}
+
+/// The replacement a pinned row can display, ranked only among usable edits.
+fn latest_usable_pinned_edit<'a>(
+    target: &matrix_sdk::deserialized_responses::TimelineEvent,
+    relations: &'a [matrix_sdk::deserialized_responses::TimelineEvent],
+) -> Option<&'a matrix_sdk::deserialized_responses::TimelineEvent> {
+    crate::timeline::latest_valid_edit_matching(target, relations, |relation| {
+        replacement_body_from_raw(relation.raw().json().get()).is_some()
+    })
+}
+
+/// The text a pinned row can display from a replacement, if it carries one.
+///
+/// The SDK validator accepts a plaintext replacement without `m.new_content`
+/// (or with a non-string body), which would make the row fall back to the
+/// original text. The pinned selector filters on this before ranking.
+fn replacement_body_from_raw(edit_raw_json: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(edit_raw_json)
+        .ok()?
+        .get("content")?
+        .get("m.new_content")?
+        .get("body")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 fn pinned_event_unavailable(event_id: String) -> PinnedEvent {
@@ -212,14 +237,7 @@ fn pinned_event_from_raw(
     let is_encrypted =
         raw.get("type").and_then(serde_json::Value::as_str) == Some("m.room.encrypted");
     let body_preview = edit_raw_json
-        .and_then(|edit_raw_json| serde_json::from_str::<serde_json::Value>(edit_raw_json).ok())
-        .and_then(|edit| {
-            edit.get("content")?
-                .get("m.new_content")?
-                .get("body")?
-                .as_str()
-                .map(str::to_owned)
-        })
+        .and_then(replacement_body_from_raw)
         .or_else(|| {
             content
                 .get("body")
