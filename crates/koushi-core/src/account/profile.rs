@@ -360,8 +360,8 @@ pub(super) async fn download_avatar_thumbnail(
     };
     // Kept only when the store copy has to be replaced by it (an oversized
     // source); the common case moves `content` without a copy.
-    let bounded_copy = avatar_source_exceeds_store_persist_cap(source_byte_count)
-        .then(|| content.bytes.clone());
+    let bounded_copy =
+        avatar_source_exceeds_store_persist_cap(source_byte_count).then(|| content.bytes.clone());
     let stored = match store_renderable_thumbnail_variant_for_account(
         RenderableThumbnailKind::Avatar,
         session.info.user_id.as_str(),
@@ -378,8 +378,13 @@ pub(super) async fn download_avatar_thumbnail(
     // #2509: what stays in the never-evicted encrypted store is the bounded
     // thumbnail, not an unbounded original the homeserver happened to serve.
     if let Some(bounded) = bounded_copy {
-        persist_bounded_oversized_avatar_source(session, &source_request, source_byte_count, bounded)
-            .await;
+        persist_bounded_oversized_avatar_source(
+            session,
+            &source_request,
+            source_byte_count,
+            bounded,
+        )
+        .await;
     }
     // Only a stored avatar counts as a resolution; a rejected store is a
     // failure and is counted by the caller.

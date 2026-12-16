@@ -888,7 +888,10 @@ fn reply_quote_pins_are_released_with_the_rows_that_quote_them() {
         file.set_len(64 * 1024).expect("length");
         file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
             .expect("age");
-        pins.hold(&format!("$quoted-{index}:test"), MediaCachePin::acquire(&preview));
+        pins.hold(
+            &format!("$quoted-{index}:test"),
+            MediaCachePin::acquire(&preview),
+        );
         previews.push(preview);
     }
 
@@ -910,9 +913,18 @@ fn reply_quote_pins_are_released_with_the_rows_that_quote_them() {
     let unrelated = timeline_item("$other:test", Some("hi"), "@a:test", false);
 
     pins.retain_quoted_by(&[by_relation.clone(), by_quote, unrelated.clone()]);
-    assert!(pins.is_holding("$quoted-0:test"), "quoted by a reply relation");
-    assert!(pins.is_holding("$quoted-1:test"), "quoted by a projected quote");
-    assert!(!pins.is_holding("$quoted-2:test"), "no resident row quotes it");
+    assert!(
+        pins.is_holding("$quoted-0:test"),
+        "quoted by a reply relation"
+    );
+    assert!(
+        pins.is_holding("$quoted-1:test"),
+        "quoted by a projected quote"
+    );
+    assert!(
+        !pins.is_holding("$quoted-2:test"),
+        "no resident row quotes it"
+    );
     evict_managed_media_download_cache(&root, 0, None).expect("eviction");
     assert!(previews[0].exists() && previews[1].exists());
     assert!(!previews[2].exists(), "a released preview is evictable");

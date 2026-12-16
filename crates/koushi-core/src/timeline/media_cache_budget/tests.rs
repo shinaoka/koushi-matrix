@@ -479,7 +479,10 @@ fn concurrent_publications_over_budget_only_evict_aged_entries() {
     let filler_left = std::fs::read_dir(root.join("room-filler"))
         .expect("filler room")
         .count();
-    assert!(filler_left < 8, "aged filler was evicted ({filler_left} of 8 left)");
+    assert!(
+        filler_left < 8,
+        "aged filler was evicted ({filler_left} of 8 left)"
+    );
 }
 
 /// Headless byte-budget evidence for the #2509 report: peak cache bytes before
@@ -627,7 +630,10 @@ async fn staging_never_truncates_a_leftover_file_with_a_reused_name() {
         FIRST + 9,
         "every leftover name was tried and skipped before a free one"
     );
-    assert_eq!(staged.staging_path(), staging_path_for(&path, pid, FIRST + 8));
+    assert_eq!(
+        staged.staging_path(),
+        staging_path_for(&path, pid, FIRST + 8)
+    );
     staged.publish().await.expect("publish");
 
     assert_eq!(std::fs::read(&path).expect("entry"), b"attachment");
@@ -657,13 +663,13 @@ async fn a_failed_commit_rename_leaves_neither_an_entry_nor_a_staging_file() {
         .expect("stage");
     let staging = staged.staging_path().to_path_buf();
     assert!(staging.exists(), "staging succeeded");
-    staged
-        .publish()
-        .await
-        .expect_err("the commit rename fails");
+    staged.publish().await.expect_err("the commit rename fails");
     drop(staged);
 
-    assert!(!staging.exists(), "the failed commit removed its staging file");
+    assert!(
+        !staging.exists(),
+        "the failed commit removed its staging file"
+    );
     assert!(staging_files(&root).is_empty());
     assert!(path.is_dir(), "the destination was never replaced");
 
@@ -778,7 +784,11 @@ async fn releasing_the_last_pin_converges_a_cache_held_over_budget() {
     let root = cache_dir(data_dir.path());
     let pinned = root.join("room-a").join("pinned.bin");
     let young = root.join("room-a").join("young.bin");
-    sparse_file(&pinned, 8 * MIB, SystemTime::now() - Duration::from_secs(7200));
+    sparse_file(
+        &pinned,
+        8 * MIB,
+        SystemTime::now() - Duration::from_secs(7200),
+    );
     sparse_file(&young, MIB, SystemTime::now());
     let policy = small_policy(4 * MIB, Duration::from_secs(3600));
 
@@ -811,7 +821,11 @@ fn a_consumer_lease_keeps_an_aged_entry_until_released() {
     let data_dir = tempfile::tempdir().expect("data dir");
     let root = cache_dir(data_dir.path());
     let saved = root.join("room-a").join("saved.bin");
-    sparse_file(&saved, 8 * MIB, SystemTime::now() - Duration::from_secs(7200));
+    sparse_file(
+        &saved,
+        8 * MIB,
+        SystemTime::now() - Duration::from_secs(7200),
+    );
     let policy = small_policy(4 * MIB, Duration::from_secs(3600));
 
     let lease = super::acquire_media_cache_lease_for_path(&saved, std::time::Instant::now())
@@ -820,7 +834,10 @@ fn a_consumer_lease_keeps_an_aged_entry_until_released() {
     assert!(saved.exists(), "a leased entry is not evicted");
 
     assert!(super::release_media_cache_lease(lease));
-    assert!(!super::release_media_cache_lease(lease), "release is idempotent");
+    assert!(
+        !super::release_media_cache_lease(lease),
+        "release is idempotent"
+    );
     enforce_budget(&root, None, policy).expect("pass");
     assert!(!saved.exists(), "the released entry is evictable again");
 
@@ -840,8 +857,7 @@ fn an_unreleased_lease_expires_after_its_age_cap() {
     sparse_file(&saved, MIB, aged(600));
     let start = std::time::Instant::now();
 
-    let lease =
-        super::acquire_media_cache_lease_for_path(&saved, start).expect("lease an entry");
+    let lease = super::acquire_media_cache_lease_for_path(&saved, start).expect("lease an entry");
     super::sweep_expired_leases_at(start + super::MEDIA_CACHE_LEASE_MAX_AGE / 2);
     assert!(super::lease_is_held(lease));
     super::sweep_expired_leases_at(start + super::MEDIA_CACHE_LEASE_MAX_AGE);
@@ -855,8 +871,16 @@ fn the_pass_reports_when_the_residency_window_next_frees_an_entry() {
     let data_dir = tempfile::tempdir().expect("data dir");
     let root = cache_dir(data_dir.path());
     let now = SystemTime::now();
-    sparse_file(&root.join("room-a").join("a.bin"), 4 * MIB, now - Duration::from_secs(100));
-    sparse_file(&root.join("room-a").join("b.bin"), 4 * MIB, now - Duration::from_secs(250));
+    sparse_file(
+        &root.join("room-a").join("a.bin"),
+        4 * MIB,
+        now - Duration::from_secs(100),
+    );
+    sparse_file(
+        &root.join("room-a").join("b.bin"),
+        4 * MIB,
+        now - Duration::from_secs(250),
+    );
 
     let report = super::evict_managed_media_download_cache_at(
         &root,

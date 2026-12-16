@@ -248,7 +248,9 @@ fn take_expired_leases(
 ) -> Vec<Lease> {
     let expired: Vec<u64> = leases
         .iter()
-        .filter(|(_, lease)| now.saturating_duration_since(lease.acquired) >= MEDIA_CACHE_LEASE_MAX_AGE)
+        .filter(|(_, lease)| {
+            now.saturating_duration_since(lease.acquired) >= MEDIA_CACHE_LEASE_MAX_AGE
+        })
         .map(|(id, _)| *id)
         .collect();
     expired
@@ -520,10 +522,7 @@ pub(super) fn enforce_budget(
                         "over_budget",
                         u64::from(over_budget),
                     ))
-                    .field(DiagnosticField::count(
-                        "budget_bytes",
-                        policy.budget_bytes,
-                    ))
+                    .field(DiagnosticField::count("budget_bytes", policy.budget_bytes))
                     .field(DiagnosticField::count(
                         "entries_protected",
                         report.entries_protected as u64,
@@ -586,7 +585,6 @@ fn record_budget_state(
         schedule_pass_if_over_budget(root.to_path_buf(), expiry + Duration::from_millis(50));
     }
 }
-
 
 /// The staging file one write attempt owns.
 ///
@@ -811,13 +809,13 @@ fn evict_managed_media_download_cache_at(
     }
 
     let residency_left = |entry: &CacheEntry| {
-        min_residency.checked_sub(now.duration_since(entry.modified).unwrap_or_default())
+        min_residency
+            .checked_sub(now.duration_since(entry.modified).unwrap_or_default())
             .filter(|left| !left.is_zero())
     };
     report.next_residency_expiry = entries.iter().filter_map(residency_left).min();
-    let protected = |entry: &CacheEntry| {
-        keep == Some(entry.path.as_path()) || residency_left(entry).is_some()
-    };
+    let protected =
+        |entry: &CacheEntry| keep == Some(entry.path.as_path()) || residency_left(entry).is_some();
     let mut candidates: Vec<&CacheEntry> =
         entries.iter().filter(|entry| !protected(entry)).collect();
     report.entries_protected = entries.len() - candidates.len();

@@ -118,10 +118,11 @@ fn quoted_event_ids(resident_items: &[TimelineItem]) -> HashSet<&str> {
     resident_items
         .iter()
         .flat_map(|item| {
-            item.in_reply_to_event_id
-                .as_deref()
-                .into_iter()
-                .chain(item.reply_quote.as_ref().map(|quote| quote.event_id.as_str()))
+            item.in_reply_to_event_id.as_deref().into_iter().chain(
+                item.reply_quote
+                    .as_ref()
+                    .map(|quote| quote.event_id.as_str()),
+            )
         })
         .collect()
 }
