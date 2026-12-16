@@ -148,6 +148,15 @@ export interface LinkMediaPort {
    * Rejects with `MediaPlayerTooLargeError` above the backend's cap.
    */
   readDownloadedMediaBytes(sourceRef: string, accountTabId?: string): Promise<Uint8Array>;
+  /**
+   * #2509: keep a downloaded file in Core's byte-budgeted cache while a
+   * consumer that outlives its timeline row reads it (the media viewer's
+   * player issues range requests for as long as it is open). Resolves to a
+   * lease id, or `null` when there is nothing to hold.
+   */
+  holdDownloadedMedia(sourceRef: string, accountTabId?: string): Promise<number | null>;
+  /** #2509: release a lease from `holdDownloadedMedia`. */
+  releaseDownloadedMedia(leaseId: number): Promise<void>;
 }
 
 /** One quotable rendered block extracted by Core from a Markdown document (#2097). */

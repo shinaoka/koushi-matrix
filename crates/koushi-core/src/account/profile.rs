@@ -10,6 +10,7 @@ use koushi_state::{
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
 use matrix_sdk::ruma::events::room::MediaSource as SdkMediaSource;
 use matrix_sdk::ruma::{MxcUri, OwnedMxcUri};
+use matrix_sdk_base::media::store::IgnoreMediaRetentionPolicy;
 use tokio::sync::Semaphore;
 
 use crate::renderable_thumbnail::{
@@ -30,6 +31,23 @@ use super::actor::{AccountActor, AccountMessage};
 pub(super) const AVATAR_DOWNLOAD_CONCURRENCY: usize = 6;
 pub(super) const AVATAR_DOWNLOAD_QUEUE_CAPACITY: usize = 256;
 const AVATAR_DOWNLOAD_MAX_ATTEMPTS: usize = 2;
+
+/// Largest fetched avatar source that may stay in the keyed SDK media store
+/// (#2509).
+///
+/// The store is what makes an avatar render offline and after a restart, and it
+/// retains the bytes the homeserver served — not the `120 px` WebP this module
+/// keeps in the byte-budgeted [`RenderableThumbnailCache`]. A server that
+/// serves an unfitted original on the `File` fallback (or a thumbnail far larger
+/// than an avatar slot) would otherwise pin that original in encrypted SQLite
+/// for the lifetime of the account. Oversized sources are still decoded and
+/// retained as a bounded thumbnail; the store copy is then replaced by it.
+pub(super) const AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES: usize = 1024 * 1024;
+
+/// Whether a fetched avatar source is too large to keep in the SDK media store.
+pub(super) fn avatar_source_exceeds_store_persist_cap(byte_count: usize) -> bool {
+    byte_count > AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum AvatarAdmission {
@@ -180,7 +198,120 @@ fn avatar_thumbnail_for_request(
     }
 }
 
-async fn download_avatar_thumbnail(
+/// Replace the SDK media store copy of an oversized avatar source with the
+/// bounded thumbnail (#2509).
+///
+/// The store is the only persistent copy an avatar has, so dropping it would
+/// regress offline rendering after a restart or after the in-memory thumbnail
+/// cache is evicted. Instead the stored bytes are overwritten with the `120 px`
+/// WebP this module already retains: the avatar still renders offline, and what
+/// stays in encrypted SQLite is bounded by [`AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES`]
+/// rather than by whatever original the homeserver served.
+///
+/// A store failure is not a download failure: the avatar is already in hand and
+/// retained as a bounded thumbnail, so the replacement is best-effort.
+async fn persist_bounded_oversized_avatar_source(
+    session: &MatrixClientSession,
+    request: &MediaRequestParameters,
+    byte_count: usize,
+    bounded: Vec<u8>,
+) {
+    let bounded_len = bounded.len();
+    // A bounded copy that itself exceeds the cap (it cannot: the avatar entry
+    // cap is far below it) is removed rather than written.
+    if avatar_source_exceeds_store_persist_cap(bounded_len) {
+        remove_rejected_avatar_source(session, request, byte_count).await;
+        return;
+    }
+    // `Yes` because the retention policy would otherwise make the store skip a
+    // write it considers already cached, leaving the oversized row in place.
+    let client = session.client();
+    let replaced = async {
+        let store = client.media_store().lock().await.ok()?;
+        store
+            .add_media_content(request, bounded, IgnoreMediaRetentionPolicy::Yes)
+            .await
+            .ok()
+    }
+    .await
+    .is_some();
+    koushi_diagnostics::record(
+        koushi_diagnostics::DiagnosticEvent::new(
+            koushi_diagnostics::DiagnosticLevel::Info,
+            "core.avatar_media_store",
+            if replaced {
+                "oversize_replaced_with_bounded_copy"
+            } else {
+                "oversize_replace_failed"
+            },
+        )
+        .field(koushi_diagnostics::DiagnosticField::count(
+            "byte_count",
+            byte_count as u64,
+        ))
+        .field(koushi_diagnostics::DiagnosticField::count(
+            "bounded_bytes",
+            bounded_len as u64,
+        ))
+        .field(koushi_diagnostics::DiagnosticField::count(
+            "max_bytes",
+            AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES as u64,
+        )),
+    );
+}
+
+/// Persist an accepted avatar source within the cap, as `get_media_content`'s
+/// own cache write would have (best-effort: the avatar is already in hand).
+async fn write_avatar_store_copy(
+    session: &MatrixClientSession,
+    request: &MediaRequestParameters,
+    bytes: Vec<u8>,
+) {
+    let client = session.client();
+    if let Ok(store) = client.media_store().lock().await {
+        let _ = store
+            .add_media_content(request, bytes, IgnoreMediaRetentionPolicy::No)
+            .await;
+    }
+}
+
+/// Delete the keyed SDK store row of an avatar source this module rejected
+/// (#2509 review round 2).
+///
+/// Fetches no longer write the store before preparation, so this only removes
+/// a row a store hit came from (written before that ordering, by an older
+/// build): without it an undecodable or over-cap row would be served from the
+/// store on every retry. Best-effort: a store failure is reported, not
+/// propagated, because the avatar fetch has already failed.
+async fn remove_rejected_avatar_source(
+    session: &MatrixClientSession,
+    request: &MediaRequestParameters,
+    byte_count: usize,
+) {
+    let removed = session
+        .client()
+        .media()
+        .remove_media_content(request)
+        .await
+        .is_ok();
+    koushi_diagnostics::record(
+        koushi_diagnostics::DiagnosticEvent::new(
+            koushi_diagnostics::DiagnosticLevel::Info,
+            "core.avatar_media_store",
+            if removed {
+                "rejected_source_removed"
+            } else {
+                "rejected_source_remove_failed"
+            },
+        )
+        .field(koushi_diagnostics::DiagnosticField::count(
+            "byte_count",
+            byte_count as u64,
+        )),
+    );
+}
+
+pub(super) async fn download_avatar_thumbnail(
     session: &MatrixClientSession,
     mxc_uri: &str,
 ) -> Result<AvatarThumbnailState, AvatarThumbnailFailureKind> {
@@ -189,20 +320,26 @@ async fn download_avatar_thumbnail(
         return Err(AvatarThumbnailFailureKind::Unsupported);
     }
     let uri: OwnedMxcUri = mxc.to_owned();
+    // #2509 review round 2: the keyed store is read first (offline/restart), but
+    // a network fetch does *not* write it (`use_cache = false`). The store is
+    // written only after this module accepted the source, with bytes it chose,
+    // so a source that fails preparation — or a fetch cancelled before the
+    // write — never leaves an unbounded or rejected row behind.
     let fetch = |format: MediaFormat| {
         let uri = uri.clone();
         async move {
-            session
-                .client()
-                .media()
-                .get_media_content(
-                    &MediaRequestParameters {
-                        source: SdkMediaSource::Plain(uri),
-                        format,
-                    },
-                    true,
-                )
+            let request = MediaRequestParameters {
+                source: SdkMediaSource::Plain(uri),
+                format,
+            };
+            let media = session.client().media();
+            if let Ok(Some(bytes)) = media.get_cached_media_content(&request).await {
+                return Ok((bytes, true));
+            }
+            media
+                .get_media_content(&request, false)
                 .await
+                .map(|bytes| (bytes, false))
                 .map_err(|_| AvatarThumbnailFailureKind::Network)
         }
     };
@@ -212,31 +349,72 @@ async fn download_avatar_thumbnail(
     // original, and that original is resized before it is retained.
     let avatar_long_edge = matrix_sdk::ruma::UInt::try_from(u64::from(AVATAR_THUMBNAIL_LONG_EDGE))
         .expect("the avatar long edge fits a UInt");
-    let (source_bytes, resolution) = match fetch(MediaFormat::Thumbnail(
-        MediaThumbnailSettings::new(avatar_long_edge, avatar_long_edge),
-    ))
-    .await
-    {
-        Ok(bytes) => (bytes, AvatarResolution::ServerThumbnail),
-        Err(_) => {
-            let bytes = fetch(MediaFormat::File).await?;
-            (bytes, AvatarResolution::LocalResize)
-        }
-    };
-
+    let thumbnail_format = MediaFormat::Thumbnail(MediaThumbnailSettings::new(
+        avatar_long_edge,
+        avatar_long_edge,
+    ));
+    let ((source_bytes, from_store), resolution, source_format) =
+        match fetch(thumbnail_format.clone()).await {
+            Ok(fetched) => (fetched, AvatarResolution::ServerThumbnail, thumbnail_format),
+            Err(_) => {
+                let fetched = fetch(MediaFormat::File).await?;
+                (fetched, AvatarResolution::LocalResize, MediaFormat::File)
+            }
+        };
+    let source_byte_count = source_bytes.len();
+    let oversized = avatar_source_exceeds_store_persist_cap(source_byte_count);
     let policy = koushi_media::ImagePreparationPolicy {
         target_long_edge: AVATAR_THUMBNAIL_LONG_EDGE,
         quality_percent: 82,
     };
-    let (content, resolution) = prepare_avatar_content(source_bytes, resolution, &policy)?;
-    let stored = store_renderable_thumbnail_variant_for_account(
+    let source_request = MediaRequestParameters {
+        source: SdkMediaSource::Plain(uri.clone()),
+        format: source_format,
+    };
+    // A fetched source within the cap is what the store keeps (it is at most
+    // 1 MiB, so the copy is bounded); an oversized one is replaced by the
+    // bounded thumbnail below. A store hit is already persisted.
+    let original_copy = (!from_store && !oversized).then(|| source_bytes.clone());
+    let (content, resolution) = match prepare_avatar_content(source_bytes, resolution, &policy) {
+        Ok(prepared) => prepared,
+        Err(failure) => {
+            // Only a row written before this ordering existed can be here.
+            if from_store {
+                remove_rejected_avatar_source(session, &source_request, source_byte_count).await;
+            }
+            return Err(failure);
+        }
+    };
+    let bounded_copy = oversized.then(|| content.bytes.clone());
+    let stored = match store_renderable_thumbnail_variant_for_account(
         RenderableThumbnailKind::Avatar,
         session.info.user_id.as_str(),
         mxc_uri,
         AVATAR_THUMBNAIL_IDENTITY,
         content,
-    )
-    .map_err(|_| AvatarThumbnailFailureKind::Unsupported)?;
+    ) {
+        Ok(stored) => stored,
+        Err(_) => {
+            if from_store {
+                remove_rejected_avatar_source(session, &source_request, source_byte_count).await;
+            }
+            return Err(AvatarThumbnailFailureKind::Unsupported);
+        }
+    };
+    // Accepted: persist what the never-evicted encrypted store may keep — the
+    // source itself when it fits the cap, else the bounded thumbnail (also
+    // replacing an oversized row a store hit came from).
+    if let Some(original) = original_copy {
+        write_avatar_store_copy(session, &source_request, original).await;
+    } else if let Some(bounded) = bounded_copy {
+        persist_bounded_oversized_avatar_source(
+            session,
+            &source_request,
+            source_byte_count,
+            bounded,
+        )
+        .await;
+    }
     // Only a stored avatar counts as a resolution; a rejected store is a
     // failure and is counted by the caller.
     koushi_diagnostics::increment_counter(resolution.counter());

@@ -111,3 +111,16 @@ export async function readDownloadedMediaBytes(
 ): Promise<Uint8Array> {
   return activePort().readDownloadedMediaBytes(sourceRef, accountTabId);
 }
+
+/** #2509: hold a downloaded file in Core's cache; see `LinkMediaPort`. */
+export async function holdDownloadedMedia(
+  sourceRef: string,
+  accountTabId?: string
+): Promise<number | null> {
+  return activePort().holdDownloadedMedia(sourceRef, accountTabId);
+}
+
+/** #2509: release a hold from `holdDownloadedMedia`. */
+export async function releaseDownloadedMedia(leaseId: number): Promise<void> {
+  await activePort().releaseDownloadedMedia(leaseId);
+}

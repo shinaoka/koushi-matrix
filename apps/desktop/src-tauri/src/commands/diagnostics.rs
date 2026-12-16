@@ -1034,6 +1034,7 @@ pub(crate) fn spawn_qa_control_pipe_reader(app: AppHandle, pipe_path: PathBuf) {
                         let timeline = state.runtime.timeline_residency_diagnostics().await;
                         let thumbs =
                             koushi_core::renderable_thumbnail::renderable_thumbnail_cache_stats();
+                        let media_cache = koushi_core::timeline::media_download_cache_stats();
                         let first_retention = retention.iter().find_map(|(_, row)| row.as_ref());
                         let first_timeline = timeline.iter().find_map(|(_, row)| row.as_ref());
                         let snapshot = state.connection.lock().await.snapshot();
@@ -1071,6 +1072,11 @@ pub(crate) fn spawn_qa_control_pipe_reader(app: AppHandle, pipe_path: PathBuf) {
                             "thumbnail_entry_count": thumbs.entry_count,
                             "thumbnail_retained_bytes": thumbs.retained_bytes,
                             "thumbnail_high_water_bytes": thumbs.high_water_bytes,
+                            "media_download_cache_hits": media_cache.hits,
+                            "media_download_cache_misses": media_cache.misses,
+                            "media_download_cache_hit_rate_percent": media_cache.hit_rate_percent(),
+                            "media_download_cache_evictions": media_cache.evictions,
+                            "media_download_cache_evicted_bytes": media_cache.evicted_bytes,
                         }));
                     }
                     Ok(QaControlCommand::Unknown(_)) => {

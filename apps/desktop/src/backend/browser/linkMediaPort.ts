@@ -49,6 +49,11 @@ export const browserLinkMediaPort: LinkMediaPort = {
     );
   },
   async saveMediaFile() {},
+  // The browser QA shell has no managed cache to hold (#2509).
+  async holdDownloadedMedia() {
+    return null;
+  },
+  async releaseDownloadedMedia() {},
   async readDownloadedText() {
     // The browser QA shell has no media cache to read; the card falls back to
     // the plain download card (#2096).

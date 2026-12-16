@@ -12,6 +12,9 @@ pub struct FetchedAttachment {
     pub path: std::path::PathBuf,
     pub mime_type: Option<String>,
     pub size_bytes: u64,
+    /// Keeps `path` out of the media cache budget's eviction while this value
+    /// (or a clone) is alive (#2509); drop it when done reading the file.
+    pub(crate) cache_pin: crate::timeline::MediaCachePin,
 }
 
 /// Failure classes for a direct (non-GUI) attachment fetch (#1524).

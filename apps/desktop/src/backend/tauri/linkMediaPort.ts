@@ -108,34 +108,57 @@ export const tauriLinkMediaPort: LinkMediaPort = {
     if (accountTabId !== undefined && !isRendererSelectedAccountTabId(accountTabId)) {
       throw new Error("account tab is no longer selected");
     }
-    const safeFilename = safeDownloadFilename(filename);
-    // #1135: Core owns the naming policy, including the generic-upload allowlist,
-    // so it receives the attachment's own filename. The catalog owns the generated
-    // prefix, so the renderer resolves it here.
-    const timestampMs = saveName?.timestampMs ?? null;
-    const defaultPath = await invoke<string>("default_media_save_path", {
-      filename,
-      mediaKind: saveName?.kind ?? "file",
-      timestampMs,
-      utcOffsetMinutes:
-        timestampMs === null ? 0 : -new Date(timestampMs).getTimezoneOffset(),
-      localNamePrefix: tInvariant("timeline.downloadDefaultImageName")
-    }).catch(() => safeFilename);
-    const selected = await saveDialog({
-      title: t("timeline.downloadMedia", { filename: safeFilename }),
-      defaultPath
-    });
-    if (!selected) {
-      return;
-    }
-    if (accountTabId !== undefined && !isRendererSelectedAccountTabId(accountTabId)) {
-      throw new Error("account tab is no longer selected");
-    }
-    await invoke("save_downloaded_media", {
+    const accountArgs = accountTabId === undefined ? {} : { accountTabId };
+    // #2509: hold the cached file before the dialog opens and until the copy
+    // is done. The row may leave the timeline window (dropping Core's own pin)
+    // while the dialog is open; the lease keeps the budget from evicting it.
+    const leaseId = await invoke<number | null>("hold_downloaded_media", {
       sourceRef,
-      destinationPath: selected,
+      ...accountArgs
+    }).catch(() => null);
+    try {
+      const safeFilename = safeDownloadFilename(filename);
+      // #1135: Core owns the naming policy, including the generic-upload allowlist,
+      // so it receives the attachment's own filename. The catalog owns the generated
+      // prefix, so the renderer resolves it here.
+      const timestampMs = saveName?.timestampMs ?? null;
+      const defaultPath = await invoke<string>("default_media_save_path", {
+        filename,
+        mediaKind: saveName?.kind ?? "file",
+        timestampMs,
+        utcOffsetMinutes:
+          timestampMs === null ? 0 : -new Date(timestampMs).getTimezoneOffset(),
+        localNamePrefix: tInvariant("timeline.downloadDefaultImageName")
+      }).catch(() => safeFilename);
+      const selected = await saveDialog({
+        title: t("timeline.downloadMedia", { filename: safeFilename }),
+        defaultPath
+      });
+      if (!selected) {
+        return;
+      }
+      if (accountTabId !== undefined && !isRendererSelectedAccountTabId(accountTabId)) {
+        throw new Error("account tab is no longer selected");
+      }
+      await invoke("save_downloaded_media", {
+        sourceRef,
+        destinationPath: selected,
+        ...accountArgs
+      });
+    } finally {
+      if (typeof leaseId === "number") {
+        await invoke("release_downloaded_media", { leaseId }).catch(() => undefined);
+      }
+    }
+  },
+  async holdDownloadedMedia(sourceRef, accountTabId) {
+    return invoke<number | null>("hold_downloaded_media", {
+      sourceRef,
       ...(accountTabId === undefined ? {} : { accountTabId })
-    });
+    }).catch(() => null);
+  },
+  async releaseDownloadedMedia(leaseId) {
+    await invoke("release_downloaded_media", { leaseId }).catch(() => undefined);
   },
   async readDownloadedText(sourceRef, accountTabId) {
     return invoke<string>("read_downloaded_media_text", {

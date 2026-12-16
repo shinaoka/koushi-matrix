@@ -1646,6 +1646,40 @@ pub async fn save_downloaded_media(
     .map_err(|error| error.to_string())
 }
 
+/// #2509: hold a managed download for a consumer that reads it after an
+/// interaction the timeline cannot see — `Save` opens its destination dialog
+/// before it copies the file, and the row may leave the window (releasing the
+/// timeline's own pin) while the dialog is open. Returns a lease id, or `None`
+/// when the ref does not resolve to a cached file; the renderer releases it
+/// with `release_downloaded_media` when the save is done. Core bounds leases by
+/// age and count, so a release that never arrives cannot pin the cache.
+#[tauri::command]
+pub async fn hold_downloaded_media(
+    account_tab_id: Option<String>,
+    source_ref: String,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<Option<u64>, String> {
+    let tab_id = account_tab_id
+        .map(koushi_core::account_runtime_manager::AccountTabId::from_string)
+        .unwrap_or_else(|| state.runtime.selected_tab_id());
+    let Some(cache_root) = state.runtime.media_cache_dir_for_tab(&tab_id) else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        koushi_core::timeline::acquire_media_cache_lease(&cache_root, &source_ref)
+    })
+    .await
+    .map_err(|error| format!("media hold failed: {error}"))
+}
+
+/// #2509: release a lease from `hold_downloaded_media`. An unknown or already
+/// expired id is a no-op.
+#[tauri::command]
+pub async fn release_downloaded_media(lease_id: u64) -> Result<(), String> {
+    koushi_core::timeline::release_media_cache_lease(lease_id);
+    Ok(())
+}
+
 /// #2096: the bounded text of a downloaded attachment, for an inline preview.
 ///
 /// React names the opaque download ref; the adapter resolves it inside the

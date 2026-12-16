@@ -3714,6 +3714,7 @@ impl AccountActor {
                                 path: cached.path,
                                 mime_type: cached.mime_type,
                                 size_bytes: cached.size_bytes,
+                                cache_pin: cached.pin,
                             }).map_err(|failure| match failure {
                                 crate::timeline::AttachmentFailure::RoomNotFound => {
                                     crate::direct_operations::AttachmentFetchFailure::RoomNotFound

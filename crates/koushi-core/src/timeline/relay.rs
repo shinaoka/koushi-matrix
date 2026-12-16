@@ -804,6 +804,12 @@ impl TimelineActor {
                         &self.media_downloads_in_progress,
                     );
                 }
+                // A handed-out entry stays pinned exactly as long as its event's
+                // media metadata is kept (resident or still downloading).
+                self.media_cache_pins.retain_events(&self.media_sources);
+                // A quote preview's pin follows the rows that quote it.
+                self.reply_quote_media_pins
+                    .retain_quoted_by(navigation_items);
 
                 let emitted_batch_id = self.next_batch_id;
                 record_thread_projection(

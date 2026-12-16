@@ -1734,7 +1734,10 @@ export function checkCoreRuntimeThumbnailPaths() {
   const account = coreItemBody("account/profile.rs", "async fn download_avatar_thumbnail");
   const preview = coreItemBody("link_preview.rs", "async fn download_preview_image");
   const failures = [];
-  for (const [body, required, forbidden] of [[account, ["get_media_content", "true,"], ["avatar_thumbnails", "file://"]], [preview, ["get_media_content", "false,"], ["link_preview_thumbnails", "file://"]]]) {
+  // #2509: an avatar reads the keyed SDK store first, fetches with
+  // `use_cache = false`, and writes the store itself only after preparation
+  // accepted the source, so a rejected source never leaves a row behind.
+  for (const [body, required, forbidden] of [[account, ["get_cached_media_content", "get_media_content", "false)", "write_avatar_store_copy"], ["avatar_thumbnails", "file://"]], [preview, ["get_media_content", "false,"], ["link_preview_thumbnails", "file://"]]]) {
     for (const marker of required) if (!body?.includes(marker)) failures.push(sourceContractFailure(rule, `thumbnail helper lacks ${marker}`));
     for (const marker of forbidden) if (body?.includes(marker)) failures.push(sourceContractFailure(rule, `thumbnail helper contains forbidden ${marker}`));
   }

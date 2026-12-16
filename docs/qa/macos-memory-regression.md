@@ -162,6 +162,11 @@ node scripts/desktop-macos-memory-regression.mjs \
   --out-md=/tmp/candidate-report.md
 ```
 
+For synthetic testing, `--allow-uncalibrated` waives only `calibrated: true`;
+the threshold profile must still provide `ready_for_gating: true`, non-empty
+`workloads` including the target workload, a `thresholds` object, and at least
+one finite positive footprint ceiling.
+
 ## Closed QA evidence tokens
 
 Every run prints only closed, private-data-free `key=value` tokens to stdout
