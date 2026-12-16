@@ -9,9 +9,9 @@ use koushi_state::{AppAction, ScheduledSendHandle, ScheduledSendItem, SessionInf
 use tokio::sync::{mpsc, oneshot};
 
 use super::{
-    AuthoritativeRoomEncryption, build_scheduled_message_content,
+    AuthoritativeRoomEncryption, bounded_server_send_check, build_scheduled_message_content,
     scheduled_dispatch_targets_active_session, send_scheduled_acceptance_actions,
-    server_delayed_events_are_safe, user_content_is_admitted,
+    server_delayed_events_are_safe, server_send_check_action, user_content_is_admitted,
 };
 use crate::account::actor::{AccountActorHandle, AccountMessage};
 use crate::account::test_support::{
@@ -1954,55 +1954,9 @@ async fn held_server_send_check_http_does_not_block_the_account_actor_loop() {
     use wiremock::matchers::{method, path};
 
     const LISTING: &str = "/_matrix/client/unstable/org.matrix.msc4140/delayed_events";
-    let server = MatrixMockServer::new().await;
-    server
-        .mock_versions()
-        .with_feature(crate::scheduled_send::MSC4140_FEATURE, true)
-        .with_feature("org.matrix.simplified_msc3575", true)
-        .ok()
-        .mount()
-        .await;
-    let account = SessionKeyId {
-        homeserver: server.uri(),
-        user_id: "@schedule-liveness:localhost".to_owned(),
-        device_id: "SCHEDULE-LIVENESS".to_owned(),
-    };
-    let session = MatrixClientSession::from_client_for_testing(
-        server.client_builder().build().await,
-        SessionInfo {
-            homeserver: account.homeserver.clone(),
-            user_id: account.user_id.clone(),
-            device_id: account.device_id.clone(),
-            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
-        },
-    );
-    let credential_dir = tempdir().expect("credential tempdir");
-    let data_dir = tempdir().expect("data tempdir");
-    let (handle, mut action_rx, _event_rx) = spawn_actor_with_dirs_and_registry(
-        credential_dir.path(),
-        data_dir.path(),
-        Arc::new(ComposerDraftLeaseRegistry::new()),
-    );
-    configure_synthetic_oidc_session(
-        &handle,
-        session,
-        RequestId {
-            connection_id: RuntimeConnectionId(72),
-            sequence: 1,
-        },
-    )
-    .await;
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            let actions =
-                recv_account_action_with_sliding_sync_effects(&handle, &mut action_rx).await;
-            if matches!(actions.as_slice(), [AppAction::LoginSucceeded { .. }]) {
-                break;
-            }
-        }
-    })
-    .await
-    .expect("the synthetic session must log in");
+    let (server, account, handle, _action_rx, _dirs) =
+        logged_in_delivery_check_actor("@schedule-liveness:localhost", "SCHEDULE-LIVENESS", 72)
+            .await;
 
     let (arrived_tx, mut arrived_rx) = tokio::sync::mpsc::unbounded_channel();
     let _held_listing = wiremock::Mock::given(method("GET"))
@@ -2045,6 +1999,219 @@ async fn held_server_send_check_http_does_not_block_the_account_actor_loop() {
     tokio::time::timeout(std::time::Duration::from_secs(5), shutdown_and_ack(&handle))
         .await
         .expect("shutdown must abort the owned delivery-check task");
+}
+
+/// An AccountActor logged in to a mock homeserver that advertises MSC4140, for
+/// the delivery-check tests that need a live session.
+async fn logged_in_delivery_check_actor(
+    user_id: &str,
+    device_id: &str,
+    connection: u64,
+) -> (
+    MatrixMockServer,
+    SessionKeyId,
+    AccountActorHandle,
+    mpsc::Receiver<Vec<AppAction>>,
+    (tempfile::TempDir, tempfile::TempDir),
+) {
+    let server = MatrixMockServer::new().await;
+    server
+        .mock_versions()
+        .with_feature(crate::scheduled_send::MSC4140_FEATURE, true)
+        .with_feature("org.matrix.simplified_msc3575", true)
+        .ok()
+        .mount()
+        .await;
+    let account = SessionKeyId {
+        homeserver: server.uri(),
+        user_id: user_id.to_owned(),
+        device_id: device_id.to_owned(),
+    };
+    let session = MatrixClientSession::from_client_for_testing(
+        server.client_builder().build().await,
+        SessionInfo {
+            homeserver: account.homeserver.clone(),
+            user_id: account.user_id.clone(),
+            device_id: account.device_id.clone(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    );
+    let credential_dir = tempdir().expect("credential tempdir");
+    let data_dir = tempdir().expect("data tempdir");
+    let (handle, mut action_rx, _event_rx) = spawn_actor_with_dirs_and_registry(
+        credential_dir.path(),
+        data_dir.path(),
+        Arc::new(ComposerDraftLeaseRegistry::new()),
+    );
+    configure_synthetic_oidc_session(
+        &handle,
+        session,
+        RequestId {
+            connection_id: RuntimeConnectionId(connection),
+            sequence: 1,
+        },
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let actions =
+                recv_account_action_with_sliding_sync_effects(&handle, &mut action_rx).await;
+            if matches!(actions.as_slice(), [AppAction::LoginSucceeded { .. }]) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the synthetic session must log in");
+    (
+        server,
+        account,
+        handle,
+        action_rx,
+        (credential_dir, data_dir),
+    )
+}
+
+/// #2491: a check outcome that arrives after its originating session was
+/// replaced must not retire the item; it reads as deferred. The same outcome
+/// for the active session is reduced as reported, so the fence is what turns
+/// it into a deferral.
+#[tokio::test]
+async fn check_outcome_from_a_replaced_session_reads_as_deferred() {
+    use crate::scheduled_send::ServerSendOutcome;
+
+    let (_server, account, handle, mut action_rx, _dirs) =
+        logged_in_delivery_check_actor("@schedule-refence:localhost", "SCHEDULE-REFENCE", 73).await;
+    let replaced = SessionKeyId {
+        device_id: "SCHEDULE-REFENCE-OLD".to_owned(),
+        ..account.clone()
+    };
+
+    for (origin, scheduled_id, delay_id) in [
+        (replaced, "scheduled-old", "delay-old"),
+        (account, "scheduled-live", "delay-live"),
+    ] {
+        assert!(
+            handle
+                .send(AccountMessage::ServerScheduledSendCheckFinished {
+                    origin_session_key: origin,
+                    scheduled_id: scheduled_id.to_owned(),
+                    delay_id: delay_id.to_owned(),
+                    outcome: Some(ServerSendOutcome::Delivered),
+                })
+                .await
+        );
+        let action = next_server_check_result(&mut action_rx)
+            .await
+            .expect("the finished check must be reduced");
+        match (scheduled_id, action) {
+            (
+                "scheduled-old",
+                AppAction::ScheduledSendServerCheckDeferred {
+                    scheduled_id,
+                    delay_id,
+                    ..
+                },
+            ) => {
+                assert_eq!(scheduled_id, "scheduled-old");
+                assert_eq!(delay_id, "delay-old");
+            }
+            (
+                "scheduled-live",
+                AppAction::ScheduledSendServerDelivered {
+                    scheduled_id,
+                    delay_id,
+                },
+            ) => {
+                assert_eq!(scheduled_id, "scheduled-live");
+                assert_eq!(delay_id, "delay-live");
+            }
+            (expected, other) => panic!("unexpected outcome for {expected}: {other:?}"),
+        }
+    }
+
+    shutdown_and_ack(&handle).await;
+}
+
+/// #2491: aborting an in-flight delivery check on teardown must still release
+/// its item; the cancelled task never reports, so the owner reduces the
+/// deferred outcome for it.
+#[tokio::test]
+async fn aborted_server_send_check_releases_its_item_as_deferred() {
+    use wiremock::matchers::{method, path};
+
+    const LISTING: &str = "/_matrix/client/unstable/org.matrix.msc4140/delayed_events";
+    let (server, account, handle, mut action_rx, _dirs) =
+        logged_in_delivery_check_actor("@schedule-abort:localhost", "SCHEDULE-ABORT", 74).await;
+    let (arrived_tx, mut arrived_rx) = tokio::sync::mpsc::unbounded_channel();
+    let _held_listing = wiremock::Mock::given(method("GET"))
+        .and(path(LISTING))
+        .respond_with(HeldDelayedEventListing {
+            arrived: arrived_tx,
+        })
+        .mount_as_scoped(server.server())
+        .await;
+
+    assert!(
+        handle
+            .send(AccountMessage::CheckServerScheduledSend {
+                origin_session_key: account,
+                scheduled_id: "scheduled-abort".to_owned(),
+                room_id: "!scheduled-abort:localhost".to_owned(),
+                thread_root_event_id: None,
+                delay_id: "delay-abort".to_owned(),
+            })
+            .await
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), arrived_rx.recv())
+        .await
+        .expect("the held delayed-event check must reach the homeserver")
+        .expect("held listing arrival signal");
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), shutdown_and_ack(&handle))
+        .await
+        .expect("shutdown must abort the owned delivery-check task");
+    let action = next_server_check_result(&mut action_rx)
+        .await
+        .expect("the aborted check must release its item");
+    let AppAction::ScheduledSendServerCheckDeferred {
+        scheduled_id,
+        delay_id,
+        ..
+    } = action
+    else {
+        panic!("an aborted check must defer, got {action:?}");
+    };
+    assert_eq!(scheduled_id, "scheduled-abort");
+    assert_eq!(delay_id, "delay-abort");
+}
+
+/// #2491: one delivery check is bounded by the total check timeout. A check
+/// still pending at the bound reads as `None` (deferred); one that answers
+/// just inside it keeps its outcome.
+#[tokio::test(start_paused = true)]
+async fn server_send_check_total_timeout_defers() {
+    use crate::scheduled_send::{SERVER_SCHEDULED_SEND_CHECK_TIMEOUT, ServerSendOutcome};
+
+    let just_inside = SERVER_SCHEDULED_SEND_CHECK_TIMEOUT - std::time::Duration::from_millis(1);
+    let answered = bounded_server_send_check(async {
+        tokio::time::sleep(just_inside).await;
+        Some(ServerSendOutcome::Delivered)
+    })
+    .await;
+    assert!(matches!(answered, Some(ServerSendOutcome::Delivered)));
+
+    let started = tokio::time::Instant::now();
+    let held = bounded_server_send_check(std::future::pending()).await;
+    assert!(
+        held.is_none(),
+        "a check held past the bound must not retire"
+    );
+    assert_eq!(started.elapsed(), SERVER_SCHEDULED_SEND_CHECK_TIMEOUT);
+    assert!(matches!(
+        server_send_check_action("scheduled".to_owned(), "delay".to_owned(), held),
+        AppAction::ScheduledSendServerCheckDeferred { .. }
+    ));
 }
 
 /// Holds the delayed-event listing response open so the test can observe what
