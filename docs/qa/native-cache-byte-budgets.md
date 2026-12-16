@@ -1,7 +1,7 @@
 # Native cache byte budgets and temporary buffers (`#2509`)
 
 - **Issue:** [#2509](https://github.com/shinaoka/koushi-matrix/issues/2509) (Parent tracker: [#2503](https://github.com/shinaoka/koushi-matrix/issues/2503))
-- **Evidence used:** [#2505](../qa/macos-native-heap-attribution.md) native heap attribution (macOS), [#2504](../qa/macos-webkit-graphics-attribution.md) WebKit graphics attribution (macOS), [#2506](../qa/macos-memory-regression.md) regression workloads.
+- **Evidence used:** [#2505](macos-native-heap-attribution.md) native heap attribution (macOS), [#2504](macos-webkit-graphics-attribution.md) WebKit graphics attribution (macOS), [#2506](macos-memory-regression.md) regression workloads.
 - **Product policy lives in Rust.** Nothing here is decided in JavaScript/TypeScript; every budget below is a Rust constant enforced by the owning layer.
 
 This page is the inventory `#2509` asks for: for each cache or temporary buffer, its byte cost, its peak capacity, its eviction rule and its `Arc` owners, across the account, room, search and media lifetimes. The two measured defects that this change fixes are marked **Fixed here**; the rest are bounded already, or owned upstream, and are recorded so the next measurement has a baseline.
