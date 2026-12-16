@@ -1647,3 +1647,60 @@ async fn an_oversized_avatar_source_is_stored_bounded_and_still_renders_offline(
         .expect("the bounded store copy renders offline after a restart");
     assert!(matches!(state, AvatarThumbnailState::Ready { .. }));
 }
+
+/// Review round 2 (profile.rs:316): the SDK caches fetched bytes before avatar
+/// preparation runs. A source the avatar path rejects — here an oversized,
+/// undecodable blob the avatar entry cap refuses, and a small corrupt image —
+/// must not stay in the persistent store, where every retry would be served the
+/// same rejected row and the cap would be bypassed.
+#[tokio::test]
+async fn a_rejected_avatar_source_is_removed_from_the_sdk_media_store() {
+    let _cache_guard = crate::renderable_thumbnail::test_cache_lock_async().await;
+    for (label, source) in [
+        ("oversized undecodable", vec![0x5a_u8; 2 * 1024 * 1024]),
+        (
+            "corrupt png",
+            b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x10\0\0\0\x10\x08\x06\0\0\0garbage".to_vec(),
+        ),
+    ] {
+        let server = MatrixMockServer::new().await;
+        server.mock_versions().ok().mount().await;
+        server
+            .mock_authed_media_download()
+            .ok_bytes(source)
+            .named("rejected avatar source, fetched on every attempt")
+            .expect(2)
+            .mount()
+            .await;
+        let data_dir = tempdir().expect("data tempdir");
+        let mxc_uri = "mxc://localhost/rejected-avatar";
+        let session = restore_persisted_avatar_session(&server, data_dir.path()).await;
+        let stored_file = matrix_sdk::media::MediaRequestParameters {
+            source: matrix_sdk::ruma::events::room::MediaSource::Plain(mxc_uri.into()),
+            format: matrix_sdk::media::MediaFormat::File,
+        };
+
+        for attempt in 0..2 {
+            let result = super::profile::download_avatar_thumbnail(&session, mxc_uri).await;
+            assert_eq!(
+                result,
+                Err(AvatarThumbnailFailureKind::Unsupported),
+                "{label}: attempt {attempt} is rejected"
+            );
+            let stored = session
+                .client()
+                .media()
+                .get_cached_media_content(&stored_file)
+                .await
+                .expect("read the store");
+            assert!(
+                stored.is_none(),
+                "{label}: attempt {attempt} left the rejected source in the store"
+            );
+        }
+        // `expect(2)`: the second attempt fetched again rather than being served
+        // the rejected bytes from the store.
+        drop(session);
+        server.verify_and_reset().await;
+    }
+}
