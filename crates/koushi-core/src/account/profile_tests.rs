@@ -1704,3 +1704,46 @@ async fn a_rejected_avatar_source_is_removed_from_the_sdk_media_store() {
         server.verify_and_reset().await;
     }
 }
+
+/// Review round 2 (profile.rs:316, ordering): a fetch no longer writes the
+/// keyed store before preparation, so nothing can be left behind by a source
+/// that fails or by a cancel before the write. A rejected row that an older
+/// build already stored is removed on the first attempt that reads it, and the
+/// next attempt goes to the network instead of the store.
+#[tokio::test]
+async fn a_rejected_row_left_by_an_older_build_is_removed_on_read() {
+    let _cache_guard = crate::renderable_thumbnail::test_cache_lock_async().await;
+    let server = MatrixMockServer::new().await;
+    server.mock_versions().ok().mount().await;
+    let mxc_uri = "mxc://localhost/legacy-rejected-avatar";
+    let data_dir = tempdir().expect("data tempdir");
+    let session = restore_persisted_avatar_session(&server, data_dir.path()).await;
+    let stored_file = matrix_sdk::media::MediaRequestParameters {
+        source: matrix_sdk::ruma::events::room::MediaSource::Plain(mxc_uri.into()),
+        format: matrix_sdk::media::MediaFormat::File,
+    };
+    // The row an older build wrote before preparation rejected it.
+    session
+        .client()
+        .media_store()
+        .lock()
+        .await
+        .expect("media store")
+        .add_media_content(
+            &stored_file,
+            vec![0x5a_u8; 2 * 1024 * 1024],
+            matrix_sdk_base::media::store::IgnoreMediaRetentionPolicy::Yes,
+        )
+        .await
+        .expect("seed the legacy row");
+
+    let result = super::profile::download_avatar_thumbnail(&session, mxc_uri).await;
+    assert_eq!(result, Err(AvatarThumbnailFailureKind::Unsupported));
+    let stored = session
+        .client()
+        .media()
+        .get_cached_media_content(&stored_file)
+        .await
+        .expect("read the store");
+    assert!(stored.is_none(), "the legacy rejected row was removed");
+}
