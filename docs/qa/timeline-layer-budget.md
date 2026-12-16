@@ -6,6 +6,12 @@
   Playwright DOM-tier run below measured no renderer-side growth left to remove,
   so no speculative CSS or layout change was landed. The macOS layer-area and
   surviving IOSurface criteria remain **unverified / needs a Mac** (§5).
+- **Remainder:** `#2507` closes with this DOM-tier evidence, but its macOS
+  surface-charge churn item stays open in
+  [#2531](https://github.com/shinaoka/koushi-matrix/issues/2531): IOSurface
+  resident/reusable bytes across repeated width-and-room cycles, WebKit/Mac
+  frame pacing, and upstream evidence if WebKit owns the remaining growth. No
+  production change is landed here.
 - **What this page is:** the headless half of `#2507` — what the renderer's geometry hands to the compositor, measured as history grows and under repeated width/room churn, with the invariants that keep scrolling correct. The macOS numbers it is compared against come from `#2504` and are **not** reproduced on this worker (no Mac).
 
 ## 1. What `#2504` measured on macOS (baseline, not reproduced here)
@@ -203,6 +209,13 @@ These need a Mac worker and `#2504`'s harness (`scripts/desktop-macos-webkit-gra
    any candidate change — the `#2504` harness reports them per checkpoint
    (`overflow_scroll`, `position_sticky`, `backdrop_filter`,
    `scrolling_tree_overflow_nodes`, `scrolling_tree_sticky_nodes`).
+
+`#2507` closes with the DOM-tier evidence in §2, but the macOS surface-charge
+churn item above stays open in
+[#2531](https://github.com/shinaoka/koushi-matrix/issues/2531): IOSurface
+resident/reusable bytes across repeated width-and-room cycles, WebKit/Mac frame
+pacing, and upstream evidence if WebKit owns the remaining growth. No production
+change is landed here.
 
 ## 6. Upstream evidence for the remaining growth
 
