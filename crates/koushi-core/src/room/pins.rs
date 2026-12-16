@@ -116,7 +116,14 @@ fn pinned_event_from_raw(event_id: String, raw_json: &str) -> PinnedEvent {
     let body_preview = content
         .get("body")
         .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
+        .map(|body| {
+            let masked = (content.get("format").and_then(serde_json::Value::as_str)
+                == Some("org.matrix.custom.html"))
+            .then(|| content.get("formatted_body")?.as_str())
+            .flatten()
+            .and_then(crate::timeline::formatted_spoiler_preview);
+            masked.unwrap_or_else(|| body.to_owned())
+        });
     PinnedEvent {
         event_id,
         sender,
