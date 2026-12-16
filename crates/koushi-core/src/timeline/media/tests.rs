@@ -867,3 +867,64 @@ fn the_actor_releases_a_consumer_pin_when_its_event_is_no_longer_resident() {
     evict_managed_media_download_cache(&root, 0, None).expect("eviction");
     assert!(!held.exists(), "released and aged: evictable");
 }
+
+/// Review round 2 (media.rs:936): a reply-quote preview's pin follows the rows
+/// that quote it. While a resident row quotes the event the preview is held;
+/// once the last quoting row leaves the window the hold is released, so quote
+/// churn over a long session does not grow the protected set.
+#[test]
+fn reply_quote_pins_are_released_with_the_rows_that_quote_them() {
+    use super::super::media_cache_budget::{MediaCachePin, evict_managed_media_download_cache};
+
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let root = data_dir.path().join("media-downloads");
+    let room = root.join("room-a");
+    std::fs::create_dir_all(&room).expect("room dir");
+    let mut pins = super::MediaCachePins::default();
+    let mut previews = Vec::new();
+    for index in 0..3 {
+        let preview = room.join(format!("quoted-{index}.bin"));
+        let file = std::fs::File::create(&preview).expect("entry");
+        file.set_len(64 * 1024).expect("length");
+        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+            .expect("age");
+        pins.hold(&format!("$quoted-{index}:test"), MediaCachePin::acquire(&preview));
+        previews.push(preview);
+    }
+
+    let mut by_relation = timeline_item("$reply-0:test", Some("re"), "@a:test", false);
+    by_relation.in_reply_to_event_id = Some("$quoted-0:test".to_owned());
+    let mut by_quote = timeline_item("$reply-1:test", Some("re"), "@a:test", false);
+    by_quote.reply_quote = Some(koushi_state::ReplyQuote {
+        event_id: "$quoted-1:test".to_owned(),
+        sender: None,
+        sender_label: None,
+        body_preview: None,
+        formatted: None,
+        mentioned_user_ids: Vec::new(),
+        media: None,
+        permalink: None,
+        can_open: true,
+        state: koushi_state::ReplyQuoteState::Ready,
+    });
+    let unrelated = timeline_item("$other:test", Some("hi"), "@a:test", false);
+
+    pins.retain_quoted_by(&[by_relation.clone(), by_quote, unrelated.clone()]);
+    assert!(pins.is_holding("$quoted-0:test"), "quoted by a reply relation");
+    assert!(pins.is_holding("$quoted-1:test"), "quoted by a projected quote");
+    assert!(!pins.is_holding("$quoted-2:test"), "no resident row quotes it");
+    evict_managed_media_download_cache(&root, 0, None).expect("eviction");
+    assert!(previews[0].exists() && previews[1].exists());
+    assert!(!previews[2].exists(), "a released preview is evictable");
+
+    // The second quoting row scrolls out of the window.
+    pins.retain_quoted_by(&[by_relation, unrelated]);
+    assert!(pins.is_holding("$quoted-0:test"));
+    assert!(!pins.is_holding("$quoted-1:test"));
+    evict_managed_media_download_cache(&root, 0, None).expect("eviction");
+    assert!(previews[0].exists());
+    assert!(!previews[1].exists());
+
+    pins.retain_quoted_by(&[]);
+    assert!(!pins.is_holding("$quoted-0:test"));
+}
