@@ -114,6 +114,16 @@ struct ServerDeliveryCheck {
     timeline_shown_delayed_events_for_testing: Option<std::collections::HashSet<String>>,
 }
 
+/// Test hook: a check task that panics never reports its completion, so the
+/// owner must still release its item. The next spawned check panics before
+/// doing any work, and records that it ran so the test can wait for it.
+#[cfg(test)]
+static PANIC_NEXT_DELIVERY_CHECK_FOR_TESTING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+static PANICKED_DELIVERY_CHECKS_FOR_TESTING: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 /// #2491: an actor-owned delivery-check task and the item it checks. Aborting
 /// the task drops its completion message, so the owner keeps the identifiers
 /// needed to release the item's in-flight check marker itself.
@@ -672,6 +682,14 @@ impl AccountActor {
             let task_scheduled_id = scheduled_id.clone();
             let task_delay_id = delay_id.clone();
             let task = crate::executor::spawn(async move {
+                #[cfg(test)]
+                if PANIC_NEXT_DELIVERY_CHECK_FOR_TESTING
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+                {
+                    PANICKED_DELIVERY_CHECKS_FOR_TESTING
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    panic!("delivery check task panicked (test hook)");
+                }
                 let check = ServerDeliveryCheck {
                     session,
                     timeline_manager,
@@ -738,16 +756,15 @@ impl AccountActor {
     /// `ServerScheduledSendCheckFinished`, so its item is released here with
     /// the same deferred outcome; otherwise the item would keep its in-flight
     /// check marker and never be checked again while the store is retained.
-    /// A task that had already finished has queued its own completion.
+    /// A task that panicked never reports either, so any join error releases.
+    /// A task that had already finished has queued its own completion, and its
+    /// `Ok` join is left alone: releasing it would double-complete the item.
     pub(super) async fn abort_server_scheduled_send_checks(&mut self) {
         let checks: Vec<_> = self.server_scheduled_send_check_tasks.drain(..).collect();
         let mut released = Vec::new();
         for check in checks {
             check.task.abort();
-            if Box::pin(check.task)
-                .await
-                .is_err_and(|error| error.is_cancelled())
-            {
+            if Box::pin(check.task).await.is_err() {
                 released.push(server_send_check_action(
                     check.scheduled_id,
                     check.delay_id,

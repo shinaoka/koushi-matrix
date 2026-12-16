@@ -2076,6 +2076,9 @@ async fn logged_in_delivery_check_actor(
 /// replaced must not retire the item; it reads as deferred. The same outcome
 /// for the active session is reduced as reported, so the fence is what turns
 /// it into a deferral.
+///
+/// This fences a session check that already existed at 32cc397a, so it is
+/// coverage of that fence, not evidence for 388d7e2aa.
 #[tokio::test]
 async fn check_outcome_from_a_replaced_session_reads_as_deferred() {
     use crate::scheduled_send::ServerSendOutcome;
@@ -2184,6 +2187,54 @@ async fn aborted_server_send_check_releases_its_item_as_deferred() {
     };
     assert_eq!(scheduled_id, "scheduled-abort");
     assert_eq!(delay_id, "delay-abort");
+}
+
+/// #2491: a delivery-check task that panics never sends its completion, so it
+/// must release its item exactly like an aborted one; otherwise the item keeps
+/// its in-flight check marker until the store is reloaded.
+#[tokio::test]
+async fn panicked_server_send_check_releases_its_item_as_deferred() {
+    use std::sync::atomic::Ordering;
+
+    let (_server, account, handle, mut action_rx, _dirs) =
+        logged_in_delivery_check_actor("@schedule-panic:localhost", "SCHEDULE-PANIC", 75).await;
+
+    super::PANIC_NEXT_DELIVERY_CHECK_FOR_TESTING.store(true, Ordering::SeqCst);
+    assert!(
+        handle
+            .send(AccountMessage::CheckServerScheduledSend {
+                origin_session_key: account,
+                scheduled_id: "scheduled-panic".to_owned(),
+                room_id: "!scheduled-panic:localhost".to_owned(),
+                thread_root_event_id: None,
+                delay_id: "delay-panic".to_owned(),
+            })
+            .await
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while super::PANICKED_DELIVERY_CHECKS_FOR_TESTING.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the panicking check task must run before shutdown");
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), shutdown_and_ack(&handle))
+        .await
+        .expect("shutdown must settle the owned delivery-check task");
+    let action = next_server_check_result(&mut action_rx)
+        .await
+        .expect("the panicked check must release its item");
+    let AppAction::ScheduledSendServerCheckDeferred {
+        scheduled_id,
+        delay_id,
+        ..
+    } = action
+    else {
+        panic!("a panicked check must defer, got {action:?}");
+    };
+    assert_eq!(scheduled_id, "scheduled-panic");
+    assert_eq!(delay_id, "delay-panic");
 }
 
 /// #2491: one delivery check is bounded by the total check timeout. A check
