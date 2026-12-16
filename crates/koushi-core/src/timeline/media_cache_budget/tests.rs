@@ -517,3 +517,89 @@ fn reports_byte_budget_evidence() {
     assert_eq!(report.bytes_after, 128 * MIB);
     assert_eq!(report.entries_evicted, 224);
 }
+
+/// Review finding (p180.13) 1: a task cancelled while its staging write is still
+/// queued on the blocking pool must not leave an orphan. The single blocking
+/// thread is held busy so the write cannot start before the abort; the write
+/// then runs after the task is gone, and its file must not survive it.
+#[test]
+fn cancellation_while_the_staging_write_is_pending_leaves_no_orphan() {
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let root = cache_dir(data_dir.path());
+    let path = root.join("room-a").join("entry.bin");
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("room dir");
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let blocker = tokio::task::spawn_blocking(move || {
+            let _ = release_rx.recv();
+        });
+
+        let task_path = path.clone();
+        let task = tokio::spawn(async move {
+            super::write_cache_entry_atomically(&task_path, b"never published")
+                .await
+                .expect("write");
+        });
+        // Let the task reach its staging write: queued, not started, because
+        // the only blocking thread is held.
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        assert!(staging_files(&root).is_empty(), "the write has not started");
+        task.abort();
+        let _ = task.await;
+
+        // The queued write now runs after its task was cancelled.
+        release_tx.send(()).expect("release");
+        blocker.await.expect("blocker");
+        tokio::task::spawn_blocking(|| {}).await.expect("drain");
+    });
+    drop(runtime);
+
+    assert!(!path.exists(), "a cancelled download publishes nothing");
+    assert!(
+        staging_files(&root).is_empty(),
+        "the cancelled attempt's staging write left an orphan: {:?}",
+        staging_files(&root)
+    );
+}
+
+/// Review finding (p180.13) 1: staging is created exclusively. A leftover file
+/// under a name this process could pick again (PID reuse after a crash) is never
+/// opened and truncated by a new attempt.
+#[tokio::test]
+async fn staging_never_truncates_a_leftover_file_with_a_reused_name() {
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let root = cache_dir(data_dir.path());
+    let path = root.join("room-a").join("entry.bin");
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("room dir");
+
+    let next = super::STAGING_SEQUENCE.load(std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
+    let leftovers: Vec<PathBuf> = (next..next + 8)
+        .map(|sequence| staging_path_for(&path, pid, sequence))
+        .collect();
+    for leftover in &leftovers {
+        std::fs::write(leftover, b"leftover of a dead process").expect("leftover");
+    }
+
+    super::write_cache_entry_atomically(&path, b"attachment")
+        .await
+        .expect("atomic write");
+
+    assert_eq!(std::fs::read(&path).expect("entry"), b"attachment");
+    for leftover in &leftovers {
+        assert_eq!(
+            std::fs::read(leftover).expect("the leftover is still there"),
+            b"leftover of a dead process",
+            "a new attempt opened and replaced {}",
+            leftover.display()
+        );
+    }
+}

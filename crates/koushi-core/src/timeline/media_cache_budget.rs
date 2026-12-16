@@ -226,19 +226,58 @@ pub(super) struct StagedCacheEntry {
     published: bool,
 }
 
+/// How many staging names one attempt tries before giving up: a name is skipped
+/// only when a file already holds it (a leftover of a dead process whose PID
+/// this process reused).
+const STAGING_NAME_ATTEMPTS: u32 = 64;
+
 impl StagedCacheEntry {
+    /// Stage `bytes` in a staging file only this attempt created.
+    ///
+    /// The file is created with `create_new` (never opened over a leftover), and
+    /// the create, the write and — on any failure — the cleanup all run inside
+    /// one blocking job. That job owns the staging file until it returns: if the
+    /// calling task is cancelled while the job is still queued or running, the
+    /// job still finishes, and its result (this guard) is dropped by the runtime,
+    /// which removes the file. Cleanup can therefore never run before the file
+    /// exists and leave the write to create an orphan afterwards.
     pub(super) async fn stage(destination: &Path, bytes: &[u8]) -> io::Result<Self> {
-        let sequence = STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let staging = staging_path_for(destination, std::process::id(), sequence);
-        let entry = Self {
-            staging,
-            destination: destination.to_path_buf(),
-            published: false,
-        };
-        // On failure the guard's `Drop` removes whatever part of the staging
-        // file the write created.
-        tokio::fs::write(&entry.staging, bytes).await?;
-        Ok(entry)
+        let destination = destination.to_path_buf();
+        let bytes = bytes.to_vec();
+        tokio::task::spawn_blocking(move || Self::stage_blocking(destination, &bytes))
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    fn stage_blocking(destination: PathBuf, bytes: &[u8]) -> io::Result<Self> {
+        use std::io::Write;
+        let mut last_collision = None;
+        for _ in 0..STAGING_NAME_ATTEMPTS {
+            let sequence = STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let staging = staging_path_for(&destination, std::process::id(), sequence);
+            let mut file = match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&staging)
+            {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    last_collision = Some(error);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            // From here on the guard owns the file: any error below drops it,
+            // which removes exactly the file this attempt created.
+            let entry = Self {
+                staging,
+                destination,
+                published: false,
+            };
+            file.write_all(bytes)?;
+            return Ok(entry);
+        }
+        Err(last_collision.unwrap_or_else(|| io::Error::from(io::ErrorKind::AlreadyExists)))
     }
 
     pub(super) async fn publish(&mut self) -> io::Result<()> {
@@ -257,7 +296,9 @@ impl Drop for StagedCacheEntry {
     fn drop(&mut self) {
         if !self.published {
             // Best-effort and synchronous: this also runs when a cancelled task
-            // drops the future, where awaiting is no longer possible.
+            // drops the future, where awaiting is no longer possible. The file
+            // exists by construction (the guard is built only after
+            // `create_new` succeeded), so this never races its own creation.
             let _ = std::fs::remove_file(&self.staging);
         }
     }
