@@ -2452,4 +2452,23 @@ fn activity_preview_hides_spoiler_spans() {
         eligible_activity_preview(&item).as_deref(),
         Some("The best answer came from █████.")
     );
+
+    let raw_plain_body = "The best answer came from ||Dana||.";
+    let plain_msgtype = MessageType::Text(
+        matrix_sdk::ruma::events::room::message::TextMessageEventContent::plain(raw_plain_body),
+    );
+    let projection = message_projection_from_msgtype(&plain_msgtype, raw_plain_body);
+    let rendered_plain_body = projection.body.as_deref().expect("projected plain body");
+    let mut plain_item = timeline_item(
+        "$plain-reply:example.test",
+        Some(rendered_plain_body),
+        "@bob:example.test",
+        false,
+    );
+    plain_item.formatted = projection.formatted;
+    plain_item.spoiler_spans = projection.spoiler_spans;
+    assert_eq!(
+        eligible_activity_preview(&plain_item).as_deref(),
+        Some("The best answer came from █████.")
+    );
 }
