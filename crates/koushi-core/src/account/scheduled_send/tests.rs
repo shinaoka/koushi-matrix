@@ -2194,12 +2194,35 @@ async fn aborted_server_send_check_releases_its_item_as_deferred() {
 /// its in-flight check marker until the store is reloaded.
 #[tokio::test]
 async fn panicked_server_send_check_releases_its_item_as_deferred() {
-    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    type PanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
+    struct RestorePanicHook(Arc<PanicHook>);
+    impl Drop for RestorePanicHook {
+        fn drop(&mut self) {
+            let previous = Arc::clone(&self.0);
+            std::panic::set_hook(Box::new(move |info| previous(info)));
+        }
+    }
 
     let (_server, account, handle, mut action_rx, _dirs) =
         logged_in_delivery_check_actor("@schedule-panic:localhost", "SCHEDULE-PANIC", 75).await;
 
-    super::PANIC_NEXT_DELIVERY_CHECK_FOR_TESTING.store(true, Ordering::SeqCst);
+    let panicked = Arc::new(AtomicBool::new(false));
+    let previous: Arc<PanicHook> = Arc::new(std::panic::take_hook());
+    let previous_for_hook = Arc::clone(&previous);
+    let panicked_for_hook = Arc::clone(&panicked);
+    std::panic::set_hook(Box::new(move |info| {
+        if info.payload().downcast_ref::<&str>()
+            == Some(&"delivery check task panicked (test hook)")
+        {
+            panicked_for_hook.store(true, Ordering::SeqCst);
+        } else {
+            previous_for_hook(info);
+        }
+    }));
+    let _restore_panic_hook = RestorePanicHook(previous);
     assert!(
         handle
             .send(AccountMessage::CheckServerScheduledSend {
@@ -2212,7 +2235,7 @@ async fn panicked_server_send_check_releases_its_item_as_deferred() {
             .await
     );
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while super::PANICKED_DELIVERY_CHECKS_FOR_TESTING.load(Ordering::SeqCst) == 0 {
+        while !panicked.load(Ordering::SeqCst) {
             tokio::task::yield_now().await;
         }
     })
