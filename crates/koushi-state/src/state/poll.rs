@@ -280,6 +280,52 @@ impl fmt::Debug for TimelinePoll {
     }
 }
 
+#[cfg(test)]
+mod pending_selection_tests {
+    use super::*;
+
+    #[test]
+    fn pending_selection_round_trips_and_failure_restores_confirmed_vote() {
+        let options = ["a", "b", "c"]
+            .into_iter()
+            .map(|id| PollOptionSpec {
+                id: id.into(),
+                text: id.into(),
+            })
+            .collect();
+        let mut first = PollAggregate::new(
+            "creator".into(),
+            "first".into(),
+            PollKind::Disclosed,
+            2,
+            options,
+        )
+        .project(Some("viewer"), true, false);
+        first.own_vote_option_ids = vec!["a".into()];
+        let mut second = first.clone();
+
+        let toggle = |poll: &mut TimelinePoll, id: &str| {
+            let event = PollSelectionEvent::Toggle {
+                option_id: id.into(),
+            };
+            let wire = serde_json::to_string(&event).unwrap();
+            poll.reduce_selection(serde_json::from_str(&wire).unwrap())
+        };
+        assert_eq!(toggle(&mut first, "b"), Some(vec!["a".into(), "b".into()]));
+        assert_eq!(toggle(&mut first, "c"), None);
+        assert_eq!(toggle(&mut second, "c"), Some(vec!["a".into(), "c".into()]));
+
+        let wire = serde_json::to_string(&first).unwrap();
+        let mut first: TimelinePoll = serde_json::from_str(&wire).unwrap();
+        assert_eq!(toggle(&mut first, "a"), Some(vec!["b".into()]));
+        assert_eq!(toggle(&mut first, "b"), None);
+        let failure = serde_json::to_string(&PollSelectionEvent::VoteFailed).unwrap();
+        first.reduce_selection(serde_json::from_str(&failure).unwrap());
+        assert_eq!(toggle(&mut first, "a"), None);
+        assert_eq!(toggle(&mut second, "a"), Some(vec!["c".into()]));
+    }
+}
+
 /// Validation failures for casting a vote (`CastVote`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
