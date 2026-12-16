@@ -405,11 +405,11 @@ fn schedule_pass_if_over_budget(root: PathBuf, delay: Duration) {
     let Some(policy) = over_budget_policy(&root) else {
         return;
     };
-    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+    if tokio::runtime::Handle::try_current().is_err() {
         return;
-    };
+    }
     if delay.is_zero() {
-        handle.spawn_blocking(move || {
+        crate::executor::spawn_blocking(move || {
             enforce_budget(&root, None, policy);
         });
         return;
@@ -425,9 +425,9 @@ fn schedule_pass_if_over_budget(root: PathBuf, delay: Duration) {
             return;
         }
     }
-    handle.spawn(async move {
-        tokio::time::sleep(delay).await;
-        let _ = tokio::task::spawn_blocking(move || {
+    crate::executor::spawn(async move {
+        crate::executor::sleep(delay).await;
+        let _ = crate::executor::spawn_blocking(move || {
             if let Some(pending) = DEFERRED_PASS_ROOTS
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
