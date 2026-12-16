@@ -974,6 +974,7 @@ impl ScheduledSendStore {
         &mut self,
         scheduled_id: &str,
         body: String,
+        document: Option<ComposerDocument>,
         send_at_ms: u64,
         handle: ScheduledSendHandle,
     ) -> Option<ScheduledSendItem> {
@@ -982,6 +983,9 @@ impl ScheduledSendStore {
             item.document = None;
         }
         item.body = body;
+        if let Some(document) = document {
+            item.document = Some(document);
+        }
         item.send_at_ms = send_at_ms;
         item.handle = handle;
         item.is_dispatching = false;

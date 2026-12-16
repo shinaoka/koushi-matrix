@@ -249,6 +249,7 @@ fn open_list_reflects_create_reschedule_cancel_and_dispatch_without_reopen() {
         AppAction::ScheduledSendRescheduled {
             scheduled_id: "sched-1".to_owned(),
             body: "rescheduled".to_owned(),
+            document: None,
             send_at_ms: 100,
             handle: ScheduledSendHandle::Server {
                 delay_id: "delay-1".to_owned(),

@@ -47,7 +47,7 @@ fn reschedule_command() -> CoreCommand {
     CoreCommand::App(AppCommand::RescheduleScheduledSend {
         request_id: request(),
         scheduled_id: SCHEDULED_ID.to_owned(),
-        body: EDITED_BODY.to_owned(),
+        document: koushi_state::ComposerDocument::from_plain_text(EDITED_BODY.to_owned()),
         send_at_ms: EDITED_SEND_AT_MS,
     })
 }

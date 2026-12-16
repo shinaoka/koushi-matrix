@@ -1,4 +1,4 @@
-use crate::{ComposerDraftRevision, SubmissionId};
+use crate::{ComposerDocument, ComposerDraftRevision, SubmissionId};
 use crate::{
     effect::{AppEffect, UiEvent},
     state::{
@@ -422,6 +422,7 @@ pub(crate) fn handle_scheduled_send_rescheduled(
     state: &mut AppState,
     scheduled_id: String,
     body: String,
+    document: Option<ComposerDocument>,
     send_at_ms: u64,
     handle: crate::state::ScheduledSendHandle,
 ) -> Vec<AppEffect> {
@@ -429,9 +430,10 @@ pub(crate) fn handle_scheduled_send_rescheduled(
         return Vec::new();
     }
 
-    let Some(item) = state
-        .scheduled_sends
-        .reschedule(&scheduled_id, body, send_at_ms, handle)
+    let Some(item) =
+        state
+            .scheduled_sends
+            .reschedule(&scheduled_id, body, document, send_at_ms, handle)
     else {
         return Vec::new();
     };

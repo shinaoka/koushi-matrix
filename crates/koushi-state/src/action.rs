@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::{
-    ComposerDraftRevision, ComposerSubmissionTarget, ComposerSubmissionTerminalOutcome,
-    SubmissionId,
+    ComposerDocument, ComposerDraftRevision, ComposerSubmissionTarget,
+    ComposerSubmissionTerminalOutcome, SubmissionId,
 };
 
 use crate::state::{
@@ -1598,6 +1598,7 @@ pub enum AppAction {
     ScheduledSendRescheduled {
         scheduled_id: String,
         body: String,
+        document: Option<ComposerDocument>,
         send_at_ms: u64,
         handle: ScheduledSendHandle,
     },

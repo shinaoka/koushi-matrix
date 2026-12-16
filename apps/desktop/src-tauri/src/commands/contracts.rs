@@ -446,7 +446,7 @@ fn tauri_command_routes_build_expected_core_commands() {
     match build_reschedule_scheduled_send_command(
         fake_request_id(35),
         "scheduled-1".to_owned(),
-        "edited scheduled body".to_owned(),
+        scheduled_mention_doc.clone(),
         1_900_000_060_000,
     )
     .expect("reschedule_scheduled_send should build a command")
@@ -454,12 +454,12 @@ fn tauri_command_routes_build_expected_core_commands() {
         CoreCommand::App(AppCommand::RescheduleScheduledSend {
             request_id,
             scheduled_id,
-            body,
+            document,
             send_at_ms,
         }) => {
             assert_eq!(request_id, fake_request_id(35));
             assert_eq!(scheduled_id, "scheduled-1");
-            assert_eq!(body, "edited scheduled body");
+            assert_eq!(document, scheduled_mention_doc);
             assert_eq!(send_at_ms, 1_900_000_060_000);
         }
         other => panic!("unexpected command: {other:?}"),

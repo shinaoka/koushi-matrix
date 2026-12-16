@@ -4243,10 +4243,11 @@ impl AppActor {
                         AppCommand::RescheduleScheduledSend {
                             request_id,
                             scheduled_id,
-                            body,
+                            document,
                             send_at_ms,
                         } => {
                             Box::pin(async move {
+                                let body = document.plain_body();
                                 // Issue #450: rescheduling must apply the same slash
                                 // validation as the initial schedule — otherwise a
                                 // recognized-but-unavailable command (/join, /invite)
@@ -4308,11 +4309,6 @@ impl AppActor {
                                         return false;
                                     };
                                     let delay_id = delay_id.clone();
-                                    let document = if body == item.body {
-                                        item.composer_document()
-                                    } else {
-                                        koushi_state::ComposerDocument::from_plain_text(body)
-                                    };
                                     if !Box::pin(
                                         self.account_actor.send(
                                             AccountMessage::RescheduleServerDelayedSend {
@@ -4350,6 +4346,7 @@ impl AppActor {
                                     AppAction::ScheduledSendRescheduled {
                                         scheduled_id,
                                         body,
+                                        document: Some(document),
                                         send_at_ms,
                                         handle: ScheduledSendHandle::Local,
                                     },

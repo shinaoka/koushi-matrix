@@ -848,6 +848,7 @@ impl AccountActor {
                 AppAction::ScheduledSendRescheduled {
                     scheduled_id,
                     body,
+                    document: Some(document),
                     send_at_ms,
                     handle: ScheduledSendHandle::Local,
                 },
@@ -861,7 +862,7 @@ impl AccountActor {
                 session,
                 &room_id,
                 thread_root_event_id.as_deref(),
-                document,
+                document.clone(),
                 send_at_ms,
                 formatting_options,
             )
@@ -871,6 +872,7 @@ impl AccountActor {
                 self.send_actions(vec![AppAction::ScheduledSendRescheduled {
                     scheduled_id,
                     body,
+                    document: Some(document),
                     send_at_ms,
                     handle: ScheduledSendHandle::Server { delay_id },
                 }])
@@ -884,6 +886,7 @@ impl AccountActor {
                     AppAction::ScheduledSendRescheduled {
                         scheduled_id,
                         body,
+                        document: Some(document),
                         send_at_ms,
                         handle: ScheduledSendHandle::Local,
                     },

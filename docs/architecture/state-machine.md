@@ -2487,14 +2487,19 @@ tokens, paths, or raw errors.
   the active room losing its last child edge in the captured Space with no
   replacement room — close it explicitly. The renderer keeps no copy and the
   backing queue itself is still never serialized.
-- Each scheduled item carries its room plus an optional thread root. A room
-  item clears only the captured room draft; a thread item clears only the
-  captured `(room_id, root_event_id)` draft and open thread composer. Both the
-  local fallback and MSC4140 delayed-event paths build `m.thread` relation
-  content when that root is present, including after reschedule/restart.
+- Each scheduled item carries its room plus an optional thread root. It also
+  retains the typed `ComposerDocument` behind its display `body`; older items
+  without one fall back to plain `body`. Both the local fallback and MSC4140
+  delayed-event paths build content with the same composer-document builder as
+  an immediate send, so mentions and formatting survive scheduling, restart and
+  reschedule. A room item clears only the captured room draft; a thread item
+  clears only the captured `(room_id, root_event_id)` draft and open thread
+  composer. Both paths add `m.thread` relation content when that root is
+  present, including after reschedule/restart.
 - `ScheduledSendCreated` inserts a queued item and advances the matching
   composer's causal revision through the Rust draft store.
-  `ScheduledSendRescheduled` updates the message body, due timestamp, and handle.
+  `ScheduledSendRescheduled` updates the typed document and its message body,
+  due timestamp, and handle.
   `ScheduledSendCancelled` carries the server `delay_id` it cancelled (or no
   delay id for a local item) and removes the item only when that handle is still
   the item's current handle; a cancellation result for a handle a reschedule has

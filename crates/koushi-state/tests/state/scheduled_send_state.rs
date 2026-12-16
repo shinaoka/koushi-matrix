@@ -275,6 +275,7 @@ fn scheduled_send_cancel_and_reschedule_update_store_and_projection() {
         AppAction::ScheduledSendRescheduled {
             scheduled_id: "sched-1".to_owned(),
             body: "edited scheduled body".to_owned(),
+            document: None,
             send_at_ms: 1_900_000_030_000,
             handle: ScheduledSendHandle::Server {
                 delay_id: "server-delay-id".to_owned(),
@@ -305,6 +306,49 @@ fn scheduled_send_cancel_and_reschedule_update_store_and_projection() {
     );
     assert!(state.timeline.scheduled_sends.is_empty());
     assert!(state.scheduled_sends.items.is_empty());
+}
+
+#[test]
+fn scheduled_send_reschedule_keeps_provided_document() {
+    let mut state = selected_room_state("room-a");
+    reduce(
+        &mut state,
+        AppAction::ScheduledSendCreated {
+            item: scheduled_item("sched-1", "room-a", 1_900_000_000_000),
+        },
+    );
+    let mention_doc = koushi_state::ComposerDocument::new(vec![
+        koushi_state::ComposerInline::Text {
+            text: "Rescheduled for ".to_owned(),
+        },
+        koushi_state::ComposerInline::Mention {
+            target: koushi_state::MentionTarget::User {
+                user_id: "@member1:example.invalid".to_owned(),
+                display_label: "Member One".to_owned(),
+            },
+            display_label: "Member One".to_owned(),
+        },
+    ]);
+
+    reduce(
+        &mut state,
+        AppAction::ScheduledSendRescheduled {
+            scheduled_id: "sched-1".to_owned(),
+            body: mention_doc.plain_body(),
+            document: Some(mention_doc.clone()),
+            send_at_ms: 1_900_000_060_000,
+            handle: ScheduledSendHandle::Local,
+        },
+    );
+
+    assert_eq!(
+        state.timeline.scheduled_sends[0].document,
+        Some(mention_doc.clone())
+    );
+    assert_eq!(
+        state.scheduled_sends.items["sched-1"].document,
+        Some(mention_doc)
+    );
 }
 
 #[test]
@@ -729,6 +773,7 @@ fn cancel_result_for_a_replaced_server_handle_is_ignored() {
         AppAction::ScheduledSendRescheduled {
             scheduled_id: "sched-1".to_owned(),
             body: "rescheduled".to_owned(),
+            document: None,
             send_at_ms: 1_900_000_060_000,
             handle: ScheduledSendHandle::Server {
                 delay_id: "delay-new".to_owned(),
@@ -823,6 +868,7 @@ fn server_check_result_for_a_replaced_handle_is_ignored() {
         AppAction::ScheduledSendRescheduled {
             scheduled_id: "sched-1".to_owned(),
             body: "rescheduled".to_owned(),
+            document: None,
             send_at_ms: 1_900_000_060_000,
             handle: ScheduledSendHandle::Server {
                 delay_id: "delay-new".to_owned(),
@@ -983,6 +1029,7 @@ fn legacy_scheduled_send_item_json_deserializes_and_reschedule_handles_document(
         .reschedule(
             "sched-mention",
             mention_doc.plain_body(),
+            None,
             1_900_000_060_000,
             ScheduledSendHandle::Local,
         )
@@ -994,6 +1041,7 @@ fn legacy_scheduled_send_item_json_deserializes_and_reschedule_handles_document(
         .reschedule(
             "sched-mention",
             "edited plain body".to_owned(),
+            None,
             1_900_000_120_000,
             ScheduledSendHandle::Local,
         )
