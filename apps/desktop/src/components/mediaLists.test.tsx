@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -14,6 +14,7 @@ import { avatarColorClass } from "./Shell";
 import { MediaViewer, mediaViewerEntryFromGallery } from "./mediaViewer";
 import type { TimelineMediaGalleryItem } from "../domain/types";
 import { plainBodyFromDocument } from "../domain/composerDocument";
+import { setInlineMentionEditorSelection } from "./ImeTextControl";
 
 afterEach(cleanup);
 
@@ -224,6 +225,69 @@ describe("scheduled message editing", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save scheduled send" }));
 
     expect(onReschedule).toHaveBeenCalledWith("scheduled-1", document, expect.any(Number));
+  });
+
+  it("keeps the mention document when editing text around the mention", () => {
+    const onReschedule = vi.fn();
+    const mention = {
+      kind: "mention" as const,
+      target: {
+        kind: "user" as const,
+        user_id: "@member1:example.invalid",
+        display_label: "Member 1"
+      },
+      display_label: "Member 1"
+    };
+    const document = {
+      version: 2 as const,
+      inlines: [{ kind: "text" as const, text: "hello " }, mention]
+    };
+    render(
+      <ScheduledMessagesList
+        items={[
+          {
+            scheduled_id: "scheduled-1",
+            room_id: "!room:example.invalid",
+            body: "hello @Member 1",
+            document,
+            send_at_ms: Date.UTC(2030, 0, 1, 12, 0),
+            handle: { kind: "local" }
+          }
+        ]}
+        onCancel={() => undefined}
+        onReschedule={onReschedule}
+        canEdit
+        mathModeEnabled={false}
+        onMathModeChange={() => undefined}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit scheduled send" }));
+    const editor = screen.getByRole("textbox", { name: "Scheduled message" }) as HTMLDivElement;
+    act(() => {
+      editor.focus();
+      setInlineMentionEditorSelection(editor, 0, 0);
+    });
+    fireEvent(
+      editor,
+      new InputEvent("beforeinput", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: "Hi "
+      })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save scheduled send" }));
+
+    expect(onReschedule).toHaveBeenCalledTimes(1);
+    expect(onReschedule).toHaveBeenCalledWith(
+      "scheduled-1",
+      {
+        version: 2,
+        inlines: [{ kind: "text", text: "Hi hello " }, mention]
+      },
+      expect.any(Number)
+    );
   });
 
   // #1983: the same list renders inside the selected-room pane, so the lock has

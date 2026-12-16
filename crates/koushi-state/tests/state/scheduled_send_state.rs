@@ -308,6 +308,49 @@ fn scheduled_send_cancel_and_reschedule_update_store_and_projection() {
 }
 
 #[test]
+fn scheduled_send_reschedule_keeps_provided_document() {
+    let mut state = selected_room_state("room-a");
+    reduce(
+        &mut state,
+        AppAction::ScheduledSendCreated {
+            item: scheduled_item("sched-1", "room-a", 1_900_000_000_000),
+        },
+    );
+    let mention_doc = koushi_state::ComposerDocument::new(vec![
+        koushi_state::ComposerInline::Text {
+            text: "Rescheduled for ".to_owned(),
+        },
+        koushi_state::ComposerInline::Mention {
+            target: koushi_state::MentionTarget::User {
+                user_id: "@member1:example.invalid".to_owned(),
+                display_label: "Member One".to_owned(),
+            },
+            display_label: "Member One".to_owned(),
+        },
+    ]);
+
+    reduce(
+        &mut state,
+        AppAction::ScheduledSendRescheduled {
+            scheduled_id: "sched-1".to_owned(),
+            body: mention_doc.plain_body(),
+            document: Some(mention_doc.clone()),
+            send_at_ms: 1_900_000_060_000,
+            handle: ScheduledSendHandle::Local,
+        },
+    );
+
+    assert_eq!(
+        state.timeline.scheduled_sends[0].document,
+        Some(mention_doc.clone())
+    );
+    assert_eq!(
+        state.scheduled_sends.items["sched-1"].document,
+        Some(mention_doc)
+    );
+}
+
+#[test]
 fn scheduled_send_dispatch_removes_item_and_returns_body_to_core_only() {
     let mut state = selected_room_state("room-a");
     reduce(

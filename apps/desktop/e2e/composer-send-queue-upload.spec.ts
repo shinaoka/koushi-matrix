@@ -1294,7 +1294,7 @@ test("scheduled send UI dispatches typed commands and waits for Rust snapshot ch
     .poll(async () =>
       page.evaluate(() => window.__harness.invocationsOf("reschedule_scheduled_send")[0]?.args)
     )
-    .toMatchObject({
+    .toEqual({
       scheduledId: "scheduled-harness-1",
       document: {
         version: 2,
