@@ -762,7 +762,11 @@ fn loaded_old_root_raw_event_projects_renderable_snapshot_with_latest_activity_i
                             "event_id": "$stale-latest:test",
                             "sender": "@bob:test",
                             "origin_server_ts": 1_700_000_050_000_u64,
-                            "content": { "body": "stale preview" }
+                            "content": {
+                                "body": "stale secret",
+                                "format": "org.matrix.custom.html",
+                                "formatted_body": "stale <span data-mx-spoiler>secret</span>"
+                            }
                     }
                 }
             }
@@ -787,6 +791,15 @@ fn loaded_old_root_raw_event_projects_renderable_snapshot_with_latest_activity_i
             .as_ref()
             .map(|summary| summary.reply_count),
         Some(3)
+    );
+
+    assert_eq!(
+        item.thread_summary
+            .as_ref()
+            .unwrap()
+            .latest_body_preview
+            .as_deref(),
+        Some("stale █████")
     );
 
     let authoritative = thread_root_item_with_authoritative_aggregate(

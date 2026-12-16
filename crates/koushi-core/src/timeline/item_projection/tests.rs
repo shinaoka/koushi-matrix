@@ -899,6 +899,25 @@ fn reply_quote_projection_retains_sanitized_formatted_body() {
 }
 
 #[test]
+fn reply_quote_preview_masks_spoilers_before_collapsing() {
+    for message in [
+        TextMessageEventContent::html("a secret", "a <span data-mx-spoiler>secret</span>"),
+        TextMessageEventContent::plain("a ||secret||"),
+    ] {
+        let body = message.body.clone();
+        let projection = message_projection_from_msgtype(&MessageType::Text(message), &body);
+        let quote = reply_quote_from_message_projection(
+            "!room:test",
+            "$reply:test",
+            None,
+            Some(projection),
+            Vec::new(),
+        );
+        assert_eq!(quote.body_preview.as_deref(), Some("a █████"));
+    }
+}
+
+#[test]
 fn reply_quote_carries_the_rust_owned_permalink_and_openability() {
     let projection = message_projection_from_msgtype(
         &MessageType::Text(TextMessageEventContent::plain("quoted body")),

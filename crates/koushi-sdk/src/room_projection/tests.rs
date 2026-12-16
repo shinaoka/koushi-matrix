@@ -1,3 +1,25 @@
+#[test]
+fn formatted_media_captions_keep_spoilers_for_previews() {
+    let html = r#"a <span data-mx-spoiler>secret</span>"#;
+    for msgtype in ["m.audio", "m.file", "m.image", "m.video"] {
+        let content: matrix_sdk::ruma::events::room::message::RoomMessageEventContent =
+            serde_json::from_value(serde_json::json!({
+                "msgtype": msgtype,
+                "body": "a secret",
+                "filename": "attachment",
+                "url": "mxc://example.org/attachment",
+                "format": "org.matrix.custom.html",
+                "formatted_body": html,
+            }))
+            .unwrap();
+        assert_eq!(
+            super::formatted_message_html(&content.msgtype),
+            Some(html),
+            "{msgtype}"
+        );
+    }
+}
+
 use super::{
     MatrixConversationActivity, MatrixConversationActivitySource, MatrixRoomTagInfo,
     MatrixRoomTags, SdkUnreadTrace, SpaceMemberLookupStatus, classify_space_member_ids,
