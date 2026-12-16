@@ -1,0 +1,384 @@
+import type { Page } from "@playwright/test";
+
+/** Browser-level resource ownership ledger installed before page scripts run. */
+export interface ResourceSnapshot {
+  resizeObservers: number;
+  intersectionObservers: number;
+  mutationObservers: number;
+  eventListeners: number;
+  detachedNodeListeners: number;
+  animationFrames: number;
+  objectUrls: number;
+  objectUrlDoubleRevokes: number;
+  objectUrlCreates: number;
+  objectUrlRevokes: number;
+  playingMedia: number;
+  tauriEventListeners: number;
+  domElements: number;
+}
+
+export interface ResourceLedger {
+  snapshot(): ResourceSnapshot;
+  resetCounters(): void;
+  pauseAnimationFrames(): void;
+  resumeAnimationFrames(): void;
+  flushAnimationFrames(): void;
+}
+
+declare global {
+  interface Window {
+    __resourceLedger: ResourceLedger;
+  }
+}
+
+/**
+ * Instruments observers, DOM/Tauri listeners, animation frames, object URLs and
+ * media play/pause before any application module runs. Counts are synthetic
+ * workload facts only; no URL, selector or payload is exposed.
+ */
+export async function installResourceLedger(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    type AnyRecord = Record<string, unknown>;
+    const w = window as unknown as AnyRecord & {
+      __resourceLedger?: ResourceLedger;
+      ResizeObserver?: new (callback: unknown) => unknown;
+      IntersectionObserver?: new (callback: unknown) => unknown;
+      MutationObserver?: new (callback: unknown) => unknown;
+    };
+    if (w.__resourceLedger) return;
+
+    const observerSets = {
+      resize: new Set<object>(),
+      intersection: new Set<object>(),
+      mutation: new Set<object>()
+    };
+
+    function instrumentObserver(
+      name: "ResizeObserver" | "IntersectionObserver" | "MutationObserver",
+      bucket: keyof typeof observerSets
+    ): void {
+      const Native = w[name] as (new (callback: unknown) => {
+        observe(target: unknown, options?: unknown): void;
+        unobserve?(target: unknown): void;
+        disconnect(): void;
+      }) | undefined;
+      if (typeof Native !== "function") return;
+      class TrackedObserver extends Native {
+        private readonly __ledgerTargets = new Set<unknown>();
+        observe(target: unknown, options?: unknown): void {
+          this.__ledgerTargets.add(target);
+          observerSets[bucket].add(this);
+          super.observe(target, options);
+        }
+        unobserve(target: unknown): void {
+          this.__ledgerTargets.delete(target);
+          if (this.__ledgerTargets.size === 0) observerSets[bucket].delete(this);
+          if (typeof super.unobserve === "function") super.unobserve(target);
+        }
+        disconnect(): void {
+          this.__ledgerTargets.clear();
+          observerSets[bucket].delete(this);
+          super.disconnect();
+        }
+      }
+      w[name] = TrackedObserver;
+    }
+    instrumentObserver("ResizeObserver", "resize");
+    instrumentObserver("IntersectionObserver", "intersection");
+    instrumentObserver("MutationObserver", "mutation");
+
+    type ListenerRecord = { target: EventTarget; type: string; capture: boolean };
+    type ListenerEntry = {
+      record: ListenerRecord;
+      wrapper: EventListenerOrEventListenerObject;
+      capture: boolean;
+    };
+    const listenerRecords = new Set<ListenerRecord>();
+    const listenerIndex = new WeakMap<
+      EventTarget,
+      Map<string, Map<EventListenerOrEventListenerObject, ListenerEntry>>
+    >();
+    const originalAddEventListener = EventTarget.prototype.addEventListener;
+    const originalRemoveEventListener = EventTarget.prototype.removeEventListener;
+    const captureOf = (options?: boolean | AddEventListenerOptions): boolean =>
+      typeof options === "boolean" ? options : Boolean(options?.capture);
+    const keyOf = (type: string, capture: boolean): string =>
+      `${type}\u0000${capture ? "capture" : "bubble"}`;
+
+    function removeStored(
+      target: EventTarget,
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      capture: boolean
+    ): void {
+      const byType = listenerIndex.get(target);
+      const entries = byType?.get(keyOf(type, capture));
+      const entry = entries?.get(listener);
+      if (!entries || !entry) return;
+      entries.delete(listener);
+      if (entries.size === 0) byType!.delete(keyOf(type, capture));
+      listenerRecords.delete(entry.record);
+      originalRemoveEventListener.call(target, type, entry.wrapper, capture);
+    }
+
+    EventTarget.prototype.addEventListener = function (
+      this: EventTarget,
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      options?: boolean | AddEventListenerOptions
+    ): void {
+      if (listener === null) {
+        originalAddEventListener.call(this, type, listener, options);
+        return;
+      }
+      if (
+        typeof listener === "function" &&
+        /^bound dispatch(?:Event|DiscreteEvent|ContinuousEvent)$/.test(listener.name)
+      ) {
+        // React's root delegation and non-delegated element listeners are
+        // framework-owned for the lifetime of the root, not component resources.
+        originalAddEventListener.call(this, type, listener, options);
+        return;
+      }
+      const capture = captureOf(options);
+      let byType = listenerIndex.get(this);
+      if (!byType) {
+        byType = new Map();
+        listenerIndex.set(this, byType);
+      }
+      const key = keyOf(type, capture);
+      let entries = byType.get(key);
+      if (!entries) {
+        entries = new Map();
+        byType.set(key, entries);
+      }
+      if (entries.has(listener)) return;
+      const record: ListenerRecord = { target: this, type, capture };
+      const once = typeof options === "object" && options !== null && Boolean(options.once);
+      const wrapper: EventListenerOrEventListenerObject = once
+        ? function (this: EventTarget, event: Event): void {
+            removeStored(record.target, record.type, listener, record.capture);
+            if (typeof listener === "function") {
+              listener.call(this, event);
+            } else {
+              listener.handleEvent(event);
+            }
+          }
+        : listener;
+      entries.set(listener, { record, wrapper, capture });
+      listenerRecords.add(record);
+      originalAddEventListener.call(this, type, wrapper, options);
+    };
+
+    EventTarget.prototype.removeEventListener = function (
+      this: EventTarget,
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      options?: boolean | EventListenerOptions
+    ): void {
+      if (listener === null) {
+        originalRemoveEventListener.call(this, type, listener, options);
+        return;
+      }
+      if (
+        typeof listener === "function" &&
+        /^bound dispatch(?:Event|DiscreteEvent|ContinuousEvent)$/.test(listener.name)
+      ) {
+        originalRemoveEventListener.call(this, type, listener, options);
+        return;
+      }
+      const capture = captureOf(options);
+      const byType = listenerIndex.get(this);
+      const entries = byType?.get(keyOf(type, capture));
+      const entry = entries?.get(listener);
+      if (entry) {
+        removeStored(this, type, listener, capture);
+        return;
+      }
+      originalRemoveEventListener.call(this, type, listener, options);
+    };
+
+    const nativeRaf = (
+      w.requestAnimationFrame as
+        | ((callback: FrameRequestCallback) => number)
+        | undefined
+    )?.bind(window);
+    const nativeCancelRaf = (
+      w.cancelAnimationFrame as ((id: number) => void) | undefined
+    )?.bind(window);
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    let rafScheduled = false;
+    let rafNativeId: number | null = null;
+    let rafPaused = false;
+
+    function scheduleRafFlush(): void {
+      if (rafPaused || rafScheduled || typeof nativeRaf !== "function") return;
+      rafScheduled = true;
+      rafNativeId = nativeRaf((now) => {
+        rafScheduled = false;
+        rafNativeId = null;
+        runQueuedFrames(now);
+      });
+    }
+
+    function runQueuedFrames(now: number): void {
+      const entries = [...rafCallbacks.entries()];
+      for (const [id, callback] of entries) {
+        if (!rafCallbacks.delete(id)) continue;
+        try {
+          callback(now);
+        } catch (error) {
+          setTimeout(() => {
+            throw error;
+          }, 0);
+        }
+      }
+      if (!rafPaused && rafCallbacks.size > 0) scheduleRafFlush();
+    }
+
+    if (typeof nativeRaf === "function") {
+      w.requestAnimationFrame = ((callback: FrameRequestCallback): number => {
+        const id = nextRafId++;
+        rafCallbacks.set(id, callback);
+        scheduleRafFlush();
+        return id;
+      }) as AnyRecord[string];
+      w.cancelAnimationFrame = ((id: number): void => {
+        rafCallbacks.delete(id);
+      }) as AnyRecord[string];
+    }
+
+    const liveObjectUrls = new Set<string>();
+    const nativeCreateObjectUrl = URL.createObjectURL.bind(URL);
+    const nativeRevokeObjectUrl = URL.revokeObjectURL.bind(URL);
+    let objectUrlCreates = 0;
+    let objectUrlRevokes = 0;
+    let objectUrlDoubleRevokes = 0;
+    URL.createObjectURL = (object: Blob | MediaSource): string => {
+      const url = nativeCreateObjectUrl(object);
+      objectUrlCreates += 1;
+      liveObjectUrls.add(url);
+      return url;
+    };
+    URL.revokeObjectURL = (url: string): void => {
+      objectUrlRevokes += 1;
+      if (!liveObjectUrls.delete(url)) objectUrlDoubleRevokes += 1;
+      nativeRevokeObjectUrl(url);
+    };
+
+    const playingMedia = new Set<HTMLMediaElement>();
+    const nativePause = HTMLMediaElement.prototype.pause;
+    HTMLMediaElement.prototype.play = function (this: HTMLMediaElement): Promise<void> {
+      playingMedia.add(this);
+      return Promise.resolve();
+    };
+    HTMLMediaElement.prototype.pause = function (this: HTMLMediaElement): void {
+      playingMedia.delete(this);
+      try {
+        nativePause.call(this);
+      } catch {
+        // Synthetic media has no decoder state to pause.
+      }
+    };
+
+    let tauriEventListeners = 0;
+    let tauriInternals: unknown;
+    const currentTauriInternals = Object.getOwnPropertyDescriptor(window, "__TAURI_INTERNALS__");
+    if (
+      !currentTauriInternals &&
+      window.location.pathname.endsWith("/appHarness.html")
+    ) {
+      Object.defineProperty(window, "__TAURI_INTERNALS__", {
+        configurable: true,
+        get() {
+          return tauriInternals;
+        },
+        set(value: unknown) {
+          if (value === tauriInternals || !value || typeof value !== "object") {
+            tauriInternals = value;
+            return;
+          }
+          tauriInternals = new Proxy(value, {
+            set(target, prop, next) {
+              if (prop === "invoke" && typeof next === "function") {
+                const invokeFn = next as (
+                  this: unknown,
+                  command: string,
+                  args?: unknown,
+                  options?: unknown
+                ) => unknown;
+                target.invoke = function (
+                  this: unknown,
+                  command: string,
+                  args?: unknown,
+                  options?: unknown
+                ) {
+                  if (command === "plugin:event|listen") tauriEventListeners += 1;
+                  else if (command === "plugin:event|unlisten") {
+                    tauriEventListeners = Math.max(0, tauriEventListeners - 1);
+                  }
+                  return invokeFn.call(this, command, args, options);
+                };
+                return true;
+              }
+              target[prop] = next;
+              return true;
+            }
+          });
+        }
+      });
+    }
+
+    const api: ResourceLedger = {
+      snapshot() {
+        let detachedNodeListeners = 0;
+        for (const record of listenerRecords) {
+          if (record.target instanceof Node && !record.target.isConnected) {
+            detachedNodeListeners += 1;
+          }
+        }
+        return {
+          resizeObservers: observerSets.resize.size,
+          intersectionObservers: observerSets.intersection.size,
+          mutationObservers: observerSets.mutation.size,
+          eventListeners: listenerRecords.size,
+          detachedNodeListeners,
+          animationFrames: rafCallbacks.size,
+          objectUrls: liveObjectUrls.size,
+          objectUrlDoubleRevokes,
+          objectUrlCreates,
+          objectUrlRevokes,
+          playingMedia: playingMedia.size,
+          tauriEventListeners,
+          domElements: document.querySelectorAll("*").length
+        };
+      },
+      resetCounters() {
+        objectUrlCreates = 0;
+        objectUrlRevokes = 0;
+        objectUrlDoubleRevokes = 0;
+      },
+      pauseAnimationFrames() {
+        rafPaused = true;
+        if (rafScheduled && rafNativeId !== null && nativeCancelRaf) {
+          nativeCancelRaf(rafNativeId);
+          rafScheduled = false;
+          rafNativeId = null;
+        }
+      },
+      resumeAnimationFrames() {
+        rafPaused = false;
+        scheduleRafFlush();
+      },
+      flushAnimationFrames() {
+        runQueuedFrames(performance.now());
+      }
+    };
+    w.__resourceLedger = api;
+  });
+}
+
+export async function resourceSnapshot(page: Page): Promise<ResourceSnapshot> {
+  return page.evaluate(() => window.__resourceLedger.snapshot());
+}

@@ -21,6 +21,7 @@
  */
 
 import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 
@@ -130,6 +131,9 @@ interface AppHarnessControl {
   /** Test-only: report `consumedDraft: true` for the next prepared send (#1204). */
   setPreparedSendConsumesDraft(value: boolean): void;
   setSnapshot(snapshot: DesktopSnapshot): void;
+  /** Mount or unmount the synthetic shell for resource lifecycle cycles. */
+  mountApp(): void;
+  unmountApp(): void;
   pushCoreEvent(event: CoreEventPayload): Promise<void>;
   pushDesktopMenu(action: string): Promise<void>;
   pushNotificationActivation(activation: DesktopNotificationActivation): Promise<void>;
@@ -4645,6 +4649,9 @@ const bootSettlement = new Promise<void>((resolve) => {
   resolveBootSettlement = resolve;
 });
 
+let appRoot: ReturnType<typeof createRoot> | null = null;
+let AppComponent: typeof import("../App").App | null = null;
+
 const harnessControl: AppHarnessControl = {
   invocations: () => mock.recordedInvocations(),
   invocationsOf: (command) =>
@@ -4676,6 +4683,15 @@ const harnessControl: AppHarnessControl = {
   setSnapshot: (snapshot) => {
     setCurrentSnapshot(snapshot);
     mock.setCommandResponse("get_snapshot", () => currentSnapshot);
+  },
+  mountApp: () => {
+    const Component = AppComponent;
+    if (!Component || !appRoot) throw new Error("app harness has not booted");
+    flushSync(() => appRoot!.render(<Component />));
+  },
+  unmountApp: () => {
+    if (!appRoot) return;
+    flushSync(() => appRoot!.render(null));
   },
   pushDesktopMenu: (action) => emit("koushi-desktop://menu", action),
   pushNotificationActivation: (activation) =>
@@ -4744,7 +4760,9 @@ async function boot() {
   if (!root) {
     throw new Error("appHarness root element missing");
   }
-  createRoot(root).render(<App />);
+  AppComponent = App;
+  appRoot = createRoot(root);
+  flushSync(() => appRoot!.render(<App />));
 
   // After the App mounts and TimelineView subscribes to koushi-desktop://event,
   // push one InitialItems batch carrying a single event-backed row so the
