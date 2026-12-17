@@ -843,21 +843,13 @@ export const Composer = memo(function Composer({
       applyInlineMarkdown("`", "`", "code");
       return;
     }
-    const leadingSelectedNewline = selected.startsWith("\n") && selected.length > 1;
-    let body = leadingSelectedNewline ? selected.slice(1) : selected;
-    const trailingSelectedNewline = body.endsWith("\n") && body.length > 1;
-    if (trailingSelectedNewline) {
-      body = body.slice(0, -1);
-    }
-    const fence = codeFenceFor(body);
+    const fence = codeFenceFor(selected);
     const beforeChar = start > 0 ? copyDocumentRange(localDocument, start - 1, start) : "";
     const afterChar =
       end < documentLength(localDocument) ? copyDocumentRange(localDocument, end, end + 1) : "";
-    const leadingNewline =
-      leadingSelectedNewline || (beforeChar.length > 0 && !beforeChar.endsWith("\n")) ? "\n" : "";
-    const closingNewline =
-      trailingSelectedNewline || (afterChar.length > 0 && !afterChar.startsWith("\n")) ? "\n" : "";
-    const replacement = `${leadingNewline}${fence}\n${body}\n${fence}${closingNewline}`;
+    const leadingNewline = beforeChar.length > 0 && !beforeChar.endsWith("\n") ? "\n" : "";
+    const closingNewline = afterChar.length > 0 && !afterChar.startsWith("\n") ? "\n" : "";
+    const replacement = `${leadingNewline}${fence}\n${selected}\n${fence}${closingNewline}`;
     replaceTextRange(start, end, replacement, replacement.length);
   }
 

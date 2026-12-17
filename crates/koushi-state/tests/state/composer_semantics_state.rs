@@ -592,6 +592,11 @@ fn composer_fenced_code_block_emits_escaped_pre_code_preserving_layout_and_liter
         formatted(with_math_fence).as_deref(),
         Some("<pre><code>$$\n\\int_0^1 x dx\n$$</code></pre>")
     );
+    // A stray `$$` before a fence must not pair with a `$$` line inside it.
+    assert_eq!(
+        formatted("$$\n```\n$$\ncode\n```").as_deref(),
+        Some("$$\n<pre><code>$$\ncode</code></pre>")
+    );
 
     let doc = koushi_state::ComposerDocument::from_plain_text(body);
     assert_eq!(
@@ -637,6 +642,10 @@ fn composer_incomplete_fences_and_single_line_inline_code_are_handled_cleanly() 
     assert_eq!(formatted("```rust\none\ntwo"), None);
     assert_eq!(formatted("```\none\n``"), None);
     assert_eq!(formatted("```\n```"), None);
+    assert_eq!(
+        formatted("```\n```\nprose\n```\ncode\n```").as_deref(),
+        Some("```<br>```<br>prose\n<pre><code>code</code></pre>")
+    );
     assert_eq!(formatted("```"), None);
     assert_eq!(formatted("``"), None);
     // Single backticks across lines stay literal.

@@ -302,6 +302,18 @@ pub(crate) fn format_markdown_subset_html(
         }
 
         if let Some((language, block_body, closing_index)) = fenced_code_block(&lines, line_index) {
+            if closing_index == line_index + 1 {
+                // An empty fence pair stays literal. Consume both lines so the
+                // closer cannot be reconsidered as an opener for a later block.
+                for literal_index in line_index..=closing_index {
+                    push_chunk_boundary(&mut html, previous_chunk, literal_index, false);
+                    changed = push_inline_markdown_subset(&mut html, lines[literal_index], options)
+                        || changed;
+                    previous_chunk = Some((literal_index, false));
+                }
+                line_index = closing_index + 1;
+                continue;
+            }
             push_chunk_boundary(&mut html, previous_chunk, line_index, true);
             push_code_block_html(&mut html, language.as_deref(), &block_body);
             changed = true;
@@ -480,9 +492,6 @@ fn fenced_code_block(
             .find_map(|(index, line)| {
                 is_closing_code_fence(line, fence_byte, fence_len).then_some(index)
             })?;
-    if closing_index == start_index + 1 {
-        return None;
-    }
     let language = parse_code_fence_language(info);
     let body = lines[start_index + 1..closing_index]
         .iter()
@@ -537,18 +546,21 @@ fn math_block_body(lines: &[&str], start_index: usize) -> Option<(String, usize)
     if lines.get(start_index)?.trim() != "$$" {
         return None;
     }
-    let closing_index = lines
-        .iter()
-        .enumerate()
-        .skip(start_index + 1)
-        .find_map(|(index, line)| (line.trim() == "$$").then_some(index))?;
-    if closing_index == start_index + 1 {
-        return None;
+    let mut index = start_index + 1;
+    while index < lines.len() {
+        if let Some((_, _, closing_index)) = fenced_code_block(lines, index) {
+            index = closing_index + 1;
+            continue;
+        }
+        if lines[index].trim() == "$$" {
+            if index == start_index + 1 {
+                return None;
+            }
+            return Some((lines[start_index + 1..index].join("\n"), index));
+        }
+        index += 1;
     }
-    Some((
-        lines[start_index + 1..closing_index].join("\n"),
-        closing_index,
-    ))
+    None
 }
 
 /// Byte index of the terminating `\<closing>` sequence in `value`.
@@ -592,18 +604,21 @@ fn latex_display_block(lines: &[&str], start_index: usize) -> Option<(String, us
     if !after.trim().is_empty() {
         return None;
     }
-    let closing_index = lines
-        .iter()
-        .enumerate()
-        .skip(start_index + 1)
-        .find_map(|(index, line)| (line.trim() == "\\]").then_some(index))?;
-    if closing_index == start_index + 1 {
-        return None;
+    let mut index = start_index + 1;
+    while index < lines.len() {
+        if let Some((_, _, closing_index)) = fenced_code_block(lines, index) {
+            index = closing_index + 1;
+            continue;
+        }
+        if lines[index].trim() == "\\]" {
+            if index == start_index + 1 {
+                return None;
+            }
+            return Some((lines[start_index + 1..index].join("\n"), index));
+        }
+        index += 1;
     }
-    Some((
-        lines[start_index + 1..closing_index].join("\n"),
-        closing_index,
-    ))
+    None
 }
 
 fn push_inline_markdown_subset(

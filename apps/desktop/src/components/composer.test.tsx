@@ -2596,7 +2596,13 @@ describe("composer format shortcuts (#1949)", () => {
         draft: "one\ntwo\nafter",
         start: 0,
         end: "one\ntwo\n".length,
-        expected: "```\none\ntwo\n```\nafter"
+        expected: "```\none\ntwo\n\n```\nafter"
+      },
+      {
+        draft: "\none\ntwo",
+        start: 0,
+        end: "\none\ntwo".length,
+        expected: "```\n\none\ntwo\n```"
       },
       {
         draft: "```\ninner\n```",
