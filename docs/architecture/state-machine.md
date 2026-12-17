@@ -3796,11 +3796,18 @@ stateDiagram-v2
 
 ### Display media demand and release (#2545)
 
-Status: written contract, not yet implemented (see overview
+Status: written contract (see overview
 [Timeline Resource Lifetime](overview.md#timeline-resource-lifetime-2545) for
 terminology, the owner table and defaults). Implementation order follows #2545:
 headless reproduction, Rust state and task transitions proved headlessly, then
-typed IPC and React. The typed operation below adds wire DTOs; the change that
+typed IPC and React. Stage 3 implements the Core side as a synchronous ledger
+in `crates/koushi-core/src/display_demand.rs` (the Bounds constants, views,
+replace demand, grants, shared work, task and pinned-byte accounting,
+completion fencing, handles and version-specific cache entries), proved by
+`crates/koushi-core/tests/core/display_demand.rs` with fakes; it is not yet
+wired to IPC, the reducer projections or the on-disk cache (stage 4). The PDF
+thumbnail canvas is capped to `PDF_THUMBNAIL_JOB_RESERVED_BYTES` less the
+source in `pdfRenderer.ts`. The typed operation below adds wire DTOs; the change that
 introduces them updates every
 [wire mirror](../agents/state-ownership.md#snapshot-and-wire-contract-mirrors)
 and exercises the real adapter serialization path.
@@ -3833,14 +3840,14 @@ or refused at a cache or byte bound), or failed.
 ```mermaid
 stateDiagram-v2
     [*] --> Hidden: row mounted outside the visible range
-    [*] --> Pending: row mounted inside the visible range and demanded (fresh attachment ID)
+    [*] --> Pending: row mounted inside the visible range and demanded (fresh attachment ID, fresh demand and fresh Core grant)
     [*] --> Empty: row mounted inside the visible range, undemanded (no attachment ID)
     Hidden --> Pending: enters visible and demanded (fresh attachment ID, fresh demand and fresh Core grant)
     Hidden --> Empty: enters visible, undemanded (no attachment ID)
     Pending --> Attached: result for the current attachment ID
     Pending --> Empty: failure, capacity refusal, or loses demand (ID invalidated, fetch aborted, grant released)
     Attached --> Attached: unchanged slot, same attachment ID
-    Attached --> Pending: source replaced while visible and demanded (old ID invalidated, fresh attachment ID and fresh demand)
+    Attached --> Pending: source replaced while visible and demanded (old ID invalidated, fresh attachment ID, fresh demand and fresh Core grant)
     Attached --> Empty: loses demand while visible (detach, ID invalidated, grant released)
     Empty --> Pending: source replaced while demanded, or slot demanded again after removal (old ID stays invalid, fresh attachment ID, fresh demand and fresh Core grant)
     Pending --> Hidden: leaves visible, still mounted
@@ -4129,7 +4136,7 @@ Bounds:
    | `DISPLAY_TASKS_UNSETTLED_MAX` | 16 | Started and not yet settled display tasks per account, active and retiring together; this is the retiring cap | No new task starts; its demand stays deferred. Cancellation never waits. |
    | `DISPLAY_PREVIEW_ENTRY_MAX_BYTES` | 4 MiB | One automatic preview rendition (disk entry, or in-memory read of it) | A larger result is refused: its slot settles to `Empty` with the capacity placeholder and an explicit open. |
    | `DISPLAY_PINNED_BYTES_MAX` | 256 MiB | Disk bytes per account pinned by live display grants and by reservations of active tasks | No new task starts and no cache hit is pinned; its demand stays deferred. |
-   | `PDF_THUMBNAIL_JOB_RESERVED_BYTES` | 16 MiB | Renderer payload reserved by one PDF thumbnail job, charged before it loads the document and held through cancellation until it settles: the PDF source (at most the existing auto-thumbnail source cap `PDF_AUTO_THUMBNAIL_MAX_BYTES`, 8 MiB) plus the thumbnail canvas backing store, whose size the job caps to the remainder | A larger PDF is not loaded automatically: its slot settles to `Empty` with the capacity placeholder and an explicit open. The next queued job does not start while a reservation is held. |
+   | `PDF_THUMBNAIL_JOB_RESERVED_BYTES` | 16 MiB | Renderer payload reserved by one PDF thumbnail job, charged when the job starts (before it loads the document) and held through cancellation until it settles: the PDF source (at most the existing auto-thumbnail source cap `PDF_AUTO_THUMBNAIL_MAX_BYTES`, 8 MiB) plus the thumbnail canvas backing store, whose size the job caps to the remainder | A larger PDF is not loaded automatically: its slot settles to `Empty` with the capacity placeholder and an explicit open. The next queued job does not start while a reservation is held. |
    | `TIMELINE_DEMAND_VIEW_EXPIRY` | 60 s | Missing renewal before Core expires a view | The view is retired as on close. |
 
    Task accounting. A display task is any Core fetch, read or rendition job
@@ -4166,9 +4173,9 @@ Bounds:
      unsettled renderer text read (running or aborted, until it settles; see
      the table below), plus one `PDF_THUMBNAIL_JOB_RESERVED_BYTES` reservation
      for the renderer PDF thumbnail job that is running or cancelled and not
-     yet settled (at most one, because the serial queue starts the next job
-     only after the previous one settles; queued jobs hold no bytes and no
-     reservation). Insertion into a renderable thumbnail cache evicts the least
+     yet settled (at most one per renderer connection, because each
+     connection's serial queue starts the next job only after the previous one
+     settles; queued jobs hold no bytes and no reservation). Insertion into a renderable thumbnail cache evicts the least
      recently used entry without a live consumer; if every entry has one, the
      new entry is refused and its slot settles to `Empty` with the capacity
      placeholder, and it is not refetched until its demand changes.
@@ -4180,7 +4187,7 @@ Bounds:
    | Replace-demand entries | `DISPLAY_TASKS_ACTIVE_MAX` | Installed sets only: at most `TIMELINE_DEMAND_VIEWS_MAX` × `TIMELINE_DEMAND_SET_ENTRIES_MAX` per connection; Core keeps no queue entry without an installed grant | `DISPLAY_TASKS_UNSETTLED_MAX` | Pinned, Core in-memory |
    | Interim `DownloadMedia`, `RequestReplyQuoteThumbnail`, avatar bridge, link-preview image | Same shared counters | One entry per live interim consumer (visible slots), removed on release | Same shared counter | Pinned, Core in-memory, renderer payload |
    | Renderer text preview read | At most one *unsettled* read (running, or aborted but not yet settled) per file-preview slot, keyed by the slot identity (`TimelineKey`, event ID, slot) and not by row instance or view instance, so a remount or a reopened view does not open a second place; at most `TIMELINE_DEMAND_SET_ENTRIES_MAX` unsettled reads per view; and at most `TIMELINE_DEMAND_VIEWS_MAX` × `TIMELINE_DEMAND_SET_ENTRIES_MAX` unsettled reads per renderer connection, a counter that also includes reads started by retired views, by a view superseded by a replacement view, and by unmounted rows until they settle, so a replacement view's new reads share the ceiling with the superseded view's reads still settling | A `Pending` slot whose read cannot start under any of these limits waits in `Pending` with no read; it starts when the slot's previous read settles or a per-view or per-connection place frees, and is dropped if the slot leaves `Pending` first | Aborted at the exit edge (including view retirement and unmount) but counted against every limit it was admitted under until its IPC promise settles; the settled result is discarded unless its attachment ID is current | Each unsettled read reserves `MAX_TEXT_PREVIEW_BYTES` (256 KiB, enforced by the bounded UTF-8 reader) of renderer payload from start until settlement; once attached, the text is the slot's one per-entry-capped payload |
-   | Renderer PDF thumbnail job | 1 (serial queue, one per renderer connection) | At most one queued job per demanded PDF slot in `Pending`, keyed by slot identity, so at most `TIMELINE_DEMAND_SET_ENTRIES_MAX` per view and `TIMELINE_DEMAND_VIEWS_MAX` × `TIMELINE_DEMAND_SET_ENTRIES_MAX` per connection; removed from the queue at the slot's exit edge, including view retirement and unmount | At most 1 (the cancelled running job, from any view including a retired or superseded one; running and settling together are at most 1, because the next starts only after it settles) | One `PDF_THUMBNAIL_JOB_RESERVED_BYTES` reservation of renderer payload, charged before the job starts and held through cancellation until it settles, then returned; queued jobs reserve nothing; once attached, the thumbnail is the slot's one per-entry-capped payload |
+   | Renderer PDF thumbnail job | 1 (serial queue, one per renderer connection) | At most one queued job per demanded PDF slot in `Pending`, keyed by slot identity, so at most `TIMELINE_DEMAND_SET_ENTRIES_MAX` per view and `TIMELINE_DEMAND_VIEWS_MAX` × `TIMELINE_DEMAND_SET_ENTRIES_MAX` per connection; removed from the queue at the slot's exit edge, including view retirement and unmount | At most 1 (the cancelled running job, from any view including a retired or superseded one; running and settling together are at most 1, because the next starts only after it settles) | One `PDF_THUMBNAIL_JOB_RESERVED_BYTES` reservation of renderer payload, charged when the job starts (before it loads the document) and held through cancellation until it settles, then returned; queued jobs reserve nothing; once attached, the thumbnail is the slot's one per-entry-capped payload |
    | Viewer, player, save handle | One handle per open viewer or player selection plus one per accepted save; not a display task, so outside the display counters | None in this contract | Late acquisition released on arrival | Own pins, outside `DISPLAY_PINNED_BYTES_MAX`; this contract claims no cap on them beyond that handle count |
 
    Account-wide order. When a task place or pinned-byte headroom frees, Core
@@ -4189,7 +4196,11 @@ Bounds:
    (ties by view instance), taking one entry per view per pass; within a view,
    the entry order of its latest accepted revision; interim consumers form one
    further queue in request order, taking its turn after the views in each
-   pass. The order is deterministic so tests can assert it. Acknowledgement
+   pass. A pass continues across admissions: when a place frees, the next
+   start comes from the queue after the one served last (wrapping to the
+   newest view), so a view never takes a second entry before every other
+   queue with deferred work had its turn. The order is deterministic so tests
+   can assert it. Acknowledgement
    never waits for capacity.
 
    Each shared cache has a fixed bound; the bound, not scroll history, decides
