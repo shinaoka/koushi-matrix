@@ -588,16 +588,15 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
     // the instant each row leaves the document; nothing is drained.
     // ---------------------------------------------------------------------
     await rememberRowInstances(page, [REPLY_FIRST_ID, REPLY_SECOND_ID]);
-    await page.evaluate(
-      (ids) =>
-        window.__resourceLedger.watchRemoval(
-          ids.flatMap((id) => {
-            const row = document.querySelector(`[data-item-id="${CSS.escape(id)}"]`);
-            return row ? [row] : [];
-          })
-        ),
-      [REPLY_FIRST_ID, REPLY_SECOND_ID]
-    );
+    const watchedRows = await page.evaluate((ids) => {
+      const rows = ids.flatMap((id) => {
+        const row = document.querySelector(`[data-item-id="${CSS.escape(id)}"]`);
+        return row ? [row] : [];
+      });
+      window.__resourceLedger.watchRemoval(rows);
+      return rows.length;
+    }, [REPLY_FIRST_ID, REPLY_SECOND_ID]);
+    expect(watchedRows, "both reply rows are watched for removal").toBe(2);
     for (let step = 0; step < 400; step += 1) {
       const target = await rowViewport(page, OFFSCREEN_REPLY_IDS[1]);
       if (target.inViewport) break;
@@ -618,6 +617,12 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
     await claims.check("transition 3: no observer targets on removed rows", () =>
       expect(inHistory.detachedObserverTargets).toBe(0)
     );
+    // Precondition: the frame capture saw both rows leave the document, so an
+    // empty capture below cannot come from a removal the ledger missed.
+    expect(
+      await page.evaluate(() => window.__resourceLedger.unobservedRemovals()),
+      "the ledger observed the removal of both reply rows"
+    ).toBe(0);
     const removalFrames = await page.evaluate(() => window.__resourceLedger.removalFrames());
     const rowFrames = removalFrames.filter(
       (frame) =>

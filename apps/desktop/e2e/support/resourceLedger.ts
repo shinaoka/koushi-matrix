@@ -34,6 +34,8 @@ export interface ResourceLedger {
   watchRemoval(elements: readonly Element[]): void;
   /** Callbacks pending when a watched element was removed and never cancelled. */
   removalFrames(): RemovalFrame[];
+  /** How many watched elements have not been seen leaving the document. */
+  unobservedRemovals(): number;
 }
 
 /** One animation-frame callback captured at the removal of a watched element. */
@@ -466,6 +468,9 @@ export async function installResourceLedger(page: Page): Promise<void> {
       },
       removalFrames() {
         return [...removalCaptured.values()].map((frame) => ({ ...frame }));
+      },
+      unobservedRemovals() {
+        return watchedElements.size;
       }
     };
     w.__resourceLedger = api;
