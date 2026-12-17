@@ -3839,7 +3839,7 @@ stateDiagram-v2
     Pending --> Empty: failure, capacity refusal or undemanded
     Attached --> Attached: unchanged slot, same attachment ID
     Attached --> Pending: source replaced while visible (fresh attachment ID)
-    Empty --> Pending: source replaced or demand admitted (fresh attachment ID)
+    Empty --> Pending: source replaced, or undemanded slot becomes demanded (fresh attachment ID)
     Pending --> Hidden: leaves visible, still mounted
     Attached --> Hidden: leaves visible, still mounted
     Empty --> Hidden: leaves visible, still mounted
