@@ -6174,6 +6174,130 @@ async fn two_direct_searches_keep_their_own_identity_and_filter() {
     assert_eq!(actor.state.search, koushi_state::SearchState::Closed);
 }
 
+/// #2542: once AppActor accepts a migrated room-key import and enqueues it on
+/// AccountActor, dropping the AccountActor queue before the handler takes the
+/// staging file must delete that plaintext staging file immediately — even
+/// while the registry itself is still alive. A user-picked import path queued
+/// on the same channel is unregistered without deleting the user's file.
+#[tokio::test]
+async fn dropping_the_account_queue_after_import_acceptance_deletes_the_staging_file() {
+    use crate::native_artifact::{NativeArtifactKind, NativeArtifactPort, NativeArtifactRegistry};
+
+    let data_dir = tempfile::tempdir().expect("runtime data directory");
+    let staging_dir = tempfile::tempdir().expect("staging directory");
+    let staging = staging_dir.path().join("koushi-migrated-keys-queued.json");
+    let picked = staging_dir.path().join("user-picked-keys-queued.txt");
+    std::fs::write(&staging, b"{\"version\":1,\"keys\":[]}").expect("staging file");
+    std::fs::write(&picked, b"user-picked-keys").expect("picked file");
+
+    let session = SessionInfo {
+        homeserver: "https://example.invalid".to_owned(),
+        user_id: "@synthetic:example.invalid".to_owned(),
+        device_id: "SYNTHETIC".to_owned(),
+        authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+    };
+    let state = AppState {
+        session: SessionState::Ready(session),
+        ..AppState::default()
+    };
+    let (mut actor, command_tx, _action_tx, account_rx, _event_rx, ..) =
+        app_actor_event_navigation_fixture(data_dir.path(), state);
+    let registry = Arc::new(NativeArtifactRegistry::new());
+    actor.account_actor.set_native_artifacts(registry.clone());
+    let actor_task = executor::spawn(actor.run());
+
+    let migrated_request_id = RequestId {
+        connection_id: RuntimeConnectionId(7),
+        sequence: 1,
+    };
+    registry
+        .register(
+            migrated_request_id,
+            NativeArtifactKind::MigratedRoomKeysStaging,
+            staging.clone(),
+        )
+        .expect("register migrated staging file");
+
+    let (migrated_admission_tx, migrated_admission_rx) = oneshot::channel();
+    command_tx
+        .send(CoreCommandEnvelope::Public {
+            command: CoreCommand::Account(AccountCommand::ImportMigratedRoomKeys {
+                request_id: migrated_request_id,
+            }),
+            composer_permit: None,
+            admission: Some(migrated_admission_tx),
+        })
+        .await
+        .expect("submit migrated key import");
+    migrated_admission_rx
+        .await
+        .expect("migrated key import must be accepted by AppActor");
+
+    assert!(
+        !registry.take_rejection(
+            migrated_request_id,
+            NativeArtifactKind::MigratedRoomKeysStaging
+        ),
+        "accepted import must not be marked rejected before the queue drops"
+    );
+    assert!(
+        staging.exists(),
+        "staging file stays on disk while the accepted import waits in the queue"
+    );
+    assert!(!registry.is_empty());
+
+    let picked_request_id = RequestId {
+        connection_id: RuntimeConnectionId(7),
+        sequence: 2,
+    };
+    registry
+        .register(
+            picked_request_id,
+            NativeArtifactKind::RoomKeyImportSource,
+            picked.clone(),
+        )
+        .expect("register user-picked import file");
+
+    let (picked_admission_tx, picked_admission_rx) = oneshot::channel();
+    command_tx
+        .send(CoreCommandEnvelope::Public {
+            command: CoreCommand::Account(AccountCommand::ImportRoomKeys {
+                request_id: picked_request_id,
+                request: koushi_protocol::RoomKeyImportRequest {
+                    passphrase: koushi_state::AuthSecret::new("synthetic-passphrase"),
+                },
+            }),
+            composer_permit: None,
+            admission: Some(picked_admission_tx),
+        })
+        .await
+        .expect("submit user-picked key import");
+    picked_admission_rx
+        .await
+        .expect("user-picked key import must be accepted by AppActor");
+    assert!(picked.exists());
+
+    // Drop the AccountActor queue before any handler can take either artifact,
+    // while both the registry and AppActor remain alive.
+    drop(account_rx);
+
+    assert!(
+        !staging.exists(),
+        "dropping the AccountActor queue after acceptance must delete the staging file"
+    );
+    assert!(
+        picked.exists(),
+        "dropping the AccountActor queue must never delete a user-picked file"
+    );
+    assert!(
+        registry.is_empty(),
+        "dropping the AccountActor queue must clear unconsumed native-artifact entries"
+    );
+
+    drop(command_tx);
+    let _ = actor_task.await;
+}
+
 #[path = "tests/direct_activity.rs"]
 mod direct_activity;
 

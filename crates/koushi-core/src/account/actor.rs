@@ -223,6 +223,13 @@ pub(crate) enum AccountMessage {
         >,
     },
     Command(AccountCommand),
+    /// A command carrying an ownership guard for its registered native artifact,
+    /// so dropping the `AccountActor` queue before the handler takes the artifact
+    /// releases the registration and deletes self-deleting staging files (#2542).
+    GuardedCommand {
+        command: AccountCommand,
+        native_artifact_guard: crate::native_artifact::QueuedNativeArtifactGuard,
+    },
     /// AppActor's planned `m.space_order` writes for a Space reorder; RoomActor
     /// performs them (state-machine canon, "Space rail order").
     WriteSpaceOrders {
@@ -1021,7 +1028,31 @@ impl AccountActorHandle {
         );
     }
 
+    fn guard_native_artifact(&self, msg: AccountMessage) -> AccountMessage {
+        match msg {
+            AccountMessage::Command(command) => {
+                if let Some((request_id, kind)) =
+                    crate::command_policy::native_artifact_for_account_command(&command)
+                {
+                    AccountMessage::GuardedCommand {
+                        command,
+                        native_artifact_guard:
+                            crate::native_artifact::QueuedNativeArtifactGuard::new(
+                                Arc::clone(&self.native_artifacts),
+                                request_id,
+                                kind,
+                            ),
+                    }
+                } else {
+                    AccountMessage::Command(command)
+                }
+            }
+            other => other,
+        }
+    }
+
     pub(crate) async fn send(&self, msg: AccountMessage) -> bool {
+        let msg = self.guard_native_artifact(msg);
         self.tx.send(msg).await.is_ok()
     }
 
@@ -1315,6 +1346,11 @@ impl AccountActorHandle {
             .lock()
             .expect("focused projection receiver lock must not be poisoned")
             .take()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_native_artifacts(&mut self, native_artifacts: Arc<dyn NativeArtifactPort>) {
+        self.native_artifacts = native_artifacts;
     }
 
     #[cfg(test)]
@@ -2045,6 +2081,13 @@ impl AccountActor {
                 }
                 AccountMessage::Command(command) => {
                     Box::pin(self.handle_command(command)).await;
+                }
+                AccountMessage::GuardedCommand {
+                    command,
+                    native_artifact_guard,
+                } => {
+                    Box::pin(self.handle_command(command)).await;
+                    drop(native_artifact_guard);
                 }
                 #[cfg(any(test, feature = "test-hooks"))]
                 AccountMessage::QaSetLocalDeviceBlacklisted {
@@ -3664,6 +3707,11 @@ impl AccountActor {
         let runtime_ok = Box::pin(self.shutdown_owned_runtime()).await;
         // Always attempt RoomActor cleanup, even when session teardown failed.
         let room_ok = Box::pin(self.stop_room_actor()).await;
+        // #2542: close and drain the inbox before acknowledging shutdown so any
+        // queued command's native-artifact guard runs deterministically before
+        // the caller observes shutdown completion.
+        self.command_rx.close();
+        while self.command_rx.try_recv().is_ok() {}
         if let Some(acknowledged) = shutdown_ack {
             let _ = acknowledged.send(runtime_ok && room_ok);
         }
