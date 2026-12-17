@@ -1,6 +1,7 @@
 import * as pdfjs from "pdfjs-dist";
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import { PDF_AUTO_THUMBNAIL_MAX_BYTES } from "./filePreview";
 
 /**
  * #2096 stage 2: the only module that imports pdf.js. Callers load it with a
@@ -16,6 +17,28 @@ import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 export const PDF_MAX_IMAGE_PIXELS = 16 * 1024 * 1024;
 /** Largest canvas the viewer or thumbnail may allocate, in device pixels. */
 export const PDF_MAX_CANVAS_PIXELS = 16 * 1024 * 1024;
+/**
+ * #2545: renderer payload one PDF thumbnail job reserves: the source (at most
+ * `PDF_AUTO_THUMBNAIL_MAX_BYTES`) plus the thumbnail canvas backing store,
+ * which is capped to the remainder. Mirrors
+ * `koushi_core::display_demand::PDF_THUMBNAIL_JOB_RESERVED_BYTES`.
+ */
+export const PDF_THUMBNAIL_JOB_RESERVED_BYTES = 16 * 1024 * 1024;
+/** Bytes per device pixel of an RGBA canvas backing store. */
+export const CANVAS_BYTES_PER_PIXEL = 4;
+
+/**
+ * Canvas pixels a thumbnail of a `sourceBytes` PDF may allocate, or `null`
+ * when the source is above the automatic cap and is not loaded at all.
+ * Mirrors `koushi_core::display_demand::pdf_thumbnail_canvas_pixel_budget`.
+ */
+export function pdfThumbnailCanvasPixelBudget(sourceBytes: number): number | null {
+  if (!(sourceBytes >= 0) || sourceBytes > PDF_AUTO_THUMBNAIL_MAX_BYTES) {
+    return null;
+  }
+  return Math.floor((PDF_THUMBNAIL_JOB_RESERVED_BYTES - sourceBytes) / CANVAS_BYTES_PER_PIXEL);
+}
+
 /** How long a parse may take before the document is destroyed and reported failed. */
 export const PDF_PARSE_TIMEOUT_MS = 15_000;
 
@@ -29,9 +52,16 @@ export interface PdfDocument {
   renderPage(
     pageNumber: number,
     canvas: HTMLCanvasElement,
-    options: { scale?: number; maxCssWidth?: number }
+    options: PdfRenderOptions
   ): PdfRender;
   destroy(): Promise<void>;
+}
+
+export interface PdfRenderOptions {
+  scale?: number;
+  maxCssWidth?: number;
+  /** A tighter device-pixel cap than `PDF_MAX_CANVAS_PIXELS` (the thumbnail reservation). */
+  maxCanvasPixels?: number;
 }
 
 export interface PdfRender {
@@ -145,15 +175,15 @@ export async function openPdf(bytes: Uint8Array): Promise<PdfDocument> {
             throw new Error("page has no size");
           }
           const ratio = Math.max(1, globalThis.devicePixelRatio || 1);
-          const scale = fitScale(base.width, base.height, ratio, options);
-          const viewport = page.getViewport({ scale });
-          canvas.width = Math.max(1, Math.ceil(viewport.width * ratio));
-          canvas.height = Math.max(1, Math.ceil(viewport.height * ratio));
-          canvas.style.inlineSize = `${Math.ceil(viewport.width)}px`;
-          canvas.style.blockSize = `${Math.ceil(viewport.height)}px`;
+          const fit = fitCanvas(base.width, base.height, ratio, options);
+          const scale = fit.scale;
+          canvas.width = fit.canvasWidth;
+          canvas.height = fit.canvasHeight;
+          canvas.style.inlineSize = `${Math.max(1, Math.ceil(base.width * scale))}px`;
+          canvas.style.blockSize = `${Math.max(1, Math.ceil(base.height * scale))}px`;
           renderTask = page.render({
             canvas,
-            viewport: page.getViewport({ scale: scale * ratio }),
+            viewport: page.getViewport({ scale: fit.deviceScale }),
             background: "#ffffff"
           });
           try {
@@ -188,12 +218,55 @@ export async function openPdf(bytes: Uint8Array): Promise<PdfDocument> {
   };
 }
 
+export interface CanvasFit {
+  /** CSS pixels per PDF point. */
+  scale: number;
+  /** Device pixels per PDF point used for drawing; the page fits the canvas. */
+  deviceScale: number;
+  canvasWidth: number;
+  canvasHeight: number;
+}
+
+/**
+ * The canvas for a `width` × `height` point page: integer device-pixel sides
+ * of at least 1 whose product never exceeds the budget (`maxCanvasPixels`,
+ * at most `PDF_MAX_CANVAS_PIXELS`). The budget is enforced on the final
+ * integers: when an axis is below one device pixel and is raised to 1, the
+ * other side is cut to fit and the drawing scale shrinks with it (#2545).
+ */
+export function fitCanvas(
+  width: number,
+  height: number,
+  ratio: number,
+  options: PdfRenderOptions
+): CanvasFit {
+  const pixels = Math.max(
+    1,
+    Math.floor(Math.min(PDF_MAX_CANVAS_PIXELS, options.maxCanvasPixels ?? PDF_MAX_CANVAS_PIXELS))
+  );
+  let scale = fitScale(width, height, ratio, options, pixels);
+  let deviceScale = scale * ratio;
+  let canvasWidth = Math.max(1, Math.ceil(width * deviceScale));
+  let canvasHeight = Math.max(1, Math.ceil(height * deviceScale));
+  if (canvasWidth * canvasHeight > pixels) {
+    if (canvasWidth <= canvasHeight) {
+      canvasHeight = Math.max(1, Math.floor(pixels / canvasWidth));
+    } else {
+      canvasWidth = Math.max(1, Math.floor(pixels / canvasHeight));
+    }
+    deviceScale = Math.min(deviceScale, canvasWidth / width, canvasHeight / height);
+    scale = deviceScale / ratio;
+  }
+  return { scale, deviceScale, canvasWidth, canvasHeight };
+}
+
 /** CSS pixels per PDF point, within the requested width and the canvas pixel budget. */
 function fitScale(
   width: number,
   height: number,
   ratio: number,
-  options: { scale?: number; maxCssWidth?: number }
+  options: PdfRenderOptions,
+  pixels: number
 ): number {
   let scale = options.scale ?? Number.POSITIVE_INFINITY;
   if (options.maxCssWidth !== undefined) {
@@ -202,7 +275,11 @@ function fitScale(
   if (!Number.isFinite(scale)) {
     scale = 1;
   }
-  const budgetScale = Math.sqrt(PDF_MAX_CANVAS_PIXELS / (width * height)) / ratio;
+  // The canvas rounds each side up by under one pixel, so fit the sides one
+  // pixel short of the budget to keep the rounded area within it.
+  const side = (length: number, other: number) =>
+    Math.max(Math.sqrt((pixels * length) / other) - 1, 1) / (length * ratio);
+  const budgetScale = Math.min(side(width, height), side(height, width));
   return Math.max(Math.min(scale, budgetScale), Number.MIN_VALUE);
 }
 
@@ -243,15 +320,27 @@ async function hasMissingFonts(page: PDFPageProxy): Promise<boolean> {
   return false;
 }
 
-/** Page 1 as a data URL no wider than `maxWidth` CSS pixels (times the pixel ratio). */
+/**
+ * Page 1 as a data URL no wider than `maxWidth` CSS pixels (times the pixel
+ * ratio), with its backing store within what the job's reservation leaves
+ * after the `sourceBytes` source (#2545).
+ */
 export async function renderPdfThumbnail(
   document: PdfDocument,
-  maxWidth: number
+  maxWidth: number,
+  sourceBytes: number
 ): Promise<{ dataUrl: string; degraded: boolean }> {
+  const maxCanvasPixels = pdfThumbnailCanvasPixelBudget(sourceBytes);
+  if (maxCanvasPixels === null) {
+    throw new Error("pdf source exceeds the automatic thumbnail cap");
+  }
   const canvas = globalThis.document.createElement("canvas");
   try {
-    const { degraded } = await document.renderPage(1, canvas, { maxCssWidth: maxWidth, scale: 2 })
-      .done;
+    const { degraded } = await document.renderPage(1, canvas, {
+      maxCssWidth: maxWidth,
+      scale: 2,
+      maxCanvasPixels
+    }).done;
     return { dataUrl: canvas.toDataURL("image/png"), degraded };
   } finally {
     // Release the backing store now rather than when the canvas is collected.

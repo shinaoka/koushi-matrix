@@ -59,6 +59,7 @@ export const testkitTargets = [
 }).concat(["contracts/main.rs", "runtime/main.rs"]);
 
 export const coreLocalIntegrationTargets = [
+  "display_demand.rs",
   "emoji_picker_size.rs",
   "gif_picker.rs",
   "link_preview.rs",

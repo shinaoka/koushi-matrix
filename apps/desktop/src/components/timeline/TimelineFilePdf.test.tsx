@@ -303,6 +303,57 @@ describe("PDF attachment card (#2096)", () => {
     expect(second.onSaveMediaFile).not.toHaveBeenCalled();
   });
 
+  it("never parses a read above the source cap and shows the capacity outcome (#2545)", async () => {
+    const { openPdf, renderPdfThumbnail } = await import("./pdfRenderer");
+    vi.mocked(openPdf).mockClear();
+    vi.mocked(renderPdfThumbnail).mockClear();
+    // The event declares a size inside the cap; the file read is one byte over.
+    readDownloadedPdf.mockResolvedValue(new Uint8Array(PDF_AUTO_THUMBNAIL_MAX_BYTES + 1));
+    renderCard(PDF_AUTO_THUMBNAIL_MAX_BYTES, READY);
+    expect(await screen.findByText(t("timeline.mediaPdfTooLarge"))).toBeTruthy();
+    expect(readDownloadedPdf).toHaveBeenCalledTimes(1);
+    expect(openPdf).not.toHaveBeenCalled();
+    expect(renderPdfThumbnail).not.toHaveBeenCalled();
+    expect(screen.queryByText(t("timeline.mediaPdfPreviewFailed"))).toBeNull();
+    expect(
+      screen.queryByAltText(t("timeline.pdfViewerThumbnail", { filename: "report.pdf" }))
+    ).toBeNull();
+  });
+
+  it("opens the explicit viewer on click after an oversized read (#2545)", async () => {
+    // The event declares a size inside the cap; the file read is one byte over.
+    readDownloadedPdf.mockResolvedValue(new Uint8Array(PDF_AUTO_THUMBNAIL_MAX_BYTES + 1));
+    const card = renderCard(PDF_AUTO_THUMBNAIL_MAX_BYTES, READY);
+    expect(await screen.findByText(t("timeline.mediaPdfTooLarge"))).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(document.querySelector(".message-media-file") as HTMLElement);
+    await screen.findByRole("dialog", { name: "report.pdf" });
+    await screen.findByText(t("timeline.pdfViewerPage", { page: 1, count: 3 }));
+    expect(card.onDownload).not.toHaveBeenCalled();
+    expect(card.onSaveMediaFile).not.toHaveBeenCalled();
+  });
+
+  it("budgets the thumbnail from the length measured before pdf.js takes the buffer (#2545)", async () => {
+    const { openPdf, renderPdfThumbnail } = await import("./pdfRenderer");
+    vi.mocked(renderPdfThumbnail).mockClear();
+    const source = new Uint8Array(PDF_AUTO_THUMBNAIL_MAX_BYTES);
+    readDownloadedPdf.mockResolvedValue(source);
+    const original = vi.mocked(openPdf).getMockImplementation();
+    vi.mocked(openPdf).mockImplementationOnce(async (bytes: Uint8Array) => {
+      // A real worker transfers the buffer and detaches it.
+      structuredClone(bytes.buffer, { transfer: [bytes.buffer as ArrayBuffer] });
+      expect(bytes.byteLength).toBe(0);
+      return original!(bytes);
+    });
+    renderCard(PDF_AUTO_THUMBNAIL_MAX_BYTES, READY);
+    await screen.findByAltText(t("timeline.pdfViewerThumbnail", { filename: "report.pdf" }));
+    expect(renderPdfThumbnail).toHaveBeenCalledWith(
+      expect.anything(),
+      320,
+      PDF_AUTO_THUMBNAIL_MAX_BYTES
+    );
+  });
+
   it("says some content could not be displayed when the page drew partially", async () => {
     fakePdf.degraded = true;
     renderCard(2048, READY);
