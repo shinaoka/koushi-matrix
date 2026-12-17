@@ -429,7 +429,11 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
     test.skip(browserName !== "chromium", "the GC probe uses the Chromium DevTools protocol");
     const claims = new Claims();
 
-    await page.evaluate(() => window.__harness.clearInvocations());
+    await page.evaluate(() => {
+      window.__harness.clearInvocations();
+      // Before any row mounts: no callback a row schedules is queued untraced.
+      window.__resourceLedger.traceFrameOwners();
+    });
     await seedTimelineItems(page, timelineItems());
     await settleFrames(page, 6);
 
