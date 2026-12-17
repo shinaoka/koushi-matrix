@@ -7,6 +7,8 @@ export interface ResourceSnapshot {
   mutationObservers: number;
   eventListeners: number;
   detachedNodeListeners: number;
+  /** Observed targets that are Nodes no longer in the document (#2545). */
+  detachedObserverTargets: number;
   animationFrames: number;
   objectUrls: number;
   objectUrlDoubleRevokes: number;
@@ -23,6 +25,44 @@ export interface ResourceLedger {
   pauseAnimationFrames(): void;
   resumeAnimationFrames(): void;
   flushAnimationFrames(): void;
+  /**
+   * Start recording, for every animation-frame registration from now on, the
+   * app module that scheduled it and the DOM context it was scheduled for
+   * (#2545). Call it before the elements later passed to `watchRemoval` mount,
+   * so no callback they schedule can be queued untraced.
+   */
+  traceFrameOwners(): void;
+  /**
+   * Watch the removal of `elements` (#2545). When a removed subtree contains a
+   * watched element, the callbacks pending at that instant are captured
+   * without running any of them. Requires `traceFrameOwners()` first.
+   */
+  watchRemoval(elements: readonly Element[]): void;
+  /** Callbacks pending when a watched element was removed and never cancelled. */
+  removalFrames(): RemovalFrame[];
+  /** How many watched elements have not been seen leaving the document. */
+  unobservedRemovals(): number;
+}
+
+/** One animation-frame callback captured at the removal of a watched element. */
+export interface RemovalFrame {
+  /** The ledger's id of the registration (the value `requestAnimationFrame` returned). */
+  id: number;
+  /** `/src/...` module of the innermost app frame that scheduled it, if any. */
+  owner: string | null;
+  /** Whether it was registered after `traceFrameOwners()` (owner and context known). */
+  traced: boolean;
+  /**
+   * The DOM context the callback was scheduled for: the target of the event
+   * being dispatched, the targets of the observer callback being run, or the
+   * context inherited from the animation frame that scheduled it.
+   * `removed-row` means a context node lies inside a watched element that has
+   * left the document; `other` means a context exists but none of it was
+   * removed; `none` means it was scheduled outside any such context.
+   */
+  context: "removed-row" | "other" | "none";
+  /** Whether it is still queued or has run since (it was never cancelled). */
+  state: "pending" | "ran";
 }
 
 declare global {
@@ -47,6 +87,18 @@ export async function installResourceLedger(page: Page): Promise<void> {
     };
     if (w.__resourceLedger) return;
 
+    // #2545: the DOM context of the code running now, for frame attribution.
+    let frameContext: Node[] | null = null;
+    function withFrameContext<T>(context: Node[], run: () => T): T {
+      const previous = frameContext;
+      frameContext = context;
+      try {
+        return run();
+      } finally {
+        frameContext = previous;
+      }
+    }
+
     const observerSets = {
       resize: new Set<object>(),
       intersection: new Set<object>(),
@@ -65,6 +117,21 @@ export async function installResourceLedger(page: Page): Promise<void> {
       if (typeof Native !== "function") return;
       class TrackedObserver extends Native {
         private readonly __ledgerTargets = new Set<unknown>();
+        constructor(callback: unknown) {
+          super(
+            typeof callback === "function"
+              ? function (this: unknown, entries: { target?: unknown }[], ...rest: unknown[]) {
+                  // #2545: frames scheduled from this callback belong to its targets.
+                  return withFrameContext(
+                    Array.from(entries ?? []).flatMap((entry) =>
+                      entry?.target instanceof Node ? [entry.target] : []
+                    ),
+                    () => (callback as (...args: unknown[]) => unknown).call(this, entries, ...rest)
+                  );
+                }
+              : callback
+          );
+        }
         observe(target: unknown, options?: unknown): void {
           this.__ledgerTargets.add(target);
           observerSets[bucket].add(this);
@@ -207,6 +274,69 @@ export async function installResourceLedger(page: Page): Promise<void> {
       w.cancelAnimationFrame as ((id: number) => void) | undefined
     )?.bind(window);
     const rafCallbacks = new Map<number, FrameRequestCallback>();
+    // #2545: who scheduled each queued callback, and what was queued when a
+    // watched element left the document.
+    let traceRafOwners = false;
+    /** Registrations with an id below this were queued before tracing began. */
+    let firstTracedRafId = Number.POSITIVE_INFINITY;
+    const rafOwners = new Map<number, string | null>();
+    const rafContexts = new Map<number, Node[]>();
+    type Captured = {
+      owner: string | null;
+      traced: boolean;
+      context: Node[];
+      state: "pending" | "ran";
+    };
+    const removalCaptured = new Map<number, Captured>();
+    const watchedElements = new Set<Element>();
+    const removedWatched = new Set<Element>();
+    function currentFrameContext(): Node[] {
+      if (frameContext) return frameContext;
+      // During a DOM event dispatch (including React's root delegation) the
+      // frame belongs to the event's target.
+      const event = (window as unknown as { event?: Event }).event;
+      return event && event.target instanceof Node ? [event.target] : [];
+    }
+    function rafOwner(): string | null {
+      const limit = Error.stackTraceLimit;
+      Error.stackTraceLimit = 64;
+      const stack = new Error().stack ?? "";
+      Error.stackTraceLimit = limit;
+      const match = /\/(src\/[^?:)\s]+)/.exec(stack);
+      return match ? match[1]! : null;
+    }
+    function captureRemoval(node: Node): void {
+      if (watchedElements.size === 0) return;
+      let hit = false;
+      for (const element of watchedElements) {
+        if (node === element || node.contains(element)) {
+          watchedElements.delete(element);
+          removedWatched.add(element);
+          hit = true;
+        }
+      }
+      if (!hit) return;
+      for (const id of rafCallbacks.keys()) {
+        if (!removalCaptured.has(id)) {
+          removalCaptured.set(id, {
+            owner: rafOwners.get(id) ?? null,
+            traced: id >= firstTracedRafId,
+            context: rafContexts.get(id) ?? [],
+            state: "pending"
+          });
+        }
+      }
+    }
+    const nativeRemoveChild = Node.prototype.removeChild;
+    Node.prototype.removeChild = function <T extends Node>(this: Node, child: T): T {
+      captureRemoval(child);
+      return nativeRemoveChild.call(this, child) as T;
+    };
+    const nativeElementRemove = Element.prototype.remove;
+    Element.prototype.remove = function (this: Element): void {
+      captureRemoval(this);
+      nativeElementRemove.call(this);
+    };
     let nextRafId = 1;
     let rafScheduled = false;
     let rafNativeId: number | null = null;
@@ -226,8 +356,14 @@ export async function installResourceLedger(page: Page): Promise<void> {
       const entries = [...rafCallbacks.entries()];
       for (const [id, callback] of entries) {
         if (!rafCallbacks.delete(id)) continue;
+        rafOwners.delete(id);
+        const context = rafContexts.get(id) ?? [];
+        rafContexts.delete(id);
+        const captured = removalCaptured.get(id);
+        if (captured) captured.state = "ran";
         try {
-          callback(now);
+          // Frames this callback schedules inherit its context.
+          withFrameContext(context, () => callback(now));
         } catch (error) {
           setTimeout(() => {
             throw error;
@@ -241,11 +377,18 @@ export async function installResourceLedger(page: Page): Promise<void> {
       w.requestAnimationFrame = ((callback: FrameRequestCallback): number => {
         const id = nextRafId++;
         rafCallbacks.set(id, callback);
+        if (traceRafOwners) {
+          rafOwners.set(id, rafOwner());
+          rafContexts.set(id, currentFrameContext());
+        }
         scheduleRafFlush();
         return id;
       }) as AnyRecord[string];
       w.cancelAnimationFrame = ((id: number): void => {
         rafCallbacks.delete(id);
+        rafOwners.delete(id);
+        rafContexts.delete(id);
+        removalCaptured.delete(id);
       }) as AnyRecord[string];
     }
 
@@ -345,12 +488,24 @@ export async function installResourceLedger(page: Page): Promise<void> {
             detachedNodeListeners += 1;
           }
         }
+        let detachedObserverTargets = 0;
+        for (const bucket of Object.values(observerSets)) {
+          for (const observer of bucket) {
+            const targets = (observer as { __ledgerTargets?: Set<unknown> }).__ledgerTargets;
+            for (const target of targets ?? []) {
+              if (target instanceof Node && !target.isConnected) {
+                detachedObserverTargets += 1;
+              }
+            }
+          }
+        }
         return {
           resizeObservers: observerSets.resize.size,
           intersectionObservers: observerSets.intersection.size,
           mutationObservers: observerSets.mutation.size,
           eventListeners: listenerRecords.size,
           detachedNodeListeners,
+          detachedObserverTargets,
           animationFrames: rafCallbacks.size,
           objectUrls: liveObjectUrls.size,
           objectUrlDoubleRevokes,
@@ -380,6 +535,34 @@ export async function installResourceLedger(page: Page): Promise<void> {
       },
       flushAnimationFrames() {
         runQueuedFrames(performance.now());
+      },
+      traceFrameOwners() {
+        if (traceRafOwners) return;
+        traceRafOwners = true;
+        firstTracedRafId = nextRafId;
+      },
+      watchRemoval(elements) {
+        if (!traceRafOwners) {
+          throw new Error("traceFrameOwners() must run before the watched elements mount");
+        }
+        removalCaptured.clear();
+        watchedElements.clear();
+        removedWatched.clear();
+        for (const element of elements) watchedElements.add(element);
+      },
+      removalFrames() {
+        return [...removalCaptured.entries()].map(([id, frame]) => {
+          let context: RemovalFrame["context"] = frame.context.length === 0 ? "none" : "other";
+          for (const node of frame.context) {
+            for (const element of removedWatched) {
+              if (element.contains(node)) context = "removed-row";
+            }
+          }
+          return { id, owner: frame.owner, traced: frame.traced, context, state: frame.state };
+        });
+      },
+      unobservedRemovals() {
+        return watchedElements.size;
       }
     };
     w.__resourceLedger = api;
