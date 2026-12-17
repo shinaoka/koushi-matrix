@@ -3835,12 +3835,31 @@ only by the explicit consumer acquiring its own handle; the row's grant is never
 moved. The row then releases on its own schedule without affecting the other
 consumer.
 
+Demand owners during migration. Until a slot kind moves onto the replace-demand
+operation below, its demand stays on the path named here, but that path must
+already follow visible-only demand and release on exit; a separate path is
+allowed, a wider demand range is not.
+
+| Slot kind | Demand owner until migrated | Required change before #2545 closes |
+| --- | --- | --- |
+| Inline image, video, animated image, file preview | Visible media slot through the existing `DownloadMedia` path | Request only on entry to `Attached`; release on every exit edge. |
+| Reply-quote thumbnail | Visible quoting slot through `RequestReplyQuoteThumbnail` | Derive from the visible slot set, not the projection; add the release that the command lacks today. |
+| Row avatar (sender avatar, row receipt-avatar stack) | Visible media slot through the existing avatar bridge (`onRequestAvatarThumbnail` and its returned cleanup) | Request on entry and run the cleanup on exit; no prefetch. |
+| Link-preview image | Visible media slot; the image settles through `AvatarThumbnailState` and the renderable thumbnail cache | Load requests use the visible range instead of `TIMELINE_LINK_PREVIEW_OVERSCAN_ITEMS` (8 rows of overscan); the image is attached and released like any slot. Fetching preview metadata for an overscan row is allowed; fetching its image is not. |
+
+The full-reader avatar scope in
+[Profiles And Avatars](#profiles-and-avatars), with its eight prefetch
+identities, serves the receipt reader popup, an explicit consumer outside the
+timeline rows. Its prefetch is not row demand: it neither counts as a timeline
+slot nor justifies prefetch for row avatars, and it ends when the popup closes.
+
 Renderer rules:
 
 1. Derive the complete visible slot set from committed rows whenever the
    committed range, content revision, pane visibility or timeline generation
    changes. Recompute when the visible boundaries change even if the mounted
-   range is unchanged. Reuse existing scoped demand paths where available.
+   range is unchanged. Slot kinds not yet on the replace-demand operation use
+   the paths in the migration table above.
 2. Assign a fresh attachment ID at the start of each continuous interval of
    visibility, before any coalescing, and keep it while the slot stays
    visible and unchanged. Replacing media under the same event ID ends the
