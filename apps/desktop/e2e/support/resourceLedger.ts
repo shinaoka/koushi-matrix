@@ -7,6 +7,8 @@ export interface ResourceSnapshot {
   mutationObservers: number;
   eventListeners: number;
   detachedNodeListeners: number;
+  /** Observed targets that are Nodes no longer in the document (#2545). */
+  detachedObserverTargets: number;
   animationFrames: number;
   objectUrls: number;
   objectUrlDoubleRevokes: number;
@@ -345,12 +347,24 @@ export async function installResourceLedger(page: Page): Promise<void> {
             detachedNodeListeners += 1;
           }
         }
+        let detachedObserverTargets = 0;
+        for (const bucket of Object.values(observerSets)) {
+          for (const observer of bucket) {
+            const targets = (observer as { __ledgerTargets?: Set<unknown> }).__ledgerTargets;
+            for (const target of targets ?? []) {
+              if (target instanceof Node && !target.isConnected) {
+                detachedObserverTargets += 1;
+              }
+            }
+          }
+        }
         return {
           resizeObservers: observerSets.resize.size,
           intersectionObservers: observerSets.intersection.size,
           mutationObservers: observerSets.mutation.size,
           eventListeners: listenerRecords.size,
           detachedNodeListeners,
+          detachedObserverTargets,
           animationFrames: rafCallbacks.size,
           objectUrls: liveObjectUrls.size,
           objectUrlDoubleRevokes,
