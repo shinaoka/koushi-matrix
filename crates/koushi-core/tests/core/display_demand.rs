@@ -2966,3 +2966,175 @@ fn evict_unpinned_reaps_the_cache_index_left_by_scrolling() {
     assert_eq!(h.ledger.evict_unpinned(), vec![keys[19].clone()]);
     assert_eq!(h.counts().cache_entries, 0);
 }
+
+// Audit round 6, point 1: publication settles the reservation to the real
+// size and re-checks admission; an entry that no longer fits stays pending.
+#[test]
+fn a_publication_that_no_longer_fits_stays_pending_until_it_fits() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let a = inline("a", 1);
+    let b = inline("b", 2);
+    let c = inline("c", 3);
+    h.projection.facts.insert(
+        a.source.event_id.clone(),
+        with_size(facts(MediaShape::Animated), Some(240 * MIB)),
+    );
+    for entry in [&b, &c] {
+        h.projection.facts.insert(
+            entry.source.event_id.clone(),
+            with_size(facts(MediaShape::Animated), None),
+        );
+    }
+    h.replace(view, vec![a.clone()]).unwrap();
+    let starts = started(&h.ledger.take_effects());
+    h.ledger.complete_task(starts[0].0, published(240 * MIB, 1));
+    h.ledger.take_effects();
+    // Each unknown size reserves 4 MiB, which fits beside the 240 MiB.
+    h.replace(view, vec![a.clone(), b.clone(), c.clone()])
+        .unwrap();
+    let starts = started(&h.ledger.take_effects());
+    assert_eq!(starts.len(), 2);
+    assert_eq!(h.counts().pinned_bytes, 248 * MIB);
+    let (ob, oc) = (
+        keyed(&b, Rendition::InlineOriginal),
+        keyed(&c, Rendition::InlineOriginal),
+    );
+    // Both publish at 300 MiB: neither becomes ready beside `a`, neither
+    // is rejected or settled, and the reservations are returned.
+    for (job, _) in &starts {
+        assert!(h.ledger.complete_task(*job, published(300 * MIB, 2)));
+    }
+    let effects = h.ledger.take_effects();
+    assert!(
+        !effects.iter().any(|effect| matches!(
+            effect,
+            DemandEffect::ReadyPublished { .. } | DemandEffect::WorkSettled { .. }
+        )),
+        "{effects:?}"
+    );
+    assert!(h.ledger.is_deferred(&ob));
+    assert!(h.ledger.is_deferred(&oc));
+    assert_eq!(h.counts().pinned_bytes, 240 * MIB);
+    // With `a` gone and nothing pinned, `b` goes in alone, over the cap,
+    // from its published entry (no new task); `c` waits.
+    h.replace(view, vec![b.clone(), c.clone()]).unwrap();
+    let effects = h.ledger.take_effects();
+    assert!(started(&effects).is_empty());
+    assert!(effects.contains(&DemandEffect::ReadyPublished {
+        work: ob.clone(),
+        from_cache: true,
+    }));
+    assert!(h.ledger.is_ready(&ob));
+    assert!(h.ledger.is_deferred(&oc));
+    assert_eq!(h.counts().pinned_bytes, 300 * MIB);
+    h.replace(view, vec![c.clone()]).unwrap();
+    assert!(h.ledger.is_ready(&oc));
+    assert_eq!(h.counts().pinned_bytes, 300 * MIB);
+}
+
+// Audit round 6, point 2: the last-quote transition is judged after the
+// whole replacement is applied.
+#[test]
+fn a_quote_moving_between_slots_in_one_replace_is_not_released() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let q1 = quote("$r1", 1, "$quoted");
+    let q2 = quote("$r2", 2, "$quoted");
+    let quote_released = |effects: &[DemandEffect]| {
+        effects
+            .iter()
+            .filter(|effect| matches!(effect, DemandEffect::QuoteReleased { .. }))
+            .count()
+    };
+    h.replace(view, vec![q1.clone()]).unwrap();
+    h.settle();
+    // `$r1` leaves while `$r2`, quoting the same event, enters.
+    h.replace(view, vec![q2.clone()]).unwrap();
+    assert_eq!(quote_released(&h.settle()), 0);
+    assert_eq!(
+        h.ledger
+            .consumers_of(&keyed(&q2, Rendition::QuoteThumbnail)),
+        1
+    );
+    // The same slot re-added under a new attachment is not a release either.
+    let q2_again = quote("$r2", 3, "$quoted");
+    h.replace(view, vec![q2_again]).unwrap();
+    assert_eq!(quote_released(&h.settle()), 0);
+    // The last grant going is one release.
+    h.replace(view, vec![]).unwrap();
+    assert_eq!(quote_released(&h.settle()), 1);
+}
+
+// Audit round 6, point 3: a non-image (video poster) never falls back to
+// its original, which is not an image.
+#[test]
+fn a_failed_or_too_large_poster_settles_without_an_original_fallback() {
+    for (outcome, reason) in [
+        (TaskOutcome::Failed, SettledReason::Failed),
+        (
+            published(DISPLAY_PREVIEW_ENTRY_MAX_BYTES + 1, 1),
+            SettledReason::TooLarge,
+        ),
+    ] {
+        let mut h = Harness::new();
+        let view = h.open(1, 0, "!a:example.invalid");
+        let video = inline("video", 1);
+        let quoting = quote("$r", 2, "$video");
+        for entry in [&video, &quoting] {
+            h.projection.facts.insert(
+                entry.source.event_id.clone(),
+                with_size(facts(MediaShape::Other), Some(50 * MIB)),
+            );
+        }
+        h.replace(view, vec![video.clone(), quoting.clone()])
+            .unwrap();
+        let starts = started(&h.ledger.take_effects());
+        assert_eq!(
+            starts
+                .iter()
+                .map(|(_, work)| work.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                keyed(&video, Rendition::InlineThumbnail),
+                keyed(&quoting, Rendition::QuoteThumbnail),
+            ]
+        );
+        for (job, work) in &starts {
+            assert!(h.ledger.complete_task(*job, outcome.clone()));
+            let effects = h.ledger.take_effects();
+            assert!(fallbacks(&effects).is_empty(), "{effects:?}");
+            assert!(started(&effects).is_empty(), "{effects:?}");
+            assert!(effects.contains(&DemandEffect::WorkSettled {
+                work: work.clone(),
+                reason,
+            }));
+        }
+        assert_eq!(h.counts().pinned_bytes, 0);
+    }
+}
+
+// Audit round 6, point 4: a huge declared size cannot wrap the admission
+// comparison into a fit.
+#[test]
+fn a_declared_size_near_u64_max_is_deferred_beside_a_pinned_entry() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let small = inline("small", 1);
+    let huge = inline("huge", 2);
+    h.projection.facts.insert(
+        huge.source.event_id.clone(),
+        with_size(facts(MediaShape::Animated), Some(u64::MAX)),
+    );
+    h.replace(view, vec![small.clone()]).unwrap();
+    let starts = started(&h.ledger.take_effects());
+    h.ledger.complete_task(starts[0].0, published(MIB, 1));
+    h.ledger.take_effects();
+    h.replace(view, vec![small, huge.clone()]).unwrap();
+    assert!(started(&h.ledger.take_effects()).is_empty());
+    assert!(
+        h.ledger
+            .is_deferred(&keyed(&huge, Rendition::InlineOriginal))
+    );
+    assert_eq!(h.counts().pinned_bytes, MIB);
+}

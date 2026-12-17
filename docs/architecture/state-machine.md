@@ -3825,8 +3825,11 @@ rendition per entry from the projection's media facts (`select_rendition`,
 Media source rule 1), including the original-derived inline and quote
 renditions; a thumbnail that fails or exceeds
 `DISPLAY_PREVIEW_ENTRY_MAX_BYTES` moves its consumers to the original-derived
-rendition (`RenditionFallback`) instead of settling the slot. When the last
-consumer of a quote rendition goes, the ledger reports `QuoteReleased`, on
+rendition (`RenditionFallback`) instead of settling the slot; only image
+media falls back (a video poster or file thumbnail settles, since its
+original is not an image). When the last
+consumer of a quote rendition goes, judged after the whole replacement is
+applied, the ledger reports `QuoteReleased`, on
 which the runtime drops that quoted event's `reply_quote_thumbnails` entry.
 The ledger's version-specific cache index is reaped by `evict_unpinned` in the
 post-write disk-budget pass (Media source rule 4). The typed operation below adds wire DTOs; the change that
@@ -4133,7 +4136,8 @@ Media source and cache invalidation:
    stickers use the original, and so does an image whose thumbnail fails or
    exceeds `DISPLAY_PREVIEW_ENTRY_MAX_BYTES`: the slot's consumers move to the
    original-derived rendition and the slot stays pending rather than
-   becoming a placeholder. A reply quote uses the 480x360 thumbnail (an
+   becoming a placeholder. A non-image (video poster, file thumbnail) never
+   falls back to its original. A reply quote uses the 480x360 thumbnail (an
    encrypted `thumbnail_file` of at least 480 px long edge) with the same
    original fallback; a lossless still image is quoted through the
    thumbnail. The original-derived inline and quote renditions are their own
@@ -4221,7 +4225,9 @@ Bounds:
      `DISPLAY_PREVIEW_ENTRY_MAX_BYTES` (a generated rendition) or the
      original's declared `info.size` (an original-derived rendition; 4 MiB
      when unknown) against `DISPLAY_PINNED_BYTES_MAX` until it publishes
-     (then its actual size is held while a grant pins the entry) or settles
+     (then the reservation is returned and the actual size is admitted like
+     a cache hit: held while a grant pins the entry, or, if it does not fit,
+     the slot stays pending until the entry is pinned in its turn) or settles
      (then the reservation is returned). A cache hit pins its entry's actual
      size. An entry pinned by several grants counts once. A reservation or hit
      that does not fit stays deferred, except that one entry larger than the

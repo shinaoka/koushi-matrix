@@ -576,17 +576,36 @@ enum Queue {
 struct Work {
     consumers: BTreeSet<Consumer>,
     state: WorkState,
-    /// The original's declared `info.size`, reserved by an original-derived
-    /// task (and by a fallback to one).
-    declared_size: Option<u64>,
+    facts: WorkFacts,
 }
 
 impl Work {
-    fn new(state: WorkState, declared_size: Option<u64>) -> Self {
+    fn new(state: WorkState, facts: WorkFacts) -> Self {
         Self {
             consumers: BTreeSet::new(),
             state,
-            declared_size,
+            facts,
+        }
+    }
+}
+
+/// What shared work keeps from the media facts it was selected from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct WorkFacts {
+    /// The original's declared `info.size`, reserved by an original-derived
+    /// task (and by a fallback to one).
+    declared_size: Option<u64>,
+    /// The media is an image, so a failed or too-large thumbnail may fall
+    /// back to its original-derived rendition. A video poster or file
+    /// thumbnail never does: its original is not an image.
+    original_fallback: bool,
+}
+
+impl From<&MediaFacts> for WorkFacts {
+    fn from(facts: &MediaFacts) -> Self {
+        Self {
+            declared_size: facts.declared_size,
+            original_fallback: facts.shape != MediaShape::Other,
         }
     }
 }
@@ -682,6 +701,10 @@ pub struct DisplayDemandLedger {
     /// Source versions invalidated in this session. They are never admitted
     /// again, so a retired entry a holder still reads is never replaced.
     invalidated: BTreeSet<SourceVersion>,
+    /// Quoted events whose last quote work went, judged by
+    /// `flush_quote_releases` (after a whole replacement when batching).
+    quote_release_pending: BTreeSet<SourceVersion>,
+    quote_release_batch: bool,
     effects: Vec<DemandEffect>,
 }
 
@@ -915,7 +938,7 @@ impl DisplayDemandLedger {
                 let facts = validator.media_facts(&entry.source);
                 Granted {
                     work: entry.work_key(&facts),
-                    declared_size: facts.declared_size,
+                    facts: WorkFacts::from(&facts),
                     entry: entry.clone(),
                 }
             })
@@ -1016,12 +1039,7 @@ impl DisplayDemandLedger {
         let mut order = Vec::with_capacity(granted.len());
         let mut added = Vec::new();
         let mut released = Vec::new();
-        for Granted {
-            entry,
-            work,
-            declared_size,
-        } in granted
-        {
+        for Granted { entry, work, facts } in granted {
             let kept = match old.remove(&entry.slot) {
                 // A grant whose thumbnail fell back to the original keeps
                 // its (original-derived) work.
@@ -1045,7 +1063,7 @@ impl DisplayDemandLedger {
                     added.push((
                         entry.slot.clone(),
                         work.clone(),
-                        declared_size,
+                        facts,
                         Consumer::Grant(view, id),
                     ));
                     Grant {
@@ -1061,13 +1079,17 @@ impl DisplayDemandLedger {
         state.grants = new_grants;
         state.order = order;
         // Removals first, so a slot re-added under a new attachment never
-        // revives the departing grant's job.
+        // revives the departing grant's job. The last-quote-consumer
+        // transition is judged only once the whole replacement is applied:
+        // a quote leaving one slot while another slot of the same set
+        // enters is not a release of the quoted event.
         released.extend(old.into_values());
+        self.quote_release_batch = true;
         for grant in released {
             self.release_consumer(&grant.work, Consumer::Grant(view, grant.id));
         }
-        for (slot, work, declared_size, consumer) in added {
-            let joined = self.add_consumer(work, declared_size, consumer);
+        for (slot, work, facts, consumer) in added {
+            let joined = self.add_consumer(work, facts, consumer);
             if let Some(grant) = self
                 .views
                 .get_mut(&view)
@@ -1076,6 +1098,8 @@ impl DisplayDemandLedger {
                 grant.work = joined;
             }
         }
+        self.quote_release_batch = false;
+        self.flush_quote_releases();
     }
 
     // ----- interim paths -----------------------------------------------
@@ -1100,7 +1124,7 @@ impl DisplayDemandLedger {
             source,
             rendition: select_rendition(purpose, facts),
         };
-        let work = self.add_consumer(work, facts.declared_size, Consumer::Interim(id));
+        let work = self.add_consumer(work, WorkFacts::from(facts), Consumer::Interim(id));
         self.interim.insert(id, work);
         self.pump();
         Ok(id)
@@ -1132,14 +1156,9 @@ impl DisplayDemandLedger {
     /// A new consumer of a thumbnail rendition joins live work that already
     /// fell back to the original for the same version instead of retrying
     /// the thumbnail. Returns the work the consumer joined.
-    fn add_consumer(
-        &mut self,
-        work: WorkKey,
-        declared_size: Option<u64>,
-        consumer: Consumer,
-    ) -> WorkKey {
+    fn add_consumer(&mut self, work: WorkKey, facts: WorkFacts, consumer: Consumer) -> WorkKey {
         let work = match work.rendition.original_fallback() {
-            Some(rendition) if !self.works.contains_key(&work) => {
+            Some(rendition) if facts.original_fallback && !self.works.contains_key(&work) => {
                 let fallback = WorkKey {
                     source: work.source.clone(),
                     rendition,
@@ -1159,15 +1178,12 @@ impl DisplayDemandLedger {
             });
             self.works.insert(
                 work.clone(),
-                Work::new(
-                    WorkState::Settled(SettledReason::Invalidated),
-                    declared_size,
-                ),
+                Work::new(WorkState::Settled(SettledReason::Invalidated), facts),
             );
         }
         self.works
             .entry(work.clone())
-            .or_insert_with(|| Work::new(WorkState::Deferred, declared_size))
+            .or_insert_with(|| Work::new(WorkState::Deferred, facts))
             .consumers
             .insert(consumer);
         work
@@ -1197,15 +1213,11 @@ impl DisplayDemandLedger {
             return;
         }
         let state = self.works.remove(work).map(|work| work.state);
-        if work.rendition.is_quote()
-            && !self
-                .works
-                .keys()
-                .any(|other| other.rendition.is_quote() && other.source == work.source)
-        {
-            self.effects.push(DemandEffect::QuoteReleased {
-                source: work.source.clone(),
-            });
+        if work.rendition.is_quote() {
+            self.quote_release_pending.insert(work.source.clone());
+            if !self.quote_release_batch {
+                self.flush_quote_releases();
+            }
         }
         match state {
             Some(WorkState::Running(job)) => self.retire_job(job),
@@ -1215,6 +1227,20 @@ impl DisplayDemandLedger {
                 self.reclaim_unpinned_retired();
             }
             _ => {}
+        }
+    }
+
+    /// Report `QuoteReleased` for each pending quoted event that no quote
+    /// work demands any more.
+    fn flush_quote_releases(&mut self) {
+        for source in std::mem::take(&mut self.quote_release_pending) {
+            let demanded = self
+                .works
+                .keys()
+                .any(|other| other.rendition.is_quote() && other.source == source);
+            if !demanded {
+                self.effects.push(DemandEffect::QuoteReleased { source });
+            }
         }
     }
 
@@ -1257,7 +1283,11 @@ impl DisplayDemandLedger {
             return false;
         }
         let work_key = state.work;
-        let fallback = work_key.rendition.original_fallback();
+        let fallback = work_key.rendition.original_fallback().filter(|_| {
+            self.works
+                .get(&work_key)
+                .is_some_and(|work| work.facts.original_fallback)
+        });
         let next = match outcome {
             // The `TooLarge` cap applies only to generated thumbnails; an
             // original-derived rendition is accepted at its real size.
@@ -1316,6 +1346,15 @@ impl DisplayDemandLedger {
                 WorkState::Settled(SettledReason::Failed)
             }
         };
+        // Publication settles the reservation to the real size, which is
+        // admitted like a cache hit: if it does not fit beside what is
+        // pinned (and something else is pinned), the slot stays pending and
+        // the published entry is pinned in its turn of the account-wide
+        // order. Never a rejection or a placeholder.
+        let next = match next {
+            WorkState::Ready { bytes } if !self.fits_pinned(bytes) => WorkState::Deferred,
+            other => other,
+        };
         match &next {
             WorkState::Ready { .. } => self.effects.push(DemandEffect::ReadyPublished {
                 work: work_key.clone(),
@@ -1369,7 +1408,7 @@ impl DisplayDemandLedger {
         });
         self.works
             .entry(to)
-            .or_insert_with(|| Work::new(WorkState::Deferred, old.declared_size))
+            .or_insert_with(|| Work::new(WorkState::Deferred, old.facts))
             .consumers
             .extend(old.consumers);
     }
@@ -1386,8 +1425,11 @@ impl DisplayDemandLedger {
                 WorkState::Ready { bytes } => bytes,
                 _ => 0,
             })
-            .sum();
-        ready + self.jobs.values().map(|job| job.reserved).sum::<u64>()
+            .fold(0u64, u64::saturating_add);
+        self.jobs
+            .values()
+            .map(|job| job.reserved)
+            .fold(ready, u64::saturating_add)
     }
 
     /// Pinned-byte admission: `bytes` fit under `DISPLAY_PINNED_BYTES_MAX`,
@@ -1395,7 +1437,10 @@ impl DisplayDemandLedger {
     /// goes in alone).
     fn fits_pinned(&self, bytes: u64) -> bool {
         let pinned = self.pinned_bytes();
-        pinned == 0 || pinned + bytes <= DISPLAY_PINNED_BYTES_MAX
+        pinned == 0
+            || pinned
+                .checked_add(bytes)
+                .is_some_and(|total| total <= DISPLAY_PINNED_BYTES_MAX)
     }
 
     /// The admission queues in the account-wide order (Bounds item 3): views
@@ -1528,7 +1573,9 @@ impl DisplayDemandLedger {
             }
             let reserved = task_reservation(
                 work.rendition,
-                self.works.get(&work).and_then(|state| state.declared_size),
+                self.works
+                    .get(&work)
+                    .and_then(|state| state.facts.declared_size),
             );
             if self.active_tasks() >= DISPLAY_TASKS_ACTIVE_MAX
                 || self.jobs.len() >= DISPLAY_TASKS_UNSETTLED_MAX
@@ -2017,7 +2064,7 @@ impl DisplayDemandLedger {
 struct Granted {
     entry: DemandEntry,
     work: WorkKey,
-    declared_size: Option<u64>,
+    facts: WorkFacts,
 }
 
 /// `held` is the original-derived fallback of the thumbnail work `selected`.
