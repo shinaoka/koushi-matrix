@@ -346,7 +346,6 @@ export function synapseRuntimeIdentity({
   return identity;
 }
 
-/** @returns {string} Dockerfile for the pinned local Synapse QA image. */
 /** Allow-listed `docker build` failure kinds, matched in order against its output. */
 const DOCKER_BUILD_FAILURE_KINDS = [
   ["daemon_unavailable", /cannot connect to the docker daemon|permission denied while trying to connect|is the docker daemon running/i],
@@ -378,6 +377,7 @@ export function dockerBuildFailureKind(output, spawnError) {
   return "unknown";
 }
 
+/** @returns {string} Dockerfile for the pinned local Synapse QA image. */
 export function synapseDockerfile() {
   return `FROM docker.io/matrixdotorg/synapse:v1.157.0
 COPY synapse-local-qa-start.sh /synapse-local-qa-start.sh
