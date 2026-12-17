@@ -361,6 +361,11 @@ export function TimelineMediaAttachment({
         let opened: { destroy(): Promise<void> } | null = null;
         try {
           const [bytes, renderer] = await Promise.all([readPdfBytes(), import("./pdfRenderer")]);
+          // #2545: the job's reservation covers at most the source cap; a file
+          // larger than its declared size is not parsed automatically.
+          if (bytes.byteLength > PDF_AUTO_THUMBNAIL_MAX_BYTES) {
+            throw new renderer.PdfThumbnailOverBudget();
+          }
           const document = await renderer.openPdf(bytes);
           opened = document;
           if (cancelled) {
@@ -370,7 +375,11 @@ export function TimelineMediaAttachment({
             setPdfPreview({ kind: "tooManyPages" });
             return;
           }
-          const { dataUrl, degraded } = await renderer.renderPdfThumbnail(document, 320);
+          const { dataUrl, degraded } = await renderer.renderPdfThumbnail(
+            document,
+            320,
+            bytes.byteLength
+          );
           if (!cancelled) {
             setPdfPreview({ kind: "ready", thumbnail: dataUrl, degraded });
           }
