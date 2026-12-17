@@ -3825,7 +3825,13 @@ renews after 20 s without an accepted replace and silently reopens an expired,
 retired or unknown view. Reply quotes are the migrated slot kind; the other
 rows of the migration table below keep their interim paths. Composer and
 thread-panel quotes still use `RequestReplyQuoteThumbnail` as interim
-consumers, which a release never drops. The PDF
+consumers, which a release never drops. Until they migrate in stage 5, the
+avatar bridge (which carries the row receipt-avatar stack) and link-preview
+images count only in the account's shared display task counter
+(`display_task_places.rs`): each fetch waits for a place under the combined
+`DISPLAY_TASKS_ACTIVE_MAX` and `DISPLAY_TASKS_UNSETTLED_MAX` caps and holds it
+while it runs, without a grant or pinned bytes; the ledger admits its own
+tasks against the same counter, so the sum never exceeds either cap. The PDF
 thumbnail canvas is capped to `PDF_THUMBNAIL_JOB_RESERVED_BYTES` less the
 source in `pdfRenderer.ts`, on the final integer canvas sides, with the source
 length measured before pdf.js may detach it; a read above

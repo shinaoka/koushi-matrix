@@ -649,3 +649,72 @@ fn wire_operations_round_trip_through_json() {
         request
     );
 }
+
+#[test]
+fn external_display_tasks_share_the_task_cap_with_quote_demand() {
+    use crate::display_demand::DISPLAY_TASKS_ACTIVE_MAX;
+    use crate::display_task_places::DisplayTaskPlaces;
+    use std::sync::Arc;
+
+    let mut harness = Harness::new();
+    let places = Arc::new(DisplayTaskPlaces::default());
+    assert!(
+        harness
+            .core
+            .bind_task_places(Some(Arc::clone(&places)))
+            .is_empty()
+    );
+    // Avatar-bridge and link-preview fetches hold every active place.
+    let mut external: Vec<_> = (0..DISPLAY_TASKS_ACTIVE_MAX)
+        .map(|_| places.try_acquire().expect("a free place"))
+        .collect();
+    let view = harness.open(1, T0);
+    let (ack, commands) = harness.replace(view, 1, vec![quote_entry("$reply1", 1, "$img")], T0);
+    assert!(ack.expect("set installed").refused.is_empty());
+    // Installed and deferred: the grant is live, no task started.
+    assert!(starts(&commands).is_empty());
+    assert_eq!(harness.core.ledger().counts().live_grants, 1);
+    assert_eq!(harness.core.ledger().counts().deferred_works, 1);
+
+    // One external task settles: the deferred quote takes the place.
+    external.pop();
+    let commands = harness.core.external_tasks_changed();
+    assert_eq!(starts(&commands), vec!["$img"]);
+    harness.core.publish_task_counts();
+    // The ledger's running task is counted: no external place is free.
+    assert!(places.try_acquire().is_none());
+
+    // The quote settles; after the step the place goes back to the counter.
+    let ticket = take_ticket(commands);
+    ticket.complete(TaskOutcome::Published {
+        bytes: 1024,
+        digest: 7,
+    });
+    let _ = harness.settle_reports();
+    harness.core.publish_task_counts();
+    assert!(places.try_acquire().is_some());
+}
+
+#[test]
+fn a_session_end_returns_the_ledgers_places_to_the_counter() {
+    use crate::display_demand::DISPLAY_TASKS_ACTIVE_MAX;
+    use crate::display_task_places::DisplayTaskPlaces;
+    use std::sync::Arc;
+
+    let mut harness = Harness::new();
+    let places = Arc::new(DisplayTaskPlaces::default());
+    let _ = harness.core.bind_task_places(Some(Arc::clone(&places)));
+    let view = harness.open(1, T0);
+    let (_, commands) = harness.replace(view, 1, vec![quote_entry("$reply1", 1, "$img")], T0);
+    assert_eq!(starts(&commands), vec!["$img"]);
+    harness.core.publish_task_counts();
+    let held: Vec<_> = (0..DISPLAY_TASKS_ACTIVE_MAX - 1)
+        .map(|_| places.try_acquire().expect("a free place"))
+        .collect();
+    assert!(places.try_acquire().is_none());
+    drop(commands);
+    let _ = harness.core.session_ended();
+    // The ended ledger's job no longer holds a place.
+    assert!(places.try_acquire().is_some());
+    drop(held);
+}
