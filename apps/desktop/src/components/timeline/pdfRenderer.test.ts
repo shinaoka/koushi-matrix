@@ -14,8 +14,10 @@ vi.mock("pdfjs-dist", () => ({
 }));
 vi.mock("pdfjs-dist/build/pdf.worker.min.mjs?url", () => ({ default: "/worker.mjs" }));
 
+import { PDF_AUTO_THUMBNAIL_MAX_BYTES, PDF_THUMBNAIL_JOB_RESERVED_BYTES } from "./filePreview";
 import {
   PDF_MAX_CANVAS_PIXELS,
+  PDF_THUMBNAIL_MAX_CANVAS_PIXELS,
   PDF_MAX_IMAGE_PIXELS,
   PDF_PARSE_TIMEOUT_MS,
   PdfWorkerError,
@@ -138,6 +140,29 @@ describe("pdf.js hardening (#2096)", () => {
     expect(width * height).toBeLessThanOrEqual(PDF_MAX_CANVAS_PIXELS);
   });
 
+  it("keeps a hostile tall thumbnail's backing store within the job reservation (#2545)", async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,AAAA");
+    vi.stubGlobal("devicePixelRatio", 3);
+    const sizes: Array<[number, number]> = [];
+    // Narrow and very tall: the width limit alone would allow a huge canvas.
+    const page = fakePage(97, 14400 * 40, async (canvas) => {
+      sizes.push([canvas.width, canvas.height]);
+    });
+    getDocument.mockReturnValue({
+      promise: Promise.resolve({ numPages: 1, getPage: async () => page }),
+      destroy
+    });
+    const document = await openPdf(bytes);
+    await renderPdfThumbnail(document, 320);
+    const [[width, height]] = sizes;
+    expect(PDF_THUMBNAIL_MAX_CANVAS_PIXELS).toBe(2 * 1024 * 1024);
+    expect(width * height).toBeLessThanOrEqual(PDF_THUMBNAIL_MAX_CANVAS_PIXELS);
+    expect(width * height).toBeGreaterThan(PDF_THUMBNAIL_MAX_CANVAS_PIXELS * 0.95);
+    expect(PDF_AUTO_THUMBNAIL_MAX_BYTES + width * height * 4).toBeLessThanOrEqual(
+      PDF_THUMBNAIL_JOB_RESERVED_BYTES
+    );
+  });
+
   it("clamps a zoomed viewer render to the pixel budget", async () => {
     vi.stubGlobal("devicePixelRatio", 1);
     const sizes: Array<[number, number]> = [];
@@ -151,7 +176,7 @@ describe("pdf.js hardening (#2096)", () => {
     const document = await openPdf(bytes);
     await document.renderPage(1, window.document.createElement("canvas"), { scale: 3 }).done;
     const [[width, height]] = sizes;
-    expect(width * height).toBeLessThanOrEqual(PDF_MAX_CANVAS_PIXELS * 1.01);
+    expect(width * height).toBeLessThanOrEqual(PDF_MAX_CANVAS_PIXELS);
   });
 
   it("waits for the previous render to release the canvas before starting the next", async () => {

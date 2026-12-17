@@ -37,6 +37,14 @@ export const PDF_PREVIEW_MAX_BYTES = 32 * 1024 * 1024;
  */
 export const PDF_AUTO_THUMBNAIL_MAX_BYTES = 8 * 1024 * 1024;
 
+/**
+ * #2545: renderer payload one PDF thumbnail job reserves before it starts and
+ * holds through cancellation until it settles: the PDF source (at most
+ * `PDF_AUTO_THUMBNAIL_MAX_BYTES`) plus the thumbnail canvas backing store,
+ * which the job caps to the remainder (`PDF_THUMBNAIL_MAX_CANVAS_PIXELS`).
+ */
+export const PDF_THUMBNAIL_JOB_RESERVED_BYTES = 16 * 1024 * 1024;
+
 /** Most pages a PDF may have for the card to draw a thumbnail and open the viewer. */
 export const PDF_PREVIEW_MAX_PAGES = 200;
 

@@ -139,7 +139,12 @@ impl Harness {
         view
     }
 
-    fn replace(&mut self, view: ViewId, revision: u64, entries: Vec<DemandEntry>) -> Vec<DemandEffect> {
+    fn replace(
+        &mut self,
+        view: ViewId,
+        revision: u64,
+        entries: Vec<DemandEntry>,
+    ) -> Vec<DemandEffect> {
         self.ledger
             .replace_demand(view, GENS, revision, entries, self.t0)
             .unwrap()
@@ -206,7 +211,8 @@ fn first_reply_leaving_keeps_the_shared_thumbnail_for_the_second() {
     h.resolver.member("reply-b", "mxc://image");
     let view = h.open(1);
     let job = started(&h.replace(view, 1, vec![entry("reply-a", 1), entry("reply-b", 2)]))[0];
-    h.ledger.complete_task(job, TaskOutcome::Published { bytes: MIB });
+    h.ledger
+        .complete_task(job, TaskOutcome::Published { bytes: MIB });
 
     let effects = h.replace(view, 2, vec![entry("reply-b", 2)]);
 
@@ -225,15 +231,24 @@ fn last_consumer_leaving_withdraws_the_ready_reference_and_unpins() {
     let shared = h.resolver.member("row", "mxc://image");
     let view = h.open(1);
     let job = started(&h.replace(view, 1, vec![entry("row", 1)]))[0];
-    h.ledger.complete_task(job, TaskOutcome::Published { bytes: MIB });
+    h.ledger
+        .complete_task(job, TaskOutcome::Published { bytes: MIB });
     assert_eq!(h.ledger.stats().pinned_display_bytes, MIB);
 
     let effects = h.replace(view, 2, vec![]);
 
-    assert_eq!(effects, vec![DemandEffect::WithdrawReady { work: shared.clone() }]);
+    assert_eq!(
+        effects,
+        vec![DemandEffect::WithdrawReady {
+            work: shared.clone()
+        }]
+    );
     assert!(!h.ledger.is_entry_pinned(&shared));
     let stats = h.ledger.stats();
-    assert_eq!((stats.grants, stats.works, stats.pinned_display_bytes), (0, 0, 0));
+    assert_eq!(
+        (stats.grants, stats.works, stats.pinned_display_bytes),
+        (0, 0, 0)
+    );
 }
 
 #[test]
@@ -264,13 +279,18 @@ fn exit_while_running_cancels_retires_and_fences_late_success() {
     assert_eq!((stats.active_tasks, stats.retiring_tasks), (0, 1));
     assert_eq!(stats.pinned_display_bytes, DISPLAY_PREVIEW_ENTRY_MAX_BYTES);
 
-    let effects = h.ledger.complete_task(job, TaskOutcome::Published { bytes: MIB });
+    let effects = h
+        .ledger
+        .complete_task(job, TaskOutcome::Published { bytes: MIB });
     assert_eq!(effects, vec![DemandEffect::DiscardStaging { job }]);
     assert!(!h.ledger.is_entry_pinned(&image));
-    assert_eq!(h.ledger.stats(), DemandStats {
-        live_views: 1,
-        ..DemandStats::default()
-    });
+    assert_eq!(
+        h.ledger.stats(),
+        DemandStats {
+            live_views: 1,
+            ..DemandStats::default()
+        }
+    );
 }
 
 #[test]
@@ -299,11 +319,17 @@ fn a_empty_a_before_acknowledgement_gets_a_fresh_job_and_the_old_completion_is_s
     assert_ne!(first, second);
 
     // The first job's late success does not satisfy the new attachment.
-    let effects = h.ledger.complete_task(first, TaskOutcome::Published { bytes: MIB });
+    let effects = h
+        .ledger
+        .complete_task(first, TaskOutcome::Published { bytes: MIB });
     assert_eq!(effects, vec![DemandEffect::DiscardStaging { job: first }]);
-    assert_eq!(h.ledger.slot_state(view, &slot("row")), Some(SlotDemandState::Running));
+    assert_eq!(
+        h.ledger.slot_state(view, &slot("row")),
+        Some(SlotDemandState::Running)
+    );
 
-    h.ledger.complete_task(second, TaskOutcome::Published { bytes: MIB });
+    h.ledger
+        .complete_task(second, TaskOutcome::Published { bytes: MIB });
     assert_eq!(
         h.ledger.slot_state(view, &slot("row")),
         Some(SlotDemandState::Ready { bytes: MIB })
@@ -331,10 +357,16 @@ fn unchanged_slot_keeps_its_grant_and_a_new_attachment_id_takes_a_fresh_one() {
     let effects = h.replace(view, 3, vec![entry("row", 9), entry("other", 5)]);
     assert!(effects.is_empty(), "{effects:?}");
     assert_eq!(h.ledger.consumers_of(&work("mxc://image")), 1);
-    assert_eq!(h.ledger.slot_state(view, &slot("row")), Some(SlotDemandState::Running));
+    assert_eq!(
+        h.ledger.slot_state(view, &slot("row")),
+        Some(SlotDemandState::Running)
+    );
 
     // Across revisions (A, empty, A) the old job retires and a new one starts.
-    assert_eq!(cancelled(&h.replace(view, 4, vec![entry("other", 5)])), vec![job]);
+    assert_eq!(
+        cancelled(&h.replace(view, 4, vec![entry("other", 5)])),
+        vec![job]
+    );
     let effects = h.replace(view, 5, vec![entry("row", 10), entry("other", 5)]);
     assert_eq!(started_sources(&effects), vec!["mxc://image"]);
     assert_ne!(started(&effects), vec![job]);
@@ -346,12 +378,19 @@ fn removed_then_readded_slot_is_satisfied_by_a_validated_cache_hit() {
     let image = h.resolver.member("row", "mxc://image");
     let view = h.open(1);
     let job = started(&h.replace(view, 1, vec![entry("row", 1)]))[0];
-    h.ledger.complete_task(job, TaskOutcome::Published { bytes: MIB });
+    h.ledger
+        .complete_task(job, TaskOutcome::Published { bytes: MIB });
     h.resolver.cache("mxc://image", MIB);
     h.replace(view, 2, vec![]);
 
     let effects = h.replace(view, 3, vec![entry("row", 2)]);
-    assert_eq!(effects, vec![DemandEffect::PinCacheEntry { work: image, bytes: MIB }]);
+    assert_eq!(
+        effects,
+        vec![DemandEffect::PinCacheEntry {
+            work: image,
+            bytes: MIB
+        }]
+    );
     assert_eq!(h.ledger.stats().active_tasks, 0);
 }
 
@@ -370,8 +409,11 @@ fn remount_into_a_new_view_issues_a_fresh_demand() {
     assert!(!h.ledger.is_live(old));
     let second = started(&h.replace(new, 1, vec![entry("row", 1)]))[0];
     assert_ne!(first, second);
-    assert!(h.ledger.complete_task(first, TaskOutcome::Published { bytes: 1 })
-        .contains(&DemandEffect::DiscardStaging { job: first }));
+    assert!(
+        h.ledger
+            .complete_task(first, TaskOutcome::Published { bytes: 1 })
+            .contains(&DemandEffect::DiscardStaging { job: first })
+    );
 }
 
 // ---- revision protocol (Core demand rules 3 and 5) -----------------------
@@ -388,13 +430,24 @@ fn identical_replay_is_idempotent_and_conflicts_stale_revisions_and_generations_
     // Lost acknowledgement: the same revision replays without effects.
     assert!(h.replace(view, 5, vec![entry("a", 1)]).is_empty());
 
-    let conflict = h.ledger.replace_demand(view, GENS, 5, vec![entry("b", 1)], h.t0);
-    assert_eq!(conflict.unwrap_err().error, ReplaceDemandError::ConflictingRevision);
+    let conflict = h
+        .ledger
+        .replace_demand(view, GENS, 5, vec![entry("b", 1)], h.t0);
+    assert_eq!(
+        conflict.unwrap_err().error,
+        ReplaceDemandError::ConflictingRevision
+    );
     let stale = h.ledger.replace_demand(view, GENS, 4, vec![], h.t0);
     assert_eq!(stale.unwrap_err().error, ReplaceDemandError::StaleRevision);
-    let other_gen = Generations { actor: 1, timeline: 2 };
+    let other_gen = Generations {
+        actor: 1,
+        timeline: 2,
+    };
     let stale_gen = h.ledger.replace_demand(view, other_gen, 6, vec![], h.t0);
-    assert_eq!(stale_gen.unwrap_err().error, ReplaceDemandError::StaleGeneration);
+    assert_eq!(
+        stale_gen.unwrap_err().error,
+        ReplaceDemandError::StaleGeneration
+    );
     let dup = h
         .ledger
         .replace_demand(view, GENS, 6, vec![entry("a", 1), entry("a", 2)], h.t0);
@@ -402,7 +455,10 @@ fn identical_replay_is_idempotent_and_conflicts_stale_revisions_and_generations_
 
     // None of the failures changed the accepted set.
     assert_eq!(h.ledger.view_grants(view), 1);
-    assert_eq!(h.ledger.slot_state(view, &slot("a")), Some(SlotDemandState::Running));
+    assert_eq!(
+        h.ledger.slot_state(view, &slot("a")),
+        Some(SlotDemandState::Running)
+    );
     assert_eq!(h.ledger.slot_state(view, &slot("b")), None);
 }
 
@@ -413,7 +469,9 @@ fn reordered_older_revision_after_a_newer_one_is_rejected() {
     h.resolver.member("b", "mxc://b");
     let view = h.open(1);
     h.replace(view, 2, vec![entry("b", 2)]);
-    let late = h.ledger.replace_demand(view, GENS, 1, vec![entry("a", 1)], h.t0);
+    let late = h
+        .ledger
+        .replace_demand(view, GENS, 1, vec![entry("a", 1)], h.t0);
     assert_eq!(late.unwrap_err().error, ReplaceDemandError::StaleRevision);
     assert_eq!(h.ledger.consumers_of(&work("mxc://a")), 0);
 }
@@ -427,7 +485,8 @@ fn source_replaced_while_visible_releases_the_old_version_and_demands_the_new() 
     let new = h.resolver.member_at("row", 2, "mxc://v2", true);
     let view = h.open(1);
     let job = started(&h.replace(view, 1, vec![entry_at("row", 1, 1)]))[0];
-    h.ledger.complete_task(job, TaskOutcome::Published { bytes: MIB });
+    h.ledger
+        .complete_task(job, TaskOutcome::Published { bytes: MIB });
 
     let effects = h.replace(view, 2, vec![entry_at("row", 2, 2)]);
     assert!(effects.contains(&DemandEffect::StartTask {
@@ -445,14 +504,18 @@ fn source_replaced_while_hidden_is_demanded_afresh_on_return() {
     h.resolver.member_at("row", 1, "mxc://v1", true);
     let view = h.open(1);
     let job = started(&h.replace(view, 1, vec![entry_at("row", 1, 1)]))[0];
-    h.ledger.complete_task(job, TaskOutcome::Published { bytes: MIB });
+    h.ledger
+        .complete_task(job, TaskOutcome::Published { bytes: MIB });
     h.replace(view, 2, vec![]);
     // Edited while hidden: only revision 2 is a member now.
     h.resolver.redact("row");
     h.resolver.member_at("row", 2, "mxc://v2", true);
     let stale = h.replace(view, 3, vec![entry_at("row", 3, 1)]);
     assert!(stale.is_empty());
-    assert_eq!(h.ledger.slot_state(view, &slot("row")), Some(SlotDemandState::Unavailable));
+    assert_eq!(
+        h.ledger.slot_state(view, &slot("row")),
+        Some(SlotDemandState::Unavailable)
+    );
     let fresh = h.replace(view, 4, vec![entry_at("row", 4, 2)]);
     assert_eq!(started_sources(&fresh), vec!["mxc://v2"]);
 }
@@ -480,7 +543,8 @@ fn open_from_visible_row_pins_the_preview_and_survives_the_row_scrolling_out() {
     let image = h.resolver.member("row", "mxc://image");
     let view = h.open(1);
     let job = started(&h.replace(view, 1, vec![entry("row", 1)]))[0];
-    h.ledger.complete_task(job, TaskOutcome::Published { bytes: MIB });
+    h.ledger
+        .complete_task(job, TaskOutcome::Published { bytes: MIB });
 
     // The open precedes the replacement that removes the slot on the channel.
     let handle = h
@@ -488,12 +552,24 @@ fn open_from_visible_row_pins_the_preview_and_survives_the_row_scrolling_out() {
         .open_from_row(view, &slot("row"), AttachmentId(1), 1, &timeline("!room"))
         .unwrap();
     let effects = h.replace(view, 2, vec![]);
-    assert_eq!(effects, vec![DemandEffect::WithdrawReady { work: image.clone() }]);
+    assert_eq!(
+        effects,
+        vec![DemandEffect::WithdrawReady {
+            work: image.clone()
+        }]
+    );
     assert_eq!(h.ledger.stats().grants, 0, "the row holds no grant");
     assert!(h.ledger.is_entry_pinned(&image), "the viewer keeps access");
-    assert_eq!(h.ledger.stats().pinned_display_bytes, 0, "handle pins are outside the cap");
+    assert_eq!(
+        h.ledger.stats().pinned_display_bytes,
+        0,
+        "handle pins are outside the cap"
+    );
 
-    assert_eq!(h.ledger.handle_acquired(handle), HandleAcquisition::Delivered);
+    assert_eq!(
+        h.ledger.handle_acquired(handle),
+        HandleAcquisition::Delivered
+    );
     h.ledger.release_handle(handle);
     assert!(!h.ledger.is_entry_pinned(&image));
     assert_eq!(h.ledger.stats().handle_pinned_entries, 0);
@@ -505,14 +581,18 @@ fn exit_wins_when_the_replacement_is_processed_before_the_open() {
     let image = h.resolver.member("row", "mxc://image");
     let view = h.open(1);
     let job = started(&h.replace(view, 1, vec![entry("row", 1)]))[0];
-    h.ledger.complete_task(job, TaskOutcome::Published { bytes: MIB });
+    h.ledger
+        .complete_task(job, TaskOutcome::Published { bytes: MIB });
     h.replace(view, 2, vec![]);
 
     let handle = h
         .ledger
         .open_from_row(view, &slot("row"), AttachmentId(1), 1, &timeline("!room"))
         .unwrap();
-    assert!(!h.ledger.is_entry_pinned(&image), "no preview pin once exit won");
+    assert!(
+        !h.ledger.is_entry_pinned(&image),
+        "no preview pin once exit won"
+    );
     assert_eq!(h.ledger.stats().handles, 1);
     h.ledger.release_handle(handle);
 }
@@ -527,17 +607,24 @@ fn late_acquisition_after_viewer_close_is_released_on_arrival_and_a_save_outlive
         .ledger
         .open_from_row(view, &slot("row"), AttachmentId(1), 1, &timeline("!room"))
         .unwrap();
-    let save = h.ledger.open_explicit(&timeline("!room"), &slot("row"), 1).unwrap();
+    let save = h
+        .ledger
+        .open_explicit(&timeline("!room"), &slot("row"), 1)
+        .unwrap();
 
     h.ledger.release_handle(viewer);
     h.ledger.close_view(view);
-    assert_eq!(h.ledger.handle_acquired(viewer), HandleAcquisition::ReleasedOnArrival);
+    assert_eq!(
+        h.ledger.handle_acquired(viewer),
+        HandleAcquisition::ReleasedOnArrival
+    );
     assert_eq!(h.ledger.handle_acquired(save), HandleAcquisition::Delivered);
     assert_eq!(h.ledger.stats().handles, 1);
     h.ledger.release_handle(save);
     // The closed view's running task retires and settles on its own.
     assert_eq!(h.ledger.stats().retiring_tasks, 1);
-    h.ledger.complete_task(JobId(1), TaskOutcome::Published { bytes: 1 });
+    h.ledger
+        .complete_task(JobId(1), TaskOutcome::Published { bytes: 1 });
     assert_eq!(h.ledger.stats(), DemandStats::default());
 }
 
@@ -549,14 +636,23 @@ fn lost_close_expires_at_the_boundary_and_a_late_close_spares_the_replacement_vi
     h.resolver.member("row", "mxc://image");
     let old = h.open(1);
     let job = started(&h.replace(old, 1, vec![entry("row", 1)]))[0];
-    h.ledger.complete_task(job, TaskOutcome::Published { bytes: MIB });
-    let save = h.ledger.open_explicit(&timeline("!room"), &slot("row"), 1).unwrap();
+    h.ledger
+        .complete_task(job, TaskOutcome::Published { bytes: MIB });
+    let save = h
+        .ledger
+        .open_explicit(&timeline("!room"), &slot("row"), 1)
+        .unwrap();
 
     let just_before = h.t0 + TIMELINE_DEMAND_VIEW_EXPIRY - Duration::from_millis(1);
     assert!(h.ledger.expire_idle(just_before).is_empty());
     assert!(h.ledger.is_live(old));
     let effects = h.ledger.expire_idle(h.t0 + TIMELINE_DEMAND_VIEW_EXPIRY);
-    assert_eq!(effects, vec![DemandEffect::WithdrawReady { work: work("mxc://image") }]);
+    assert_eq!(
+        effects,
+        vec![DemandEffect::WithdrawReady {
+            work: work("mxc://image")
+        }]
+    );
     assert!(!h.ledger.is_live(old));
 
     // The renderer opens a fresh view and sends a full set; then the old
@@ -576,7 +672,11 @@ fn renewal_keeps_a_view_alive_past_the_original_deadline() {
     let mut h = Harness::new();
     let view = h.open(1);
     assert!(h.ledger.renew(view, h.t0 + Duration::from_secs(30)));
-    assert!(h.ledger.expire_idle(h.t0 + Duration::from_secs(60)).is_empty());
+    assert!(
+        h.ledger
+            .expire_idle(h.t0 + Duration::from_secs(60))
+            .is_empty()
+    );
     assert!(h.ledger.is_live(view));
     h.ledger.expire_idle(h.t0 + Duration::from_secs(90));
     assert!(!h.ledger.is_live(view));
@@ -600,7 +700,10 @@ fn concurrent_panes_share_work_and_connection_loss_spares_other_connections() {
     h.ledger.close_view(same_a);
     assert_eq!(h.ledger.consumers_of(&image), 2);
     let effects = h.ledger.connection_lost(CONN);
-    assert!(cancelled(&effects).is_empty(), "the other connection still needs it");
+    assert!(
+        cancelled(&effects).is_empty(),
+        "the other connection still needs it"
+    );
     assert!(!h.ledger.is_live(same_b));
     assert!(h.ledger.is_live(other));
     assert_eq!(h.ledger.view_grants(other), 2);
@@ -615,8 +718,13 @@ fn generation_change_retires_only_that_timelines_old_views() {
     let other = h.open_on(CONN, 2, "!other");
     h.replace(room, 1, vec![entry("row", 1)]);
     h.replace(other, 1, vec![entry("row", 2)]);
-    h.ledger
-        .generation_changed(&timeline("!room"), Generations { actor: 1, timeline: 2 });
+    h.ledger.generation_changed(
+        &timeline("!room"),
+        Generations {
+            actor: 1,
+            timeline: 2,
+        },
+    );
     assert!(!h.ledger.is_live(room));
     assert!(h.ledger.is_live(other));
     assert_eq!(h.ledger.consumers_of(&work("mxc://image")), 1);
@@ -635,13 +743,21 @@ fn logout_releases_every_owner() {
             cancellable: true,
         },
     );
-    h.ledger.open_explicit(&timeline("!room"), &slot("row"), 1).unwrap();
+    h.ledger
+        .open_explicit(&timeline("!room"), &slot("row"), 1)
+        .unwrap();
 
     let effects = h.ledger.logout();
     assert!(cancelled(&effects).contains(&job));
     let stats = h.ledger.stats();
     assert_eq!(
-        (stats.live_views, stats.grants, stats.works, stats.handles, stats.interim_consumers),
+        (
+            stats.live_views,
+            stats.grants,
+            stats.works,
+            stats.handles,
+            stats.interim_consumers
+        ),
         (0, 0, 0, 0, 0)
     );
     assert_eq!(stats.active_tasks, 0);
@@ -669,7 +785,10 @@ fn interim_consumer_shares_work_with_a_grant_and_its_deferred_entry_goes_with_it
     assert!(effects.is_empty(), "joins the running task");
     assert_eq!(h.ledger.consumers_of(&image), 2);
     assert!(cancelled(&h.replace(view, 2, vec![])).is_empty());
-    assert_eq!(cancelled(&h.ledger.release_interim(InterimConsumerId(1))).len(), 1);
+    assert_eq!(
+        cancelled(&h.ledger.release_interim(InterimConsumerId(1))).len(),
+        1
+    );
 
     // Deferred interim demand is removed when its consumer releases.
     for index in 0..DISPLAY_TASKS_ACTIVE_MAX {
@@ -689,7 +808,10 @@ fn interim_consumer_shares_work_with_a_grant_and_its_deferred_entry_goes_with_it
             cancellable: true,
         },
     );
-    assert_eq!(h.ledger.interim_state(waiting), Some(SlotDemandState::Deferred));
+    assert_eq!(
+        h.ledger.interim_state(waiting),
+        Some(SlotDemandState::Deferred)
+    );
     h.ledger.release_interim(waiting);
     assert_eq!(h.ledger.stats().deferred_works, 0);
 }
@@ -699,7 +821,9 @@ fn interim_consumer_shares_work_with_a_grant_and_its_deferred_entry_goes_with_it
 #[test]
 fn views_max_admits_the_eighth_view_and_refuses_the_ninth_without_retiring_any() {
     let mut h = Harness::new();
-    let views: Vec<ViewId> = (0..TIMELINE_DEMAND_VIEWS_MAX as u64).map(|p| h.open(p)).collect();
+    let views: Vec<ViewId> = (0..TIMELINE_DEMAND_VIEWS_MAX as u64)
+        .map(|p| h.open(p))
+        .collect();
     let ninth = h
         .ledger
         .open_view(CONN, PaneId(100), timeline("!room"), GENS, h.t0);
@@ -718,7 +842,9 @@ fn views_max_admits_the_eighth_view_and_refuses_the_ninth_without_retiring_any()
 #[test]
 fn set_entries_max_accepts_256_and_an_oversized_set_empties_the_view_until_a_capped_set() {
     let mut h = Harness::new();
-    let rows: Vec<String> = (0..=TIMELINE_DEMAND_SET_ENTRIES_MAX).map(|i| format!("row-{i}")).collect();
+    let rows: Vec<String> = (0..=TIMELINE_DEMAND_SET_ENTRIES_MAX)
+        .map(|i| format!("row-{i}"))
+        .collect();
     for row in &rows {
         h.resolver.member(row, &format!("mxc://{row}"));
         h.resolver.cache(&format!("mxc://{row}"), 1024);
@@ -742,12 +868,22 @@ fn set_entries_max_accepts_256_and_an_oversized_set_empties_the_view_until_a_cap
         .replace_demand(view, GENS, 2, oversized.clone(), h.t0)
         .unwrap_err();
     assert_eq!(rejection.error, ReplaceDemandError::DemandSetTooLarge);
-    assert_eq!(rejection.effects.len(), TIMELINE_DEMAND_SET_ENTRIES_MAX, "every pin withdrawn");
+    assert_eq!(
+        rejection.effects.len(),
+        TIMELINE_DEMAND_SET_ENTRIES_MAX,
+        "every pin withdrawn"
+    );
     assert_eq!(h.ledger.view_grants(view), 0);
     assert_eq!(h.ledger.stats().pinned_display_bytes, 0);
     // Replaying the oversized revision fails the same way and changes nothing.
-    let replay = h.ledger.replace_demand(view, GENS, 2, oversized, h.t0).unwrap_err();
-    assert_eq!(replay, DemandRejection::from(ReplaceDemandError::DemandSetTooLarge));
+    let replay = h
+        .ledger
+        .replace_demand(view, GENS, 2, oversized, h.t0)
+        .unwrap_err();
+    assert_eq!(
+        replay,
+        DemandRejection::from(ReplaceDemandError::DemandSetTooLarge)
+    );
 
     // The renderer's capped set under fresh attachment IDs restores demand.
     let restored: Vec<DemandEntry> = rows[..TIMELINE_DEMAND_SET_ENTRIES_MAX]
@@ -763,17 +899,28 @@ fn set_entries_max_accepts_256_and_an_oversized_set_empties_the_view_until_a_cap
 #[test]
 fn active_max_starts_the_sixth_task_and_defers_the_seventh_until_one_settles() {
     let mut h = Harness::new();
-    let rows: Vec<String> = (0..=DISPLAY_TASKS_ACTIVE_MAX).map(|i| format!("row-{i}")).collect();
+    let rows: Vec<String> = (0..=DISPLAY_TASKS_ACTIVE_MAX)
+        .map(|i| format!("row-{i}"))
+        .collect();
     for row in &rows {
         h.resolver.member(row, &format!("mxc://{row}"));
     }
     let view = h.open(1);
-    let entries = rows.iter().enumerate().map(|(i, r)| entry(r, i as u64)).collect();
+    let entries = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| entry(r, i as u64))
+        .collect();
     let jobs = started(&h.replace(view, 1, entries));
     assert_eq!(jobs.len(), DISPLAY_TASKS_ACTIVE_MAX);
-    assert_eq!(h.ledger.slot_state(view, &slot("row-6")), Some(SlotDemandState::Deferred));
+    assert_eq!(
+        h.ledger.slot_state(view, &slot("row-6")),
+        Some(SlotDemandState::Deferred)
+    );
 
-    let effects = h.ledger.complete_task(jobs[0], TaskOutcome::Published { bytes: 10 });
+    let effects = h
+        .ledger
+        .complete_task(jobs[0], TaskOutcome::Published { bytes: 10 });
     assert_eq!(started_sources(&effects), vec!["mxc://row-6"]);
 }
 
@@ -782,11 +929,17 @@ fn unsettled_max_bounds_retiring_work_under_simultaneous_exits_and_a_close() {
     let mut h = Harness::new();
     for i in 0..40 {
         // Odd rows are non-cancellable operations.
-        h.resolver
-            .member_at(&format!("row-{i}"), 1, &format!("mxc://row-{i}"), i % 2 == 0);
+        h.resolver.member_at(
+            &format!("row-{i}"),
+            1,
+            &format!("mxc://row-{i}"),
+            i % 2 == 0,
+        );
     }
     let rows = |range: std::ops::Range<usize>| -> Vec<DemandEntry> {
-        range.map(|i| entry(&format!("row-{i}"), i as u64)).collect()
+        range
+            .map(|i| entry(&format!("row-{i}"), i as u64))
+            .collect()
     };
     let a = h.open(1);
     let b = h.open(2);
@@ -825,7 +978,9 @@ fn unsettled_max_bounds_retiring_work_under_simultaneous_exits_and_a_close() {
     // Each settlement frees one place; deferred demand starts in entry order.
     let effects = h.ledger.complete_task(first[0], TaskOutcome::Failed);
     assert_eq!(started_sources(&effects), vec!["mxc://row-30"]);
-    let effects = h.ledger.complete_task(first[1], TaskOutcome::Published { bytes: 1 });
+    let effects = h
+        .ledger
+        .complete_task(first[1], TaskOutcome::Published { bytes: 1 });
     assert_eq!(started_sources(&effects), vec!["mxc://row-31"]);
     assert!(effects.contains(&DemandEffect::DiscardStaging { job: first[1] }));
 }
@@ -841,11 +996,19 @@ fn account_wide_order_is_latest_view_first_one_entry_per_view_per_pass_then_inte
     for i in 0..64 {
         let name = format!("hit-{i}");
         h.resolver.member(&name, &format!("mxc://{name}"));
-        h.resolver.cache(&format!("mxc://{name}"), DISPLAY_PREVIEW_ENTRY_MAX_BYTES);
+        h.resolver
+            .cache(&format!("mxc://{name}"), DISPLAY_PREVIEW_ENTRY_MAX_BYTES);
     }
     let hits = h.open(9);
-    h.replace(hits, 1, (0..64).map(|i| entry(&format!("hit-{i}"), i)).collect());
-    assert_eq!(h.ledger.stats().pinned_display_bytes, DISPLAY_PINNED_BYTES_MAX);
+    h.replace(
+        hits,
+        1,
+        (0..64).map(|i| entry(&format!("hit-{i}"), i)).collect(),
+    );
+    assert_eq!(
+        h.ledger.stats().pinned_display_bytes,
+        DISPLAY_PINNED_BYTES_MAX
+    );
 
     let a = h.open(1);
     let b = h.open(2);
@@ -865,7 +1028,13 @@ fn account_wide_order_is_latest_view_first_one_entry_per_view_per_pass_then_inte
     // interim queue takes its turn after the views in each pass.
     assert_eq!(
         started_sources(&effects),
-        vec!["mxc://b1", "mxc://a1", "mxc://interim", "mxc://b2", "mxc://a2"]
+        vec![
+            "mxc://b1",
+            "mxc://a1",
+            "mxc://interim",
+            "mxc://b2",
+            "mxc://a2"
+        ]
     );
 }
 
@@ -876,17 +1045,29 @@ fn pinned_bytes_max_admits_the_hit_that_reaches_it_and_defers_the_next() {
     for i in 0..=count {
         let name = format!("hit-{i}");
         h.resolver.member(&name, &format!("mxc://{name}"));
-        h.resolver.cache(&format!("mxc://{name}"), DISPLAY_PREVIEW_ENTRY_MAX_BYTES);
+        h.resolver
+            .cache(&format!("mxc://{name}"), DISPLAY_PREVIEW_ENTRY_MAX_BYTES);
     }
     let view = h.open(1);
-    let entries: Vec<DemandEntry> = (0..=count).map(|i| entry(&format!("hit-{i}"), i as u64)).collect();
+    let entries: Vec<DemandEntry> = (0..=count)
+        .map(|i| entry(&format!("hit-{i}"), i as u64))
+        .collect();
     h.replace(view, 1, entries[..count].to_vec());
-    assert_eq!(h.ledger.stats().pinned_display_bytes, DISPLAY_PINNED_BYTES_MAX);
+    assert_eq!(
+        h.ledger.stats().pinned_display_bytes,
+        DISPLAY_PINNED_BYTES_MAX
+    );
 
     h.replace(view, 2, entries.clone());
     let last = slot(&format!("hit-{count}"));
-    assert_eq!(h.ledger.slot_state(view, &last), Some(SlotDemandState::Deferred));
-    assert_eq!(h.ledger.stats().pinned_display_bytes, DISPLAY_PINNED_BYTES_MAX);
+    assert_eq!(
+        h.ledger.slot_state(view, &last),
+        Some(SlotDemandState::Deferred)
+    );
+    assert_eq!(
+        h.ledger.stats().pinned_display_bytes,
+        DISPLAY_PINNED_BYTES_MAX
+    );
 
     // One pin goes; the deferred hit takes its place.
     let effects = h.replace(view, 3, entries[1..].to_vec());
@@ -894,7 +1075,10 @@ fn pinned_bytes_max_admits_the_hit_that_reaches_it_and_defers_the_next() {
         work: work(&format!("mxc://hit-{count}")),
         bytes: DISPLAY_PREVIEW_ENTRY_MAX_BYTES,
     }));
-    assert_eq!(h.ledger.stats().pinned_display_bytes, DISPLAY_PINNED_BYTES_MAX);
+    assert_eq!(
+        h.ledger.stats().pinned_display_bytes,
+        DISPLAY_PINNED_BYTES_MAX
+    );
 }
 
 #[test]
@@ -903,28 +1087,46 @@ fn preview_entry_max_accepts_exactly_4_mib_and_refuses_one_byte_more() {
     h.resolver.member("fits", "mxc://fits");
     h.resolver.member("big", "mxc://big");
     h.resolver.member("cached-big", "mxc://cached-big");
-    h.resolver.cache("mxc://cached-big", DISPLAY_PREVIEW_ENTRY_MAX_BYTES + 1);
+    h.resolver
+        .cache("mxc://cached-big", DISPLAY_PREVIEW_ENTRY_MAX_BYTES + 1);
     let view = h.open(1);
     let jobs = started(&h.replace(
         view,
         1,
         vec![entry("fits", 1), entry("big", 2), entry("cached-big", 3)],
     ));
-    assert_eq!(h.ledger.slot_state(view, &slot("cached-big")), Some(SlotDemandState::Refused));
+    assert_eq!(
+        h.ledger.slot_state(view, &slot("cached-big")),
+        Some(SlotDemandState::Refused)
+    );
 
-    h.ledger.complete_task(jobs[0], TaskOutcome::Published {
-        bytes: DISPLAY_PREVIEW_ENTRY_MAX_BYTES,
-    });
-    let effects = h.ledger.complete_task(jobs[1], TaskOutcome::Published {
-        bytes: DISPLAY_PREVIEW_ENTRY_MAX_BYTES + 1,
-    });
+    h.ledger.complete_task(
+        jobs[0],
+        TaskOutcome::Published {
+            bytes: DISPLAY_PREVIEW_ENTRY_MAX_BYTES,
+        },
+    );
+    let effects = h.ledger.complete_task(
+        jobs[1],
+        TaskOutcome::Published {
+            bytes: DISPLAY_PREVIEW_ENTRY_MAX_BYTES + 1,
+        },
+    );
     assert_eq!(effects, vec![DemandEffect::DiscardStaging { job: jobs[1] }]);
     assert_eq!(
         h.ledger.slot_state(view, &slot("fits")),
-        Some(SlotDemandState::Ready { bytes: DISPLAY_PREVIEW_ENTRY_MAX_BYTES })
+        Some(SlotDemandState::Ready {
+            bytes: DISPLAY_PREVIEW_ENTRY_MAX_BYTES
+        })
     );
-    assert_eq!(h.ledger.slot_state(view, &slot("big")), Some(SlotDemandState::Refused));
-    assert_eq!(h.ledger.stats().pinned_display_bytes, DISPLAY_PREVIEW_ENTRY_MAX_BYTES);
+    assert_eq!(
+        h.ledger.slot_state(view, &slot("big")),
+        Some(SlotDemandState::Refused)
+    );
+    assert_eq!(
+        h.ledger.stats().pinned_display_bytes,
+        DISPLAY_PREVIEW_ENTRY_MAX_BYTES
+    );
 }
 
 #[test]
@@ -944,7 +1146,8 @@ fn scroll_through(rows: usize) -> DemandStats {
     let mut h = Harness::new();
     const WINDOW: usize = 20;
     for i in 0..rows {
-        h.resolver.member(&format!("row-{i}"), &format!("mxc://row-{i}"));
+        h.resolver
+            .member(&format!("row-{i}"), &format!("mxc://row-{i}"));
     }
     let view = h.open(1);
     let mut attachment = 0;
@@ -966,13 +1169,19 @@ fn scroll_through(rows: usize) -> DemandStats {
         // Half of the started tasks settle before the next scroll step.
         let settle = pending.len() / 2;
         for job in pending.drain(..settle).collect::<Vec<_>>() {
-            pending.extend(started(&h.ledger.complete_task(job, TaskOutcome::Published { bytes: 1024 })));
+            pending.extend(started(
+                &h.ledger
+                    .complete_task(job, TaskOutcome::Published { bytes: 1024 }),
+            ));
         }
         start += WINDOW / 2;
     }
     pending.extend(started(&demand(&mut h, 0)));
     while let Some(job) = pending.pop() {
-        pending.extend(started(&h.ledger.complete_task(job, TaskOutcome::Published { bytes: 1024 })));
+        pending.extend(started(
+            &h.ledger
+                .complete_task(job, TaskOutcome::Published { bytes: 1024 }),
+        ));
     }
     h.ledger.stats()
 }

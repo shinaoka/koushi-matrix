@@ -124,20 +124,37 @@ pub(crate) trait DemandResolver {
     fn validated_cache_size(&self, work: &WorkKey) -> Option<u64>;
     /// Event, source revision and authorization still valid for an explicit open
     /// (exit-wins path of Core demand rule 2).
-    fn authorize_original(&self, timeline: &TimelineKey, slot: &SlotKey, source_revision: u64)
-    -> bool;
+    fn authorize_original(
+        &self,
+        timeline: &TimelineKey,
+        slot: &SlotKey,
+        source_revision: u64,
+    ) -> bool;
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum DemandEffect {
-    StartTask { job: JobId, work: WorkKey, cancellable: bool },
-    CancelTask { job: JobId },
+    StartTask {
+        job: JobId,
+        work: WorkKey,
+        cancellable: bool,
+    },
+    CancelTask {
+        job: JobId,
+    },
     /// A validated cache entry satisfied the work; it is pinned for display.
-    PinCacheEntry { work: WorkKey, bytes: u64 },
+    PinCacheEntry {
+        work: WorkKey,
+        bytes: u64,
+    },
     /// The last display grant went: the ready reference is withdrawn.
-    WithdrawReady { work: WorkKey },
+    WithdrawReady {
+        work: WorkKey,
+    },
     /// A fenced or refused completion: the writer discards only its own staging.
-    DiscardStaging { job: JobId },
+    DiscardStaging {
+        job: JobId,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -177,7 +194,9 @@ pub(crate) enum SlotDemandState {
     Deferred,
     /// A task for the work is running.
     Running,
-    Ready { bytes: u64 },
+    Ready {
+        bytes: u64,
+    },
     /// Refused at the preview entry cap: capacity placeholder and explicit open.
     Refused,
     Failed,
@@ -442,10 +461,7 @@ impl DisplayDemandLedger {
         effects
     }
 
-    fn retire_views(
-        &mut self,
-        mut select: impl FnMut(ViewId, &View) -> bool,
-    ) -> Vec<DemandEffect> {
+    fn retire_views(&mut self, mut select: impl FnMut(ViewId, &View) -> bool) -> Vec<DemandEffect> {
         let ids: Vec<ViewId> = self
             .views
             .iter()
@@ -556,11 +572,17 @@ impl DisplayDemandLedger {
             let key = (entry.slot.clone(), entry.attachment, entry.source_revision);
             let grant = match keep.remove(&key) {
                 Some(grant) => grant,
-                None => self.resolver.resolve(&view.timeline, &entry).map(|resolved| {
-                    let grant = self.next_grant;
-                    self.next_grant += 1;
-                    (grant, self.add_consumer(resolved, Consumer::Grant(view_id, grant)))
-                }),
+                None => self
+                    .resolver
+                    .resolve(&view.timeline, &entry)
+                    .map(|resolved| {
+                        let grant = self.next_grant;
+                        self.next_grant += 1;
+                        (
+                            grant,
+                            self.add_consumer(resolved, Consumer::Grant(view_id, grant)),
+                        )
+                    }),
             };
             view.entries.push(InstalledEntry { entry, grant });
         }
@@ -627,10 +649,9 @@ impl DisplayDemandLedger {
             return effects;
         };
         let live = task.phase == TaskPhase::Active
-            && self
-                .works
-                .get(&task.work)
-                .is_some_and(|work| work.state == WorkState::Running(job) && !work.consumers.is_empty());
+            && self.works.get(&task.work).is_some_and(|work| {
+                work.state == WorkState::Running(job) && !work.consumers.is_empty()
+            });
         if live {
             let work = self.works.get_mut(&task.work).unwrap();
             match outcome {
@@ -683,7 +704,10 @@ impl DisplayDemandLedger {
                 ready.then_some(work)
             }
             None => {
-                if !self.resolver.authorize_original(timeline, slot, source_revision) {
+                if !self
+                    .resolver
+                    .authorize_original(timeline, slot, source_revision)
+                {
                     return Err(OpenHandleError::Unavailable);
                 }
                 None
@@ -694,10 +718,7 @@ impl DisplayDemandLedger {
         }
         let id = HandleId(self.next_handle);
         self.next_handle += 1;
-        self.handles.insert(
-            id,
-            Handle { preview_pin },
-        );
+        self.handles.insert(id, Handle { preview_pin });
         Ok(id)
     }
 
@@ -708,15 +729,15 @@ impl DisplayDemandLedger {
         slot: &SlotKey,
         source_revision: u64,
     ) -> Result<HandleId, OpenHandleError> {
-        if !self.resolver.authorize_original(timeline, slot, source_revision) {
+        if !self
+            .resolver
+            .authorize_original(timeline, slot, source_revision)
+        {
             return Err(OpenHandleError::Unavailable);
         }
         let id = HandleId(self.next_handle);
         self.next_handle += 1;
-        self.handles.insert(
-            id,
-            Handle { preview_pin: None },
-        );
+        self.handles.insert(id, Handle { preview_pin: None });
         Ok(id)
     }
 
@@ -731,14 +752,12 @@ impl DisplayDemandLedger {
 
     /// Selection change, close, completion, failure or cancellation.
     pub(crate) fn release_handle(&mut self, handle: HandleId) {
-        if let Some(h) = self.handles.remove(&handle) {
-            if let Some(work) = h.preview_pin {
-                if let Some(count) = self.handle_pins.get_mut(&work) {
-                    *count -= 1;
-                    if *count == 0 {
-                        self.handle_pins.remove(&work);
-                    }
-                }
+        if let Some(work) = self.handles.remove(&handle).and_then(|h| h.preview_pin)
+            && let Some(count) = self.handle_pins.get_mut(&work)
+        {
+            *count -= 1;
+            if *count == 0 {
+                self.handle_pins.remove(&work);
             }
         }
     }
@@ -748,9 +767,10 @@ impl DisplayDemandLedger {
     /// Eviction never reclaims an entry a live grant or handle pins.
     pub(crate) fn is_entry_pinned(&self, work: &WorkKey) -> bool {
         self.handle_pins.contains_key(work)
-            || self.works.get(work).is_some_and(|w| {
-                !w.consumers.is_empty() && matches!(w.state, WorkState::Ready(_))
-            })
+            || self
+                .works
+                .get(work)
+                .is_some_and(|w| !w.consumers.is_empty() && matches!(w.state, WorkState::Ready(_)))
     }
 
     pub(crate) fn slot_state(&self, view: ViewId, slot: &SlotKey) -> Option<SlotDemandState> {
@@ -835,11 +855,14 @@ impl DisplayDemandLedger {
     }
 
     fn add_consumer(&mut self, resolved: ResolvedWork, consumer: Consumer) -> WorkKey {
-        let work = self.works.entry(resolved.work.clone()).or_insert_with(|| Work {
-            state: WorkState::Deferred,
-            cancellable: resolved.cancellable,
-            consumers: BTreeMap::new(),
-        });
+        let work = self
+            .works
+            .entry(resolved.work.clone())
+            .or_insert_with(|| Work {
+                state: WorkState::Deferred,
+                cancellable: resolved.cancellable,
+                consumers: BTreeMap::new(),
+            });
         work.consumers.insert(consumer, ());
         resolved.work
     }
@@ -848,7 +871,12 @@ impl DisplayDemandLedger {
     /// withdrawn, deferred work dropped, a running task signalled and moved to
     /// retiring (its reserved place keeps it within the cap), and the work entry
     /// removed so a re-added slot starts afresh.
-    fn drop_consumer(&mut self, key: &WorkKey, consumer: Consumer, effects: &mut Vec<DemandEffect>) {
+    fn drop_consumer(
+        &mut self,
+        key: &WorkKey,
+        consumer: Consumer,
+        effects: &mut Vec<DemandEffect>,
+    ) {
         let Some(work) = self.works.get_mut(key) else {
             return;
         };
@@ -877,17 +905,19 @@ impl DisplayDemandLedger {
     /// in request order; repeated until a pass admits nothing.
     fn pump(&mut self, effects: &mut Vec<DemandEffect>) {
         loop {
-            let mut order: Vec<(u64, ViewId)> =
-                self.views.iter().map(|(id, v)| (v.accepted_seq, *id)).collect();
+            let mut order: Vec<(u64, ViewId)> = self
+                .views
+                .iter()
+                .map(|(id, v)| (v.accepted_seq, *id))
+                .collect();
             order.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
             let mut candidates: Vec<WorkKey> = Vec::new();
             for (_, id) in order {
                 let view = &self.views[&id];
                 if let Some(work) = view.entries.iter().find_map(|i| {
-                    i.grant
-                        .as_ref()
-                        .map(|(_, w)| w)
-                        .filter(|w| self.works[*w].state == WorkState::Deferred && !candidates.contains(w))
+                    i.grant.as_ref().map(|(_, w)| w).filter(|w| {
+                        self.works[*w].state == WorkState::Deferred && !candidates.contains(w)
+                    })
                 }) {
                     candidates.push(work.clone());
                 }
@@ -912,7 +942,9 @@ impl DisplayDemandLedger {
     fn try_admit(&mut self, key: &WorkKey, effects: &mut Vec<DemandEffect>) -> bool {
         let pinned = self.pinned_display_bytes();
         if let Some(bytes) = self.resolver.validated_cache_size(key) {
-            if bytes <= DISPLAY_PREVIEW_ENTRY_MAX_BYTES && pinned + bytes <= DISPLAY_PINNED_BYTES_MAX {
+            if bytes <= DISPLAY_PREVIEW_ENTRY_MAX_BYTES
+                && pinned + bytes <= DISPLAY_PINNED_BYTES_MAX
+            {
                 self.works.get_mut(key).unwrap().state = WorkState::Ready(bytes);
                 effects.push(DemandEffect::PinCacheEntry {
                     work: key.clone(),

@@ -3796,7 +3796,9 @@ stateDiagram-v2
 
 ### Display media demand and release (#2545)
 
-Status: written contract, not yet implemented (see overview
+Status: written contract; stage 3 has implemented the Core state and task
+transitions headlessly, not yet wired to the actor, typed IPC or React (see
+overview
 [Timeline Resource Lifetime](overview.md#timeline-resource-lifetime-2545) for
 terminology, the owner table and defaults). Implementation order follows #2545:
 headless reproduction, Rust state and task transitions proved headlessly, then
@@ -3804,6 +3806,27 @@ typed IPC and React. The typed operation below adds wire DTOs; the change that
 introduces them updates every
 [wire mirror](../agents/state-ownership.md#snapshot-and-wire-contract-mirrors)
 and exercises the real adapter serialization path.
+
+Stage 3 implementation. `crates/koushi-core/src/timeline/display_demand.rs`
+is the per-account Core ledger for the Core demand contract below: views,
+replacement sets, grants, shared work keyed by source version and rendition,
+interim consumers, explicit handles, the Bounds counters with the named
+constants and the account-wide order. It performs no I/O; every call returns
+the effects (start, cancel, pin a cache hit, withdraw a ready reference,
+discard a stale writer's own staging) that stage 4 executes from the timeline
+actor. Its unit tests prove the transitions on fixed inputs with a fake
+projection and cache. Three details the rules leave open are fixed there: a
+set naming one slot twice is rejected with `DuplicateSlot` without changing
+the accepted set; an entry that fails projection validation is installed
+without a grant and reported unavailable; and when one replacement changes a
+slot's attachment ID while the slot's work is still running, the fresh grant
+is installed before the old one is released, so the shared work continues
+(delivery is fenced by attachment ID), whereas `A → empty → A` across
+revisions retires the old job and starts a new one. The renderer constant
+`PDF_THUMBNAIL_JOB_RESERVED_BYTES` lives in `filePreview.ts`, and the
+thumbnail canvas is capped at `PDF_THUMBNAIL_MAX_CANVAS_PIXELS` (the
+reservation minus `PDF_AUTO_THUMBNAIL_MAX_BYTES`, at 4 bytes per pixel,
+counting the rounded-up canvas size).
 
 A visible media slot is one display use of media by one row: inline image or
 video, animated image, inline player, PDF surface, quoted thumbnail, avatar,
@@ -3840,7 +3863,7 @@ stateDiagram-v2
     Pending --> Attached: result for the current attachment ID
     Pending --> Empty: failure, capacity refusal, or loses demand (ID invalidated, fetch aborted, grant released)
     Attached --> Attached: unchanged slot, same attachment ID
-    Attached --> Pending: source replaced while visible and demanded (old ID invalidated, fresh attachment ID and fresh demand)
+    Attached --> Pending: source replaced while visible and demanded (old ID invalidated, fresh attachment ID, fresh demand and fresh Core grant)
     Attached --> Empty: loses demand while visible (detach, ID invalidated, grant released)
     Empty --> Pending: source replaced while demanded, or slot demanded again after removal (old ID stays invalid, fresh attachment ID, fresh demand and fresh Core grant)
     Pending --> Hidden: leaves visible, still mounted
@@ -4129,7 +4152,7 @@ Bounds:
    | `DISPLAY_TASKS_UNSETTLED_MAX` | 16 | Started and not yet settled display tasks per account, active and retiring together; this is the retiring cap | No new task starts; its demand stays deferred. Cancellation never waits. |
    | `DISPLAY_PREVIEW_ENTRY_MAX_BYTES` | 4 MiB | One automatic preview rendition (disk entry, or in-memory read of it) | A larger result is refused: its slot settles to `Empty` with the capacity placeholder and an explicit open. |
    | `DISPLAY_PINNED_BYTES_MAX` | 256 MiB | Disk bytes per account pinned by live display grants and by reservations of active tasks | No new task starts and no cache hit is pinned; its demand stays deferred. |
-   | `PDF_THUMBNAIL_JOB_RESERVED_BYTES` | 16 MiB | Renderer payload reserved by one PDF thumbnail job, charged before it loads the document and held through cancellation until it settles: the PDF source (at most the existing auto-thumbnail source cap `PDF_AUTO_THUMBNAIL_MAX_BYTES`, 8 MiB) plus the thumbnail canvas backing store, whose size the job caps to the remainder | A larger PDF is not loaded automatically: its slot settles to `Empty` with the capacity placeholder and an explicit open. The next queued job does not start while a reservation is held. |
+   | `PDF_THUMBNAIL_JOB_RESERVED_BYTES` | 16 MiB | Renderer payload reserved by one PDF thumbnail job, charged before the job starts and held through cancellation until it settles: the PDF source (at most the existing auto-thumbnail source cap `PDF_AUTO_THUMBNAIL_MAX_BYTES`, 8 MiB) plus the thumbnail canvas backing store, whose size the job caps to the remainder | A larger PDF is not loaded automatically: its slot settles to `Empty` with the capacity placeholder and an explicit open. The next queued job does not start while a reservation is held. |
    | `TIMELINE_DEMAND_VIEW_EXPIRY` | 60 s | Missing renewal before Core expires a view | The view is retired as on close. |
 
    Task accounting. A display task is any Core fetch, read or rendition job
@@ -4166,9 +4189,9 @@ Bounds:
      unsettled renderer text read (running or aborted, until it settles; see
      the table below), plus one `PDF_THUMBNAIL_JOB_RESERVED_BYTES` reservation
      for the renderer PDF thumbnail job that is running or cancelled and not
-     yet settled (at most one, because the serial queue starts the next job
-     only after the previous one settles; queued jobs hold no bytes and no
-     reservation). Insertion into a renderable thumbnail cache evicts the least
+     yet settled (at most one per renderer connection, because each
+     connection's serial queue starts the next job only after the previous one
+     settles; queued jobs hold no bytes and no reservation). Insertion into a renderable thumbnail cache evicts the least
      recently used entry without a live consumer; if every entry has one, the
      new entry is refused and its slot settles to `Empty` with the capacity
      placeholder, and it is not refetched until its demand changes.
