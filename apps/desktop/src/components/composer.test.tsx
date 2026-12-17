@@ -2547,6 +2547,106 @@ describe("composer format shortcuts (#1949)", () => {
       creation.unmount();
     }
   });
+
+  // #2543: Code uses single backticks only for single-line selections (and bare
+  // carets) and fenced code blocks on their own lines for multiline selections,
+  // including selections embedded in surrounding prose and on the edit surface.
+  it("wraps single-line code selections inline and multiline selections in fenced blocks (#2543)", () => {
+    const cases: Array<{
+      draft: string;
+      start: number;
+      end: number;
+      expected: string;
+    }> = [
+      { draft: "", start: 0, end: 0, expected: "`code`" },
+      { draft: "one", start: 0, end: 3, expected: "`one`" },
+      { draft: "see one here", start: 4, end: 7, expected: "see `one` here" },
+      { draft: "one\ntwo", start: 0, end: 7, expected: "```\none\ntwo\n```" },
+      {
+        draft: "  one\n\n    two",
+        start: 0,
+        end: "  one\n\n    two".length,
+        expected: "```\n  one\n\n    two\n```"
+      },
+      {
+        draft: "before\none\ntwo\nafter",
+        start: "before\n".length,
+        end: "before\none\ntwo".length,
+        expected: "before\n```\none\ntwo\n```\nafter"
+      },
+      {
+        draft: "see one\ntwo here",
+        start: "see ".length,
+        end: "see one\ntwo".length,
+        expected: "see \n```\none\ntwo\n```\n here"
+      },
+      {
+        draft: "see one\ntwo\nafter",
+        start: "see ".length,
+        end: "see one\ntwo".length,
+        expected: "see \n```\none\ntwo\n```\nafter"
+      },
+      {
+        draft: "before\none\ntwo here",
+        start: "before\n".length,
+        end: "before\none\ntwo".length,
+        expected: "before\n```\none\ntwo\n```\n here"
+      },
+      {
+        draft: "one\ntwo\nafter",
+        start: 0,
+        end: "one\ntwo\n".length,
+        expected: "```\none\ntwo\n```\nafter"
+      },
+      {
+        draft: "```\ninner\n```",
+        start: 0,
+        end: "```\ninner\n```".length,
+        expected: "````\n```\ninner\n```\n````"
+      }
+    ];
+
+    for (const { draft, start, end, expected } of cases) {
+      const creation = renderEditableComposer(true, draft);
+      creation.typed();
+      setInlineMentionEditorSelection(creation.editor, start, end);
+      creation.onDocumentChange.mockClear();
+
+      fireEvent.click(screen.getByRole("button", { name: "Code" }));
+
+      expect(creation.editor.textContent).toBe(expected);
+      expect(creation.onDocumentChange).toHaveBeenLastCalledWith(expected);
+      creation.unmount();
+    }
+  });
+
+  it("produces fenced block syntax for multiline selections on the edit surface (#2543)", () => {
+    const onDocumentChange = vi.fn();
+    const draft = "see one\ntwo here";
+    const rendered = render(
+      <Composer
+        editorOnly
+        surface="edit"
+        composerMode={{ kind: "plain" }}
+        isSending={false}
+        canEdit
+        roomName="Direct room"
+        document={documentFromText(draft)}
+        onCancelReply={() => undefined}
+        onSend={textSend(() => undefined)}
+        onDocumentChange={textChange(onDocumentChange)}
+      />
+    );
+    const editor = rendered.container.querySelector(".composer-inline-editor") as HTMLDivElement;
+    changeEditorText(editor, draft);
+    setInlineMentionEditorSelection(editor, "see ".length, "see one\ntwo".length);
+    onDocumentChange.mockClear();
+
+    fireEvent.click(screen.getByRole("button", { name: "Code" }));
+
+    expect(editor.textContent).toBe("see \n```\none\ntwo\n```\n here");
+    expect(onDocumentChange).toHaveBeenLastCalledWith("see \n```\none\ntwo\n```\n here");
+  });
 });
 
 // #1941: while sending is locked (Secure Backup is not ready) the body refuses

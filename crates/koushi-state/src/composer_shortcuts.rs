@@ -472,13 +472,14 @@ fn fenced_code_block(
     if fence_byte == b'`' && info.contains('`') {
         return None;
     }
-    let closing_index = lines
-        .iter()
-        .enumerate()
-        .skip(start_index + 1)
-        .find_map(|(index, line)| {
-            is_closing_code_fence(line, fence_byte, fence_len).then_some(index)
-        })?;
+    let closing_index =
+        lines
+            .iter()
+            .enumerate()
+            .skip(start_index + 1)
+            .find_map(|(index, line)| {
+                is_closing_code_fence(line, fence_byte, fence_len).then_some(index)
+            })?;
     if closing_index == start_index + 1 {
         return None;
     }
@@ -680,18 +681,19 @@ fn push_inline_markdown_subset(
             changed = true;
             continue;
         }
-        if rest.starts_with('`') {
-            let backtick_run = rest.bytes().take_while(|&byte| byte == b'`').count();
-            if backtick_run == 1
-                && let Some(end) = find_single_backtick_close(&rest[1..])
+        if let Some(after) = rest.strip_prefix('`') {
+            let extra_backticks = after.bytes().take_while(|&byte| byte == b'`').count();
+            if extra_backticks == 0
+                && let Some(end) = find_single_backtick_close(after)
             {
                 html.push_str("<code>");
-                push_escaped_html(html, &rest[1..1 + end]);
+                push_escaped_html(html, &after[..end]);
                 html.push_str("</code>");
                 index += 1 + end + 1;
                 changed = true;
                 continue;
             }
+            let backtick_run = 1 + extra_backticks;
             for _ in 0..backtick_run {
                 html.push('`');
             }
@@ -794,7 +796,10 @@ fn find_single_backtick_close(after: &str) -> Option<usize> {
     let mut cursor = 0;
     while let Some(offset) = after[cursor..].find('`') {
         let pos = cursor + offset;
-        let run = bytes[pos..].iter().take_while(|&&byte| byte == b'`').count();
+        let run = bytes[pos..]
+            .iter()
+            .take_while(|&&byte| byte == b'`')
+            .count();
         if run == 1 {
             return (pos > 0).then_some(pos);
         }

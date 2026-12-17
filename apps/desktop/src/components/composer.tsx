@@ -160,6 +160,17 @@ function inlineFormatFromKey(key: string): InlineFormat | null {
   }
 }
 
+/** #2543: choose a backtick fence longer than any backtick run in `body`. */
+function codeFenceFor(body: string): string {
+  let maxBackticks = 0;
+  for (const match of body.matchAll(/`+/g)) {
+    if (match[0].length > maxBackticks) {
+      maxBackticks = match[0].length;
+    }
+  }
+  return "`".repeat(Math.max(3, maxBackticks + 1));
+}
+
 function ComposerReplyBody({
   quote,
   text,
@@ -816,6 +827,38 @@ export const Composer = memo(function Composer({
       `${prefix}${selected}${suffix}`,
       prefix.length + selected.length + suffix.length
     );
+  }
+
+  /**
+   * #2543: single-line selections (and bare carets) use inline backticks;
+   * multiline selections get a fenced code block on its own lines, separated
+   * from any surrounding prose on the opening or closing line.
+   */
+  function applyCodeMarkdown() {
+    const { start: rawStart, end: rawEnd } = selectionRange();
+    const start = Math.min(rawStart, rawEnd);
+    const end = Math.max(rawStart, rawEnd);
+    const selected = copyDocumentRange(localDocument, start, end);
+    if (!selected.includes("\n")) {
+      applyInlineMarkdown("`", "`", "code");
+      return;
+    }
+    const leadingSelectedNewline = selected.startsWith("\n") && selected.length > 1;
+    let body = leadingSelectedNewline ? selected.slice(1) : selected;
+    const trailingSelectedNewline = body.endsWith("\n") && body.length > 1;
+    if (trailingSelectedNewline) {
+      body = body.slice(0, -1);
+    }
+    const fence = codeFenceFor(body);
+    const beforeChar = start > 0 ? copyDocumentRange(localDocument, start - 1, start) : "";
+    const afterChar =
+      end < documentLength(localDocument) ? copyDocumentRange(localDocument, end, end + 1) : "";
+    const leadingNewline =
+      leadingSelectedNewline || (beforeChar.length > 0 && !beforeChar.endsWith("\n")) ? "\n" : "";
+    const closingNewline =
+      trailingSelectedNewline || (afterChar.length > 0 && !afterChar.startsWith("\n")) ? "\n" : "";
+    const replacement = `${leadingNewline}${fence}\n${body}\n${fence}${closingNewline}`;
+    replaceTextRange(start, end, replacement, replacement.length);
   }
 
   function applyLinkMarkdown() {
@@ -1688,7 +1731,7 @@ export const Composer = memo(function Composer({
               aria-label={t("composer.code")}
               disabled={!canInsert}
               onMouseDown={keepComposerFocus}
-              onClick={() => applyInlineMarkdown("`", "`", "code")}
+              onClick={applyCodeMarkdown}
               {...tooltipProps}
             >
               <Code2 size={ICON_SIZE.input} />

@@ -1837,4 +1837,62 @@ describe("TimelineView", () => {
       "@Alicehttps://example.invalid/pull/7Feedback from the port"
     );
   });
+
+  it("renders formatted fenced code blocks without visible delimiters and keeps plain incoming text literal (#2543)", async () => {
+    let emit: (payload: CoreEventPayload) => void = () => undefined;
+    const transport = baseTransport({
+      listenCoreEvents(nextListener) {
+        emit = nextListener;
+        return () => undefined;
+      }
+    });
+    const rawFenced = "```\n  one\n\n    **two**\n```";
+    const formattedItem: TimelineItem = {
+      ...message("$formatted-fence:example.invalid", rawFenced),
+      formatted: {
+        html: "<pre><code>  one\n\n    **two**</code></pre>",
+        plain_text: "  one\n\n    **two**",
+        code_blocks: [{ language: null, body: "  one\n\n    **two**" }]
+      }
+    };
+    const plainIncomingItem: TimelineItem = message("$plain-fence:example.invalid", rawFenced);
+
+    const { container } = render(
+      <TimelineView
+        timelineKey={KEY}
+        roomId="!room:example.invalid"
+        transport={transport}
+        onReply={vi.fn()}
+      />
+    );
+    emit({
+      kind: "Timeline",
+      event: {
+        InitialItems: {
+          request_id: null,
+          key: KEY,
+          generation: 1,
+          items: [formattedItem, plainIncomingItem]
+        }
+      }
+    });
+
+    const codeElement = await waitFor(() => {
+      const code = container.querySelector(".message-code-block-pre code");
+      expect(code).not.toBeNull();
+      return code!;
+    });
+    expect(codeElement.textContent).toBe("  one\n\n    **two**");
+    const formattedBody = container.querySelector(".message-formatted-body")!;
+    expect(formattedBody.textContent).not.toContain("```");
+    expect(container.querySelectorAll(".message-code-block-pre")).toHaveLength(1);
+
+    const plainBody = Array.from(container.querySelectorAll(".message-body")).find(
+      (element) => !element.classList.contains("message-formatted-body")
+    );
+    expect(plainBody).toBeTruthy();
+    expect(plainBody!.querySelectorAll("br")).toHaveLength(4);
+    expect(plainBody!.textContent).toBe("```  one    **two**```");
+    expect(plainBody!.querySelector("pre, code, strong")).toBeNull();
+  });
 });

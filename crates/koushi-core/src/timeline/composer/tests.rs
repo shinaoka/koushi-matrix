@@ -330,3 +330,53 @@ fn thread_media_uses_the_same_regular_thread_relation() {
     assert_eq!(reply.event_id.as_str(), "$root:test");
     assert!(attachment_reply_for_key(&room_key()).is_none());
 }
+
+#[test]
+fn composer_core_fenced_code_send_projects_formatted_block_and_plain_incoming_stays_literal() {
+    use koushi_protocol::event::TimelineCodeBlock;
+    use matrix_sdk::ruma::events::room::message::TextMessageEventContent;
+
+    let raw = "```\n  one\n\n    **two** <tag>\n```";
+    let content =
+        build_room_message_content_from_composer_document(ComposerDocument::from_plain_text(raw))
+            .expect("fenced code message content");
+
+    let MessageType::Text(text) = &content.msgtype else {
+        panic!("expected text message");
+    };
+    assert_eq!(text.body, raw);
+    assert_eq!(
+        text.formatted
+            .as_ref()
+            .map(|formatted| formatted.body.as_str()),
+        Some("<pre><code>  one\n\n    **two** &lt;tag&gt;</code></pre>")
+    );
+
+    let projected = super::super::item_projection::message_projection_from_msgtype(
+        &content.msgtype,
+        &text.body,
+    );
+    let formatted = projected
+        .formatted
+        .expect("sent fenced code must project as formatted block");
+    assert_eq!(
+        formatted.html,
+        "<pre><code>  one\n\n    **two** &lt;tag&gt;</code></pre>"
+    );
+    assert_eq!(
+        formatted.code_blocks,
+        vec![TimelineCodeBlock {
+            language: None,
+            body: "  one\n\n    **two** <tag>".to_owned(),
+        }]
+    );
+    assert!(!formatted.html.contains("```"));
+
+    // Plain incoming text without formatted_body stays literal and is never
+    // re-parsed as Markdown on receive.
+    let plain_incoming = MessageType::Text(TextMessageEventContent::plain(raw));
+    let plain_projected =
+        super::super::item_projection::message_projection_from_msgtype(&plain_incoming, raw);
+    assert_eq!(plain_projected.body.as_deref(), Some(raw));
+    assert!(plain_projected.formatted.is_none());
+}
