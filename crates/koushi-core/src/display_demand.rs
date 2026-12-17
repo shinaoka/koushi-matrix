@@ -212,7 +212,9 @@ pub enum SlotAdmission {
     /// Admitted: its task is running.
     Running,
     /// Admitted: a published or validated cache entry is pinned.
-    Ready { bytes: u64 },
+    Ready {
+        bytes: u64,
+    },
     /// Refused at a bound (entry larger than `DISPLAY_PREVIEW_ENTRY_MAX_BYTES`).
     Refused,
     Failed,
@@ -927,7 +929,11 @@ impl DisplayDemandLedger {
         })
     }
 
-    pub fn slot_admission(&self, view: DemandViewId, slot: &DemandSlotKey) -> Option<SlotAdmission> {
+    pub fn slot_admission(
+        &self,
+        view: DemandViewId,
+        slot: &DemandSlotKey,
+    ) -> Option<SlotAdmission> {
         let grant = self
             .views
             .get(&view)?

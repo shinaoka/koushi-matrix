@@ -10,12 +10,12 @@ use std::time::{Duration, Instant};
 
 use koushi_core::display_demand::{
     CompletionDisposition, DISPLAY_PINNED_BYTES_MAX, DISPLAY_PREVIEW_ENTRY_MAX_BYTES,
-    DISPLAY_TASKS_ACTIVE_MAX, DISPLAY_TASKS_UNSETTLED_MAX, DemandAttachmentId,
-    DemandConnectionId, DemandEffect, DemandEntry, DemandError, DemandGenerations, DemandPaneId,
-    DemandResolver, DemandSet, DemandSlotKey, DemandViewId, DisplayDemandLedger, DisplayJobId,
-    DisplayPurpose, DisplayWorkKey, MediaHandleKind, MediaUnavailable, OpenOutcome,
-    SlotAdmission, TIMELINE_DEMAND_SET_ENTRIES_MAX, TIMELINE_DEMAND_VIEW_EXPIRY,
-    TIMELINE_DEMAND_VIEWS_MAX, TaskOutcome,
+    DISPLAY_TASKS_ACTIVE_MAX, DISPLAY_TASKS_UNSETTLED_MAX, DemandAttachmentId, DemandConnectionId,
+    DemandEffect, DemandEntry, DemandError, DemandGenerations, DemandPaneId, DemandResolver,
+    DemandSet, DemandSlotKey, DemandViewId, DisplayDemandLedger, DisplayJobId, DisplayPurpose,
+    DisplayWorkKey, MediaHandleKind, MediaUnavailable, OpenOutcome, SlotAdmission,
+    TIMELINE_DEMAND_SET_ENTRIES_MAX, TIMELINE_DEMAND_VIEW_EXPIRY, TIMELINE_DEMAND_VIEWS_MAX,
+    TaskOutcome,
 };
 use koushi_core::{AccountKey, TimelineKey};
 
@@ -201,8 +201,12 @@ fn two_visible_quotes_of_one_image_share_one_request() {
     let mut h = Harness::new();
     let view = h.open(1, "main", "!room");
     // Only the demanded (visible) quoting slots are sent; the offscreen quote is not.
-    h.replace(view, set(1, vec![quote("$reply1", 1), quote("$reply2", 2)]), &projection)
-        .unwrap();
+    h.replace(
+        view,
+        set(1, vec![quote("$reply1", 1), quote("$reply2", 2)]),
+        &projection,
+    )
+    .unwrap();
     let started = h.started();
     assert_eq!(started.len(), 1, "one shared request");
     assert_eq!(started[0].1, thumb("mxc://src/img", 1));
@@ -213,7 +217,10 @@ fn two_visible_quotes_of_one_image_share_one_request() {
     h.replace(view, set(2, vec![quote("$reply1", 1)]), &projection)
         .unwrap();
     assert_eq!(h.ledger.consumers_of(&thumb("mxc://src/img", 1)), 1);
-    assert!(h.started().is_empty(), "unchanged slot keeps its grant and job");
+    assert!(
+        h.started().is_empty(),
+        "unchanged slot keeps its grant and job"
+    );
 }
 
 // ---- Invariants 2/3: release on exit, shared release -------------------------
@@ -226,11 +233,16 @@ fn shared_work_survives_exactly_while_a_consumer_remains() {
         .quote("$reply2", "$img");
     let mut h = Harness::new();
     let view = h.open(1, "main", "!room");
-    h.replace(view, set(1, vec![quote("$reply1", 1), quote("$reply2", 2)]), &projection)
-        .unwrap();
+    h.replace(
+        view,
+        set(1, vec![quote("$reply1", 1), quote("$reply2", 2)]),
+        &projection,
+    )
+    .unwrap();
     let (job, work) = h.started().remove(0);
     assert_eq!(
-        h.ledger.complete_task(job, TaskOutcome::Published { bytes: MIB }),
+        h.ledger
+            .complete_task(job, TaskOutcome::Published { bytes: MIB }),
         CompletionDisposition::Applied
     );
     // First reply leaves: the second still uses the shared thumbnail.
@@ -289,7 +301,10 @@ fn exit_and_reentry_gets_a_fresh_grant_and_fences_the_old_job() {
         h.ledger.take_effects(),
         vec![DemandEffect::DiscardStaging { job: old_job }]
     );
-    assert_eq!(h.ledger.slot_admission(view, &slot), Some(SlotAdmission::Running));
+    assert_eq!(
+        h.ledger.slot_admission(view, &slot),
+        Some(SlotAdmission::Running)
+    );
     assert_eq!(h.ledger.stats().retiring_tasks, 0);
     assert_eq!(
         h.ledger
@@ -307,7 +322,8 @@ fn late_success_and_late_failure_after_exit_are_fenced() {
     let projection = rows(2);
     let mut h = Harness::new();
     let view = h.open(1, "main", "!room");
-    h.replace(view, set(1, images(0..2, 0)), &projection).unwrap();
+    h.replace(view, set(1, images(0..2, 0)), &projection)
+        .unwrap();
     let jobs = h.started();
     h.replace(view, set(2, vec![]), &projection).unwrap();
     assert_eq!(
@@ -320,7 +336,10 @@ fn late_success_and_late_failure_after_exit_are_fenced() {
         CompletionDisposition::Fenced
     );
     let stats = h.ledger.stats();
-    assert_eq!((stats.works, stats.active_tasks, stats.retiring_tasks), (0, 0, 0));
+    assert_eq!(
+        (stats.works, stats.active_tasks, stats.retiring_tasks),
+        (0, 0, 0)
+    );
     assert_eq!(stats.pinned_bytes, 0);
     // A second completion for a settled job is fenced too.
     assert_eq!(
@@ -339,7 +358,10 @@ fn a_failed_slot_settles_without_retry_until_its_demand_changes() {
         .unwrap();
     let (job, _) = h.started().remove(0);
     h.ledger.complete_task(job, TaskOutcome::Failed);
-    assert_eq!(h.ledger.slot_admission(view, &slot), Some(SlotAdmission::Failed));
+    assert_eq!(
+        h.ledger.slot_admission(view, &slot),
+        Some(SlotAdmission::Failed)
+    );
     // A further set with the same attachment does not retry.
     h.replace(view, set(2, vec![image("$row0", 1)]), &projection)
         .unwrap();
@@ -357,10 +379,12 @@ fn replacements_are_idempotent_ordered_and_conflict_safe() {
     let projection = rows(3);
     let mut h = Harness::new();
     let view = h.open(1, "main", "!room");
-    h.replace(view, set(5, images(0..2, 0)), &projection).unwrap();
+    h.replace(view, set(5, images(0..2, 0)), &projection)
+        .unwrap();
     assert_eq!(h.started().len(), 2);
     // Replaying the identical revision (lost acknowledgement) is idempotent.
-    h.replace(view, set(5, images(0..2, 0)), &projection).unwrap();
+    h.replace(view, set(5, images(0..2, 0)), &projection)
+        .unwrap();
     assert!(h.ledger.take_effects().is_empty());
     // A conflicting payload for the accepted revision fails and changes nothing.
     assert_eq!(
@@ -376,7 +400,11 @@ fn replacements_are_idempotent_ordered_and_conflict_safe() {
     assert!(h.ledger.take_effects().is_empty());
     // A set naming one slot twice is rejected without change.
     assert_eq!(
-        h.replace(view, set(6, vec![image("$row0", 1), image("$row0", 2)]), &projection),
+        h.replace(
+            view,
+            set(6, vec![image("$row0", 1), image("$row0", 2)]),
+            &projection
+        ),
         Err(DemandError::DuplicateSlot)
     );
     assert_eq!(h.ledger.view_grants(view), 2);
@@ -388,14 +416,17 @@ fn stale_generations_are_rejected_and_a_generation_change_retires_views() {
     let mut h = Harness::new();
     let view = h.open(1, "main", "!room");
     let other = h.open(1, "side", "!other");
-    h.replace(view, set(1, images(0..1, 0)), &projection).unwrap();
-    h.replace(other, set(1, images(0..1, 0)), &projection).unwrap();
+    h.replace(view, set(1, images(0..1, 0)), &projection)
+        .unwrap();
+    h.replace(other, set(1, images(0..1, 0)), &projection)
+        .unwrap();
     let next = DemandGenerations {
         actor: 1,
         timeline: 2,
     };
     assert_eq!(
-        h.ledger.replace(view, next, set(2, vec![]), &projection, h.now),
+        h.ledger
+            .replace(view, next, set(2, vec![]), &projection, h.now),
         Err(DemandError::StaleGeneration)
     );
     assert_eq!(h.ledger.generation_changed(&key("!room"), next), vec![view]);
@@ -424,7 +455,10 @@ fn unvalidated_entries_hold_no_grant_and_redaction_withdraws_on_the_next_set() {
             h.now,
         )
         .unwrap();
-    assert_eq!(ack.unavailable, vec![DemandSlotKey::new("$unknown", "image")]);
+    assert_eq!(
+        ack.unavailable,
+        vec![DemandSlotKey::new("$unknown", "image")]
+    );
     assert_eq!(h.ledger.view_grants(view), 1);
     let (job, work) = h.started().remove(0);
     h.ledger
@@ -465,9 +499,11 @@ fn source_replacement_withdraws_the_old_version_and_demands_the_new_one() {
     let effects = h.ledger.take_effects();
     assert!(effects.contains(&DemandEffect::WithdrawReady { work: v1.clone() }));
     let v2 = thumb("mxc://src/0", 2);
-    assert!(effects
-        .iter()
-        .any(|effect| matches!(effect, DemandEffect::StartTask { work, .. } if *work == v2)));
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, DemandEffect::StartTask { work, .. } if *work == v2))
+    );
     // Hidden: leaves, is edited while hidden, comes back under the new version.
     h.replace(view, set(3, vec![]), &projection).unwrap();
     let mut edited_again = image("$row0", 3);
@@ -603,11 +639,17 @@ fn the_seventh_task_waits_deferred_until_a_place_frees() {
     let started = h.started();
     assert_eq!(started.len(), DISPLAY_TASKS_ACTIVE_MAX);
     let last = DemandSlotKey::new(format!("$row{DISPLAY_TASKS_ACTIVE_MAX}"), "image");
-    assert_eq!(h.ledger.slot_admission(view, &last), Some(SlotAdmission::Deferred));
+    assert_eq!(
+        h.ledger.slot_admission(view, &last),
+        Some(SlotAdmission::Deferred)
+    );
     h.ledger
         .complete_task(started[0].0, TaskOutcome::Published { bytes: MIB });
     assert_eq!(h.started().len(), 1);
-    assert_eq!(h.ledger.slot_admission(view, &last), Some(SlotAdmission::Running));
+    assert_eq!(
+        h.ledger.slot_admission(view, &last),
+        Some(SlotAdmission::Running)
+    );
 }
 
 // ---- Bounds: DISPLAY_TASKS_UNSETTLED_MAX, saturation and simultaneous exit ---
@@ -619,12 +661,15 @@ fn retiring_work_never_exceeds_its_cap_and_release_never_waits() {
     let view = h.open(1, "main", "!room");
     let other = h.open(1, "side", "!room");
     // Build up retiring work: start six, drop them, twice.
-    h.replace(view, set(1, images(0..6, 0)), &projection).unwrap();
+    h.replace(view, set(1, images(0..6, 0)), &projection)
+        .unwrap();
     assert_eq!(h.started().len(), 6);
-    h.replace(view, set(2, images(6..12, 0)), &projection).unwrap();
+    h.replace(view, set(2, images(6..12, 0)), &projection)
+        .unwrap();
     assert_eq!(h.started().len(), 6);
     assert_eq!(h.ledger.stats().retiring_tasks, 6);
-    h.replace(view, set(3, images(12..24, 0)), &projection).unwrap();
+    h.replace(view, set(3, images(12..24, 0)), &projection)
+        .unwrap();
     // 12 retiring: only 4 places remain under the unsettled cap.
     let started = h.started();
     assert_eq!(started.len(), DISPLAY_TASKS_UNSETTLED_MAX - 12);
@@ -632,7 +677,8 @@ fn retiring_work_never_exceeds_its_cap_and_release_never_waits() {
     assert_eq!((stats.active_tasks, stats.retiring_tasks), (4, 12));
     assert_eq!(stats.deferred_works, 8);
     // Another view's demand waits behind the same counters.
-    h.replace(other, set(1, images(40..42, 0)), &projection).unwrap();
+    h.replace(other, set(1, images(40..42, 0)), &projection)
+        .unwrap();
     assert!(h.started().is_empty());
     // Simultaneous exits (every slot of `view`) and a close of `other` in one
     // step: each is accepted at once, nothing waits for a retiring place.
@@ -644,7 +690,8 @@ fn retiring_work_never_exceeds_its_cap_and_release_never_waits() {
     assert_eq!(stats.active_tasks, 0);
     assert!(stats.retiring_tasks <= DISPLAY_TASKS_UNSETTLED_MAX);
     // New demand is deferred while the cap is full and starts as work settles.
-    h.replace(view, set(5, images(50..52, 0)), &projection).unwrap();
+    h.replace(view, set(5, images(50..52, 0)), &projection)
+        .unwrap();
     assert!(h.started().is_empty());
     h.ledger.complete_task(started[0].0, TaskOutcome::Failed);
     let next = h.started();
@@ -660,10 +707,13 @@ fn deferred_work_starts_in_the_account_wide_order() {
     let newer = h.open(1, "b", "!room");
     // Saturate the active places with a third view.
     let filler = h.open(1, "c", "!room");
-    h.replace(filler, set(1, images(0..6, 0)), &projection).unwrap();
+    h.replace(filler, set(1, images(0..6, 0)), &projection)
+        .unwrap();
     let filler_jobs = h.started();
-    h.replace(older, set(1, images(10..13, 0)), &projection).unwrap();
-    h.replace(newer, set(1, images(20..23, 0)), &projection).unwrap();
+    h.replace(older, set(1, images(10..13, 0)), &projection)
+        .unwrap();
+    h.replace(newer, set(1, images(20..23, 0)), &projection)
+        .unwrap();
     let interim = h
         .ledger
         .acquire_interim(thumb("mxc://src/30", 1), &projection);
@@ -690,7 +740,10 @@ fn deferred_work_starts_in_the_account_wide_order() {
             thumb("mxc://src/22", 1),
         ]
     );
-    assert_eq!(h.ledger.interim_admission(interim), Some(SlotAdmission::Running));
+    assert_eq!(
+        h.ledger.interim_admission(interim),
+        Some(SlotAdmission::Running)
+    );
 }
 
 #[test]
@@ -718,7 +771,8 @@ fn a_preview_larger_than_the_entry_cap_is_refused() {
     let mut projection = rows(3);
     let mut h = Harness::new();
     let view = h.open(1, "main", "!room");
-    h.replace(view, set(1, images(0..2, 0)), &projection).unwrap();
+    h.replace(view, set(1, images(0..2, 0)), &projection)
+        .unwrap();
     let started = h.started();
     assert_eq!(
         h.ledger.complete_task(
@@ -743,13 +797,16 @@ fn a_preview_larger_than_the_entry_cap_is_refused() {
             .slot_admission(view, &DemandSlotKey::new("$row1", "image")),
         Some(SlotAdmission::Refused)
     );
-    assert_eq!(h.ledger.stats().pinned_bytes, DISPLAY_PREVIEW_ENTRY_MAX_BYTES);
-    // An oversized cache entry is refused rather than pinned.
-    projection.cache.insert(
-        thumb("mxc://src/2", 1),
-        DISPLAY_PREVIEW_ENTRY_MAX_BYTES + 1,
+    assert_eq!(
+        h.ledger.stats().pinned_bytes,
+        DISPLAY_PREVIEW_ENTRY_MAX_BYTES
     );
-    h.replace(view, set(2, images(0..3, 0)), &projection).unwrap();
+    // An oversized cache entry is refused rather than pinned.
+    projection
+        .cache
+        .insert(thumb("mxc://src/2", 1), DISPLAY_PREVIEW_ENTRY_MAX_BYTES + 1);
+    h.replace(view, set(2, images(0..3, 0)), &projection)
+        .unwrap();
     assert_eq!(
         h.ledger
             .slot_admission(view, &DemandSlotKey::new("$row2", "image")),
@@ -775,8 +832,14 @@ fn pinned_bytes_stop_at_the_cap_and_resume_when_a_pin_goes() {
         .unwrap();
     assert_eq!(h.ledger.stats().pinned_bytes, DISPLAY_PINNED_BYTES_MAX);
     let last = DemandSlotKey::new(format!("$row{fit}"), "image");
-    assert_eq!(h.ledger.slot_admission(view, &last), Some(SlotAdmission::Deferred));
-    assert!(h.started().is_empty(), "no task starts without headroom either");
+    assert_eq!(
+        h.ledger.slot_admission(view, &last),
+        Some(SlotAdmission::Deferred)
+    );
+    assert!(
+        h.started().is_empty(),
+        "no task starts without headroom either"
+    );
     h.replace(view, set(2, images(1..fit + 1, 0)), &projection)
         .unwrap();
     assert_eq!(
@@ -795,13 +858,15 @@ fn a_view_with_a_lost_close_expires_and_a_late_close_is_harmless() {
     let projection = rows(2);
     let mut h = Harness::new();
     let view = h.open(1, "main", "!room");
-    h.replace(view, set(1, images(0..1, 0)), &projection).unwrap();
+    h.replace(view, set(1, images(0..1, 0)), &projection)
+        .unwrap();
     let (job, _) = h.started().remove(0);
     let renewed = h.now;
-    assert!(h
-        .ledger
-        .expire(renewed + TIMELINE_DEMAND_VIEW_EXPIRY - Duration::from_millis(1))
-        .is_empty());
+    assert!(
+        h.ledger
+            .expire(renewed + TIMELINE_DEMAND_VIEW_EXPIRY - Duration::from_millis(1))
+            .is_empty()
+    );
     let expired = h.ledger.expire(renewed + TIMELINE_DEMAND_VIEW_EXPIRY);
     assert_eq!(expired, vec![view]);
     assert_eq!(
@@ -811,7 +876,8 @@ fn a_view_with_a_lost_close_expires_and_a_late_close_is_harmless() {
     // The renderer opens a fresh view on the same pane and sends a full set.
     h.now = renewed + TIMELINE_DEMAND_VIEW_EXPIRY;
     let fresh = h.open(1, "main", "!room");
-    h.replace(fresh, set(1, images(1..2, 0)), &projection).unwrap();
+    h.replace(fresh, set(1, images(1..2, 0)), &projection)
+        .unwrap();
     let save = h
         .ledger
         .start_save(&key("!room"), "$row0", 1, &projection)
@@ -823,7 +889,11 @@ fn a_view_with_a_lost_close_expires_and_a_late_close_is_harmless() {
     // A renewal keeps a view alive past the original deadline.
     let later = h.now + TIMELINE_DEMAND_VIEW_EXPIRY - Duration::from_secs(1);
     assert!(h.ledger.renew(fresh, later));
-    assert!(h.ledger.expire(h.now + TIMELINE_DEMAND_VIEW_EXPIRY).is_empty());
+    assert!(
+        h.ledger
+            .expire(h.now + TIMELINE_DEMAND_VIEW_EXPIRY)
+            .is_empty()
+    );
     assert!(!h.ledger.renew(view, later));
 }
 
@@ -867,15 +937,20 @@ fn an_open_from_a_live_row_pins_the_preview_and_survives_the_row_exit() {
     // The row scrolls out: no row grant, the viewer still pins the preview.
     h.replace(view, set(2, vec![]), &projection).unwrap();
     assert_eq!(h.ledger.stats().live_grants, 0);
-    assert_eq!(h.ledger.stats().pinned_bytes, 0, "handle pins are outside the display cap");
+    assert_eq!(
+        h.ledger.stats().pinned_bytes,
+        0,
+        "handle pins are outside the display cap"
+    );
     assert!(h.ledger.is_entry_pinned(&preview));
     // Closing the viewer releases it; a late acquisition is released on arrival.
     assert!(h.ledger.release_handle(handle));
     assert!(!h.ledger.is_entry_pinned(&preview));
     h.ledger.take_effects();
-    assert!(!h
-        .ledger
-        .original_acquired(handle, original("mxc://src/img", 1)));
+    assert!(
+        !h.ledger
+            .original_acquired(handle, original("mxc://src/img", 1))
+    );
     assert_eq!(
         h.ledger.take_effects(),
         vec![DemandEffect::ReleaseLateAcquisition {
@@ -951,11 +1026,19 @@ fn an_accepted_save_outlives_the_viewer_and_logout_ends_everything() {
         .unwrap();
     assert!(h.ledger.release_handle(viewer));
     assert_eq!(h.ledger.handle_kind(save), Some(MediaHandleKind::Save));
-    assert!(h.ledger.original_acquired(save, original("mxc://src/img", 1)));
+    assert!(
+        h.ledger
+            .original_acquired(save, original("mxc://src/img", 1))
+    );
     h.ledger.session_ended();
     let stats = h.ledger.stats();
     assert_eq!(
-        (stats.live_views, stats.live_grants, stats.handles, stats.works),
+        (
+            stats.live_views,
+            stats.live_grants,
+            stats.handles,
+            stats.works
+        ),
         (0, 0, 0, 0)
     );
 }
@@ -972,7 +1055,11 @@ fn concurrent_panes_keep_their_grants_across_another_connections_loss() {
     h.replace(a, set(1, images(0..2, 0)), &projection).unwrap();
     h.replace(b, set(1, images(1..3, 0)), &projection).unwrap();
     h.replace(c, set(1, images(2..4, 0)), &projection).unwrap();
-    assert_eq!(h.started().len(), 4, "shared rows deduplicated across panes");
+    assert_eq!(
+        h.started().len(),
+        4,
+        "shared rows deduplicated across panes"
+    );
     assert_eq!(h.ledger.consumers_of(&thumb("mxc://src/1", 1)), 2);
     assert_eq!(h.ledger.connection_lost(DemandConnectionId(2)), vec![c]);
     assert_eq!(h.ledger.consumers_of(&thumb("mxc://src/2", 1)), 1);
@@ -1073,8 +1160,12 @@ fn scrolling_through_history_leaves_only_current_consumers() {
         for top in positions {
             revision += 1;
             attachment += 1000;
-            h.replace(view, set(revision, images(top..top + window, attachment)), &projection)
-                .unwrap();
+            h.replace(
+                view,
+                set(revision, images(top..top + window, attachment)),
+                &projection,
+            )
+            .unwrap();
             settle(&mut h);
             let stats = h.ledger.stats();
             assert!(stats.active_tasks <= DISPLAY_TASKS_ACTIVE_MAX);
@@ -1085,9 +1176,16 @@ fn scrolling_through_history_leaves_only_current_consumers() {
         assert_eq!(stats.live_grants, window, "{total} rows");
         assert_eq!(stats.works, window, "{total} rows");
         assert_eq!(stats.active_tasks + stats.retiring_tasks, 0, "{total} rows");
-        assert_eq!(stats.pinned_bytes, window as u64 * 64 * 1024, "{total} rows");
+        assert_eq!(
+            stats.pinned_bytes,
+            window as u64 * 64 * 1024,
+            "{total} rows"
+        );
         h.ledger.close_view(view);
         let stats = h.ledger.stats();
-        assert_eq!((stats.live_grants, stats.works, stats.pinned_bytes), (0, 0, 0));
+        assert_eq!(
+            (stats.live_grants, stats.works, stats.pinned_bytes),
+            (0, 0, 0)
+        );
     }
 }
