@@ -725,11 +725,31 @@ pub struct DisplayDemandLedger {
     quote_release_pending: BTreeSet<SourceVersion>,
     quote_release_batch: bool,
     effects: Vec<DemandEffect>,
+    /// The account's shared display task counter (#2545 stage 4), when the
+    /// runtime binds one: the interim avatar bridge and link-preview images
+    /// take their places there, so a ledger start is admitted against it too.
+    task_places: Option<std::sync::Arc<crate::display_task_places::DisplayTaskPlaces>>,
 }
 
 impl DisplayDemandLedger {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Share the task caps with the account's other display tasks. Deferred
+    /// work is started again if the counter has room.
+    pub fn bind_task_places(
+        &mut self,
+        places: Option<std::sync::Arc<crate::display_task_places::DisplayTaskPlaces>>,
+    ) {
+        self.task_places = places;
+        self.pump();
+    }
+
+    /// The shared counter changed (an external task settled): start deferred
+    /// work that now fits.
+    pub fn task_places_changed(&mut self) {
+        self.pump();
     }
 
     /// Drain the effects recorded since the last call.
@@ -1599,6 +1619,13 @@ impl DisplayDemandLedger {
             if self.active_tasks() >= DISPLAY_TASKS_ACTIVE_MAX
                 || self.jobs.len() >= DISPLAY_TASKS_UNSETTLED_MAX
                 || !self.fits_pinned(reserved)
+            {
+                break;
+            }
+            // Checked last: a successful admission records the start in the
+            // shared counter.
+            if let Some(places) = &self.task_places
+                && !places.try_admit_ledger(self.active_tasks(), self.jobs.len())
             {
                 break;
             }

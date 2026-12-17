@@ -473,6 +473,9 @@ pub(crate) struct DisplayDemandCore {
     /// instead of fetching the same bytes again.
     published_quotes: BTreeMap<SourceVersion, TaskOutcome>,
     reporter: mpsc::UnboundedSender<(JobId, TaskOutcome)>,
+    /// The account's shared display task counter (owner decision 4: the
+    /// avatar bridge and link-preview images count only there in stage 4).
+    task_places: Option<std::sync::Arc<crate::display_task_places::DisplayTaskPlaces>>,
 }
 
 impl DisplayDemandCore {
@@ -489,6 +492,45 @@ impl DisplayDemandCore {
             failed_quotes: BTreeSet::new(),
             published_quotes: BTreeMap::new(),
             reporter,
+            task_places: None,
+        }
+    }
+
+    /// Bind the shared display task counter of the session's account (`None`
+    /// without a session). The counter left behind is told this ledger runs
+    /// nothing there any more.
+    pub(crate) fn bind_task_places(
+        &mut self,
+        places: Option<std::sync::Arc<crate::display_task_places::DisplayTaskPlaces>>,
+    ) -> Vec<QuoteExecutorCommand> {
+        if let Some(old) = &self.task_places
+            && !places
+                .as_ref()
+                .is_some_and(|new| std::sync::Arc::ptr_eq(old, new))
+        {
+            old.publish_ledger(0, 0);
+        }
+        self.task_places.clone_from(&places);
+        self.ledger.bind_task_places(places);
+        self.publish_task_counts();
+        self.drain()
+    }
+
+    /// An external display task settled: deferred work may now fit.
+    pub(crate) fn external_tasks_changed(&mut self) -> Vec<QuoteExecutorCommand> {
+        self.ledger.task_places_changed();
+        self.drain()
+    }
+
+    /// Publish the ledger's task counts to the shared counter after a step,
+    /// so places its settled tasks freed go to waiting external tasks.
+    pub(crate) fn publish_task_counts(&self) {
+        if let Some(places) = &self.task_places {
+            let counts = self.ledger.counts();
+            places.publish_ledger(
+                counts.active_tasks,
+                counts.active_tasks + counts.retiring_tasks,
+            );
         }
     }
 
@@ -747,6 +789,12 @@ impl DisplayDemandCore {
         // The mirror keeps every published projection: a projection is keyed
         // by its account, and the next session's projections replace it.
         let mirror = std::mem::take(&mut self.mirror);
+        let task_places = self.task_places.take();
+        if let Some(places) = &task_places {
+            // The ended ledger's jobs are forgotten (their reports no longer
+            // match), so they hold no place in the counter either.
+            places.publish_ledger(0, 0);
+        }
         *self = Self::new(reporter);
         self.mirror = mirror;
         self.session_epoch = session_epoch;
@@ -1065,6 +1113,11 @@ async fn run_display_demand_service<P: DisplayExecutorPort>(
     let mut core = DisplayDemandCore::new(report_tx);
     let origin = executor::Instant::now();
     let mut session = session_identity(&snapshots.borrow().state);
+    let mut external_tasks = None;
+    let initial = bind_session_task_places(&mut core, session.as_ref(), &mut external_tasks);
+    if !initial.is_empty() {
+        port.dispatch(initial).await;
+    }
     let mut events_open = true;
     loop {
         let commands = tokio::select! {
@@ -1100,16 +1153,53 @@ async fn run_display_demand_service<P: DisplayExecutorPort>(
                 let current = session_identity(&snapshots.borrow().state);
                 if current != session {
                     session = current;
-                    core.session_ended()
+                    let mut commands = core.session_ended();
+                    commands.extend(bind_session_task_places(
+                        &mut core,
+                        session.as_ref(),
+                        &mut external_tasks,
+                    ));
+                    commands
                 } else {
+                    Vec::new()
+                }
+            }
+            changed = external_task_changed(external_tasks.as_mut()) => {
+                if changed {
+                    core.external_tasks_changed()
+                } else {
+                    external_tasks = None;
                     Vec::new()
                 }
             }
             () = executor::sleep(DISPLAY_VIEW_EXPIRY_SWEEP) => core.expire(origin.elapsed()),
         };
+        core.publish_task_counts();
         if !commands.is_empty() {
             port.dispatch(commands).await;
         }
+    }
+}
+
+/// Bind the shared display task counter of the session's account and watch
+/// its external task count.
+fn bind_session_task_places(
+    core: &mut DisplayDemandCore,
+    session: Option<&(String, String)>,
+    external_tasks: &mut Option<watch::Receiver<usize>>,
+) -> Vec<QuoteExecutorCommand> {
+    let places = session
+        .map(|(user_id, _)| crate::display_task_places::DisplayTaskPlaces::for_account(user_id));
+    *external_tasks = places.as_ref().map(|places| places.watch_external());
+    core.bind_task_places(places)
+}
+
+/// Resolves when the external task count changed (`true`) or its sender is
+/// gone (`false`); never without a counter.
+async fn external_task_changed(external_tasks: Option<&mut watch::Receiver<usize>>) -> bool {
+    match external_tasks {
+        Some(receiver) => receiver.changed().await.is_ok(),
+        None => std::future::pending().await,
     }
 }
 
