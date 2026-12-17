@@ -204,10 +204,9 @@ async fn a_local_send_is_fenced_until_its_dispatch_settles() {
     assert!(!item.is_dispatching);
 }
 
-/// The fence is `Local`-only: a server-handle item mid delivery check is still
-/// cancellable through the account actor, which validates the current
-/// `delay_id` itself (#2524). Without the discriminator this would start
-/// refusing a cancel the server path can serve.
+/// The fence is `Local`-only: a server-handle item mid delivery check still has
+/// its cancel handed to the account actor, which owns the server path. Without
+/// the discriminator this would start refusing a cancel that path can serve.
 #[tokio::test]
 async fn a_server_item_mid_check_is_not_refused_by_the_local_fence() {
     let data = tempfile::tempdir().expect("runtime data directory");
@@ -249,7 +248,7 @@ async fn a_server_item_mid_check_is_not_refused_by_the_local_fence() {
                 ..
             }] if *queued_request == request_id && delay_id == "delay-2535"
         ),
-        "the cancel still goes to the account actor's own validation: {} messages",
+        "the cancel still goes to the account actor's server path: {} messages",
         queued.len()
     );
 }

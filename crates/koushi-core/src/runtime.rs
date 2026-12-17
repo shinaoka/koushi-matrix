@@ -1775,10 +1775,10 @@ impl AppActor {
     /// reschedule clears the flag, so a new time already in the past would
     /// re-arm a second local dispatch for the same item.
     ///
-    /// Only `Local` items have this state: a `Server` item in flight is a
-    /// delivery check, and a server cancel or reschedule is fenced separately by
-    /// the reducer, which acts only on the `delay_id` the result reports while it
-    /// is still the item's current handle (#2488).
+    /// Only `Local` items have this state. A `Server` item in flight is a
+    /// delivery check or a server mutation, and those results are fenced on the
+    /// handle they report: a server check, delivery and cancellation act only on
+    /// the `delay_id` that is still the item's current handle (#1973, #2488).
     fn refuse_local_scheduled_send_in_flight(
         &self,
         request_id: RequestId,
