@@ -3808,8 +3808,24 @@ typed IPC and React. Stage 3 implements the Core side as a synchronous ledger
 in `crates/koushi-core/src/display_demand.rs` (the Bounds constants, views,
 replace demand, grants, shared work, task and pinned-byte accounting,
 completion fencing, handles and version-specific cache entries), proved by
-`crates/koushi-core/tests/core/display_demand.rs` with fakes; it is not yet
-wired to IPC, the reducer projections or the on-disk cache (stage 4). The PDF
+`crates/koushi-core/tests/core/display_demand.rs` with fakes. Stage 4 wires
+it: `display_demand_service.rs` owns the ledger per runtime, validates entries
+against a mirror of the published timeline projections (a lagged or
+inconsistent mirror validates permissively rather than refusing visible rows),
+expires views on a 5 s sweep, and runs reply-quote work through the timeline
+actor, whose completion is reported back as the ledger's task outcome; a
+`QuoteReleased` effect drops the quote's `reply_quote_thumbnails` entry, and
+each published preview runs the unpinned-entry budget pass. The typed commands
+(`open_display_view`, `replace_display_demand`, `renew_display_view`,
+`close_display_view`, `open_media_handle`, `close_media_handle` and
+`begin_display_renderer_connection`) carry `koushi-protocol`'s
+`display_demand` DTOs, mirrored in `apps/desktop/src/domain/displayDemand.ts`
+and pinned by `displayDemand.generated.json`. The renderer's view client
+renews after 20 s without an accepted replace and silently reopens an expired,
+retired or unknown view. Reply quotes are the migrated slot kind; the other
+rows of the migration table below keep their interim paths. Composer and
+thread-panel quotes still use `RequestReplyQuoteThumbnail` as interim
+consumers, which a release never drops. The PDF
 thumbnail canvas is capped to `PDF_THUMBNAIL_JOB_RESERVED_BYTES` less the
 source in `pdfRenderer.ts`, on the final integer canvas sides, with the source
 length measured before pdf.js may detach it; a read above

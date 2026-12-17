@@ -2440,10 +2440,13 @@ Repeated Core evaluations with the same coarse signature are deduplicated.
 
 ### Timeline Resource Lifetime (#2545)
 
-Status: written contract, not yet implemented. Stage 3 of #2545 implements it
-after the headless reproduction of #2545 stage 1; until then the current
-code is known to differ (quote thumbnails iterate the whole projection, request
-and diagnostic sets span scrolls, the height cache retains item references).
+Status: partially implemented. Stage 3 of #2545 implements the Core ledger and
+stage 4 wires it through typed IPC to the timeline: reply-quote thumbnails
+follow the measured visible slots and are released with their last grant (see
+[Display media demand and release](state-machine.md#display-media-demand-and-release-2545)).
+The other slot kinds keep their interim paths, and the current code is still
+known to differ elsewhere (request and diagnostic sets span scrolls, the height
+cache retains item references).
 The cause of the reported macOS memory growth remains open; this section
 defines resource ownership, not a WebKit memory fix. Graphics measurements are
 tracked separately in #2531.

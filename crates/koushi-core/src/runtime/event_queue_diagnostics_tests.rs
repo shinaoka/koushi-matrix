@@ -1,6 +1,14 @@
 use super::CoreRuntime;
 use koushi_protocol::event::{CoreEvent, SyncEvent};
 
+/// Lets the runtime's own display demand receiver (#2545), which drains the
+/// broadcast continuously, catch up before a retention assertion.
+async fn let_internal_receivers_drain() {
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+}
+
 #[tokio::test]
 async fn event_queue_diagnostics_observe_idle_receiver_without_consuming_or_subscribing() {
     let (runtime, _stores) = CoreRuntime::start_isolated_with_event_capacity(4);
@@ -30,6 +38,7 @@ async fn event_queue_diagnostics_observe_idle_receiver_without_consuming_or_subs
         3
     );
     drop(idle);
+    let_internal_receivers_drain().await;
     assert_eq!(runtime.event_queue_diagnostics().retained_events, 0);
     drop(active);
     runtime.shutdown().await;
@@ -75,6 +84,7 @@ async fn command_and_snapshot_connections_do_not_retain_delivered_events() {
             active.recv_event().await,
             Ok(CoreEvent::Sync(SyncEvent::Running))
         ));
+        let_internal_receivers_drain().await;
         assert_eq!(runtime.event_queue_diagnostics().retained_events, 0);
     }
     assert!(!snapshot_watcher.event_receiver_diagnostics().subscribed);

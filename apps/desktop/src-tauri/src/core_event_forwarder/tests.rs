@@ -974,7 +974,8 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
                     "animated": false,
                     "width": 640,
                     "height": 480,
-                    "has_thumbnail_source": false
+                    "has_thumbnail_source": false,
+                    "source_revision": 7
                 },
                 "can_open": false,
                 "formatted": {

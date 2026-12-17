@@ -134,6 +134,10 @@ const EXPORT_SAMPLE_REPLY_TIMEOUT_MS: u64 = 2_000;
 /// payloads must stay boxed out of the inline `CoreEvent` representation; see
 /// `EVENT_QUEUE_SLOT_BUDGET_BYTES` below for the enforced bound (#1150).
 pub const EVENT_QUEUE_CAPACITY: usize = 16384;
+
+/// Event receivers the runtime holds for itself while it runs: the display
+/// demand service (#2545) mirrors published timeline rows to validate demand.
+pub(crate) const RUNTIME_INTERNAL_EVENT_RECEIVERS: usize = 1;
 /// Byte budget for the per-account event-queue slots. `CoreEvent` must stay
 /// compact enough that the always-allocated ring fits here; see the compile-time
 /// assertion below. Retained heap payloads are NOT budgeted here: a lagging
