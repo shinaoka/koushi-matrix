@@ -2190,3 +2190,45 @@ fn an_identical_replay_reports_and_applies_the_installed_outcome() {
     assert!(h.ledger.take_effects().is_empty());
     assert_eq!(h.counts().live_grants, 0);
 }
+
+/// Audit round 3, finding 1: a version known only to a retiring job is still
+/// recorded as invalidated. The last consumer of an uncached preview goes
+/// before its job settles, so the work leaves the ledger while the job keeps
+/// running; invalidating the source then must still fence that version, so a
+/// later interim for it settles `Invalidated` and never starts a new writer.
+#[test]
+fn a_version_known_only_to_a_retiring_job_is_never_readmitted() {
+    let mut h = Harness::new();
+    let slot = inline("$img", 1);
+    let first = h
+        .ledger
+        .request_interim(slot.source.clone(), DisplayPurpose::InlineMedia)
+        .unwrap();
+    let job = started(&h.ledger.take_effects())[0].0;
+    assert!(h.ledger.release_interim(first));
+    assert!(
+        h.ledger
+            .take_effects()
+            .contains(&DemandEffect::CancelTask { job })
+    );
+
+    h.ledger
+        .invalidate_source(&slot.source.event_id, Invalidation::Edited);
+    h.ledger.take_effects();
+
+    let again = h
+        .ledger
+        .request_interim(slot.source.clone(), DisplayPurpose::InlineMedia)
+        .unwrap();
+    let effects = h.ledger.take_effects();
+    assert!(started(&effects).is_empty(), "{effects:?}");
+    assert!(effects.contains(&DemandEffect::WorkSettled {
+        work: work(&slot),
+        reason: SettledReason::Invalidated,
+    }));
+    // The fenced job settles late; nothing is published for the version.
+    h.ledger.complete_task(job, published(100, 0xA11CE));
+    assert!(started(&h.ledger.take_effects()).is_empty());
+    assert_eq!(h.ledger.cache_digest(&work(&slot)), None);
+    assert!(h.ledger.release_interim(again));
+}

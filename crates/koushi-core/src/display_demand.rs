@@ -1407,6 +1407,9 @@ impl DisplayDemandLedger {
             .keys()
             .chain(self.works.keys())
             .chain(self.interim.values())
+            // A retiring job outlives its work entry (the last consumer went
+            // before it settled); its version is still outstanding.
+            .chain(self.jobs.values().map(|job| &job.work))
             .map(|work| &work.source)
             .chain(self.handles.values().map(|handle| &handle.source))
             .chain(
