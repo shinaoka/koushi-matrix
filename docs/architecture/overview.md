@@ -2438,6 +2438,72 @@ candidate-changed boolean, and scheduler phase. Neither source may include room,
 event, transaction, or user identifiers, message content, or raw SDK errors.
 Repeated Core evaluations with the same coarse signature are deduplicated.
 
+### Timeline Resource Lifetime (#2545)
+
+Status: written contract, not yet implemented. Stage 3 of #2545 implements it
+behind the headless reproduction recorded on the issue; until then the current
+code is known to differ (quote thumbnails iterate the whole projection, request
+and diagnostic sets span scrolls, the height cache retains item references).
+The cause of the reported macOS memory growth remains open; this section
+defines resource ownership, not a WebKit memory fix. Graphics measurements are
+tracked separately in #2531.
+
+A row releases its display resources when it leaves the viewport, even when the
+virtual list keeps it mounted. After scrolling through unseen history and
+returning to the same viewport, live resources depend only on current consumers
+and bounded caches; no room change, WebView reset, garbage collection or purge
+is required.
+
+Terminology. All three sets come from the same committed height-model revision
+and the visible range of `timelineVisibleItemRange`:
+
+- **Resident**: the projected rows the renderer holds for a `TimelineKey`
+  (the projection; `visibleRows` in `TimelineView` today, despite the name).
+- **Mounted**: the virtual slice of resident rows that has a DOM instance,
+  including layout overscan.
+- **Visible**: the measured viewport range intersected with mounted rows.
+
+A hidden pane or a zero-height viewport has empty visible demand; missing
+layout never falls back to all rows. A jump may widen the mounted slice for
+placement, but the intervening rows gain no media demand from it. Only visible
+rows create display media demand.
+
+Owners and release points:
+
+| Owner | May keep | End of use |
+| --- | --- | --- |
+| Account session | Sliding Sync, persisted history, bounded shared caches, accepted operations | Existing session and operation contracts. Navigation cannot cancel an accepted send. |
+| Room, Thread or Focused timeline | Projection, anchor, lightweight layout facts | Each generation retires under its own rules; the [cold-room settlement fence](state-machine.md#cold-room-history-release) is unchanged. |
+| Mounted row instance | Layout shell, element refs, row measurement, input handlers | On virtual eviction, replacement or unmount: detach observers, listeners, timers, animation frames and DOM references. Active IME composition and unacknowledged drafts stay with the existing editor owner. |
+| Visible media slot | Image source, animated image, inline player, PDF surface, preview reads | On exit from visible: stop automatic playback and rendering, detach the source, release owned URLs and reads. Inside overscan, keep a placeholder of the same size. |
+| Viewer or explicit consumer | Selected original, player, gallery, composer quote, save/copy operation | Acquires its own access before row ownership ends. Releases the outgoing selection on change, close, completion, failure or cancellation. A separately accepted save may continue after the viewer closes. |
+| Composer | Prepared source, selected variants | Drops preview-only resources on dismissal. Staged bytes stay until the existing staging transition retires them. |
+
+Defaults:
+
+- No speculative media work outside visible rows. Layout overscan is unchanged
+  and is a layout margin, not a media margin.
+- Any later prefetch needs its own bounded byte and concurrency budget and
+  evidence of benefit before it is added.
+- Never keep a decoder warm through an overscan mount or a hidden image
+  element. Playback that must continue after its row leaves needs a separate
+  player owner.
+- A row's exit cannot end another consumer's lease. A shared avatar or quote
+  thumbnail loses only the departing consumer; it is released when its last
+  consumer leaves.
+
+Unchanged contracts, stated once here: the
+[cold-room settlement fence](state-machine.md#cold-room-history-release); the
+accepted-send and navigation contract (navigation cannot cancel accepted sends;
+engineering rules, Async and Runtime item 4); IME and draft ownership
+([engineering rules](../policies/engineering-rules.md#desktop-text-input-and-ime-safety));
+and geometry, read receipts and scroll stabilization, which stay independent of
+resource delivery. A media release never moves the anchor, changes a row's
+committed height or delays a viewport observation.
+
+The per-slot release points, the race rules and the Core demand contract are in
+the [Timeline Media state machine](state-machine.md#display-media-demand-and-release-2545).
+
 ## Local CLI
 
 The `koushi` executable is a generated front end to the MCP tool table, in
