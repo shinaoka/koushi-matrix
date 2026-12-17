@@ -1,12 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import {
-  gotoReadyShell,
-  seedTimelineItems
-} from "./support/basicOperations";
+import { gotoReadyShell, seedTimelineItems } from "./support/basicOperations";
 import {
   installResourceLedger,
   resourceSnapshot,
+  type RemovalFrame,
   type ResourceSnapshot
 } from "./support/resourceLedger";
 import { layoutBudgetItem } from "./support/roomSwitch";
@@ -34,32 +32,69 @@ import { layoutBudgetItem } from "./support/roomSwitch";
 
 const UNSKIP = process.env.KOUSHI_2545_UNSKIP === "1";
 
-/** TODO(#2545): the claims the current implementation fails, in check order. */
-const FAILING_ON_CURRENT_MAIN = [
-  "setup: no thumbnail request for quotes outside the mounted range",
-  "transition 1: the row that left the viewport released its thumbnail image",
-  "transition 2: the first reply no longer holds the thumbnail",
-  "transition 2: the second reply no longer holds the thumbnail",
-  "transition 3: no element of the removed rows survives GC",
-  "transition 5: the first reply does not reattach a completion from before it was mounted",
-  "transition 5: the second reply does not reattach a completion from before it was mounted",
-  "transition 5: the returning rows issue a fresh demand to validate the thumbnail"
+const SHARED_QUOTED_ID = "$lifetime-shared-picture:example.invalid";
+const OFFSCREEN_QUOTED_IDS = [
+  "$lifetime-offscreen-picture-0:example.invalid",
+  "$lifetime-offscreen-picture-1:example.invalid",
+  "$lifetime-offscreen-picture-2:example.invalid"
 ] as const;
+const THUMBNAIL_URL = "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=";
+/** A thumbnail state published while no row consumes it. */
+const STALE_THUMBNAIL_URL =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='3'/%3E";
+const EVERY_REMEMBERED_ELEMENT = "every remembered row element";
 
 /**
- * Records named #2545 claims. Only an assertion error is recorded as a claim
- * failure; anything else (a crash, a closed page) is rethrown.
+ * TODO(#2545): the claims the current implementation fails, in check order,
+ * each with the exact value it observes there. In default mode a listed claim
+ * must fail *and* observe exactly this value, so a different wrong result (for
+ * example another non-null `<img src>`) is a failure of the job, not the
+ * expected reproduction.
+ */
+const FAILING_ON_CURRENT_MAIN: readonly (readonly [string, unknown])[] = [
+  [
+    "setup: no thumbnail request for quotes outside the mounted range",
+    // Every offscreen quote is requested exactly once (sorted).
+    [...OFFSCREEN_QUOTED_IDS].sort()
+  ],
+  ["transition 1: the row that left the viewport released its thumbnail image", THUMBNAIL_URL],
+  ["transition 2: the first reply no longer holds the thumbnail", THUMBNAIL_URL],
+  ["transition 2: the second reply no longer holds the thumbnail", THUMBNAIL_URL],
+  ["transition 3: no element of the removed rows survives GC", EVERY_REMEMBERED_ELEMENT],
+  [
+    "transition 5: the first reply does not reattach a thumbnail state published while it was unmounted",
+    STALE_THUMBNAIL_URL
+  ],
+  [
+    "transition 5: the second reply does not reattach a thumbnail state published while it was unmounted",
+    STALE_THUMBNAIL_URL
+  ],
+  [
+    "transition 5: the returning rows send a fresh thumbnail request",
+    // Shared-quote requests before and after the return: the one first-visit request only.
+    { beforeReturn: 1, afterReturn: 1 }
+  ]
+];
+
+/**
+ * Records named #2545 claims, each with the value it observed. Only an
+ * assertion error is recorded as a claim failure; anything else (a crash, a
+ * closed page) is rethrown.
  */
 class Claims {
-  private readonly outcomes: { id: string; error: string | null }[] = [];
+  private readonly outcomes: {
+    id: string;
+    observed: unknown;
+    error: string | null;
+  }[] = [];
 
-  async check(id: string, assertion: () => void | Promise<void>): Promise<void> {
+  async check(id: string, observed: unknown, assertion: () => void | Promise<void>): Promise<void> {
     if (this.outcomes.some((outcome) => outcome.id === id)) {
       throw new Error(`duplicate #2545 claim: ${id}`);
     }
     try {
       await assertion();
-      this.outcomes.push({ id, error: null });
+      this.outcomes.push({ id, observed, error: null });
     } catch (error) {
       if ((error as { matcherResult?: unknown }).matcherResult === undefined) throw error;
       const message = String((error as Error).message)
@@ -69,7 +104,7 @@ class Claims {
         .filter((line) => line.trim() !== "")
         .slice(0, 4)
         .join(" | ");
-      this.outcomes.push({ id, error: message });
+      this.outcomes.push({ id, observed, error: message });
     }
   }
 
@@ -77,6 +112,7 @@ class Claims {
     for (const outcome of this.outcomes) {
       console.log(
         `lifetime_2545 claim ${outcome.error === null ? "holds" : "fails"}: ${outcome.id}` +
+          ` observed=${JSON.stringify(outcome.observed)}` +
           (outcome.error === null ? "" : ` -- ${outcome.error}`)
       );
     }
@@ -89,21 +125,19 @@ class Claims {
       failing.map((outcome) => outcome.id),
       "TODO(#2545): exactly these claims fail on the current implementation; " +
         "remove a claim from FAILING_ON_CURRENT_MAIN once it holds"
-    ).toEqual([...FAILING_ON_CURRENT_MAIN]);
+    ).toEqual(FAILING_ON_CURRENT_MAIN.map(([id]) => id));
+    expect(
+      failing.map((outcome) => [outcome.id, outcome.observed]),
+      "TODO(#2545): each listed claim fails with exactly the regression observed on main"
+    ).toEqual(FAILING_ON_CURRENT_MAIN.map(([id, observed]) => [id, observed]));
   }
 }
 
 const VIEWPORT = { width: 1280, height: 800 } as const;
 const TOTAL_ROWS = 300;
 
-const SHARED_QUOTED_ID = "$lifetime-shared-picture:example.invalid";
 const REPLY_FIRST_ID = "$lifetime-reply-first:example.invalid";
 const REPLY_SECOND_ID = "$lifetime-reply-second:example.invalid";
-const OFFSCREEN_QUOTED_IDS = [
-  "$lifetime-offscreen-picture-0:example.invalid",
-  "$lifetime-offscreen-picture-1:example.invalid",
-  "$lifetime-offscreen-picture-2:example.invalid"
-] as const;
 const OFFSCREEN_REPLY_IDS = [
   "$lifetime-offscreen-reply-0:example.invalid",
   "$lifetime-offscreen-reply-1:example.invalid",
@@ -121,14 +155,13 @@ const OFFSCREEN_REPLY_INDEX = [40, 42, 44] as const;
 const REPLY_SECOND_INDEX = TOTAL_ROWS - 2;
 const REPLY_FIRST_INDEX = TOTAL_ROWS - 1;
 
-const THUMBNAIL_URL = "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=";
-/** A thumbnail state that lands while no row consumes it (an earlier completion). */
-const STALE_THUMBNAIL_URL =
-  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='3'/%3E";
 const ORIGINAL_SOURCE_REF = "download/lifetime-shared-original";
 const VIEWER_LEASE_ID = 2545;
 const SAVE_LEASE_ID = 2546;
+/** Acquired late while the viewer is still open and the reply is out of view. */
 const LATE_VIEWER_LEASE_ID = 2547;
+/** Acquired after the viewer closed, with the reply out of view. */
+const LATE_AFTER_CLOSE_LEASE_ID = 2548;
 /** The filler directly above the replies is tall enough to hold the overscan edge. */
 const TALL_FILLER_INDEX = TOTAL_ROWS - 3;
 const TALL_FILLER_LINES = 160;
@@ -147,6 +180,7 @@ const SHELL_FRAME_OWNERS = [
 ];
 
 const LIFETIME_REFS = "__lifetime2545Refs";
+const CONTROL_LOOPS = "__lifetime2545ControlLoops";
 
 function quoteOf(eventId: string, senderLabel: string) {
   return {
@@ -178,7 +212,9 @@ function replyItem(eventId: string, index: number, quotedEventId: string, sender
 
 function timelineItems(): unknown[] {
   return Array.from({ length: TOTAL_ROWS }, (_, index) => {
-    const offscreen = OFFSCREEN_REPLY_INDEX.indexOf(index as (typeof OFFSCREEN_REPLY_INDEX)[number]);
+    const offscreen = OFFSCREEN_REPLY_INDEX.indexOf(
+      index as (typeof OFFSCREEN_REPLY_INDEX)[number]
+    );
     if (offscreen >= 0) {
       return replyItem(
         OFFSCREEN_REPLY_IDS[offscreen]!,
@@ -199,9 +235,10 @@ function timelineItems(): unknown[] {
           string,
           unknown
         >),
-        body: Array.from({ length: TALL_FILLER_LINES }, (_, line) => `Tall filler line ${line}`).join(
-          "\n"
-        )
+        body: Array.from(
+          { length: TALL_FILLER_LINES },
+          (_, line) => `Tall filler line ${line}`
+        ).join("\n")
       };
     }
     return layoutBudgetItem(`$lifetime-filler-${index}:example.invalid`, index);
@@ -293,7 +330,11 @@ async function quoteSlot(
     const rect = slot.getBoundingClientRect();
     const image = slot.querySelector<HTMLImageElement>("img");
     const src = image?.getAttribute("src");
-    return { height: rect.height, width: rect.width, imageSrc: src ? src : null };
+    return {
+      height: rect.height,
+      width: rect.width,
+      imageSrc: src ? src : null
+    };
   }, eventId);
 }
 
@@ -321,7 +362,9 @@ async function publishMediaStates(
   await page.evaluate(
     ({ thumbnailRefs, originalRefs }) => {
       const snapshot = window.__harness.currentSnapshot();
-      const replyQuoteThumbnails = { ...snapshot.state.ui.timeline.reply_quote_thumbnails };
+      const replyQuoteThumbnails = {
+        ...snapshot.state.ui.timeline.reply_quote_thumbnails
+      };
       for (const [eventId, sourceRef] of Object.entries(thumbnailRefs)) {
         replyQuoteThumbnails[eventId] = {
           kind: "ready",
@@ -363,8 +406,8 @@ async function publishMediaStates(
 }
 
 /** Keep weak references to the row instances so their release can be proven. */
-async function rememberRowInstances(page: Page, eventIds: readonly string[]): Promise<void> {
-  await page.evaluate(
+async function rememberRowInstances(page: Page, eventIds: readonly string[]): Promise<number> {
+  return page.evaluate(
     ({ ids, key }) => {
       const refs: WeakRef<Element>[] = [];
       for (const id of ids) {
@@ -376,6 +419,7 @@ async function rememberRowInstances(page: Page, eventIds: readonly string[]): Pr
         }
       }
       (window as unknown as Record<string, unknown>)[key] = refs;
+      return refs.length;
     },
     { ids: eventIds, key: LIFETIME_REFS }
   );
@@ -397,9 +441,97 @@ async function survivingRowInstances(page: Page): Promise<string[]> {
         const element = ref.deref();
         if (!element) return [];
         const className = typeof element.className === "string" ? element.className : "";
-        return [`${element.tagName.toLowerCase()}${className ? `.${className.split(/\s+/).join(".")}` : ""}`];
+        return [
+          `${element.tagName.toLowerCase()}${className ? `.${className.split(/\s+/).join(".")}` : ""}`
+        ];
       }),
     LIFETIME_REFS
+  );
+}
+
+/** Scroll back to the live edge, where both shared replies are on screen. */
+async function scrollToLiveEdge(page: Page): Promise<void> {
+  for (let step = 0; step < 400; step += 1) {
+    if ((await rowViewport(page, REPLY_FIRST_ID)).inViewport) break;
+    await scrollTimelineBy(page, 400);
+  }
+  await scrollTimelineBy(page, 100_000);
+  await settleFrames(page, 4);
+}
+
+/**
+ * The lease ids released so far. With `awaitLease`, first give that release
+ * up to ~120 frames to arrive, so a claim that it happens reads a settled list.
+ */
+async function releasedLeases(page: Page, awaitLease?: number): Promise<unknown[]> {
+  const read = async () =>
+    (await invocationArgs(page, "release_downloaded_media")).map((args) => args.leaseId);
+  if (awaitLease !== undefined) {
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      if ((await read()).includes(awaitLease)) break;
+      await settleFrames(page, 2);
+    }
+  }
+  return read();
+}
+
+/** Watch the given rows for removal from the document; returns how many were found. */
+async function watchRowRemoval(page: Page, eventIds: readonly string[]): Promise<number> {
+  return page.evaluate((ids) => {
+    const rows = ids.flatMap((id) => {
+      const row = document.querySelector(`[data-item-id="${CSS.escape(id)}"]`);
+      return row ? [row] : [];
+    });
+    window.__resourceLedger.watchRemoval(rows);
+    return rows.length;
+  }, eventIds);
+}
+
+/** Scroll into unseen history until the distinct offscreen quotes are on screen. */
+async function scrollIntoHistory(page: Page): Promise<void> {
+  for (let step = 0; step < 400; step += 1) {
+    const target = await rowViewport(page, OFFSCREEN_REPLY_IDS[1]);
+    if (target.inViewport) break;
+    await scrollTimelineBy(page, -400);
+  }
+  expect(
+    (await rowViewport(page, OFFSCREEN_REPLY_IDS[1])).inViewport,
+    "the history excursion reached the distinct quotes"
+  ).toBe(true);
+  await settleFrames(page, 4);
+}
+
+/**
+ * The callbacks pending when the watched rows left the document. Preconditions:
+ * the ledger saw every watched row leave (so an empty capture cannot come from
+ * a missed removal), and every captured callback was registered after tracing
+ * began (so none is captured without an owner and context).
+ */
+async function capturedRemovalFrames(page: Page): Promise<RemovalFrame[]> {
+  expect(
+    await page.evaluate(() => window.__resourceLedger.unobservedRemovals()),
+    "the ledger observed the removal of every watched row"
+  ).toBe(0);
+  const frames = await page.evaluate(() => window.__resourceLedger.removalFrames());
+  expect(
+    frames.filter((frame) => !frame.traced),
+    "no callback pending at removal was queued before tracing began"
+  ).toEqual([]);
+  return frames;
+}
+
+/** Callbacks scheduled for a DOM context inside a removed row. */
+function framesOwnedByRemovedRows(frames: readonly RemovalFrame[]): RemovalFrame[] {
+  return frames.filter((frame) => frame.context === "removed-row");
+}
+
+/** Callbacks without a DOM context whose scheduling module is not a shell module. */
+function framesFromRowModules(frames: readonly RemovalFrame[]): RemovalFrame[] {
+  return frames.filter(
+    (frame) =>
+      frame.context === "none" &&
+      frame.owner !== null &&
+      !SHELL_FRAME_OWNERS.some((pattern) => pattern.test(frame.owner!))
   );
 }
 
@@ -461,16 +593,26 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
       initialRequests.filter((id) => id === SHARED_QUOTED_ID),
       "the two on-screen replies share one thumbnail request"
     ).toEqual([SHARED_QUOTED_ID]);
-    await claims.check("setup: no thumbnail request for quotes outside the mounted range", () =>
-      expect(
-        initialRequests.filter((id) => (OFFSCREEN_QUOTED_IDS as readonly string[]).includes(id)),
-        "no thumbnail request for quotes outside the mounted range"
-      ).toEqual([])
+    const offscreenRequests = initialRequests
+      .filter((id) => (OFFSCREEN_QUOTED_IDS as readonly string[]).includes(id))
+      .sort();
+    await claims.check(
+      "setup: no thumbnail request for quotes outside the mounted range",
+      offscreenRequests,
+      () =>
+        expect(
+          offscreenRequests,
+          "no thumbnail request for quotes outside the mounted range"
+        ).toEqual([])
     );
 
-    await publishMediaStates(page, { [SHARED_QUOTED_ID]: THUMBNAIL_URL }, {
-      [SHARED_QUOTED_ID]: ORIGINAL_SOURCE_REF
-    });
+    await publishMediaStates(
+      page,
+      { [SHARED_QUOTED_ID]: THUMBNAIL_URL },
+      {
+        [SHARED_QUOTED_ID]: ORIGINAL_SOURCE_REF
+      }
+    );
     for (const id of [REPLY_FIRST_ID, REPLY_SECOND_ID]) {
       await expect.poll(async () => (await quoteSlot(page, id))?.imageSrc).toBe(THUMBNAIL_URL);
     }
@@ -501,15 +643,24 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
     );
     const firstSlotInOverscan = await quoteSlot(page, REPLY_FIRST_ID);
     expect(firstSlotInOverscan, "the overscan row keeps a quote shell").not.toBeNull();
-    await claims.check("transition 1: the overscan shell keeps its size", () => {
-      expect(firstSlotInOverscan!.height, "height").toBeCloseTo(firstSlotBefore.height, 1);
-      expect(firstSlotInOverscan!.width, "width").toBeCloseTo(firstSlotBefore.width, 1);
-    });
-    await claims.check("transition 1: the row that left the viewport released its thumbnail image", () =>
-      expect(firstSlotInOverscan!.imageSrc).toBeNull()
+    await claims.check(
+      "transition 1: the overscan shell keeps its size",
+      {
+        height: firstSlotInOverscan!.height,
+        width: firstSlotInOverscan!.width
+      },
+      () => {
+        expect(firstSlotInOverscan!.height, "height").toBeCloseTo(firstSlotBefore.height, 1);
+        expect(firstSlotInOverscan!.width, "width").toBeCloseTo(firstSlotBefore.width, 1);
+      }
     );
-    const secondSlotSrc = (await quoteSlot(page, REPLY_SECOND_ID))?.imageSrc;
-    await claims.check("transition 1: the second reply keeps the thumbnail", () =>
+    await claims.check(
+      "transition 1: the row that left the viewport released its thumbnail image",
+      firstSlotInOverscan!.imageSrc,
+      () => expect(firstSlotInOverscan!.imageSrc).toBeNull()
+    );
+    const secondSlotSrc = (await quoteSlot(page, REPLY_SECOND_ID))?.imageSrc ?? null;
+    await claims.check("transition 1: the second reply keeps the thumbnail", secondSlotSrc, () =>
       expect(secondSlotSrc).toBe(THUMBNAIL_URL)
     );
 
@@ -559,8 +710,10 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
       [REPLY_SECOND_ID, "second"]
     ] as const) {
       const src = (await quoteSlot(page, id))?.imageSrc ?? null;
-      await claims.check(`transition 2: the ${label} reply no longer holds the thumbnail`, () =>
-        expect(src).toBeNull()
+      await claims.check(
+        `transition 2: the ${label} reply no longer holds the thumbnail`,
+        src,
+        () => expect(src).toBeNull()
       );
     }
     await settleFrames(page, 2);
@@ -569,6 +722,7 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
     );
     await claims.check(
       "transition 2: the viewer keeps its acquired hold while the row is out of view",
+      releasesAfterExit,
       () => expect(releasesAfterExit).not.toContain(VIEWER_LEASE_ID)
     );
 
@@ -591,61 +745,56 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
     // callbacks survive for those instances. Pending frames are captured at
     // the instant each row leaves the document; nothing is drained.
     // ---------------------------------------------------------------------
-    await rememberRowInstances(page, [REPLY_FIRST_ID, REPLY_SECOND_ID]);
-    const watchedRows = await page.evaluate((ids) => {
-      const rows = ids.flatMap((id) => {
-        const row = document.querySelector(`[data-item-id="${CSS.escape(id)}"]`);
-        return row ? [row] : [];
-      });
-      window.__resourceLedger.watchRemoval(rows);
-      return rows.length;
-    }, [REPLY_FIRST_ID, REPLY_SECOND_ID]);
-    expect(watchedRows, "both reply rows are watched for removal").toBe(2);
-    for (let step = 0; step < 400; step += 1) {
-      const target = await rowViewport(page, OFFSCREEN_REPLY_IDS[1]);
-      if (target.inViewport) break;
-      await scrollTimelineBy(page, -400);
-    }
-    expect(
-      (await rowViewport(page, OFFSCREEN_REPLY_IDS[1])).inViewport,
-      "the history excursion reached the distinct quotes"
-    ).toBe(true);
-    await settleFrames(page, 4);
+    const remembered = await rememberRowInstances(page, [REPLY_FIRST_ID, REPLY_SECOND_ID]);
+    expect(remembered, "the reply rows' elements are remembered").toBeGreaterThan(0);
+    expect(await watchRowRemoval(page, [REPLY_FIRST_ID, REPLY_SECOND_ID])).toBe(2);
+    await scrollIntoHistory(page);
     for (const id of [REPLY_FIRST_ID, REPLY_SECOND_ID]) {
       expect((await rowViewport(page, id)).mounted, `${id} left overscan`).toBe(false);
     }
     const inHistory = await resourceSnapshot(page);
-    await claims.check("transition 3: no listeners on removed rows", () =>
-      expect(inHistory.detachedNodeListeners).toBe(0)
+    await claims.check(
+      "transition 3: no listeners on removed rows",
+      inHistory.detachedNodeListeners,
+      () => expect(inHistory.detachedNodeListeners).toBe(0)
     );
-    await claims.check("transition 3: no observer targets on removed rows", () =>
-      expect(inHistory.detachedObserverTargets).toBe(0)
+    await claims.check(
+      "transition 3: no observer targets on removed rows",
+      inHistory.detachedObserverTargets,
+      () => expect(inHistory.detachedObserverTargets).toBe(0)
     );
-    // Precondition: the frame capture saw both rows leave the document, so an
-    // empty capture below cannot come from a removal the ledger missed.
-    expect(
-      await page.evaluate(() => window.__resourceLedger.unobservedRemovals()),
-      "the ledger observed the removal of both reply rows"
-    ).toBe(0);
-    const removalFrames = await page.evaluate(() => window.__resourceLedger.removalFrames());
-    const rowFrames = removalFrames.filter(
-      (frame) =>
-        frame.owner !== null && !SHELL_FRAME_OWNERS.some((pattern) => pattern.test(frame.owner!))
-    );
+    const removalFrames = await capturedRemovalFrames(page);
     console.log(
       `lifetime_2545 transition=3 frames_pending_at_removal=${JSON.stringify(removalFrames)}`
     );
+    const ownedByRemovedRows = framesOwnedByRemovedRows(removalFrames);
     await claims.check(
-      "transition 3: no animation frame scheduled by row code outlives the removed rows",
-      () => expect(rowFrames).toEqual([])
+      "transition 3: no animation frame scheduled for a removed row outlives it",
+      ownedByRemovedRows,
+      () => expect(ownedByRemovedRows).toEqual([])
+    );
+    // Conservative bound: work queued by row modules outside any DOM context
+    // (for example from a React effect). It cannot tell the removed rows from
+    // the surviving ones, so it may over-count; it never filters a callback out.
+    const rowModuleFrames = framesFromRowModules(removalFrames);
+    await claims.check(
+      "transition 3: no context-free animation frame from a row module is pending at removal",
+      rowModuleFrames,
+      () => expect(rowModuleFrames).toEqual([])
     );
     const survivors = await survivingRowInstances(page);
     console.log(
-      `lifetime_2545 transition=3 surviving_row_elements=${survivors.length}` +
+      `lifetime_2545 transition=3 surviving_row_elements=${survivors.length}/${remembered}` +
         ` sample=${JSON.stringify(survivors.slice(0, 8))}`
     );
-    await claims.check("transition 3: no element of the removed rows survives GC", () =>
-      expect(survivors).toEqual([])
+    const survivorObservation =
+      survivors.length === remembered
+        ? EVERY_REMEMBERED_ELEMENT
+        : `${survivors.length} of ${remembered}`;
+    await claims.check(
+      "transition 3: no element of the removed rows survives GC",
+      survivorObservation,
+      () => expect(survivors).toEqual([])
     );
 
     // ---------------------------------------------------------------------
@@ -655,45 +804,48 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
     await viewer.getByRole("button", { name: "Close media viewer" }).click();
     await expect(viewer).toBeHidden();
     await expect
-      .poll(async () => (await invocationArgs(page, "release_downloaded_media")).map((a) => a.leaseId))
+      .poll(async () =>
+        (await invocationArgs(page, "release_downloaded_media")).map((a) => a.leaseId)
+      )
       .toContain(VIEWER_LEASE_ID);
     const releasesAfterClose = (await invocationArgs(page, "release_downloaded_media")).map(
       (a) => a.leaseId
     );
-    await claims.check("transition 4: closing the viewer does not end the accepted save", () =>
-      expect(releasesAfterClose).not.toContain(SAVE_LEASE_ID)
+    await claims.check(
+      "transition 4: closing the viewer does not end the accepted save",
+      releasesAfterClose,
+      () => expect(releasesAfterClose).not.toContain(SAVE_LEASE_ID)
     );
     await page.evaluate(() =>
       window.__harness.resolveDeferredCommand("save_downloaded_media", 0, null)
     );
     await expect
-      .poll(async () => (await invocationArgs(page, "release_downloaded_media")).map((a) => a.leaseId))
+      .poll(async () =>
+        (await invocationArgs(page, "release_downloaded_media")).map((a) => a.leaseId)
+      )
       .toContain(SAVE_LEASE_ID);
 
     // Diagnostic only: whether the row instances outlive the viewer, too.
     const survivorsAfterClose = await survivingRowInstances(page);
-    console.log(
-      `lifetime_2545 transition=4 surviving_row_elements=${survivorsAfterClose.length}`
-    );
+    console.log(`lifetime_2545 transition=4 surviving_row_elements=${survivorsAfterClose.length}`);
 
-    // A thumbnail state for the shared quote lands while no row consumes it.
+    // A Ready thumbnail state for the shared quote is published while no row
+    // consumes it. The wire state carries no demand identity, so this is not
+    // the completion of a particular request: it is whatever the snapshot
+    // holds when the rows mount again.
     await publishMediaStates(page, { [SHARED_QUOTED_ID]: STALE_THUMBNAIL_URL }, {});
     const sharedRequestsBeforeReturn = (await quoteRequests(page)).filter(
       (id) => id === SHARED_QUOTED_ID
     ).length;
 
     // ---------------------------------------------------------------------
-    // Transition 5: return to the same rows. The state that landed while no
-    // row consumed it does not reattach to the new instances; a fresh demand
-    // is issued, and a state published after it is shown.
+    // Transition 5: return to the same rows. Renderer reattachment and a
+    // fresh request only: the new instances do not show a state published
+    // while no row consumed it, and they send a new thumbnail request.
+    // Rejecting the late completion of the old demand and validating a cache
+    // hit need a demand identity on the wire and are deferred to stage 2.
     // ---------------------------------------------------------------------
-    for (let step = 0; step < 400; step += 1) {
-      const target = await rowViewport(page, REPLY_FIRST_ID);
-      if (target.inViewport) break;
-      await scrollTimelineBy(page, 400);
-    }
-    await scrollTimelineBy(page, 100_000);
-    await settleFrames(page, 4);
+    await scrollToLiveEdge(page);
     for (const [id, label] of [
       [REPLY_FIRST_ID, "first"],
       [REPLY_SECOND_ID, "second"]
@@ -704,7 +856,8 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
       });
       const src = (await quoteSlot(page, id))?.imageSrc ?? null;
       await claims.check(
-        `transition 5: the ${label} reply does not reattach a completion from before it was mounted`,
+        `transition 5: the ${label} reply does not reattach a thumbnail state published while it was unmounted`,
+        src,
         () => expect(src).not.toBe(STALE_THUMBNAIL_URL)
       );
     }
@@ -712,7 +865,11 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
       (id) => id === SHARED_QUOTED_ID
     ).length;
     await claims.check(
-      "transition 5: the returning rows issue a fresh demand to validate the thumbnail",
+      "transition 5: the returning rows send a fresh thumbnail request",
+      {
+        beforeReturn: sharedRequestsBeforeReturn,
+        afterReturn: sharedRequestsAfterReturn
+      },
       () => expect(sharedRequestsAfterReturn).toBeGreaterThan(sharedRequestsBeforeReturn)
     );
 
@@ -727,43 +884,193 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
     console.log(
       `lifetime_2545 baseline=${JSON.stringify(baseline)} returned=${JSON.stringify(returned)}`
     );
-    await claims.check("transition 5: live resources are back at the first-visit level", () =>
-      expectNoMoreThan("returned to the same viewport", returned, baseline, [
-        "resizeObservers",
-        "intersectionObservers",
-        "mutationObservers",
-        "eventListeners",
-        "detachedNodeListeners",
-        "detachedObserverTargets",
-        "objectUrls",
-        "playingMedia"
-      ])
+    const resourceFields = [
+      "resizeObservers",
+      "intersectionObservers",
+      "mutationObservers",
+      "eventListeners",
+      "detachedNodeListeners",
+      "detachedObserverTargets",
+      "objectUrls",
+      "playingMedia"
+    ] as const;
+    await claims.check(
+      "transition 5: live resources are back at the first-visit level",
+      Object.fromEntries(resourceFields.map((field) => [field, returned[field]])),
+      () => expectNoMoreThan("returned to the same viewport", returned, baseline, resourceFields)
     );
 
     // ---------------------------------------------------------------------
-    // Late acquisition, checked on its own: the viewer is closed before its
-    // hold resolves, and the hold that lands late is released.
+    // Late acquisition while the row is out of view. The viewer is opened
+    // from the second reply and its hold stays pending; the reply then leaves
+    // the viewport (the modal blocks wheel input, so by a scrollTop write)
+    // and only then does the hold resolve. The acquisition belongs to the
+    // viewer, not to the row: the open viewer keeps it, and closing the viewer
+    // releases it.
     // ---------------------------------------------------------------------
-    await page
-      .locator(`[data-item-id="${REPLY_SECOND_ID}"]`)
-      .getByRole("button", { name: "Open image from Harness Alice" })
-      .click();
-    await expect(viewer).toBeVisible();
-    await expect
-      .poll(async () => (await invocationArgs(page, "hold_downloaded_media")).length)
-      .toBe(3);
-    await viewer.getByRole("button", { name: "Close media viewer" }).click();
-    await expect(viewer).toBeHidden();
+    const openViewerWithPendingHold = async (holdCount: number) => {
+      const releasesBefore = await releasedLeases(page);
+      await page
+        .locator(`[data-item-id="${REPLY_SECOND_ID}"]`)
+        .getByRole("button", { name: "Open image from Harness Alice" })
+        .click();
+      await expect(viewer).toBeVisible();
+      await expect
+        .poll(async () => (await invocationArgs(page, "hold_downloaded_media")).length)
+        .toBe(holdCount);
+      await scrollRowBelowViewport(page, REPLY_SECOND_ID);
+      await expect(viewer).toBeVisible();
+      expect(
+        await rowViewport(page, REPLY_SECOND_ID),
+        "the reply left the viewport while the viewer's hold is pending"
+      ).toMatchObject({ inViewport: false });
+      expect(
+        await releasedLeases(page),
+        "nothing is released while the viewer's hold is pending"
+      ).toEqual(releasesBefore);
+    };
+
+    await openViewerWithPendingHold(3);
     await page.evaluate(
       (lease) => window.__harness.resolveDeferredCommand("hold_downloaded_media", 0, lease),
       LATE_VIEWER_LEASE_ID
     );
-    await expect
-      .poll(async () => (await invocationArgs(page, "release_downloaded_media")).map((a) => a.leaseId))
-      .toContain(LATE_VIEWER_LEASE_ID);
+    await settleFrames(page, 4);
+    const releasesAfterLateHold = await releasedLeases(page);
+    await claims.check(
+      "late acquisition: a hold completing after the row left the viewport is kept by the open viewer",
+      releasesAfterLateHold,
+      () => expect(releasesAfterLateHold).not.toContain(LATE_VIEWER_LEASE_ID)
+    );
+    await viewer.getByRole("button", { name: "Close media viewer" }).click();
+    await expect(viewer).toBeHidden();
+    await settleFrames(page, 4);
+    const releasesAfterLateClose = await releasedLeases(page, LATE_VIEWER_LEASE_ID);
+    await claims.check(
+      "late acquisition: closing the viewer releases the hold that completed after the row left",
+      releasesAfterLateClose,
+      () => expect(releasesAfterLateClose).toContain(LATE_VIEWER_LEASE_ID)
+    );
+
+    // The same exit while pending, but the viewer closes before the hold
+    // resolves: the acquisition that lands after the close is released.
+    await scrollToLiveEdge(page);
+    await openViewerWithPendingHold(4);
+    await viewer.getByRole("button", { name: "Close media viewer" }).click();
+    await expect(viewer).toBeHidden();
+    await page.evaluate(
+      (lease) => window.__harness.resolveDeferredCommand("hold_downloaded_media", 0, lease),
+      LATE_AFTER_CLOSE_LEASE_ID
+    );
+    await settleFrames(page, 4);
+    const releasesAfterCloseThenHold = await releasedLeases(page, LATE_AFTER_CLOSE_LEASE_ID);
+    await claims.check(
+      "late acquisition: a hold completing after the viewer closed, with the row out of view, is released",
+      releasesAfterCloseThenHold,
+      () => expect(releasesAfterCloseThenHold).toContain(LATE_AFTER_CLOSE_LEASE_ID)
+    );
 
     // Still one room, one shell: nothing above was proven by a teardown.
     await expect(page.getByRole("main", { name: "Conversation timeline" })).toBeVisible();
     claims.verify();
+  });
+
+  test("positive control: the removal capture attributes a queued callback to its evicted row only", async ({
+    page,
+    browserName
+  }) => {
+    test.skip(browserName !== "chromium", "kept to the same browser as the claim it controls");
+    await page.evaluate(() => {
+      window.__harness.clearInvocations();
+      window.__resourceLedger.traceFrameOwners();
+    });
+    await seedTimelineItems(page, timelineItems());
+    await settleFrames(page, 6);
+    for (const id of [REPLY_FIRST_ID, REPLY_SECOND_ID]) {
+      expect(await rowViewport(page, id), `${id} starts on screen`).toEqual({
+        mounted: true,
+        inViewport: true
+      });
+    }
+
+    // Three self-rearming frame loops, so each always has exactly one callback
+    // queued at the instant the rows leave the document:
+    //  - "row": started from an event dispatched on the first reply row,
+    //  - "surviving": started from an event on the timeline scroll container,
+    //  - "bare": started outside any event or observer callback.
+    // Only the first is owned by an evicted row.
+    await page.evaluate(
+      ({ rowId, key }) => {
+        const ids: Record<"row" | "surviving" | "bare", number[]> = {
+          row: [],
+          surviving: [],
+          bare: []
+        };
+        let stopped = false;
+        const loop = (kind: keyof typeof ids) => {
+          const tick = () => {
+            if (stopped) return;
+            ids[kind].push(requestAnimationFrame(tick));
+          };
+          return tick;
+        };
+        const row = document.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(rowId)}"]`)!;
+        const container = document.querySelector<HTMLElement>("[data-testid=timeline-view]")!;
+        row.addEventListener("lifetime-2545-control", loop("row"), { once: true });
+        container.addEventListener("lifetime-2545-control", loop("surviving"), { once: true });
+        row.dispatchEvent(new Event("lifetime-2545-control"));
+        container.dispatchEvent(new Event("lifetime-2545-control"));
+        loop("bare")();
+        (window as unknown as Record<string, unknown>)[key] = {
+          ids,
+          stop: () => {
+            stopped = true;
+          }
+        };
+      },
+      { rowId: REPLY_FIRST_ID, key: CONTROL_LOOPS }
+    );
+
+    expect(await watchRowRemoval(page, [REPLY_FIRST_ID, REPLY_SECOND_ID])).toBe(2);
+    await scrollIntoHistory(page);
+    for (const id of [REPLY_FIRST_ID, REPLY_SECOND_ID]) {
+      expect((await rowViewport(page, id)).mounted, `${id} left overscan`).toBe(false);
+    }
+    const frames = await capturedRemovalFrames(page);
+    const loopIds = await page.evaluate((key) => {
+      const control = (
+        window as unknown as Record<string, { ids: Record<string, number[]>; stop(): void }>
+      )[key]!;
+      control.stop();
+      return control.ids;
+    }, CONTROL_LOOPS);
+    const capturedFrom = (kind: string) =>
+      frames.filter((frame) => loopIds[kind]!.includes(frame.id));
+
+    // Each loop had a callback queued when the rows left the document.
+    for (const kind of ["row", "surviving", "bare"]) {
+      expect(
+        capturedFrom(kind).length,
+        `a ${kind} loop callback was queued at removal`
+      ).toBeGreaterThan(0);
+    }
+    // The check the claim uses reports the row loop's callbacks…
+    const owned = framesOwnedByRemovedRows(frames);
+    expect(
+      capturedFrom("row").every((frame) => owned.includes(frame)),
+      "every captured row-loop callback is attributed to the evicted row"
+    ).toBe(true);
+    // …and nothing else: neither the surviving element's loop, nor the
+    // context-free loop, nor any app callback pending at the same instant.
+    expect(
+      owned.filter((frame) => !loopIds.row!.includes(frame.id)),
+      "no callback outside the evicted row's loop is attributed to it"
+    ).toEqual([]);
+    for (const kind of ["surviving", "bare"]) {
+      expect(
+        capturedFrom(kind).map((frame) => frame.context),
+        `the ${kind} loop is not attributed to an evicted row`
+      ).not.toContain("removed-row");
+    }
   });
 });
