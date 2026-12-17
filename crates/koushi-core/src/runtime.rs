@@ -1762,6 +1762,48 @@ type PostProjectionWork = (
 );
 
 impl AppActor {
+    /// #2535: refuse a cancel or reschedule that would act on a `Local`
+    /// scheduled send whose dispatch is already in flight, reporting
+    /// `InvalidSendState` for the command's own request. Returns `true` when
+    /// the caller must stop.
+    ///
+    /// `ScheduledSendDispatchStarted` sets the flag before the captured
+    /// document leaves this actor, so while it is set the item belongs to that
+    /// dispatch. Removing the row would report a cancel while the send still
+    /// delivers the message; replacing it would let the stale completion remove
+    /// or retime the replacement under the shared `scheduled_id`; and a
+    /// reschedule clears the flag, so a new time already in the past would
+    /// re-arm a second local dispatch for the same item.
+    ///
+    /// Only `Local` items have this state. A `Server` item in flight is a
+    /// delivery check, and the server check, delivery and cancellation results
+    /// act only on the `delay_id` that is still the item's current handle
+    /// (#1973, #2488).
+    fn refuse_local_scheduled_send_in_flight(
+        &self,
+        request_id: RequestId,
+        scheduled_id: &str,
+    ) -> bool {
+        let in_flight = self
+            .state
+            .scheduled_sends
+            .items
+            .get(scheduled_id)
+            .is_some_and(|item| {
+                item.is_dispatching && matches!(item.handle, ScheduledSendHandle::Local)
+            });
+        if !in_flight {
+            return false;
+        }
+        self.emit(CoreEvent::OperationFailed {
+            request_id,
+            failure: CoreFailure::TimelineOperationFailed {
+                kind: TimelineFailureKind::InvalidSendState,
+            },
+        });
+        true
+    }
+
     /// Issue #450: the TimelineKey of the composer target a slash-command
     /// rejection should be keyed to (canonical user id account key).
     fn composer_target_notice_key(
@@ -4193,6 +4235,12 @@ impl AppActor {
                             scheduled_id,
                         } => {
                             Box::pin(async move {
+                                if self.refuse_local_scheduled_send_in_flight(
+                                    request_id,
+                                    &scheduled_id,
+                                ) {
+                                    return false;
+                                }
                                 if let Some(ScheduledSendHandle::Server { delay_id }) = self
                                     .state
                                     .scheduled_sends
@@ -4247,6 +4295,16 @@ impl AppActor {
                             send_at_ms,
                         } => {
                             Box::pin(async move {
+                                // #2535: the fence comes before content validation.
+                                // An item whose dispatch is in flight is not editable
+                                // at all, so the answer is the in-flight send, not a
+                                // property of the replacement body.
+                                if self.refuse_local_scheduled_send_in_flight(
+                                    request_id,
+                                    &scheduled_id,
+                                ) {
+                                    return false;
+                                }
                                 let body = document.plain_body();
                                 // Issue #450: rescheduling must apply the same slash
                                 // validation as the initial schedule — otherwise a

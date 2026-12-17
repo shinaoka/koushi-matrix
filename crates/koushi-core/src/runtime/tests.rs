@@ -6186,6 +6186,7 @@ mod direct_history;
 #[path = "tests/assistant_drafts.rs"]
 mod assistant_drafts;
 mod pin_send_lock;
+mod scheduled_send_dispatch_fence;
 mod scheduled_send_lock;
 
 #[path = "tests/mcp_thread_reply_reveal.rs"]

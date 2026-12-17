@@ -2522,6 +2522,15 @@ tokens, paths, or raw errors.
   only `ScheduledSendHandle::Local` items through the account actor with the
   captured room/thread target and deterministic transaction id. Server
   `ScheduledSendHandle::Server` items are never fired by the local timer.
+- #2535: `ScheduledSendDispatchStarted` marks the local item dispatching before
+  the captured document leaves `AppActor`, and only that dispatch's own settle
+  action clears the flag. While it is set, `AppCommand::CancelScheduledSend` and
+  `AppCommand::RescheduleScheduledSend` are refused with `InvalidSendState` for
+  their own request and change nothing: the row still belongs to the send in
+  flight, so a cancel would report a removal that the started send contradicts,
+  and a replacement could lose or be retimed by the stale completion under the
+  shared `scheduled_id`. A `Server` item in flight is a delivery check instead
+  and keeps its own fence on the current `delay_id`.
 - #1973 / #2337: the homeserver fires a `Server` item, so Core only confirms
   delivery. A grace period after its due time, `AppActor` reduces
   `ScheduledSendServerCheckStarted` and asks `AccountActor`, which reads the
@@ -2571,7 +2580,7 @@ stateDiagram-v2
     Queued --> Queued: ScheduledSendCapabilityChanged
     Queued --> Queued: ScheduledSendCancelled [known id, stale handle] / ignore
     Queued --> Empty: ScheduledSendCancelled [known id, matching handle]
-    Queued --> Empty: ScheduledSendDispatched [known Local handle] / route SendText
+    Queued --> Empty: ScheduledSendDispatched [known Local handle]
     Queued --> Queued: ScheduledSendServerCheckStarted/Deferred [same Server handle]
     Queued --> Empty: ScheduledSendServerDelivered [same Server handle]
     Queued --> Empty: ScheduledSendServerCancelledElsewhere [same Server handle]
@@ -2591,7 +2600,10 @@ stateDiagram-v2
   `request_id`) is emitted so the GUI shows the localized notice on the owning
   composer — the main pane for scheduled-item edits (thread items included),
   the exact thread composer for initial thread scheduling. Unknown leading-slash
-  text is ordinary content and schedules normally (#450).
+  text is ordinary content and schedules normally (#450). These checks come
+  after the #2535 in-flight fence: a reservation that is already being sent is
+  refused with `InvalidSendState` before any replacement body is validated, so
+  the answer is about the send, not about the edit.
 
 - The thread pane is either closed, opening a root event, or open with a focused
   thread timeline. Every opening/open pane retains a Rust-owned
