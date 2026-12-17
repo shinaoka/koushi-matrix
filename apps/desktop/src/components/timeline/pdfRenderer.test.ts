@@ -14,12 +14,16 @@ vi.mock("pdfjs-dist", () => ({
 }));
 vi.mock("pdfjs-dist/build/pdf.worker.min.mjs?url", () => ({ default: "/worker.mjs" }));
 
+import { PDF_AUTO_THUMBNAIL_MAX_BYTES } from "./filePreview";
 import {
+  CANVAS_BYTES_PER_PIXEL,
   PDF_MAX_CANVAS_PIXELS,
+  PDF_THUMBNAIL_JOB_RESERVED_BYTES,
   PDF_MAX_IMAGE_PIXELS,
   PDF_PARSE_TIMEOUT_MS,
   PdfWorkerError,
   openPdf,
+  pdfThumbnailCanvasPixelBudget,
   renderPdfThumbnail
 } from "./pdfRenderer";
 
@@ -132,10 +136,39 @@ describe("pdf.js hardening (#2096)", () => {
       destroy
     });
     const document = await openPdf(bytes);
-    await renderPdfThumbnail(document, 320);
+    await renderPdfThumbnail(document, 320, bytes.byteLength);
     const [[width, height]] = sizes;
     expect(width).toBeLessThanOrEqual(320 * 2 + 1);
     expect(width * height).toBeLessThanOrEqual(PDF_MAX_CANVAS_PIXELS);
+  });
+
+  it("keeps the thumbnail backing store within the job reservation (#2545)", async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,AAAA");
+    // A huge pixel ratio makes the reservation, not the width, the binding cap.
+    vi.stubGlobal("devicePixelRatio", 64);
+    const sizes: Array<[number, number]> = [];
+    const page = fakePage(612, 792, async (canvas) => {
+      sizes.push([canvas.width, canvas.height]);
+    });
+    getDocument.mockReturnValue({
+      promise: Promise.resolve({ numPages: 1, getPage: async () => page }),
+      destroy
+    });
+    const document = await openPdf(bytes);
+    const sourceBytes = PDF_AUTO_THUMBNAIL_MAX_BYTES;
+    await renderPdfThumbnail(document, 320, sourceBytes);
+    const [[width, height]] = sizes;
+    expect(sourceBytes + width * height * CANVAS_BYTES_PER_PIXEL).toBeLessThanOrEqual(
+      PDF_THUMBNAIL_JOB_RESERVED_BYTES
+    );
+    await expect(renderPdfThumbnail(document, 320, PDF_AUTO_THUMBNAIL_MAX_BYTES + 1)).rejects.toThrow();
+  });
+
+  it("derives the thumbnail pixel budget from the reservation and the source cap", () => {
+    expect(PDF_THUMBNAIL_JOB_RESERVED_BYTES).toBe(16 * 1024 * 1024);
+    expect(pdfThumbnailCanvasPixelBudget(0)).toBe(4 * 1024 * 1024);
+    expect(pdfThumbnailCanvasPixelBudget(PDF_AUTO_THUMBNAIL_MAX_BYTES)).toBe(2 * 1024 * 1024);
+    expect(pdfThumbnailCanvasPixelBudget(PDF_AUTO_THUMBNAIL_MAX_BYTES + 1)).toBeNull();
   });
 
   it("clamps a zoomed viewer render to the pixel budget", async () => {

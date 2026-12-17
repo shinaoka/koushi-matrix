@@ -1,6 +1,7 @@
 import * as pdfjs from "pdfjs-dist";
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import { PDF_AUTO_THUMBNAIL_MAX_BYTES } from "./filePreview";
 
 /**
  * #2096 stage 2: the only module that imports pdf.js. Callers load it with a
@@ -16,6 +17,28 @@ import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 export const PDF_MAX_IMAGE_PIXELS = 16 * 1024 * 1024;
 /** Largest canvas the viewer or thumbnail may allocate, in device pixels. */
 export const PDF_MAX_CANVAS_PIXELS = 16 * 1024 * 1024;
+/**
+ * #2545: renderer payload one PDF thumbnail job reserves: the source (at most
+ * `PDF_AUTO_THUMBNAIL_MAX_BYTES`) plus the thumbnail canvas backing store,
+ * which is capped to the remainder. Mirrors
+ * `koushi_core::display_demand::PDF_THUMBNAIL_JOB_RESERVED_BYTES`.
+ */
+export const PDF_THUMBNAIL_JOB_RESERVED_BYTES = 16 * 1024 * 1024;
+/** Bytes per device pixel of an RGBA canvas backing store. */
+export const CANVAS_BYTES_PER_PIXEL = 4;
+
+/**
+ * Canvas pixels a thumbnail of a `sourceBytes` PDF may allocate, or `null`
+ * when the source is above the automatic cap and is not loaded at all.
+ * Mirrors `koushi_core::display_demand::pdf_thumbnail_canvas_pixel_budget`.
+ */
+export function pdfThumbnailCanvasPixelBudget(sourceBytes: number): number | null {
+  if (!(sourceBytes >= 0) || sourceBytes > PDF_AUTO_THUMBNAIL_MAX_BYTES) {
+    return null;
+  }
+  return Math.floor((PDF_THUMBNAIL_JOB_RESERVED_BYTES - sourceBytes) / CANVAS_BYTES_PER_PIXEL);
+}
+
 /** How long a parse may take before the document is destroyed and reported failed. */
 export const PDF_PARSE_TIMEOUT_MS = 15_000;
 
@@ -29,9 +52,16 @@ export interface PdfDocument {
   renderPage(
     pageNumber: number,
     canvas: HTMLCanvasElement,
-    options: { scale?: number; maxCssWidth?: number }
+    options: PdfRenderOptions
   ): PdfRender;
   destroy(): Promise<void>;
+}
+
+export interface PdfRenderOptions {
+  scale?: number;
+  maxCssWidth?: number;
+  /** A tighter device-pixel cap than `PDF_MAX_CANVAS_PIXELS` (the thumbnail reservation). */
+  maxCanvasPixels?: number;
 }
 
 export interface PdfRender {
@@ -193,7 +223,7 @@ function fitScale(
   width: number,
   height: number,
   ratio: number,
-  options: { scale?: number; maxCssWidth?: number }
+  options: PdfRenderOptions
 ): number {
   let scale = options.scale ?? Number.POSITIVE_INFINITY;
   if (options.maxCssWidth !== undefined) {
@@ -202,7 +232,12 @@ function fitScale(
   if (!Number.isFinite(scale)) {
     scale = 1;
   }
-  const budgetScale = Math.sqrt(PDF_MAX_CANVAS_PIXELS / (width * height)) / ratio;
+  const pixels = Math.min(PDF_MAX_CANVAS_PIXELS, options.maxCanvasPixels ?? PDF_MAX_CANVAS_PIXELS);
+  // The canvas rounds each side up by under one pixel, so fit the sides one
+  // pixel short of the budget to keep the rounded area within it.
+  const side = (length: number, other: number) =>
+    Math.max(Math.sqrt((pixels * length) / other) - 1, 1) / (length * ratio);
+  const budgetScale = Math.min(side(width, height), side(height, width));
   return Math.max(Math.min(scale, budgetScale), Number.MIN_VALUE);
 }
 
@@ -243,15 +278,27 @@ async function hasMissingFonts(page: PDFPageProxy): Promise<boolean> {
   return false;
 }
 
-/** Page 1 as a data URL no wider than `maxWidth` CSS pixels (times the pixel ratio). */
+/**
+ * Page 1 as a data URL no wider than `maxWidth` CSS pixels (times the pixel
+ * ratio), with its backing store within what the job's reservation leaves
+ * after the `sourceBytes` source (#2545).
+ */
 export async function renderPdfThumbnail(
   document: PdfDocument,
-  maxWidth: number
+  maxWidth: number,
+  sourceBytes: number
 ): Promise<{ dataUrl: string; degraded: boolean }> {
+  const maxCanvasPixels = pdfThumbnailCanvasPixelBudget(sourceBytes);
+  if (maxCanvasPixels === null) {
+    throw new Error("pdf source exceeds the automatic thumbnail cap");
+  }
   const canvas = globalThis.document.createElement("canvas");
   try {
-    const { degraded } = await document.renderPage(1, canvas, { maxCssWidth: maxWidth, scale: 2 })
-      .done;
+    const { degraded } = await document.renderPage(1, canvas, {
+      maxCssWidth: maxWidth,
+      scale: 2,
+      maxCanvasPixels
+    }).done;
     return { dataUrl: canvas.toDataURL("image/png"), degraded };
   } finally {
     // Release the backing store now rather than when the canvas is collected.

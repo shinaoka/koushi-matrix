@@ -370,7 +370,11 @@ export function TimelineMediaAttachment({
             setPdfPreview({ kind: "tooManyPages" });
             return;
           }
-          const { dataUrl, degraded } = await renderer.renderPdfThumbnail(document, 320);
+          const { dataUrl, degraded } = await renderer.renderPdfThumbnail(
+            document,
+            320,
+            bytes.byteLength
+          );
           if (!cancelled) {
             setPdfPreview({ kind: "ready", thumbnail: dataUrl, degraded });
           }
