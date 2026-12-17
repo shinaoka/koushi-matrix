@@ -367,7 +367,7 @@ export function TimelineMediaAttachment({
           // file larger than its declared size) is never parsed automatically:
           // the card keeps its capacity placeholder and opens on click.
           const sourceBytes = bytes.byteLength;
-          if (renderer.pdfThumbnailCanvasPixelBudget(sourceBytes) === null) {
+          if (sourceBytes > PDF_AUTO_THUMBNAIL_MAX_BYTES) {
             if (!cancelled) {
               setPdfPreview({ kind: "overBudget" });
             }

@@ -1529,7 +1529,7 @@ fn a_cache_hit_evicted_while_deferred_becomes_a_miss_and_starts_a_task() {
     h.settle();
     h.replace(view, vec![]).unwrap();
     h.ledger.take_effects();
-    assert_eq!(h.ledger.cache_digest(&work(&x)).is_some(), true);
+    assert!(h.ledger.cache_digest(&work(&x)).is_some());
 
     // Pin every byte, then demand X behind the full set.
     let fit = (DISPLAY_PINNED_BYTES_MAX / DISPLAY_PREVIEW_ENTRY_MAX_BYTES) as usize;

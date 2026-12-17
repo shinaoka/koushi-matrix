@@ -3807,7 +3807,16 @@ completion fencing, handles and version-specific cache entries), proved by
 `crates/koushi-core/tests/core/display_demand.rs` with fakes; it is not yet
 wired to IPC, the reducer projections or the on-disk cache (stage 4). The PDF
 thumbnail canvas is capped to `PDF_THUMBNAIL_JOB_RESERVED_BYTES` less the
-source in `pdfRenderer.ts`. The typed operation below adds wire DTOs; the change that
+source in `pdfRenderer.ts`, on the final integer canvas sides, with the source
+length measured before pdf.js may detach it; a read above
+`PDF_AUTO_THUMBNAIL_MAX_BYTES` is never parsed automatically and shows the
+capacity placeholder with an explicit open. The ledger applies the
+account-wide order strictly: when the next deferred entry cannot be admitted,
+nothing behind it is, so a cache hit is pinned only in its turn and is looked
+up then (an entry evicted while its work waited is a miss). Closing a handle,
+including at logout, tells the executor to release the original acquired on
+its behalf or to cancel a pending acquisition, and an original of another
+version than the one authorized is released on arrival. The typed operation below adds wire DTOs; the change that
 introduces them updates every
 [wire mirror](../agents/state-ownership.md#snapshot-and-wire-contract-mirrors)
 and exercises the real adapter serialization path.

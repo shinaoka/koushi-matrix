@@ -175,15 +175,15 @@ export async function openPdf(bytes: Uint8Array): Promise<PdfDocument> {
             throw new Error("page has no size");
           }
           const ratio = Math.max(1, globalThis.devicePixelRatio || 1);
-          const scale = fitScale(base.width, base.height, ratio, options);
-          const viewport = page.getViewport({ scale });
-          canvas.width = Math.max(1, Math.ceil(viewport.width * ratio));
-          canvas.height = Math.max(1, Math.ceil(viewport.height * ratio));
-          canvas.style.inlineSize = `${Math.ceil(viewport.width)}px`;
-          canvas.style.blockSize = `${Math.ceil(viewport.height)}px`;
+          const fit = fitCanvas(base.width, base.height, ratio, options);
+          const scale = fit.scale;
+          canvas.width = fit.canvasWidth;
+          canvas.height = fit.canvasHeight;
+          canvas.style.inlineSize = `${Math.max(1, Math.ceil(base.width * scale))}px`;
+          canvas.style.blockSize = `${Math.max(1, Math.ceil(base.height * scale))}px`;
           renderTask = page.render({
             canvas,
-            viewport: page.getViewport({ scale: scale * ratio }),
+            viewport: page.getViewport({ scale: fit.deviceScale }),
             background: "#ffffff"
           });
           try {
@@ -218,12 +218,55 @@ export async function openPdf(bytes: Uint8Array): Promise<PdfDocument> {
   };
 }
 
+export interface CanvasFit {
+  /** CSS pixels per PDF point. */
+  scale: number;
+  /** Device pixels per PDF point used for drawing; the page fits the canvas. */
+  deviceScale: number;
+  canvasWidth: number;
+  canvasHeight: number;
+}
+
+/**
+ * The canvas for a `width` × `height` point page: integer device-pixel sides
+ * of at least 1 whose product never exceeds the budget (`maxCanvasPixels`,
+ * at most `PDF_MAX_CANVAS_PIXELS`). The budget is enforced on the final
+ * integers: when an axis is below one device pixel and is raised to 1, the
+ * other side is cut to fit and the drawing scale shrinks with it (#2545).
+ */
+export function fitCanvas(
+  width: number,
+  height: number,
+  ratio: number,
+  options: PdfRenderOptions
+): CanvasFit {
+  const pixels = Math.max(
+    1,
+    Math.floor(Math.min(PDF_MAX_CANVAS_PIXELS, options.maxCanvasPixels ?? PDF_MAX_CANVAS_PIXELS))
+  );
+  let scale = fitScale(width, height, ratio, options, pixels);
+  let deviceScale = scale * ratio;
+  let canvasWidth = Math.max(1, Math.ceil(width * deviceScale));
+  let canvasHeight = Math.max(1, Math.ceil(height * deviceScale));
+  if (canvasWidth * canvasHeight > pixels) {
+    if (canvasWidth <= canvasHeight) {
+      canvasHeight = Math.max(1, Math.floor(pixels / canvasWidth));
+    } else {
+      canvasWidth = Math.max(1, Math.floor(pixels / canvasHeight));
+    }
+    deviceScale = Math.min(deviceScale, canvasWidth / width, canvasHeight / height);
+    scale = deviceScale / ratio;
+  }
+  return { scale, deviceScale, canvasWidth, canvasHeight };
+}
+
 /** CSS pixels per PDF point, within the requested width and the canvas pixel budget. */
 function fitScale(
   width: number,
   height: number,
   ratio: number,
-  options: PdfRenderOptions
+  options: PdfRenderOptions,
+  pixels: number
 ): number {
   let scale = options.scale ?? Number.POSITIVE_INFINITY;
   if (options.maxCssWidth !== undefined) {
@@ -232,7 +275,6 @@ function fitScale(
   if (!Number.isFinite(scale)) {
     scale = 1;
   }
-  const pixels = Math.min(PDF_MAX_CANVAS_PIXELS, options.maxCanvasPixels ?? PDF_MAX_CANVAS_PIXELS);
   // The canvas rounds each side up by under one pixel, so fit the sides one
   // pixel short of the budget to keep the rounded area within it.
   const side = (length: number, other: number) =>

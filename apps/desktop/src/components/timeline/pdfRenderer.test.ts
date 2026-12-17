@@ -18,6 +18,7 @@ import { PDF_AUTO_THUMBNAIL_MAX_BYTES } from "./filePreview";
 import {
   CANVAS_BYTES_PER_PIXEL,
   PDF_MAX_CANVAS_PIXELS,
+  fitCanvas,
   PDF_THUMBNAIL_JOB_RESERVED_BYTES,
   PDF_MAX_IMAGE_PIXELS,
   PDF_PARSE_TIMEOUT_MS,
@@ -164,6 +165,36 @@ describe("pdf.js hardening (#2096)", () => {
     await expect(renderPdfThumbnail(document, 320, PDF_AUTO_THUMBNAIL_MAX_BYTES + 1)).rejects.toThrow();
   });
 
+  it("enforces the pixel budget on the final integer sides of a subpixel axis (#2545)", () => {
+    const budget = pdfThumbnailCanvasPixelBudget(PDF_AUTO_THUMBNAIL_MAX_BYTES) ?? 0;
+    // 1 × 10,000,000 points at DPR 1: the narrow side is under one pixel and
+    // is raised to 1, so the long side must be cut, not left at ~4.58 M.
+    const fit = fitCanvas(1, 10_000_000, 1, { maxCanvasPixels: budget });
+    expect(fit.canvasWidth).toBe(1);
+    expect(fit.canvasWidth * fit.canvasHeight).toBeLessThanOrEqual(budget);
+    expect(fit.canvasHeight).toBe(budget);
+    // The page still fits the canvas it is drawn on.
+    expect(1 * fit.deviceScale).toBeLessThanOrEqual(fit.canvasWidth);
+    expect(10_000_000 * fit.deviceScale).toBeLessThanOrEqual(fit.canvasHeight);
+    for (const [width, height, ratio] of [
+      [10_000_000, 1, 3],
+      [0.001, 0.001, 1],
+      [612, 792, 64],
+      [14400, 14400, 2],
+      [3, 7_777_777, 1.5]
+    ] as const) {
+      for (const maxCanvasPixels of [budget, PDF_MAX_CANVAS_PIXELS]) {
+        const sides = fitCanvas(width, height, ratio, { maxCanvasPixels, scale: 2 });
+        expect(Number.isInteger(sides.canvasWidth) && Number.isInteger(sides.canvasHeight)).toBe(
+          true
+        );
+        expect(sides.canvasWidth).toBeGreaterThanOrEqual(1);
+        expect(sides.canvasHeight).toBeGreaterThanOrEqual(1);
+        expect(sides.canvasWidth * sides.canvasHeight).toBeLessThanOrEqual(maxCanvasPixels);
+      }
+    }
+  });
+
   it("derives the thumbnail pixel budget from the reservation and the source cap", () => {
     expect(PDF_THUMBNAIL_JOB_RESERVED_BYTES).toBe(16 * 1024 * 1024);
     expect(pdfThumbnailCanvasPixelBudget(0)).toBe(4 * 1024 * 1024);
@@ -184,7 +215,7 @@ describe("pdf.js hardening (#2096)", () => {
     const document = await openPdf(bytes);
     await document.renderPage(1, window.document.createElement("canvas"), { scale: 3 }).done;
     const [[width, height]] = sizes;
-    expect(width * height).toBeLessThanOrEqual(PDF_MAX_CANVAS_PIXELS * 1.01);
+    expect(width * height).toBeLessThanOrEqual(PDF_MAX_CANVAS_PIXELS);
   });
 
   it("waits for the previous render to release the canvas before starting the next", async () => {
