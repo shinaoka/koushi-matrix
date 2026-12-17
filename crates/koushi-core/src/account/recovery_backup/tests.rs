@@ -921,7 +921,9 @@ async fn dropping_a_shutting_down_account_actor_queue_deletes_the_staging_file()
     let cred_dir = tempdir().expect("tempdir");
     let data_dir = tempdir().expect("tempdir");
     let staging_dir = tempdir().expect("tempdir");
-    let staging = staging_dir.path().join("koushi-migrated-keys-shutdown.json");
+    let staging = staging_dir
+        .path()
+        .join("koushi-migrated-keys-shutdown.json");
     std::fs::write(&staging, b"{\"version\":1,\"keys\":[]}").expect("staging file");
     let registry = Arc::new(NativeArtifactRegistry::new());
     let (handle, _action_rx, _event_rx) =
@@ -975,9 +977,8 @@ async fn dropping_a_shutting_down_account_actor_queue_deletes_the_staging_file()
     );
 
     release_tx.send(()).expect("release shutdown gate");
-    assert_eq!(
+    assert!(
         ack_rx.await.expect("shutdown acknowledgment"),
-        true,
         "shutdown should complete cleanly"
     );
 
