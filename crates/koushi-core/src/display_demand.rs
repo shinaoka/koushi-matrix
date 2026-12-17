@@ -358,7 +358,20 @@ pub enum DemandEffect {
         handle: HandleId,
         source: SourceVersion,
     },
+    /// An original arrived for a handle that is already closed, or for a
+    /// version other than the one the handle was authorized for: release it on
+    /// arrival.
     ReleaseLateAcquisition {
+        handle: HandleId,
+    },
+    /// The handle closed while its original acquisition was still pending:
+    /// cancel it (a late arrival is then released on arrival).
+    CancelOriginal {
+        handle: HandleId,
+    },
+    /// The handle closed after its original was acquired: release exactly the
+    /// hold acquired on its behalf. Other handles keep their own holds.
+    ReleaseOriginal {
         handle: HandleId,
     },
 }
@@ -1027,7 +1040,13 @@ impl DisplayDemandLedger {
         order
     }
 
-    /// Start deferred work while a task place or pinned-byte headroom allows.
+    /// Start deferred work in the account-wide order while a task place or
+    /// pinned-byte headroom allows. The order is strict: when the next entry
+    /// cannot be admitted (a task without a place or headroom, a cache hit
+    /// without headroom) nothing behind it is admitted either, so a later
+    /// entry, cached or not, never takes a place or headroom ahead of it. A
+    /// cache hit is looked up when its turn comes, so an entry evicted while
+    /// its work was deferred is a miss and starts a task.
     fn pump(&mut self) {
         for (work, queue) in self.deferred_order() {
             let hit = self
@@ -1045,14 +1064,15 @@ impl DisplayDemandLedger {
                         from_cache: true,
                     });
                     self.last_served = Some(queue);
+                    continue;
                 }
-                continue;
+                break;
             }
             if self.active_tasks() >= DISPLAY_TASKS_ACTIVE_MAX
                 || self.jobs.len() >= DISPLAY_TASKS_UNSETTLED_MAX
                 || self.pinned_bytes() + DISPLAY_PREVIEW_ENTRY_MAX_BYTES > DISPLAY_PINNED_BYTES_MAX
             {
-                continue;
+                break;
             }
             let job = JobId(self.next_job);
             self.next_job += 1;
@@ -1173,15 +1193,17 @@ impl DisplayDemandLedger {
         id
     }
 
-    /// The original acquisition for `handle` settled. A late acquisition for
-    /// a closed handle is released on arrival.
-    pub fn original_settled(&mut self, handle: HandleId) -> bool {
+    /// The original acquisition for `handle` settled with the bytes of
+    /// `source`. It is kept only by a live handle authorized for exactly that
+    /// version; a late acquisition for a closed handle, or one of another
+    /// version, is released on arrival.
+    pub fn original_settled(&mut self, handle: HandleId, source: &SourceVersion) -> bool {
         match self.handles.get_mut(&handle) {
-            Some(state) => {
+            Some(state) if state.source == *source && !state.acquired => {
                 state.acquired = true;
                 true
             }
-            None => {
+            _ => {
                 self.effects
                     .push(DemandEffect::ReleaseLateAcquisition { handle });
                 false
@@ -1211,6 +1233,11 @@ impl DisplayDemandLedger {
         let Some(state) = self.handles.remove(&handle) else {
             return false;
         };
+        self.effects.push(if state.acquired {
+            DemandEffect::ReleaseOriginal { handle }
+        } else {
+            DemandEffect::CancelOriginal { handle }
+        });
         if let Some(work) = state.preview
             && let Some(entry) = self.cache.get_mut(&work)
         {
