@@ -4,8 +4,10 @@ Status: implemented for #1871 — the engine and IPC, plus the React surface, co
 and browser tests of the **Migrate to Koushi** surface in Account Settings →
 Encryption, mounted again next to **Set up secure backup** on a first sign-in.
 The six real-Element macOS observations listed on `#1879` are not covered by
-that work: per the 2026-12-08 owner decision they are carried out when the
-migration wizard starts, and `#1879` stays open as that prerequisite.
+that work. Under the owner decision of `#1879`, completing all six observations
+is the condition for starting Phase B (the migration wizard): Phase B must not be
+started until all six observations are done. `#1879` stays open as that
+prerequisite.
 
 The route order is a product decision, not a capability order, and it changed
 after the engine landed: the key-file import is offered first and marked, the
