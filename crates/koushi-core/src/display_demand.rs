@@ -1266,6 +1266,19 @@ impl DisplayDemandLedger {
                 .is_some_and(|state| matches!(state.state, WorkState::Ready { .. }))
                 && self.cache.get(work).is_some_and(|entry| !entry.retired)
         });
+        // An `Edited` invalidation leaves the grant installed until the
+        // replacement arrives, but the grant no longer vouches for its
+        // version: a fresh open of an invalidated version is always
+        // validated, and is refused even when the projection still lags.
+        // Holders that opened before the invalidation keep reading; a new
+        // acquisition of the old version never starts.
+        if self.invalidated.contains(source) {
+            let validity = match validator.validate_open(source) {
+                SourceValidity::Valid => SourceValidity::Replaced,
+                other => other,
+            };
+            return OpenOutcome::Unavailable(validity);
+        }
         if !live_grant {
             let validity = validator.validate_open(source);
             if validity != SourceValidity::Valid {

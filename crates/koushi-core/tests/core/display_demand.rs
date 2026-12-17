@@ -2232,3 +2232,63 @@ fn a_version_known_only_to_a_retiring_job_is_never_readmitted() {
     assert_eq!(h.ledger.cache_digest(&work(&slot)), None);
     assert!(h.ledger.release_interim(again));
 }
+
+/// Audit round 4, finding 1: an `Edited` invalidation leaves the grant
+/// installed until the replacement arrives. A row open in that window must
+/// not ride the stale grant: it is validated afresh and refused, so no
+/// handle and no original acquisition start for the old version, even while
+/// the projection still lags. The replacement then acquires normally.
+#[test]
+fn a_row_open_between_an_edit_and_its_replacement_never_starts_the_old_original() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let v1 = inline("$img", 1);
+    h.replace(view, vec![v1.clone()]).unwrap();
+    h.settle();
+    h.ledger
+        .invalidate_source(&v1.source.event_id, Invalidation::Edited);
+    h.ledger.take_effects();
+    let handles_before = h.counts().handles;
+    let starts_original = |effects: &[DemandEffect], source: &SourceVersion| {
+        effects.iter().any(|effect| {
+            matches!(effect, DemandEffect::StartOriginal { source: s, .. } if s == source)
+        })
+    };
+
+    // The projection has not caught up yet: still refused.
+    assert_eq!(
+        h.ledger
+            .open_from_row(view, &v1.slot, v1.attachment, &v1.source, &h.projection),
+        OpenOutcome::Unavailable(SourceValidity::Replaced)
+    );
+    assert!(!starts_original(&h.ledger.take_effects(), &v1.source));
+    // The projection now names the new revision: refused as Replaced.
+    h.projection.current.push((v1.source.event_id.clone(), 2));
+    assert_eq!(
+        h.ledger
+            .open_from_row(view, &v1.slot, v1.attachment, &v1.source, &h.projection),
+        OpenOutcome::Unavailable(SourceValidity::Replaced)
+    );
+    assert!(!starts_original(&h.ledger.take_effects(), &v1.source));
+    assert_eq!(h.counts().handles, handles_before, "no new handle");
+
+    // The replacement path still acquires normally.
+    let v2 = DemandEntry {
+        attachment: AttachmentId(2),
+        source: SourceVersion::new(v1.source.event_id.clone(), 2),
+        ..v1.clone()
+    };
+    h.replace(view, vec![v2.clone()]).unwrap();
+    h.settle();
+    let (handle, pinned) = handle_of(h.ledger.open_from_row(
+        view,
+        &v2.slot,
+        v2.attachment,
+        &v2.source,
+        &h.projection,
+    ));
+    assert!(pinned, "the new revision's preview is ready");
+    assert!(starts_original(&h.ledger.take_effects(), &v2.source));
+    assert!(h.ledger.original_settled(handle, &v2.source));
+    assert!(h.ledger.close_handle(handle));
+}
