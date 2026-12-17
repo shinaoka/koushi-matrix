@@ -320,6 +320,19 @@ describe("PDF attachment card (#2096)", () => {
     ).toBeNull();
   });
 
+  it("opens the explicit viewer on click after an oversized read (#2545)", async () => {
+    // The event declares a size inside the cap; the file read is one byte over.
+    readDownloadedPdf.mockResolvedValue(new Uint8Array(PDF_AUTO_THUMBNAIL_MAX_BYTES + 1));
+    const card = renderCard(PDF_AUTO_THUMBNAIL_MAX_BYTES, READY);
+    expect(await screen.findByText(t("timeline.mediaPdfTooLarge"))).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(document.querySelector(".message-media-file") as HTMLElement);
+    await screen.findByRole("dialog", { name: "report.pdf" });
+    await screen.findByText(t("timeline.pdfViewerPage", { page: 1, count: 3 }));
+    expect(card.onDownload).not.toHaveBeenCalled();
+    expect(card.onSaveMediaFile).not.toHaveBeenCalled();
+  });
+
   it("budgets the thumbnail from the length measured before pdf.js takes the buffer (#2545)", async () => {
     const { openPdf, renderPdfThumbnail } = await import("./pdfRenderer");
     vi.mocked(renderPdfThumbnail).mockClear();

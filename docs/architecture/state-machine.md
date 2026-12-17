@@ -4116,10 +4116,12 @@ Media source and cache invalidation:
    serialized against invalidation. A stale writer may discard only its own
    staging files. Old references are retired before new reads are allowed;
    already authorized readers survive an edit, and the retired entry is
-   reclaimed after its last hold. A version invalidated in the session is
-   never admitted again (a new consumer of it settles `Invalidated` with no
-   writer), so a retired entry is never replaced while a holder reads it and
-   the last holder keeps byte identity until it releases. Eviction never
+   reclaimed after its last hold. A version the ledger knows when its source
+   is invalidated (cached, demanded, running or retiring work, or named by a
+   grant, handle or interim) is never admitted again in the session (a new
+   consumer of it settles `Invalidated` with no writer), so a retired entry is
+   never replaced while a holder reads it, a retiring writer is never joined
+   by a new one, and the last holder keeps byte identity until it releases. Eviction never
    reclaims an entry that a live grant or handle pins. Redaction, loss of authorization and logout take
    precedence over reuse. An unverifiable version is a miss. Legacy ref
    handling, resolver validation and eviction are written into this section
