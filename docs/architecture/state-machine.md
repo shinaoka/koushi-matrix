@@ -3955,12 +3955,23 @@ Bounds:
    `TIMELINE_ROW_HEIGHT_CACHE_MAX_ENTRIES` (4,096) entries and stores numbers
    and compact freshness facts, not item objects. Request, diagnostic and
    bookkeeping sets are owner-bound; none accumulates event IDs over history.
-3. Core keeps at most one in-flight and one pending replacement per view, and
-   its queued and retiring display work is capped by a finite concurrency limit.
+3. Core enforces these limits and their saturation behavior. Each limit is a
+   named constant tested at its boundary; a change to a value updates this
+   table.
+
+   | Resource | Limit | At saturation |
+   | --- | --- | --- |
+   | Views | One live view per renderer connection and pane `TimelineKey`; at most 8 per renderer connection | Opening another is rejected with a typed capacity error; Core never retires a live view to make room. The renderer retires one of its own views first. |
+   | Replacement set | At most 256 entries; one in flight and one pending per view | An oversized set is rejected, not truncated, and the accepted set is unchanged. A newer set overwrites the pending one. |
+   | Queued display work | Per account, at most 6 active and 256 queued tasks across all views | Excess demand stays in the installed set as deferred, is neither lost nor queued beyond the cap, and is reconsidered in the latest revision's order when capacity frees. Acknowledgement never waits for capacity. |
+   | Retiring work (cancelled, not yet settled) | Per account, at most 16 tasks, counted apart from the active limit | Cancellable work keeps starting. A non-cancellable task is not started while retiring work is at its cap; it stays deferred as above. |
+   | Retained preview bytes | The renderable thumbnail caps: 256 entries, 8 MiB avatars, 32 MiB link-preview images, 16 MiB image-pack images, each with its per-entry cap; reply-quote and inline previews are disk entries under the post-write disk budget, and Core holds their bytes in memory only while a read is active | Insertion evicts the least recently used entry without a live grant. If every entry has a live grant, the new entry is refused and its slot settles to the capacity placeholder, as for avatars; it is not refetched until its demand changes. |
+
    Each shared cache has a fixed bound; the bound, not scroll history, decides
    its size after the scroll settles. PDF thumbnail jobs stay serial.
 4. Without a separate bounded prefetch budget, the number of attached media
-   slots never exceeds the number of visible slots.
+   slots never exceeds the number of visible slots, so renderer-side Blob URLs
+   and data URLs are bounded by the visible slot count times the per-entry cap.
 
 Observable invariants. Stages 3 to 5 of #2545 prove these at each settled
 checkpoint (after the committed revision, Core acknowledgement and pending
@@ -3986,8 +3997,9 @@ and the e2e cleanup and retention specs:
    acknowledgement, a completion for an earlier attachment ID attaches nothing;
    the returning row issues a fresh demand, and a validated cache hit may
    satisfy it.
-6. **Scroll independence.** Scrolling through 100, 1,000 or 10,000 distinct
-   synthetic rows and returning to the same viewport leaves the counts of live
+6. **Scroll independence.** At a fixed viewport size, scrolling through 100,
+   1,000 or 10,000 distinct synthetic rows and returning to the same viewport
+   keeps every resource within the Bounds limits and leaves the counts of live
    grants, jobs, DOM targets, Blob URLs and bytes, players, scheduled work,
    pinned file bytes and cache bytes equal to those of the current consumers
    plus the fixed cache bounds, independent of the distance scrolled. Resident

@@ -2503,6 +2503,9 @@ committed height or delays a viewport observation.
 
 The per-slot release points, the race rules and the Core demand contract are in
 the [Timeline Media state machine](state-machine.md#display-media-demand-and-release-2545).
+Ownership decides when a resource ends, not how much may exist: views, queued
+and retiring work and retained preview bytes also have enforceable limits and
+saturation behavior, defined once in that section's Bounds.
 
 ## Local CLI
 
