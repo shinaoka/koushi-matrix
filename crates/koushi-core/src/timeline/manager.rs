@@ -264,7 +264,7 @@ pub(crate) enum TimelineMessage {
     /// #2545 stage 4: display demand tasks for the actors of their timelines.
     /// A command for a timeline without an actor is dropped; a dropped start
     /// reports its job cancelled.
-    DisplayExecutor(Vec<crate::display_demand_service::DisplayExecutorCommand>),
+    DisplayExecutor(Vec<crate::display_demand_service::QuoteExecutorCommand>),
     RoomReadAcknowledged {
         room_id: String,
         event_id: String,

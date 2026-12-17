@@ -215,7 +215,7 @@ pub(crate) enum AccountMessage {
         completed: oneshot::Sender<crate::room::HistoryKeyRecoveryDiagnostics>,
     },
     /// #2545 stage 4: display demand tasks, forwarded to the timeline manager.
-    DisplayExecutor(Vec<crate::display_demand_service::DisplayExecutorCommand>),
+    DisplayExecutor(Vec<crate::display_demand_service::QuoteExecutorCommand>),
     ReadReceiptWindow {
         source: koushi_protocol::view::ReceiptSourceRef,
         start: u64,
@@ -967,7 +967,7 @@ pub struct AccountActorHandle {
 }
 
 impl crate::display_demand_service::DisplayExecutorPort for AccountActorHandle {
-    async fn dispatch(&self, commands: Vec<crate::display_demand_service::DisplayExecutorCommand>) {
+    async fn dispatch(&self, commands: Vec<crate::display_demand_service::QuoteExecutorCommand>) {
         let _ = self.send(AccountMessage::DisplayExecutor(commands)).await;
     }
 }

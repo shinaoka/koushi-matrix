@@ -15,7 +15,7 @@
 //!
 //! Migrated slot kinds: the reply-quote thumbnail runs on replace demand; its
 //! task is the timeline actor's existing quote download, started, cancelled
-//! and released through [`DisplayExecutorCommand`]. When the last grant of a
+//! and released through [`QuoteExecutorCommand`]. When the last grant of a
 //! quote goes, the ledger reports `QuoteReleased` and the actor drops the
 //! quote's `reply_quote_thumbnails` entry and its file pin. Other purposes
 //! stay on their interim paths until they migrate; an entry naming one is
@@ -24,17 +24,19 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
-use koushi_protocol::display_demand as wire;
-use koushi_protocol::event::{CoreEvent, TimelineDiff, TimelineEvent, TimelineItem, TimelineItemId};
 use koushi_protocol::TimelineKey;
+use koushi_protocol::display_demand as wire;
+use koushi_protocol::event::{
+    CoreEvent, TimelineDiff, TimelineEvent, TimelineItem, TimelineItemId,
+};
 use koushi_state::{AppState, ReplyQuoteMediaKind, SessionState};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::display_demand::{
     AttachmentId, ConnectionId, DemandEffect, DemandEntry, DemandError, DemandSourceValidator,
     DisplayDemandLedger, DisplayPurpose, EntryRefusal, HandleId, HandleKind, JobId, MediaFacts,
-    MediaShape, OpenOutcome, PaneId, SlotKey, SourceValidity, SourceVersion, TaskOutcome,
-    ViewId, ViewScope, display_source_revision,
+    MediaShape, OpenOutcome, PaneId, SlotKey, SourceValidity, SourceVersion, TaskOutcome, ViewId,
+    ViewScope, display_source_revision,
 };
 use crate::executor;
 
@@ -244,7 +246,11 @@ impl DisplaySourceMirror {
 
     fn install(&mut self, key: &TimelineKey, mirror: TimelineMirror) {
         let id = mirror_key(key);
-        if self.timelines.insert(id.clone(), (key.clone(), mirror)).is_none() {
+        if self
+            .timelines
+            .insert(id.clone(), (key.clone(), mirror))
+            .is_none()
+        {
             self.order.push_back(id.clone());
             while self.order.len() > DISPLAY_SOURCE_MIRROR_TIMELINES_MAX {
                 if let Some(oldest) = self.order.pop_front() {
@@ -263,7 +269,9 @@ impl DisplaySourceMirror {
     }
 
     fn timeline(&self, key: &TimelineKey) -> Option<&TimelineMirror> {
-        self.timelines.get(&mirror_key(key)).map(|(_, mirror)| mirror)
+        self.timelines
+            .get(&mirror_key(key))
+            .map(|(_, mirror)| mirror)
     }
 
     fn sources(&self) -> impl Iterator<Item = &MirrorSource> {
@@ -397,41 +405,41 @@ impl Drop for DisplayJobTicket {
 /// What the service asks a timeline actor to do for the reply-quote slot
 /// kind. Routed account actor → timeline manager → the actor of `key`.
 #[derive(Debug)]
-pub(crate) enum DisplayExecutorCommand {
+pub(crate) enum QuoteExecutorCommand {
     /// Start (or join) the quote download of `quoted_event_id` for `ticket`.
-    StartQuote {
+    Start {
         key: TimelineKey,
         quoted_event_id: String,
         ticket: DisplayJobTicket,
     },
     /// The ledger cancelled `job`: drop its ticket, and abort the download
     /// when no other consumer waits for it.
-    CancelQuote {
+    Cancel {
         key: TimelineKey,
         quoted_event_id: String,
         job: JobId,
     },
     /// A validated ledger cache entry satisfied a re-added slot: publish the
     /// quote's ready state again (the actor answers from its cached file).
-    RepublishQuote {
+    Republish {
         key: TimelineKey,
         quoted_event_id: String,
     },
     /// The last grant of the quote went: drop its `reply_quote_thumbnails`
     /// entry and its file pin.
-    ReleaseQuote {
+    Release {
         key: TimelineKey,
         quoted_event_id: String,
     },
 }
 
-impl DisplayExecutorCommand {
+impl QuoteExecutorCommand {
     pub(crate) fn key(&self) -> &TimelineKey {
         match self {
-            Self::StartQuote { key, .. }
-            | Self::CancelQuote { key, .. }
-            | Self::RepublishQuote { key, .. }
-            | Self::ReleaseQuote { key, .. } => key,
+            Self::Start { key, .. }
+            | Self::Cancel { key, .. }
+            | Self::Republish { key, .. }
+            | Self::Release { key, .. } => key,
         }
     }
 }
@@ -505,7 +513,7 @@ impl DisplayDemandCore {
             .ok_or(wire::DemandError::ViewRetired)
     }
 
-    pub(crate) fn observe_event(&mut self, event: &TimelineEvent) -> Vec<DisplayExecutorCommand> {
+    pub(crate) fn observe_event(&mut self, event: &TimelineEvent) -> Vec<QuoteExecutorCommand> {
         if let Some(changed) = self.mirror.observe(event) {
             let retired = self.ledger.generation_changed(
                 &changed.timeline,
@@ -526,7 +534,9 @@ impl DisplayDemandCore {
 
     /// A new renderer connection (a WebView load) retires every view of the
     /// previous one: renderer reload and window replacement.
-    pub(crate) fn begin_connection(&mut self) -> (wire::DisplayRendererConnectionId, Vec<DisplayExecutorCommand>) {
+    pub(crate) fn begin_connection(
+        &mut self,
+    ) -> (wire::DisplayRendererConnectionId, Vec<QuoteExecutorCommand>) {
         if let Some(previous) = self.current_connection {
             for view in self.ledger.connection_lost(previous) {
                 self.view_timelines.remove(&view);
@@ -568,7 +578,10 @@ impl DisplayDemandCore {
         &mut self,
         request: wire::ReplaceDisplayDemand,
         now: Duration,
-    ) -> (Result<wire::ReplaceAck, wire::DemandError>, Vec<DisplayExecutorCommand>) {
+    ) -> (
+        Result<wire::ReplaceAck, wire::DemandError>,
+        Vec<QuoteExecutorCommand>,
+    ) {
         let view = match self.ledger_view(request.view) {
             Ok(view) => view,
             Err(error) => return (Err(error), Vec::new()),
@@ -614,12 +627,16 @@ impl DisplayDemandCore {
         (result, self.drain())
     }
 
-    pub(crate) fn renew(&mut self, view: wire::DisplayViewId, now: Duration) -> Result<(), wire::DemandError> {
+    pub(crate) fn renew(
+        &mut self,
+        view: wire::DisplayViewId,
+        now: Duration,
+    ) -> Result<(), wire::DemandError> {
         let view = self.ledger_view(view)?;
         self.ledger.renew(view, now).map_err(wire_error)
     }
 
-    pub(crate) fn close(&mut self, view: wire::DisplayViewId) -> (bool, Vec<DisplayExecutorCommand>) {
+    pub(crate) fn close(&mut self, view: wire::DisplayViewId) -> (bool, Vec<QuoteExecutorCommand>) {
         let Ok(view) = self.ledger_view(view) else {
             return (false, Vec::new());
         };
@@ -628,7 +645,7 @@ impl DisplayDemandCore {
         (closed, self.drain())
     }
 
-    pub(crate) fn expire(&mut self, now: Duration) -> Vec<DisplayExecutorCommand> {
+    pub(crate) fn expire(&mut self, now: Duration) -> Vec<QuoteExecutorCommand> {
         for view in self.ledger.expire(now) {
             self.view_timelines.remove(&view);
         }
@@ -638,7 +655,7 @@ impl DisplayDemandCore {
     pub(crate) fn open_handle(
         &mut self,
         request: wire::OpenMediaHandle,
-    ) -> (wire::OpenMediaHandleOutcome, Vec<DisplayExecutorCommand>) {
+    ) -> (wire::OpenMediaHandleOutcome, Vec<QuoteExecutorCommand>) {
         let source = SourceVersion::new(request.source_event_id, request.source_revision);
         let outcome = match request.origin {
             wire::MediaHandleOrigin::Row {
@@ -679,7 +696,10 @@ impl DisplayDemandCore {
         (outcome, self.drain())
     }
 
-    pub(crate) fn close_handle(&mut self, handle: wire::MediaHandleId) -> (bool, Vec<DisplayExecutorCommand>) {
+    pub(crate) fn close_handle(
+        &mut self,
+        handle: wire::MediaHandleId,
+    ) -> (bool, Vec<QuoteExecutorCommand>) {
         let Some(handle) = self.ledger_id(handle.0) else {
             return (false, Vec::new());
         };
@@ -691,7 +711,11 @@ impl DisplayDemandCore {
     /// actor's download, whose post-write disk-budget pass ran just before
     /// this report; the ledger's unpinned cache index is reaped in the same
     /// pass (Media source rule 4).
-    pub(crate) fn task_settled(&mut self, job: JobId, outcome: TaskOutcome) -> Vec<DisplayExecutorCommand> {
+    pub(crate) fn task_settled(
+        &mut self,
+        job: JobId,
+        outcome: TaskOutcome,
+    ) -> Vec<QuoteExecutorCommand> {
         let published = matches!(outcome, TaskOutcome::Published { .. });
         if let Some((_, source)) = self.jobs.remove(&job) {
             match &outcome {
@@ -713,7 +737,7 @@ impl DisplayDemandCore {
 
     /// Logout or session change: every view, interim consumer and handle is
     /// retired; started tasks keep retiring until they settle.
-    pub(crate) fn session_ended(&mut self) -> Vec<DisplayExecutorCommand> {
+    pub(crate) fn session_ended(&mut self) -> Vec<QuoteExecutorCommand> {
         self.ledger.logout();
         let commands = self.drain();
         let reporter = self.reporter.clone();
@@ -737,7 +761,7 @@ impl DisplayDemandCore {
     /// Execute the ledger's effects. Completing a job inline (a purpose not
     /// yet migrated, a quote whose download already failed) produces more
     /// effects, so this loops until none are left.
-    fn drain(&mut self) -> Vec<DisplayExecutorCommand> {
+    fn drain(&mut self) -> Vec<QuoteExecutorCommand> {
         let mut commands = Vec::new();
         loop {
             let effects = self.ledger.take_effects();
@@ -750,7 +774,7 @@ impl DisplayDemandCore {
         }
     }
 
-    fn execute(&mut self, effect: DemandEffect, commands: &mut Vec<DisplayExecutorCommand>) {
+    fn execute(&mut self, effect: DemandEffect, commands: &mut Vec<QuoteExecutorCommand>) {
         match effect {
             DemandEffect::StartTask { job, work } => {
                 let origin = work
@@ -769,7 +793,7 @@ impl DisplayDemandCore {
                 match origin {
                     Some(key) if !self.failed_quotes.contains(&work.source) => {
                         self.jobs.insert(job, (key.clone(), work.source.clone()));
-                        commands.push(DisplayExecutorCommand::StartQuote {
+                        commands.push(QuoteExecutorCommand::Start {
                             key,
                             quoted_event_id: work.source.event_id,
                             ticket: DisplayJobTicket {
@@ -785,7 +809,7 @@ impl DisplayDemandCore {
             }
             DemandEffect::CancelTask { job } => {
                 if let Some((key, source)) = self.jobs.get(&job).cloned() {
-                    commands.push(DisplayExecutorCommand::CancelQuote {
+                    commands.push(QuoteExecutorCommand::Cancel {
                         key,
                         quoted_event_id: source.event_id,
                         job,
@@ -797,7 +821,7 @@ impl DisplayDemandCore {
                 from_cache: true,
             } if work.rendition.is_quote() => {
                 if let Some(key) = self.quote_origin.get(&work.source).cloned() {
-                    commands.push(DisplayExecutorCommand::RepublishQuote {
+                    commands.push(QuoteExecutorCommand::Republish {
                         key,
                         quoted_event_id: work.source.event_id,
                     });
@@ -808,7 +832,7 @@ impl DisplayDemandCore {
                 self.failed_quotes.remove(&source);
                 self.published_quotes.remove(&source);
                 if let Some(key) = self.quote_origin.remove(&source) {
-                    commands.push(DisplayExecutorCommand::ReleaseQuote {
+                    commands.push(QuoteExecutorCommand::Release {
                         key,
                         quoted_event_id: source.event_id,
                     });
@@ -967,35 +991,40 @@ impl DisplayDemandHandle {
         &self,
         request: wire::ReplaceDisplayDemand,
     ) -> Result<Result<wire::ReplaceAck, wire::DemandError>, DisplayDemandUnavailable> {
-        self.ask(|tx| DisplayDemandRequest::Replace(request, tx)).await
+        self.ask(|tx| DisplayDemandRequest::Replace(request, tx))
+            .await
     }
 
     pub async fn renew_view(
         &self,
         request: wire::RenewDisplayView,
     ) -> Result<Result<(), wire::DemandError>, DisplayDemandUnavailable> {
-        self.ask(|tx| DisplayDemandRequest::Renew(request, tx)).await
+        self.ask(|tx| DisplayDemandRequest::Renew(request, tx))
+            .await
     }
 
     pub async fn close_view(
         &self,
         request: wire::CloseDisplayView,
     ) -> Result<bool, DisplayDemandUnavailable> {
-        self.ask(|tx| DisplayDemandRequest::Close(request, tx)).await
+        self.ask(|tx| DisplayDemandRequest::Close(request, tx))
+            .await
     }
 
     pub async fn open_media_handle(
         &self,
         request: wire::OpenMediaHandle,
     ) -> Result<wire::OpenMediaHandleOutcome, DisplayDemandUnavailable> {
-        self.ask(|tx| DisplayDemandRequest::OpenHandle(request, tx)).await
+        self.ask(|tx| DisplayDemandRequest::OpenHandle(request, tx))
+            .await
     }
 
     pub async fn close_media_handle(
         &self,
         request: wire::CloseMediaHandle,
     ) -> Result<bool, DisplayDemandUnavailable> {
-        self.ask(|tx| DisplayDemandRequest::CloseHandle(request, tx)).await
+        self.ask(|tx| DisplayDemandRequest::CloseHandle(request, tx))
+            .await
     }
 }
 
@@ -1004,7 +1033,7 @@ impl DisplayDemandHandle {
 pub(crate) trait DisplayExecutorPort: Send + 'static {
     fn dispatch(
         &self,
-        commands: Vec<DisplayExecutorCommand>,
+        commands: Vec<QuoteExecutorCommand>,
     ) -> impl std::future::Future<Output = ()> + Send;
 }
 
@@ -1088,7 +1117,7 @@ fn drain_events(
     events: &mut broadcast::Receiver<CoreEvent>,
     events_open: &mut bool,
     core: &mut DisplayDemandCore,
-) -> Vec<DisplayExecutorCommand> {
+) -> Vec<QuoteExecutorCommand> {
     let mut commands = Vec::new();
     while *events_open {
         match events.try_recv() {
@@ -1106,7 +1135,7 @@ fn handle_request(
     core: &mut DisplayDemandCore,
     request: DisplayDemandRequest,
     now: Duration,
-) -> Vec<DisplayExecutorCommand> {
+) -> Vec<QuoteExecutorCommand> {
     match request {
         DisplayDemandRequest::BeginConnection(response) => {
             let (id, commands) = core.begin_connection();

@@ -912,16 +912,16 @@ impl TimelineActor {
     /// it starts, is cancelled and when the quote's state is released.
     pub(super) async fn handle_display_executor(
         &mut self,
-        command: crate::display_demand_service::DisplayExecutorCommand,
+        command: crate::display_demand_service::QuoteExecutorCommand,
     ) {
-        use crate::display_demand_service::DisplayExecutorCommand;
+        use crate::display_demand_service::QuoteExecutorCommand;
         // Internal requests carry no renderer request identity.
         let request_id = RequestId {
             connection_id: koushi_protocol::ids::RuntimeConnectionId(0),
             sequence: 0,
         };
         match command {
-            DisplayExecutorCommand::StartQuote {
+            QuoteExecutorCommand::Start {
                 quoted_event_id,
                 ticket,
                 ..
@@ -935,7 +935,7 @@ impl TimelineActor {
                 self.handle_request_reply_quote_thumbnail(request_id, quoted_event_id)
                     .await;
             }
-            DisplayExecutorCommand::CancelQuote {
+            QuoteExecutorCommand::Cancel {
                 quoted_event_id,
                 job,
                 ..
@@ -948,7 +948,9 @@ impl TimelineActor {
                 };
                 let ticket = tickets.remove(position);
                 let others_wait = !tickets.is_empty()
-                    || self.reply_quote_interim_consumers.contains(&quoted_event_id);
+                    || self
+                        .reply_quote_interim_consumers
+                        .contains(&quoted_event_id);
                 if tickets.is_empty() {
                     self.reply_quote_display_jobs.remove(&quoted_event_id);
                 }
@@ -961,18 +963,20 @@ impl TimelineActor {
                 }
                 ticket.complete(crate::display_demand::TaskOutcome::Cancelled);
             }
-            DisplayExecutorCommand::RepublishQuote {
+            QuoteExecutorCommand::Republish {
                 quoted_event_id, ..
             } => {
                 self.handle_request_reply_quote_thumbnail(request_id, quoted_event_id)
                     .await;
             }
-            DisplayExecutorCommand::ReleaseQuote {
+            QuoteExecutorCommand::Release {
                 quoted_event_id, ..
             } => {
                 // A consumer outside the ledger (the composer's staged quote)
                 // keeps the state it requested, exactly as before.
-                if self.reply_quote_interim_consumers.contains(&quoted_event_id)
+                if self
+                    .reply_quote_interim_consumers
+                    .contains(&quoted_event_id)
                     || self.reply_quote_display_jobs.contains_key(&quoted_event_id)
                 {
                     return;

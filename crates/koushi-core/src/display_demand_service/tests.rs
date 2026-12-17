@@ -14,7 +14,7 @@ use koushi_protocol::{AccountKey, TimelineBatchId, TimelineGeneration, TimelineK
 use koushi_state::{ReplyQuote, ReplyQuoteMedia, ReplyQuoteMediaKind, ReplyQuoteState};
 use tokio::sync::mpsc;
 
-use super::{DisplayDemandCore, DisplayExecutorCommand, display_row_identity};
+use super::{DisplayDemandCore, QuoteExecutorCommand, display_row_identity};
 use crate::display_demand::{
     DISPLAY_PREVIEW_ENTRY_MAX_BYTES, JobId, TIMELINE_DEMAND_VIEW_EXPIRY, TaskOutcome,
 };
@@ -130,7 +130,10 @@ impl Harness {
         let (tx, reports) = mpsc::unbounded_channel();
         let mut core = DisplayDemandCore::new(tx);
         let key = key("!room:example.invalid");
-        assert!(core.observe_event(&initial(&key, 1, projection())).is_empty());
+        assert!(
+            core.observe_event(&initial(&key, 1, projection()))
+                .is_empty()
+        );
         let (connection, commands) = core.begin_connection();
         assert!(commands.is_empty());
         Self {
@@ -164,7 +167,7 @@ impl Harness {
         now: Duration,
     ) -> (
         Result<wire::ReplaceAck, wire::DemandError>,
-        Vec<DisplayExecutorCommand>,
+        Vec<QuoteExecutorCommand>,
     ) {
         self.core.replace(
             wire::ReplaceDisplayDemand {
@@ -179,7 +182,7 @@ impl Harness {
     }
 
     /// Settle every reported job through the service, as the task loop does.
-    fn settle_reports(&mut self) -> Vec<DisplayExecutorCommand> {
+    fn settle_reports(&mut self) -> Vec<QuoteExecutorCommand> {
         let mut commands = Vec::new();
         while let Ok((job, outcome)) = self.reports.try_recv() {
             commands.extend(self.core.task_settled(job, outcome));
@@ -188,11 +191,11 @@ impl Harness {
     }
 }
 
-fn starts(commands: &[DisplayExecutorCommand]) -> Vec<&str> {
+fn starts(commands: &[QuoteExecutorCommand]) -> Vec<&str> {
     commands
         .iter()
         .filter_map(|command| match command {
-            DisplayExecutorCommand::StartQuote {
+            QuoteExecutorCommand::Start {
                 quoted_event_id, ..
             } => Some(quoted_event_id.as_str()),
             _ => None,
@@ -200,11 +203,11 @@ fn starts(commands: &[DisplayExecutorCommand]) -> Vec<&str> {
         .collect()
 }
 
-fn released(commands: &[DisplayExecutorCommand]) -> Vec<&str> {
+fn released(commands: &[QuoteExecutorCommand]) -> Vec<&str> {
     commands
         .iter()
         .filter_map(|command| match command {
-            DisplayExecutorCommand::ReleaseQuote {
+            QuoteExecutorCommand::Release {
                 quoted_event_id, ..
             } => Some(quoted_event_id.as_str()),
             _ => None,
@@ -212,11 +215,11 @@ fn released(commands: &[DisplayExecutorCommand]) -> Vec<&str> {
         .collect()
 }
 
-fn take_ticket(commands: Vec<DisplayExecutorCommand>) -> super::DisplayJobTicket {
+fn take_ticket(commands: Vec<QuoteExecutorCommand>) -> super::DisplayJobTicket {
     commands
         .into_iter()
         .find_map(|command| match command {
-            DisplayExecutorCommand::StartQuote { ticket, .. } => Some(ticket),
+            QuoteExecutorCommand::Start { ticket, .. } => Some(ticket),
             _ => None,
         })
         .expect("a quote task started")
@@ -300,7 +303,7 @@ fn exit_before_completion_cancels_the_download_and_a_late_report_restores_nothin
     let (_, commands) = harness.replace(view, 2, Vec::new(), T0);
     assert!(commands.iter().any(|command| matches!(
         command,
-        DisplayExecutorCommand::CancelQuote { job: cancelled, .. } if *cancelled == job
+        QuoteExecutorCommand::Cancel { job: cancelled, .. } if *cancelled == job
     )));
     assert_eq!(released(&commands), vec!["$img"]);
     assert_eq!(harness.core.ledger().counts().retiring_tasks, 1);
@@ -333,7 +336,7 @@ fn re_entry_after_release_issues_a_fresh_demand() {
     assert!(starts(&commands).is_empty());
     assert!(commands.iter().any(|command| matches!(
         command,
-        DisplayExecutorCommand::RepublishQuote { quoted_event_id, .. } if quoted_event_id == "$img"
+        QuoteExecutorCommand::Republish { quoted_event_id, .. } if quoted_event_id == "$img"
     )));
     assert_eq!(harness.core.ledger().counts().live_grants, 1);
 }
@@ -348,7 +351,8 @@ fn re_entry_after_the_budget_pass_reaped_the_entry_starts_a_fresh_download() {
         digest: 7,
     });
     harness.settle_reports();
-    harness.replace(view, 2, Vec::new(), T0);
+    let (ack, _) = harness.replace(view, 2, Vec::new(), T0);
+    ack.expect("the empty set is accepted");
     // Another download's post-write pass reaps the unpinned entry.
     let (_, commands) = harness.replace(view, 3, vec![quote_entry("$reply3", 3, "$far")], T0);
     take_ticket(commands).complete(TaskOutcome::Published {
@@ -471,12 +475,8 @@ fn the_mirror_follows_diffs_so_an_edited_quote_validates_its_new_revision() {
     assert!(harness.core.observe_event(&edited).is_empty());
     let mut entry = quote_entry("$reply1", 1, "$img");
     entry.source_revision = REV + 1;
-    let (ack, commands) = harness.replace(
-        view,
-        1,
-        vec![entry, quote_entry("$reply4", 2, "$new")],
-        T0,
-    );
+    let (ack, commands) =
+        harness.replace(view, 1, vec![entry, quote_entry("$reply4", 2, "$new")], T0);
     assert!(ack.expect("set installed").refused.is_empty());
     assert_eq!(starts(&commands), vec!["$img", "$new"]);
 }
@@ -496,8 +496,14 @@ fn a_view_expires_without_renewal_and_a_renewal_or_replace_keeps_it() {
         harness.core.renew(silent, TIMELINE_DEMAND_VIEW_EXPIRY),
         Err(wire::DemandError::ViewRetired)
     );
-    assert_eq!(harness.core.renew(renewed, TIMELINE_DEMAND_VIEW_EXPIRY), Ok(()));
-    assert_eq!(harness.core.renew(replaced, TIMELINE_DEMAND_VIEW_EXPIRY), Ok(()));
+    assert_eq!(
+        harness.core.renew(renewed, TIMELINE_DEMAND_VIEW_EXPIRY),
+        Ok(())
+    );
+    assert_eq!(
+        harness.core.renew(replaced, TIMELINE_DEMAND_VIEW_EXPIRY),
+        Ok(())
+    );
 }
 
 #[test]

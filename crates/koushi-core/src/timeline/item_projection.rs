@@ -3061,9 +3061,7 @@ fn reply_quote_media_from_sticker(
 ) -> ReplyQuoteMedia {
     let identity = match source {
         matrix_sdk::ruma::events::sticker::StickerMediaSource::Plain(uri) => uri.as_str(),
-        matrix_sdk::ruma::events::sticker::StickerMediaSource::Encrypted(file) => {
-            file.url.as_str()
-        }
+        matrix_sdk::ruma::events::sticker::StickerMediaSource::Encrypted(file) => file.url.as_str(),
         _ => "",
     };
     ReplyQuoteMedia {

@@ -380,7 +380,7 @@ pub(super) enum TimelineActorMessage {
         quoted_event_id: String,
     },
     /// #2545 stage 4: a reply-quote task of the display demand ledger.
-    DisplayExecutor(crate::display_demand_service::DisplayExecutorCommand),
+    DisplayExecutor(crate::display_demand_service::QuoteExecutorCommand),
     /// #1969: load older media into the room gallery.
     PaginateMediaGallery,
     /// #1969: rows or a page outcome from the media browser task `serial`.
