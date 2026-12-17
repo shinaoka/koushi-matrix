@@ -500,7 +500,9 @@ are specified in overview [SDK Event Cache Lifecycle](../architecture/overview.m
    through an overscan mount or hidden element, and add no prefetch without a
    separate bounded byte and concurrency budget and evidence. Height and
    diagnostic caches hold compact facts within their caps, never item objects
-   or all-history sets.
+   or all-history sets. Display fetches on every demand path, including the
+   interim ones, share the named task and byte limits of that section; an exit,
+   close or capacity rejection releases grants without waiting for capacity.
 
 ## GUI Automation
 

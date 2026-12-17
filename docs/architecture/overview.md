@@ -2503,9 +2503,14 @@ committed height or delays a viewport observation.
 
 The per-slot release points, the race rules and the Core demand contract are in
 the [Timeline Media state machine](state-machine.md#display-media-demand-and-release-2545).
-Ownership decides when a resource ends, not how much may exist: views, queued
-and retiring work and retained preview bytes also have enforceable limits and
-saturation behavior, defined once in that section's Bounds.
+Ownership decides when a resource ends, not how much may exist: views,
+replacement sets, active and retiring display tasks, pinned preview bytes and
+renderer payload bytes also have named limits (for example
+`TIMELINE_DEMAND_VIEWS_MAX`, `TIMELINE_DEMAND_SET_ENTRIES_MAX`,
+`DISPLAY_TASKS_UNSETTLED_MAX`) with saturation behavior and boundary tests
+assigned to stage 3, defined once in that section's Bounds. Visible slots that
+are not attached (pending, deferred, over a limit, or failed) show a
+placeholder of their committed size.
 
 ## Local CLI
 
