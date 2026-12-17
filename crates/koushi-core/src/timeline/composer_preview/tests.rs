@@ -300,3 +300,54 @@ fn me_emote_preview_for_state_resolves_sender_label_with_timeline_precedence() {
     ));
     assert_eq!(alias_name.sender_label.as_deref(), Some("Own Alias"));
 }
+
+#[test]
+fn fenced_code_block_previews_as_one_code_block_without_visible_delimiters() {
+    use koushi_protocol::event::TimelineCodeBlock;
+
+    for options in [MATH_ON, MATH_OFF] {
+        let ComposerPreview::Message {
+            body, formatted, ..
+        } = render_composer_preview(
+            ComposerDocument::from_plain_text("```\none\ntwo\n```"),
+            options,
+        )
+        else {
+            panic!("expected message preview");
+        };
+        assert_eq!(body.as_deref(), Some("```\none\ntwo\n```"));
+        let formatted = formatted.expect("fenced code must preview formatted");
+        assert_eq!(formatted.html, "<pre><code>one\ntwo</code></pre>");
+        assert_eq!(
+            formatted.code_blocks,
+            vec![TimelineCodeBlock {
+                language: None,
+                body: "one\ntwo".to_owned(),
+            }]
+        );
+        assert!(!formatted.html.contains("```"));
+    }
+
+    let ComposerPreview::Message { formatted, .. } = render_composer_preview(
+        ComposerDocument::from_plain_text("see \n```rust\n  one\n\n    **two**\n```\n here"),
+        MATH_ON,
+    ) else {
+        panic!("expected message preview");
+    };
+    let formatted = formatted.expect("prose + fenced code must preview formatted");
+    assert_eq!(
+        formatted.html,
+        "see \n<pre><code class=\"language-rust\">  one\n\n    **two**</code></pre>\n here"
+    );
+    assert_eq!(
+        formatted.code_blocks,
+        vec![TimelineCodeBlock {
+            language: Some("rust".to_owned()),
+            body: "  one\n\n    **two**".to_owned(),
+        }]
+    );
+
+    let unclosed = message(preview("```\none\ntwo"));
+    assert_eq!(unclosed.body.as_deref(), Some("```\none\ntwo"));
+    assert_eq!(unclosed.html, None);
+}

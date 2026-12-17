@@ -304,6 +304,10 @@ fn composer_shortcode_resolution_rewrites_text_and_skips_code_blocks() {
         resolve_composer_text_custom_emojis("`:party:`", opts, &state, None).is_empty(),
         "inline code shortcode must not produce a chip"
     );
+    assert!(
+        resolve_composer_text_custom_emojis("```\n:party:\n```", opts, &state, None).is_empty(),
+        "fenced code block shortcode must not produce a chip"
+    );
     let mixed = resolve_composer_text_custom_emojis("`:party:` and :party:", opts, &state, None);
     assert_eq!(mixed.len(), 1);
     assert_eq!(mixed[0].shortcode, "party");

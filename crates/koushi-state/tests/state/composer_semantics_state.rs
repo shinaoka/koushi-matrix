@@ -543,3 +543,127 @@ fn composer_toolbar_link_and_italic_output_is_formatted() {
         )
     );
 }
+
+#[test]
+fn composer_fenced_code_block_emits_escaped_pre_code_preserving_layout_and_literal_markdown() {
+    let body = "```\none\ntwo\n```";
+    for math_mode in [true, false] {
+        let draft = build_formatted_message_draft_with_options(
+            body,
+            MentionIntent::default(),
+            ComposerFormattingOptions { math_mode },
+        );
+        assert_eq!(draft.plain_body, body);
+        assert_eq!(
+            draft.formatted_body.as_deref(),
+            Some("<pre><code>one\ntwo</code></pre>"),
+            "math_mode={math_mode}"
+        );
+    }
+
+    let rich = concat!(
+        "```\n",
+        "  if a < b && c > d {\n",
+        "\n",
+        "    // **bold** *em* _em_ `inline` ||spoiler|| [link](https://example.com) $x^2$\n",
+        "    - list\n",
+        "    > quote\n",
+        "    \"quotes\" 'single'\n",
+        "  }\n",
+        "```"
+    );
+    assert_eq!(
+        formatted(rich).as_deref(),
+        Some(concat!(
+            "<pre><code>",
+            "  if a &lt; b &amp;&amp; c &gt; d {\n",
+            "\n",
+            "    // **bold** *em* _em_ `inline` ||spoiler|| [link](https://example.com) $x^2$\n",
+            "    - list\n",
+            "    &gt; quote\n",
+            "    &quot;quotes&quot; &#39;single&#39;\n",
+            "  }",
+            "</code></pre>"
+        ))
+    );
+
+    let with_math_fence = "```\n$$\n\\int_0^1 x dx\n$$\n```";
+    assert_eq!(
+        formatted(with_math_fence).as_deref(),
+        Some("<pre><code>$$\n\\int_0^1 x dx\n$$</code></pre>")
+    );
+    // A stray `$$` before a fence must not pair with a `$$` line inside it.
+    assert_eq!(
+        formatted("$$\n```\n$$\ncode\n```").as_deref(),
+        Some("$$\n<pre><code>$$\ncode</code></pre>")
+    );
+
+    let doc = koushi_state::ComposerDocument::from_plain_text(body);
+    assert_eq!(
+        doc.formatted_body_with_options(ComposerFormattingOptions { math_mode: false })
+            .as_deref(),
+        Some("<pre><code>one\ntwo</code></pre>")
+    );
+}
+
+#[test]
+fn composer_fenced_code_block_supports_language_longer_fences_tildes_and_prose_boundaries() {
+    assert_eq!(
+        formatted("```rust\nfn main() {}\n```").as_deref(),
+        Some("<pre><code class=\"language-rust\">fn main() {}</code></pre>")
+    );
+    assert_eq!(
+        formatted("````markdown\n```\ninner\n```\n````").as_deref(),
+        Some("<pre><code class=\"language-markdown\">```\ninner\n```</code></pre>")
+    );
+    assert_eq!(
+        formatted("~~~\none\ntwo\n~~~").as_deref(),
+        Some("<pre><code>one\ntwo</code></pre>")
+    );
+    assert_eq!(
+        formatted("before\n```\none\ntwo\n```\nafter").as_deref(),
+        Some("before\n<pre><code>one\ntwo</code></pre>\nafter")
+    );
+    assert_eq!(
+        formatted("before\n\n```\none\ntwo\n```\n\nafter").as_deref(),
+        Some("before<br>\n<pre><code>one\ntwo</code></pre>\n<br>after")
+    );
+    // Unsafe characters in info string do not inject attributes; block still formats.
+    assert_eq!(
+        formatted("```\"onclick=1\none\n```").as_deref(),
+        Some("<pre><code>one</code></pre>")
+    );
+    // CRLF fences keep the exact body and boundary layout.
+    assert_eq!(
+        formatted("before\r\n```rust\r\none\r\ntwo\r\n```\r\nafter").as_deref(),
+        Some("before\r\n<pre><code class=\"language-rust\">one\ntwo</code></pre>\nafter")
+    );
+}
+
+#[test]
+fn composer_incomplete_fences_and_single_line_inline_code_are_handled_cleanly() {
+    // Incomplete or empty fences must stay literal and never emit empty `<code></code>`.
+    assert_eq!(formatted("```\none\ntwo"), None);
+    assert_eq!(formatted("```rust\none\ntwo"), None);
+    assert_eq!(formatted("```\none\n``"), None);
+    assert_eq!(formatted("```\n```"), None);
+    assert_eq!(
+        formatted("```\n```\nprose\n```\ncode\n```").as_deref(),
+        Some("```<br>```<br>prose\n<pre><code>code</code></pre>")
+    );
+    assert_eq!(formatted("```"), None);
+    assert_eq!(formatted("``"), None);
+    // Single backticks across lines stay literal.
+    assert_eq!(formatted("`one\ntwo`"), None);
+    // Single-line inline code still formats and escapes HTML.
+    assert_eq!(formatted("`one`").as_deref(), Some("<code>one</code>"));
+    assert_eq!(
+        formatted("`<tag>&` and `two`").as_deref(),
+        Some("<code>&lt;tag&gt;&amp;</code> and <code>two</code>")
+    );
+    // Backtick run before inline code does not steal a backtick from the inline span.
+    assert_eq!(
+        formatted("``` `code`").as_deref(),
+        Some("``` <code>code</code>")
+    );
+}
