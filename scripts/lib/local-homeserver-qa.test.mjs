@@ -8,6 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import {
+  dockerBuildFailureKind,
   homeserverFixtureCapabilities,
   minimalEnvironment,
   selectedServers,
@@ -194,6 +195,26 @@ test("Synapse readiness rejects a probe that finishes beyond its deadline", asyn
 test("Tuwunel readiness never invokes the Synapse probe", async (t) => {
   mockReadiness(t, () => assert.fail("unexpected container probe"));
   await waitForHomeserver("http://example.invalid", { exitCode: null }, 1000, "synthetic.log");
+});
+
+test("docker build failures map to allow-listed kinds without echoing output", () => {
+  const cases = [
+    ["ERROR: toomanyrequests: You have reached your unauthenticated pull rate limit.", "registry_rate_limited"],
+    ["ERROR: failed to authorize: failed to fetch oauth token: 401 Unauthorized", "registry_auth"],
+    ["error getting credentials - err: exit status 1", "registry_auth"],
+    ["docker.io/matrixdotorg/synapse:v9.9.9: not found: manifest unknown", "manifest_unknown"],
+    ['failed to do request: Head "https://registry-1.docker.io/v2/": dial tcp: i/o timeout', "registry_network"],
+    ["Cannot connect to the Docker daemon at unix:///var/run/docker.sock.", "daemon_unavailable"],
+    ["ERROR: BuildKit is enabled but the buildx component is missing or broken.", "buildx_missing"],
+    ["write /var/lib/docker/tmp: no space left on device", "disk_full"],
+    ['ERROR: process "/bin/sh -c chmod 755 /x" did not complete successfully: exit code: 1', "dockerfile_step"],
+    ["something nobody anticipated /home/someone/private", "unknown"]
+  ];
+  for (const [output, kind] of cases) {
+    assert.equal(dockerBuildFailureKind(output), kind, output);
+  }
+  assert.equal(dockerBuildFailureKind("", new Error("spawn docker ENOENT")), "spawn_failed");
+  assert.match(dockerBuildFailureKind("anything"), /^[a-z_]+$/);
 });
 
 test("Synapse fixture pins matrixdotorg/synapse v1.157.0", () => {
