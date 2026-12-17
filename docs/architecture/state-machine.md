@@ -4130,7 +4130,8 @@ Media source and cache invalidation:
    the rendition; the original is not used when a thumbnail rendition exists.
    An inline image of a plaintext source uses the server
    `Thumbnail { 800, 600 }`, except PNG and lossless WebP, which stay
-   original so text screenshots are not degraded; an encrypted image uses its
+   original so text screenshots are not degraded; an encrypted image (PNG and
+   lossless WebP included) uses its
    `thumbnail_file` when that file's long edge is at least 800 px, and the
    original otherwise. Animated images (GIF, animated WebP, APNG) and
    stickers use the original, and so does an image whose thumbnail fails or
