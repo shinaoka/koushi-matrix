@@ -39,7 +39,13 @@ const fails2545 = UNSKIP ? it : it.fails;
 const ROOM = "!room:example.invalid";
 const SHARED_QUOTED = "$quote-demand-shared:example.invalid";
 
+// jsdom has no layout, so it does not implement scrollIntoView; a pinned
+// target scrolls its row into view.
+let restoreScrollIntoView = () => undefined;
+
 afterEach(() => {
+  restoreScrollIntoView();
+  restoreScrollIntoView = () => undefined;
   cleanup();
   clearTimelineViewportSessionMemoryForTests();
   vi.restoreAllMocks();
@@ -72,6 +78,15 @@ function reply(eventId: string, quotedEventId: string): TimelineItem {
   };
 }
 
+/** The mounted row of an event, if any (jsdom has no `CSS.escape`). */
+function mountedRow(eventId: string): Element | null {
+  return (
+    Array.from(document.querySelectorAll("[data-item-id]")).find(
+      (row) => row.getAttribute("data-item-id") === eventId
+    ) ?? null
+  );
+}
+
 function filler(index: number, prefix = "filler"): TimelineItem {
   return message(`$${prefix}-${index}:example.invalid`, `${prefix} ${index}`);
 }
@@ -87,7 +102,6 @@ type Geometry = {
 async function renderTimeline(options: {
   timelineKey?: TimelineKey;
   geometry?: Geometry;
-  inPlaceTarget?: { eventId: string; generation: number };
 }) {
   let emit: (payload: CoreEventPayload) => void = () => undefined;
   const requestReplyQuoteThumbnail = vi.fn(async () => undefined);
@@ -106,30 +120,27 @@ async function renderTimeline(options: {
       containerRef
     );
   }
-  // jsdom has no layout, so it does not implement scrollIntoView.
   const scrollIntoView = Element.prototype.scrollIntoView;
   Element.prototype.scrollIntoView = () => undefined;
-  try {
-    render(
-      <TimelineView
-        timelineKey={options.timelineKey ?? KEY}
-        roomId={ROOM}
-        transport={transport}
-        onReply={vi.fn()}
-        inPlaceTarget={options.inPlaceTarget ?? null}
-      />
-    );
-    const timeline = await screen.findByTestId("timeline-view");
-    containerRef.current = timeline;
-    if (options.geometry) {
-      Object.defineProperties(timeline, {
-        clientHeight: { value: options.geometry.clientHeight, configurable: true },
-        scrollHeight: { value: options.geometry.scrollHeight, configurable: true },
-        scrollTop: { value: options.geometry.scrollTop, writable: true, configurable: true }
-      });
-    }
-  } finally {
+  restoreScrollIntoView = () => {
     Element.prototype.scrollIntoView = scrollIntoView;
+  };
+  render(
+    <TimelineView
+      timelineKey={options.timelineKey ?? KEY}
+      roomId={ROOM}
+      transport={transport}
+      onReply={vi.fn()}
+    />
+  );
+  const timeline = await screen.findByTestId("timeline-view");
+  containerRef.current = timeline;
+  if (options.geometry) {
+    Object.defineProperties(timeline, {
+      clientHeight: { value: options.geometry.clientHeight, configurable: true },
+      scrollHeight: { value: options.geometry.scrollHeight, configurable: true },
+      scrollTop: { value: options.geometry.scrollTop, writable: true, configurable: true }
+    });
   }
   return {
     requestReplyQuoteThumbnail,
@@ -217,7 +228,7 @@ describe("#2545 quote thumbnail demand follows the visible range", () => {
       await settle();
 
       expect(
-        document.querySelector(`[data-item-id="${CSS.escape(overscan)}"]`),
+        mountedRow(overscan),
         "the overscan row is mounted"
       ).not.toBeNull();
       expect(view.requested(), "the partially visible row is demanded").toContain(partialQuoted);
@@ -252,9 +263,7 @@ describe("#2545 quote thumbnail demand follows the visible range", () => {
       expect(rendered, "the list is virtualized").toBeLessThan(items.length);
       for (const index of [40, 42, 44]) {
         expect(
-          document.querySelector(
-            `[data-item-id="${CSS.escape(`$mounted-offscreen-reply-${(index - 40) / 2}:example.invalid`)}"]`
-          ),
+          mountedRow(`$mounted-offscreen-reply-${(index - 40) / 2}:example.invalid`),
           `offscreen reply at ${index} is not mounted`
         ).toBeNull();
       }
@@ -289,6 +298,11 @@ describe("#2545 quote thumbnail demand follows the visible range", () => {
       view.emit(initialItems(focusedKey, items));
       await settle();
 
+      expect(mountedRow(target), "the pinned target is mounted").not.toBeNull();
+      expect(
+        mountedRow("$pinned-between-reply-1:example.invalid"),
+        "a row far from the target is not mounted"
+      ).toBeNull();
       expect(
         view.requested().filter((id) => betweenQuoted.includes(id)),
         "no thumbnail request for rows far from the pinned target"
