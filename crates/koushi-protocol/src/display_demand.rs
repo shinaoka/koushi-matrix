@@ -224,6 +224,25 @@ pub enum OpenMediaHandleOutcome {
     Unavailable { validity: DisplaySourceValidity },
 }
 
+/// The answer to a view operation: accepted with its value, or refused with
+/// a typed [`DemandError`] the renderer acts on (renderer rule 7: an expired,
+/// retired or unknown view is reopened silently with a full set).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum DisplayDemandReply<T> {
+    Accepted { value: T },
+    Refused { error: DemandError },
+}
+
+impl<T> From<Result<T, DemandError>> for DisplayDemandReply<T> {
+    fn from(result: Result<T, DemandError>) -> Self {
+        match result {
+            Ok(value) => Self::Accepted { value },
+            Err(error) => Self::Refused { error },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

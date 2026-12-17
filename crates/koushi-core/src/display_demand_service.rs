@@ -45,6 +45,12 @@ mod tests;
 /// this long after `TIMELINE_DEMAND_VIEW_EXPIRY`.
 pub(crate) const DISPLAY_VIEW_EXPIRY_SWEEP: Duration = Duration::from_secs(5);
 
+/// Bits of a wire view or handle ID that carry the ledger's own ID; the bits
+/// above carry the session epoch, so an ID of an ended session never names a
+/// view or handle of the next one.
+const SESSION_EPOCH_SHIFT: u32 = 40;
+const LEDGER_ID_MASK: u64 = (1 << SESSION_EPOCH_SHIFT) - 1;
+
 /// Timeline projections the mirror keeps; the oldest one is dropped first.
 const DISPLAY_SOURCE_MIRROR_TIMELINES_MAX: usize = 64;
 
@@ -438,6 +444,8 @@ impl DisplayExecutorCommand {
 pub(crate) struct DisplayDemandCore {
     ledger: DisplayDemandLedger,
     mirror: DisplaySourceMirror,
+    /// Incremented when a session ends; part of every wire view and handle ID.
+    session_epoch: u64,
     next_connection: u64,
     current_connection: Option<ConnectionId>,
     view_timelines: BTreeMap<ViewId, TimelineKey>,
@@ -464,6 +472,7 @@ impl DisplayDemandCore {
         Self {
             ledger: DisplayDemandLedger::new(),
             mirror: DisplaySourceMirror::default(),
+            session_epoch: 0,
             next_connection: 1,
             current_connection: None,
             view_timelines: BTreeMap::new(),
@@ -478,6 +487,22 @@ impl DisplayDemandCore {
     #[cfg(test)]
     pub(crate) fn ledger(&self) -> &DisplayDemandLedger {
         &self.ledger
+    }
+
+    fn wire_id(&self, id: u64) -> u64 {
+        (self.session_epoch << SESSION_EPOCH_SHIFT) | (id & LEDGER_ID_MASK)
+    }
+
+    /// The ledger's ID for a wire ID of this session; `None` for an ID of an
+    /// ended session.
+    fn ledger_id(&self, wire: u64) -> Option<u64> {
+        (wire >> SESSION_EPOCH_SHIFT == self.session_epoch).then_some(wire & LEDGER_ID_MASK)
+    }
+
+    fn ledger_view(&self, view: wire::DisplayViewId) -> Result<ViewId, wire::DemandError> {
+        self.ledger_id(view.0)
+            .map(ViewId)
+            .ok_or(wire::DemandError::ViewRetired)
     }
 
     pub(crate) fn observe_event(&mut self, event: &TimelineEvent) -> Vec<DisplayExecutorCommand> {
@@ -536,7 +561,7 @@ impl DisplayDemandCore {
             )
             .map_err(wire_error)?;
         self.view_timelines.insert(view, timeline);
-        Ok(wire::DisplayViewId(view.0))
+        Ok(wire::DisplayViewId(self.wire_id(view.0)))
     }
 
     pub(crate) fn replace(
@@ -544,7 +569,10 @@ impl DisplayDemandCore {
         request: wire::ReplaceDisplayDemand,
         now: Duration,
     ) -> (Result<wire::ReplaceAck, wire::DemandError>, Vec<DisplayExecutorCommand>) {
-        let view = ViewId(request.view.0);
+        let view = match self.ledger_view(request.view) {
+            Ok(view) => view,
+            Err(error) => return (Err(error), Vec::new()),
+        };
         if let Some(timeline) = self.view_timelines.get(&view) {
             for entry in &request.entries {
                 if entry.purpose == wire::DisplayPurpose::QuoteThumbnail {
@@ -567,7 +595,7 @@ impl DisplayDemandCore {
         );
         let result = result
             .map(|ack| wire::ReplaceAck {
-                view: wire::DisplayViewId(ack.view.0),
+                view: wire::DisplayViewId(self.wire_id(ack.view.0)),
                 revision: ack.revision,
                 replayed: ack.replayed,
                 refused: ack
@@ -587,12 +615,16 @@ impl DisplayDemandCore {
     }
 
     pub(crate) fn renew(&mut self, view: wire::DisplayViewId, now: Duration) -> Result<(), wire::DemandError> {
-        self.ledger.renew(ViewId(view.0), now).map_err(wire_error)
+        let view = self.ledger_view(view)?;
+        self.ledger.renew(view, now).map_err(wire_error)
     }
 
     pub(crate) fn close(&mut self, view: wire::DisplayViewId) -> (bool, Vec<DisplayExecutorCommand>) {
-        let closed = self.ledger.close_view(ViewId(view.0));
-        self.view_timelines.remove(&ViewId(view.0));
+        let Ok(view) = self.ledger_view(view) else {
+            return (false, Vec::new());
+        };
+        let closed = self.ledger.close_view(view);
+        self.view_timelines.remove(&view);
         (closed, self.drain())
     }
 
@@ -613,13 +645,20 @@ impl DisplayDemandCore {
                 view,
                 slot,
                 attachment,
-            } => self.ledger.open_from_row(
-                ViewId(view.0),
-                &SlotKey::new(slot.row, slot.slot),
-                AttachmentId(attachment.0),
-                &source,
-                &self.mirror,
-            ),
+            } => match self.ledger_view(view) {
+                Ok(view) => self.ledger.open_from_row(
+                    view,
+                    &SlotKey::new(slot.row, slot.slot),
+                    AttachmentId(attachment.0),
+                    &source,
+                    &self.mirror,
+                ),
+                // The view's session ended: exit has won, so the open is
+                // validated independently.
+                Err(_) => self
+                    .ledger
+                    .open_explicit(HandleKind::Viewer, &source, &self.mirror),
+            },
             wire::MediaHandleOrigin::Explicit => {
                 self.ledger
                     .open_explicit(HandleKind::Viewer, &source, &self.mirror)
@@ -630,7 +669,7 @@ impl DisplayDemandCore {
                 handle,
                 preview_pinned,
             } => wire::OpenMediaHandleOutcome::Handle {
-                handle: wire::MediaHandleId(handle.0),
+                handle: wire::MediaHandleId(self.wire_id(handle.0)),
                 preview_pinned,
             },
             OpenOutcome::Unavailable(validity) => wire::OpenMediaHandleOutcome::Unavailable {
@@ -641,7 +680,10 @@ impl DisplayDemandCore {
     }
 
     pub(crate) fn close_handle(&mut self, handle: wire::MediaHandleId) -> (bool, Vec<DisplayExecutorCommand>) {
-        let closed = self.ledger.close_handle(HandleId(handle.0));
+        let Some(handle) = self.ledger_id(handle.0) else {
+            return (false, Vec::new());
+        };
+        let closed = self.ledger.close_handle(HandleId(handle));
         (closed, self.drain())
     }
 
@@ -676,11 +718,13 @@ impl DisplayDemandCore {
         let commands = self.drain();
         let reporter = self.reporter.clone();
         let next_connection = self.next_connection;
+        let session_epoch = self.session_epoch + 1;
         // The mirror keeps every published projection: a projection is keyed
         // by its account, and the next session's projections replace it.
         let mirror = std::mem::take(&mut self.mirror);
         *self = Self::new(reporter);
         self.mirror = mirror;
+        self.session_epoch = session_epoch;
         // Connection ids are never reused, even across sessions; the renderer
         // begins a new connection, so a connection of the old session never
         // opens a view in the new one.
