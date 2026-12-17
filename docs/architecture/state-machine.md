@@ -3497,23 +3497,30 @@ root fetched from outside the window, a hydrated sent reply), so it projects
   reports `missing_media_source`. `TimelinePaneState.reply_quote_thumbnails` is
   keyed by the quoted event id so several replies share one fetch state.
   `TimelineCommand::RequestReplyQuoteThumbnail` coalesces while a fetch for that
-  quoted event is in flight, reuses an already-cached image `File` entry, and
-  otherwise downloads `REPLY_QUOTE_PREVIEW_SELECTION` (`Thumbnail { 480, 360 }`,
+  quoted event is in flight, (legacy, see below) reuses an already-cached image
+  `File` entry, and otherwise downloads `REPLY_QUOTE_PREVIEW_SELECTION` (`Thumbnail { 480, 360 }`,
   which covers 2× the 240×160 CSS preview box for HiDPI) through the same
   `download_media_for` path (decryption, timeout, managed cache, and the
   selection-keyed ref grammar above). An edit that swaps the media removes the
-  cached `File` and preview-size entries for that event. React requests it for
-  visible rows only, renders it as the quote's content under the sender and
-  caption, in a box of at most 240 x 160 px whose aspect ratio comes from the
+  cached `File` and preview-size entries for that event. React (legacy, see
+  below: the request is not yet visible-only) renders it as the quote's content
+  under the sender and caption, in a box of at most 240 x 160 px whose aspect ratio comes from the
   `ReplyQuote.media` hints in every thumbnail state, clamped to 1:2..3:1 with
   the image scaled to fit and centered rather than cropped (#1874), and opens
   the full file in the existing media viewer; the composer reply strip uses the
   same quote projection and a 32 px slot. Text, redacted, loading, failed,
   missing, and unsupported quotes render no slot.
-  Legacy request path (#2545): today React scans the projection for quote
-  requests and the command reuses a cached original `File`; both are
-  superseded by the visible slot set and the preview/original split in
-  [Display media demand and release](#display-media-demand-and-release-2545).
+  Legacy request path (#2545). Current code, to be replaced: React issues
+  quote requests by scanning the whole resident projection (not the visible
+  rows), the command has no release, and it reuses a cached original `File` as
+  the inline thumbnail. Target contract: visible-only demand and the
+  preview/original split in
+  [Display media demand and release](#display-media-demand-and-release-2545)
+  govern this path as well, including while the interim
+  `RequestReplyQuoteThumbnail` command remains the demand owner (migration
+  table there): it is requested only for a quoting slot in the visible slot
+  set, it is released when that slot leaves, and it is satisfied only by the
+  approved preview rendition, never by a cached original.
 - **Room media browser (#1969).** The room's main `TimelineActor` owns the
   gallery's `MediaGalleryPagination` (`Idle`, `Loading`, `ReachedStart`,
   `Failed`), published with every `MediaGalleryUpdated` and mirrored by the
