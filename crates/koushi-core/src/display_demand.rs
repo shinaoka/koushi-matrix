@@ -1,0 +1,1335 @@
+//! #2545 stage 3: the Core side of timeline display media demand and release.
+//!
+//! This is the state and task transition layer of
+//! `docs/architecture/state-machine.md#display-media-demand-and-release-2545`,
+//! kept synchronous and free of I/O so every transition is proved headlessly.
+//! One [`DisplayDemandLedger`] belongs to one account session. It owns the
+//! renderer views, the replace-demand sets and their grants, the shared display
+//! work deduplicated by source version and rendition, the task and pinned-byte
+//! accounting of Bounds item 3, completion fencing, viewer and save handles and
+//! the immutable version-specific cache entries those pin.
+//!
+//! The ledger never performs work itself. Each transition records
+//! [`DemandEffect`]s (start or cancel a task, publish or withdraw a ready
+//! reference, discard a writer's own staging files, reclaim an entry, start an
+//! original acquisition, release a late acquisition) that the runtime executes;
+//! completions come back through [`DisplayDemandLedger::complete_task`] and
+//! [`DisplayDemandLedger::original_settled`]. Time is passed in as a
+//! [`Duration`] since an arbitrary origin, so expiry is deterministic.
+//!
+//! Wiring this ledger to the typed IPC operation, the reducer's download and
+//! quote projections and the on-disk cache is stage 4.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::time::Duration;
+
+use koushi_protocol::TimelineKey;
+
+/// Live views per renderer connection (and at most one per pane `TimelineKey`).
+pub const TIMELINE_DEMAND_VIEWS_MAX: usize = 8;
+/// Entries per replacement set.
+pub const TIMELINE_DEMAND_SET_ENTRIES_MAX: usize = 256;
+/// Running display tasks per account (not cancelled, not settled).
+pub const DISPLAY_TASKS_ACTIVE_MAX: usize = 6;
+/// Started and not yet settled display tasks per account, active and retiring
+/// together; this is the retiring cap.
+pub const DISPLAY_TASKS_UNSETTLED_MAX: usize = 16;
+/// One automatic preview rendition (disk entry, or in-memory read of it).
+pub const DISPLAY_PREVIEW_ENTRY_MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// Disk bytes per account pinned by live display grants and by reservations of
+/// active tasks.
+pub const DISPLAY_PINNED_BYTES_MAX: u64 = 256 * 1024 * 1024;
+/// Renderer payload reserved by one PDF thumbnail job: the source plus the
+/// thumbnail canvas backing store, whose size the job caps to the remainder.
+/// Mirrored by `PDF_THUMBNAIL_JOB_RESERVED_BYTES` in
+/// `apps/desktop/src/components/timeline/pdfRenderer.ts`.
+pub const PDF_THUMBNAIL_JOB_RESERVED_BYTES: u64 = 16 * 1024 * 1024;
+/// The existing automatic PDF thumbnail source cap, mirrored from
+/// `PDF_AUTO_THUMBNAIL_MAX_BYTES` in
+/// `apps/desktop/src/components/timeline/filePreview.ts`.
+pub const PDF_AUTO_THUMBNAIL_MAX_BYTES: u64 = 8 * 1024 * 1024;
+/// Missing renewal before Core expires a view.
+pub const TIMELINE_DEMAND_VIEW_EXPIRY: Duration = Duration::from_secs(60);
+
+/// Bytes per canvas pixel of an RGBA backing store.
+pub const CANVAS_BYTES_PER_PIXEL: u64 = 4;
+
+/// Canvas pixels a PDF thumbnail job may allocate for a source of
+/// `source_bytes`, or `None` when the source is not loaded automatically (it
+/// exceeds `PDF_AUTO_THUMBNAIL_MAX_BYTES`; the slot settles to `Empty` with the
+/// capacity placeholder and an explicit open). The canvas backing store is
+/// capped to what the reservation leaves after the source.
+pub fn pdf_thumbnail_canvas_pixel_budget(source_bytes: u64) -> Option<u64> {
+    if source_bytes > PDF_AUTO_THUMBNAIL_MAX_BYTES {
+        return None;
+    }
+    Some((PDF_THUMBNAIL_JOB_RESERVED_BYTES - source_bytes) / CANVAS_BYTES_PER_PIXEL)
+}
+
+macro_rules! id_type {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(pub u64);
+    };
+}
+
+id_type!(
+    /// One renderer connection (a WebView load); a reload is a new connection.
+    ConnectionId
+);
+id_type!(
+    /// A pane of the renderer; it holds at most one live view per `TimelineKey`.
+    PaneId
+);
+id_type!(
+    /// A Core-issued view instance. Ids are never reused.
+    ViewId
+);
+id_type!(
+    /// The renderer's attachment ID for one continuous interval of demand.
+    AttachmentId
+);
+id_type!(
+    /// One started display task. Ids are never reused.
+    JobId
+);
+id_type!(
+    /// A viewer, player or save handle. Ids are never reused.
+    HandleId
+);
+id_type!(
+    /// One consumer on an interim (not yet migrated) demand path.
+    InterimId
+);
+
+/// Stable identity of one display slot: the row identity plus a slot name
+/// within the row, never a list offset.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SlotKey {
+    pub row: String,
+    pub slot: String,
+}
+
+impl SlotKey {
+    pub fn new(row: impl Into<String>, slot: impl Into<String>) -> Self {
+        Self {
+            row: row.into(),
+            slot: slot.into(),
+        }
+    }
+}
+
+/// The media source a slot displays: the event carrying the media and its
+/// source revision (an edit that replaces the media bumps the revision).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SourceVersion {
+    pub event_id: String,
+    pub revision: u64,
+}
+
+impl SourceVersion {
+    pub fn new(event_id: impl Into<String>, revision: u64) -> Self {
+        Self {
+            event_id: event_id.into(),
+            revision,
+        }
+    }
+}
+
+/// What the renderer displays the source as. Core picks the rendition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DisplayPurpose {
+    InlineMedia,
+    QuoteThumbnail,
+    Avatar,
+    LinkPreview,
+    ReceiptImage,
+    FilePreview,
+}
+
+/// An automatic display rendition. There is deliberately no `Original`
+/// variant: a cached original never becomes an inline image (Media source
+/// rule 1); originals belong to handles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Rendition {
+    Thumbnail,
+    BoundedPreview,
+}
+
+impl DisplayPurpose {
+    pub fn rendition(self) -> Rendition {
+        match self {
+            Self::QuoteThumbnail | Self::Avatar | Self::LinkPreview | Self::ReceiptImage => {
+                Rendition::Thumbnail
+            }
+            Self::InlineMedia | Self::FilePreview => Rendition::BoundedPreview,
+        }
+    }
+}
+
+/// Deduplication key of shared display work and of its cache entry: source
+/// version and rendition, within this account.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WorkKey {
+    pub source: SourceVersion,
+    pub rendition: Rendition,
+}
+
+/// One entry of a replacement set, in the renderer's viewport order.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DemandEntry {
+    pub slot: SlotKey,
+    pub attachment: AttachmentId,
+    pub source: SourceVersion,
+    pub purpose: DisplayPurpose,
+}
+
+impl DemandEntry {
+    fn work_key(&self) -> WorkKey {
+        WorkKey {
+            source: self.source.clone(),
+            rendition: self.purpose.rendition(),
+        }
+    }
+}
+
+/// Scope of a view: renderer connection, pane, exact timeline and the actor
+/// and timeline generations it was opened under.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewScope {
+    pub connection: ConnectionId,
+    pub pane: PaneId,
+    pub timeline: TimelineKey,
+    pub actor_generation: u64,
+    pub timeline_generation: u64,
+}
+
+/// Result of validating a source against Core's projection or quote ledger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceValidity {
+    Valid,
+    Redacted,
+    /// The source revision is no longer current (edited media).
+    Replaced,
+    Unauthorized,
+    /// The row or event is outside every projection and ledger.
+    Unknown,
+}
+
+/// Core's projection, as the ledger needs it. Production implements it over
+/// the timeline projection and the quote ledger; tests use fixed fakes.
+pub trait DemandSourceValidator {
+    /// Validate one replace-demand entry: the row must be in the projection
+    /// of `timeline` and display `source`.
+    fn validate_entry(&self, timeline: &TimelineKey, row: &str, source: &SourceVersion)
+    -> SourceValidity;
+    /// Validate an independent original acquisition (Core demand rule 2, the
+    /// exit-wins order).
+    fn validate_open(&self, source: &SourceVersion) -> SourceValidity;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DemandError {
+    /// `TIMELINE_DEMAND_VIEWS_MAX` live views on this connection.
+    ViewCapacity,
+    /// The pane already has a live view of this `TimelineKey`.
+    PaneViewExists,
+    /// The view was closed, expired or retired; its token never revives.
+    ViewRetired,
+    UnknownView,
+    /// The request names generations other than the view's.
+    StaleGeneration,
+    /// Older than the accepted revision.
+    StaleRevision,
+    /// Same revision as the accepted one with a different payload.
+    ConflictingRevision,
+    /// More than `TIMELINE_DEMAND_SET_ENTRIES_MAX` entries. Core installed
+    /// the empty set at this revision.
+    DemandSetTooLarge,
+    /// The account session was logged out.
+    SessionRetired,
+}
+
+/// Why an entry of an accepted set holds no grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryRefusal {
+    Invalid(SourceValidity),
+    DuplicateSlot,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplaceAck {
+    pub view: ViewId,
+    pub revision: u64,
+    /// An identical replay of the accepted revision.
+    pub replayed: bool,
+    pub refused: Vec<(SlotKey, EntryRefusal)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TaskOutcome {
+    /// The writer staged a rendition of `bytes` bytes whose content identity
+    /// is `digest`.
+    Published { bytes: u64, digest: u64 },
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Invalidation {
+    /// The media was replaced under the same event ID.
+    Edited,
+    Redacted,
+    AuthorizationLost,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandleKind {
+    Viewer,
+    Save,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenOutcome {
+    Handle {
+        handle: HandleId,
+        /// The handle took its own pin on the displayed preview entry.
+        preview_pinned: bool,
+    },
+    /// No handle was created.
+    Unavailable(SourceValidity),
+}
+
+/// Why a slot's work settled without a ready reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettledReason {
+    Failed,
+    /// Larger than `DISPLAY_PREVIEW_ENTRY_MAX_BYTES`: capacity placeholder and
+    /// an explicit open.
+    TooLarge,
+    /// The source was edited or redacted; demand must change.
+    Invalidated,
+}
+
+/// Instructions for the runtime, in the order the transitions produced them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DemandEffect {
+    StartTask { job: JobId, work: WorkKey },
+    /// Signal cancellation. The task stays counted as retiring until it
+    /// settles; nothing waits for it.
+    CancelTask { job: JobId },
+    ReadyPublished { work: WorkKey, from_cache: bool },
+    WithdrawReady { work: WorkKey },
+    WorkSettled { work: WorkKey, reason: SettledReason },
+    /// The settled job's output is dropped: discard its own staging files.
+    DiscardStaging { job: JobId },
+    ReclaimEntry { work: WorkKey },
+    GrantRevoked { view: ViewId, slot: SlotKey },
+    StartOriginal { handle: HandleId, source: SourceVersion },
+    ReleaseLateAcquisition { handle: HandleId },
+}
+
+/// Counts at a settled checkpoint, for the Observable invariants.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DemandCounts {
+    pub views: usize,
+    pub live_grants: usize,
+    pub interim_consumers: usize,
+    pub works: usize,
+    pub deferred_works: usize,
+    pub ready_works: usize,
+    pub active_tasks: usize,
+    pub retiring_tasks: usize,
+    pub pinned_bytes: u64,
+    pub handles: usize,
+    pub cache_entries: usize,
+    pub retired_cache_entries: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Consumer {
+    Grant(ViewId, u64),
+    Interim(InterimId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum WorkState {
+    Deferred,
+    Running(JobId),
+    Ready { bytes: u64 },
+    Settled(SettledReason),
+}
+
+#[derive(Debug)]
+struct Work {
+    consumers: BTreeSet<Consumer>,
+    state: WorkState,
+}
+
+#[derive(Debug)]
+struct Job {
+    work: WorkKey,
+    retiring: bool,
+    cancellable: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Grant {
+    id: u64,
+    attachment: AttachmentId,
+    work: WorkKey,
+}
+
+#[derive(Debug)]
+enum AcceptedPayload {
+    Entries(Vec<DemandEntry>),
+    /// An oversized set is kept as its length and digest, never as entries.
+    Oversized { len: usize, digest: u64 },
+}
+
+#[derive(Debug)]
+struct View {
+    scope: ViewScope,
+    accepted_revision: Option<u64>,
+    accepted: AcceptedPayload,
+    accepted_seq: u64,
+    last_renewal: Duration,
+    /// Granted slots, in the entry order of the accepted revision.
+    order: Vec<SlotKey>,
+    grants: BTreeMap<SlotKey, Grant>,
+}
+
+#[derive(Debug)]
+struct CacheEntry {
+    bytes: u64,
+    digest: u64,
+    retired: bool,
+    handle_pins: BTreeSet<HandleId>,
+}
+
+#[derive(Debug)]
+struct Handle {
+    kind: HandleKind,
+    source: SourceVersion,
+    preview: Option<WorkKey>,
+    acquired: bool,
+}
+
+/// Core's display demand state for one account session.
+#[derive(Debug, Default)]
+pub struct DisplayDemandLedger {
+    retired: bool,
+    next_view: u64,
+    next_job: u64,
+    next_handle: u64,
+    next_interim: u64,
+    next_grant: u64,
+    next_seq: u64,
+    views: BTreeMap<ViewId, View>,
+    interim: BTreeMap<InterimId, WorkKey>,
+    works: BTreeMap<WorkKey, Work>,
+    jobs: BTreeMap<JobId, Job>,
+    cache: BTreeMap<WorkKey, CacheEntry>,
+    handles: BTreeMap<HandleId, Handle>,
+    effects: Vec<DemandEffect>,
+}
+
+impl DisplayDemandLedger {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Drain the effects recorded since the last call.
+    pub fn take_effects(&mut self) -> Vec<DemandEffect> {
+        std::mem::take(&mut self.effects)
+    }
+
+    // ----- views -------------------------------------------------------
+
+    pub fn open_view(&mut self, scope: ViewScope, now: Duration) -> Result<ViewId, DemandError> {
+        if self.retired {
+            return Err(DemandError::SessionRetired);
+        }
+        let on_connection = self
+            .views
+            .values()
+            .filter(|view| view.scope.connection == scope.connection);
+        let mut live = 0;
+        for view in on_connection {
+            if view.scope.pane == scope.pane && view.scope.timeline == scope.timeline {
+                return Err(DemandError::PaneViewExists);
+            }
+            live += 1;
+        }
+        if live >= TIMELINE_DEMAND_VIEWS_MAX {
+            return Err(DemandError::ViewCapacity);
+        }
+        let id = ViewId(self.next_view);
+        self.next_view += 1;
+        self.views.insert(
+            id,
+            View {
+                scope,
+                accepted_revision: None,
+                accepted: AcceptedPayload::Entries(Vec::new()),
+                accepted_seq: 0,
+                last_renewal: now,
+                order: Vec::new(),
+                grants: BTreeMap::new(),
+            },
+        );
+        Ok(id)
+    }
+
+    fn live_view(&mut self, view: ViewId) -> Result<&mut View, DemandError> {
+        if self.retired {
+            return Err(DemandError::SessionRetired);
+        }
+        if view.0 >= self.next_view {
+            return Err(DemandError::UnknownView);
+        }
+        self.views.get_mut(&view).ok_or(DemandError::ViewRetired)
+    }
+
+    /// Renew a view without changing its set.
+    pub fn renew(&mut self, view: ViewId, now: Duration) -> Result<(), DemandError> {
+        self.live_view(view)?.last_renewal = now;
+        Ok(())
+    }
+
+    /// Close a view: its token is retired permanently and its grants are
+    /// released. A late or repeated close is a no-op and returns `false`; it
+    /// never touches a replacement view or a handle.
+    pub fn close_view(&mut self, view: ViewId) -> bool {
+        if !self.views.contains_key(&view) {
+            return false;
+        }
+        self.retire_view(view);
+        self.pump();
+        true
+    }
+
+    /// Expire every view whose renewal is missing for
+    /// `TIMELINE_DEMAND_VIEW_EXPIRY` (this also covers a lost close).
+    pub fn expire(&mut self, now: Duration) -> Vec<ViewId> {
+        let expired: Vec<ViewId> = self
+            .views
+            .iter()
+            .filter(|(_, view)| now.saturating_sub(view.last_renewal) >= TIMELINE_DEMAND_VIEW_EXPIRY)
+            .map(|(id, _)| *id)
+            .collect();
+        self.retire_views(&expired);
+        expired
+    }
+
+    /// Renderer reload, window destruction or terminal transport failure.
+    pub fn connection_lost(&mut self, connection: ConnectionId) -> Vec<ViewId> {
+        let lost: Vec<ViewId> = self
+            .views
+            .iter()
+            .filter(|(_, view)| view.scope.connection == connection)
+            .map(|(id, _)| *id)
+            .collect();
+        self.retire_views(&lost);
+        lost
+    }
+
+    /// A timeline's actor or timeline generation changed: retire its views
+    /// opened under any other generation.
+    pub fn generation_changed(
+        &mut self,
+        timeline: &TimelineKey,
+        actor_generation: u64,
+        timeline_generation: u64,
+    ) -> Vec<ViewId> {
+        let stale: Vec<ViewId> = self
+            .views
+            .iter()
+            .filter(|(_, view)| {
+                view.scope.timeline == *timeline
+                    && (view.scope.actor_generation != actor_generation
+                        || view.scope.timeline_generation != timeline_generation)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        self.retire_views(&stale);
+        stale
+    }
+
+    /// Logout or session change: retire every view, interim consumer and
+    /// handle. Started tasks keep retiring until they settle, fenced.
+    pub fn logout(&mut self) {
+        let views: Vec<ViewId> = self.views.keys().copied().collect();
+        for view in views {
+            self.retire_view(view);
+        }
+        let interim: Vec<InterimId> = self.interim.keys().copied().collect();
+        for id in interim {
+            self.release_interim_inner(id);
+        }
+        let handles: Vec<HandleId> = self.handles.keys().copied().collect();
+        for handle in handles {
+            self.close_handle(handle);
+        }
+        for entry in self.cache.values_mut() {
+            entry.retired = true;
+        }
+        self.reclaim_unpinned_retired();
+        self.retired = true;
+    }
+
+    fn retire_views(&mut self, views: &[ViewId]) {
+        for view in views {
+            self.retire_view(*view);
+        }
+        self.pump();
+    }
+
+    fn retire_view(&mut self, view: ViewId) {
+        if let Some(state) = self.views.remove(&view) {
+            for (_, grant) in state.grants {
+                self.release_consumer(&grant.work, Consumer::Grant(view, grant.id));
+            }
+        }
+    }
+
+    // ----- replace demand ----------------------------------------------
+
+    /// Install a complete demand set for `view` (Core demand rules 1, 3 to 5).
+    #[allow(clippy::too_many_arguments)]
+    pub fn replace_demand(
+        &mut self,
+        view: ViewId,
+        actor_generation: u64,
+        timeline_generation: u64,
+        revision: u64,
+        entries: Vec<DemandEntry>,
+        validator: &dyn DemandSourceValidator,
+        now: Duration,
+    ) -> Result<ReplaceAck, DemandError> {
+        let seq = self.next_seq;
+        let state = self.live_view(view)?;
+        if state.scope.actor_generation != actor_generation
+            || state.scope.timeline_generation != timeline_generation
+        {
+            return Err(DemandError::StaleGeneration);
+        }
+        state.last_renewal = now;
+        let timeline = state.scope.timeline.clone();
+        if let Some(accepted) = state.accepted_revision {
+            if revision < accepted {
+                return Err(DemandError::StaleRevision);
+            }
+            if revision == accepted {
+                return match &state.accepted {
+                    AcceptedPayload::Entries(accepted) if *accepted == entries => Ok(ReplaceAck {
+                        view,
+                        revision,
+                        replayed: true,
+                        refused: refusals(&timeline, &entries, validator),
+                    }),
+                    AcceptedPayload::Oversized { len, digest }
+                        if *len == entries.len() && *digest == digest_of(&entries) =>
+                    {
+                        Err(DemandError::DemandSetTooLarge)
+                    }
+                    _ => Err(DemandError::ConflictingRevision),
+                };
+            }
+        }
+        self.next_seq += 1;
+        if entries.len() > TIMELINE_DEMAND_SET_ENTRIES_MAX {
+            let payload = AcceptedPayload::Oversized {
+                len: entries.len(),
+                digest: digest_of(&entries),
+            };
+            self.install(view, revision, seq, payload, Vec::new());
+            self.pump();
+            return Err(DemandError::DemandSetTooLarge);
+        }
+        let refused = refusals(&timeline, &entries, validator);
+        let refused_slots: BTreeSet<&SlotKey> = refused
+            .iter()
+            .filter(|(_, refusal)| matches!(refusal, EntryRefusal::Invalid(_)))
+            .map(|(slot, _)| slot)
+            .collect();
+        let mut seen = BTreeSet::new();
+        let granted: Vec<DemandEntry> = entries
+            .iter()
+            .filter(|entry| !refused_slots.contains(&entry.slot) && seen.insert(entry.slot.clone()))
+            .cloned()
+            .collect();
+        self.install(view, revision, seq, AcceptedPayload::Entries(entries), granted);
+        self.pump();
+        Ok(ReplaceAck {
+            view,
+            revision,
+            replayed: false,
+            refused,
+        })
+    }
+
+    /// Apply additions and removals of one accepted set in a single step.
+    fn install(
+        &mut self,
+        view: ViewId,
+        revision: u64,
+        seq: u64,
+        payload: AcceptedPayload,
+        granted: Vec<DemandEntry>,
+    ) {
+        let Some(state) = self.views.get_mut(&view) else {
+            return;
+        };
+        state.accepted_revision = Some(revision);
+        state.accepted = payload;
+        state.accepted_seq = seq;
+        let mut old = std::mem::take(&mut state.grants);
+        let mut new_grants = BTreeMap::new();
+        let mut order = Vec::with_capacity(granted.len());
+        let mut added = Vec::new();
+        for entry in granted {
+            let work = entry.work_key();
+            let kept = old.remove(&entry.slot).filter(|grant| {
+                grant.attachment == entry.attachment && grant.work == work
+            });
+            let grant = match kept {
+                Some(grant) => grant,
+                None => {
+                    let id = self.next_grant;
+                    self.next_grant += 1;
+                    added.push((work.clone(), Consumer::Grant(view, id)));
+                    Grant {
+                        id,
+                        attachment: entry.attachment,
+                        work,
+                    }
+                }
+            };
+            order.push(entry.slot.clone());
+            new_grants.insert(entry.slot, grant);
+        }
+        state.grants = new_grants;
+        state.order = order;
+        // Removals first, so a slot re-added under a new attachment never
+        // revives the departing grant's job.
+        for (_, grant) in std::mem::take(&mut old) {
+            self.release_consumer(&grant.work, Consumer::Grant(view, grant.id));
+        }
+        for (work, consumer) in added {
+            self.add_consumer(work, consumer);
+        }
+    }
+
+    // ----- interim paths -----------------------------------------------
+
+    /// A consumer on an interim path (`DownloadMedia` for an inline slot,
+    /// `RequestReplyQuoteThumbnail`, the avatar bridge, a link-preview image).
+    /// It shares the task and byte accounting with replace demand.
+    pub fn request_interim(
+        &mut self,
+        source: SourceVersion,
+        purpose: DisplayPurpose,
+    ) -> Result<InterimId, DemandError> {
+        if self.retired {
+            return Err(DemandError::SessionRetired);
+        }
+        let id = InterimId(self.next_interim);
+        self.next_interim += 1;
+        let work = WorkKey {
+            source,
+            rendition: purpose.rendition(),
+        };
+        self.interim.insert(id, work.clone());
+        self.add_consumer(work, Consumer::Interim(id));
+        self.pump();
+        Ok(id)
+    }
+
+    /// Release an interim consumer; its deferred entry goes with it.
+    pub fn release_interim(&mut self, id: InterimId) -> bool {
+        let released = self.release_interim_inner(id);
+        self.pump();
+        released
+    }
+
+    fn release_interim_inner(&mut self, id: InterimId) -> bool {
+        match self.interim.remove(&id) {
+            Some(work) => {
+                self.release_consumer(&work, Consumer::Interim(id));
+                true
+            }
+            None => false,
+        }
+    }
+
+    // ----- shared work -------------------------------------------------
+
+    fn add_consumer(&mut self, work: WorkKey, consumer: Consumer) {
+        self.works
+            .entry(work)
+            .or_insert_with(|| Work {
+                consumers: BTreeSet::new(),
+                state: WorkState::Deferred,
+            })
+            .consumers
+            .insert(consumer);
+    }
+
+    /// Core release (Core demand rule 4): drop one consumer; with the last
+    /// one gone withdraw the ready reference, drop deferred work and signal
+    /// cancellation without waiting.
+    fn release_consumer(&mut self, work: &WorkKey, consumer: Consumer) {
+        let Some(state) = self.works.get_mut(work) else {
+            return;
+        };
+        state.consumers.remove(&consumer);
+        if !state.consumers.is_empty() {
+            return;
+        }
+        let state = self.works.remove(work).map(|work| work.state);
+        match state {
+            Some(WorkState::Running(job)) => self.retire_job(job),
+            Some(WorkState::Ready { .. }) => {
+                self.effects.push(DemandEffect::WithdrawReady { work: work.clone() });
+                self.reclaim_unpinned_retired();
+            }
+            _ => {}
+        }
+    }
+
+    fn retire_job(&mut self, job: JobId) {
+        if let Some(state) = self.jobs.get_mut(&job)
+            && !state.retiring
+        {
+            state.retiring = true;
+            if state.cancellable {
+                self.effects.push(DemandEffect::CancelTask { job });
+            }
+        }
+    }
+
+    /// The executor reports that `job` entered a phase that cannot be
+    /// cancelled (for example a disk publication). It still retires, holding
+    /// its reservation until it settles.
+    pub fn set_job_cancellable(&mut self, job: JobId, cancellable: bool) {
+        if let Some(state) = self.jobs.get_mut(&job) {
+            state.cancellable = cancellable;
+        }
+    }
+
+    /// A task settled. Its output is applied only if a live consumer still
+    /// names this job; otherwise it is dropped and its staging discarded.
+    pub fn complete_task(&mut self, job: JobId, outcome: TaskOutcome) -> bool {
+        let Some(state) = self.jobs.remove(&job) else {
+            return false;
+        };
+        let live = !state.retiring
+            && self
+                .works
+                .get(&state.work)
+                .is_some_and(|work| work.state == WorkState::Running(job));
+        if !live {
+            if matches!(outcome, TaskOutcome::Published { .. }) {
+                self.effects.push(DemandEffect::DiscardStaging { job });
+            }
+            self.pump();
+            return false;
+        }
+        let work_key = state.work;
+        let next = match outcome {
+            TaskOutcome::Published { bytes, .. } if bytes > DISPLAY_PREVIEW_ENTRY_MAX_BYTES => {
+                self.effects.push(DemandEffect::DiscardStaging { job });
+                WorkState::Settled(SettledReason::TooLarge)
+            }
+            TaskOutcome::Published { bytes, digest } => {
+                match self.cache.get(&work_key) {
+                    // Entries are immutable: a concurrent publication of the
+                    // same version keeps the first entry.
+                    Some(entry) if !entry.retired => {
+                        self.effects.push(DemandEffect::DiscardStaging { job });
+                        WorkState::Ready { bytes: entry.bytes }
+                    }
+                    _ => {
+                        self.cache.insert(
+                            work_key.clone(),
+                            CacheEntry {
+                                bytes,
+                                digest,
+                                retired: false,
+                                handle_pins: BTreeSet::new(),
+                            },
+                        );
+                        WorkState::Ready { bytes }
+                    }
+                }
+            }
+            TaskOutcome::Failed | TaskOutcome::Cancelled => WorkState::Settled(SettledReason::Failed),
+        };
+        match &next {
+            WorkState::Ready { .. } => self.effects.push(DemandEffect::ReadyPublished {
+                work: work_key.clone(),
+                from_cache: false,
+            }),
+            WorkState::Settled(reason) => self.effects.push(DemandEffect::WorkSettled {
+                work: work_key.clone(),
+                reason: *reason,
+            }),
+            _ => {}
+        }
+        if let Some(work) = self.works.get_mut(&work_key) {
+            work.state = next;
+        }
+        self.pump();
+        true
+    }
+
+    fn active_tasks(&self) -> usize {
+        self.jobs.values().filter(|job| !job.retiring).count()
+    }
+
+    fn pinned_bytes(&self) -> u64 {
+        let ready: u64 = self
+            .works
+            .values()
+            .map(|work| match work.state {
+                WorkState::Ready { bytes } => bytes,
+                _ => 0,
+            })
+            .sum();
+        ready + self.jobs.len() as u64 * DISPLAY_PREVIEW_ENTRY_MAX_BYTES
+    }
+
+    /// Deferred work in the account-wide order (Bounds item 3): views by
+    /// descending acceptance of their latest revision (ties by view id), one
+    /// entry per view per pass, entry order within a view; interim consumers
+    /// form one further queue in request order, after the views in each pass.
+    fn deferred_order(&self) -> Vec<WorkKey> {
+        let mut views: Vec<(&ViewId, &View)> = self.views.iter().collect();
+        views.sort_by(|(a_id, a), (b_id, b)| b.accepted_seq.cmp(&a.accepted_seq).then(a_id.cmp(b_id)));
+        let is_deferred = |work: &WorkKey| {
+            self.works
+                .get(work)
+                .is_some_and(|work| work.state == WorkState::Deferred)
+        };
+        let mut queues: Vec<Vec<WorkKey>> = views
+            .iter()
+            .map(|(_, view)| {
+                view.order
+                    .iter()
+                    .filter_map(|slot| view.grants.get(slot).map(|grant| grant.work.clone()))
+                    .filter(is_deferred)
+                    .collect()
+            })
+            .collect();
+        queues.push(
+            self.interim
+                .values()
+                .filter(|work| is_deferred(work))
+                .cloned()
+                .collect(),
+        );
+        let mut order = Vec::new();
+        let mut seen = BTreeSet::new();
+        let longest = queues.iter().map(Vec::len).max().unwrap_or(0);
+        for pass in 0..longest {
+            for queue in &mut queues {
+                if let Some(work) = queue.get(pass)
+                    && seen.insert(work.clone())
+                {
+                    order.push(work.clone());
+                }
+            }
+        }
+        order
+    }
+
+    /// Start deferred work while a task place or pinned-byte headroom allows.
+    fn pump(&mut self) {
+        for work in self.deferred_order() {
+            let hit = self
+                .cache
+                .get(&work)
+                .filter(|entry| !entry.retired)
+                .map(|entry| entry.bytes);
+            if let Some(bytes) = hit {
+                if self.pinned_bytes() + bytes <= DISPLAY_PINNED_BYTES_MAX {
+                    if let Some(state) = self.works.get_mut(&work) {
+                        state.state = WorkState::Ready { bytes };
+                    }
+                    self.effects.push(DemandEffect::ReadyPublished { work, from_cache: true });
+                }
+                continue;
+            }
+            if self.active_tasks() >= DISPLAY_TASKS_ACTIVE_MAX
+                || self.jobs.len() >= DISPLAY_TASKS_UNSETTLED_MAX
+                || self.pinned_bytes() + DISPLAY_PREVIEW_ENTRY_MAX_BYTES > DISPLAY_PINNED_BYTES_MAX
+            {
+                continue;
+            }
+            let job = JobId(self.next_job);
+            self.next_job += 1;
+            self.jobs.insert(
+                job,
+                Job {
+                    work: work.clone(),
+                    retiring: false,
+                    cancellable: true,
+                },
+            );
+            if let Some(state) = self.works.get_mut(&work) {
+                state.state = WorkState::Running(job);
+            }
+            self.effects.push(DemandEffect::StartTask { job, work });
+        }
+    }
+
+    // ----- handles -----------------------------------------------------
+
+    /// An open from a row (Core demand rule 2), processed in channel order
+    /// with the view's replacements.
+    pub fn open_from_row(
+        &mut self,
+        view: ViewId,
+        slot: &SlotKey,
+        attachment: AttachmentId,
+        source: &SourceVersion,
+        validator: &dyn DemandSourceValidator,
+    ) -> OpenOutcome {
+        if self.retired {
+            return OpenOutcome::Unavailable(SourceValidity::Unauthorized);
+        }
+        let live_work = self
+            .views
+            .get(&view)
+            .and_then(|view| view.grants.get(slot))
+            .filter(|grant| grant.attachment == attachment && grant.work.source == *source)
+            .map(|grant| grant.work.clone());
+        let live_grant = live_work.is_some();
+        let preview = live_work.filter(|work| {
+            self.works
+                .get(work)
+                .is_some_and(|state| matches!(state.state, WorkState::Ready { .. }))
+                && self.cache.get(work).is_some_and(|entry| !entry.retired)
+        });
+        if !live_grant {
+            let validity = validator.validate_open(source);
+            if validity != SourceValidity::Valid {
+                return OpenOutcome::Unavailable(validity);
+            }
+        }
+        let handle = self.new_handle(HandleKind::Viewer, source.clone(), preview.clone());
+        OpenOutcome::Handle {
+            handle,
+            preview_pinned: preview.is_some(),
+        }
+    }
+
+    /// An explicit open that is not from a row (gallery, composer quote).
+    pub fn open_explicit(
+        &mut self,
+        kind: HandleKind,
+        source: &SourceVersion,
+        validator: &dyn DemandSourceValidator,
+    ) -> OpenOutcome {
+        if self.retired {
+            return OpenOutcome::Unavailable(SourceValidity::Unauthorized);
+        }
+        let validity = validator.validate_open(source);
+        if validity != SourceValidity::Valid {
+            return OpenOutcome::Unavailable(validity);
+        }
+        let handle = self.new_handle(kind, source.clone(), None);
+        OpenOutcome::Handle {
+            handle,
+            preview_pinned: false,
+        }
+    }
+
+    /// Accept a save from an open handle: the save is its own consumer with
+    /// its own pin on the bytes the handle reads, and outlives the handle.
+    pub fn accept_save(&mut self, from: HandleId) -> Option<HandleId> {
+        let (source, preview) = {
+            let handle = self.handles.get(&from)?;
+            (handle.source.clone(), handle.preview.clone())
+        };
+        Some(self.new_handle(HandleKind::Save, source, preview))
+    }
+
+    fn new_handle(
+        &mut self,
+        kind: HandleKind,
+        source: SourceVersion,
+        preview: Option<WorkKey>,
+    ) -> HandleId {
+        let id = HandleId(self.next_handle);
+        self.next_handle += 1;
+        if let Some(work) = &preview
+            && let Some(entry) = self.cache.get_mut(work)
+        {
+            entry.handle_pins.insert(id);
+        }
+        self.effects.push(DemandEffect::StartOriginal {
+            handle: id,
+            source: source.clone(),
+        });
+        self.handles.insert(
+            id,
+            Handle {
+                kind,
+                source,
+                preview,
+                acquired: false,
+            },
+        );
+        id
+    }
+
+    /// The original acquisition for `handle` settled. A late acquisition for
+    /// a closed handle is released on arrival.
+    pub fn original_settled(&mut self, handle: HandleId) -> bool {
+        match self.handles.get_mut(&handle) {
+            Some(state) => {
+                state.acquired = true;
+                true
+            }
+            None => {
+                self.effects.push(DemandEffect::ReleaseLateAcquisition { handle });
+                false
+            }
+        }
+    }
+
+    pub fn handle_kind(&self, handle: HandleId) -> Option<HandleKind> {
+        self.handles.get(&handle).map(|state| state.kind)
+    }
+
+    pub fn handle_acquired(&self, handle: HandleId) -> bool {
+        self.handles.get(&handle).is_some_and(|state| state.acquired)
+    }
+
+    /// Content identity of the preview bytes a handle reads, if it pins one.
+    pub fn handle_preview_digest(&self, handle: HandleId) -> Option<u64> {
+        let work = self.handles.get(&handle)?.preview.as_ref()?;
+        self.cache.get(work).map(|entry| entry.digest)
+    }
+
+    /// Close a handle (selection change, close, completion, failure or
+    /// cancellation). A repeated close returns `false`.
+    pub fn close_handle(&mut self, handle: HandleId) -> bool {
+        let Some(state) = self.handles.remove(&handle) else {
+            return false;
+        };
+        if let Some(work) = state.preview
+            && let Some(entry) = self.cache.get_mut(&work)
+        {
+            entry.handle_pins.remove(&handle);
+        }
+        self.reclaim_unpinned_retired();
+        true
+    }
+
+    // ----- sources and cache -------------------------------------------
+
+    /// The media of `event_id` was edited, redacted or lost authorization.
+    /// Every version's ready reference is withdrawn, running work is retired
+    /// (fenced), and entries are retired: new readers miss, already
+    /// authorized handles keep reading until their last hold goes. Redaction
+    /// and loss of authorization also revoke the grants.
+    pub fn invalidate_source(&mut self, event_id: &str, reason: Invalidation) {
+        for entry in self
+            .cache
+            .iter_mut()
+            .filter(|(work, _)| work.source.event_id == event_id)
+            .map(|(_, entry)| entry)
+        {
+            entry.retired = true;
+        }
+        let affected: Vec<WorkKey> = self
+            .works
+            .keys()
+            .filter(|work| work.source.event_id == event_id)
+            .cloned()
+            .collect();
+        for work in &affected {
+            let previous = self.works.get_mut(work).map(|state| {
+                std::mem::replace(&mut state.state, WorkState::Settled(SettledReason::Invalidated))
+            });
+            match previous {
+                Some(WorkState::Running(job)) => self.retire_job(job),
+                Some(WorkState::Ready { .. }) => {
+                    self.effects.push(DemandEffect::WithdrawReady { work: work.clone() })
+                }
+                _ => {}
+            }
+            self.effects.push(DemandEffect::WorkSettled {
+                work: work.clone(),
+                reason: SettledReason::Invalidated,
+            });
+        }
+        if reason != Invalidation::Edited {
+            let revoked: Vec<(ViewId, SlotKey)> = self
+                .views
+                .iter()
+                .flat_map(|(id, view)| {
+                    view.grants
+                        .iter()
+                        .filter(|(_, grant)| grant.work.source.event_id == event_id)
+                        .map(move |(slot, _)| (*id, slot.clone()))
+                })
+                .collect();
+            for (view, slot) in revoked {
+                if let Some(state) = self.views.get_mut(&view)
+                    && let Some(grant) = state.grants.remove(&slot)
+                {
+                    state.order.retain(|key| *key != slot);
+                    self.release_consumer(&grant.work, Consumer::Grant(view, grant.id));
+                    self.effects.push(DemandEffect::GrantRevoked { view, slot });
+                }
+            }
+        }
+        self.reclaim_unpinned_retired();
+        self.pump();
+    }
+
+    fn entry_pinned(&self, work: &WorkKey, entry: &CacheEntry) -> bool {
+        !entry.handle_pins.is_empty()
+            || self
+                .works
+                .get(work)
+                .is_some_and(|state| matches!(state.state, WorkState::Ready { .. }))
+    }
+
+    fn reclaim_unpinned_retired(&mut self) {
+        let reclaim: Vec<WorkKey> = self
+            .cache
+            .iter()
+            .filter(|(work, entry)| entry.retired && !self.entry_pinned(work, entry))
+            .map(|(work, _)| work.clone())
+            .collect();
+        for work in reclaim {
+            self.cache.remove(&work);
+            self.effects.push(DemandEffect::ReclaimEntry { work });
+        }
+    }
+
+    /// Eviction under cache pressure: reclaim every entry no live grant or
+    /// handle pins. Returns the reclaimed keys.
+    pub fn evict_unpinned(&mut self) -> Vec<WorkKey> {
+        let reclaim: Vec<WorkKey> = self
+            .cache
+            .iter()
+            .filter(|(work, entry)| !self.entry_pinned(work, entry))
+            .map(|(work, _)| work.clone())
+            .collect();
+        for work in &reclaim {
+            self.cache.remove(work);
+            self.effects.push(DemandEffect::ReclaimEntry { work: work.clone() });
+        }
+        reclaim
+    }
+
+    /// Content identity of the entry a new reader of `work` would get, or
+    /// `None` on a miss (absent or retired).
+    pub fn cache_digest(&self, work: &WorkKey) -> Option<u64> {
+        self.cache
+            .get(work)
+            .filter(|entry| !entry.retired)
+            .map(|entry| entry.digest)
+    }
+
+    // ----- inspection --------------------------------------------------
+
+    pub fn counts(&self) -> DemandCounts {
+        let active = self.active_tasks();
+        DemandCounts {
+            views: self.views.len(),
+            live_grants: self.views.values().map(|view| view.grants.len()).sum(),
+            interim_consumers: self.interim.len(),
+            works: self.works.len(),
+            deferred_works: self
+                .works
+                .values()
+                .filter(|work| work.state == WorkState::Deferred)
+                .count(),
+            ready_works: self
+                .works
+                .values()
+                .filter(|work| matches!(work.state, WorkState::Ready { .. }))
+                .count(),
+            active_tasks: active,
+            retiring_tasks: self.jobs.len() - active,
+            pinned_bytes: self.pinned_bytes(),
+            handles: self.handles.len(),
+            cache_entries: self.cache.len(),
+            retired_cache_entries: self.cache.values().filter(|entry| entry.retired).count(),
+        }
+    }
+
+    /// Consumers sharing `work` (grants and interim consumers).
+    pub fn consumers_of(&self, work: &WorkKey) -> usize {
+        self.works.get(work).map_or(0, |work| work.consumers.len())
+    }
+
+    /// The job running `work`, if any.
+    pub fn job_of(&self, work: &WorkKey) -> Option<JobId> {
+        match self.works.get(work)?.state {
+            WorkState::Running(job) => Some(job),
+            _ => None,
+        }
+    }
+
+    pub fn is_ready(&self, work: &WorkKey) -> bool {
+        self.works
+            .get(work)
+            .is_some_and(|work| matches!(work.state, WorkState::Ready { .. }))
+    }
+
+    pub fn is_deferred(&self, work: &WorkKey) -> bool {
+        self.works
+            .get(work)
+            .is_some_and(|work| work.state == WorkState::Deferred)
+    }
+
+    /// Granted slots of a live view with their attachment IDs, in entry order.
+    pub fn granted(&self, view: ViewId) -> Vec<(SlotKey, AttachmentId)> {
+        self.views.get(&view).map_or_else(Vec::new, |view| {
+            view.order
+                .iter()
+                .filter_map(|slot| view.grants.get(slot).map(|grant| (slot.clone(), grant.attachment)))
+                .collect()
+        })
+    }
+
+    pub fn view_live(&self, view: ViewId) -> bool {
+        self.views.contains_key(&view)
+    }
+}
+
+fn refusals(
+    timeline: &TimelineKey,
+    entries: &[DemandEntry],
+    validator: &dyn DemandSourceValidator,
+) -> Vec<(SlotKey, EntryRefusal)> {
+    let mut seen = BTreeSet::new();
+    let mut refused = Vec::new();
+    for entry in entries {
+        if !seen.insert(&entry.slot) {
+            refused.push((entry.slot.clone(), EntryRefusal::DuplicateSlot));
+            continue;
+        }
+        let validity = validator.validate_entry(timeline, &entry.slot.row, &entry.source);
+        if validity != SourceValidity::Valid {
+            refused.push((entry.slot.clone(), EntryRefusal::Invalid(validity)));
+        }
+    }
+    refused
+}
+
+fn digest_of(entries: &[DemandEntry]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    entries.hash(&mut hasher);
+    hasher.finish()
+}
