@@ -3927,7 +3927,7 @@ never counts as a consumer.
 | Reply-quote thumbnail (Core download state keyed by the quoted event) | One consumer per demanded quoting slot, plus the composer while its reply quote is staged | The quoting slot enters `Pending`, or the composer stages the quote | Each consumer releases independently; Core keeps the shared download while any grant remains and withdraws it when the last grant goes. A resident, mounted-but-not-visible or unmounted quoting row is not a consumer and issues no request. |
 | Inline file preview (text read, PDF surface, PDF thumbnail job) | The demanded media slot: in `Pending` as the in-flight fetch for the current attachment ID; in `Attached` as the attached text or PDF surface | Text read started while the slot is in `Pending`, once the text-read limits in Bounds admit it (on entry if a place is free, otherwise later while still `Pending`; never after the slot leaves `Pending`); PDF thumbnail job enqueued on entering `Pending` in the serial `pdfThumbnailQueue`, and started only after it reserves its PDF job bytes (Bounds); the result becomes the attached source only on the `Pending → Attached` edge | Every edge out of `Pending` other than to `Attached`, and every edge out of `Attached`, aborts the read and drops the attachment; the aborted read stays counted under Bounds until it settles, and its late result is discarded as stale (renderer rule 4). A queued PDF job is removed from the queue at the exit edge (not left to be skipped later); a running one is marked cancelled and releases its document, worker, canvas and byte reservation when it settles. |
 | Avatar, link-preview image, receipt image in a row | The visible media slot of that row | As for any slot | As for any slot; a shared image loses only the departing consumer. |
-| Original (and optional display preview) for viewer, player, gallery or save | The viewer or explicit consumer's own Core handle | By an explicit open (Core demand rule 2); a row open never starts one for a version already invalidated; while it is pending the viewer shows its own placeholder | Released on selection change, close, completion, failure or cancellation; a late acquisition is released on arrival. An accepted save is its own consumer and may outlive the viewer. |
+| Original (and optional display preview) for viewer, player, gallery or save | The viewer or explicit consumer's own Core handle | By an explicit open (Core demand rule 2); no open, from a row or explicit, starts one for a version already invalidated; while it is pending the viewer shows its own placeholder | Released on selection change, close, completion, failure or cancellation; a late acquisition is released on arrival. An accepted save is its own consumer and may outlive the viewer. |
 
 Ownership transfers only from a row slot to a viewer or explicit consumer, and
 only by the explicit consumer acquiring its own handle; the row's grant is never
@@ -4044,7 +4044,9 @@ Core demand contract:
      replacement arrives, but that grant no longer vouches for its version: an
      open naming an invalidated version is always validated afresh and is
      refused as `Replaced` even when the projection has not caught up, so no
-     handle and no original acquisition start for the old version.
+     handle and no original acquisition start for the old version. An
+     explicit open (gallery, quote, save) of an invalidated version is
+     refused the same way.
    - Core reports `unavailable` to the opener, and creates no handle, when
      that validation fails: redacted or replaced source, loss of
      authorization, logout, or an event outside every projection and ledger.
@@ -4122,8 +4124,8 @@ Media source and cache invalidation:
    serialized against invalidation. A stale writer may discard only its own
    staging files. Invalidation withdraws `Ready` references and retires the
    version's cache entries in the same serialized step, so a later demand or
-   cache lookup for that version misses, and a row open naming it is refused
-   (Core demand rule 2) rather than starting a new original acquisition.
+   cache lookup for that version misses, and a row or explicit open naming it
+   is refused (Core demand rule 2) rather than starting a new original acquisition.
    Handles opened before the invalidation, and the saves they accepted, keep
    reading the bytes they already hold; the retired entry is reclaimed after
    its last hold. A version the ledger knows when its source

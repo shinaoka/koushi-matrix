@@ -1272,12 +1272,8 @@ impl DisplayDemandLedger {
         // validated, and is refused even when the projection still lags.
         // Holders that opened before the invalidation keep reading; a new
         // acquisition of the old version never starts.
-        if self.invalidated.contains(source) {
-            let validity = match validator.validate_open(source) {
-                SourceValidity::Valid => SourceValidity::Replaced,
-                other => other,
-            };
-            return OpenOutcome::Unavailable(validity);
+        if let Some(refused) = self.refuse_invalidated_open(source, validator) {
+            return refused;
         }
         if !live_grant {
             let validity = validator.validate_open(source);
@@ -1302,6 +1298,11 @@ impl DisplayDemandLedger {
         if self.retired {
             return OpenOutcome::Unavailable(SourceValidity::Unauthorized);
         }
+        // Same fence as the row path: a stale projection that still calls an
+        // invalidated version `Valid` never starts a new acquisition of it.
+        if let Some(refused) = self.refuse_invalidated_open(source, validator) {
+            return refused;
+        }
         let validity = validator.validate_open(source);
         if validity != SourceValidity::Valid {
             return OpenOutcome::Unavailable(validity);
@@ -1311,6 +1312,26 @@ impl DisplayDemandLedger {
             handle,
             preview_pinned: false,
         }
+    }
+
+    /// A fresh open (row or explicit) of a version an invalidation already
+    /// named is refused: validated afresh, and `Replaced` even when the
+    /// projection still lags and answers `Valid`. No handle is created and no
+    /// original acquisition starts; handles opened before the invalidation,
+    /// and the saves they accept, keep reading.
+    fn refuse_invalidated_open(
+        &self,
+        source: &SourceVersion,
+        validator: &dyn DemandSourceValidator,
+    ) -> Option<OpenOutcome> {
+        if !self.invalidated.contains(source) {
+            return None;
+        }
+        let validity = match validator.validate_open(source) {
+            SourceValidity::Valid => SourceValidity::Replaced,
+            other => other,
+        };
+        Some(OpenOutcome::Unavailable(validity))
     }
 
     /// Accept a save from an open handle: the save is its own consumer with

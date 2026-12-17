@@ -2290,3 +2290,51 @@ fn a_row_open_between_an_edit_and_its_replacement_never_starts_the_old_original(
     assert!(h.ledger.original_settled(handle, &v2.source));
     assert!(h.ledger.close_handle(handle));
 }
+
+/// #2553 audit round 4, non-row paths: an explicit open (gallery, quote,
+/// save) of a version already invalidated is refused as `Replaced` even when
+/// the projection still lags and calls it `Valid`. No handle and no
+/// `StartOriginal` start for it; a handle opened before the edit keeps
+/// reading, and the save it accepts does too.
+#[test]
+fn an_explicit_open_of_an_invalidated_version_never_starts_the_old_original() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let v1 = inline("$img", 1);
+    h.replace(view, vec![v1.clone()]).unwrap();
+    h.settle();
+    let (existing, _) = handle_of(h.ledger.open_explicit(
+        HandleKind::Viewer,
+        &v1.source,
+        &h.projection,
+    ));
+    assert!(h.ledger.original_settled(existing, &v1.source));
+    h.ledger
+        .invalidate_source(&v1.source.event_id, Invalidation::Edited);
+    h.ledger.take_effects();
+    let handles_before = h.counts().handles;
+    let starts_original = |effects: &[DemandEffect], source: &SourceVersion| {
+        effects.iter().any(
+            |effect| matches!(effect, DemandEffect::StartOriginal { source: s, .. } if s == source),
+        )
+    };
+
+    // The projection has not caught up: it still answers `Valid` for v1.
+    for kind in [HandleKind::Viewer, HandleKind::Save] {
+        assert_eq!(
+            h.ledger.open_explicit(kind, &v1.source, &h.projection),
+            OpenOutcome::Unavailable(SourceValidity::Replaced)
+        );
+        assert!(!starts_original(&h.ledger.take_effects(), &v1.source));
+    }
+    assert_eq!(h.counts().handles, handles_before, "no new handle");
+
+    // The handle opened before the edit keeps reading, and its save too.
+    assert!(h.ledger.handle_acquired(existing));
+    let save = h.ledger.accept_save(existing).expect("handle is open");
+    h.ledger.take_effects();
+    assert!(h.ledger.original_settled(save, &v1.source));
+    assert!(h.ledger.close_handle(existing));
+    assert!(h.ledger.handle_acquired(save));
+    assert!(h.ledger.close_handle(save));
+}
