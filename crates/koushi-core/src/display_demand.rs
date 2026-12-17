@@ -223,8 +223,12 @@ pub enum SourceValidity {
 pub trait DemandSourceValidator {
     /// Validate one replace-demand entry: the row must be in the projection
     /// of `timeline` and display `source`.
-    fn validate_entry(&self, timeline: &TimelineKey, row: &str, source: &SourceVersion)
-    -> SourceValidity;
+    fn validate_entry(
+        &self,
+        timeline: &TimelineKey,
+        row: &str,
+        source: &SourceVersion,
+    ) -> SourceValidity;
     /// Validate an independent original acquisition (Core demand rule 2, the
     /// exit-wins order).
     fn validate_open(&self, source: &SourceVersion) -> SourceValidity;
@@ -272,7 +276,10 @@ pub struct ReplaceAck {
 pub enum TaskOutcome {
     /// The writer staged a rendition of `bytes` bytes whose content identity
     /// is `digest`.
-    Published { bytes: u64, digest: u64 },
+    Published {
+        bytes: u64,
+        digest: u64,
+    },
     Failed,
     Cancelled,
 }
@@ -316,19 +323,44 @@ pub enum SettledReason {
 /// Instructions for the runtime, in the order the transitions produced them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DemandEffect {
-    StartTask { job: JobId, work: WorkKey },
+    StartTask {
+        job: JobId,
+        work: WorkKey,
+    },
     /// Signal cancellation. The task stays counted as retiring until it
     /// settles; nothing waits for it.
-    CancelTask { job: JobId },
-    ReadyPublished { work: WorkKey, from_cache: bool },
-    WithdrawReady { work: WorkKey },
-    WorkSettled { work: WorkKey, reason: SettledReason },
+    CancelTask {
+        job: JobId,
+    },
+    ReadyPublished {
+        work: WorkKey,
+        from_cache: bool,
+    },
+    WithdrawReady {
+        work: WorkKey,
+    },
+    WorkSettled {
+        work: WorkKey,
+        reason: SettledReason,
+    },
     /// The settled job's output is dropped: discard its own staging files.
-    DiscardStaging { job: JobId },
-    ReclaimEntry { work: WorkKey },
-    GrantRevoked { view: ViewId, slot: SlotKey },
-    StartOriginal { handle: HandleId, source: SourceVersion },
-    ReleaseLateAcquisition { handle: HandleId },
+    DiscardStaging {
+        job: JobId,
+    },
+    ReclaimEntry {
+        work: WorkKey,
+    },
+    GrantRevoked {
+        view: ViewId,
+        slot: SlotKey,
+    },
+    StartOriginal {
+        handle: HandleId,
+        source: SourceVersion,
+    },
+    ReleaseLateAcquisition {
+        handle: HandleId,
+    },
 }
 
 /// Counts at a settled checkpoint, for the Observable invariants.
@@ -362,6 +394,13 @@ enum WorkState {
     Settled(SettledReason),
 }
 
+/// A queue of the account-wide order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Queue {
+    View(ViewId),
+    Interim,
+}
+
 #[derive(Debug)]
 struct Work {
     consumers: BTreeSet<Consumer>,
@@ -386,7 +425,10 @@ struct Grant {
 enum AcceptedPayload {
     Entries(Vec<DemandEntry>),
     /// An oversized set is kept as its length and digest, never as entries.
-    Oversized { len: usize, digest: u64 },
+    Oversized {
+        len: usize,
+        digest: u64,
+    },
 }
 
 #[derive(Debug)]
@@ -427,6 +469,7 @@ pub struct DisplayDemandLedger {
     next_interim: u64,
     next_grant: u64,
     next_seq: u64,
+    last_served: Option<Queue>,
     views: BTreeMap<ViewId, View>,
     interim: BTreeMap<InterimId, WorkKey>,
     works: BTreeMap<WorkKey, Work>,
@@ -517,7 +560,9 @@ impl DisplayDemandLedger {
         let expired: Vec<ViewId> = self
             .views
             .iter()
-            .filter(|(_, view)| now.saturating_sub(view.last_renewal) >= TIMELINE_DEMAND_VIEW_EXPIRY)
+            .filter(|(_, view)| {
+                now.saturating_sub(view.last_renewal) >= TIMELINE_DEMAND_VIEW_EXPIRY
+            })
             .map(|(id, _)| *id)
             .collect();
         self.retire_views(&expired);
@@ -661,7 +706,13 @@ impl DisplayDemandLedger {
             .filter(|entry| !refused_slots.contains(&entry.slot) && seen.insert(entry.slot.clone()))
             .cloned()
             .collect();
-        self.install(view, revision, seq, AcceptedPayload::Entries(entries), granted);
+        self.install(
+            view,
+            revision,
+            seq,
+            AcceptedPayload::Entries(entries),
+            granted,
+        );
         self.pump();
         Ok(ReplaceAck {
             view,
@@ -690,11 +741,19 @@ impl DisplayDemandLedger {
         let mut new_grants = BTreeMap::new();
         let mut order = Vec::with_capacity(granted.len());
         let mut added = Vec::new();
+        let mut released = Vec::new();
         for entry in granted {
             let work = entry.work_key();
-            let kept = old.remove(&entry.slot).filter(|grant| {
-                grant.attachment == entry.attachment && grant.work == work
-            });
+            let kept = match old.remove(&entry.slot) {
+                Some(grant) if grant.attachment == entry.attachment && grant.work == work => {
+                    Some(grant)
+                }
+                Some(departing) => {
+                    released.push(departing);
+                    None
+                }
+                None => None,
+            };
             let grant = match kept {
                 Some(grant) => grant,
                 None => {
@@ -715,7 +774,8 @@ impl DisplayDemandLedger {
         state.order = order;
         // Removals first, so a slot re-added under a new attachment never
         // revives the departing grant's job.
-        for (_, grant) in std::mem::take(&mut old) {
+        released.extend(old.into_values());
+        for grant in released {
             self.release_consumer(&grant.work, Consumer::Grant(view, grant.id));
         }
         for (work, consumer) in added {
@@ -793,7 +853,8 @@ impl DisplayDemandLedger {
         match state {
             Some(WorkState::Running(job)) => self.retire_job(job),
             Some(WorkState::Ready { .. }) => {
-                self.effects.push(DemandEffect::WithdrawReady { work: work.clone() });
+                self.effects
+                    .push(DemandEffect::WithdrawReady { work: work.clone() });
                 self.reclaim_unpinned_retired();
             }
             _ => {}
@@ -866,7 +927,9 @@ impl DisplayDemandLedger {
                     }
                 }
             }
-            TaskOutcome::Failed | TaskOutcome::Cancelled => WorkState::Settled(SettledReason::Failed),
+            TaskOutcome::Failed | TaskOutcome::Cancelled => {
+                WorkState::Settled(SettledReason::Failed)
+            }
         };
         match &next {
             WorkState::Ready { .. } => self.effects.push(DemandEffect::ReadyPublished {
@@ -906,40 +969,58 @@ impl DisplayDemandLedger {
     /// descending acceptance of their latest revision (ties by view id), one
     /// entry per view per pass, entry order within a view; interim consumers
     /// form one further queue in request order, after the views in each pass.
-    fn deferred_order(&self) -> Vec<WorkKey> {
+    /// A pass continues across admissions: it resumes after the queue that was
+    /// served last, so a view never takes a second entry before the others
+    /// had their turn.
+    fn deferred_order(&self) -> Vec<(WorkKey, Queue)> {
         let mut views: Vec<(&ViewId, &View)> = self.views.iter().collect();
-        views.sort_by(|(a_id, a), (b_id, b)| b.accepted_seq.cmp(&a.accepted_seq).then(a_id.cmp(b_id)));
+        views.sort_by(|(a_id, a), (b_id, b)| {
+            b.accepted_seq.cmp(&a.accepted_seq).then(a_id.cmp(b_id))
+        });
         let is_deferred = |work: &WorkKey| {
             self.works
                 .get(work)
                 .is_some_and(|work| work.state == WorkState::Deferred)
         };
-        let mut queues: Vec<Vec<WorkKey>> = views
+        let mut queues: Vec<(Queue, Vec<WorkKey>)> = views
             .iter()
-            .map(|(_, view)| {
-                view.order
+            .map(|(id, view)| {
+                let works = view
+                    .order
                     .iter()
                     .filter_map(|slot| view.grants.get(slot).map(|grant| grant.work.clone()))
                     .filter(is_deferred)
-                    .collect()
+                    .collect();
+                (Queue::View(**id), works)
             })
             .collect();
-        queues.push(
+        queues.push((
+            Queue::Interim,
             self.interim
                 .values()
                 .filter(|work| is_deferred(work))
                 .cloned()
                 .collect(),
-        );
+        ));
+        let start = self
+            .last_served
+            .and_then(|served| queues.iter().position(|(queue, _)| *queue == served))
+            .map_or(0, |index| index + 1);
+        let count = queues.len();
+        queues.rotate_left(start % count);
         let mut order = Vec::new();
         let mut seen = BTreeSet::new();
-        let longest = queues.iter().map(Vec::len).max().unwrap_or(0);
+        let longest = queues
+            .iter()
+            .map(|(_, works)| works.len())
+            .max()
+            .unwrap_or(0);
         for pass in 0..longest {
-            for queue in &mut queues {
-                if let Some(work) = queue.get(pass)
+            for (queue, works) in &queues {
+                if let Some(work) = works.get(pass)
                     && seen.insert(work.clone())
                 {
-                    order.push(work.clone());
+                    order.push((work.clone(), *queue));
                 }
             }
         }
@@ -948,7 +1029,7 @@ impl DisplayDemandLedger {
 
     /// Start deferred work while a task place or pinned-byte headroom allows.
     fn pump(&mut self) {
-        for work in self.deferred_order() {
+        for (work, queue) in self.deferred_order() {
             let hit = self
                 .cache
                 .get(&work)
@@ -959,7 +1040,11 @@ impl DisplayDemandLedger {
                     if let Some(state) = self.works.get_mut(&work) {
                         state.state = WorkState::Ready { bytes };
                     }
-                    self.effects.push(DemandEffect::ReadyPublished { work, from_cache: true });
+                    self.effects.push(DemandEffect::ReadyPublished {
+                        work,
+                        from_cache: true,
+                    });
+                    self.last_served = Some(queue);
                 }
                 continue;
             }
@@ -983,6 +1068,7 @@ impl DisplayDemandLedger {
                 state.state = WorkState::Running(job);
             }
             self.effects.push(DemandEffect::StartTask { job, work });
+            self.last_served = Some(queue);
         }
     }
 
@@ -1096,7 +1182,8 @@ impl DisplayDemandLedger {
                 true
             }
             None => {
-                self.effects.push(DemandEffect::ReleaseLateAcquisition { handle });
+                self.effects
+                    .push(DemandEffect::ReleaseLateAcquisition { handle });
                 false
             }
         }
@@ -1107,7 +1194,9 @@ impl DisplayDemandLedger {
     }
 
     pub fn handle_acquired(&self, handle: HandleId) -> bool {
-        self.handles.get(&handle).is_some_and(|state| state.acquired)
+        self.handles
+            .get(&handle)
+            .is_some_and(|state| state.acquired)
     }
 
     /// Content identity of the preview bytes a handle reads, if it pins one.
@@ -1155,13 +1244,16 @@ impl DisplayDemandLedger {
             .collect();
         for work in &affected {
             let previous = self.works.get_mut(work).map(|state| {
-                std::mem::replace(&mut state.state, WorkState::Settled(SettledReason::Invalidated))
+                std::mem::replace(
+                    &mut state.state,
+                    WorkState::Settled(SettledReason::Invalidated),
+                )
             });
             match previous {
                 Some(WorkState::Running(job)) => self.retire_job(job),
-                Some(WorkState::Ready { .. }) => {
-                    self.effects.push(DemandEffect::WithdrawReady { work: work.clone() })
-                }
+                Some(WorkState::Ready { .. }) => self
+                    .effects
+                    .push(DemandEffect::WithdrawReady { work: work.clone() }),
                 _ => {}
             }
             self.effects.push(DemandEffect::WorkSettled {
@@ -1226,7 +1318,8 @@ impl DisplayDemandLedger {
             .collect();
         for work in &reclaim {
             self.cache.remove(work);
-            self.effects.push(DemandEffect::ReclaimEntry { work: work.clone() });
+            self.effects
+                .push(DemandEffect::ReclaimEntry { work: work.clone() });
         }
         reclaim
     }
@@ -1298,7 +1391,11 @@ impl DisplayDemandLedger {
         self.views.get(&view).map_or_else(Vec::new, |view| {
             view.order
                 .iter()
-                .filter_map(|slot| view.grants.get(slot).map(|grant| (slot.clone(), grant.attachment)))
+                .filter_map(|slot| {
+                    view.grants
+                        .get(slot)
+                        .map(|grant| (slot.clone(), grant.attachment))
+                })
                 .collect()
         })
     }
