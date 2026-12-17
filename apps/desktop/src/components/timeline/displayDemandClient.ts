@@ -53,6 +53,21 @@ const DEFAULT_TIMERS: DisplayDemandTimers = {
   clearTimeout: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>)
 };
 
+/**
+ * Immediate re-sends allowed without an accepted answer before the client
+ * waits for the renew timer, so a port that keeps refusing never spins.
+ */
+const IMMEDIATE_RETRIES_MAX = 4;
+
+function isReply(value: unknown): value is DisplayDemandReply<unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    ((value as { kind?: unknown }).kind === "accepted" ||
+      (value as { kind?: unknown }).kind === "refused")
+  );
+}
+
 /** Errors after which the view is gone and a fresh one is opened silently. */
 const REOPEN_ERRORS: ReadonlySet<DemandError> = new Set([
   "viewRetired",
@@ -127,6 +142,8 @@ export class DisplayDemandViewClient {
   private renewTimer: unknown = null;
   /** A failed open or send waits for the renew timer before trying again. */
   private waitingForRetry = false;
+  /** Immediate re-sends since the last accepted answer. */
+  private immediateRetries = 0;
   /** Consecutive opens refused for a stale renderer connection. */
   private staleConnectionOpens = 0;
   private slots: DisplayDemandSlot[] = [];
@@ -224,10 +241,18 @@ export class DisplayDemandViewClient {
   private settle(): void {
     this.busy = false;
     if (this.disposed || this.waitingForRetry) return;
+    if (this.view === null || this.dirty) {
+      this.immediateRetries += 1;
+      if (this.immediateRetries > IMMEDIATE_RETRIES_MAX) {
+        this.retryLater();
+        return;
+      }
+    }
     this.pump();
   }
 
   private retryLater(): void {
+    this.immediateRetries = 0;
     this.waitingForRetry = true;
     this.scheduleRenew();
   }
@@ -246,6 +271,10 @@ export class DisplayDemandViewClient {
       });
     } catch {
       // Transport failure: the pane keeps empty demand and retries later.
+      this.retryLater();
+      return;
+    }
+    if (!isReply(reply)) {
       this.retryLater();
       return;
     }
@@ -268,6 +297,7 @@ export class DisplayDemandViewClient {
       return;
     }
     this.staleConnectionOpens = 0;
+    this.immediateRetries = 0;
     this.view = reply.value;
     this.revision = 0;
     this.invalidateAttachments();
@@ -296,7 +326,13 @@ export class DisplayDemandViewClient {
       return;
     }
     if (this.disposed || this.view !== view) return;
+    if (!isReply(reply)) {
+      this.dirty = true;
+      this.retryLater();
+      return;
+    }
     if (reply.kind === "accepted") {
+      this.immediateRetries = 0;
       this.scheduleRenew();
       return;
     }
@@ -354,7 +390,9 @@ export class DisplayDemandViewClient {
       .then(
         (reply) => {
           if (this.disposed || this.view !== view) return;
-          if (reply.kind === "accepted") {
+          if (!isReply(reply)) {
+            this.retryLater();
+          } else if (reply.kind === "accepted") {
             this.scheduleRenew();
           } else {
             this.handleRefusal(reply.error);

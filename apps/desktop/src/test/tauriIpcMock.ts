@@ -19,6 +19,7 @@ import type { CoreEventPayload } from "../domain/coreEvents";
 import { SNAPSHOT_SCHEMA_VERSION } from "../domain/types";
 import type { ViewportSyncReceipt } from "../backend/desktopApi";
 import { sidebarSectionBoundsForFake } from "./sidebarSectionBoundsFixture";
+import { DISPLAY_DEMAND_COMMANDS, FakeDisplayDemandCore } from "./fakeDisplayDemandCore";
 
 // ---------------------------------------------------------------------------
 // Invocation record
@@ -181,6 +182,22 @@ export class TauriIpcMock {
   private listeners: Map<string, EventListener[]> = new Map();
   private commandResponses: Map<string, CommandResponse> = new Map();
   private responseGeneration = 0;
+  /** Hook for a released quote source (the harness drops its thumbnail state). */
+  onQuoteReleased: (quotedEventId: string) => void = () => undefined;
+  /** Hook for a quote source's first grant, before its thumbnail work starts. */
+  onQuoteDemanded: (quotedEventId: string) => void = () => undefined;
+  /**
+   * Core's display demand service (#2545): a quote's first grant runs the same
+   * `request_reply_quote_thumbnail` command the Core executor starts, recorded
+   * like any other invocation.
+   */
+  readonly displayDemand = new FakeDisplayDemandCore({
+    quoteDemanded: (roomId, quotedEventId, timelineKey) => {
+      this.onQuoteDemanded(quotedEventId);
+      void this.invoke("request_reply_quote_thumbnail", { roomId, quotedEventId, timelineKey });
+    },
+    quoteReleased: (quotedEventId) => this.onQuoteReleased(quotedEventId)
+  });
 
   // ---- Recording ----
 
@@ -236,6 +253,14 @@ export class TauriIpcMock {
       return Promise.resolve(resolved).then((value) =>
         this.normalizeResponse(command, value) as T
       );
+    }
+
+    if (DISPLAY_DEMAND_COMMANDS.has(command)) {
+      try {
+        return Promise.resolve(this.displayDemand.handle(command, args) as T);
+      } catch (error) {
+        return Promise.reject(error);
+      }
     }
 
     if (command === "read_receipt_reader_resource" || command === "receive_receipt_reader") {

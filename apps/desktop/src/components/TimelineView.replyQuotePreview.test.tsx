@@ -15,7 +15,7 @@ import { setActiveLocaleProfile, t } from "../i18n/messages";
 import { TimelineStoreContext } from "./timelineStoreContext";
 import { clearTimelineViewportSessionMemoryForTests, TimelineView } from "./TimelineView";
 import { replyQuotePreviewStyle } from "./timeline/ReplyQuoteThumbnail";
-import { KEY, baseTransport, message } from "./timelineViewTestSupport";
+import { KEY, baseTransport, message, mockMeasuredViewport } from "./timelineViewTestSupport";
 
 // Reply quotes of an image show the picture as a large inline preview (the
 // quote's content), not a 40 px trailing chip next to a redundant "Image"
@@ -75,6 +75,8 @@ function renderReply(
       ]
     }
   });
+  // A ready thumbnail attaches only to a row of the measured viewport.
+  mockMeasuredViewport({ $reply: { top: 0, height: 120 } });
   render(
     <TimelineStoreContext.Provider value={{ store, setStore: vi.fn() }}>
       <TimelineView

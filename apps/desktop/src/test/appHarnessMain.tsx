@@ -948,6 +948,29 @@ function afterCreateSpaceSnapshot(): DesktopSnapshot {
 // ---------------------------------------------------------------------------
 
 const mock = new TauriIpcMock();
+// #2545: Core holds a quote's thumbnail state only while a display grant does:
+// the last grant drops it, and nothing publishes for an ungranted source, so a
+// state that appeared while ungranted is gone when the source is demanded again.
+function dropReplyQuoteThumbnailState(quotedEventId: string): void {
+  const thumbnails = currentSnapshot.state.ui.timeline.reply_quote_thumbnails;
+  if (!thumbnails || !(quotedEventId in thumbnails)) return;
+  const { [quotedEventId]: _released, ...remaining } = thumbnails;
+  setCurrentSnapshot({
+    ...currentSnapshot,
+    state: {
+      ...currentSnapshot.state,
+      ui: {
+        ...currentSnapshot.state.ui,
+        timeline: { ...currentSnapshot.state.ui.timeline, reply_quote_thumbnails: remaining }
+      }
+    }
+  });
+  harnessControl.pushStateUpdate();
+}
+mock.onQuoteReleased = (quotedEventId) => {
+  queueMicrotask(() => dropReplyQuoteThumbnailState(quotedEventId));
+};
+mock.onQuoteDemanded = dropReplyQuoteThumbnailState;
 const HARNESS_ACCOUNT_TAB_ID = "harness-account-tab";
 function harnessAccountTabsSnapshot() {
   return {
