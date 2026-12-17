@@ -45,6 +45,7 @@ import { EmojiPickerSizeRow } from "./user-settings/EmojiPickerSizeRow";
 import { QuickReactionsSection } from "./user-settings/QuickReactionsSection";
 import { GifPickerSection } from "./user-settings/GifPickerSection";
 import { ImagePacksSection } from "./user-settings/ImagePacksSection";
+import { writeClipboardText } from "./timeline/TimelineMessageBody";
 import { useImagePacksRuntime } from "./CustomEmojiImage";
 import { useGifPickerRuntime } from "./GifPickerRuntimeContext";
 import { useAppStore } from "../domain/appStore";
@@ -682,7 +683,7 @@ export function UserSettingsPanel({
                 disabled={!currentSession?.device_id}
                 onClick={() => {
                   if (currentSession?.device_id) {
-                    void navigator.clipboard?.writeText(currentSession.device_id);
+                    void writeClipboardText(currentSession.device_id).catch(() => undefined);
                   }
                 }}
               >

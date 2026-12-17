@@ -568,7 +568,7 @@ export function ImagePacksSection({
             <button
               type="button"
               className="dialog-button"
-              onClick={() => void writeClipboardText(exportedPack.json)}
+              onClick={() => void writeClipboardText(exportedPack.json).catch(() => undefined)}
             >
               <Copy size={14} aria-hidden="true" />
               <span>{t("imagePacks.copyExported")}</span>

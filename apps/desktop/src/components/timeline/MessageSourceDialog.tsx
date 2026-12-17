@@ -27,14 +27,14 @@ export function MessageSourceDialog({
     onDismiss: onClose
   });
   const copyEventId = useCallback(() => {
-    void writeClipboardText(source.event_id);
+    void writeClipboardText(source.event_id).catch(() => undefined);
   }, [source.event_id]);
   const copySource = useCallback(() => {
-    void writeClipboardText(sourceText);
+    void writeClipboardText(sourceText).catch(() => undefined);
   }, [sourceText]);
   const copyMegolmSessionFingerprint = useCallback(() => {
     if (source.megolm_session_fingerprint) {
-      void writeClipboardText(source.megolm_session_fingerprint);
+      void writeClipboardText(source.megolm_session_fingerprint).catch(() => undefined);
     }
   }, [source.megolm_session_fingerprint]);
 

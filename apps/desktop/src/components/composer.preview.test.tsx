@@ -15,6 +15,7 @@ import {
   ComposerPreviewRendererContext,
   type RenderComposerPreview
 } from "./ComposerPreviewPane";
+import { withRejectingClipboard } from "../test/clipboardRejection";
 
 vi.mock("../backend/linkMediaRuntime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../backend/linkMediaRuntime")>()),
@@ -614,51 +615,29 @@ describe("Composer preview (#2341)", () => {
   });
 
   it("handles clipboard rejection when copying a code block (#2477)", async () => {
-    const writeText = vi.fn(async () => {
-      throw new Error("clipboard denied");
-    });
-    const previousClipboard = navigator.clipboard;
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText }
-    });
-    const rejections: unknown[] = [];
-    const onUnhandled = (reason: unknown) => {
-      rejections.push(reason);
-    };
-    process.on("unhandledRejection", onUnhandled);
-    try {
-      const renderPreview = vi.fn<RenderComposerPreview>(async () => ({
-        kind: "message",
-        body: "fn main() {}",
-        message_kind: "text",
-        sender_label: null,
-        spoiler_spans: [],
-        formatted: {
-          html: "<pre><code>fn main() {}</code></pre>",
-          plain_text: "fn main() {}",
-          code_blocks: [{ language: "rust", body: "fn main() {}" }]
-        },
-        link_ranges: [],
-        mentioned_user_ids: [],
-        mentions_room: false
-      }));
+    const renderPreview = vi.fn<RenderComposerPreview>(async () => ({
+      kind: "message",
+      body: "fn main() {}",
+      message_kind: "text",
+      sender_label: null,
+      spoiler_spans: [],
+      formatted: {
+        html: "<pre><code>fn main() {}</code></pre>",
+        plain_text: "fn main() {}",
+        code_blocks: [{ language: "rust", body: "fn main() {}" }]
+      },
+      link_ranges: [],
+      mentioned_user_ids: [],
+      mentions_room: false
+    }));
+    const { calls, rejections } = await withRejectingClipboard(async () => {
       renderComposer({ renderPreview, text: "```rust\nfn main() {}\n```" });
       await openPreview();
-      const copyButton = await screen.findByRole("button", { name: "Copy code" });
+      fireEvent.click(await screen.findByRole("button", { name: "Copy code" }));
+    });
 
-      fireEvent.click(copyButton);
-      await new Promise((resolve) => setTimeout(resolve, 0));
-
-      expect(writeText).toHaveBeenCalledWith("fn main() {}");
-      expect(rejections).toEqual([]);
-      expect(screen.queryByRole("region", { name: "Preview" })).not.toBeNull();
-    } finally {
-      process.off("unhandledRejection", onUnhandled);
-      Object.defineProperty(navigator, "clipboard", {
-        configurable: true,
-        value: previousClipboard
-      });
-    }
+    expect(calls).toEqual(["fn main() {}"]);
+    expect(rejections).toEqual([]);
+    expect(screen.queryByRole("region", { name: "Preview" })).not.toBeNull();
   });
 });

@@ -6,6 +6,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MessageSourceDialog } from "./MessageSourceDialog";
 import type { TimelineMessageSource } from "../../domain/coreEvents";
 import { t } from "../../i18n/messages";
+import {
+  withRejectingClipboard
+} from "../../test/clipboardRejection";
 
 afterEach(cleanup);
 
@@ -56,5 +59,24 @@ describe("message source dialog dismissal", () => {
     fireEvent.keyDown(dialog()!, { key: "Escape" });
 
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+// #2537: every copy button in the panel catches a rejected clipboard write, so a
+// denied clipboard stays a silent no-op instead of an unhandled rejection.
+describe("message source copy rejection handling (#2537)", () => {
+  it.each([
+    ["timeline.copyEventId", () => source.event_id],
+    ["timeline.copyMegolmSessionFingerprint", () => source.megolm_session_fingerprint],
+    ["timeline.copyOriginalEventSource", () => dialog()!.querySelector("pre code")!.textContent]
+  ] as const)("keeps %s from rejecting unhandled", async (buttonLabel, expected) => {
+    const { calls, rejections } = await withRejectingClipboard(() => {
+      render(<MessageSourceDialog source={source} onClose={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: t(buttonLabel) }));
+    });
+
+    expect(dialog()).not.toBeNull();
+    expect(calls).toEqual([expected()]);
+    expect(rejections).toEqual([]);
   });
 });
