@@ -2250,9 +2250,9 @@ fn a_row_open_between_an_edit_and_its_replacement_never_starts_the_old_original(
     h.ledger.take_effects();
     let handles_before = h.counts().handles;
     let starts_original = |effects: &[DemandEffect], source: &SourceVersion| {
-        effects.iter().any(|effect| {
-            matches!(effect, DemandEffect::StartOriginal { source: s, .. } if s == source)
-        })
+        effects.iter().any(
+            |effect| matches!(effect, DemandEffect::StartOriginal { source: s, .. } if s == source),
+        )
     };
 
     // The projection has not caught up yet: still refused.
@@ -2280,13 +2280,11 @@ fn a_row_open_between_an_edit_and_its_replacement_never_starts_the_old_original(
     };
     h.replace(view, vec![v2.clone()]).unwrap();
     h.settle();
-    let (handle, pinned) = handle_of(h.ledger.open_from_row(
-        view,
-        &v2.slot,
-        v2.attachment,
-        &v2.source,
-        &h.projection,
-    ));
+    let (handle, pinned) =
+        handle_of(
+            h.ledger
+                .open_from_row(view, &v2.slot, v2.attachment, &v2.source, &h.projection),
+        );
     assert!(pinned, "the new revision's preview is ready");
     assert!(starts_original(&h.ledger.take_effects(), &v2.source));
     assert!(h.ledger.original_settled(handle, &v2.source));
