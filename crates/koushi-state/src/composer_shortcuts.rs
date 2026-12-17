@@ -301,6 +301,15 @@ pub(crate) fn format_markdown_subset_html(
             continue;
         }
 
+        if let Some((language, block_body, closing_index)) = fenced_code_block(&lines, line_index) {
+            push_chunk_boundary(&mut html, previous_chunk, line_index, true);
+            push_code_block_html(&mut html, language.as_deref(), &block_body);
+            changed = true;
+            previous_chunk = Some((closing_index, true));
+            line_index = closing_index + 1;
+            continue;
+        }
+
         if options.math_mode
             && let Some((block_body, closing_index)) = math_block_body(&lines, line_index)
                 .or_else(|| latex_display_block(&lines, line_index))
@@ -436,6 +445,91 @@ fn unordered_list_item_body(line: &str) -> Option<(usize, &str)> {
         .strip_prefix("- ")
         .or_else(|| trimmed.strip_prefix("* "))?;
     Some((leading_space_count, body))
+}
+
+fn fenced_code_block(
+    lines: &[&str],
+    start_index: usize,
+) -> Option<(Option<String>, String, usize)> {
+    let opening_line = strip_trailing_cr(lines.get(start_index)?);
+    let trimmed_start = opening_line.trim_start_matches(' ');
+    if opening_line.len() - trimmed_start.len() > 3 {
+        return None;
+    }
+    let fence_byte = match trimmed_start.as_bytes().first().copied()? {
+        b'`' => b'`',
+        b'~' => b'~',
+        _ => return None,
+    };
+    let fence_len = trimmed_start
+        .bytes()
+        .take_while(|&byte| byte == fence_byte)
+        .count();
+    if fence_len < 3 {
+        return None;
+    }
+    let info = trimmed_start[fence_len..].trim();
+    if fence_byte == b'`' && info.contains('`') {
+        return None;
+    }
+    let closing_index = lines
+        .iter()
+        .enumerate()
+        .skip(start_index + 1)
+        .find_map(|(index, line)| {
+            is_closing_code_fence(line, fence_byte, fence_len).then_some(index)
+        })?;
+    if closing_index == start_index + 1 {
+        return None;
+    }
+    let language = parse_code_fence_language(info);
+    let body = lines[start_index + 1..closing_index]
+        .iter()
+        .map(|line| strip_trailing_cr(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some((language, body, closing_index))
+}
+
+fn strip_trailing_cr(line: &str) -> &str {
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
+fn is_closing_code_fence(line: &str, fence_byte: u8, opening_len: usize) -> bool {
+    let line = strip_trailing_cr(line);
+    let trimmed_start = line.trim_start_matches(' ');
+    if line.len() - trimmed_start.len() > 3 {
+        return false;
+    }
+    let fence_len = trimmed_start
+        .bytes()
+        .take_while(|&byte| byte == fence_byte)
+        .count();
+    fence_len >= opening_len && trimmed_start[fence_len..].trim().is_empty()
+}
+
+fn parse_code_fence_language(info: &str) -> Option<String> {
+    let token = info.split_ascii_whitespace().next()?;
+    if token.is_empty()
+        || !token.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'+' | b'.' | b'#')
+        })
+    {
+        return None;
+    }
+    Some(token.to_owned())
+}
+
+fn push_code_block_html(output: &mut String, language: Option<&str>, code: &str) {
+    output.push_str("<pre><code");
+    if let Some(language) = language {
+        output.push_str(" class=\"language-");
+        push_escaped_html(output, language);
+        output.push('"');
+    }
+    output.push('>');
+    push_escaped_html(output, code);
+    output.push_str("</code></pre>");
 }
 
 fn math_block_body(lines: &[&str], start_index: usize) -> Option<(String, usize)> {
@@ -586,14 +680,22 @@ fn push_inline_markdown_subset(
             changed = true;
             continue;
         }
-        if let Some(after) = rest.strip_prefix('`')
-            && let Some(end) = after.find('`')
-        {
-            html.push_str("<code>");
-            push_escaped_html(html, &after[..end]);
-            html.push_str("</code>");
-            index += 1 + end + 1;
-            changed = true;
+        if rest.starts_with('`') {
+            let backtick_run = rest.bytes().take_while(|&byte| byte == b'`').count();
+            if backtick_run == 1
+                && let Some(end) = find_single_backtick_close(&rest[1..])
+            {
+                html.push_str("<code>");
+                push_escaped_html(html, &rest[1..1 + end]);
+                html.push_str("</code>");
+                index += 1 + end + 1;
+                changed = true;
+                continue;
+            }
+            for _ in 0..backtick_run {
+                html.push('`');
+            }
+            index += backtick_run;
             continue;
         }
         if let Some(after) = rest.strip_prefix('*')
@@ -683,6 +785,20 @@ fn underscore_emphasis<'a>(before: &str, rest: &'a str) -> Option<(&'a str, usiz
             return Some((inner, 1 + end + 1));
         }
         search_from = end + 1;
+    }
+    None
+}
+
+fn find_single_backtick_close(after: &str) -> Option<usize> {
+    let bytes = after.as_bytes();
+    let mut cursor = 0;
+    while let Some(offset) = after[cursor..].find('`') {
+        let pos = cursor + offset;
+        let run = bytes[pos..].iter().take_while(|&&byte| byte == b'`').count();
+        if run == 1 {
+            return (pos > 0).then_some(pos);
+        }
+        cursor = pos + run;
     }
     None
 }
