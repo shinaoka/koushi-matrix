@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-// #2545 stage 1 — "reproduce before changing code", layoutless half.
+// #2545 — quote demand follows the measured viewport, layoutless half.
 //
 // Quote-thumbnail demand must come from the measured viewport: the rows that
 // intersect the committed visible range. A row that is only resident (in the
@@ -12,13 +12,9 @@
 // visible row next to an overscan row, a distant pinned target, and a prepend
 // that shifts every index.
 //
-// Expected failure: the current implementation requests a thumbnail for every
-// reply quote of the resident projection (`visibleRows`), so each test below
-// fails on its final "no request" assertion. Only that assertion is marked:
-// `expectFails2545` requires it to fail (TODO(#2545)) and every precondition
-// before it is an ordinary assertion, so an unrelated failure in the test body
-// still fails the test. `KOUSHI_2545_UNSKIP=1` runs the marked assertion as an
-// ordinary one so its failure is printed. Every id here is synthetic.
+// Stage 4 derives quote demand from the measured visible rows intersected with
+// the mounted rows, so each test asserts its "no request" case directly. Every
+// id here is synthetic.
 
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -33,29 +29,6 @@ import {
 import { TimelineView, clearTimelineViewportSessionMemoryForTests } from "./TimelineView";
 import { KEY, baseTransport, message, mockTimelineRects } from "./timelineViewTestSupport";
 
-const UNSKIP = process.env.KOUSHI_2545_UNSKIP === "1";
-
-/**
- * TODO(#2545): the one assertion of a test that current main fails. Without
- * `KOUSHI_2545_UNSKIP=1` it must throw an assertion error (and nothing else is
- * absorbed); remove the marker once quote demand follows the visible range.
- */
-function expectFails2545(label: string, assertion: () => void): void {
-  if (UNSKIP) {
-    assertion();
-    return;
-  }
-  let failure: unknown = null;
-  try {
-    assertion();
-  } catch (error) {
-    failure = error;
-  }
-  expect(
-    failure !== null && (failure as Error).name === "AssertionError",
-    `TODO(#2545): "${label}" is expected to fail on the current implementation; remove the marker`
-  ).toBe(true);
-}
 
 const ROOM = "!room:example.invalid";
 const SHARED_QUOTED = "$quote-demand-shared:example.invalid";
@@ -241,13 +214,12 @@ describe("#2545 quote thumbnail demand follows the visible range", () => {
     await settle();
 
     expect(mountedRow("$zero-viewport-reply-a:example.invalid"), "the reply is mounted").not.toBeNull();
-    expectFails2545("no thumbnail request without a measured viewport", () =>
-      expect(view.requested(), "no thumbnail request without a measured viewport").toEqual([])
-    );
+    expect(view.requested(), "no thumbnail request without a measured viewport").toEqual([]);
   });
 
   it("a partially visible row is demanded; a zero-height edge row and an overscan row are not", async () => {
-    // Viewport: content y in [100, 600) (scrollTop 100, clientHeight 500).
+    // The view opens on its live edge, so the viewport is the last 500 px:
+    // content y in [200, 700) (scrollTop 200, clientHeight 500).
     const partial = "$geometry-partial:example.invalid";
     const zeroHeight = "$geometry-zero-height:example.invalid";
     const overscan = "$geometry-overscan:example.invalid";
@@ -255,26 +227,26 @@ describe("#2545 quote thumbnail demand follows the visible range", () => {
     const zeroHeightQuoted = "$geometry-zero-height-picture:example.invalid";
     const overscanQuoted = "$geometry-overscan-picture:example.invalid";
     const items = [
-      filler(0, "geometry"),
+      reply(overscan, overscanQuoted),
+      filler(1, "geometry"),
       reply(partial, partialQuoted),
-      filler(2, "geometry"),
-      reply(zeroHeight, zeroHeightQuoted),
-      reply(overscan, overscanQuoted)
+      filler(3, "geometry"),
+      reply(zeroHeight, zeroHeightQuoted)
     ];
     const geometry: Geometry = {
       rects: {
-        "$geometry-0:example.invalid": { top: 0, height: 60 },
+        // Mounted (five rows never virtualize) but above the viewport.
+        [overscan]: { top: 0, height: 80 },
+        "$geometry-1:example.invalid": { top: 80, height: 80 },
         // Top clipped: 40 of its 80 px are inside the viewport.
-        [partial]: { top: 60, height: 80 },
-        "$geometry-2:example.invalid": { top: 140, height: 460 },
+        [partial]: { top: 160, height: 80 },
+        "$geometry-3:example.invalid": { top: 240, height: 460 },
         // Zero height exactly on the viewport's bottom edge: no visible area.
-        [zeroHeight]: { top: 600, height: 0 },
-        // Mounted (five rows never virtualize) but below the viewport.
-        [overscan]: { top: 620, height: 80 }
+        [zeroHeight]: { top: 700, height: 0 }
       },
       clientHeight: 500,
       scrollHeight: 700,
-      scrollTop: 100
+      scrollTop: 200
     };
     const view = await renderTimeline({ geometry });
     view.emit(initialItems(KEY, items));
@@ -282,12 +254,10 @@ describe("#2545 quote thumbnail demand follows the visible range", () => {
 
     expect(mountedRow(overscan), "the overscan row is mounted").not.toBeNull();
     expect(view.requested(), "the partially visible row is demanded").toContain(partialQuoted);
-    expectFails2545("no request for the zero-height edge row or the overscan row", () =>
-      expect(
+    expect(
         view.requested().filter((id) => id === zeroHeightQuoted || id === overscanQuoted),
         "no request for the zero-height edge row or the overscan row"
-      ).toEqual([])
-    );
+      ).toEqual([]);
   });
 
   it("two visible replies share one request and quotes outside the mounted range are not requested", async () => {
@@ -328,12 +298,10 @@ describe("#2545 quote thumbnail demand follows the visible range", () => {
       view.requested().filter((id) => id === SHARED_QUOTED),
       "the two visible replies share exactly one request"
     ).toEqual([SHARED_QUOTED]);
-    expectFails2545("no thumbnail request for quotes outside the mounted range", () =>
-      expect(
+    expect(
         view.requested().filter((id) => offscreenQuoted.includes(id)),
         "no thumbnail request for quotes outside the mounted range"
-      ).toEqual([])
-    );
+      ).toEqual([]);
   });
 
   it("a distant pinned target does not grant demand to the rows between it and the live edge", async () => {
@@ -373,12 +341,10 @@ describe("#2545 quote thumbnail demand follows the visible range", () => {
       view.requested().filter((id) => id === nearQuoted),
       "the visible quote next to the pinned target is demanded once"
     ).toEqual([nearQuoted]);
-    expectFails2545("no thumbnail request for rows far from the pinned target", () =>
-      expect(
+    expect(
         view.requested().filter((id) => betweenQuoted.includes(id)),
         "no thumbnail request for rows far from the pinned target"
-      ).toEqual([])
-    );
+      ).toEqual([]);
   });
 
   it("a prepend that shifts every index neither re-requests nor grants demand to new history", async () => {
@@ -445,11 +411,9 @@ describe("#2545 quote thumbnail demand follows the visible range", () => {
       view.requested().filter((id) => id === SHARED_QUOTED),
       "the shift of indices does not re-request the visible quote"
     ).toEqual([SHARED_QUOTED]);
-    expectFails2545("no thumbnail request for prepended history above the viewport", () =>
-      expect(
+    expect(
         view.requested().filter((id) => prependedQuoted.includes(id)),
         "no thumbnail request for prepended history above the viewport"
-      ).toEqual([])
-    );
+      ).toEqual([]);
   });
 });

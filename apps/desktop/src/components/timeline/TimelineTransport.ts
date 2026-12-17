@@ -10,6 +10,7 @@ import type {
   TimelineFormattedBodyDto
 } from "../../backend/linkMediaPort";
 import type { ComposerDocument, TimelineScrollAnchor } from "../../domain/types";
+import type { DisplayDemandPort } from "../../domain/displayDemand";
 
 // ---------------------------------------------------------------------------
 // Transport interface (Tauri IPC, browser fake, or test mock)
@@ -71,6 +72,14 @@ export interface TimelineTransport {
   fetchRemoteGifMedia?(url: string): Promise<void>;
   /** Download an event-backed media attachment. */
   downloadMedia(roomId: string, eventId: string, timelineKey?: TimelineKey): Promise<void>;
+  /**
+   * #2545 stage 4: the typed display demand operation. When present, the
+   * timeline sends its visible reply-quote slots as replace demand and Core
+   * releases a quote's thumbnail state with its last grant; without it (a
+   * browser fake or a test transport) visible quotes use
+   * `requestReplyQuoteThumbnail`.
+   */
+  displayDemand?: DisplayDemandPort;
   /** Request the 96×96 thumbnail for a quoted original. */
   requestReplyQuoteThumbnail?(
     roomId: string,

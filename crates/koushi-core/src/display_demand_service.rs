@@ -718,6 +718,7 @@ impl DisplayDemandCore {
         let commands = self.drain();
         let reporter = self.reporter.clone();
         let next_connection = self.next_connection;
+        let current_connection = self.current_connection;
         let session_epoch = self.session_epoch + 1;
         // The mirror keeps every published projection: a projection is keyed
         // by its account, and the next session's projections replace it.
@@ -725,10 +726,11 @@ impl DisplayDemandCore {
         *self = Self::new(reporter);
         self.mirror = mirror;
         self.session_epoch = session_epoch;
-        // Connection ids are never reused, even across sessions; the renderer
-        // begins a new connection, so a connection of the old session never
-        // opens a view in the new one.
+        // Connection ids are never reused, even across sessions.
         self.next_connection = next_connection;
+        // The WebView is the same renderer connection: its panes reopen their
+        // views (their old view IDs name the ended session) without a reload.
+        self.current_connection = current_connection;
         commands
     }
 

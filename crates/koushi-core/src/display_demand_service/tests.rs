@@ -569,8 +569,7 @@ fn a_session_end_retires_every_view_and_its_ids_never_name_the_next_sessions() {
     let (_, commands) = harness.replace(view, 1, vec![quote_entry("$reply1", 1, "$img")], T0);
     let ticket = take_ticket(commands);
     harness.core.session_ended();
-    let (connection, _) = harness.core.begin_connection();
-    harness.connection = connection;
+    // The same renderer connection reopens its panes' views.
     let next = harness.open(1, T0);
     assert_ne!(next, view);
     assert_eq!(
