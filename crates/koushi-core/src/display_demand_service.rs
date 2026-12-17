@@ -236,11 +236,6 @@ impl DisplaySourceMirror {
         }
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.timelines.clear();
-        self.order.clear();
-    }
-
     fn install(&mut self, key: &TimelineKey, mirror: TimelineMirror) {
         let id = mirror_key(key);
         if self.timelines.insert(id.clone(), (key.clone(), mirror)).is_none() {
@@ -455,6 +450,12 @@ pub(crate) struct DisplayDemandCore {
     /// download already tried the thumbnail and the original, so the
     /// ledger's original fallback settles as failed instead of fetching again.
     failed_quotes: BTreeSet<SourceVersion>,
+    /// Quote sources the actor's download published in this interval of
+    /// demand. The download already chose between the thumbnail and the
+    /// original, so a ledger fallback to the original-derived rendition (a
+    /// thumbnail above `DISPLAY_PREVIEW_ENTRY_MAX_BYTES`) settles from it
+    /// instead of fetching the same bytes again.
+    published_quotes: BTreeMap<SourceVersion, TaskOutcome>,
     reporter: mpsc::UnboundedSender<(JobId, TaskOutcome)>,
 }
 
@@ -469,6 +470,7 @@ impl DisplayDemandCore {
             quote_origin: BTreeMap::new(),
             jobs: BTreeMap::new(),
             failed_quotes: BTreeSet::new(),
+            published_quotes: BTreeMap::new(),
             reporter,
         }
     }
@@ -649,10 +651,16 @@ impl DisplayDemandCore {
     /// pass (Media source rule 4).
     pub(crate) fn task_settled(&mut self, job: JobId, outcome: TaskOutcome) -> Vec<DisplayExecutorCommand> {
         let published = matches!(outcome, TaskOutcome::Published { .. });
-        if let Some((_, source)) = self.jobs.remove(&job)
-            && matches!(outcome, TaskOutcome::Failed)
-        {
-            self.failed_quotes.insert(source);
+        if let Some((_, source)) = self.jobs.remove(&job) {
+            match &outcome {
+                TaskOutcome::Failed => {
+                    self.failed_quotes.insert(source);
+                }
+                TaskOutcome::Published { .. } => {
+                    self.published_quotes.insert(source, outcome.clone());
+                }
+                TaskOutcome::Cancelled => {}
+            }
         }
         self.ledger.complete_task(job, outcome);
         if published {
@@ -668,8 +676,14 @@ impl DisplayDemandCore {
         let commands = self.drain();
         let reporter = self.reporter.clone();
         let next_connection = self.next_connection;
+        // The mirror keeps every published projection: a projection is keyed
+        // by its account, and the next session's projections replace it.
+        let mirror = std::mem::take(&mut self.mirror);
         *self = Self::new(reporter);
-        // Connection ids are never reused, even across sessions.
+        self.mirror = mirror;
+        // Connection ids are never reused, even across sessions; the renderer
+        // begins a new connection, so a connection of the old session never
+        // opens a view in the new one.
         self.next_connection = next_connection;
         commands
     }
@@ -698,6 +712,14 @@ impl DisplayDemandCore {
                     .is_quote()
                     .then(|| self.quote_origin.get(&work.source).cloned())
                     .flatten();
+                if let Some(published) = origin
+                    .as_ref()
+                    .and_then(|_| self.published_quotes.get(&work.source))
+                    .cloned()
+                {
+                    self.ledger.complete_task(job, published);
+                    return;
+                }
                 match origin {
                     Some(key) if !self.failed_quotes.contains(&work.source) => {
                         self.jobs.insert(job, (key.clone(), work.source.clone()));
@@ -738,6 +760,7 @@ impl DisplayDemandCore {
             DemandEffect::QuoteReleased { source } => {
                 // A later demand is a new interval and may try again.
                 self.failed_quotes.remove(&source);
+                self.published_quotes.remove(&source);
                 if let Some(key) = self.quote_origin.remove(&source) {
                     commands.push(DisplayExecutorCommand::ReleaseQuote {
                         key,
@@ -861,6 +884,14 @@ impl std::fmt::Debug for DisplayDemandRequest {
 }
 
 impl DisplayDemandHandle {
+    /// A handle with no service behind it: every operation is unavailable.
+    /// For connections built without a runtime.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(crate) fn detached() -> Self {
+        let (tx, _) = mpsc::channel(1);
+        Self { tx }
+    }
+
     async fn ask<T>(
         &self,
         request: impl FnOnce(oneshot::Sender<T>) -> DisplayDemandRequest,

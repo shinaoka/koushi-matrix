@@ -891,12 +891,112 @@ impl TimelineActor {
             .insert(quoted_event_id, task);
     }
 
+    /// #2545 stage 4: report every display demand job waiting for this
+    /// quote's download.
+    fn settle_reply_quote_display_jobs(
+        &mut self,
+        quoted_event_id: &str,
+        outcome: crate::display_demand::TaskOutcome,
+    ) {
+        for ticket in self
+            .reply_quote_display_jobs
+            .remove(quoted_event_id)
+            .unwrap_or_default()
+        {
+            ticket.complete(outcome.clone());
+        }
+    }
+
+    /// #2545 stage 4: a reply-quote task of the display demand ledger. The
+    /// task is this actor's existing quote download; the ledger decides when
+    /// it starts, is cancelled and when the quote's state is released.
+    pub(super) async fn handle_display_executor(
+        &mut self,
+        command: crate::display_demand_service::DisplayExecutorCommand,
+    ) {
+        use crate::display_demand_service::DisplayExecutorCommand;
+        // Internal requests carry no renderer request identity.
+        let request_id = RequestId {
+            connection_id: koushi_protocol::ids::RuntimeConnectionId(0),
+            sequence: 0,
+        };
+        match command {
+            DisplayExecutorCommand::StartQuote {
+                quoted_event_id,
+                ticket,
+                ..
+            } => {
+                self.reply_quote_display_jobs
+                    .entry(quoted_event_id.clone())
+                    .or_default()
+                    .push(ticket);
+                // Settles the ticket on every path: a cached file, a failure,
+                // a running download it joins, or a new download.
+                self.handle_request_reply_quote_thumbnail(request_id, quoted_event_id)
+                    .await;
+            }
+            DisplayExecutorCommand::CancelQuote {
+                quoted_event_id,
+                job,
+                ..
+            } => {
+                let Some(tickets) = self.reply_quote_display_jobs.get_mut(&quoted_event_id) else {
+                    return;
+                };
+                let Some(position) = tickets.iter().position(|ticket| ticket.job() == job) else {
+                    return;
+                };
+                let ticket = tickets.remove(position);
+                let others_wait = !tickets.is_empty()
+                    || self.reply_quote_interim_consumers.contains(&quoted_event_id);
+                if tickets.is_empty() {
+                    self.reply_quote_display_jobs.remove(&quoted_event_id);
+                }
+                if !others_wait
+                    && let Some(task) = self.reply_quote_thumbnail_tasks.remove(&quoted_event_id)
+                {
+                    task.abort();
+                    self.emit_reply_quote_thumbnail_cleared(&quoted_event_id)
+                        .await;
+                }
+                ticket.complete(crate::display_demand::TaskOutcome::Cancelled);
+            }
+            DisplayExecutorCommand::RepublishQuote {
+                quoted_event_id, ..
+            } => {
+                self.handle_request_reply_quote_thumbnail(request_id, quoted_event_id)
+                    .await;
+            }
+            DisplayExecutorCommand::ReleaseQuote {
+                quoted_event_id, ..
+            } => {
+                // A consumer outside the ledger (the composer's staged quote)
+                // keeps the state it requested, exactly as before.
+                if self.reply_quote_interim_consumers.contains(&quoted_event_id)
+                    || self.reply_quote_display_jobs.contains_key(&quoted_event_id)
+                {
+                    return;
+                }
+                if let Some(task) = self.reply_quote_thumbnail_tasks.remove(&quoted_event_id) {
+                    task.abort();
+                }
+                self.reply_quote_media_pins.release_event(&quoted_event_id);
+                self.emit_reply_quote_thumbnail_cleared(&quoted_event_id)
+                    .await;
+            }
+        }
+    }
+
     /// #1769: an edit that replaces the quoted media must not leave an old
     /// cached file or published thumbnail answering the new source.
     pub(super) async fn invalidate_reply_quote_thumbnail(&mut self, quoted_event_id: &str) {
         if let Some(task) = self.reply_quote_thumbnail_tasks.remove(quoted_event_id) {
             task.abort();
         }
+        self.settle_reply_quote_display_jobs(
+            quoted_event_id,
+            crate::display_demand::TaskOutcome::Cancelled,
+        );
         self.emit_reply_quote_thumbnail_cleared(quoted_event_id)
             .await;
         if let Some(data_dir) = self.data_dir.clone() {
@@ -944,6 +1044,10 @@ impl TimelineActor {
         if !still_current {
             self.emit_reply_quote_thumbnail_cleared(&quoted_event_id)
                 .await;
+            self.settle_reply_quote_display_jobs(
+                &quoted_event_id,
+                crate::display_demand::TaskOutcome::Cancelled,
+            );
             return;
         }
         match outcome {
@@ -974,6 +1078,13 @@ impl TimelineActor {
         ready: MediaDownloadReady,
     ) {
         self.reply_quote_media_pins.hold(quoted_event_id, ready.pin);
+        self.settle_reply_quote_display_jobs(
+            quoted_event_id,
+            crate::display_demand::TaskOutcome::Published {
+                bytes: ready.byte_count,
+                digest: crate::display_demand::display_source_revision(&ready.source_ref),
+            },
+        );
         self.emit(CoreEvent::Timeline(TimelineEvent::MediaDownloadCompleted {
             request_id,
             key: self.key.clone(),
@@ -993,11 +1104,15 @@ impl TimelineActor {
     }
 
     async fn emit_reply_quote_thumbnail_failed(
-        &self,
+        &mut self,
         request_id: RequestId,
         quoted_event_id: &str,
         kind: TimelineFailureKind,
     ) {
+        self.settle_reply_quote_display_jobs(
+            quoted_event_id,
+            crate::display_demand::TaskOutcome::Failed,
+        );
         self.emit(CoreEvent::Timeline(TimelineEvent::MediaDownloadFailed {
             request_id,
             key: self.key.clone(),

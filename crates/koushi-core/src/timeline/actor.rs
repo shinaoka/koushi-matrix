@@ -379,6 +379,8 @@ pub(super) enum TimelineActorMessage {
         request_id: RequestId,
         quoted_event_id: String,
     },
+    /// #2545 stage 4: a reply-quote task of the display demand ledger.
+    DisplayExecutor(crate::display_demand_service::DisplayExecutorCommand),
     /// #1969: load older media into the room gallery.
     PaginateMediaGallery,
     /// #1969: rows or a page outcome from the media browser task `serial`.
@@ -1064,6 +1066,15 @@ pub(super) struct TimelineActor {
     /// In-flight reply-quote thumbnail workers, keyed by quoted event; the
     /// map is also the coalescing gate and is aborted on actor drop.
     pub(super) reply_quote_thumbnail_tasks: HashMap<String, executor::JoinHandle<()>>,
+    /// #2545 stage 4: display demand jobs waiting for a quote download, by
+    /// quoted event. Each ticket reports its job's settlement exactly once;
+    /// a ticket dropped with the actor reports it cancelled.
+    pub(super) reply_quote_display_jobs:
+        HashMap<String, Vec<crate::display_demand_service::DisplayJobTicket>>,
+    /// #2545 stage 4: quoted events a consumer outside the display demand
+    /// ledger requested (the composer's staged quote, the thread panel). Their
+    /// thumbnail state is kept as before when the ledger releases the quote.
+    pub(super) reply_quote_interim_consumers: HashSet<String>,
     /// #2509: the managed cache entries this actor handed to the renderer, by
     /// event id. A held pin keeps the budget pass from evicting a `source_ref`
     /// the row or its inline player may still resolve; it is released when the
@@ -2623,6 +2634,8 @@ impl TimelineActor {
             media_downloads_in_progress: HashSet::new(),
             media_download_tasks: HashMap::new(),
             reply_quote_thumbnail_tasks: HashMap::new(),
+            reply_quote_display_jobs: HashMap::new(),
+            reply_quote_interim_consumers: HashSet::new(),
             media_cache_pins: Default::default(),
             reply_quote_media_pins: Default::default(),
             search_index_tx,
@@ -3570,8 +3583,13 @@ impl TimelineActor {
                 request_id,
                 quoted_event_id,
             } => {
+                self.reply_quote_interim_consumers
+                    .insert(quoted_event_id.clone());
                 Box::pin(self.handle_request_reply_quote_thumbnail(request_id, quoted_event_id))
                     .await;
+            }
+            TimelineActorMessage::DisplayExecutor(command) => {
+                Box::pin(self.handle_display_executor(command)).await;
             }
             TimelineActorMessage::PaginateMediaGallery => {
                 Box::pin(self.handle_paginate_media_gallery()).await;

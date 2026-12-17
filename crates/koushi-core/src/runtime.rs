@@ -541,6 +541,9 @@ pub struct CoreRuntime {
     media_preparation: Arc<crate::media_preparation::MediaPreparationService>,
     media_staging: Arc<crate::media_staging::MediaStagingService>,
     media_lifecycle: AbortOnDrop<()>,
+    /// #2545 stage 4: the display demand service of this account runtime.
+    display_demand: crate::display_demand_service::DisplayDemandHandle,
+    display_demand_task: AbortOnDrop<()>,
     #[cfg(any(test, feature = "test-hooks"))]
     account_actor_test_handle: AccountActorHandle,
     #[cfg(any(test, feature = "test-hooks"))]
@@ -941,6 +944,12 @@ impl CoreRuntime {
                 snapshot_rx.clone(),
             );
 
+        let (display_demand, display_demand_task) =
+            crate::display_demand_service::spawn_display_demand_service(
+                event_tx.subscribe(),
+                snapshot_rx.clone(),
+                account_actor.clone(),
+            );
         let focused_projection_rx = account_actor
             .take_focused_projection_commits()
             .expect("AppActor must own the focused projection commit receiver");
@@ -1076,6 +1085,8 @@ impl CoreRuntime {
             media_preparation,
             media_staging,
             media_lifecycle: AbortOnDrop::new(media_lifecycle),
+            display_demand,
+            display_demand_task: AbortOnDrop::new(display_demand_task),
             #[cfg(any(test, feature = "test-hooks"))]
             account_actor_test_handle,
             #[cfg(any(test, feature = "test-hooks"))]
@@ -1395,6 +1406,8 @@ impl CoreRuntime {
             media_preparation: _,
             media_staging: _,
             mut media_lifecycle,
+            display_demand: _,
+            mut display_demand_task,
             #[cfg(any(test, feature = "test-hooks"))]
                 account_actor_test_handle: _,
             #[cfg(any(test, feature = "test-hooks"))]
@@ -1402,6 +1415,11 @@ impl CoreRuntime {
             mut actor,
         } = self;
         drop(command_tx);
+        // #2545: the display demand service holds an account actor handle;
+        // stop it before waiting for the actors, so it never keeps one alive.
+        let display_demand_task = display_demand_task.take();
+        display_demand_task.abort();
+        let _ = display_demand_task.await;
         actor
             .take()
             .await
