@@ -114,23 +114,116 @@ fn assert_item_untouched(actor: &AppActor) {
     );
 }
 
-/// The fixture is only useful if it really is the dispatching local case.
+/// The runtime, not the test, arms the fence: `ScheduledSendDispatchStarted`
+/// marks the item dispatching, and the very next cancel is refused. This pins
+/// the premise the other cases hand-build, so a runtime that stopped setting
+/// the flag would fail here instead of quietly losing the fence.
 #[tokio::test]
-async fn the_fixture_holds_one_dispatching_local_item() {
-    let state = state_with_dispatching_local_item();
-    let item = state
+async fn a_started_dispatch_arms_the_fence() {
+    let mut state = state_with_dispatching_local_item();
+    state
         .scheduled_sends
         .items
-        .get(SCHEDULED_ID)
-        .expect("fixture item");
-    assert!(item.is_dispatching);
-    assert!(matches!(item.handle, ScheduledSendHandle::Local));
+        .get_mut(SCHEDULED_ID)
+        .expect("fixture item")
+        .is_dispatching = false;
+    let data = tempfile::tempdir().expect("runtime data directory");
+    let (mut actor, _, _, mut account, mut events, ..) =
+        app_actor_event_navigation_fixture(data.path(), state);
+
+    actor
+        .reduce_app_action(AppAction::ScheduledSendDispatchStarted {
+            scheduled_id: SCHEDULED_ID.to_owned(),
+        })
+        .await;
     assert!(
-        state
+        actor
+            .state
             .scheduled_sends
-            .next_local_due(ORIGINAL_SEND_AT_MS)
-            .is_none(),
-        "an in-flight dispatch is not due again, so this is not a re-arm case"
+            .items
+            .get(SCHEDULED_ID)
+            .expect("fixture item")
+            .is_dispatching,
+        "the dispatch-start action is what arms the fence"
+    );
+
+    let request_id = request(1);
+    let dispatched = actor
+        .handle_public_command(CoreCommandEnvelope::Public {
+            command: cancel_command(request_id),
+            composer_permit: None,
+            admission: None,
+        })
+        .await;
+    let mut drained = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        drained.push(event);
+    }
+    while account.try_recv().is_ok() {}
+
+    assert!(!dispatched);
+    assert_refused(&drained, request_id);
+}
+
+/// The fence is `Local`-only: a server-handle item mid delivery check is still
+/// cancellable through the account actor, which validates the current
+/// `delay_id` itself (#2524). Without the discriminator this case would start
+/// refusing a cancel that the server path can serve.
+#[tokio::test]
+async fn a_server_item_mid_check_is_not_refused_by_the_local_fence() {
+    let mut state = ready_session_with_gate(true);
+    state.scheduled_sends.items.insert(
+        SCHEDULED_ID.to_owned(),
+        ScheduledSendItem {
+            scheduled_id: SCHEDULED_ID.to_owned(),
+            room_id: ROOM.to_owned(),
+            thread_root_event_id: None,
+            body: ORIGINAL_BODY.to_owned(),
+            document: None,
+            send_at_ms: ORIGINAL_SEND_AT_MS,
+            handle: ScheduledSendHandle::Server {
+                delay_id: "delay-2535".to_owned(),
+            },
+            is_dispatching: true,
+        },
+    );
+    let data = tempfile::tempdir().expect("runtime data directory");
+    let (mut actor, _, _, mut account, mut events, ..) =
+        app_actor_event_navigation_fixture(data.path(), state);
+
+    let request_id = request(2);
+    actor
+        .handle_public_command(CoreCommandEnvelope::Public {
+            command: cancel_command(request_id),
+            composer_permit: None,
+            admission: None,
+        })
+        .await;
+
+    let mut drained = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        drained.push(event);
+    }
+    assert!(
+        !drained.iter().any(|event| matches!(
+            event,
+            CoreEvent::OperationFailed {
+                request_id: failed,
+                ..
+            } if *failed == request_id
+        )),
+        "the local fence must not answer for a server handle: {drained:?}"
+    );
+    assert!(
+        matches!(
+            account.try_recv(),
+            Ok(AccountMessage::CancelServerDelayedSend {
+                request_id: queued,
+                delay_id,
+                ..
+            }) if queued == request_id && delay_id == "delay-2535"
+        ),
+        "the cancel is still handed to the account actor's own validation"
     );
 }
 

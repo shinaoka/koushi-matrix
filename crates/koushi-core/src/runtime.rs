@@ -1762,13 +1762,13 @@ type PostProjectionWork = (
 );
 
 impl AppActor {
-    /// #2535: this local scheduled send is being sent right now. Only a
-    /// `Local` item carries that state; a server-handle item in flight is a
-    /// delivery check, which the account actor already validates against the
-    /// current `delay_id`.
+    /// #2535: this local scheduled send is being sent right now, so it still
+    /// belongs to that dispatch. Only a `Local` item carries this state: a
+    /// server-handle item in flight is a delivery check, which the account
+    /// actor already validates against the current `delay_id` (#2524).
     ///
     /// The flag is set by `ScheduledSendDispatchStarted` before
-    /// `DispatchLocalScheduledSend` leaves this actor and cleared only by the
+    /// `DispatchLocalScheduledSend` leaves this actor and cleared only by that
     /// dispatch's own settle action, so reading it here is the fence: a cancel
     /// or reschedule cannot interleave with a dispatch it did not observe.
     fn scheduled_send_local_dispatch_in_flight(&self, scheduled_id: &str) -> bool {
@@ -1779,6 +1779,33 @@ impl AppActor {
             .is_some_and(|item| {
                 item.is_dispatching && matches!(item.handle, ScheduledSendHandle::Local)
             })
+    }
+
+    /// #2535: refuse a cancel or reschedule that would act on a local
+    /// scheduled send while its dispatch is in flight, reporting
+    /// `InvalidSendState` for the command's own request. Returns `true` when
+    /// the caller must stop.
+    ///
+    /// Removing the row would report a cancel while the already-started send
+    /// still delivers the message; replacing it would let the stale completion
+    /// remove or retime the replacement under the shared `scheduled_id`; and a
+    /// reschedule clears the flag, so a new time already in the past would
+    /// re-arm a second local dispatch for the same item.
+    fn refuse_local_scheduled_send_in_flight(
+        &self,
+        request_id: RequestId,
+        scheduled_id: &str,
+    ) -> bool {
+        if !self.scheduled_send_local_dispatch_in_flight(scheduled_id) {
+            return false;
+        }
+        self.emit(CoreEvent::OperationFailed {
+            request_id,
+            failure: CoreFailure::TimelineOperationFailed {
+                kind: TimelineFailureKind::InvalidSendState,
+            },
+        });
+        true
     }
 
     /// Issue #450: the TimelineKey of the composer target a slash-command
@@ -4212,19 +4239,10 @@ impl AppActor {
                             scheduled_id,
                         } => {
                             Box::pin(async move {
-                                // #2535: a local item whose dispatch already
-                                // started is owned by the in-flight send. The
-                                // account actor would still deliver the captured
-                                // document after the row disappears, so the
-                                // cancel would report success while the message
-                                // was sent. Refuse until the dispatch settles.
-                                if self.scheduled_send_local_dispatch_in_flight(&scheduled_id) {
-                                    self.emit(CoreEvent::OperationFailed {
-                                        request_id,
-                                        failure: CoreFailure::TimelineOperationFailed {
-                                            kind: TimelineFailureKind::InvalidSendState,
-                                        },
-                                    });
+                                if self.refuse_local_scheduled_send_in_flight(
+                                    request_id,
+                                    &scheduled_id,
+                                ) {
                                     return false;
                                 }
                                 if let Some(ScheduledSendHandle::Server { delay_id }) = self
@@ -4328,19 +4346,10 @@ impl AppActor {
                                 }
                                 return false;
                             }
-                                // #2535: the same fence for a reschedule. Replacing
-                                // the item mid-dispatch would reset `is_dispatching`,
-                                // so a stale success would remove the replacement and
-                                // a stale failure would retime it, and a new time
-                                // already in the past would re-arm a second local
-                                // dispatch while the first is still in flight.
-                                if self.scheduled_send_local_dispatch_in_flight(&scheduled_id) {
-                                    self.emit(CoreEvent::OperationFailed {
-                                        request_id,
-                                        failure: CoreFailure::TimelineOperationFailed {
-                                            kind: TimelineFailureKind::InvalidSendState,
-                                        },
-                                    });
+                                if self.refuse_local_scheduled_send_in_flight(
+                                    request_id,
+                                    &scheduled_id,
+                                ) {
                                     return false;
                                 }
                                 if let Some(item) =
