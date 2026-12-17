@@ -1776,8 +1776,9 @@ impl AppActor {
     /// re-arm a second local dispatch for the same item.
     ///
     /// Only `Local` items have this state: a `Server` item in flight is a
-    /// delivery check, which the account actor validates against the current
-    /// `delay_id` itself (#2524).
+    /// delivery check, and a server cancel or reschedule is fenced separately by
+    /// the reducer, which acts only on the `delay_id` the result reports while it
+    /// is still the item's current handle (#2488).
     fn refuse_local_scheduled_send_in_flight(
         &self,
         request_id: RequestId,

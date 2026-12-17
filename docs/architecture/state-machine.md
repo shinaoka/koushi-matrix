@@ -2580,7 +2580,7 @@ stateDiagram-v2
     Queued --> Queued: ScheduledSendCapabilityChanged
     Queued --> Queued: ScheduledSendCancelled [known id, stale handle] / ignore
     Queued --> Empty: ScheduledSendCancelled [known id, matching handle]
-    Queued --> Empty: ScheduledSendDispatched [known Local handle] / route SendText
+    Queued --> Empty: ScheduledSendDispatched [known Local handle]
     Queued --> Queued: ScheduledSendServerCheckStarted/Deferred [same Server handle]
     Queued --> Empty: ScheduledSendServerDelivered [same Server handle]
     Queued --> Empty: ScheduledSendServerCancelledElsewhere [same Server handle]
@@ -2600,7 +2600,10 @@ stateDiagram-v2
   `request_id`) is emitted so the GUI shows the localized notice on the owning
   composer — the main pane for scheduled-item edits (thread items included),
   the exact thread composer for initial thread scheduling. Unknown leading-slash
-  text is ordinary content and schedules normally (#450).
+  text is ordinary content and schedules normally (#450). These checks come
+  after the #2535 in-flight fence: a reservation that is already being sent is
+  refused with `InvalidSendState` before any replacement body is validated, so
+  the answer is about the send, not about the edit.
 
 - The thread pane is either closed, opening a root event, or open with a focused
   thread timeline. Every opening/open pane retains a Rust-owned
