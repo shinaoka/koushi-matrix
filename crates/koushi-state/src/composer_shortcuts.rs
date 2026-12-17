@@ -305,10 +305,10 @@ pub(crate) fn format_markdown_subset_html(
             if closing_index == line_index + 1 {
                 // An empty fence pair stays literal. Consume both lines so the
                 // closer cannot be reconsidered as an opener for a later block.
-                for literal_index in line_index..=closing_index {
+                for (offset, line) in lines[line_index..=closing_index].iter().enumerate() {
+                    let literal_index = line_index + offset;
                     push_chunk_boundary(&mut html, previous_chunk, literal_index, false);
-                    changed = push_inline_markdown_subset(&mut html, lines[literal_index], options)
-                        || changed;
+                    changed = push_inline_markdown_subset(&mut html, line, options) || changed;
                     previous_chunk = Some((literal_index, false));
                 }
                 line_index = closing_index + 1;
