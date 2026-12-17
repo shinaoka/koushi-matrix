@@ -1,9 +1,11 @@
 # Local key import from Element (and why Element X cannot be)
 
-Status: implemented for #1871 — Phase A (engine and IPC) and Phase B (React
-surface, copy, browser tests). The surface is **Migrate to Koushi** in Account
-Settings → Encryption, mounted again next to **Set up secure backup** on a first
-sign-in.
+Status: implemented for #1871 — the engine and IPC, plus the React surface, copy
+and browser tests of the **Migrate to Koushi** surface in Account Settings →
+Encryption, mounted again next to **Set up secure backup** on a first sign-in.
+The six real-Element macOS observations listed on `#1879` are not covered by
+that work: per the 2026-12-08 owner decision they are carried out when the
+migration wizard starts, and `#1879` stays open as that prerequisite.
 
 The route order is a product decision, not a capability order, and it changed
 after the engine landed: the key-file import is offered first and marked, the
@@ -224,9 +226,9 @@ Reported numbers, which the surface must not conflate:
   verifying from the old device, and the Element Web/Desktop export or the
   recovery key remains the fallback.
 - Manual confirmation against a real, signed-in Element installation has not been
-  performed as part of Phase A. The CDP conversation is covered by a fake
-  loopback server, and the quit/launch/reopen sequencing by a fake host, so
-  nothing here has been observed against Element itself.
+  performed. The CDP conversation is covered by a fake loopback server, and the
+  quit/launch/reopen sequencing by a fake host, so nothing here has been
+  observed against Element itself (`#1879`).
 - Closing the debugging port means quitting Element. A path that closes the port
   without closing the user's app does not exist yet; the quit request itself
   (`NSRunningApplication.terminate()`) has been exercised only against an app
