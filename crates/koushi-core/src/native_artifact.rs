@@ -2,7 +2,7 @@ use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     fmt,
     path::PathBuf,
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 use koushi_protocol::ids::RequestId;
@@ -221,6 +221,38 @@ impl NativeArtifactPort for NativeArtifactRegistry {
             .lock()
             .expect("native artifact registry lock")
             .remove(&(request_id, kind))
+    }
+}
+
+/// Releases an unconsumed native artifact registration — and deletes a
+/// self-deleting staging file — if the queued message carrying it is dropped
+/// before a handler takes the artifact (#2542).
+///
+/// Once the handler takes the artifact, the registry no longer holds it and
+/// dropping this guard is a no-op.
+pub(crate) struct QueuedNativeArtifactGuard {
+    port: Arc<dyn NativeArtifactPort>,
+    request_id: RequestId,
+    kind: NativeArtifactKind,
+}
+
+impl QueuedNativeArtifactGuard {
+    pub(crate) fn new(
+        port: Arc<dyn NativeArtifactPort>,
+        request_id: RequestId,
+        kind: NativeArtifactKind,
+    ) -> Self {
+        Self {
+            port,
+            request_id,
+            kind,
+        }
+    }
+}
+
+impl Drop for QueuedNativeArtifactGuard {
+    fn drop(&mut self) {
+        self.port.unregister(self.request_id, self.kind);
     }
 }
 

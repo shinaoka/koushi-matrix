@@ -911,6 +911,88 @@ async fn a_migrated_key_import_without_a_session_deletes_the_staging_file() {
     assert!(registry.is_empty());
 }
 
+/// #2542: an import queued onto a shutting-down AccountActor before its queue
+/// closes is never handled; once AccountActor drops its queue, the plaintext
+/// staging file must be deleted even while the handle and registry stay alive.
+#[tokio::test]
+async fn dropping_a_shutting_down_account_actor_queue_deletes_the_staging_file() {
+    use crate::native_artifact::{NativeArtifactKind, NativeArtifactPort, NativeArtifactRegistry};
+
+    let cred_dir = tempdir().expect("tempdir");
+    let data_dir = tempdir().expect("tempdir");
+    let staging_dir = tempdir().expect("tempdir");
+    let staging = staging_dir
+        .path()
+        .join("koushi-migrated-keys-shutdown.json");
+    std::fs::write(&staging, b"{\"version\":1,\"keys\":[]}").expect("staging file");
+    let registry = Arc::new(NativeArtifactRegistry::new());
+    let (handle, _action_rx, _event_rx) =
+        super::super::test_support::spawn_actor_with_native_artifacts(
+            cred_dir.path(),
+            data_dir.path(),
+            registry.clone(),
+        );
+
+    let (entered_tx, entered_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    assert!(
+        handle
+            .send(AccountMessage::ConfigureShutdownGate {
+                entered: entered_tx,
+                release: release_rx,
+            })
+            .await
+    );
+    let (ack_tx, ack_rx) = oneshot::channel();
+    assert!(
+        handle
+            .send(AccountMessage::ShutdownWithAck {
+                acknowledged: ack_tx,
+            })
+            .await
+    );
+    entered_rx
+        .await
+        .expect("actor should pause at shutdown gate after leaving its command loop");
+
+    let request_id = test_request_id();
+    registry
+        .register(
+            request_id,
+            NativeArtifactKind::MigratedRoomKeysStaging,
+            staging.clone(),
+        )
+        .expect("register");
+    assert!(
+        handle
+            .send(AccountMessage::Command(
+                AccountCommand::ImportMigratedRoomKeys { request_id }
+            ))
+            .await,
+        "command enqueues while the shutdown-gated actor's queue is still open"
+    );
+    assert!(
+        staging.exists(),
+        "staging file remains until the queued command is dropped"
+    );
+
+    release_tx.send(()).expect("release shutdown gate");
+    assert!(
+        ack_rx.await.expect("shutdown acknowledgment"),
+        "shutdown should complete cleanly"
+    );
+
+    // Both `handle` and `registry` are still alive here; the file must already
+    // be deleted by AccountActor dropping its queue, not by registry drop.
+    assert!(
+        !staging.exists(),
+        "dropping the AccountActor queue must delete the queued staging file"
+    );
+    assert!(registry.is_empty());
+    drop(handle);
+    drop(registry);
+}
+
 /// Network-free: E2EE trust commands require an active store-backed
 /// session. Runtime may allow recovery commands while AppState is
 /// NeedsRecovery; without an actor session they must still fail as
