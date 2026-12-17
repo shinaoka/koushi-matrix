@@ -124,6 +124,16 @@ const shortcuts: KeyboardShortcut[] = [
     implemented: false
   },
   {
+    // #2341: acts inside the focused composer only, like the inline formats.
+    id: "togglePreview",
+    category: "composer",
+    labelMessageId: "shortcut.togglePreview",
+    keys: ["Ctrl/Cmd", "Shift", "P"],
+    parity: "adapted",
+    implemented: false,
+    noteMessageId: "shortcut.noteTogglePreviewAdapted"
+  },
+  {
     id: "cancelReplyOrEdit",
     category: "composer",
     labelMessageId: "shortcut.cancelReplyOrEdit",

@@ -328,6 +328,10 @@
         },
         "deactivate_account": {
           "kind": "unknown"
+        },
+        "sign_out_other_sessions": {
+          "auth": "noPassword",
+          "kind": "enabled"
         }
       },
       "account_management_url": "https://account.example.invalid/devices",
@@ -606,6 +610,269 @@
           "kind": "idle"
         }
       },
+      "gif_picker": {
+        "api_key_configured": true,
+        "key_mutation": {
+          "kind": "idle"
+        },
+        "media_cache": {
+          "https://media.giphy.com/media/fixture123/giphy.gif": {
+            "byte_count": 4096,
+            "height": 240,
+            "kind": "ready",
+            "source_ref": "gif-remote/0123456789abcdef",
+            "width": 320
+          }
+        },
+        "search": {
+          "has_more": false,
+          "kind": "ready",
+          "next_offset": 1,
+          "query_kind": "search",
+          "request_id": 96,
+          "results": [
+            {
+              "height": 240,
+              "id": "fixture-gif-1",
+              "media_url": "https://media.giphy.com/media/fixture123/giphy.gif",
+              "preview_height": 150,
+              "preview_url": "https://media.giphy.com/media/fixture123/200w.gif",
+              "preview_width": 200,
+              "title": "Fixture Celebration",
+              "width": 320
+            }
+          ]
+        }
+      },
+      "image_packs": {
+        "account_pack": {
+          "images": {
+            "wave": {
+              "body": "Friendly wave",
+              "info": {
+                "h": 128,
+                "mimetype": "image/png",
+                "size": 2048,
+                "w": 128
+              },
+              "url": "mxc://example.invalid/wave",
+              "usage": [
+                "emoticon",
+                "sticker"
+              ]
+            }
+          },
+          "pack": {
+            "attribution": "Fixture Attribution",
+            "avatar_url": "mxc://example.invalid/pack-avatar",
+            "display_name": "Fixture Personal Pack",
+            "usage": [
+              "emoticon",
+              "sticker"
+            ]
+          },
+          "scope": {
+            "kind": "account"
+          }
+        },
+        "load": {
+          "kind": "loaded"
+        },
+        "operation": {
+          "kind": "working",
+          "operation": "addImage",
+          "request_id": 95
+        },
+        "pending_mutations": [
+          {
+            "operation": "addImage",
+            "request_id": 95
+          }
+        ],
+        "resolved": {
+          "by_room": {
+            "!room:example.invalid": {
+              "emoticon_sections": [
+                {
+                  "display_name": "Fixture Room Pack",
+                  "id": "room:!room:example.invalid:fixture-pack",
+                  "items": [
+                    {
+                      "body": "Party icon",
+                      "effective_usage": [
+                        "emoticon"
+                      ],
+                      "shortcode": "party",
+                      "url": "mxc://example.invalid/party"
+                    }
+                  ],
+                  "scope": {
+                    "kind": "room",
+                    "room_id": "!room:example.invalid",
+                    "state_key": "fixture-pack"
+                  }
+                },
+                {
+                  "display_name": "Fixture Personal Pack",
+                  "id": "account",
+                  "items": [
+                    {
+                      "body": "Friendly wave",
+                      "effective_usage": [
+                        "emoticon",
+                        "sticker"
+                      ],
+                      "info": {
+                        "h": 128,
+                        "mimetype": "image/png",
+                        "size": 2048,
+                        "w": 128
+                      },
+                      "shortcode": "wave",
+                      "url": "mxc://example.invalid/wave"
+                    }
+                  ],
+                  "scope": {
+                    "kind": "account"
+                  }
+                }
+              ],
+              "mxc_lookup": {
+                "mxc://example.invalid/party": {
+                  "body": "Party icon",
+                  "shortcode": "party"
+                },
+                "mxc://example.invalid/wave": {
+                  "body": "Friendly wave",
+                  "shortcode": "wave"
+                }
+              },
+              "sticker_sections": [
+                {
+                  "display_name": "Fixture Personal Pack",
+                  "id": "account",
+                  "items": [
+                    {
+                      "body": "Friendly wave",
+                      "effective_usage": [
+                        "emoticon",
+                        "sticker"
+                      ],
+                      "info": {
+                        "h": 128,
+                        "mimetype": "image/png",
+                        "size": 2048,
+                        "w": 128
+                      },
+                      "shortcode": "wave",
+                      "url": "mxc://example.invalid/wave"
+                    }
+                  ],
+                  "scope": {
+                    "kind": "account"
+                  }
+                }
+              ]
+            }
+          },
+          "default": {
+            "emoticon_sections": [
+              {
+                "display_name": "Fixture Personal Pack",
+                "id": "account",
+                "items": [
+                  {
+                    "body": "Friendly wave",
+                    "effective_usage": [
+                      "emoticon",
+                      "sticker"
+                    ],
+                    "info": {
+                      "h": 128,
+                      "mimetype": "image/png",
+                      "size": 2048,
+                      "w": 128
+                    },
+                    "shortcode": "wave",
+                    "url": "mxc://example.invalid/wave"
+                  }
+                ],
+                "scope": {
+                  "kind": "account"
+                }
+              }
+            ],
+            "mxc_lookup": {
+              "mxc://example.invalid/party": {
+                "body": "Party icon",
+                "shortcode": "party"
+              },
+              "mxc://example.invalid/wave": {
+                "body": "Friendly wave",
+                "shortcode": "wave"
+              }
+            },
+            "sticker_sections": [
+              {
+                "display_name": "Fixture Personal Pack",
+                "id": "account",
+                "items": [
+                  {
+                    "body": "Friendly wave",
+                    "effective_usage": [
+                      "emoticon",
+                      "sticker"
+                    ],
+                    "info": {
+                      "h": 128,
+                      "mimetype": "image/png",
+                      "size": 2048,
+                      "w": 128
+                    },
+                    "shortcode": "wave",
+                    "url": "mxc://example.invalid/wave"
+                  }
+                ],
+                "scope": {
+                  "kind": "account"
+                }
+              }
+            ]
+          }
+        },
+        "room_packs": {
+          "!room:example.invalid": [
+            {
+              "images": {
+                "party": {
+                  "body": "Party icon",
+                  "url": "mxc://example.invalid/party"
+                }
+              },
+              "pack": {
+                "display_name": "Fixture Room Pack",
+                "usage": [
+                  "emoticon"
+                ]
+              },
+              "scope": {
+                "kind": "room",
+                "room_id": "!room:example.invalid",
+                "state_key": "fixture-pack"
+              }
+            }
+          ]
+        },
+        "thumbnails": {
+          "mxc://example.invalid/wave": {
+            "height": 128,
+            "kind": "ready",
+            "mime_type": "image/png",
+            "source_ref": "image-pack/0123456789abcdef",
+            "width": 128
+          }
+        }
+      },
       "invite_workflow": {
         "history_policy": null,
         "operation": {
@@ -867,6 +1134,13 @@
       "qr_login": {
         "kind": "idle"
       },
+      "quick_reactions_profile": {
+        "is_customized": true,
+        "reactions": [
+          "👍️",
+          "LGTM"
+        ]
+      },
       "room_interactions": {
         "!room:example.invalid": {
           "pin_operation": {
@@ -1080,6 +1354,34 @@
           "unread_count": 0
         }
       ],
+      "saved_messages": {
+        "items": [
+          {
+            "event_id": "$saved-newer:example.invalid",
+            "room_id": "!room-a:example.invalid",
+            "ts": 1760000120000
+          },
+          {
+            "event_id": "$saved-older:example.invalid",
+            "room_id": "!room-b:example.invalid",
+            "ts": 1760000000000
+          }
+        ],
+        "load": {
+          "kind": "loaded"
+        },
+        "operation": {
+          "kind": "working",
+          "operation": "save",
+          "request_id": 92
+        },
+        "pending_mutations": [
+          {
+            "operation": "save",
+            "request_id": 92
+          }
+        ]
+      },
       "search": {
         "kind": "results",
         "query": "fixture query",
@@ -1250,6 +1552,11 @@
             "show_room_and_member_changes": true,
             "url_previews_enabled": true
           },
+          "gif_picker": {
+            "enabled": true,
+            "provider": "giphy",
+            "rating": "pg"
+          },
           "keyboard": {
             "composer_send_shortcut": "enter"
           },
@@ -1284,6 +1591,12 @@
             "send_read_receipts": true,
             "send_typing_notifications": true,
             "sound": true
+          },
+          "quick_reactions": {
+            "reactions": [
+              "👍️",
+              "LGTM"
+            ]
           },
           "room_list_sort": {
             "kind": "recentFirst"
@@ -1329,18 +1642,16 @@
           "thread_list_order": {
             "kind": "latestReply"
           },
-          "timeline": {
-            "thread_root_order": {
-              "kind": "latestReply"
-            }
-          },
           "typography": {
             "emoji": "system",
-            "font": "system"
+            "font": "inter"
           },
           "updates": {
             "auto_check": true,
             "include_prereleases": false
+          },
+          "webview": {
+            "clear_memory_cache_hourly": true
           },
           "window": {
             "close_to_tray": true
@@ -1446,12 +1757,12 @@
       "typography_profile": {
         "emoji": "system",
         "emoji_asset": "systemFallback",
-        "font": "system",
-        "font_asset": "systemFallback",
+        "font": "inter",
+        "font_asset": "bundledPreferred",
         "platform": "linux"
       }
     },
-    "schema_version": 14,
+    "schema_version": 17,
     "ui": {
       "basic_operation": {
         "kind": "creatingRoom",

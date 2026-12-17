@@ -194,6 +194,96 @@ pub async fn test_notification_delivery(
     Ok(admission)
 }
 
+/// #2202: store the user-supplied GIF provider API key in Rust's credential
+/// store. Write-only: the key crosses this boundary once and is never echoed.
+#[tauri::command]
+pub async fn set_gif_provider_api_key(
+    account_tab_id: Option<String>,
+    provider: koushi_state::GifProviderKind,
+    api_key: String,
+    app: AppHandle,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
+    let admission = submit_core_command_with_admission(
+        state.inner(),
+        build_set_gif_provider_api_key_command(request_id, provider, api_key),
+    )
+    .await?;
+    update_qa_window_title_from_state(&app, state.inner()).await;
+    Ok(admission)
+}
+
+#[tauri::command]
+pub async fn clear_gif_provider_api_key(
+    account_tab_id: Option<String>,
+    provider: koushi_state::GifProviderKind,
+    app: AppHandle,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
+    let admission = submit_core_command_with_admission(
+        state.inner(),
+        build_clear_gif_provider_api_key_command(request_id, provider),
+    )
+    .await?;
+    update_qa_window_title_from_state(&app, state.inner()).await;
+    Ok(admission)
+}
+
+#[tauri::command]
+pub async fn query_gif_picker(
+    account_tab_id: Option<String>,
+    kind: koushi_state::GifQueryKind,
+    query: String,
+    offset: u32,
+    limit: u32,
+    app: AppHandle,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
+    let admission = submit_core_command_with_admission(
+        state.inner(),
+        build_query_gif_picker_command(request_id, kind, query, offset, limit),
+    )
+    .await?;
+    update_qa_window_title_from_state(&app, state.inner()).await;
+    Ok(admission)
+}
+
+#[tauri::command]
+pub async fn fetch_remote_gif_media(
+    account_tab_id: Option<String>,
+    url: String,
+    app: AppHandle,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
+    let admission = submit_core_command_with_admission(
+        state.inner(),
+        build_fetch_remote_gif_media_command(request_id, url),
+    )
+    .await?;
+    update_qa_window_title_from_state(&app, state.inner()).await;
+    Ok(admission)
+}
+
+#[tauri::command]
+pub async fn reset_gif_picker_search(
+    account_tab_id: Option<String>,
+    app: AppHandle,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
+    let admission = submit_core_command_with_admission(
+        state.inner(),
+        build_reset_gif_picker_search_command(request_id),
+    )
+    .await?;
+    update_qa_window_title_from_state(&app, state.inner()).await;
+    Ok(admission)
+}
+
 pub(super) fn build_update_settings_command(
     request_id: koushi_protocol::RequestId,
     patch: SettingsPatch,
@@ -272,6 +362,57 @@ pub(super) fn build_test_notification_delivery_command(
         request_id,
         sink_id,
     })
+}
+
+pub(super) fn build_set_gif_provider_api_key_command(
+    request_id: koushi_protocol::RequestId,
+    provider: koushi_state::GifProviderKind,
+    api_key: String,
+) -> CoreCommand {
+    CoreCommand::App(AppCommand::SetGifProviderApiKey {
+        request_id,
+        provider,
+        api_key: koushi_state::AuthSecret::new(api_key),
+    })
+}
+
+pub(super) fn build_clear_gif_provider_api_key_command(
+    request_id: koushi_protocol::RequestId,
+    provider: koushi_state::GifProviderKind,
+) -> CoreCommand {
+    CoreCommand::App(AppCommand::ClearGifProviderApiKey {
+        request_id,
+        provider,
+    })
+}
+
+pub(super) fn build_query_gif_picker_command(
+    request_id: koushi_protocol::RequestId,
+    kind: koushi_state::GifQueryKind,
+    query: String,
+    offset: u32,
+    limit: u32,
+) -> CoreCommand {
+    CoreCommand::App(AppCommand::QueryGifPicker {
+        request_id,
+        kind,
+        query,
+        offset,
+        limit,
+    })
+}
+
+pub(super) fn build_fetch_remote_gif_media_command(
+    request_id: koushi_protocol::RequestId,
+    url: String,
+) -> CoreCommand {
+    CoreCommand::App(AppCommand::FetchRemoteGifMedia { request_id, url })
+}
+
+pub(super) fn build_reset_gif_picker_search_command(
+    request_id: koushi_protocol::RequestId,
+) -> CoreCommand {
+    CoreCommand::App(AppCommand::ResetGifPickerSearch { request_id })
 }
 
 #[cfg(test)]
@@ -370,5 +511,42 @@ mod tests {
         assert!(debug.contains("SetRoomUrlPreviewOverride"), "{debug}");
         assert!(debug.contains("RoomId(..)"), "{debug}");
         assert!(!debug.contains("!private-room:example.invalid"), "{debug}");
+    }
+
+    #[test]
+    fn gif_picker_commands_route_and_redact_api_key_and_query() {
+        let set_key = build_set_gif_provider_api_key_command(
+            fake_request_id(26),
+            koushi_state::GifProviderKind::Giphy,
+            "synthetic-secret-giphy-token-999".to_owned(),
+        );
+        let set_debug = format!("{set_key:?}");
+        assert!(set_debug.contains("SetGifProviderApiKey"), "{set_debug}");
+        assert!(
+            !set_debug.contains("synthetic-secret-giphy-token-999"),
+            "{set_debug}"
+        );
+
+        let query = build_query_gif_picker_command(
+            fake_request_id(27),
+            koushi_state::GifQueryKind::Search,
+            "private search term".to_owned(),
+            0,
+            12,
+        );
+        let query_debug = format!("{query:?}");
+        assert!(query_debug.contains("QueryGifPicker"), "{query_debug}");
+        assert!(
+            !query_debug.contains("private search term"),
+            "{query_debug}"
+        );
+
+        let fetch = build_fetch_remote_gif_media_command(
+            fake_request_id(28),
+            "https://media.giphy.com/media/abc/giphy.gif".to_owned(),
+        );
+        let fetch_debug = format!("{fetch:?}");
+        assert!(fetch_debug.contains("FetchRemoteGifMedia"), "{fetch_debug}");
+        assert!(!fetch_debug.contains("media.giphy.com"), "{fetch_debug}");
     }
 }

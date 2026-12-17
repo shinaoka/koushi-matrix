@@ -310,6 +310,152 @@ pub(super) fn send_lifecycle_diagnostic_summary(
     }
 }
 
+/// One closed-shape stderr line for a stalled anchored-history seed send
+/// (#1636, #2382). Every value is a lowercase token or a count: the batch token
+/// and reason are fixed vocabulary, `last_*` come from the `core.send` ring's
+/// last record and `stalled_*` come from the latest `core.send` record with the
+/// greatest `correlation` so an earlier message's late echo cannot mask the
+/// stalled send. The QA artifact scrubber allow-lists this shape.
+pub(super) fn anchored_seed_stall_line(
+    batch: &str,
+    index: usize,
+    reason: &str,
+    snapshot: &koushi_diagnostics::DiagnosticSnapshot,
+) -> String {
+    fn token(raw: &str) -> String {
+        let cleaned: String = raw
+            .chars()
+            .map(|c| {
+                if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        if cleaned.is_empty() {
+            "none".to_owned()
+        } else {
+            cleaned
+        }
+    }
+    let mut send_records = 0_usize;
+    let mut last_send: Option<&koushi_diagnostics::DiagnosticRecord> = None;
+    let mut stalled_send: Option<(u64, &koushi_diagnostics::DiagnosticRecord)> = None;
+    for record in &snapshot.records {
+        if record.event.source != "core.send" {
+            continue;
+        }
+        send_records += 1;
+        last_send = Some(record);
+        if let Some(corr) = diagnostic_u64_field(&record.event, "correlation")
+            && stalled_send.is_none_or(|(best_corr, _)| corr >= best_corr)
+        {
+            stalled_send = Some((corr, record));
+        }
+    }
+    let (last_stage, last_outcome, last_elapsed_ms) = last_send
+        .map(|record| {
+            let event = &record.event;
+            (
+                token(event.stage),
+                token(diagnostic_token_field(event, "outcome").unwrap_or("none")),
+                diagnostic_u64_field(event, "elapsed_since_submission_ms").unwrap_or(0),
+            )
+        })
+        .unwrap_or_else(|| ("none".to_owned(), "none".to_owned(), 0));
+    let (stalled_corr, stalled_stage, stalled_outcome, stalled_elapsed_ms) = stalled_send
+        .map(|(corr, record)| {
+            let event = &record.event;
+            (
+                corr,
+                token(event.stage),
+                token(diagnostic_token_field(event, "outcome").unwrap_or("none")),
+                diagnostic_u64_field(event, "elapsed_since_submission_ms").unwrap_or(0),
+            )
+        })
+        .unwrap_or_else(|| (0, "none".to_owned(), "none".to_owned(), 0));
+    let last_corr = last_send.and_then(|record| diagnostic_u64_field(&record.event, "correlation"));
+    let last_corr_matches_stalled = match (last_corr, stalled_send) {
+        (Some(last), Some((stalled, _))) if last == stalled => "1",
+        (Some(_), Some(_)) => "0",
+        _ => "none",
+    };
+    format!(
+        "anchored_seed_send_stall batch={} index={index} reason={} send_records={send_records} last_stage={last_stage} last_outcome={last_outcome} last_elapsed_ms={last_elapsed_ms} stalled_corr={stalled_corr} stalled_stage={stalled_stage} stalled_outcome={stalled_outcome} stalled_elapsed_ms={stalled_elapsed_ms} last_corr_matches_stalled={last_corr_matches_stalled}",
+        token(batch),
+        token(reason),
+    )
+}
+
+/// Which error arm failed inside `wait_for_scheduled_send_fired` (#1636).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ScheduledSendFireFailureArm {
+    Timeout,
+    Lagged,
+    InternalDispatchFailed,
+}
+
+impl ScheduledSendFireFailureArm {
+    pub(super) fn token(self) -> &'static str {
+        match self {
+            Self::Timeout => "timeout",
+            Self::Lagged => "lagged",
+            Self::InternalDispatchFailed => "internal_dispatch_failed",
+        }
+    }
+}
+
+/// Stable token for a [`ScheduledSendCapability`] value in QA output and
+/// closed-shape failure diagnostics.
+pub(super) fn scheduled_capability_token(
+    capability: crate::ScheduledSendCapability,
+) -> &'static str {
+    match capability {
+        crate::ScheduledSendCapability::Unknown => "unknown",
+        crate::ScheduledSendCapability::ServerDelayedEvents => "server_delayed_events",
+        crate::ScheduledSendCapability::LocalFallback => "local_fallback",
+    }
+}
+
+/// Closed-shape stderr diagnostic line emitted before returning an error from
+/// `wait_for_scheduled_send_fired` (#1636). Carries only fixed vocabulary and
+/// numeric/boolean counters — never bodies, message ids, room ids, or paths.
+pub(super) fn scheduled_send_fire_failure_line(
+    arm: ScheduledSendFireFailureArm,
+    queue_removed: bool,
+    timeline_observed: bool,
+    skipped: u64,
+    capability: crate::ScheduledSendCapability,
+    failure: Option<crate::CoreFailure>,
+) -> String {
+    let capability_token = scheduled_capability_token(capability);
+    let failure_kind = match failure {
+        None => "none",
+        Some(crate::CoreFailure::SessionRequired) => "session_required",
+        Some(crate::CoreFailure::ShutdownFailed) => "shutdown_failed",
+        Some(crate::CoreFailure::TimelineOperationFailed { kind }) => match kind {
+            koushi_protocol::failure::TimelineFailureKind::SecureBackupRequired => {
+                "timeline_secure_backup_required"
+            }
+            koushi_protocol::failure::TimelineFailureKind::NotSubscribed => {
+                "timeline_not_subscribed"
+            }
+            koushi_protocol::failure::TimelineFailureKind::Forbidden => "timeline_forbidden",
+            koushi_protocol::failure::TimelineFailureKind::NotFound => "timeline_not_found",
+            koushi_protocol::failure::TimelineFailureKind::Network => "timeline_network",
+            koushi_protocol::failure::TimelineFailureKind::Timeout => "timeline_timeout",
+            koushi_protocol::failure::TimelineFailureKind::Sdk => "timeline_sdk",
+            _ => "timeline_other",
+        },
+        Some(_) => "other",
+    };
+    format!(
+        "scheduled_send_fire_failure arm={} queue_removed={queue_removed} timeline_observed={timeline_observed} skipped={skipped} capability={capability_token} failure_kind={failure_kind}",
+        arm.token(),
+    )
+}
+
 pub(super) fn invite_observer_diagnostic_summary(
     snapshot: &koushi_diagnostics::DiagnosticSnapshot,
 ) -> String {

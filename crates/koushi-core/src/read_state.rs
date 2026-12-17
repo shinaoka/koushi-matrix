@@ -1016,11 +1016,16 @@ impl ReadStateEngine {
             .count()
     }
 
-    pub(crate) fn has_candidate(&self, key: &ReadStateKey, event_id: &str) -> bool {
+    pub(crate) fn desired_target(&self, key: &ReadStateKey) -> Option<&ReadTarget> {
         self.keys
             .get(key)
             .and_then(|state| state.desired.as_ref())
-            .is_some_and(|desired| desired.target.event_id == event_id)
+            .map(|desired| &desired.target)
+    }
+
+    pub(crate) fn has_candidate(&self, key: &ReadStateKey, event_id: &str) -> bool {
+        self.desired_target(key)
+            .is_some_and(|target| target.event_id == event_id)
     }
 
     pub(crate) fn last_failure(&self, key: &ReadStateKey) -> Option<ReadNetworkFailure> {

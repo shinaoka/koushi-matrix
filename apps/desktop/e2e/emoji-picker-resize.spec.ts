@@ -477,6 +477,7 @@ test("reaction pickers on another user's and the user's own message share the fr
     const row = page.locator(`[data-event-id="${eventId}"]`);
     await row.hover();
     await row.getByRole("button", { name: t("timeline.addReaction") }).click();
+    await page.getByRole("button", { name: t("timeline.moreReactions") }).click();
     await expect(emojiPicker(page)).toBeVisible();
     // Placement flips for a trigger near the window bottom, so the frame must
     // not depend on which corner the anchor is on.

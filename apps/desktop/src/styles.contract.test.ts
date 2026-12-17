@@ -155,7 +155,75 @@ describe("styles.css token system", () => {
       expect(css).toContain(`${token}:`);
     }
     for (let index = 1; index <= 8; index += 1) {
-      expect(selectorBlock(`.avatar-c${index}`)).toContain(`background: var(--avatar-${index});`);
+      expect(css).toContain(`--avatar-${index}-text:`);
+      const block = selectorBlock(`.avatar-c${index}`);
+      expect(block).toContain(`background: var(--avatar-${index});`);
+      // The class carries its initial colour, so an initial never sits white
+      // on a pale tint.
+      expect(block).toContain(`--avatar-contrast: var(--avatar-${index}-text);`);
+    }
+    const dotBlock = selectorBlock(".composer-sending-as-dot");
+    expect(dotBlock).toContain("background: var(--avatar-contrast);");
+    expect(css.indexOf(".composer-sending-as-dot {")).toBeGreaterThan(css.indexOf(".avatar-c8 {"));
+  });
+
+  test("sizes every avatar initial as one fraction of its circle", () => {
+    // A literal per-site font size let the letter drift between 31% and 50% of
+    // the circle, so the same person's initial looked heavier in one place than
+    // another. Each site states only its circle size; the initial follows it.
+    for (const selector of [
+      ".account-tab-avatar",
+      ".workspace-button-avatar",
+      ".rail-account-avatar",
+      ".room-avatar",
+      ".channel-avatar",
+      ".activity-row-avatar",
+      ".pinned-event-avatar",
+      ".directory-result-avatar",
+      ".avatar",
+      ".people-list-avatar",
+      ".space-members-avatar",
+      ".profile-large-avatar",
+      ".profile-settings-avatar",
+      ".settings-account-owner-avatar",
+      ".settings-property-avatar",
+      ".account-switcher-avatar",
+      ".mention-option-avatar"
+    ]) {
+      const blocks = [...css.matchAll(new RegExp(`${escapeRegExp(selector)}\\s*\\{(?<body>[^}]*)\\}`, "g"))];
+      expect(blocks.length, selector).toBeGreaterThan(0);
+      for (const match of blocks) {
+        const block = match.groups?.body ?? "";
+        expect(block, selector).not.toMatch(/font-size:\s*\d+px;/);
+        expect(block, selector).not.toMatch(/font-weight:\s*\d+;/);
+      }
+      expect(blocks[0].groups?.body ?? "", selector).toMatch(/font-size:\s*(?:max|calc|var)\(/);
+      expect(blocks[0].groups?.body ?? "", selector).toContain("font-weight: var(--avatar-initial-weight);");
+    }
+    for (const [pattern, label] of [
+      [/\.invite-row-icon,\s*\.invite-preview-icon/, "invite avatars"],
+      [/\.receipt-reader-avatar,\s*\.receipt-overflow/, "receipt avatars"]
+    ] as const) {
+      const block = groupedSelectorBlock(pattern, label);
+      expect(block, label).not.toMatch(/font-size:\s*\d+px;/);
+      expect(block, label).not.toMatch(/font-weight:\s*\d+;/);
+      expect(block, label).toContain("font-weight: var(--avatar-initial-weight);");
+    }
+    const compactLabelBlock = selectorBlock(".avatar-fallback.compact-label");
+    expect(compactLabelBlock).not.toMatch(/font-weight:\s*\d+;/);
+    expect(compactLabelBlock).toContain("font-weight: var(--avatar-initial-weight);");
+    for (const token of [
+      "--room-avatar-font-size",
+      "--message-avatar-font-size",
+      "--avatar-compact-font-size",
+      "--directory-avatar-font-size",
+      "--directory-avatar-compact-font-size",
+      "--receipt-avatar-font-size"
+    ]) {
+      expect(css, token).toMatch(
+        new RegExp(`${escapeRegExp(token)}:[^;]*var\\(--avatar-initial-scale\\)`)
+      );
+      expect(css, token).not.toMatch(new RegExp(`${escapeRegExp(token)}:\\s*\\d+px;`));
     }
   });
 
@@ -404,6 +472,38 @@ describe("styles.css token system", () => {
     expect(bodyBlock).toContain("overflow-x: hidden;");
   });
 
+  test("sticker picker floats in a viewport-fixed body-level overlay above clipped panes (#2464)", () => {
+    const pickerBlock = selectorBlock(".sticker-picker");
+    expect(pickerBlock).toContain("position: fixed;");
+    expect(pickerBlock).toContain("z-index: 80;");
+    expect(pickerBlock).toContain("min-block-size: 0;");
+    expect(pickerBlock).toContain("overflow: hidden;");
+
+    const bodyBlock = selectorBlock(".sticker-picker-body");
+    expect(bodyBlock).toContain("overflow-y: auto;");
+    expect(bodyBlock).toContain("min-block-size: 0;");
+    expect(bodyBlock).toContain("overscroll-behavior: contain;");
+  });
+
+  test("poll creator renders in the shared modal overlay as a bounded scrolling dialog box (#2468)", () => {
+    const overlayBlock = selectorBlock(".dialog-overlay");
+    expect(overlayBlock).toContain("position: fixed;");
+    expect(overlayBlock).toContain("inset: 0;");
+    expect(overlayBlock).toContain("z-index: 80;");
+
+    const dialogBlock = selectorBlock(".dialog-box.poll-creator-dialog");
+    expect(dialogBlock).toContain("grid-template-rows: auto minmax(0, 1fr) auto;");
+    expect(dialogBlock).toContain(
+      "max-block-size: calc(100dvh - 32px - var(--native-titlebar-safe-block));"
+    );
+    expect(dialogBlock).toContain("overflow: hidden;");
+
+    const bodyBlock = selectorBlock(".poll-creator-body");
+    expect(bodyBlock).toContain("overflow-y: auto;");
+    expect(bodyBlock).toContain("min-block-size: 0;");
+    expect(bodyBlock).toContain("overscroll-behavior: contain;");
+  });
+
   test("timeline uses Koushi-owned event anchoring rather than browser scroll anchoring", () => {
     const timelineBlock = selectorBlock(".timeline-view");
     const spacerBlock = selectorBlock(".timeline-virtual-spacer");
@@ -438,15 +538,20 @@ describe("styles.css token system", () => {
       "--nav-badge-font-size",
       "--nav-dot-size",
       "--nav-dot-margin-inline-start",
+      "--avatar-label-ratio",
       "--room-count-min-inline-size",
       "--room-count-block-size",
       "--room-count-padding-inline",
       "--room-count-font-size",
+      "--room-font-size",
+      "--room-row-min-height",
       "--room-avatar-size",
       "--room-avatar-font-size",
       "--message-avatar-column-inline-size",
       "--message-avatar-size",
       "--message-avatar-font-size",
+      "--channel-title-font-size",
+      "--header-avatar-size",
       "--avatar-compact-size",
       "--avatar-compact-radius",
       "--avatar-compact-font-size",
@@ -546,10 +651,405 @@ describe("styles.css token system", () => {
         return m![1];
       };
       expect(ratio(token("--brand-contrast"), token("--unread"))).toBeGreaterThanOrEqual(4.5);
+      // Each tinted letter avatar pairs its pale fill with its own dark initial.
+      // The composer's sending-as dot uses --avatar-contrast directly against --surface.
       for (let i = 1; i <= 8; i += 1) {
-        expect(ratio(token("--avatar-contrast"), token(`--avatar-${i}`))).toBeGreaterThanOrEqual(4.5);
+        expect(ratio(token(`--avatar-${i}-text`), token(`--avatar-${i}`)), `--avatar-${i}`).toBeGreaterThanOrEqual(4.5);
+        expect(ratio(token(`--avatar-${i}-text`), token("--surface")), `dot --avatar-${i}-text`).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(ratio(token("--avatar-contrast"), token("--avatar-8"))).toBeGreaterThanOrEqual(4.5);
+      expect(ratio(token("--avatar-contrast"), token("--surface"))).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  // #2371: the badge, resting hover controls, details popover and its close
+  // control draw on a dark pill over an arbitrary picture, so they consume the
+  // dedicated overlay pair while hover/focus keeps the brand pair.
+  test("media overlay surfaces consume the overlay token pair and keep the hover brand pair (#2371)", () => {
+    const badgeBlock = selectorBlock(".message-media-image-badge");
+    expectBlockUses(badgeBlock, ["--media-overlay-foreground", "--media-overlay-background"]);
+    expect(badgeBlock).toContain("color: var(--media-overlay-foreground);");
+    expect(badgeBlock).toContain("background: var(--media-overlay-background);");
+
+    const restingActionBlock = selectorBlock(".message-media-hover-action");
+    expectBlockUses(restingActionBlock, ["--media-overlay-foreground", "--media-overlay-background"]);
+    expect(restingActionBlock).toContain("color: var(--media-overlay-foreground);");
+    expect(restingActionBlock).toContain("background: var(--media-overlay-background);");
+
+    const popoverBlock = selectorBlock(".message-media-details-popover");
+    expectBlockUses(popoverBlock, [
+      "--media-overlay-foreground",
+      "--media-overlay-background-strong"
+    ]);
+    expect(popoverBlock).toContain("color: var(--media-overlay-foreground);");
+    expect(popoverBlock).toContain("background: var(--media-overlay-background-strong);");
+
+    const closeBlock = selectorBlock(".message-media-details-close");
+    expectBlockUses(closeBlock, ["--media-overlay-foreground"]);
+    expect(closeBlock).toContain("color: var(--media-overlay-foreground);");
+    expect(closeBlock).toContain("background: transparent;");
+
+    const hoverActionBlock = groupedSelectorBlock(
+      /\.message-media-hover-action:hover,\s*\.message-media-hover-action:focus-visible/,
+      "media hover action hover/focus"
+    );
+    expectBlockUses(hoverActionBlock, ["--brand-contrast", "--brand"]);
+    expect(hoverActionBlock).toContain("color: var(--brand-contrast);");
+    expect(hoverActionBlock).toContain("background: var(--brand);");
+
+    expectTokens([
+      "--media-overlay-background",
+      "--media-overlay-background-strong",
+      "--media-overlay-foreground"
+    ]);
+
+    // Every rule reaching these selectors must keep the same foreground token.
+    const colorsOn = (selector: string) => {
+      const rules = [...css.matchAll(/(?<sel>[^{}]+)\{(?<body>[^}]*)\}/g)].filter((m) =>
+        (m.groups?.sel ?? "")
+          .split(",")
+          .some((part) => part.trim() === selector)
+      );
+      return rules.flatMap((m) =>
+        [...(m.groups?.body ?? "").matchAll(/(?:^|[;\s])color:\s*([^;]+);/g)].map((c) => c[1])
+      );
+    };
+    for (const selector of [
+      ".message-media-image-badge",
+      ".message-media-hover-action",
+      ".message-media-details-popover",
+      ".message-media-details-close"
+    ]) {
+      expect(new Set(colorsOn(selector)), selector).toEqual(
+        new Set(["var(--media-overlay-foreground)"])
+      );
+    }
+    for (const selector of [
+      ".message-media-hover-action:hover",
+      ".message-media-hover-action:focus-visible"
+    ]) {
+      expect(new Set(colorsOn(selector)), selector).toEqual(new Set(["var(--brand-contrast)"]));
+    }
+  });
+
+  // #2371: the badge, resting hover controls, details popover and its close
+  // control draw on a dark pill over an arbitrary picture. `--brand-contrast`
+  // is the colour for `--brand`, not for that pill, so each pair is resolved
+  // per theme and composited over the same seven pictures the report measured.
+  test("the image card's badge, hover controls and details popover clear 4.5:1 in both themes (#2371)", () => {
+    const themeBlock = (selector: string) =>
+      blockFor(
+        new RegExp(`${escapeRegExp(selector)}\\s*\\{(?<body>[^}]*)\\}`),
+        selector
+      );
+    const tokensOf = (body: string) =>
+      new Map(
+        [...body.matchAll(/--([\w-]+):\s*([^;]+);/g)].map((match) => [
+          `--${match[1]!}`,
+          match[2]!.trim()
+        ])
+      );
+    const rootTokens = tokensOf(themeBlock(":root"));
+    const resolve = (value: string, tokens: Map<string, string>): string => {
+      const variable = /^var\(\s*(--[\w-]+)\s*(?:,\s*(.+))?\)$/.exec(value);
+      if (!variable) {
+        return value;
+      }
+      const resolved = tokens.get(variable[1]!) ?? rootTokens.get(variable[1]!);
+      expect(resolved, variable[1]).toBeDefined();
+      return resolve(resolved!, tokens);
+    };
+    type Rgba = readonly [number, number, number, number];
+    const parseColor = (value: string): Rgba => {
+      if (value === "transparent") {
+        return [0, 0, 0, 0];
+      }
+      const hex = /^#([0-9a-f]{6})$/i.exec(value);
+      if (hex) {
+        const digits = hex[1]!;
+        return [
+          parseInt(digits.slice(0, 2), 16),
+          parseInt(digits.slice(2, 4), 16),
+          parseInt(digits.slice(4, 6), 16),
+          1
+        ];
+      }
+      const rgb = /^rgba?\(([^)]*)\)$/i.exec(value);
+      expect(rgb, value).not.toBeNull();
+      const parts = rgb![1]!.split(/[\s,/]+/).filter(Boolean);
+      expect(parts.length, value).toBe(4);
+      const channel = (part: string) =>
+        part.endsWith("%") ? (Number(part.slice(0, -1)) / 100) * 255 : Number(part);
+      const alpha = parts[3]!.endsWith("%")
+        ? Number(parts[3]!.slice(0, -1)) / 100
+        : Number(parts[3]);
+      return [channel(parts[0]!), channel(parts[1]!), channel(parts[2]!), alpha];
+    };
+    const over = (foreground: Rgba, background: Rgba): Rgba => {
+      const alpha = foreground[3];
+      return [
+        foreground[0] * alpha + background[0] * (1 - alpha),
+        foreground[1] * alpha + background[1] * (1 - alpha),
+        foreground[2] * alpha + background[2] * (1 - alpha),
+        1
+      ];
+    };
+    const luminance = (color: Rgba) => {
+      const [r, g, b] = color.slice(0, 3).map((channel) => {
+        const value = channel / 255;
+        return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const contrast = (left: Rgba, right: Rgba) => {
+      const [high, low] = [luminance(left), luminance(right)].sort((a, b) => b - a);
+      return (high! + 0.05) / (low! + 0.05);
+    };
+    const declarationOf = (block: string, property: "color" | "background") =>
+      new RegExp(`(?:^|[;\\s])${property}:\\s*([^;]+);`).exec(block)?.[1]?.trim();
+    const colorOf = (block: string, property: "color" | "background") => {
+      const declaration = declarationOf(block, property);
+      expect(declaration, `${property} in ${block}`).toBeDefined();
+      return declaration!;
+    };
+    const themes: ReadonlyArray<readonly [string, Map<string, string>]> = [
+      ["light", rootTokens],
+      [
+        "dark",
+        new Map([...rootTokens, ...tokensOf(themeBlock(':root[data-theme="dark"]'))])
+      ],
+      [
+        "OS dark",
+        new Map([
+          ...rootTokens,
+          ...tokensOf(themeBlock(':root:not([data-theme="light"])'))
+        ])
+      ]
+    ];
+    const pictures = [
+      "#000000",
+      "#0f1b2d",
+      "#2d6fef",
+      "#e5484d",
+      "#808080",
+      "#ffd700",
+      "#ffffff"
+    ];
+    for (const [theme, tokens] of themes) {
+      for (const selector of [
+        ".message-media-image-badge",
+        ".message-media-hover-action",
+        ".message-media-details-popover"
+      ]) {
+        const block = selectorBlock(selector);
+        const foreground = parseColor(resolve(colorOf(block, "color"), tokens));
+        const pill = parseColor(resolve(colorOf(block, "background"), tokens));
+        for (const picture of pictures) {
+          const background = over(pill, parseColor(picture));
+          const paintedText = over(foreground, background);
+          expect(
+            contrast(paintedText, background),
+            `${theme} ${selector} over ${picture}`
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+
+      const popoverBlock = selectorBlock(".message-media-details-popover");
+      const closeBlock = selectorBlock(".message-media-details-close");
+      const popoverPill = parseColor(resolve(colorOf(popoverBlock, "background"), tokens));
+      const closeForeground = parseColor(resolve(colorOf(closeBlock, "color"), tokens));
+      const closeBackground = parseColor(resolve(colorOf(closeBlock, "background"), tokens));
+      for (const picture of pictures) {
+        const background = over(closeBackground, over(popoverPill, parseColor(picture)));
+        const paintedClose = over(closeForeground, background);
+        expect(
+          contrast(paintedClose, background),
+          `${theme} .message-media-details-close over ${picture}`
+        ).toBeGreaterThanOrEqual(4.5);
       }
     }
+
+    // The pointing/focused button declares its own brand pair explicitly; the
+    // light overlay foreground must not leak onto the brand fill.
+    const hoverBlock = groupedSelectorBlock(
+      /\.message-media-hover-action:hover,\s*\.message-media-hover-action:focus-visible/,
+      "media hover action hover/focus"
+    );
+    const hoverForegroundToken = colorOf(hoverBlock, "color");
+    const hoverBackgroundToken = colorOf(hoverBlock, "background");
+    for (const [theme, tokens] of themes) {
+      const hoverForeground = parseColor(resolve(hoverForegroundToken, tokens));
+      const hoverBackground = parseColor(resolve(hoverBackgroundToken, tokens));
+      expect(contrast(hoverForeground, hoverBackground), `${theme} hover action`).toBeGreaterThanOrEqual(
+        4.5
+      );
+    }
+  });
+
+  test("keeps avatar circle sizes proportional to adjacent label text across densities", () => {
+    const ratioMatch = css.match(/--avatar-label-ratio:\s*([\d.]+);/);
+    expect(ratioMatch, "Expected --avatar-label-ratio").not.toBeNull();
+    const ratio = Number(ratioMatch![1]);
+    expect(ratio).toBeGreaterThanOrEqual(1.5);
+    expect(ratio).toBeLessThanOrEqual(2.0);
+
+    const fontSizes = new Map<string, number>();
+    for (const match of css.matchAll(/(--font-size-[0-9a-z]+):\s*(\d+)px;/g)) {
+      fontSizes.set(match[1], Number(match[2]));
+    }
+    const resolveFontSize = (tokenOrExpr: string): number => {
+      const tokenMatch = tokenOrExpr.match(/var\((--font-size-[0-9a-z]+)\)/);
+      expect(tokenMatch, `Expected --font-size-* token in ${tokenOrExpr}`).not.toBeNull();
+      const px = fontSizes.get(tokenMatch![1]);
+      expect(px, `Unknown font-size token ${tokenMatch![1]}`).toBeDefined();
+      return px!;
+    };
+    const roundNearestEven = (px: number): number => Math.ceil((px - 1) / 2) * 2;
+
+    expect(css).toContain(
+      "--room-avatar-size: round(nearest, calc(var(--room-font-size) * var(--avatar-label-ratio)), 2px);"
+    );
+    expect(css).toContain(
+      "--header-avatar-size: round(nearest, calc(var(--channel-title-font-size) * var(--avatar-label-ratio)), 2px);"
+    );
+
+    const roomItem = lastSelectorBlock(".room-item");
+    expect(roomItem).toContain("font-size: var(--room-font-size);");
+    expect(roomItem).toContain("min-height: var(--room-row-min-height);");
+    expect(roomItem).toContain("var(--room-avatar-size)");
+    expect(selectorBlock(".channel-title")).toContain("font-size: var(--channel-title-font-size);");
+    expect(selectorBlock(".channel-avatar")).toContain("var(--header-avatar-size)");
+
+    const densityOrder: number[] = [];
+    for (const density of ["compact", "default", "comfortable"] as const) {
+      const block = selectorBlock(`.desktop[data-density="${density}"]`);
+      const roomFontMatch = block.match(/--room-font-size:\s*([^;]+);/);
+      expect(roomFontMatch, `${density} --room-font-size`).not.toBeNull();
+      const roomFontPx = resolveFontSize(roomFontMatch![1]);
+      densityOrder.push(roomFontPx);
+      const roomAvatarPx = roundNearestEven(roomFontPx * ratio);
+      expect(roomAvatarPx / roomFontPx, `room-item (${density})`).toBeGreaterThanOrEqual(1.5);
+      expect(roomAvatarPx / roomFontPx, `room-item (${density})`).toBeLessThanOrEqual(2.5);
+
+      const messageAvatarMatch = block.match(/--message-avatar-size:\s*(\d+)px;/);
+      expect(messageAvatarMatch, `${density} --message-avatar-size`).not.toBeNull();
+      const messageAvatarPx = Number(messageAvatarMatch![1]);
+      const bodyPx = fontSizes.get("--font-size-md")!;
+      expect(messageAvatarPx / bodyPx, `message (${density})`).toBeGreaterThanOrEqual(1.5);
+      expect(messageAvatarPx / bodyPx, `message (${density})`).toBeLessThanOrEqual(2.5);
+    }
+    expect(densityOrder[0]).toBeLessThan(densityOrder[1]);
+    expect(densityOrder[1]).toBeLessThan(densityOrder[2]);
+
+    const rootTitleMatch = css.match(/--channel-title-font-size:\s*([^;]+);/);
+    expect(rootTitleMatch).not.toBeNull();
+    const headerFontPx = resolveFontSize(rootTitleMatch![1]);
+    const headerAvatarPx = roundNearestEven(headerFontPx * ratio);
+    expect(headerAvatarPx / headerFontPx, "channel-title").toBeGreaterThanOrEqual(1.5);
+    expect(headerAvatarPx / headerFontPx, "channel-title").toBeLessThanOrEqual(2.5);
+
+    const narrowChannelTitle = blockFor(
+      /@media\s+\(max-width:\s*760px\)\s*\{[\s\S]*?\.channel-title\s*\{(?<body>[^}]*)\}/,
+      "narrow channel-title"
+    );
+    const narrowTitleMatch = narrowChannelTitle.match(/--channel-title-font-size:\s*([^;]+);/);
+    expect(narrowTitleMatch).not.toBeNull();
+    expect(narrowChannelTitle).toContain(
+      "--header-avatar-size: round(nearest, calc(var(--channel-title-font-size) * var(--avatar-label-ratio)), 2px);"
+    );
+    const narrowHeaderFontPx = resolveFontSize(narrowTitleMatch![1]);
+    const narrowHeaderAvatarPx = roundNearestEven(narrowHeaderFontPx * ratio);
+    expect(narrowHeaderAvatarPx / narrowHeaderFontPx, "channel-title (<=760px)").toBeGreaterThanOrEqual(1.5);
+    expect(narrowHeaderAvatarPx / narrowHeaderFontPx, "channel-title (<=760px)").toBeLessThanOrEqual(2.5);
+
+    for (const [label, labelSelector, avatarSelector, explicitSizePx] of [
+      ["account-tab", ".account-tab-label", ".account-tab-avatar", 22],
+      ["pinned-event", ".pinned-event-main", ".pinned-event-avatar", 24],
+      ["people-list", null, ".people-list-avatar", 32],
+      ["space-members", null, ".space-members-avatar", 32],
+      ["mention-option", null, ".mention-option-avatar", 28]
+    ] as const) {
+      const labelPx = labelSelector
+        ? resolveFontSize(selectorBlock(labelSelector).match(/font-size:\s*([^;]+);/)![1])
+        : fontSizes.get("--font-size-md")!;
+      const avatarBlock = selectorBlock(avatarSelector);
+      expect(avatarBlock, avatarSelector).toMatch(new RegExp(`${explicitSizePx}px`));
+      const surfaceRatio = explicitSizePx / labelPx;
+      expect(surfaceRatio, label).toBeGreaterThanOrEqual(1.5);
+      expect(surfaceRatio, label).toBeLessThanOrEqual(2.5);
+    }
+  });
+
+  test("text sizes and weights come from the type scale", () => {
+    // 42 font sizes and 11 weights (up to 850) had grown one rule at a time,
+    // so neighbouring labels differed by a pixel or by 50 units of weight and
+    // nothing read as a clear step. Chrome text now takes one of seven sizes
+    // and four weights. Exempt: avatar initials (sized from their circle),
+    // emoji and SAS glyphs (picture sizes, not text), em sizes relative to
+    // their own text, and the density overrides.
+    const scale = new Map([
+      ["--font-size-2xs", "11px"],
+      ["--font-size-xs", "12px"],
+      ["--font-size-sm", "13px"],
+      ["--font-size-md", "16px"],
+      ["--font-size-lg", "18px"],
+      ["--font-size-xl", "20px"],
+      ["--font-size-2xl", "24px"]
+    ]);
+    for (const [token, value] of scale) {
+      expect(css).toContain(`${token}: ${value};`);
+    }
+    for (const [token, value] of [
+      ["--font-weight-regular", "400"],
+      ["--font-weight-medium", "500"],
+      ["--font-weight-semibold", "600"],
+      ["--font-weight-bold", "700"]
+    ]) {
+      expect(css).toContain(`${token}: ${value};`);
+    }
+    const exempt = /avatar|invite-row-icon|invite-preview-icon|emoji-picker-item|trust-sas-item|data-density/;
+    const textSizeTokens = [
+      "--nav-badge-font-size",
+      "--room-count-font-size",
+      "--room-font-size",
+      "--channel-title-font-size",
+      "--tooltip-font-size",
+      "--receipt-row-font-size",
+      "--receipt-tooltip-font-size"
+    ];
+    for (const token of textSizeTokens) {
+      expect(css, token).toMatch(new RegExp(`${escapeRegExp(token)}: var\\(--font-size-[0-9a-z]+\\);`));
+      for (const match of css.matchAll(new RegExp(`${escapeRegExp(token)}:\\s*([^;]+);`, "g"))) {
+        expect(match[1], token).toMatch(/^var\(--font-size-[0-9a-z]+\)$/);
+      }
+    }
+    const offScale: string[] = [];
+    for (const match of css.matchAll(/(?<sel>[^{}]+)\{(?<body>[^{}]*)\}/g)) {
+      const selector = (match.groups?.sel ?? "").replace(/\/\*[\s\S]*?\*\//g, "").trim();
+      if (exempt.test(selector) || selector.startsWith(":root")) {
+        continue;
+      }
+      const body = match.groups?.body ?? "";
+      for (const [, value] of body.matchAll(/(?:^|[\s;])font-size:\s*([^;]+);/g)) {
+        const ok =
+          /^var\(--font-size-[0-9a-z]+\)$/.test(value) ||
+          textSizeTokens.some((token) => value === `var(${token})`) ||
+          /^[\d.]+em$/.test(value) ||
+          value === "inherit";
+        if (!ok) offScale.push(`${selector}: font-size ${value}`);
+      }
+      for (const [, value] of body.matchAll(/(?:^|[\s;])font:\s*([^;]+);/g)) {
+        if (value !== "inherit") {
+          offScale.push(`${selector}: font ${value}`);
+        }
+      }
+      for (const [, value] of body.matchAll(/(?:^|[\s;])font-weight:\s*([^;]+);/g)) {
+        if (!/^var\(--font-weight-[a-z]+\)$/.test(value) && value !== "inherit") {
+          offScale.push(`${selector}: font-weight ${value}`);
+        }
+      }
+    }
+    expect(offScale).toEqual([]);
   });
 
   test("sidebar sort controls read as a compact secondary control row", () => {
@@ -564,11 +1064,11 @@ describe("styles.css token system", () => {
     expect(sortBlock).toContain("grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);");
     expect(sortBlock).toContain("padding: 2px;");
     expect(sortBlock).toContain("background: transparent;");
-    expect(sortLabelBlock).toContain("font-size: 11px;");
-    expect(sortLabelBlock).toContain("font-weight: 800;");
+    expect(sortLabelBlock).toContain("font-size: var(--font-size-2xs);");
+    expect(sortLabelBlock).toContain("font-weight: var(--font-weight-bold);");
     expect(sortButtonBlock).toContain("min-height: 24px;");
-    expect(sortButtonBlock).toContain("font-size: 11px;");
-    expect(sortButtonBlock).toContain("font-weight: 700;");
+    expect(sortButtonBlock).toContain("font-size: var(--font-size-2xs);");
+    expect(sortButtonBlock).toContain("font-weight: var(--font-weight-bold);");
     expect(selectedSortButtonBlock).toContain("color: var(--brand);");
     expect(selectedSortButtonBlock).toContain("background: var(--brand-weak);");
     expect(selectedSortButtonBlock).not.toContain("var(--brand-contrast)");
@@ -597,7 +1097,7 @@ describe("styles.css token system", () => {
     expect(markerBlock).toContain("min-height: 18px;");
     expect(markerBlock).toContain("margin: 4px 0;");
     expect(markerBlock).toContain("gap: 8px;");
-    expect(markerBlock).toContain("font-size: 11px;");
+    expect(markerBlock).toContain("font-size: var(--font-size-2xs);");
   });
 
   test("compact continuation styling stays density-scoped and accessible", () => {
@@ -639,6 +1139,8 @@ describe("styles.css token system", () => {
       "--directory-avatar-font-size"
     ]);
     expectBlockUses(selectorBlock(".thread-reply"), ["--thread-reply-avatar-column-inline-size"]);
+    expect(css).toContain("--thread-reply-avatar-column-inline-size: var(--avatar-compact-size);");
+    expect(selectorBlock(".invite-row")).toContain("grid-template-columns: 32px minmax(0, 1fr);");
     expectBlockUses(selectorBlock(".thread-reply .avatar"), [
       "--avatar-compact-size",
       "--avatar-compact-radius",
@@ -692,8 +1194,7 @@ describe("styles.css token system", () => {
     ]);
     // #314: the reader popup is a viewport-fixed floating panel, so offset and
     // the hover transition tokens no longer belong to this block. The tokens
-    // stay defined for `.reaction-tooltip`, which is a floating-layer list too
-    // since #2212 and takes its offset from the placement resolver.
+    // stay defined; the who-reacted list is the same popup (#2249).
     // #2098: the width cap is this block's own now — the popup is sized from
     // its content (`inline-size: max-content`) up to these two tokens.
     const readerPopupBlock = selectorBlock(".receipt-tooltip");
@@ -714,11 +1215,6 @@ describe("styles.css token system", () => {
     ]) {
       expect(readerPopupBlock).not.toContain(rowLocalOnly);
     }
-    const reactionList = selectorBlock(".reaction-tooltip");
-    expectBlockUses(reactionList, ["--receipt-tooltip-min-inline-size"]);
-    // #2212: viewport-fixed in the floating layer, bounded, scrolling its names.
-    expect(reactionList).toContain("position: fixed;");
-    expect(reactionList).toContain("overflow-y: auto;");
   });
 
   test("hover actions float over the row instead of the timestamp flow", () => {
@@ -737,7 +1233,7 @@ describe("styles.css token system", () => {
 
   test("a notice row is one muted inline line, not a message box (#2041)", () => {
     const row = selectorBlock(".message.message-notice-row");
-    expect(row).toContain("font-size: 12px");
+    expect(row).toContain("font-size: var(--font-size-xs)");
     expect(row).toContain("line-height: 1.45");
     // Tighter than a message row's 6 / 10 / 14, and ordered the same way, so a
     // notice follows the density scale instead of adding a fourth one.
@@ -763,7 +1259,7 @@ describe("styles.css token system", () => {
     const body = selectorBlock(".message-notice-row > .message-main > .message-body");
     expect(body).toContain("display: inline");
     expect(body).toContain("margin: 0");
-    expect(body).toContain("font-size: 12px");
+    expect(body).toContain("font-size: var(--font-size-xs)");
     for (const box of ["border", "background", "box-shadow"]) {
       expect(body).not.toContain(`${box}:`);
     }
@@ -970,5 +1466,138 @@ describe("styles.css token system", () => {
     const output = selectorBlock(".diagnostics-output");
     expect(output).toContain("min-block-size: 0;");
     expect(output).toContain("overflow: auto;");
+  });
+
+  test("mention pills unify timeline and composer geometry and clear 4.5:1 in both themes", () => {
+    const timelinePill = selectorBlock(".message-mention-pill");
+    const composerPill = selectorBlock(".composer-inline-mention");
+    for (const shared of [
+      "font-size: 0.92em;",
+      "font-weight: var(--font-weight-semibold);",
+      "border: 0;",
+      "border-radius: var(--r-pill);",
+      "color: var(--mention-pill-text);",
+      "background: var(--mention-pill-bg);",
+      "vertical-align: text-top;"
+    ]) {
+      expect(timelinePill, `.message-mention-pill missing ${shared}`).toContain(shared);
+      expect(composerPill, `.composer-inline-mention missing ${shared}`).toContain(shared);
+    }
+
+    const linkHover = selectorBlock("a.message-mention-pill:hover");
+    expect(linkHover).toContain("background: var(--mention-pill-bg-hover);");
+    expect(selectorBlock("a.message-mention-pill:focus-visible")).toContain("outline:");
+    const roomPill = selectorBlock('.message-mention-pill[data-mention-room="true"]');
+    expectBlockUses(roomPill, ["--room-mention-pill-text", "--room-mention-pill-bg"]);
+
+    const lum = (hex: string) => {
+      const [r, g, b] = [1, 3, 5].map((i) => {
+        const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const ratio = (a: string, b: string) => {
+      const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+      return (hi! + 0.05) / (lo! + 0.05);
+    };
+    const themeBlocks = [
+      ["light", blockFor(/:root\s*\{(?<body>[^}]*)\}/, ":root")],
+      ["dark", blockFor(/:root\[data-theme="dark"\]\s*\{(?<body>[^}]*)\}/, "dark")],
+      ["OS dark", blockFor(/:root:not\(\[data-theme="light"\]\)\s*\{(?<body>[^}]*)\}/, "OS dark")]
+    ] as const;
+    for (const [themeName, block] of themeBlocks) {
+      const token = (name: string) => {
+        const match = block.match(new RegExp(`${escapeRegExp(name)}:\\s*(#[0-9a-fA-F]{6});`));
+        expect(match, `${themeName} ${name}`).not.toBeNull();
+        return match![1]!;
+      };
+      expect(
+        ratio(token("--mention-pill-text"), token("--mention-pill-bg")),
+        `${themeName} mention pill rest`
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        ratio(token("--mention-pill-text"), token("--mention-pill-bg-hover")),
+        `${themeName} mention pill hover`
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        ratio(token("--room-mention-pill-text"), token("--room-mention-pill-bg")),
+        `${themeName} @room pill rest`
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        ratio(token("--room-mention-pill-text"), token("--room-mention-pill-bg-hover")),
+        `${themeName} @room pill hover`
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  test("bubbles, reaction pills, and floating tooltips share consistent surface and elevation tokens", () => {
+    const reaction = selectorBlock(".reaction-pill");
+    expect(reaction).toContain("background: var(--surface);");
+    expect(reaction).toContain("border-radius: var(--r-pill);");
+    expect(selectorBlock(".reaction-pill:hover:not(:disabled)")).toContain(
+      "background: var(--surface-hover);"
+    );
+    const activeReaction = selectorBlock('.reaction-pill[data-reacted-by-me="true"]');
+    expect(activeReaction).toContain("background: var(--mention-pill-bg);");
+    expect(activeReaction).toContain("color: var(--mention-pill-text);");
+    expect(selectorBlock('.reaction-pill[data-reacted-by-me="true"]:hover:not(:disabled)')).toContain(
+      "background: var(--mention-pill-bg-hover);"
+    );
+
+    const threadChip = selectorBlock(".thread-summary-chip");
+    expect(threadChip).toContain("background: var(--surface);");
+    expect(threadChip).toContain("border-radius: var(--r-pill);");
+    expect(selectorBlock(".thread-summary-chip:hover")).toContain("background: var(--surface-hover);");
+
+    const tooltip = selectorBlock(".tooltip-bubble");
+    expect(tooltip).toContain("background: var(--surface-raised);");
+    expect(tooltip).toContain("border-radius: var(--r-md);");
+    expect(tooltip).toContain("box-shadow: var(--bubble-shadow);");
+    expect(tooltip).toContain("font-weight: var(--font-weight-medium);");
+
+    const receiptTooltip = selectorBlock(".receipt-tooltip");
+    expect(receiptTooltip).toContain("background: var(--surface-raised);");
+    expect(receiptTooltip).toContain("border-radius: var(--r-md);");
+    expect(receiptTooltip).toContain("box-shadow: var(--bubble-shadow);");
+
+    expect(css).not.toMatch(/var\(--(?:radius-|surface-muted|bg\b)/);
+  });
+
+  test("numeric unread and invite badges keep circular single-digit proportions without breaking existing color semantics", () => {
+    expect(css).toMatch(/\*\s*,\s*\*::before\s*,\s*\*::after\s*\{\s*box-sizing:\s*border-box;\s*\}/);
+
+    for (const selector of [
+      ".workspace-button[data-count]::after",
+      ".workspace-home-button[data-invite-count]::before",
+      ".workspace-header-badge",
+      ".channel-actions .icon-button[data-count]::after"
+    ]) {
+      const block = selectorBlock(selector);
+      expect(block, selector).toContain("display: inline-grid;");
+      expect(block, selector).toContain("place-items: center;");
+      expect(block, selector).toContain("font-variant-numeric: tabular-nums;");
+      expect(block, selector).toContain("line-height: 1;");
+    }
+
+    expect(selectorBlock(".workspace-button[data-count]::after")).toContain("background: var(--danger);");
+    expect(selectorBlock(".channel-actions .icon-button[data-count]::after")).toContain("background: var(--danger);");
+    expect(selectorBlock(".account-tab-unread")).toContain("background: var(--danger);");
+    expect(selectorBlock(".thread-summary-chip .thread-summary-unread-badge")).toContain(
+      "background: var(--danger);"
+    );
+
+    const roomCount = selectorBlock(".room-count:not(:empty)");
+    expect(roomCount).toContain("display: inline-flex;");
+    expect(roomCount).toContain("font-variant-numeric: tabular-nums;");
+    expect(roomCount).toContain("line-height: 1;");
+    expect(roomCount).toContain("background: var(--danger);");
+
+    const sectionCount = selectorBlock(".section-unread-count");
+    expect(sectionCount).toContain("display: inline-flex;");
+    expect(sectionCount).toContain("line-height: 1;");
+    expect(sectionCount).toContain("background: var(--danger);");
+
+    expect(css).not.toMatch(/\.workspace-access-badge\s*,\s*\.workspace-header-badge\s*\{[^}]*border:\s*1px solid var\(--line\)/);
   });
 });

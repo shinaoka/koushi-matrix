@@ -14,6 +14,11 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// unbounded input.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 
+/// Maximum time the host waits for an in-app permission approval before
+/// answering `consent_required`. A caller with a shorter deadline may pass
+/// `approval_wait_ms` in `tools/call` params to cap the wait below this limit.
+pub const MAX_APPROVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(40);
+
 /// Closed failure vocabulary. The launcher maps these to MCP tool errors and
 /// never invents a code the app did not send.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]

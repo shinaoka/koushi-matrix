@@ -40,6 +40,31 @@ export async function ingestAttachmentFiles(
   return true;
 }
 
+/**
+ * #2387: Linux WebKitGTK reports `.wav` files via shared-mime-info as
+ * `audio/vnd.wave`, and other platforms may report `audio/wave`,
+ * `audio/x-pn-wav`, or `audio/x-wav`. Canonicalize WAV aliases to `audio/wav`
+ * at composer staging (matching the MCP upload path) without renaming other
+ * MIME types.
+ */
+const WAV_MIME_ALIASES: ReadonlySet<string> = new Set([
+  "audio/vnd.wave",
+  "audio/wave",
+  "audio/x-pn-wav",
+  "audio/x-wav"
+]);
+
+function normalizeStagedMimeType(mimeType: string): string {
+  if (!mimeType) {
+    return "application/octet-stream";
+  }
+  const essence = mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (WAV_MIME_ALIASES.has(essence)) {
+    return "audio/wav";
+  }
+  return mimeType;
+}
+
 export async function stageAttachmentFiles(
   target: ComposerTarget,
   files: Iterable<File>,
@@ -58,7 +83,7 @@ export async function stageAttachmentFiles(
         stagedId: createStagedId(position),
         position,
         filename: file.name || "attachment",
-        mimeType: file.type || "application/octet-stream",
+        mimeType: normalizeStagedMimeType(file.type),
         bytes: Array.from(new Uint8Array(await file.arrayBuffer()))
       };
     })

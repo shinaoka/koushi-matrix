@@ -1,3 +1,25 @@
+#[test]
+fn formatted_media_captions_keep_spoilers_for_previews() {
+    let html = r#"a <span data-mx-spoiler>secret</span>"#;
+    for msgtype in ["m.audio", "m.file", "m.image", "m.video"] {
+        let content: matrix_sdk::ruma::events::room::message::RoomMessageEventContent =
+            serde_json::from_value(serde_json::json!({
+                "msgtype": msgtype,
+                "body": "a secret",
+                "filename": "attachment",
+                "url": "mxc://example.org/attachment",
+                "format": "org.matrix.custom.html",
+                "formatted_body": html,
+            }))
+            .unwrap();
+        assert_eq!(
+            super::formatted_message_html(&content.msgtype),
+            Some(html),
+            "{msgtype}"
+        );
+    }
+}
+
 use super::{
     MatrixConversationActivity, MatrixConversationActivitySource, MatrixRoomTagInfo,
     MatrixRoomTags, SdkUnreadTrace, SpaceMemberLookupStatus, classify_space_member_ids,
@@ -264,8 +286,14 @@ async fn remote_replacement_latest_keeps_original_identity_and_order() {
         .event_id(event_id!("$edit:example.invalid"))
         .edit(
             event_id!("$original:example.invalid"),
-            matrix_sdk::ruma::events::room::message::RoomMessageEventContent::text_plain("after")
-                .into(),
+            matrix_sdk::ruma::events::room::message::RoomMessageEventContent::text_html(
+                "[Bob](https://matrix.to/#/@bob:example.invalid) after",
+                "<a href=\"https://matrix.to/#/@bob:example.invalid\">Bob</a> after",
+            )
+            .add_mentions(matrix_sdk::ruma::events::Mentions::with_user_ids([
+                user_id!("@bob:example.invalid").to_owned(),
+            ]))
+            .into(),
         )
         .into_raw_sync();
 
@@ -297,7 +325,15 @@ async fn remote_replacement_latest_keeps_original_identity_and_order() {
     assert_eq!(latest.timestamp_ms, 42);
     assert_eq!(latest.relation_type, None);
     assert_eq!(latest.relation_event_id, None);
-    assert_eq!(latest.preview.as_deref(), Some("after"));
+    assert_eq!(
+        latest.preview.as_deref(),
+        Some("[Bob](https://matrix.to/#/@bob:example.invalid) after")
+    );
+    let facts = latest
+        .formatted_mentions
+        .expect("replacement mention facts for Activity");
+    assert_eq!(facts.user_ids, ["@bob:example.invalid"]);
+    assert!(facts.html.contains(">Bob</a>"));
     assert!(!latest.has_reactions);
     assert_eq!(activity.map(|activity| activity.timestamp_ms), Some(42));
 }
@@ -1130,6 +1166,8 @@ fn unread_diagnostic_snapshot_rejects_private_synthetic_inputs() {
         sender_id: Some("@user:example.invalid".to_owned()),
         sender_label: None,
         sender_avatar_mxc_uri: None,
+        formatted_body: None,
+        formatted_mentions: None,
         preview: Some("secret message".to_owned()),
         message_text: Some("secret message".to_owned()),
         timestamp_ms: 42,
@@ -1186,6 +1224,8 @@ fn test_latest_event(event_id: &str) -> crate::MatrixRoomLatestEventSummary {
         sender_id: None,
         sender_label: None,
         sender_avatar_mxc_uri: None,
+        formatted_body: None,
+        formatted_mentions: None,
         preview: None,
         message_text: None,
         timestamp_ms: 42,

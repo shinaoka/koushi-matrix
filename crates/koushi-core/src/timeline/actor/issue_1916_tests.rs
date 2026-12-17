@@ -171,7 +171,7 @@ async fn a_backward_page_that_reveals_only_sdk_skipped_items_promises_no_prepend
         .activate_after_quiescence(&key)
         .await
         .generation;
-    let actor = TimelineActor::spawn(
+    let actor = TimelineActor::spawn_unclaimed(
         key.clone(),
         timeline,
         session,
@@ -185,7 +185,6 @@ async fn a_backward_page_that_reveals_only_sdk_skipped_items_promises_no_prepend
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         manager.thread_root_projection_service.clone(),
-        koushi_state::TimelineThreadRootOrder::RootEvent,
         false,
         true,
         manager.timeline_actor_generations.clone(),
@@ -195,6 +194,7 @@ async fn a_backward_page_that_reveals_only_sdk_skipped_items_promises_no_prepend
         manager.terminal_ingress.clone(),
         manager.msg_tx.clone(),
         None,
+        Default::default(),
     )
     .await;
 

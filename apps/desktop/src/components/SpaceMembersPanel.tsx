@@ -375,21 +375,23 @@ export function SpaceMembersPanel({
       return;
     }
     setInviteSearching(true);
+    let cancelled = false;
     const timer = window.setTimeout(() => {
       void onSearchInviteTargets(trimmed).then((candidates) => {
-        if (inviteSearchRequestRef.current !== requestId) {
+        if (cancelled || inviteSearchRequestRef.current !== requestId) {
           return;
         }
         setInviteCandidates(candidates);
         setInviteSearching(false);
       }).catch(() => {
-        if (inviteSearchRequestRef.current !== requestId) return;
+        if (cancelled || inviteSearchRequestRef.current !== requestId) return;
         setInviteCandidates([]);
         setInviteSearching(false);
         setInviteSearchFailed(true);
       });
     }, 250);
     return () => {
+      cancelled = true;
       window.clearTimeout(timer);
     };
   }, [inviteMode, inviteQuery, onSearchInviteTargets]);

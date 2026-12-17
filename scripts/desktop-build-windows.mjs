@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { requireStagedSidecar, stageMcpSidecar, withMcpSidecar } from "./desktop-mcp-sidecar.mjs";
+import { withUpdaterConfig } from "./desktop-updater-config.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const desktopDir = join(repoRoot, "apps", "desktop");
@@ -36,7 +37,7 @@ const modes = ["--build-only", "--bundle-only"].filter((mode) => args.has(mode))
 const mode = modes[0] ?? "--trial";
 const signedInput = args.has("--signed-input");
 const updater = args.has("--updater");
-const updaterPublicKey = process.env.KOUSHI_UPDATER_PUBLIC_KEY?.trim();
+const disposableUpdaterKey = args.has("--disposable-updater-key");
 // Windows has no bare npm executable: route child processes through cmd.exe
 // (shell: true) so .cmd shims like npm.cmd resolve via PATHEXT. spawnSync
 // returns {error} on ENOENT instead of throwing, so surface it explicitly.
@@ -55,6 +56,10 @@ if (signedInput && mode !== "--bundle-only") {
   console.error("desktop-build-windows: --signed-input requires --bundle-only");
   process.exit(1);
 }
+if (disposableUpdaterKey && !updater) {
+  console.error("desktop-build-windows: --disposable-updater-key requires --updater");
+  process.exit(1);
+}
 
 if (process.platform !== "win32" && !args.has("--print-command")) {
   console.error("desktop-build-windows: Windows NSIS bundling is only available on Windows.");
@@ -63,8 +68,19 @@ if (process.platform !== "win32" && !args.has("--print-command")) {
 
 printStorageNotice();
 
-if (updater && (!updaterPublicKey || !process.env.TAURI_SIGNING_PRIVATE_KEY?.trim())) {
-  console.error("desktop-build-windows: updater requires KOUSHI_UPDATER_PUBLIC_KEY and TAURI_SIGNING_PRIVATE_KEY");
+let buildConfig;
+try {
+  // Every mode carries the bundled MCP launcher (#1536); updater builds inject
+  // the shared public key through scripts/desktop-updater-config.mjs (#1335).
+  buildConfig = withUpdaterConfig(withMcpSidecar({}), {
+    repoRoot,
+    env: process.env,
+    enableUpdater: updater,
+    requirePassword: !disposableUpdaterKey,
+    disposableKey: disposableUpdaterKey
+  });
+} catch (error) {
+  console.error(`desktop-build-windows: ${error.message}`);
   process.exit(1);
 }
 
@@ -81,11 +97,7 @@ if (mode === "--build-only") {
 }
 const windowsTarget = "x86_64-pc-windows-msvc";
 buildCommand.push("--target", windowsTarget);
-// Every mode carries the bundled MCP launcher (#1536); updater builds add
-// their public key.
-buildCommand.push("--config", JSON.stringify(withMcpSidecar(updater
-  ? { bundle: { createUpdaterArtifacts: true }, plugins: { updater: { pubkey: updaterPublicKey } } }
-  : {})));
+buildCommand.push("--config", JSON.stringify(buildConfig));
 if (args.has("--print-command")) {
   console.log(`desktop-build-windows: npm ${buildCommand.join(" ")}`);
   process.exit(0);
@@ -98,7 +110,13 @@ const configPath = join(configDirectory, "build.json");
 writeFileSync(configPath, buildCommand[buildCommand.length - 1], "utf8");
 buildCommand[buildCommand.length - 1] = `"${configPath}"`;
 
-if (!args.has("--skip-preflight")) {
+if (updater) {
+  const preflightArgs = ["scripts/desktop-release-preflight.mjs", "--windows-updater"];
+  if (disposableUpdaterKey) {
+    preflightArgs.push("--disposable-updater-key");
+  }
+  run("node", preflightArgs, repoRoot);
+} else if (!args.has("--skip-preflight")) {
   run("node", ["scripts/desktop-release-preflight.mjs", "--check-config"], repoRoot);
 }
 
@@ -198,7 +216,7 @@ function printStorageNotice() {
 
 function printUsage() {
   console.log(
-    "Usage: npm --prefix apps/desktop run build:windows [-- --build-only|--bundle-only [--signed-input]|--updater|--print-command|--skip-preflight]"
+    "Usage: npm --prefix apps/desktop run build:windows [-- --build-only|--bundle-only [--signed-input]|--updater [--disposable-updater-key]|--print-command|--skip-preflight]"
   );
   console.log("Builds or bundles the Windows x64 NSIS installer via Tauri.");
   printStorageNotice();

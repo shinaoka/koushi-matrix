@@ -14,7 +14,7 @@ fn fake_rid(sequence: u64) -> RequestId {
         sequence,
     }
 }
-fn timeline_item_fixture(event_id: &str, is_redacted: bool) -> TimelineItem {
+pub(super) fn timeline_item_fixture(event_id: &str, is_redacted: bool) -> TimelineItem {
     TimelineItem {
         request_state: None,
         id: TimelineItemId::Event {
@@ -39,7 +39,9 @@ fn timeline_item_fixture(event_id: &str, is_redacted: bool) -> TimelineItem {
         thread_root: None,
         thread_summary: None,
         media: None,
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,
@@ -122,7 +124,9 @@ fn timeline_item_serializes_thread_fields_reactions_and_redaction_affordances() 
             latest_timestamp_ms: Some(1_456),
         }),
         media: None,
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,
@@ -223,7 +227,9 @@ fn timeline_item_serializes_reply_quote_without_debugging_body() {
         thread_root: None,
         thread_summary: None,
         media: None,
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,
@@ -300,7 +306,9 @@ fn timeline_item_serializes_formatted_body_without_debugging_content() {
         thread_root: None,
         thread_summary: None,
         media: None,
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,
@@ -373,7 +381,9 @@ fn timeline_item_serializes_rust_owned_message_actions() {
         thread_root: None,
         thread_summary: None,
         media: None,
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,
@@ -662,7 +672,9 @@ fn timeline_item_serializes_outbound_send_state_without_raw_error() {
         thread_root: None,
         thread_summary: None,
         media: None,
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,
@@ -738,8 +750,11 @@ fn timeline_item_serializes_media_metadata_without_encryption_secrets() {
                 width: Some(1),
                 height: Some(1),
             }),
+            document_version: None,
         }),
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,
@@ -869,10 +884,12 @@ fn display_labels_updated_event_serializes_and_redacts_debug() {
     let labels = vec![
         TimelineDisplayLabelUpdate {
             user_id: "@alice:example.invalid".to_owned(),
+            room_id: None,
             display_label: "Alice Alias".to_owned(),
         },
         TimelineDisplayLabelUpdate {
             user_id: "@bob:example.invalid".to_owned(),
+            room_id: None,
             display_label: "Bobby".to_owned(),
         },
     ];

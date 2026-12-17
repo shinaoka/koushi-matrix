@@ -87,7 +87,12 @@ impl CoreCommand {
                 | AppCommand::StartNativeAttentionDispatch { request_id, .. }
                 | AppCommand::SettleNativeAttentionDispatch { request_id, .. }
                 | AppCommand::UpdateJapaneseCatalogProfile { request_id, .. }
-                | AppCommand::SelectRoomListFilter { request_id, .. },
+                | AppCommand::SelectRoomListFilter { request_id, .. }
+                | AppCommand::SetGifProviderApiKey { request_id, .. }
+                | AppCommand::ClearGifProviderApiKey { request_id, .. }
+                | AppCommand::QueryGifPicker { request_id, .. }
+                | AppCommand::FetchRemoteGifMedia { request_id, .. }
+                | AppCommand::ResetGifPickerSearch { request_id },
             ) => *request_id,
             Self::Account(command) => match command {
                 AccountCommand::LoginPassword { request_id, .. }
@@ -104,8 +109,11 @@ impl CoreCommand {
                 | AccountCommand::LoadAccountManagementCapabilities { request_id }
                 | AccountCommand::ChangePassword { request_id, .. }
                 | AccountCommand::DeactivateAccount { request_id, .. }
+                | AccountCommand::SignOutOtherSessions { request_id, .. }
                 | AccountCommand::SubmitAccountManagementUia { request_id, .. }
                 | AccountCommand::AccountNotifications { request_id, .. }
+                | AccountCommand::SavedMessages { request_id, .. }
+                | AccountCommand::ImagePacks { request_id, .. }
                 | AccountCommand::ContactSecurity { request_id, .. }
                 | AccountCommand::SoftLogoutReauth { request_id, .. }
                 | AccountCommand::ExportRoomKeys { request_id, .. }
@@ -229,6 +237,7 @@ impl CoreCommand {
                 | TimelineCommand::RetrySend { request_id, .. }
                 | TimelineCommand::CancelSend { request_id, .. }
                 | TimelineCommand::UploadAndSendMedia { request_id, .. }
+                | TimelineCommand::SendSticker { request_id, .. }
                 | TimelineCommand::DownloadMedia { request_id, .. }
                 | TimelineCommand::RequestReplyQuoteThumbnail { request_id, .. }
                 | TimelineCommand::PaginateMediaGallery { request_id, .. }
@@ -236,6 +245,10 @@ impl CoreCommand {
                 | TimelineCommand::Redact { request_id, .. }
                 | TimelineCommand::SendReaction { request_id, .. }
                 | TimelineCommand::RedactReaction { request_id, .. }
+                | TimelineCommand::StartPoll { request_id, .. }
+                | TimelineCommand::CastVote { request_id, .. }
+                | TimelineCommand::TogglePollOption { request_id, .. }
+                | TimelineCommand::EndPoll { request_id, .. }
                 | TimelineCommand::SendReadReceipt { request_id, .. }
                 | TimelineCommand::SetFullyRead { request_id, .. }
                 | TimelineCommand::SetTyping { request_id, .. }
@@ -273,8 +286,9 @@ mod timeline;
 
 pub use account::{
     AccountCommand, AccountNotificationsRequest, ContactSecurityRequest, HistoryExportLabels,
-    HistoryExportRequest, RoomKeyExportRequest, RoomKeyImportRequest,
-    SecureBackupPassphraseChangeRequest, SecureBackupSetupRequest, SetAvatarRequest,
+    HistoryExportRequest, ImagePackImageSource, ImagePacksRequest, RoomKeyExportRequest,
+    RoomKeyImportRequest, SavedMessagesRequest, SecureBackupPassphraseChangeRequest,
+    SecureBackupSetupRequest, SetAvatarRequest,
 };
 pub use app::{AppCommand, EventNavigationMissingTargetPolicy};
 pub use room::{

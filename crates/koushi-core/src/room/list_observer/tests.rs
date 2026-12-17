@@ -122,6 +122,28 @@ async fn spawn_live_observer_test_harness(
     direct_event_source: LiveDirectEventTestSource,
     entries_start_rx: Option<mpsc::Receiver<()>>,
 ) -> LiveObserverTestHarness {
+    let (room_tx, _room_rx) = mpsc::channel(4);
+    spawn_live_observer_test_harness_with_room_tx(
+        client,
+        homeserver,
+        entries_limit,
+        room_updates_rx,
+        direct_event_source,
+        entries_start_rx,
+        room_tx,
+    )
+    .await
+}
+
+async fn spawn_live_observer_test_harness_with_room_tx(
+    client: matrix_sdk::Client,
+    homeserver: String,
+    entries_limit: usize,
+    room_updates_rx: broadcast::Receiver<matrix_sdk_base::sync::RoomUpdates>,
+    direct_event_source: LiveDirectEventTestSource,
+    entries_start_rx: Option<mpsc::Receiver<()>>,
+    room_tx: mpsc::Sender<crate::room::actor::RoomMessage>,
+) -> LiveObserverTestHarness {
     let service = Arc::new(
         matrix_sdk_ui::room_list_service::RoomListService::new(client.clone())
             .await
@@ -140,7 +162,6 @@ async fn spawn_live_observer_test_harness(
     let direct_events = direct_observer.subscribe();
     let direct_state = DirectClassificationState::default();
     let known_room_ids = Arc::new(RwLock::new(BTreeSet::new()));
-    let (room_tx, _room_rx) = mpsc::channel(4);
     let (action_tx, action_rx) = mpsc::channel(8);
     let (event_tx, _event_rx) = broadcast::channel(8);
     let (command_tx, command_rx) = mpsc::channel(1);
@@ -1460,4 +1481,386 @@ fn space_order_account_data_alone_requires_room_list_projection() {
     assert!(!room_updates_require_room_list_projection(&update_with(
         "m.fully_read"
     )));
+}
+
+#[tokio::test]
+async fn room_updates_projection_preserves_newly_created_room_before_entries_diff() {
+    use koushi_state::{AppState, SessionState, reduce};
+    use matrix_sdk::{
+        ruma::{
+            api::client::room::create_room, events::AnySyncStateEvent, room_id, serde::Raw, user_id,
+        },
+        test_utils::mocks::MatrixMockServer,
+    };
+    use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let first_room_id = room_id!("!first-room:example.invalid");
+    let first_room_name: Raw<AnySyncStateEvent> = EventFactory::new()
+        .room(first_room_id)
+        .sender(user_id!("@sender:example.invalid"))
+        .room_name("First room")
+        .into();
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(first_room_id).add_state_event(first_room_name),
+        )
+        .await;
+
+    let room_updates_rx = client.subscribe_to_all_room_updates();
+    let (entries_start_tx, entries_start_rx) = mpsc::channel(1);
+    let mut harness = spawn_live_observer_test_harness(
+        client.clone(),
+        server.uri(),
+        4,
+        room_updates_rx,
+        LiveDirectEventTestSource::SdkAndInjected,
+        Some(entries_start_rx),
+    )
+    .await;
+
+    // Mirror Client::create_room + RoomActor::refresh_room_list: the new room
+    // is in the SDK room store and projected by Refresh before the async
+    // dynamic-entries stream delivers its diff.
+    server.mock_create_room().ok().mock_once().mount().await;
+    let created = client
+        .create_room(create_room::v3::Request::new())
+        .await
+        .expect("create_room");
+    let other_room_id = created.room_id().to_owned();
+    harness
+        .command_tx
+        .send(RoomListObservationCommand::Refresh)
+        .await
+        .expect("refresh command");
+    let refresh_actions = harness
+        .next_actions("refresh projection with newly created room")
+        .await;
+
+    let mut state = AppState {
+        session: SessionState::Ready(SessionInfo {
+            homeserver: server.uri(),
+            user_id: "@observer:example.invalid".to_owned(),
+            device_id: "OBSERVER".to_owned(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        }),
+        ..AppState::default()
+    };
+    state.room_list.readiness = koushi_state::RoomListReadiness::Loading {
+        source: RoomListSource::Live,
+        generation: 1,
+    };
+    for action in refresh_actions {
+        let _ = reduce(&mut state, action);
+    }
+    assert!(
+        state
+            .rooms
+            .iter()
+            .any(|room| room.room_id == other_room_id.as_str()),
+        "refresh projection must include the newly created room"
+    );
+    let _ = reduce(
+        &mut state,
+        AppAction::SelectRoom {
+            room_id: other_room_id.to_string(),
+        },
+    );
+    assert_eq!(
+        state.timeline.room_id.as_deref(),
+        Some(other_room_id.as_str()),
+        "selecting the newly created room must display it"
+    );
+
+    // Sync delivers the newly created room's initial state events on
+    // room_updates_rx before the dynamic-entries stream catches up. The
+    // triggered projection must not regress to a lagging diff accumulator and
+    // drop the selected room.
+    let other_room_name: Raw<AnySyncStateEvent> = EventFactory::new()
+        .room(&other_room_id)
+        .sender(user_id!("@observer:example.invalid"))
+        .room_name("Other room")
+        .into();
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(&other_room_id).add_state_event(other_room_name),
+        )
+        .await;
+    let update_actions = harness
+        .next_actions("room_updates projection after newly created room sync")
+        .await;
+    assert!(
+        update_actions.iter().any(|action| matches!(
+            action,
+            AppAction::RoomListSnapshotProvisional { rooms, .. }
+                | AppAction::RoomListSnapshotAuthoritative { rooms, .. }
+                if rooms.iter().any(|room| room.room_id == other_room_id.as_str())
+        )),
+        "room_updates re-projection must preserve the newly created room: {update_actions:?}"
+    );
+    for action in update_actions {
+        let _ = reduce(&mut state, action);
+    }
+    assert_eq!(
+        state.timeline.room_id.as_deref(),
+        Some(other_room_id.as_str()),
+        "room_updates re-projection must not clear or move the displayed room"
+    );
+
+    drop(entries_start_tx);
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn push_rules_projection_preserves_newly_created_room_before_entries_diff() {
+    use matrix_sdk::{
+        ruma::{api::client::room::create_room, push::Ruleset, room_id},
+        test_utils::mocks::MatrixMockServer,
+    };
+    use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let first_room_id = room_id!("!push-first-room:example.invalid");
+    server
+        .sync_room(&client, JoinedRoomBuilder::new(first_room_id))
+        .await;
+
+    let room_updates_rx = client.subscribe_to_all_room_updates();
+    let (entries_start_tx, entries_start_rx) = mpsc::channel(1);
+    let mut harness = spawn_live_observer_test_harness(
+        client.clone(),
+        server.uri(),
+        4,
+        room_updates_rx,
+        LiveDirectEventTestSource::SdkAndInjected,
+        Some(entries_start_rx),
+    )
+    .await;
+
+    server.mock_create_room().ok().mock_once().mount().await;
+    let created = client
+        .create_room(create_room::v3::Request::new())
+        .await
+        .expect("create_room");
+    let other_room_id = created.room_id().to_owned();
+    harness
+        .command_tx
+        .send(RoomListObservationCommand::Refresh)
+        .await
+        .expect("refresh command");
+    let _ = harness
+        .next_actions("refresh projection with newly created room")
+        .await;
+
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_global_account_data(EventFactory::new().push_rules(Ruleset::new()));
+        })
+        .await;
+
+    let projected = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let actions = harness.action_rx.recv().await.expect("observer running");
+            if let Some(rooms) = actions.iter().find_map(|action| match action {
+                AppAction::RoomListSnapshotProvisional { rooms, .. }
+                | AppAction::RoomListSnapshotAuthoritative { rooms, .. } => Some(rooms),
+                _ => None,
+            }) {
+                break rooms.clone();
+            }
+        }
+    })
+    .await
+    .expect("push rules re-projection");
+    assert!(
+        projected
+            .iter()
+            .any(|room| room.room_id == other_room_id.as_str()),
+        "push_rules re-projection must preserve the newly created room"
+    );
+
+    drop(entries_start_tx);
+    harness.stop().await;
+}
+
+/// #2514 review: an edit-only sync must refresh the pinned row through the
+/// live observer. Calling the loader directly would still pass if the
+/// edit-triggered refresh were disconnected.
+#[tokio::test]
+async fn edit_only_sync_republishes_the_pinned_row() {
+    use crate::room::actor::{RoomActor, RoomMessage};
+    use matrix_sdk::ruma::events::AnySyncTimelineEvent;
+    use matrix_sdk::ruma::serde::Raw;
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use matrix_sdk_test::JoinedRoomBuilder;
+    use wiremock::{
+        Mock, ResponseTemplate,
+        matchers::{method, path_regex},
+    };
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = matrix_sdk::ruma::room_id!("!pinned-edit:example.invalid");
+    server.sync_joined_room(&client, room_id).await;
+
+    Mock::given(method("GET"))
+        .and(path_regex(
+            r"^/_matrix/client/v3/rooms/.*/state/m.room.pinned_events/?$",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "pinned": ["$pinned:example.invalid"]
+        })))
+        .mount(&server)
+        .await;
+
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        SessionInfo {
+            homeserver: server.uri(),
+            user_id: "@observer:example.invalid".to_owned(),
+            device_id: "OBSERVER".to_owned(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let (action_tx, mut action_rx) = mpsc::channel(64);
+    let (event_tx, mut event_rx) = broadcast::channel(64);
+    let handle = RoomActor::spawn(
+        action_tx,
+        event_tx,
+        crate::SlidingSyncDiagnostics::default(),
+    );
+    assert!(
+        handle
+            .send(RoomMessage::SessionEstablished {
+                session,
+                account_epoch: 0,
+            })
+            .await
+    );
+    // This test observes pinned rows, not the room list; drain the actions so
+    // the actor never backpressures on them.
+    let action_drain = tokio::spawn(async move { while action_rx.recv().await.is_some() {} });
+
+    let room_updates_rx = client.subscribe_to_all_room_updates();
+    let harness = spawn_live_observer_test_harness_with_room_tx(
+        client.clone(),
+        server.uri(),
+        2,
+        room_updates_rx,
+        LiveDirectEventTestSource::SdkAndInjected,
+        None,
+        handle.sender(),
+    )
+    .await;
+
+    let raw_event = |value: serde_json::Value| {
+        serde_json::from_value::<Raw<AnySyncTimelineEvent>>(value).expect("raw event")
+    };
+    let pinned_state = serde_json::json!({
+        "type": "m.room.pinned_events",
+        "state_key": "",
+        "event_id": "$pins:example.invalid",
+        "sender": "@alice:example.invalid",
+        "origin_server_ts": 1_800_000_050_000u64,
+        "content": {"pinned": ["$pinned:example.invalid"]}
+    });
+    let pinned_event = serde_json::json!({
+        "event_id": "$pinned:example.invalid",
+        "sender": "@alice:example.invalid",
+        "origin_server_ts": 1_800_000_000_000u64,
+        "type": "m.room.message",
+        "content": {"msgtype": "m.text", "body": "The meeting is at nine."}
+    });
+    let edit = serde_json::json!({
+        "event_id": "$edit:example.invalid",
+        "sender": "@alice:example.invalid",
+        "origin_server_ts": 1_800_000_100_000u64,
+        "type": "m.room.message",
+        "content": {
+            "msgtype": "m.text",
+            "body": "* The meeting is at ten.",
+            "m.new_content": {"msgtype": "m.text", "body": "The meeting is at ten."},
+            "m.relates_to": {"rel_type": "m.replace", "event_id": "$pinned:example.invalid"}
+        }
+    });
+
+    let pinned_body = |event: &koushi_protocol::event::CoreEvent| match event {
+        koushi_protocol::event::CoreEvent::Room(
+            koushi_protocol::event::RoomEvent::PinnedEventsUpdated {
+                room_id: projected,
+                pinned,
+                ..
+            },
+        ) if projected == room_id.as_str() => {
+            pinned.first().and_then(|row| row.body_preview.clone())
+        }
+        _ => None,
+    };
+
+    // The pin state and its message arrive together: the published row still
+    // carries the original text.
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_joined_room(
+                JoinedRoomBuilder::new(room_id)
+                    .add_state_event(
+                        serde_json::from_value::<Raw<matrix_sdk::ruma::events::AnySyncStateEvent>>(
+                            pinned_state,
+                        )
+                        .expect("raw pinned state"),
+                    )
+                    .add_timeline_event(raw_event(pinned_event)),
+            );
+        })
+        .await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = match event_rx.recv().await {
+                Ok(event) => event,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(error) => panic!("core event: {error}"),
+            };
+            if pinned_body(&event).as_deref() == Some("The meeting is at nine.") {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the original pinned row is published");
+
+    // Only the edit arrives. No command, no manual reload: the observer must
+    // republish the row with the replacement's text.
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_joined_room(
+                JoinedRoomBuilder::new(room_id).add_timeline_event(raw_event(edit)),
+            );
+        })
+        .await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = match event_rx.recv().await {
+                Ok(event) => event,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(error) => panic!("core event: {error}"),
+            };
+            if pinned_body(&event).as_deref() == Some("The meeting is at ten.") {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("an edit-only sync republishes the pinned row");
+
+    harness.stop().await;
+    action_drain.abort();
+    assert!(handle.send(RoomMessage::Shutdown).await);
+    let _ = tokio::time::timeout(Duration::from_secs(5), handle.join()).await;
 }

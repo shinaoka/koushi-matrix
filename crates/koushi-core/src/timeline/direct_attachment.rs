@@ -24,6 +24,9 @@ pub(crate) struct CachedAttachment {
     pub(crate) path: PathBuf,
     pub(crate) mime_type: Option<String>,
     pub(crate) size_bytes: u64,
+    /// The caller's hold on `path` (#2509): no budget pass evicts the file
+    /// while this attachment, or the `FetchedAttachment` built from it, lives.
+    pub(crate) pin: super::media_cache_budget::MediaCachePin,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -62,7 +65,7 @@ pub(crate) async fn fetch_attachment(
         .map_err(|_| AttachmentFailure::EventNotFound)?
         .map_err(|_| AttachmentFailure::EventNotFound)?;
     let entry = entry_for_event(&event).ok_or(AttachmentFailure::Unsupported)?;
-    let (path, size_bytes, mime_type) = download_media_to_cache(
+    let (path, size_bytes, mime_type, pin) = download_media_to_cache(
         session,
         data_dir,
         room_id.to_owned(),
@@ -76,6 +79,7 @@ pub(crate) async fn fetch_attachment(
         path,
         mime_type,
         size_bytes,
+        pin,
     })
 }
 

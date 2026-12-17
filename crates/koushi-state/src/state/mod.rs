@@ -18,8 +18,10 @@ mod directory;
 mod e2ee;
 mod errors;
 mod files_view;
+mod gif_picker;
 mod history_export;
 mod history_keys;
+mod image_packs;
 pub use history_keys::{
     HistoryKeyRecoveryFailure, HistoryKeyRecoveryState, HistoryKeyRecoveryStatus,
     history_key_request_targets_all,
@@ -31,11 +33,13 @@ mod mention;
 mod native_attention;
 mod navigation;
 mod notification_delivery;
+mod poll;
 mod profile;
 mod room;
 mod room_activity;
 mod room_interactions;
 mod room_management;
+mod saved_messages;
 mod search;
 mod sender_device_advisories;
 mod session;
@@ -73,6 +77,44 @@ pub use contact_security::{
 // ── Re-exports: sender device advisories (#1494) ──────────────────────────
 pub use sender_device_advisories::SenderDeviceAdvisoriesState;
 
+// ── Re-exports: image_packs (#52) ───────────────────────────────────────────
+pub use gif_picker::{
+    GifContentRating, GifPickerFailureKind, GifPickerKeyMutation, GifPickerSearchState,
+    GifPickerSettings, GifPickerState, GifProviderKind, GifQueryKind, GifRemoteMediaState,
+    GifSearchResult, MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES, MAX_GIF_SEARCH_PAGE_LIMIT,
+};
+pub use image_packs::{
+    ImagePack, ImagePackExportPayload, ImagePackImage, ImagePackImageInfo, ImagePackInfo,
+    ImagePackScope, ImagePackUsage, ImagePacksFailureKind, ImagePacksLoadState,
+    ImagePacksOperation, ImagePacksOperationState, ImagePacksPendingMutation,
+    ImagePacksResolvedView, ImagePacksState, MAX_IMAGE_PACK_SHORTCODE_LEN, ResolvedCustomEmoji,
+    ResolvedImagePackEntry, ResolvedImagePackSection, ResolvedMxcEmoji, ResolvedRoomImagePacks,
+    apply_add_image_to_pack, apply_remove_image_from_pack, apply_set_shortcode_in_pack,
+    effective_image_usage, image_pack_from_export_payload, image_pack_to_export_payload,
+    normalize_image_pack, normalize_image_pack_export_payload, normalize_shortcode,
+    normalize_usage, resolve_composer_document_custom_emojis, resolve_composer_shortcodes_in_html,
+    resolve_composer_text_custom_emojis, resolve_custom_emoji_by_mxc,
+    resolve_custom_emoji_shortcode, resolve_image_packs_view, resolve_reaction_key_for_send,
+    validate_image_pack_scope, validate_mxc_uri,
+};
+
+// ── Re-exports: polls (#50) ─────────────────────────────────────────────────
+pub use poll::{
+    POLL_MAX_OPTIONS, POLL_MIN_OPTIONS, PollAggregate, PollEndInput, PollKind,
+    PollOptionProjection, PollOptionSpec, PollResponseInput, PollSelectionEvent, PollStartInput,
+    PollValidationError, PollVoteValidationError, TimelinePoll, ValidatedPollStart,
+    poll_ended_fallback_text, project_poll_from_votes, validate_poll_start, validate_poll_vote,
+};
+
+// ── Re-exports: saved_messages (#60) ────────────────────────────────────────
+pub use saved_messages::{
+    MAX_SAVED_MESSAGE_TIMESTAMP_MS, SavedMessageItem, SavedMessagesAccountData,
+    SavedMessagesFailureKind, SavedMessagesLoadState, SavedMessagesOperation,
+    SavedMessagesOperationState, SavedMessagesPendingMutation, SavedMessagesState,
+    apply_save_to_saved_messages, apply_unsave_to_saved_messages, is_valid_saved_message_timestamp,
+    normalize_saved_messages, validate_saved_message_target,
+};
+
 // ── Re-exports: account notifications ───────────────────────────────────────
 pub use account_notifications::{
     AccountNotificationsFailureKind, AccountNotificationsLoadState, AccountNotificationsOperation,
@@ -99,14 +141,15 @@ pub use session::{
     AccountManagementUrl, AuthDiscoveryState, AuthFailureKind, CapabilityState, ConversationAccess,
     CurrentDeviceTrustState, DelegatedAuthLinks, DeviceCleanupAuthMode, DeviceCleanupFailureKind,
     DeviceCleanupLocalMode, DeviceCleanupOfferReason, DeviceCleanupRemoteOutcome,
-    DeviceCleanupState, LoginAttemptId, LoginFlow, LoginFlowKind, PendingKeyCountBucket,
-    ProvisionalPhase, QrLoginState, RecoveryMethod, SecureBackupFailureDetail,
-    SecureBackupFailureStage, SecureBackupFailureTransport, SecureBackupGateFailureKind,
-    SecureBackupGateState, SecureBackupInspectionFailure, SecureBackupMatrixErrorKind,
-    SecureBackupSetupAdmission, SecureBackupSetupIntent, SessionAuthenticationMethod, SessionInfo,
-    SessionLockReason, SessionState, SoftLogoutReauthState, VerificationAccountKind,
-    VerificationGateFailureKind, VerificationGateRejectReason, VerificationGateState,
-    VerificationMethod, VerificationMethodCapability, secure_backup_failure_is_retryable,
+    DeviceCleanupState, LoginAttemptId, LoginFlow, LoginFlowKind, OtherSessionsSignOutAuth,
+    OtherSessionsSignOutCapability, PendingKeyCountBucket, ProvisionalPhase, QrLoginState,
+    RecoveryMethod, SecureBackupFailureDetail, SecureBackupFailureStage,
+    SecureBackupFailureTransport, SecureBackupGateFailureKind, SecureBackupGateState,
+    SecureBackupInspectionFailure, SecureBackupMatrixErrorKind, SecureBackupSetupAdmission,
+    SecureBackupSetupIntent, SessionAuthenticationMethod, SessionInfo, SessionLockReason,
+    SessionState, SoftLogoutReauthState, VerificationAccountKind, VerificationGateFailureKind,
+    VerificationGateRejectReason, VerificationGateState, VerificationMethod,
+    VerificationMethodCapability, secure_backup_failure_is_retryable,
 };
 pub use session_status::{
     ArmedSessionStatusCheck, CurrentSessionBackupState, CurrentSessionStatusDetails,
@@ -129,14 +172,15 @@ pub use settings::{
     AppSettingsValues, AppearanceSettings, ComposerSendShortcut, ComposerSettings, DisplayDensity,
     DisplaySettings, EmojiPreference, FontPreference, ImageUploadCompressionMode,
     ImageUploadCompressionPolicy, KeyboardSettings, LinkPreviewSettingsState, LocaleSettings,
-    McpSettings, MediaSettings, MentionAllowedSenders, NotificationSettings, RoomNotificationMode,
+    MAX_QUICK_REACTION_CHARS, MAX_QUICK_REACTIONS, McpSettings, MediaSettings,
+    MentionAllowedSenders, NotificationSettings, QuickReactionsSettings, RoomNotificationMode,
     RoomNotificationModeOperation, RoomNotificationSettings, RoomPreference, RoomPreferencesState,
     RoomUrlPreviews, SIDEBAR_HOME_SCOPE_KEY, SettingsPatch, SettingsPatchScope,
     SettingsPersistenceState, SettingsState, SettingsValues, SidebarCategory,
     SidebarCollapsedSections, SidebarScopeSettings, SidebarSectionKind, SidebarSectionPatch,
     SidebarSectionReveal, SidebarSectionSettings, SidebarSettings, TextDirectionPreference,
-    ThemePreference, ThreadListOrder, TimelineSettings, TimelineThreadRootOrder,
-    TypographySettings, UpdatesSettings, WindowSettings, sidebar_scope_key,
+    ThemePreference, ThreadListOrder, TypographySettings, UpdatesSettings, WebViewSettings,
+    WindowSettings, sidebar_scope_key,
 };
 
 // ── Re-exports: notification delivery ───────────────────────────────────────
@@ -160,12 +204,12 @@ pub use profile::{
     AvatarImage, AvatarThumbnailFailureKind, AvatarThumbnailState, IgnoredUserUpdateState,
     LocalUserAliasUpdateState, OwnProfile, ProfileResolution, ProfileResolutionInput,
     ProfileResolutionSource, ProfileState, ProfileUpdateRequest, ProfileUpdateState, UserProfile,
-    is_ignored_user, matrix_account_name, normalize_local_user_alias,
+    genuine_sender_name_hint, is_ignored_user, matrix_account_name, normalize_local_user_alias,
     refresh_profile_user_display_projection, refresh_room_settings_member_display_projection,
     refresh_room_summary_display_projection, resolve_optional_user_display_name,
-    resolve_optional_user_display_name_in_room, resolve_people_label,
-    resolve_timeline_user_display_label, resolve_timeline_user_display_label_in_room,
-    resolve_user_display_name,
+    resolve_optional_user_display_name_in_room, resolve_people_label, resolve_sender_label,
+    resolve_sender_label_ref, resolve_timeline_user_display_label,
+    resolve_timeline_user_display_label_in_room, resolve_user_display_name,
 };
 
 // ── Re-exports: space children ────────────────────────────────────────────
@@ -176,6 +220,7 @@ pub use space_children::{
 };
 
 // ── Re-exports: space members ─────────────────────────────────────────────
+pub(crate) use space_members::resolve_entry as resolve_space_member_entry;
 pub use space_members::{
     SpaceMemberEntry, SpaceMemberInviteOutcome, SpaceMemberMembership, SpaceMemberRoleFailureKind,
     SpaceMemberRoleOption, SpaceMemberRoleUpdateOutcome, SpaceMembersCommandRejection,
@@ -424,6 +469,15 @@ pub struct AppState {
     /// Server-owned account notification settings (#981).
     #[serde(default)]
     pub account_notifications: AccountNotificationsState,
+    /// Personal saved message bookmarks (`app.koushi.saved_messages`, #60).
+    #[serde(default)]
+    pub saved_messages: SavedMessagesState,
+    /// Custom emoji and sticker image packs (`im.ponies.user_emotes` + `m.image_pack`, #52).
+    #[serde(default)]
+    pub image_packs: ImagePacksState,
+    /// Opt-in GIF picker and remote GIF media cache (#2202).
+    #[serde(default)]
+    pub gif_picker: GifPickerState,
     /// Security details of the contact whose User info is open (#1024).
     #[serde(default)]
     pub contact_security: ContactSecurityState,
@@ -573,6 +627,9 @@ impl Default for AppState {
             account_management: AccountManagementState::Idle,
             account_management_capabilities: AccountManagementCapabilities::default(),
             account_notifications: AccountNotificationsState::default(),
+            saved_messages: SavedMessagesState::default(),
+            image_packs: ImagePacksState::default(),
+            gif_picker: GifPickerState::default(),
             contact_security: ContactSecurityState::default(),
             sender_device_advisories: SenderDeviceAdvisoriesState::default(),
             soft_logout_reauth: SoftLogoutReauthState::Idle,
@@ -660,6 +717,9 @@ impl std::fmt::Debug for AppState {
             .field("sync_generation", &self.sync_generation)
             .field("navigation", &self.navigation)
             .field("profile", &self.profile)
+            .field("saved_messages", &self.saved_messages)
+            .field("image_packs", &self.image_packs)
+            .field("gif_picker", &self.gif_picker)
             .field("activity", &self.activity)
             .field("basic_operation", &self.basic_operation)
             .field("current_session_status", &self.current_session_status)

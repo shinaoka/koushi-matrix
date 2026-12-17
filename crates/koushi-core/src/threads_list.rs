@@ -5,36 +5,35 @@
 //! state transitions are delivered as typed `AppAction`s (and mirrored as
 //! `CoreEvent::ThreadsList` events) so the reducer owns the UI snapshot.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{StreamExt, future::join_all};
 use koushi_state::{
     AppAction, OperationFailureKind, ProfileState, ReplyQuoteState, ThreadRootAttention,
-    ThreadsListItem, ThreadsListScope, resolve_timeline_user_display_label,
+    ThreadsListItem, ThreadsListScope, genuine_sender_name_hint, resolve_sender_label,
 };
 use matrix_sdk::ruma::RoomId;
 use matrix_sdk_ui::timeline::thread_list_service::{
     ThreadListItem as SdkThreadListItem, ThreadListServiceError, ThreadRelationAggregate,
 };
 use matrix_sdk_ui::timeline::{ThreadListPaginationState, ThreadListService, TimelineDetails};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::executor;
 use crate::timeline::record_thread_summary_reconciliation;
 use koushi_protocol::event::{CoreEvent, ThreadsListEvent, TimelineItem, TimelineItemId};
 use koushi_protocol::ids::RequestId;
+use koushi_protocol::state_update::VersionedAppStateSnapshot;
 
 pub(crate) const THREAD_SUMMARY_PROJECTION_MAX_ROOTS: usize = 120;
 
 const THREADS_LIST_SHUTDOWN_SEND_TIMEOUT: Duration = Duration::from_secs(1);
 const THREADS_LIST_SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Exact reply activity that requires a root outside the Room timeline's
-/// canonical window. It is intentionally independent of `ThreadsListState`:
-/// the side-panel service can be closed or paginated without affecting this
-/// bounded room-timeline projection path.
+/// Exact reply activity for a thread aggregate, including when the root is
+/// outside the canonical window or its pane is closed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ThreadRootProjectionActivity {
     pub room_id: String,
@@ -42,7 +41,7 @@ pub struct ThreadRootProjectionActivity {
     pub activity_event_id: String,
     pub activity_timestamp_ms: Option<u64>,
     /// Live reply metadata is authoritative over a potentially stale bundled
-    /// root summary when rendering the moved root's thread preview.
+    /// root summary when rendering its thread preview.
     pub activity_sender: Option<String>,
     pub activity_sender_label: Option<String>,
     pub activity_body_preview: Option<String>,
@@ -153,6 +152,10 @@ pub(crate) struct ThreadRootProjectionRecord {
     aggregate_failure: Option<OperationFailureKind>,
     live_activity_floor: Option<LiveActivityFloor>,
     pending_rollback: Option<AuthoritativeThreadAggregate>,
+    /// The latest identity actually supplied by the SDK, before the display
+    /// aggregate merges provisional activity from a bounded room window.
+    sdk_latest_reply: Option<String>,
+    acknowledged_thread_receipt: Option<String>,
     invalidated_activity: Option<(String, Option<u64>)>,
     /// #2239: the newest cached `m.replace` for this root at the time
     /// `root_item` was built (`None` when the cache held none). A later refresh
@@ -165,38 +168,11 @@ pub(crate) struct ThreadRootProjectionRecord {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ThreadRootDisplayData {
     pub root_event_id: String,
-    /// #1259: the SDK thread cache's unread value for this root, filled by
-    /// [`ThreadRootProjectionService::display_data_for_room`].
     pub unread: u32,
-    pub activity_event_id: String,
-    pub activity_timestamp_ms: Option<u64>,
-    pub item: Option<TimelineItem>,
     pub aggregate: AuthoritativeThreadAggregate,
-    pub pending: bool,
-    pub failure_kind: Option<OperationFailureKind>,
 }
 
 impl ThreadRootProjectionRecord {
-    pub(crate) fn display_data(&self) -> ThreadRootDisplayData {
-        ThreadRootDisplayData {
-            root_event_id: self.activity.root_event_id.clone(),
-            unread: 0,
-            activity_event_id: self.activity.activity_event_id.clone(),
-            activity_timestamp_ms: self.activity.activity_timestamp_ms,
-            item: self.root_item.clone(),
-            aggregate: effective_aggregate(self),
-            // Summary refreshes must not replace an accepted root body with
-            // a hydration placeholder. Keep operation status on the record;
-            // only roots without content need a loading/error display row.
-            pending: self.root_item.is_none() && self.is_pending(),
-            failure_kind: if self.root_item.is_none() {
-                self.failure_kind()
-            } else {
-                None
-            },
-        }
-    }
-
     pub(crate) fn item(&self) -> Option<&TimelineItem> {
         self.root_item.as_ref()
     }
@@ -239,6 +215,7 @@ impl ThreadRootProjectionRecord {
         matches!(self.attempt, ThreadRootProjectionAttempt::Pending)
     }
 
+    #[cfg(test)]
     pub(crate) fn is_pending(&self) -> bool {
         self.is_hydration_pending() || self.aggregate_refresh.is_some()
     }
@@ -264,6 +241,9 @@ pub(crate) struct ThreadRootProjectionService {
     /// #1259/#1238: the SDK's per-root thread attention, read from the thread
     /// cache's own threaded receipts, keyed by `(room_id, root_event_id)`.
     thread_unread: HashMap<(String, String), ThreadRootAttention>,
+    /// Bounded recent confirmations span gaps in the room's summary-record
+    /// lifetime, including thread-only reads before a room actor subscribes.
+    recent_thread_receipts: VecDeque<((String, String), String)>,
     /// The room-side summary identity the unread value was read against, so an
     /// unchanged summary never re-reads the thread cache.
     thread_unread_signatures: HashMap<(String, String), String>,
@@ -299,9 +279,60 @@ pub(crate) fn window_thread_roots(
 }
 
 impl ThreadRootProjectionService {
+    /// #1634: the roots whose unread is tracked for a room, as
+    /// `(root_event_id, signature, latest_sender)`: the window roots plus the active
+    /// hydrated roots that sit outside the window (a long room hides the root of a
+    /// fresh thread, which the display projection still renders).
+    fn unread_tracked_roots(
+        &self,
+        room_id: &str,
+        items: &[koushi_protocol::event::TimelineItem],
+    ) -> Vec<(String, String, Option<String>)> {
+        let mut roots = window_thread_roots(items)
+            .into_iter()
+            .map(|(root_event_id, signature)| {
+                let latest_sender = items
+                    .iter()
+                    .find(|item| {
+                        item.thread_root.is_none()
+                            && matches!(&item.id, koushi_protocol::event::TimelineItemId::Event { event_id } if *event_id == root_event_id)
+                    })
+                    .and_then(|item| item.thread_summary.as_ref())
+                    .and_then(|summary| summary.latest_sender.clone());
+                (root_event_id, signature, latest_sender)
+            })
+            .collect::<Vec<_>>();
+        for ((record_room, root_event_id), record) in &self.attempts {
+            if record_room != room_id
+                || record.retired
+                || roots.iter().any(|(known, _, _)| known == root_event_id)
+            {
+                continue;
+            }
+            let aggregate = effective_aggregate(record);
+            roots.push((
+                root_event_id.clone(),
+                format!(
+                    "{}:{}",
+                    aggregate.latest_event_id.as_deref().unwrap_or_default(),
+                    aggregate.reply_count
+                ),
+                aggregate.latest_sender,
+            ));
+        }
+        roots
+    }
+
     /// A confirmed leave ends the lifetime of cached threaded read state.
     /// Ordinary timeline unsubscribe deliberately retains it.
     pub(crate) fn forget_room_attention(&mut self, room_id: &str) {
+        self.recent_thread_receipts
+            .retain(|((room, _), _)| room != room_id);
+        for ((room, _), record) in &mut self.attempts {
+            if room == room_id {
+                record.acknowledged_thread_receipt = None;
+            }
+        }
         self.thread_unread
             .retain(|(entry_room_id, _), _| entry_room_id != room_id);
         self.thread_unread_signatures
@@ -315,8 +346,10 @@ impl ThreadRootProjectionService {
         room_id: &str,
         items: &[koushi_protocol::event::TimelineItem],
     ) -> Vec<(String, String)> {
-        let mut roots = window_thread_roots(items)
+        let mut roots = self
+            .unread_tracked_roots(room_id, items)
             .into_iter()
+            .map(|(root_event_id, signature, _)| (root_event_id, signature))
             .collect::<BTreeMap<_, _>>();
         for ((tracked_room, root_event_id), attention) in &self.thread_unread {
             if tracked_room != room_id || (attention.unread == 0 && attention.highlight == 0) {
@@ -340,6 +373,29 @@ impl ThreadRootProjectionService {
             })
     }
 
+    /// #1634/#1636: a window root whose latest reply is from another user but whose
+    /// stored unread is still 0. The SDK learns thread receipts after the room
+    /// summary shows the reply, so such a root must be re-read until it settles.
+    pub(crate) fn has_root_awaiting_thread_receipt(
+        &self,
+        room_id: &str,
+        items: &[koushi_protocol::event::TimelineItem],
+        own_user_id: Option<&str>,
+    ) -> bool {
+        self.unread_tracked_roots(room_id, items)
+            .into_iter()
+            .any(|(event_id, _, sender)| {
+                let Some(sender) = sender else {
+                    return false;
+                };
+                if Some(sender.as_str()) == own_user_id {
+                    return false;
+                }
+                let attention = self.thread_unread_for(room_id, &event_id);
+                attention.unread == 0 && attention.highlight == 0
+            })
+    }
+
     /// #1259: the roots whose room-side summary changed, so the caller can read their
     /// SDK thread caches without holding this lock across an await.
     pub(crate) fn roots_needing_unread_refresh(
@@ -347,8 +403,9 @@ impl ThreadRootProjectionService {
         room_id: &str,
         items: &[koushi_protocol::event::TimelineItem],
     ) -> Vec<(String, String)> {
-        window_thread_roots(items)
+        self.unread_tracked_roots(room_id, items)
             .into_iter()
+            .map(|(root_event_id, signature, _)| (root_event_id, signature))
             .filter(|(root_event_id, signature)| {
                 self.thread_unread_signatures
                     .get(&(room_id.to_owned(), root_event_id.clone()))
@@ -478,6 +535,12 @@ impl ThreadRootProjectionService {
                 // independently matching event-cache aggregate may roll the
                 // accepted projection backward.
                 record.pending_rollback = Some(aggregate);
+            } else if merge_sdk_aggregate(&record.aggregate, &aggregate).latest_event_id
+                == aggregate.latest_event_id
+            {
+                // An older bundled summary must not regress the SDK's latest
+                // reply below the accepted aggregate.
+                record.sdk_latest_reply = aggregate.latest_event_id;
             }
             if matches!(record.attempt, ThreadRootProjectionAttempt::Pending) {
                 record.attempt = ThreadRootProjectionAttempt::Canonical;
@@ -493,9 +556,14 @@ impl ThreadRootProjectionService {
         {
             return;
         }
+        let acknowledged_thread_receipt = self
+            .acknowledged_thread_reply(&key.0, &key.1)
+            .map(str::to_owned);
         self.attempts.insert(
             key,
             ThreadRootProjectionRecord {
+                sdk_latest_reply: aggregate.latest_event_id.clone(),
+                acknowledged_thread_receipt,
                 activity,
                 aggregate,
                 activity_revision: 1,
@@ -572,9 +640,14 @@ impl ThreadRootProjectionService {
             // root beyond it has no bounded canonical presentation slot.
             return ThreadRootProjectionDecision::Retired;
         }
+        let acknowledged_thread_receipt = self
+            .acknowledged_thread_reply(&key.0, &key.1)
+            .map(str::to_owned);
         self.attempts.insert(
             key,
             ThreadRootProjectionRecord {
+                sdk_latest_reply: None,
+                acknowledged_thread_receipt,
                 activity: activity.clone(),
                 aggregate: AuthoritativeThreadAggregate::default(),
                 activity_revision: 1,
@@ -943,6 +1016,55 @@ impl ThreadRootProjectionService {
         true
     }
 
+    pub(crate) fn can_observe_latest_reply(&self, room_id: &str, root: &str, event: &str) -> bool {
+        self.attempts
+            .get(&(room_id.to_owned(), root.to_owned()))
+            .is_some_and(|record| {
+                !record.retired
+                    && record.sdk_latest_reply.as_deref() == Some(event)
+                    && record.acknowledged_thread_receipt.as_deref() != Some(event)
+                    && record
+                        .invalidated_activity
+                        .as_ref()
+                        .is_none_or(|(id, _)| id != event)
+                    && record
+                        .live_activity_floor
+                        .as_ref()
+                        .map_or(record.aggregate.latest_event_id.as_deref(), |floor| {
+                            Some(floor.activity.activity_event_id.as_str())
+                        })
+                        == Some(event)
+            })
+    }
+
+    pub(crate) fn acknowledged_thread_reply(&self, room: &str, root: &str) -> Option<&str> {
+        self.attempts
+            .get(&(room.to_owned(), root.to_owned()))
+            .and_then(|record| record.acknowledged_thread_receipt.as_deref())
+            .or_else(|| {
+                self.recent_thread_receipts
+                    .iter()
+                    .find(|((r, t), _)| r == room && t == root)
+                    .map(|(_, id)| id.as_str())
+            })
+    }
+
+    pub(crate) fn acknowledge_thread_reply(&mut self, room_id: &str, root: &str, event: &str) {
+        if let Some(record) = self
+            .attempts
+            .get_mut(&(room_id.to_owned(), root.to_owned()))
+        {
+            record.acknowledged_thread_receipt = Some(event.to_owned());
+        }
+        self.recent_thread_receipts
+            .retain(|((r, t), _)| r != room_id || t != root);
+        if self.recent_thread_receipts.len() == THREAD_SUMMARY_PROJECTION_MAX_ROOTS {
+            self.recent_thread_receipts.pop_front();
+        }
+        self.recent_thread_receipts
+            .push_back(((room_id.to_owned(), root.to_owned()), event.to_owned()));
+    }
+
     pub(crate) fn current_aggregate(
         &self,
         room_id: &str,
@@ -997,34 +1119,31 @@ impl ThreadRootProjectionService {
     }
 
     pub(crate) fn display_data_for_room(&self, room_id: &str) -> Vec<ThreadRootDisplayData> {
-        let mut roots = self
-            .attempts
+        self.attempts
             .iter()
             .filter(|&((entry_room_id, _), record)| entry_room_id == room_id && !record.retired)
-            .map(|((_entry_room_id, _), record)| record.display_data())
-            .collect::<Vec<_>>();
-        roots.sort_by(|left, right| left.root_event_id.cmp(&right.root_event_id));
-        for root in roots.iter_mut() {
-            root.unread = self.thread_unread_for(room_id, &root.root_event_id).unread;
-        }
-        roots
+            .map(|((_, root_event_id), record)| ThreadRootDisplayData {
+                root_event_id: root_event_id.clone(),
+                unread: self.thread_unread_for(room_id, root_event_id).unread,
+                aggregate: effective_aggregate(record),
+            })
+            .collect()
     }
 
-    pub(crate) fn display_data_at_revision(
+    pub(crate) fn has_display_revision(
         &self,
         room_id: &str,
         root_event_id: &str,
         activity_revision: u64,
         summary_revision: u64,
-    ) -> Option<ThreadRootDisplayData> {
+    ) -> bool {
         self.attempts
             .get(&(room_id.to_owned(), root_event_id.to_owned()))
-            .filter(|record| {
+            .is_some_and(|record| {
                 !record.retired
                     && record.activity_revision == activity_revision
                     && record.summary_revision == summary_revision
             })
-            .map(ThreadRootProjectionRecord::display_data)
     }
 
     pub(crate) fn active_activities(
@@ -1181,6 +1300,7 @@ fn merge_aggregate(
     candidate: AuthoritativeThreadAggregate,
     force_disappearance: bool,
 ) -> &'static str {
+    let candidate_latest_event_id = candidate.latest_event_id.clone();
     let rollback_confirmed = record.pending_rollback.take().is_some_and(|pending| {
         pending.reply_count == candidate.reply_count
             && pending.latest_event_id == candidate.latest_event_id
@@ -1240,6 +1360,11 @@ fn merge_aggregate(
     } else {
         merge_sdk_aggregate(&record.aggregate, &candidate)
     };
+    // The SDK's latest reply follows the merged SDK aggregate, before any live
+    // floor. A stale or empty refresh that the merge rejected keeps it.
+    if force || aggregate.latest_event_id == candidate_latest_event_id {
+        record.sdk_latest_reply = candidate_latest_event_id;
+    }
     if let Some(floor) = floor {
         if force {
             // An explicit redaction/removal restores the exact SDK aggregate,
@@ -1464,6 +1589,7 @@ pub struct ThreadsListActor {
     session: Arc<koushi_sdk::MatrixClientSession>,
     action_tx: mpsc::Sender<Vec<AppAction>>,
     event_tx: broadcast::Sender<CoreEvent>,
+    snapshot_rx: watch::Receiver<VersionedAppStateSnapshot>,
     msg_rx: mpsc::Receiver<ThreadsListMessage>,
 }
 
@@ -1472,12 +1598,14 @@ impl ThreadsListActor {
         session: Arc<koushi_sdk::MatrixClientSession>,
         action_tx: mpsc::Sender<Vec<AppAction>>,
         event_tx: broadcast::Sender<CoreEvent>,
+        snapshot_rx: watch::Receiver<VersionedAppStateSnapshot>,
     ) -> ThreadsListActorHandle {
         let (tx, msg_rx) = mpsc::channel(16);
         let actor = ThreadsListActor {
             session,
             action_tx,
             event_tx,
+            snapshot_rx,
             msg_rx,
         };
         let task = executor::spawn(actor.run());
@@ -1610,7 +1738,7 @@ impl ThreadsListActor {
                 .await;
             return None;
         }
-        let projected = projected_items(&services);
+        let projected = projected_items_for_snapshot(&services, &self.snapshot_rx);
         let initial_end_reached = end_reached(&services);
         self.emit_opened(&scope, request_id, projected, initial_end_reached)
             .await;
@@ -1619,6 +1747,7 @@ impl ThreadsListActor {
         let event_tx = self.event_tx.clone();
         let update_services = services.clone();
         let update_scope = scope.clone();
+        let update_snapshot_rx = self.snapshot_rx.clone();
         let update_task = executor::spawn(async move {
             let mut current_request_id = request_id;
             let mut failed_pagination_request_id: Option<u64> = None;
@@ -1644,7 +1773,7 @@ impl ThreadsListActor {
                         }));
                     }
                     Some(_) = items_rx.recv() => {
-                        let projected = projected_items(&update_services);
+                        let projected = projected_items_for_snapshot(&update_services, &update_snapshot_rx);
                         let scope_key = update_scope.scope_key();
                         let _ = action_tx.send(vec![AppAction::ThreadsListUpdated {
                             request_id: current_request_id.sequence,
@@ -1662,7 +1791,7 @@ impl ThreadsListActor {
                         }));
                     }
                     Some((_, _state)) = pagination_rx.recv() => {
-                        let projected = projected_items(&update_services);
+                        let projected = projected_items_for_snapshot(&update_services, &update_snapshot_rx);
                         let is_paginating = update_services.values().any(|service| {
                             matches!(service.pagination_state(), ThreadListPaginationState::Loading)
                         });
@@ -1867,23 +1996,36 @@ pub(crate) fn classify_thread_request_error(error: &matrix_sdk::Error) -> Operat
     }
 }
 
-fn project_item(room_id: &str, item: &SdkThreadListItem) -> ThreadsListItem {
+fn project_item(
+    room_id: &str,
+    item: &SdkThreadListItem,
+    profiles: &ProfileState,
+    own_user_id: Option<&str>,
+) -> ThreadsListItem {
     ThreadsListItem {
         room_id: room_id.to_owned(),
         root_event_id: item.root_event.event_id.to_string(),
         root_sender: item.root_event.sender.to_string(),
         root_sender_label: sender_label(
+            profiles,
+            room_id,
             &item.root_event.sender_profile,
             item.root_event.sender.as_str(),
+            own_user_id,
         ),
         root_body_preview: body_preview(item.root_event.content.as_ref()),
         root_timestamp_ms: Some(item.root_event.timestamp.0.into()),
         latest_event_id: item.latest_event.as_ref().map(|e| e.event_id.to_string()),
         latest_sender: item.latest_event.as_ref().map(|e| e.sender.to_string()),
-        latest_sender_label: item
-            .latest_event
-            .as_ref()
-            .and_then(|e| sender_label(&e.sender_profile, e.sender.as_str())),
+        latest_sender_label: item.latest_event.as_ref().and_then(|e| {
+            sender_label(
+                profiles,
+                room_id,
+                &e.sender_profile,
+                e.sender.as_str(),
+                own_user_id,
+            )
+        }),
         latest_body_preview: item
             .latest_event
             .as_ref()
@@ -1896,12 +2038,25 @@ fn project_item(room_id: &str, item: &SdkThreadListItem) -> ThreadsListItem {
     }
 }
 
-fn projected_items(services: &BTreeMap<String, Arc<ThreadListService>>) -> Vec<ThreadsListItem> {
+fn projected_items_for_snapshot(
+    services: &BTreeMap<String, Arc<ThreadListService>>,
+    snapshot_rx: &watch::Receiver<VersionedAppStateSnapshot>,
+) -> Vec<ThreadsListItem> {
+    let snapshot = snapshot_rx.borrow();
+    let own_user_id = crate::event_projection::timeline_projection_own_user_id(&snapshot.state);
+    projected_items(services, &snapshot.state.profile, own_user_id)
+}
+
+fn projected_items(
+    services: &BTreeMap<String, Arc<ThreadListService>>,
+    profiles: &ProfileState,
+    own_user_id: Option<&str>,
+) -> Vec<ThreadsListItem> {
     let mut seen = HashSet::new();
     let mut projected = Vec::new();
     for (room_id, service) in services {
         for item in service.items() {
-            let item = project_item(room_id, &item);
+            let item = project_item(room_id, &item, profiles, own_user_id);
             if seen.insert((item.room_id.clone(), item.root_event_id.clone())) {
                 projected.push(item);
             }
@@ -1920,6 +2075,26 @@ fn end_reached(services: &BTreeMap<String, Arc<ThreadListService>>) -> bool {
 }
 
 fn sender_label(
+    profiles: &ProfileState,
+    room_id: &str,
+    profile: &TimelineDetails<matrix_sdk_ui::timeline::Profile>,
+    user_id: &str,
+    own_user_id: Option<&str>,
+) -> Option<String> {
+    let upstream = match profile {
+        TimelineDetails::Ready(profile) => profile.display_name.as_deref(),
+        _ => None,
+    };
+    resolve_sender_label(
+        profiles,
+        Some(room_id),
+        Some(user_id),
+        upstream,
+        own_user_id,
+    )
+}
+
+fn sdk_sender_name_hint(
     profile: &TimelineDetails<matrix_sdk_ui::timeline::Profile>,
     user_id: &str,
 ) -> Option<String> {
@@ -1927,7 +2102,7 @@ fn sender_label(
         TimelineDetails::Ready(profile) => profile.display_name.as_deref(),
         _ => None,
     };
-    resolve_timeline_user_display_label(&ProfileState::default(), user_id, upstream, None)
+    genuine_sender_name_hint(user_id, upstream).map(str::to_owned)
 }
 
 fn body_preview(content: Option<&matrix_sdk_ui::timeline::TimelineItemContent>) -> Option<String> {
@@ -1956,7 +2131,7 @@ pub(crate) fn authoritative_thread_aggregate_from_sdk(
         latest_event_id: latest.map(|event| event.event_id.to_string()),
         latest_sender: latest.map(|event| event.sender.to_string()),
         latest_sender_label: latest
-            .and_then(|event| sender_label(&event.sender_profile, event.sender.as_str())),
+            .and_then(|event| sdk_sender_name_hint(&event.sender_profile, event.sender.as_str())),
         latest_body_preview: latest.and_then(|event| body_preview(event.content.as_ref())),
         latest_timestamp_ms: latest.map(|event| event.timestamp.0.into()),
     }

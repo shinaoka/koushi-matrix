@@ -7,6 +7,7 @@
 //! the room's media browser until the attachment appears and the pagination
 //! reaches `ReachedStart`, and the off-window item must still download.
 
+use koushi_core::timeline::MEDIA_BROWSER_START_SETTLE_TIMEOUT;
 use koushi_state::{AppState, AuthSecret, MediaGalleryPagination};
 
 use super::cleanup::cleanup_logged_in_runtime;
@@ -26,12 +27,27 @@ use super::{
 };
 
 const MEDIA_BYTES: &[u8] = b"koushi synthetic gallery history fixture";
-/// More than the SDK's default room-subscription timeline limit (20), so the
-/// fresh device's synced window no longer holds the attachment.
-const FILLER_COUNT: usize = 25;
+/// The fresh device syncs the SDK's default room-subscription window (20), and
+/// Core then back-fills the live tail by up to 128 rows when the room is
+/// selected. The fillers must outnumber both together, or the window reaches
+/// the attachment and the precondition refuses intermittently.
+const FILLER_COUNT: usize = 200;
 /// Each request pages one media-browser batch; the room is small, so a
 /// handful reaches its start. The cap only bounds a regression.
 const MAX_PAGINATE_REQUESTS: usize = 40;
+/// The pagination loop's whole budget.
+const PAGINATION_DEADLINE: std::time::Duration = EVENT_TIMEOUT.saturating_mul(4);
+
+// #2415: a media browser start-settle expiry fails the page, which this
+// scenario reports as `media gallery history page failed`. The bound must stay
+// well inside the loop's budget, or an expiry degrades into the anonymous
+// `media gallery history pagination: timed out waiting for state`: at most a
+// third of one EVENT_TIMEOUT (10 s <= 30 s / 3), so it uses at most 1/12 of
+// the 120 s loop deadline.
+const _: () = assert!(
+    MEDIA_BROWSER_START_SETTLE_TIMEOUT.as_millis() * 3 <= EVENT_TIMEOUT.as_millis()
+        && MEDIA_BROWSER_START_SETTLE_TIMEOUT.as_millis() < PAGINATION_DEADLINE.as_millis()
+);
 
 pub(super) async fn run_media_gallery_history_stage(
     config: &QaConfig,
@@ -117,7 +133,7 @@ async fn seed_room(
         },
     }))
     .await
-    .map_err(|e| format!("media gallery history: submit media: {e}"))?;
+    .map_err(|e| format!("media gallery history media submit: {e}"))?;
     let media_event_id = wait_for_media_send_flow_completion(
         conn,
         request_id,
@@ -138,7 +154,7 @@ async fn seed_room(
             )),
         }))
         .await
-        .map_err(|e| format!("media gallery history: submit filler {index}: {e}"))?;
+        .map_err(|e| format!("media gallery history filler submit: filler {index}: {e}"))?;
         wait_for_send_completed(conn, request_id, &key, "media gallery history filler").await?;
     }
     Ok((room_id, media_event_id))
@@ -165,7 +181,7 @@ async fn run_fresh_device_flow(
         room_id: room_id.to_owned(),
     }))
     .await
-    .map_err(|e| format!("media gallery history: submit room select: {e}"))?;
+    .map_err(|e| format!("media gallery history room select submit: {e}"))?;
     let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
     loop {
         let state = conn.snapshot();
@@ -185,20 +201,25 @@ async fn run_fresh_device_flow(
     }
     println!("media_gallery_history_window_excludes_media=ok");
 
+    // #2415: each failure below names its assertion in the stage clause (the
+    // text before the first `:`), the only part of the message a failed run's
+    // coordinate keeps.
     let mut requests = 0;
-    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT * 4;
+    let deadline = tokio::time::Instant::now() + PAGINATION_DEADLINE;
     loop {
         let state = conn.snapshot();
         match state.timeline.media_gallery_pagination {
             MediaGalleryPagination::ReachedStart => break,
             MediaGalleryPagination::Failed => {
-                return Err("media gallery history: media browser page failed".to_owned());
+                return Err(
+                    "media gallery history page failed: the media browser page failed".to_owned(),
+                );
             }
             MediaGalleryPagination::Loading => {}
             MediaGalleryPagination::Idle => {
                 if requests == MAX_PAGINATE_REQUESTS {
                     return Err(format!(
-                        "media gallery history: no room start after {requests} page request(s)"
+                        "media gallery history no room start: {requests} page request(s)"
                     ));
                 }
                 requests += 1;
@@ -211,13 +232,16 @@ async fn run_fresh_device_flow(
                     },
                 ))
                 .await
-                .map_err(|e| format!("media gallery history: submit paginate: {e}"))?;
+                .map_err(|e| format!("media gallery history paginate submit: {e}"))?;
             }
         }
         next_event(conn, deadline, "media gallery history pagination").await?;
     }
     if !gallery_has(&conn.snapshot(), media_event_id) {
-        return Err("media gallery history: room start reached without the attachment".to_owned());
+        return Err(
+            "media gallery history start without attachment: the gallery lacks the attachment"
+                .to_owned(),
+        );
     }
     println!("media_gallery_history_requests={requests}");
     println!("media_gallery_history_reached_start=ok");
@@ -230,7 +254,7 @@ async fn run_fresh_device_flow(
         selection: MediaDownloadSelection::File,
     }))
     .await
-    .map_err(|e| format!("media gallery history: submit download: {e}"))?;
+    .map_err(|e| format!("media gallery history download submit: {e}"))?;
     wait_for_media_download_completed(
         conn,
         download_id,

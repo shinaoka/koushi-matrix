@@ -20,6 +20,18 @@ the lane that shows the symptom. Lane commands are in
 
 ## Browser-headless harness
 
+- **A frontend change "does nothing" in a running `tauri dev` window.** Vite's
+  `tauri` mode sets `hmr: false` (`apps/desktop/vite.config.ts`), so the open
+  window keeps the frontend it loaded at start. Restart `tauri dev` (no Rust
+  rebuild is needed) before judging a UI change; compare the window's start time
+  with the edited files' modification times when in doubt.
+- **Playwright WebKit will not launch on Arch** (`libwoff2dec.so.1.0.2`,
+  `libjxl.so.0.8` or `libbacktrace.so.0` not found). Its bundled MiniBrowser
+  targets Ubuntu library versions; CI still runs the WebKit project. For a local
+  engine check, drive the system WebKitGTK instead: `WebKitWebDriver` with
+  `webkitgtk:browserOptions.binary` set to
+  `/usr/lib/webkit2gtk-4.1/MiniBrowser --automation`, under `xvfb-run`, against
+  the harness served by `npx vite --port <port>`.
 - **Timeline rows vanish mid-assertion, with harness seed content in the failure
   snapshot.** The app harness boot loop re-emits its generation-1 seed
   `InitialItems` every 25ms (up to 40 attempts) until the seed row is visible;

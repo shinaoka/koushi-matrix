@@ -1,6 +1,12 @@
 import { toExternalHttpUrl } from "../domain/externalLinks";
 import { browserLinkMediaPort } from "./browser/linkMediaPort";
-import type { LinkMediaPort, MediaSaveNameFacts, TimelineFormattedBodyDto } from "./linkMediaPort";
+import { canDecodeImageMime } from "./imageDecodeSupport";
+import type {
+  LinkMediaPort,
+  MarkdownDocumentDiffDto,
+  MediaSaveNameFacts,
+  TimelineFormattedBodyDto
+} from "./linkMediaPort";
 import { isTauriRuntime } from "./runtimeEnvironment";
 import { tauriLinkMediaPort } from "./tauri/linkMediaPort";
 
@@ -17,11 +23,22 @@ export async function openExternalHttpUrl(rawUrl: string): Promise<void> {
 }
 
 export function mediaSourceUrl(sourceRef: string, mimeType?: string | null): string {
+  if (!canDecodeImageMime(mimeType)) {
+    return "";
+  }
   return activePort().mediaSourceUrl(sourceRef, mimeType);
+}
+
+export function mediaStillSourceUrl(sourceRef: string): string | null {
+  return activePort().mediaStillSourceUrl(sourceRef);
 }
 
 export function renderableThumbnailSourceUrl(sourceRef: string): string | null {
   return activePort().renderableThumbnailSourceUrl(sourceRef);
+}
+
+export function renderableThumbnailStillSourceUrl(sourceRef: string): string | null {
+  return activePort().renderableThumbnailStillSourceUrl(sourceRef);
 }
 
 export async function saveReadyMediaFile(
@@ -60,6 +77,22 @@ export async function readDownloadedMarkdown(
 }
 
 /**
+ * #2097: line-level diff between two downloaded Markdown versions computed by
+ * Core. Both files are subject to the backend preview size cap.
+ */
+export async function readDownloadedMarkdownDiff(
+  previousSourceRef: string,
+  currentSourceRef: string,
+  accountTabId?: string
+): Promise<MarkdownDocumentDiffDto> {
+  return activePort().readDownloadedMarkdownDiff(
+    previousSourceRef,
+    currentSourceRef,
+    accountTabId
+  );
+}
+
+/**
  * #2096: the bytes of a downloaded PDF. The backend refuses a file above its
  * cap, so a rejection means "do not preview"; the bytes are handed to pdf.js as
  * data and never fetched by URL.
@@ -69,4 +102,25 @@ export async function readDownloadedPdf(
   accountTabId?: string
 ): Promise<Uint8Array> {
   return activePort().readDownloadedPdf(sourceRef, accountTabId);
+}
+
+/** #2315: the bytes of a downloaded audio/video file for the inline player. */
+export async function readDownloadedMediaBytes(
+  sourceRef: string,
+  accountTabId?: string
+): Promise<Uint8Array> {
+  return activePort().readDownloadedMediaBytes(sourceRef, accountTabId);
+}
+
+/** #2509: hold a downloaded file in Core's cache; see `LinkMediaPort`. */
+export async function holdDownloadedMedia(
+  sourceRef: string,
+  accountTabId?: string
+): Promise<number | null> {
+  return activePort().holdDownloadedMedia(sourceRef, accountTabId);
+}
+
+/** #2509: release a hold from `holdDownloadedMedia`. */
+export async function releaseDownloadedMedia(leaseId: number): Promise<void> {
+  await activePort().releaseDownloadedMedia(leaseId);
 }

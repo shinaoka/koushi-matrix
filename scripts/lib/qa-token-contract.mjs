@@ -100,8 +100,9 @@ export const HEADLESS_LOCAL_QA_SCENARIO_TOKENS = Object.freeze({
     "account_notifications_keyword_remove=ok",
     "account_notifications=ok"
   ]),
+  thread_room_read: Object.freeze(["thread_room_read=ok", "thread_room_badge_cleared=ok"]),
   thread_late_joiner: Object.freeze([
-    "thread_late_joiner_root_not_visible=ok",
+    "thread_late_joiner_room_reply=ok",
     "thread_late_joiner_thread_panel=ok",
     "thread_late_joiner_withheld_open_settled=ok",
     "thread_late_joiner_withheld_retry_close=ok",
@@ -111,6 +112,44 @@ export const HEADLESS_LOCAL_QA_SCENARIO_TOKENS = Object.freeze({
     "mcp_thread_pane_other_room=ok",
     "mcp_thread_pane_opened=ok",
     "mcp_message_actions=ok"
+  ]),
+  saved_messages: Object.freeze([
+    "saved_messages_initial_empty=ok",
+    "saved_messages_save_order=ok",
+    "saved_messages_duplicate_idempotent=ok",
+    "saved_messages_payload_minimal=ok",
+    "saved_messages_unsave=ok",
+    "saved_messages_unsave_not_saved=ok",
+    "saved_messages_reload_persisted=ok",
+    "saved_messages_remote_sync=ok",
+    "saved_messages=ok"
+  ]),
+  image_packs: Object.freeze([
+    "image_packs_initial_empty=ok",
+    "image_packs_account_crud=ok",
+    "image_packs_room_state=ok",
+    "image_packs_import_export=ok",
+    "image_packs_send_sticker=ok",
+    "image_packs_composer_shortcode=ok",
+    "image_packs_reaction_shortcode=ok",
+    "image_packs_reload_persisted=ok",
+    "image_packs=ok"
+  ]),
+  polls: Object.freeze([
+    "poll_create=ok",
+    "poll_vote=ok",
+    "poll_end=ok",
+    "poll_undisclosed=ok",
+    "polls=ok"
+  ]),
+  gif_picker: Object.freeze([
+    "gif_default_off=ok",
+    "gif_key_configured=ok",
+    "gif_provider_query=ok",
+    "gif_remote_media_fetch=ok",
+    "gif_send_provider_url=ok",
+    "gif_upload_animated=ok",
+    "gif_picker=ok"
   ]),
   notification_delivery: Object.freeze([
     "notification_delivery_file_credential_store=ok",
@@ -163,6 +202,36 @@ export const HEADLESS_LOCAL_QA_SCENARIO_TOKENS = Object.freeze({
     "thread_receipt_fresh_restart=ok",
     "thread_receipt_fresh_session=ok"
   ]),
+  // #2280: the anchored / `reply` stage, in the order `QaStage::Reply` prints
+  // it in orchestrator.rs (b_reply_sent, reply, reply_quote, anchored_backward_history,
+  // reply_quote_jump, anchored_forward_live_end, anchored_live_tail,
+  // pin_event, pinned_state, unpin_event). anchored_history.rs prints only the
+  // numeric `anchored_{label}_declined_pages=` diagnostics, no success token.
+  reply: Object.freeze([
+    "b_reply_sent=ok",
+    "reply=ok",
+    "reply_quote=ok",
+    "anchored_backward_history=ok",
+    "reply_quote_jump=ok",
+    "anchored_forward_live_end=ok",
+    "anchored_live_tail=ok",
+    "pin_event=ok",
+    "pinned_state=ok",
+    "unpin_event=ok"
+  ]),
+  // #2413: the `thread` (thread_summary) stage, in the order `QaStage::Thread`
+  // prints it in orchestrator.rs; thread_room_read=ok is ThreadRoomRead-only.
+  thread: Object.freeze([
+    "thread_reply_quote_lifecycle=ok",
+    "thread_summary=ok",
+    "thread_chip_dot=ok",
+    "thread_room_badge=ok",
+    "thread_room_badge_main_read_kept=ok",
+    "thread_recv=ok",
+    "thread_chip_dot_cleared=ok",
+    "thread_room_badge_cleared=ok",
+    "thread_search_select=ok"
+  ]),
   scroll_back_cached_history: Object.freeze([
     "scroll_back_seeded=ok",
     "scroll_back_restored=ok",
@@ -170,6 +239,17 @@ export const HEADLESS_LOCAL_QA_SCENARIO_TOKENS = Object.freeze({
     "scroll_back_store_served=ok",
     "scroll_back_no_runaway=ok",
     "scroll_back_cached_history=ok"
+  ]),
+  // The `scheduled_send` stage tokens in the order `run_scheduled_send_stage`
+  // prints them (`scenarios/timeline.rs`), so aggregate failures and timeouts
+  // after `scheduled_cancel=ok` attribute `scenario=scheduled_send` and
+  // `expected=scheduled_fire=ok`.
+  scheduled_send: Object.freeze([
+    "scheduled_create=ok",
+    "scheduled_reschedule=ok",
+    "scheduled_cancel=ok",
+    "scheduled_fire=ok",
+    "scheduled_thread_reply=ok"
   ])
 });
 

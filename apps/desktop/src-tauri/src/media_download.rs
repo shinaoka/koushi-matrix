@@ -24,6 +24,7 @@ const MIME_TOKENS: &[(&str, &str)] = &[
     ("mp4", "video/mp4"),
     ("webm", "video/webm"),
     ("m4v", "video/mp4"),
+    ("mov", "video/quicktime"),
     ("mp3", "audio/mpeg"),
     ("m4a", "audio/mp4"),
     ("aac", "audio/aac"),
@@ -37,6 +38,12 @@ const MIME_TOKENS: &[(&str, &str)] = &[
 /// into the process. Saving such a file still works.
 const MAX_PROTOCOL_BODY_BYTES: u64 = 128 * 1024 * 1024;
 
+/// Upper bound on a cached GIF file when extracting a static first frame for
+/// reduced-motion or offscreen pausing (#2202).
+const MAX_GIF_STILL_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
+
+const GIF_STILL_TOKEN: &str = "gif-still";
+
 fn mime_for_token(token: &str) -> Option<&'static str> {
     MIME_TOKENS
         .iter()
@@ -48,12 +55,32 @@ pub(crate) fn protocol_response(
     request: &Request<Vec<u8>>,
     cache_roots: &[PathBuf],
 ) -> Response<Vec<u8>> {
+    protocol_response_with_reader(request, cache_roots, |path, range| match range {
+        None => std::fs::read(path),
+        Some((start, len)) => read_file_range(path, start, len),
+    })
+}
+
+fn protocol_response_with_reader<F>(
+    request: &Request<Vec<u8>>,
+    cache_roots: &[PathBuf],
+    mut read_bytes: F,
+) -> Response<Vec<u8>>
+where
+    F: FnMut(&Path, Option<(u64, u64)>) -> std::io::Result<Vec<u8>>,
+{
     let path = request.uri().path();
     let Some((token, source_ref)) = parse_protocol_path(path) else {
         return error_response(StatusCode::NOT_FOUND);
     };
-    let Some(mime_type) = mime_for_token(token) else {
-        return error_response(StatusCode::NOT_FOUND);
+    let is_gif_still = token == GIF_STILL_TOKEN;
+    let mime_type = if is_gif_still {
+        "image/gif"
+    } else {
+        let Some(mime_type) = mime_for_token(token) else {
+            return error_response(StatusCode::NOT_FOUND);
+        };
+        mime_type
     };
     let Some(file) = resolve_managed_file(cache_roots, &source_ref) else {
         return error_response(StatusCode::NOT_FOUND);
@@ -61,33 +88,61 @@ pub(crate) fn protocol_response(
     let Ok(metadata) = std::fs::metadata(&file) else {
         return error_response(StatusCode::NOT_FOUND);
     };
-    if metadata.len() > MAX_PROTOCOL_BODY_BYTES {
-        return error_response(StatusCode::PAYLOAD_TOO_LARGE);
-    }
-    let Ok(bytes) = std::fs::read(&file) else {
-        return error_response(StatusCode::NOT_FOUND);
-    };
-    let total = bytes.len() as u64;
-    // #2096: a media element expects to seek. Answering only whole bodies makes
-    // AVFoundation and WebView2 refuse to start a <video> or <audio> at all, so
-    // one byte range is honoured here. Anything the parser does not understand
-    // falls back to the whole body, which RFC 9110 allows.
-    let wanted = requested_range(request, total);
-    let (status, body, content_range) = match wanted {
-        None => (StatusCode::OK, bytes, None),
-        Some(Ok((start, end))) => (
-            StatusCode::PARTIAL_CONTENT,
-            bytes[start as usize..=end as usize].to_vec(),
-            Some(format!("bytes {start}-{end}/{total}")),
-        ),
-        Some(Err(())) => {
-            let mut response = error_response(StatusCode::RANGE_NOT_SATISFIABLE);
-            if let Ok(value) = tauri::http::HeaderValue::from_str(&format!("bytes */{total}")) {
-                response
-                    .headers_mut()
-                    .insert(tauri::http::header::CONTENT_RANGE, value);
+    let (status, body, content_range) = if is_gif_still {
+        if metadata.len() > MAX_GIF_STILL_SOURCE_BYTES {
+            return error_response(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        let Ok(raw_bytes) = read_bytes(&file, None) else {
+            return error_response(StatusCode::NOT_FOUND);
+        };
+        let Some(bytes) = koushi_core::gif_provider::extract_gif_first_frame(&raw_bytes) else {
+            return error_response(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        };
+        let total = bytes.len() as u64;
+        match requested_range(request, total) {
+            None => (StatusCode::OK, bytes, None),
+            Some(Ok((start, end))) => (
+                StatusCode::PARTIAL_CONTENT,
+                bytes[start as usize..=end as usize].to_vec(),
+                Some(format!("bytes {start}-{end}/{total}")),
+            ),
+            Some(Err(())) => return range_not_satisfiable_response(total),
+        }
+    } else {
+        let total = metadata.len();
+        // #2096 / #2505: evaluate Range before reading the file so AVFoundation
+        // and WebView seek probes (e.g. `Range: bytes=0-1`) seek and read only
+        // the requested slice instead of buffering the entire cached file into
+        // a temporary `MALLOC_LARGE` allocation.
+        match requested_range(request, total) {
+            None => {
+                if total > MAX_PROTOCOL_BODY_BYTES {
+                    return error_response(StatusCode::PAYLOAD_TOO_LARGE);
+                }
+                let Ok(bytes) = read_bytes(&file, None) else {
+                    return error_response(StatusCode::NOT_FOUND);
+                };
+                (StatusCode::OK, bytes, None)
             }
-            return response;
+            Some(Ok((start, end))) => {
+                let range_len = end - start + 1;
+                if range_len > MAX_PROTOCOL_BODY_BYTES {
+                    return error_response(StatusCode::PAYLOAD_TOO_LARGE);
+                }
+                let Ok(bytes) = read_bytes(&file, Some((start, range_len))) else {
+                    return error_response(StatusCode::NOT_FOUND);
+                };
+                if bytes.is_empty() {
+                    return range_not_satisfiable_response(total);
+                }
+                let actual_end = start + (bytes.len() as u64) - 1;
+                (
+                    StatusCode::PARTIAL_CONTENT,
+                    bytes,
+                    Some(format!("bytes {start}-{actual_end}/{total}")),
+                )
+            }
+            Some(Err(())) => return range_not_satisfiable_response(total),
         }
     };
 
@@ -147,6 +202,26 @@ fn requested_range(request: &Request<Vec<u8>>, total: u64) -> Option<Result<(u64
             Some(Ok((from, to)))
         }
     }
+}
+
+fn range_not_satisfiable_response(total: u64) -> Response<Vec<u8>> {
+    let mut response = error_response(StatusCode::RANGE_NOT_SATISFIABLE);
+    if let Ok(value) = tauri::http::HeaderValue::from_str(&format!("bytes */{total}")) {
+        response
+            .headers_mut()
+            .insert(tauri::http::header::CONTENT_RANGE, value);
+    }
+    response
+}
+
+fn read_file_range(path: &Path, start: u64, len: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let capacity = usize::try_from(len).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(capacity);
+    file.take(len).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 fn error_response(status: StatusCode) -> Response<Vec<u8>> {
@@ -249,9 +324,26 @@ pub(crate) fn read_managed_markdown(
     cache_roots: &[PathBuf],
     source_ref: &str,
     max_bytes: u64,
-) -> Result<koushi_protocol::event::TimelineFormattedBody, TextPreviewError> {
+) -> Result<koushi_core::timeline::RenderedMarkdownDocument, TextPreviewError> {
     read_managed_text(cache_roots, source_ref, max_bytes)
-        .map(|text| koushi_core::timeline::render_markdown_document(&text))
+        .map(|text| koushi_core::timeline::render_markdown_document_model(&text))
+}
+
+/// Read two downloaded Markdown attachments and compute a line-level diff (#2097).
+///
+/// Both refs go through [`read_managed_text`], so the 256 KB cap, the UTF-8
+/// check, and managed-cache confinement apply equally to both versions.
+pub(crate) fn read_managed_markdown_diff(
+    cache_roots: &[PathBuf],
+    previous_source_ref: &str,
+    current_source_ref: &str,
+    max_bytes: u64,
+) -> Result<koushi_core::timeline::MarkdownDocumentDiff, TextPreviewError> {
+    let previous = read_managed_text(cache_roots, previous_source_ref, max_bytes)?;
+    let current = read_managed_text(cache_roots, current_source_ref, max_bytes)?;
+    Ok(koushi_core::timeline::diff_markdown_documents(
+        &previous, &current,
+    ))
 }
 
 /// Why a text attachment cannot be previewed.
@@ -334,6 +426,66 @@ impl PdfPreviewError {
             Self::Unavailable => "media download reference is unavailable",
             Self::TooLarge => "media file is too large to preview",
             Self::NotPdf => "media file is not a PDF",
+        }
+    }
+}
+
+/// Largest audio/video file the inline player will read over IPC (#2315).
+///
+/// Linux WebKitGTK refuses `koushi-media:` in `<video>`/`<audio>`, so the player
+/// plays a `blob:` URL built from these bytes; the whole file sits in memory
+/// twice (IPC buffer and Blob), hence the cap. Above it the card offers save.
+pub(crate) const MAX_INLINE_PLAYER_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Read a downloaded audio/video file's bytes for the inline player (#2315).
+///
+/// Same ref resolution as the protocol handler; the file is refused above
+/// `max_bytes`, never truncated.
+pub(crate) fn read_managed_media(
+    cache_roots: &[PathBuf],
+    source_ref: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, MediaPlayerReadError> {
+    let Some(file) = resolve_managed_file(cache_roots, source_ref.trim()) else {
+        return Err(MediaPlayerReadError::NotFound);
+    };
+    let Ok(opened) = std::fs::File::open(&file) else {
+        return Err(MediaPlayerReadError::NotFound);
+    };
+    // Refuse an oversized file before allocating anything for it.
+    if opened.metadata().is_ok_and(|meta| meta.len() > max_bytes) {
+        return Err(MediaPlayerReadError::TooLarge);
+    }
+    // `take(max + 1)` stays as defence in depth against a file that grows
+    // after the metadata call; one byte past the cap is the "too large" signal.
+    let mut bytes = Vec::new();
+    if std::io::Read::read_to_end(
+        &mut std::io::Read::take(opened, max_bytes.saturating_add(1)),
+        &mut bytes,
+    )
+    .is_err()
+    {
+        return Err(MediaPlayerReadError::NotFound);
+    }
+    if bytes.len() as u64 > max_bytes {
+        return Err(MediaPlayerReadError::TooLarge);
+    }
+    Ok(bytes)
+}
+
+/// Why a file cannot be handed to the inline player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MediaPlayerReadError {
+    NotFound,
+    TooLarge,
+}
+
+impl MediaPlayerReadError {
+    /// Stable strings the renderer matches on; do not reword them.
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::NotFound => "media-player:not-found",
+            Self::TooLarge => "media-player:too-large",
         }
     }
 }

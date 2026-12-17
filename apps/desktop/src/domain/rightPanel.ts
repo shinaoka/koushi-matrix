@@ -19,10 +19,12 @@ export type RightPanelMode =
   | "files"
   | "threads"
   | "scheduledMessages"
+  | "savedMessages"
   | "pinned"
   | "people"
   | "profile"
-  | "document";
+  | "document"
+  | "documentDiff";
 
 export type RightPanelContextMenuTarget =
   | { kind: "message"; roomId: string; eventId: string }

@@ -418,7 +418,7 @@ impl MentionFeed {
     ) -> Result<MentionPage, CursorRejection> {
         let start = self.resolve(cursor)?;
         let limit = limit.max(1);
-        let deadline = tokio::time::Instant::now() + timeout;
+        let deadline = crate::executor::Instant::now() + timeout;
         loop {
             // Register interest before reading so an append in between is not
             // missed.
@@ -428,8 +428,10 @@ impl MentionFeed {
                 let cursor = self.cursor_for(last.seq);
                 return Ok(MentionPage { entries, cursor });
             }
-            if tokio::time::Instant::now() >= deadline
-                || tokio::time::timeout_at(deadline, notified).await.is_err()
+            if crate::executor::Instant::now() >= deadline
+                || crate::executor::timeout_at(deadline, notified)
+                    .await
+                    .is_err()
             {
                 return Ok(MentionPage {
                     entries: Vec::new(),

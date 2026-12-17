@@ -88,6 +88,26 @@ fn tauri_command_routes_build_expected_core_commands() {
         other => panic!("unexpected command: {other:?}"),
     }
 
+    match build_start_oidc_login_command(
+        fake_request_id(103),
+        "https://matrix.example.org".to_owned(),
+        koushi_state::DelegatedAuthMethod::OAuth,
+        Some("swarm:host-a:bot".to_owned()),
+    ) {
+        CoreCommand::Account(AccountCommand::StartOidcLogin {
+            request_id,
+            homeserver,
+            method,
+            device_display_name,
+        }) => {
+            assert_eq!(request_id, fake_request_id(103));
+            assert_eq!(homeserver, "https://matrix.example.org");
+            assert_eq!(method, koushi_state::DelegatedAuthMethod::OAuth);
+            assert_eq!(device_display_name.as_deref(), Some("swarm:host-a:bot"));
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+
     match build_switch_account_command(fake_request_id(2), "@bob:example.org".to_owned()) {
         CoreCommand::Account(AccountCommand::SwitchAccount {
             request_id,
@@ -337,13 +357,25 @@ fn tauri_command_routes_build_expected_core_commands() {
         other => panic!("unexpected command: {other:?}"),
     }
 
+    let scheduled_mention_doc = ComposerDocument::new(vec![
+        koushi_state::ComposerInline::Text {
+            text: "send later ".to_owned(),
+        },
+        koushi_state::ComposerInline::Mention {
+            target: koushi_state::MentionTarget::User {
+                user_id: "@member1:example.invalid".to_owned(),
+                display_label: "Member One".to_owned(),
+            },
+            display_label: "Member One".to_owned(),
+        },
+    ]);
     match build_schedule_send_command(
         fake_request_id(33),
         active_session_key.clone(),
         koushi_state::ComposerTarget::Main {
             room_id: room_id.clone(),
         },
-        "send later body".to_owned(),
+        scheduled_mention_doc.clone(),
         1_900_000_000_000,
         7.into(),
     )
@@ -354,7 +386,7 @@ fn tauri_command_routes_build_expected_core_commands() {
             expected_account,
             room_id: route_room_id,
             thread_root_event_id,
-            body,
+            document,
             send_at_ms,
             draft_revision,
         }) => {
@@ -362,7 +394,7 @@ fn tauri_command_routes_build_expected_core_commands() {
             assert_eq!(expected_account, active_session_key);
             assert_eq!(route_room_id, room_id);
             assert_eq!(thread_root_event_id, None);
-            assert_eq!(body, "send later body");
+            assert_eq!(document, scheduled_mention_doc);
             assert_eq!(send_at_ms, 1_900_000_000_000);
             assert_eq!(draft_revision, 7.into());
         }
@@ -376,7 +408,7 @@ fn tauri_command_routes_build_expected_core_commands() {
             room_id: room_id.clone(),
             root_event_id: "$thread-root:example.test".to_owned(),
         },
-        "thread later body".to_owned(),
+        scheduled_mention_doc.clone(),
         1_900_000_010_000,
         8.into(),
     )
@@ -385,6 +417,7 @@ fn tauri_command_routes_build_expected_core_commands() {
         CoreCommand::App(AppCommand::ScheduleSend {
             room_id: route_room_id,
             thread_root_event_id,
+            document,
             ..
         }) => {
             assert_eq!(route_room_id, room_id);
@@ -392,6 +425,7 @@ fn tauri_command_routes_build_expected_core_commands() {
                 thread_root_event_id.as_deref(),
                 Some("$thread-root:example.test")
             );
+            assert_eq!(document, scheduled_mention_doc);
         }
         other => panic!("unexpected command: {other:?}"),
     }
@@ -412,7 +446,7 @@ fn tauri_command_routes_build_expected_core_commands() {
     match build_reschedule_scheduled_send_command(
         fake_request_id(35),
         "scheduled-1".to_owned(),
-        "edited scheduled body".to_owned(),
+        scheduled_mention_doc.clone(),
         1_900_000_060_000,
     )
     .expect("reschedule_scheduled_send should build a command")
@@ -420,12 +454,12 @@ fn tauri_command_routes_build_expected_core_commands() {
         CoreCommand::App(AppCommand::RescheduleScheduledSend {
             request_id,
             scheduled_id,
-            body,
+            document,
             send_at_ms,
         }) => {
             assert_eq!(request_id, fake_request_id(35));
             assert_eq!(scheduled_id, "scheduled-1");
-            assert_eq!(body, "edited scheduled body");
+            assert_eq!(document, scheduled_mention_doc);
             assert_eq!(send_at_ms, 1_900_000_060_000);
         }
         other => panic!("unexpected command: {other:?}"),
@@ -729,6 +763,76 @@ fn tauri_command_routes_build_expected_core_commands() {
         other => panic!("unexpected command: {other:?}"),
     }
 
+    match super::timeline::build_start_poll_command(
+        fake_request_id(251),
+        active_account_key.clone(),
+        room_id.clone(),
+        "Synthetic tea?".to_owned(),
+        vec!["Sencha".to_owned(), "Hojicha".to_owned()],
+        koushi_state::PollKind::Undisclosed,
+        1,
+    )
+    .expect("start_poll should build a command")
+    {
+        CoreCommand::Timeline(TimelineCommand::StartPoll {
+            request_id,
+            key,
+            question,
+            options,
+            kind,
+            max_selections,
+        }) => {
+            assert_eq!(request_id, fake_request_id(251));
+            assert_eq!(key.account_key, active_account_key);
+            assert_eq!(question, "Synthetic tea?");
+            assert_eq!(options, vec!["Sencha", "Hojicha"]);
+            assert_eq!(kind, koushi_state::PollKind::Undisclosed);
+            assert_eq!(max_selections, 1);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    match super::timeline::build_cast_poll_vote_command(
+        fake_request_id(252),
+        active_account_key.clone(),
+        room_id.clone(),
+        "$poll".to_owned(),
+        "opt-1".to_owned(),
+    )
+    .expect("cast_poll_vote should build a command")
+    {
+        CoreCommand::Timeline(TimelineCommand::TogglePollOption {
+            request_id,
+            poll_event_id,
+            option_id,
+            ..
+        }) => {
+            assert_eq!(request_id, fake_request_id(252));
+            assert_eq!(poll_event_id, "$poll");
+            assert_eq!(option_id, "opt-1");
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    match super::timeline::build_end_poll_command(
+        fake_request_id(253),
+        active_account_key.clone(),
+        room_id.clone(),
+        "$poll".to_owned(),
+    )
+    .expect("end_poll should build a command")
+    {
+        CoreCommand::Timeline(TimelineCommand::EndPoll {
+            request_id,
+            poll_event_id,
+            ..
+        }) => {
+            assert_eq!(request_id, fake_request_id(253));
+            assert_eq!(poll_event_id, "$poll");
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+
     match build_redact_reaction_command(
         fake_request_id(26),
         active_account_key.clone(),
@@ -851,6 +955,9 @@ fn tauri_command_routes_build_expected_core_commands() {
         Vec::new(),
         false,
         TimelineBottomArrival::User,
+        None,
+        None,
+        Vec::new(),
         None,
         None,
     ) {
@@ -2044,6 +2151,143 @@ fn account_notification_keyword_commands_route_their_request() {
             other => panic!("unexpected command: {other:?}"),
         }
     }
+}
+
+/// #60: saved-messages Tauri commands route to `AccountCommand::SavedMessages`.
+#[test]
+fn saved_messages_commands_route_their_request() {
+    for request in [
+        koushi_protocol::command::SavedMessagesRequest::List,
+        koushi_protocol::command::SavedMessagesRequest::Save {
+            room_id: "!room:example.invalid".to_owned(),
+            event_id: "$event:example.invalid".to_owned(),
+        },
+        koushi_protocol::command::SavedMessagesRequest::Unsave {
+            room_id: "!room:example.invalid".to_owned(),
+            event_id: "$event:example.invalid".to_owned(),
+        },
+    ] {
+        match super::account::build_saved_messages_command(fake_request_id(5), request.clone()) {
+            CoreCommand::Account(AccountCommand::SavedMessages {
+                request_id,
+                request: routed,
+            }) => {
+                assert_eq!(request_id, fake_request_id(5));
+                assert_eq!(routed, request);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+}
+
+/// #52: image-pack Tauri commands route to `AccountCommand::ImagePacks`, and
+/// `send_sticker` routes to `TimelineCommand::SendSticker`.
+#[test]
+fn image_packs_and_sticker_commands_route_their_request() {
+    let scope = koushi_state::ImagePackScope::Account;
+    for request in [
+        koushi_protocol::command::ImagePacksRequest::List { room_id: None },
+        koushi_protocol::command::ImagePacksRequest::LoadRoomPacks {
+            room_id: "!room:example.invalid".to_owned(),
+        },
+        koushi_protocol::command::ImagePacksRequest::CreatePack {
+            scope: scope.clone(),
+            display_name: "Personal".to_owned(),
+            attribution: None,
+            usage: vec![koushi_state::ImagePackUsage::Emoticon],
+        },
+        koushi_protocol::command::ImagePacksRequest::DeletePack {
+            scope: scope.clone(),
+        },
+        koushi_protocol::command::ImagePacksRequest::AddImage {
+            scope: scope.clone(),
+            shortcode: "wave".to_owned(),
+            body: Some("Wave".to_owned()),
+            usage: vec![koushi_state::ImagePackUsage::Sticker],
+            source: koushi_protocol::command::ImagePackImageSource::Mxc {
+                url: "mxc://example.invalid/wave".to_owned(),
+                info: None,
+            },
+        },
+        koushi_protocol::command::ImagePacksRequest::RemoveImage {
+            scope: scope.clone(),
+            shortcode: "wave".to_owned(),
+        },
+        koushi_protocol::command::ImagePacksRequest::SetShortcode {
+            scope: scope.clone(),
+            old_shortcode: "wave".to_owned(),
+            new_shortcode: "hi".to_owned(),
+        },
+        koushi_protocol::command::ImagePacksRequest::ImportPack {
+            scope: scope.clone(),
+            json: "{}".to_owned(),
+            replace: true,
+        },
+        koushi_protocol::command::ImagePacksRequest::ExportPack {
+            scope: scope.clone(),
+        },
+        koushi_protocol::command::ImagePacksRequest::DownloadThumbnail {
+            mxc_uri: "mxc://example.invalid/wave".to_owned(),
+        },
+    ] {
+        match super::account::build_image_packs_command(fake_request_id(6), request.clone()) {
+            CoreCommand::Account(AccountCommand::ImagePacks {
+                request_id,
+                request: routed,
+            }) => {
+                assert_eq!(request_id, fake_request_id(6));
+                assert_eq!(routed, request);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    let account_key = AccountKey("@user:example.invalid".to_owned());
+    match super::timeline::build_send_sticker_command(
+        fake_request_id(7),
+        account_key.clone(),
+        "!room:example.invalid".to_owned(),
+        None,
+        "Wave sticker".to_owned(),
+        "mxc://example.invalid/wave".to_owned(),
+        None,
+    )
+    .expect("send_sticker should build a command")
+    {
+        CoreCommand::Timeline(TimelineCommand::SendSticker {
+            request_id,
+            key,
+            body,
+            url,
+            info,
+        }) => {
+            assert_eq!(request_id, fake_request_id(7));
+            assert_eq!(key.account_key, account_key);
+            assert_eq!(
+                key.kind,
+                koushi_protocol::TimelineKind::Room {
+                    room_id: "!room:example.invalid".to_owned()
+                }
+            );
+            assert_eq!(body, "Wave sticker");
+            assert_eq!(url, "mxc://example.invalid/wave");
+            assert_eq!(info, None);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    assert!(
+        super::timeline::build_send_sticker_command(
+            fake_request_id(8),
+            account_key,
+            "!room:example.invalid".to_owned(),
+            None,
+            "   ".to_owned(),
+            "mxc://example.invalid/wave".to_owned(),
+            None,
+        )
+        .is_none()
+    );
 }
 
 #[test]

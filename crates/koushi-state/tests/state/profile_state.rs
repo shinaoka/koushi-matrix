@@ -23,6 +23,7 @@ fn ready_state() -> AppState {
 #[test]
 fn relevant_room_profile_precedes_global_profile_cache() {
     let resolved = resolve_people_label(ProfileResolutionInput {
+        user_id: None,
         local_alias: None,
         relevant_room_label: Some("Relevant room"),
         space_room_label: Some("Space room"),
@@ -37,6 +38,7 @@ fn relevant_room_profile_precedes_global_profile_cache() {
 #[test]
 fn global_profile_cache_prevents_unknown_when_payload_label_is_missing() {
     let resolved = resolve_people_label(ProfileResolutionInput {
+        user_id: None,
         local_alias: None,
         relevant_room_label: None,
         space_room_label: None,
@@ -51,6 +53,7 @@ fn global_profile_cache_prevents_unknown_when_payload_label_is_missing() {
 #[test]
 fn local_alias_precedes_relevant_room_and_payload_labels() {
     let resolved = resolve_people_label(ProfileResolutionInput {
+        user_id: None,
         local_alias: Some("Private alias"),
         relevant_room_label: Some("Room name"),
         space_room_label: Some("Space name"),
@@ -63,8 +66,51 @@ fn local_alias_precedes_relevant_room_and_payload_labels() {
 }
 
 #[test]
+fn account_name_labels_a_person_without_any_display_name() {
+    let resolved = resolve_people_label(ProfileResolutionInput {
+        user_id: Some("@frank:example.invalid"),
+        local_alias: None,
+        relevant_room_label: None,
+        space_room_label: None,
+        payload_label: None,
+        cached_label: None,
+        local_homeserver_label: None,
+    });
+    assert_eq!(resolved.label, "frank");
+    assert_eq!(resolved.source, ProfileResolutionSource::AccountName);
+}
+
+#[test]
+fn account_name_fallback_keeps_the_alias_rule_and_the_unresolved_token() {
+    let aliased = resolve_people_label(ProfileResolutionInput {
+        user_id: Some("@frank:example.invalid"),
+        local_alias: Some("Private alias"),
+        relevant_room_label: None,
+        space_room_label: None,
+        payload_label: None,
+        cached_label: None,
+        local_homeserver_label: None,
+    });
+    assert_eq!(aliased.label, "Private alias");
+    assert_eq!(aliased.source, ProfileResolutionSource::LocalAlias);
+
+    let unusable_id = resolve_people_label(ProfileResolutionInput {
+        user_id: Some("@frank"),
+        local_alias: None,
+        relevant_room_label: None,
+        space_room_label: None,
+        payload_label: None,
+        cached_label: None,
+        local_homeserver_label: None,
+    });
+    assert_eq!(unusable_id.label, "Unknown user");
+    assert_eq!(unusable_id.source, ProfileResolutionSource::Unresolved);
+}
+
+#[test]
 fn profile_resolution_debug_redacts_inputs_and_results() {
     let input = ProfileResolutionInput {
+        user_id: None,
         local_alias: Some("Private alias"),
         relevant_room_label: Some("Room label"),
         space_room_label: Some("Space label"),
@@ -829,7 +875,11 @@ fn local_user_aliases_project_receipt_original_display_labels() {
         fully_read_event_id: None,
         typing_user_ids: Vec::new(),
     }
-    .into_room_signals_with_profiles(&state.profile, Some("@qa:localhost"));
+    .into_room_signals_with_profiles(
+        &state.profile,
+        "!event-room:localhost",
+        Some("@qa:localhost"),
+    );
     let summary = signals
         .receipts_by_event
         .get("$event:localhost")
@@ -1046,7 +1096,7 @@ fn profile_cache_updates_existing_receipt_after_space_child_observation() {
             [0]
         .display_name
         .as_deref(),
-        Some("Unknown user")
+        Some("child")
     );
 
     reduce(
@@ -1072,7 +1122,7 @@ fn profile_cache_updates_existing_receipt_after_space_child_observation() {
 }
 
 #[test]
-fn typing_user_labels_follow_profile_and_local_alias_updates_without_mxid_fallback() {
+fn typing_user_labels_follow_profile_and_local_alias_updates_with_account_name_fallback() {
     let mut state = ready_state();
 
     reduce(
@@ -1087,11 +1137,11 @@ fn typing_user_labels_follow_profile_and_local_alias_updates_without_mxid_fallba
         vec![
             koushi_state::LiveTypingUser {
                 user_id: "@bob:localhost".to_owned(),
-                display_label: None,
+                display_label: Some("bob".to_owned()),
             },
             koushi_state::LiveTypingUser {
                 user_id: "@unknown:localhost".to_owned(),
-                display_label: None,
+                display_label: Some("unknown".to_owned()),
             },
         ]
     );
@@ -1127,6 +1177,76 @@ fn typing_user_labels_follow_profile_and_local_alias_updates_without_mxid_fallba
             .display_label
             .as_deref(),
         Some("Bobby")
+    );
+}
+
+/// #2345: a typer known only through the room's member list (never posted, so
+/// not in `profiles.users`) is named by the room profile, and one with no
+/// display name by the account name, as the timeline labels them.
+#[test]
+fn typing_user_label_uses_room_member_profile_then_account_name() {
+    let mut state = ready_state();
+    reduce(
+        &mut state,
+        AppAction::LiveRoomProfilesObserved {
+            room_id: "!room:localhost".to_owned(),
+            profiles: vec![UserProfile {
+                user_id: "@gina:localhost".to_owned(),
+                display_name: Some("Gina Walsh".to_owned()),
+                display_label: String::new(),
+                original_display_label: String::new(),
+                mention_search_terms: Vec::new(),
+                avatar: None,
+            }],
+        },
+    );
+
+    for (typer, expected) in [
+        ("@gina:localhost", "Gina Walsh"),
+        ("@frank:localhost", "frank"),
+    ] {
+        reduce(
+            &mut state,
+            AppAction::TypingUsersUpdated {
+                room_id: "!room:localhost".to_owned(),
+                user_ids: vec![typer.to_owned()],
+            },
+        );
+        assert_eq!(
+            state.live_signals.rooms["!room:localhost"].typing_users[0]
+                .display_label
+                .as_deref(),
+            Some(expected)
+        );
+    }
+
+    // The member list arriving after the typing notice also updates the label.
+    reduce(
+        &mut state,
+        AppAction::TypingUsersUpdated {
+            room_id: "!room:localhost".to_owned(),
+            user_ids: vec!["@hana:localhost".to_owned()],
+        },
+    );
+    reduce(
+        &mut state,
+        AppAction::LiveRoomProfilesObserved {
+            room_id: "!room:localhost".to_owned(),
+            profiles: vec![UserProfile {
+                user_id: "@hana:localhost".to_owned(),
+                display_name: Some("Hana Late".to_owned()),
+                display_label: String::new(),
+                original_display_label: String::new(),
+                mention_search_terms: Vec::new(),
+                avatar: None,
+            }],
+        },
+    );
+    assert_eq!(
+        state.live_signals.rooms["!room:localhost"].typing_users[0]
+            .display_label
+            .as_deref(),
+        Some("Hana Late")
     );
 }
 

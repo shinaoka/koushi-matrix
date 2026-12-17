@@ -17,6 +17,9 @@ import type {
   SecureBackupGateState
 } from "../domain/types";
 import { setActiveLocaleProfile, t } from "../i18n/messages";
+import {
+  withRejectingClipboard
+} from "../test/clipboardRejection";
 
 describe("UserSettingsPanel", () => {
   // Mirrors the Rust default for the required `SettingsValues.delivery` field. Declared
@@ -31,6 +34,8 @@ describe("UserSettingsPanel", () => {
       typography: { font: "system", emoji: "system" },
       keyboard: { composer_send_shortcut: "enter" },
       composer: { math_mode: true, recent_emojis: [] as string[] },
+      quick_reactions: { reactions: null as string[] | null },
+      gif_picker: { enabled: false, provider: "giphy" as const, rating: "pg" as const },
       notifications: {
         desktop_notifications: true,
         sound: true,
@@ -48,6 +53,7 @@ describe("UserSettingsPanel", () => {
         encrypted_url_previews_enabled: false
       },
       window: { close_to_tray: true },
+      webview: { clear_memory_cache_hourly: true },
       updates: { auto_check: true, include_prereleases: false },
       mcp: { enabled: true, allowed_senders: { added: [], removed: [] } },
       agent_accounts: { accounts: {} },
@@ -58,9 +64,6 @@ describe("UserSettingsPanel", () => {
           target_long_edge: 2048,
           quality_percent: 82
         }
-      },
-      timeline: {
-        thread_root_order: { kind: "rootEvent" }
       },
       search_crawler: {
         speed: "standard" as const,
@@ -185,7 +188,7 @@ describe("UserSettingsPanel", () => {
   };
   const idleAccountManagement: import("../domain/types").AccountManagementState = { kind: "idle" };
   const idleAccountManagementCapabilities: import("../domain/types").AccountManagementCapabilities =
-    { change_password: { kind: "unknown" }, deactivate_account: { kind: "unknown" } };
+    { change_password: { kind: "unknown" }, deactivate_account: { kind: "unknown" }, sign_out_other_sessions: { kind: "unknown" } };
 
   afterEach(() => {
     cleanup();
@@ -664,6 +667,38 @@ describe("UserSettingsPanel", () => {
     expect(onRetryRuntimeAlert).toHaveBeenCalledWith("secureBackup");
   });
 
+  // #2537: the device ID copy must not turn a denied clipboard into an unhandled
+  // rejection.
+  test("handles clipboard rejection when copying the device ID (#2537)", async () => {
+    const { calls, rejections } = await withRejectingClipboard(() => {
+      render(
+        <UserSettingsPanel
+          initialCategory="sessions"
+          currentSession={{
+            homeserver: "https://matrix.org",
+            user_id: "@demo-user:example.invalid",
+            device_id: "FAKEDEVICE"
+          }}
+          currentSessionStatus={{ status: "idle" }}
+          e2eeTrust={idleE2eeTrust}
+          localEncryption={{ kind: "healthy" }}
+          platform="linux"
+          accountManagement={idleAccountManagement}
+          accountManagementCapabilities={idleAccountManagementCapabilities}
+          profile={profile}
+          settings={settings}
+          {...handlers}
+        />
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: t("sessionStatus.copyDeviceId") }));
+    });
+
+    expect(calls).toEqual(["FAKEDEVICE"]);
+    expect(rejections).toEqual([]);
+    expect(screen.getByRole("button", { name: t("sessionStatus.copyDeviceId") })).toBeTruthy();
+  });
+
   test("dispatches the manage-account open action from the account section", () => {
     const onManageAccount = vi.fn();
 
@@ -974,8 +1009,7 @@ describe("UserSettingsPanel", () => {
     });
   });
 
-  test("keeps thread-root latest placement off by default and patches the full timeline setting", () => {
-    const onUpdateSettings = vi.fn();
+  test("omits the retired thread placement preference", () => {
     render(
       <UserSettingsPanel
         settingsScope="app"
@@ -993,76 +1027,13 @@ describe("UserSettingsPanel", () => {
         profile={profile}
         settings={settings}
         {...handlers}
-        onUpdateSettings={onUpdateSettings}
       />
     );
 
     fireEvent.click(screen.getByRole("tab", { name: "Preferences" }));
-    const control = screen.getByRole("switch", {
+    expect(screen.queryByRole("switch", {
       name: "Place threaded conversations at their latest reply"
-    });
-    expect(control.getAttribute("aria-checked")).toBe("false");
-    expect(
-      screen.getByText("Move each root message and its reply summary to the time of its latest reply")
-    ).toBeTruthy();
-
-    fireEvent.click(control);
-
-    expect(onUpdateSettings).toHaveBeenCalledWith({
-      timeline: {
-        ...settings.values.timeline,
-        thread_root_order: { kind: "latestReply" }
-      }
-    });
-  });
-
-  test("turns thread-root latest placement back off without changing other timeline settings", () => {
-    const onUpdateSettings = vi.fn();
-    const enabledSettings = {
-      ...settings,
-      values: {
-        ...settings.values,
-        timeline: {
-          ...settings.values.timeline,
-          thread_root_order: { kind: "latestReply" as const }
-        }
-      }
-    };
-    render(
-      <UserSettingsPanel
-        settingsScope="app"
-        currentSession={{
-          homeserver: "https://matrix.org",
-          user_id: "@demo-user:example.invalid",
-          device_id: "FAKEDEVICE"
-        }}
-        e2eeTrust={idleE2eeTrust}
-        localEncryption={{ kind: "healthy" }}
-        platform="linux"
-        accountManagement={idleAccountManagement}
-        accountManagementCapabilities={idleAccountManagementCapabilities}
-        savedSessions={[]}
-        profile={profile}
-        settings={enabledSettings}
-        {...handlers}
-        onUpdateSettings={onUpdateSettings}
-      />
-    );
-
-    fireEvent.click(screen.getByRole("tab", { name: "Preferences" }));
-    const control = screen.getByRole("switch", {
-      name: "Place threaded conversations at their latest reply"
-    });
-    expect(control.getAttribute("aria-checked")).toBe("true");
-
-    fireEvent.click(control);
-
-    expect(onUpdateSettings).toHaveBeenCalledWith({
-      timeline: {
-        ...enabledSettings.values.timeline,
-        thread_root_order: { kind: "rootEvent" }
-      }
-    });
+    })).toBeNull();
   });
 
   test("shows active crawler progress copy and raw counts in the activity section", () => {
@@ -1836,7 +1807,7 @@ describe("UserSettingsPanel", () => {
     expect(setup).toContain(t("settings.setupSecureBackup"));
   });
 
-  test("lists other sessions read-only without Koushi-owned remote device management", () => {
+  test("lists other sessions read-only unless Rust reports the server has no destination", () => {
     const markup = renderToStaticMarkup(
       <UserSettingsPanel
         currentSession={{
@@ -1856,11 +1827,87 @@ describe("UserSettingsPanel", () => {
       />
     );
 
-    // #1505: a read-only list; signing sessions out stays with the server.
+    // #1505 / #2304: the list is read-only; sign-out of other sessions is
+    // offered in-app only when Rust reports the server has no destination.
     expect(markup).toContain("Other sessions");
     expect(markup).toContain(t("ownSessions.notChecked").replaceAll("'", "&#x27;"));
     expect(markup).not.toContain("Sign out all other sessions");
     expect(markup).not.toContain("Rename device");
+  });
+
+  test("does not show a password field in Settings -> Sessions for an SSO session (#2307)", () => {
+    const onSignOutOtherSessions = vi.fn();
+    render(
+      <UserSettingsPanel
+        initialCategory="sessions"
+        currentSession={{
+          homeserver: "https://matrix.example.invalid",
+          user_id: "@demo-user:example.invalid",
+          device_id: "CURRENTSSO"
+        }}
+        currentSessionStatus={{
+          status: "ready",
+          request_id: 1,
+          details: {
+            device_display_name: "Koushi SSO",
+            device_id: "CURRENTSSO",
+            authentication_method: "sso",
+            sync_state: "running",
+            is_cross_signed_by_owner: true,
+            own_identity_verification: "verified",
+            key_backup: "ready",
+            verification: "verified",
+            checked_at_ms: 1_722_000_000_000
+          }
+        }}
+        e2eeTrust={{
+          ...idleE2eeTrust,
+          devices: [
+            {
+              user_id: "@demo-user:example.invalid",
+              device_id: "CURRENTSSO",
+              trust_level: "verified",
+              display_name: "Koushi SSO",
+              last_seen_ts: 5_000,
+              is_current: true
+            },
+            {
+              user_id: "@demo-user:example.invalid",
+              device_id: "STALEOTHER",
+              trust_level: "unverified",
+              display_name: "Old session",
+              last_seen_ts: 1_000,
+              is_current: false
+            }
+          ]
+        }}
+        localEncryption={{ kind: "healthy" }}
+        platform="linux"
+        accountManagement={idleAccountManagement}
+        accountManagementCapabilities={{
+          change_password: { kind: "disabled" },
+          deactivate_account: { kind: "disabled" },
+          sign_out_other_sessions: { kind: "enabled", auth: "noPassword" }
+        }}
+        savedSessions={[]}
+        profile={profile}
+        settings={settings}
+        {...handlers}
+        onSignOutOtherSessions={onSignOutOtherSessions}
+      />
+    );
+
+    fireEvent.click(screen.getByTestId("own-session-sign-out"));
+    expect(screen.getByTestId("sign-out-own-sessions-dialog")).toBeTruthy();
+    expect(screen.queryByTestId("sign-out-own-sessions-password")).toBeNull();
+    expect(screen.getByTestId("sign-out-own-sessions-no-password").textContent).toBe(
+      "No password is needed for this session."
+    );
+    const confirm = screen.getByTestId("sign-out-own-sessions-confirm") as HTMLButtonElement;
+    expect(confirm.disabled).toBe(false);
+    fireEvent.click(confirm);
+    expect(onSignOutOtherSessions).toHaveBeenCalledTimes(1);
+    expect(onSignOutOtherSessions).toHaveBeenCalledWith(["STALEOTHER"]);
   });
 
   test("renders UIA password prompt when account management awaits UIA", () => {
@@ -1894,6 +1941,60 @@ describe("UserSettingsPanel", () => {
     expect(markup).toContain("Continue");
   });
 
+  test("disables other-session sign-out while another account-management operation is active", () => {
+    render(
+      <UserSettingsPanel
+        initialCategory="sessions"
+        currentSession={{
+          homeserver: "https://matrix.example.invalid",
+          user_id: "@demo-user:example.invalid",
+          device_id: "CURRENTSSO"
+        }}
+        e2eeTrust={{
+          ...idleE2eeTrust,
+          devices: [
+            {
+              user_id: "@demo-user:example.invalid",
+              device_id: "CURRENTSSO",
+              trust_level: "verified",
+              display_name: "Koushi SSO",
+              last_seen_ts: 5_000,
+              is_current: true
+            },
+            {
+              user_id: "@demo-user:example.invalid",
+              device_id: "OTHERACTIVE",
+              trust_level: "unverified",
+              display_name: "Old session",
+              last_seen_ts: 1_000,
+              is_current: false
+            }
+          ]
+        }}
+        localEncryption={{ kind: "healthy" }}
+        platform="linux"
+        accountManagement={{
+          kind: "awaitingUia",
+          request_id: 44,
+          flow_id: 9,
+          operation: "changePassword"
+        }}
+        accountManagementCapabilities={{
+          change_password: { kind: "enabled" },
+          deactivate_account: { kind: "enabled" },
+          sign_out_other_sessions: { kind: "enabled", auth: "noPassword" }
+        }}
+        savedSessions={[]}
+        profile={profile}
+        settings={settings}
+        {...handlers}
+      />
+    );
+
+    const signOut = screen.getByTestId("own-session-sign-out") as HTMLButtonElement;
+    expect(signOut.disabled).toBe(true);
+  });
+
   test("renders account management section with change password and deactivate buttons", () => {
     const markup = renderToStaticMarkup(
       <UserSettingsPanel
@@ -1907,7 +2008,8 @@ describe("UserSettingsPanel", () => {
         platform="linux"
         accountManagement={idleAccountManagement}
         accountManagementCapabilities={{
-          change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" }
+          change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" },
+          sign_out_other_sessions: { kind: "unknown" }
         }}
         savedSessions={[]}
         profile={profile}
@@ -1934,7 +2036,8 @@ describe("UserSettingsPanel", () => {
         platform="linux"
         accountManagement={idleAccountManagement}
         accountManagementCapabilities={{
-          change_password: { kind: "disabled" }, deactivate_account: { kind: "enabled" }
+          change_password: { kind: "disabled" }, deactivate_account: { kind: "enabled" },
+          sign_out_other_sessions: { kind: "unknown" }
         }}
         savedSessions={[]}
         profile={profile}
@@ -1964,7 +2067,8 @@ describe("UserSettingsPanel", () => {
           operation: "changePassword"
         }}
         accountManagementCapabilities={{
-          change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" }
+          change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" },
+          sign_out_other_sessions: { kind: "unknown" }
         }}
         savedSessions={[]}
         profile={profile}
@@ -1993,7 +2097,8 @@ describe("UserSettingsPanel", () => {
           operation: "deactivateAccount"
         }}
         accountManagementCapabilities={{
-          change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" }
+          change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" },
+          sign_out_other_sessions: { kind: "unknown" }
         }}
         savedSessions={[]}
         profile={profile}
@@ -2024,7 +2129,8 @@ describe("UserSettingsPanel", () => {
           operation: "changePassword"
         }}
         accountManagementCapabilities={{
-          change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" }
+          change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" },
+          sign_out_other_sessions: { kind: "unknown" }
         }}
         savedSessions={[]}
         profile={profile}
@@ -2057,7 +2163,8 @@ describe("UserSettingsPanel", () => {
           operation: "changePassword"
         }}
         accountManagementCapabilities={{
-          change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" }
+          change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" },
+          sign_out_other_sessions: { kind: "unknown" }
         }}
         savedSessions={[]}
         profile={profile}
@@ -2524,5 +2631,54 @@ describe("UserSettingsPanel", () => {
     );
 
     expect(onSettingsScopeChange).toHaveBeenCalledWith("account");
+  });
+
+  test("shows 15-minute WebKit memory cache clear switch on macOS only and dispatches compatible settings patch (#2394, #2466)", () => {
+    const onUpdateSettings = vi.fn();
+    const macSnapshot = readyDesktopSnapshotFixture();
+    macSnapshot.state.domain.locale_profile.platform = "macos";
+    macSnapshot.state.domain.settings.values.webview = { clear_memory_cache_hourly: true };
+
+    render(
+      <AppSettingsDialog
+        snapshot={macSnapshot}
+        onUpdateSettings={onUpdateSettings}
+        onClose={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: t("settings.categoryPreferences") }));
+    const toggle = screen.getByRole("switch", {
+      name: t("settings.clearWebKitMemoryCache")
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(
+      screen.getByText(t("settings.clearWebKitMemoryCacheDescription"))
+    ).toBeTruthy();
+
+    fireEvent.click(toggle);
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      webview: { clear_memory_cache_hourly: false }
+    });
+    cleanup();
+
+    for (const nonMacPlatform of ["linux", "windows"] as const) {
+      const snapshot = readyDesktopSnapshotFixture();
+      snapshot.state.domain.locale_profile.platform = nonMacPlatform;
+      render(
+        <AppSettingsDialog
+          snapshot={snapshot}
+          onUpdateSettings={vi.fn()}
+          onClose={vi.fn()}
+        />
+      );
+      fireEvent.click(screen.getByRole("tab", { name: t("settings.categoryPreferences") }));
+      expect(
+        screen.queryByRole("switch", {
+          name: t("settings.clearWebKitMemoryCache")
+        })
+      ).toBeNull();
+      cleanup();
+    }
   });
 });

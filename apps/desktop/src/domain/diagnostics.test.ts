@@ -742,3 +742,46 @@ test("reports own-avatar state and image event totals without profile or media i
   expect(report).not.toContain("private-avatar");
   expect(report).not.toContain("Synthetic private display name");
 });
+
+test("preserves signed observed WebKit memory cache deltas and unavailable WebKit metrics in exported diagnostics (#2466)", async () => {
+  const snapshot = await createDesktopApiFixture().getSnapshot();
+  const report = diagnosticReport({
+    snapshot,
+    panelMode: "closed",
+    sendStatus: "idle",
+    timelineDiagnostics: {
+      visibleItems: 0,
+      downloadedItems: 0,
+      backfill: "idle",
+      avatarMxcItems: 0,
+      avatarReadyItems: 0,
+      avatarPendingItems: 0,
+      avatarFailedItems: 0,
+      avatarMissingItems: 0,
+      avatarRenderedImages: 0,
+      avatarBrokenImages: 0
+    },
+    domDiagnostics: { screen: "timeline", rootChildren: 1, bodyTextLength: 0 },
+    uiLatencyDiagnostics: {
+      samples: 0,
+      lastFrameGapMs: 0,
+      averageFrameGapMs: 0,
+      maxFrameGapMs: 0,
+      longFrameCount: 0
+    },
+    logEntries: [
+      {
+        timestampMs: 1_700_000_900_000,
+        source: "desktop.webkit_memory_cache",
+        message:
+          "stage=summary counting_period=since_app_launch interval_secs=900 attempts=4 successes=3 failures=1 last_outcome=completed last_completed_at_ms=1700000900000 sample_timing=before_clear_and_after_completion_callback delta_definition=observed_before_minus_after_not_exact_cache_bytes native_process_scope=native_app_process_only native_source=proc_pid_rusage native_metric=phys_footprint native_units=bytes native_before_bytes=200000 native_after_bytes=245000 native_delta_status=available native_observed_memory_released_bytes=-45000 webkit_process_scope=webkit_webcontent_gpu_processes webkit_source=unavailable webkit_metric=unavailable webkit_units=bytes webkit_before_bytes=unavailable webkit_after_bytes=unavailable webkit_delta_status=unavailable webkit_observed_memory_released_bytes=unavailable"
+      }
+    ]
+  });
+
+  expect(report).toContain("desktop.webkit_memory_cache stage=summary");
+  expect(report).toContain("counting_period=since_app_launch");
+  expect(report).toContain("attempts=4 successes=3 failures=1");
+  expect(report).toContain("native_observed_memory_released_bytes=-45000");
+  expect(report).toContain("webkit_observed_memory_released_bytes=unavailable");
+});

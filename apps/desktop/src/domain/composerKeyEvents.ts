@@ -44,6 +44,19 @@ export const IS_MAC_PLATFORM: boolean =
   );
 
 /**
+ * The composer's command modifier, without Alt: Cmd on macOS, where Ctrl
+ * belongs to AppKit's text-editing bindings, and Ctrl elsewhere (#1949). The
+ * formatting shortcuts and the Preview toggle (#2341) share it.
+ */
+export function isComposerCommandModifier(event: {
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+}): boolean {
+  return !event.altKey && (IS_MAC_PLATFORM ? event.metaKey && !event.ctrlKey : event.ctrlKey);
+}
+
+/**
  * Returns the Emacs-style text-editing action for a Ctrl+key event on macOS,
  * or null if the event is not a macOS Emacs binding.
  * Must only be called when IS_MAC_PLATFORM is true and the event is not IME-composing.

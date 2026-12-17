@@ -102,7 +102,7 @@ test("the tooltip names every reactor Core names, and scrolls when the list is l
   await expect(chip).toBeVisible();
   await chip.hover();
 
-  const tooltip = page.locator("body .reaction-tooltip");
+  const tooltip = page.locator("body .receipt-tooltip");
   await expect(tooltip).toBeVisible();
   // Seven people, seven names: nothing hides behind "N more".
   await expect(tooltip).toContainText("Harness User");
@@ -137,7 +137,7 @@ test("a tooltip near the pane's top edge is placed where the pane can show it", 
   // names - including the reader's own.
   const chip = page.locator("[data-testid=timeline-view] .reaction-pill").first();
   await chip.hover();
-  const tooltip = page.locator("body .reaction-tooltip");
+  const tooltip = page.locator("body .receipt-tooltip");
   await expect(tooltip).toBeVisible();
   // #2212: the list is drawn in the body-level layer, so the bound is the
   // window, not the pane: it opens below the chip and stays inside the window.

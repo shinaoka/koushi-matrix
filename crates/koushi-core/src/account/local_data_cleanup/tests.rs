@@ -391,7 +391,13 @@ async fn reset_local_data_clears_current_account_persistence_and_signs_out_local
         Some(navigation_projection_rx),
         Some(focused_projection_tx.clone()),
     );
+    let (_snapshot_tx, snapshot_rx) =
+        tokio::sync::watch::channel(koushi_protocol::state_update::VersionedAppStateSnapshot {
+            generation: 0,
+            state: koushi_state::AppState::default(),
+        });
     let mut actor = AccountActor {
+        snapshot_rx,
         mention_registered_user: None,
         direct_message_action_slots: Arc::new(tokio::sync::Semaphore::new(1)),
         direct_message_action_tasks: Vec::new(),
@@ -402,6 +408,7 @@ async fn reset_local_data_clears_current_account_persistence_and_signs_out_local
         )),
         direct_reaction_lane: Arc::new(tokio::sync::Mutex::new(())),
         avatar_capacity_evicted: std::collections::HashSet::new(),
+        image_pack_thumbnails: super::super::image_packs::ImagePackThumbnailPool::default(),
         session: None,
         session_key_id: Some(key_id.clone()),
         locked_session_record: None,
@@ -493,6 +500,8 @@ async fn reset_local_data_clears_current_account_persistence_and_signs_out_local
         focused_projection_tx,
         account_work,
         activity_resolution_task: None,
+        retired_scheduled_send_delays: Default::default(),
+        server_scheduled_send_check_tasks: Vec::new(),
         history_export: None,
         last_history_export: None,
         history_export_fs: Arc::new(crate::room_history_export::NativeHistoryExportFilesystem),
@@ -531,11 +540,14 @@ async fn reset_local_data_clears_current_account_persistence_and_signs_out_local
         account_hydration_task: None,
         account_management_discovery_task: None,
         account_management_discovery_generation: 0,
+        other_sessions_sign_out_auth: None,
         account_hydration_generation: 0,
         composer_draft_leases: Arc::new(ComposerDraftLeaseRegistry::new()),
         next_incoming_verification_sequence: INCOMING_VERIFICATION_FLOW_ID_BASE,
         pending_crawler_notification: None,
         avatar_cache: HashMap::new(),
+        timeline_shown_events_for_testing: None,
+        timeline_shown_delayed_events_for_testing: None,
         event_cache_fetch_override: None,
         avatar_inflight: HashMap::new(),
         avatar_pending: std::collections::VecDeque::new(),

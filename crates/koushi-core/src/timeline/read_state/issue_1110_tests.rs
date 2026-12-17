@@ -6,8 +6,6 @@
 //! the authoritative visibility policy the row is never rendered, so the DOM
 //! reports the last row the reader actually saw.
 
-use koushi_protocol::event::TimelineBottomArrival;
-
 use crate::event_projection::project_timeline_item_display_labels;
 use koushi_state::AppState;
 
@@ -49,7 +47,7 @@ fn hidden_technical_tail_does_not_block_the_viewed_boundary() {
         &canonical,
         &displayed,
         "$message:example.invalid",
-        TimelineBottomArrival::User,
+        None,
     )
     .expect("the visible message must acquire a read target");
 
@@ -81,7 +79,7 @@ fn unknown_viewport_identity_still_produces_no_read_target() {
             &canonical,
             &displayed,
             "$never-rendered:example.invalid",
-            TimelineBottomArrival::User,
+            None,
         )
         .is_none(),
         "an unconfirmed viewport identity must not acknowledge read state"

@@ -1,8 +1,9 @@
+use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::{
-    ComposerDraftRevision, ComposerSubmissionTarget, ComposerSubmissionTerminalOutcome,
-    SubmissionId,
+    ComposerDocument, ComposerDraftRevision, ComposerSubmissionTarget,
+    ComposerSubmissionTerminalOutcome, SubmissionId,
 };
 
 use crate::state::{
@@ -26,7 +27,7 @@ use crate::state::{
     SasEmoji, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem, SearchResult,
     SearchScope, SessionInfo, SessionStatusRefreshTrigger, SettingsPatch, SettingsValues,
     SpaceChildLinkOutcome, SpaceChildSummary, SpaceMemberInviteOutcome,
-    SpaceMemberRoleUpdateOutcome, SpaceMembersProjection, SpaceSummary,
+    SpaceMemberRoleUpdateOutcome, SpaceMembersProjection, SpaceNavigationSelection, SpaceSummary,
     StagedUploadCompressionChoice, StagedUploadItem, StagedUploadOutputSelection,
     SyncLifecycleStatus, TimelineContinuityInspection, TimelineGapRepairFailureKind,
     TimelineMediaDownloadState, TimelineMediaGalleryItem, TimelineScrollAnchor,
@@ -112,6 +113,13 @@ pub enum AppAction {
         info: SessionInfo,
         url: Option<crate::state::AccountManagementUrl>,
     },
+    /// #2304 / #2307: whether and how the exact active session may sign out
+    /// its other sessions in Koushi when the server settled as offering no
+    /// account-management destination.
+    OtherSessionsSignOutAvailabilityResolved {
+        info: SessionInfo,
+        auth: Option<crate::state::OtherSessionsSignOutAuth>,
+    },
     AccountManagementRequested {
         request_id: u64,
         operation: AccountManagementOperation,
@@ -138,6 +146,130 @@ pub enum AppAction {
     /// Account notification settings (#981): read-only server load.
     AccountNotificationsLoadRequested {
         request_id: u64,
+    },
+    /// Personal saved messages (#60): session-start account_data hydration.
+    SavedMessagesHydrated {
+        items: Vec<crate::state::SavedMessageItem>,
+    },
+    SavedMessagesLoadRequested {
+        request_id: u64,
+    },
+    SavedMessagesLoaded {
+        request_id: u64,
+        items: Vec<crate::state::SavedMessageItem>,
+    },
+    SavedMessagesLoadFailed {
+        request_id: u64,
+        failure_kind: crate::state::SavedMessagesFailureKind,
+    },
+    SavedMessageSaveRequested {
+        request_id: u64,
+        room_id: String,
+        event_id: String,
+    },
+    SavedMessageUnsaveRequested {
+        request_id: u64,
+        room_id: String,
+        event_id: String,
+    },
+    SavedMessageOperationSucceeded {
+        request_id: u64,
+        operation: crate::state::SavedMessagesOperation,
+        items: Vec<crate::state::SavedMessageItem>,
+    },
+    SavedMessageOperationFailed {
+        request_id: u64,
+        operation: crate::state::SavedMessagesOperation,
+        failure_kind: crate::state::SavedMessagesFailureKind,
+        items: Option<Vec<crate::state::SavedMessageItem>>,
+    },
+    /// Custom emoji and sticker image packs (#52).
+    ImagePacksHydrated {
+        account_pack: Option<crate::state::ImagePack>,
+        room_packs: std::collections::BTreeMap<String, Vec<crate::state::ImagePack>>,
+    },
+    ImagePacksLoadRequested {
+        request_id: u64,
+    },
+    ImagePacksLoaded {
+        request_id: u64,
+        account_pack: Option<crate::state::ImagePack>,
+        room_packs: std::collections::BTreeMap<String, Vec<crate::state::ImagePack>>,
+    },
+    ImagePacksLoadFailed {
+        request_id: u64,
+        failure_kind: crate::state::ImagePacksFailureKind,
+    },
+    ImagePackRoomUpdated {
+        room_id: String,
+        packs: Vec<crate::state::ImagePack>,
+    },
+    ImagePackMutationRequested {
+        request_id: u64,
+        operation: crate::state::ImagePacksOperation,
+    },
+    ImagePackMutationSucceeded {
+        request_id: u64,
+        operation: crate::state::ImagePacksOperation,
+        scope: crate::state::ImagePackScope,
+        pack: Option<crate::state::ImagePack>,
+    },
+    ImagePackMutationFailed {
+        request_id: u64,
+        operation: crate::state::ImagePacksOperation,
+        failure_kind: crate::state::ImagePacksFailureKind,
+        reconciled: Option<(
+            crate::state::ImagePackScope,
+            Option<crate::state::ImagePack>,
+        )>,
+    },
+    ImagePackThumbnailRequested {
+        request_id: u64,
+        mxc_uri: String,
+    },
+    ImagePackThumbnailUpdated {
+        mxc_uri: String,
+        thumbnail: crate::state::AvatarThumbnailState,
+    },
+    GifPickerApiKeyHydrated {
+        configured: bool,
+    },
+    GifPickerApiKeyMutationRequested {
+        request_id: u64,
+        saving: bool,
+    },
+    GifPickerApiKeyMutationSucceeded {
+        request_id: u64,
+        configured: bool,
+    },
+    GifPickerApiKeyMutationFailed {
+        request_id: u64,
+        failure_kind: crate::state::GifPickerFailureKind,
+    },
+    GifPickerQueryRequested {
+        request_id: u64,
+        query_kind: crate::state::GifQueryKind,
+        offset: u32,
+    },
+    GifPickerQuerySucceeded {
+        request_id: u64,
+        query_kind: crate::state::GifQueryKind,
+        results: Vec<crate::state::GifSearchResult>,
+        has_more: bool,
+        next_offset: u32,
+    },
+    GifPickerQueryFailed {
+        request_id: u64,
+        query_kind: crate::state::GifQueryKind,
+        failure_kind: crate::state::GifPickerFailureKind,
+    },
+    GifPickerSearchReset,
+    GifRemoteMediaRequested {
+        url: String,
+    },
+    GifRemoteMediaUpdated {
+        url: String,
+        media_state: crate::state::GifRemoteMediaState,
     },
     AccountNotificationsLoaded {
         request_id: u64,
@@ -1188,6 +1320,10 @@ pub enum AppAction {
         redacted_event_ids: Vec<String>,
         hidden_event_ids: Vec<String>,
     },
+    /// Forget the window owned by a retired Room timeline.
+    CanonicalActivityWindowReleased {
+        room_id: String,
+    },
     ActivityResolutionRowsObserved {
         generation: u64,
         rows: Vec<ActivityRow>,
@@ -1359,6 +1495,15 @@ pub enum AppAction {
     SelectSpaceWithoutRoom {
         space_id: String,
     },
+    /// #1850/#1879: put back the room-list filter and per-Space selection
+    /// memory displaced by a cancelled event navigation. Batched after the
+    /// Space/room restore action so neither a switched filter nor the
+    /// cancelled room's Space memory is ever published or persisted.
+    RestorePriorNavigationSnapshot {
+        active_filter: RoomListFilter,
+        last_selection_by_space_id: BTreeMap<String, SpaceNavigationSelection>,
+        last_room_by_space_id: BTreeMap<String, String>,
+    },
     /// The complete visible Space order a drag produced; the reducer plans the
     /// `m.space_order` writes (state-machine canon, "Space rail order").
     ReorderSpaces {
@@ -1453,11 +1598,16 @@ pub enum AppAction {
     ScheduledSendRescheduled {
         scheduled_id: String,
         body: String,
+        document: Option<ComposerDocument>,
         send_at_ms: u64,
         handle: ScheduledSendHandle,
     },
     ScheduledSendCancelled {
         scheduled_id: String,
+        /// The server handle the cancellation targeted; `None` for a local
+        /// item. A cancellation result for a handle a reschedule has since
+        /// replaced must not remove the item.
+        delay_id: Option<String>,
     },
     ScheduledSendDispatched {
         scheduled_id: String,
@@ -1476,9 +1626,16 @@ pub enum AppAction {
         delay_id: String,
         recheck_at_ms: u64,
     },
-    /// The homeserver no longer holds the delayed event as scheduled: it has
-    /// sent it, so the item leaves the queue.
+    /// The homeserver finalised the delayed event as sent and its event id is
+    /// visible in the room timeline, so the item leaves the queue.
     ScheduledSendServerDelivered {
+        scheduled_id: String,
+        delay_id: String,
+    },
+    /// The delayed event was cancelled from another device (#1975): the server
+    /// finalised it with no event id and no error. Nothing was sent, so this is
+    /// not a delivery; the item leaves the queue.
+    ScheduledSendServerCancelledElsewhere {
         scheduled_id: String,
         delay_id: String,
     },
@@ -2296,6 +2453,9 @@ impl fmt::Debug for AppAction {
                     &format_args!("{} event id(s)", hidden_event_ids.len()),
                 )
                 .finish(),
+            Self::CanonicalActivityWindowReleased { .. } => {
+                formatter.write_str("CanonicalActivityWindowReleased")
+            }
             Self::ActivityResolutionRowsObserved { generation, rows } => formatter
                 .debug_struct("ActivityResolutionRowsObserved")
                 .field("generation", generation)
@@ -2431,9 +2591,219 @@ impl fmt::Debug for AppAction {
                 .field("counts", counts)
                 .field("failure_kind", failure_kind)
                 .finish(),
+            Self::SavedMessagesHydrated { items } => formatter
+                .debug_struct("SavedMessagesHydrated")
+                .field("item_count", &items.len())
+                .finish(),
+            Self::SavedMessagesLoadRequested { request_id } => formatter
+                .debug_struct("SavedMessagesLoadRequested")
+                .field("request_id", request_id)
+                .finish(),
+            Self::SavedMessagesLoaded { request_id, items } => formatter
+                .debug_struct("SavedMessagesLoaded")
+                .field("request_id", request_id)
+                .field("item_count", &items.len())
+                .finish(),
+            Self::SavedMessagesLoadFailed {
+                request_id,
+                failure_kind,
+            } => formatter
+                .debug_struct("SavedMessagesLoadFailed")
+                .field("request_id", request_id)
+                .field("failure_kind", failure_kind)
+                .finish(),
+            Self::SavedMessageSaveRequested { request_id, .. } => formatter
+                .debug_struct("SavedMessageSaveRequested")
+                .field("request_id", request_id)
+                .field("room_id", &"RoomId(..)")
+                .field("event_id", &"EventId(..)")
+                .finish(),
+            Self::SavedMessageUnsaveRequested { request_id, .. } => formatter
+                .debug_struct("SavedMessageUnsaveRequested")
+                .field("request_id", request_id)
+                .field("room_id", &"RoomId(..)")
+                .field("event_id", &"EventId(..)")
+                .finish(),
+            Self::SavedMessageOperationSucceeded {
+                request_id,
+                operation,
+                items,
+            } => formatter
+                .debug_struct("SavedMessageOperationSucceeded")
+                .field("request_id", request_id)
+                .field("operation", operation)
+                .field("item_count", &items.len())
+                .finish(),
+            Self::SavedMessageOperationFailed {
+                request_id,
+                operation,
+                failure_kind,
+                items,
+            } => formatter
+                .debug_struct("SavedMessageOperationFailed")
+                .field("request_id", request_id)
+                .field("operation", operation)
+                .field("failure_kind", failure_kind)
+                .field("reconciled_item_count", &items.as_ref().map(Vec::len))
+                .finish(),
+            Self::ImagePacksHydrated {
+                account_pack,
+                room_packs,
+            } => formatter
+                .debug_struct("ImagePacksHydrated")
+                .field("has_account_pack", &account_pack.is_some())
+                .field("room_count", &room_packs.len())
+                .finish(),
+            Self::ImagePacksLoadRequested { request_id } => formatter
+                .debug_struct("ImagePacksLoadRequested")
+                .field("request_id", request_id)
+                .finish(),
+            Self::ImagePacksLoaded {
+                request_id,
+                account_pack,
+                room_packs,
+            } => formatter
+                .debug_struct("ImagePacksLoaded")
+                .field("request_id", request_id)
+                .field("has_account_pack", &account_pack.is_some())
+                .field("room_count", &room_packs.len())
+                .finish(),
+            Self::ImagePacksLoadFailed {
+                request_id,
+                failure_kind,
+            } => formatter
+                .debug_struct("ImagePacksLoadFailed")
+                .field("request_id", request_id)
+                .field("failure_kind", failure_kind)
+                .finish(),
+            Self::ImagePackRoomUpdated { packs, .. } => formatter
+                .debug_struct("ImagePackRoomUpdated")
+                .field("room_id", &"RoomId(..)")
+                .field("pack_count", &packs.len())
+                .finish(),
+            Self::ImagePackMutationRequested {
+                request_id,
+                operation,
+            } => formatter
+                .debug_struct("ImagePackMutationRequested")
+                .field("request_id", request_id)
+                .field("operation", operation)
+                .finish(),
+            Self::ImagePackMutationSucceeded {
+                request_id,
+                operation,
+                scope,
+                pack,
+            } => formatter
+                .debug_struct("ImagePackMutationSucceeded")
+                .field("request_id", request_id)
+                .field("operation", operation)
+                .field("scope", scope)
+                .field("has_pack", &pack.is_some())
+                .finish(),
+            Self::ImagePackMutationFailed {
+                request_id,
+                operation,
+                failure_kind,
+                reconciled,
+            } => formatter
+                .debug_struct("ImagePackMutationFailed")
+                .field("request_id", request_id)
+                .field("operation", operation)
+                .field("failure_kind", failure_kind)
+                .field("has_reconciled", &reconciled.is_some())
+                .finish(),
+            Self::ImagePackThumbnailRequested { request_id, .. } => formatter
+                .debug_struct("ImagePackThumbnailRequested")
+                .field("request_id", request_id)
+                .field("mxc_uri", &"MxcUri(..)")
+                .finish(),
+            Self::ImagePackThumbnailUpdated { thumbnail, .. } => formatter
+                .debug_struct("ImagePackThumbnailUpdated")
+                .field("mxc_uri", &"MxcUri(..)")
+                .field("thumbnail", thumbnail)
+                .finish(),
+            Self::GifPickerApiKeyHydrated { configured } => formatter
+                .debug_struct("GifPickerApiKeyHydrated")
+                .field("configured", configured)
+                .finish(),
+            Self::GifPickerApiKeyMutationRequested { request_id, saving } => formatter
+                .debug_struct("GifPickerApiKeyMutationRequested")
+                .field("request_id", request_id)
+                .field("saving", saving)
+                .finish(),
+            Self::GifPickerApiKeyMutationSucceeded {
+                request_id,
+                configured,
+            } => formatter
+                .debug_struct("GifPickerApiKeyMutationSucceeded")
+                .field("request_id", request_id)
+                .field("configured", configured)
+                .finish(),
+            Self::GifPickerApiKeyMutationFailed {
+                request_id,
+                failure_kind,
+            } => formatter
+                .debug_struct("GifPickerApiKeyMutationFailed")
+                .field("request_id", request_id)
+                .field("failure_kind", failure_kind)
+                .finish(),
+            Self::GifPickerQueryRequested {
+                request_id,
+                query_kind,
+                offset,
+            } => formatter
+                .debug_struct("GifPickerQueryRequested")
+                .field("request_id", request_id)
+                .field("query_kind", query_kind)
+                .field("offset", offset)
+                .finish(),
+            Self::GifPickerQuerySucceeded {
+                request_id,
+                query_kind,
+                results,
+                has_more,
+                next_offset,
+            } => formatter
+                .debug_struct("GifPickerQuerySucceeded")
+                .field("request_id", request_id)
+                .field("query_kind", query_kind)
+                .field("result_count", &results.len())
+                .field("has_more", has_more)
+                .field("next_offset", next_offset)
+                .finish(),
+            Self::GifPickerQueryFailed {
+                request_id,
+                query_kind,
+                failure_kind,
+            } => formatter
+                .debug_struct("GifPickerQueryFailed")
+                .field("request_id", request_id)
+                .field("query_kind", query_kind)
+                .field("failure_kind", failure_kind)
+                .finish(),
+            Self::GifPickerSearchReset => formatter.write_str("GifPickerSearchReset"),
+            Self::GifRemoteMediaRequested { .. } => formatter
+                .debug_struct("GifRemoteMediaRequested")
+                .field("url", &"GifUrl(..)")
+                .finish(),
+            Self::GifRemoteMediaUpdated { media_state, .. } => formatter
+                .debug_struct("GifRemoteMediaUpdated")
+                .field("url", &"GifUrl(..)")
+                .field("media_state", media_state)
+                .finish(),
             _ => formatter.write_str("AppAction(..)"),
         }
     }
+}
+
+/// Normalize an optional user-chosen device display name: trim surrounding
+/// whitespace and treat empty/blank strings as unset (`None`) so callers fall
+/// back to the platform default (#2158).
+pub fn normalize_device_display_name(name: Option<&str>) -> Option<String> {
+    name.map(str::trim)
+        .filter(|trimmed| !trimmed.is_empty())
+        .map(str::to_owned)
 }
 
 #[derive(Clone, Eq, PartialEq)]

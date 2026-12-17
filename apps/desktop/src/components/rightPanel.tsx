@@ -49,6 +49,7 @@ import {
   pinnedEventIdsForRoom,
   pinnedEventsForRoom,
   roomDisplayLabel,
+  savedEventIdsForRoom,
   shortcutLabelProfileFromLocaleProfile,
   threadReplyToTimelineMessage
 } from "../app/uiShared";
@@ -68,9 +69,15 @@ import {
   type TimelineTransport
 } from "./TimelineView";
 import { FilesView } from "./FilesView";
+import type { MarkdownDocumentBlockDto } from "../backend/linkMediaPort";
 import { writeClipboardText } from "./timeline/TimelineMessageBody";
 import { MarkdownDocumentPanel } from "./timeline/MarkdownDocumentPanel";
-import type { MarkdownDocument } from "./timeline/MarkdownDocumentContext";
+import { MarkdownDocumentDiffPanel } from "./timeline/MarkdownDocumentDiffPanel";
+import type {
+  MarkdownDocument,
+  MarkdownDocumentDiffRequest,
+  MarkdownDocumentSource
+} from "./timeline/MarkdownDocumentContext";
 import { ModalDialog } from "./ModalDialog";
 import { RoomInfoPanel, type RoomInfoRevealRequest } from "./RoomInfoPanel";
 import { sidebarRoomAccess } from "../domain/accessCondition";
@@ -78,6 +85,7 @@ import { Tooltip } from "./Tooltip";
 import type { HistoryExportControls } from "./HistoryExportDialog";
 import { SpaceInfoPanel } from "./SpaceInfoPanel";
 import { ThreadsListView } from "./ThreadsListView";
+import { SavedMessagesView } from "./SavedMessagesView";
 import { UserSettingsPanel } from "./UserSettingsPanel";
 import { AccountTabStrip, type AccountTabAction, type RuntimeAlert } from "./Shell";
 import type { AccountNotificationActions } from "./user-settings/AccountNotificationsSections";
@@ -130,6 +138,8 @@ export function ContextualRightPanel({
   isRecoveryBusy,
   mode,
   markdownDocument = null,
+  markdownDocumentDiff = null,
+  onReplyToMarkdownDocumentBlock,
   threadsListScope = { kind: "home" },
   peoplePanelScope = null,
   selectedProfileUserId = null,
@@ -148,6 +158,9 @@ export function ContextualRightPanel({
   onOpenFiles,
   onOpenPinnedEvent = () => undefined,
   onUnpinPinnedEvent = () => undefined,
+  onRefreshSavedMessages = () => undefined,
+  onOpenSavedMessage = () => undefined,
+  onUnsaveMessage = () => undefined,
   onOpenSpaceMembers,
   startSpaceMembersInInviteMode = false,
   onOpenContextMenu,
@@ -258,6 +271,7 @@ export function ContextualRightPanel({
   notificationPermission,
   contactSecurityActions,
   onDeactivateAccount = () => undefined,
+  onSignOutOtherSessions = () => undefined,
   onSubmitAccountManagementUia = () => undefined,
   onStartCrawlRoom = () => undefined,
   onStopCrawlRoom = () => undefined,
@@ -298,6 +312,14 @@ export function ContextualRightPanel({
   mode: RightPanelMode;
   /** #2097: the Markdown attachment shown when `mode` is `document`. */
   markdownDocument?: MarkdownDocument | null;
+  /** #2097: the version diff request shown when `mode` is `documentDiff`. */
+  markdownDocumentDiff?: MarkdownDocumentDiffRequest | null;
+  /** #2097: quote a selected rendered block into a thread reply on the file's message. */
+  onReplyToMarkdownDocumentBlock?: (
+    source: MarkdownDocumentSource,
+    block: MarkdownDocumentBlockDto,
+    formattedQuote: string
+  ) => void;
   threadsListScope?: ThreadsListScope;
   peoplePanelScope?: PeoplePanelScope | null;
   roomInfoInitialSection?: "members" | null;
@@ -323,6 +345,9 @@ export function ContextualRightPanel({
   onOpenFiles: (scope: FilesViewScope) => void;
   onOpenPinnedEvent?: (roomId: string, eventId: string, threadRootEventId: string | null) => void;
   onUnpinPinnedEvent?: (roomId: string, eventId: string) => void;
+  onRefreshSavedMessages?: () => void;
+  onOpenSavedMessage?: (roomId: string, eventId: string) => void;
+  onUnsaveMessage?: (roomId: string, eventId: string) => void;
   onOpenSpaceMembers?: (startInInviteMode?: boolean) => void;
   startSpaceMembersInInviteMode?: boolean;
   onOpenContextMenu?: OpenContextMenu;
@@ -341,7 +366,7 @@ export function ContextualRightPanel({
   onCancelScheduledSend?: (scheduledId: string) => void;
   onRescheduleScheduledSend?: (
     scheduledId: string,
-    body: string,
+    document: ComposerDocument,
     sendAtMs: number
   ) => void;
   onOpenRecovery: () => void;
@@ -451,6 +476,7 @@ export function ContextualRightPanel({
   notificationPermission?: NotificationPermission;
   contactSecurityActions?: ContactSecurityActions;
   onDeactivateAccount?: (eraseData: boolean, password: string) => void;
+  onSignOutOtherSessions?: (deviceIds: string[], password?: string) => void;
   onSubmitAccountManagementUia?: (flowId: number, password: string) => void;
   onStartCrawlRoom?: (roomId: string) => void;
   onStopCrawlRoom?: (roomId: string) => void;
@@ -827,6 +853,7 @@ export function ContextualRightPanel({
           notificationDeliveryActions={notificationDeliveryActions}
           notificationPermission={notificationPermission}
           onDeactivateAccount={onDeactivateAccount ?? (() => undefined)}
+          onSignOutOtherSessions={onSignOutOtherSessions}
           onSubmitAccountManagementUia={onSubmitAccountManagementUia ?? (() => undefined)}
           onStartCrawlRoom={onStartCrawlRoom}
           onStopCrawlRoom={onStopCrawlRoom}
@@ -1076,6 +1103,27 @@ export function ContextualRightPanel({
           <MarkdownDocumentPanel
             document={markdownDocument}
             onCopyText={(text) => void writeClipboardText(text).catch(() => undefined)}
+            onReplyToBlock={composerReadOnly ? undefined : onReplyToMarkdownDocumentBlock}
+          />
+        ) : null}
+      </aside>
+    );
+  }
+
+  if (mode === "documentDiff") {
+    return (
+      <aside className="thread-pane" aria-label={t("panel.context")}>
+        <PanelHeader title={markdownDocumentDiff?.filename ?? ""} onClose={onClosePanel} />
+        {markdownDocumentDiff ? (
+          <MarkdownDocumentDiffPanel
+            request={markdownDocumentDiff}
+            mediaDownloads={mediaDownloads}
+            onDownloadMedia={
+              timelineTransport
+                ? (roomId, eventId) => timelineTransport.downloadMedia(roomId, eventId)
+                : undefined
+            }
+            onReadMediaMarkdownDiff={timelineTransport?.readMediaMarkdownDiff}
           />
         ) : null}
       </aside>
@@ -1128,6 +1176,21 @@ export function ContextualRightPanel({
           onClose={onClosePanel}
           onOpenThread={onOpenThread}
           onPaginate={onPaginateThreadsList}
+        />
+      </aside>
+    );
+  }
+
+  if (mode === "savedMessages") {
+    return (
+      <aside className="thread-pane" aria-label={t("panel.context")}>
+        <PanelHeader title={t("savedMessages.title")} onClose={onClosePanel} />
+        <SavedMessagesView
+          savedMessages={snapshot.state.domain.saved_messages}
+          rooms={snapshot.state.domain.rooms}
+          onRefresh={onRefreshSavedMessages}
+          onJumpToMessage={onOpenSavedMessage}
+          onUnsave={onUnsaveMessage}
         />
       </aside>
     );
@@ -1222,6 +1285,7 @@ export function ContextualRightPanel({
     const focusedPinnedEventIds = pinnedEventsForRoom(snapshot, focusedRoomId).map(
       (event) => event.event_id
     );
+    const focusedSavedEventIds = savedEventIdsForRoom(snapshot, focusedRoomId);
     const focusedEditMentionCandidates = selectMentionCandidates(
       { snapshot },
       focusedRoomId,
@@ -1274,6 +1338,7 @@ export function ContextualRightPanel({
               profileUsers={snapshot.state.domain.profile.users}
               ownAvatar={snapshot.state.domain.profile.own.avatar}
               pinnedEventIds={focusedPinnedEventIds}
+              savedEventIds={focusedSavedEventIds}
               forwardDestinations={forwardDestinationsFromSnapshot(snapshot)}
               onSetLocalUserAlias={onSetLocalUserAlias}
               codeBlockWrap={snapshot.state.domain.settings.values.display.code_block_wrap}
@@ -1377,6 +1442,7 @@ export function ContextualRightPanel({
       ? fixtureThreadSnapshot
       : null;
   const threadPinnedEventIds = pinnedEventIdsForRoom(snapshot, threadRoomId);
+  const threadSavedEventIds = savedEventIdsForRoom(snapshot, threadRoomId);
 
   return (
     <aside className="thread-pane" aria-label={t("panel.context")}>
@@ -1419,6 +1485,7 @@ export function ContextualRightPanel({
             profileUsers={snapshot.state.domain.profile.users}
             ownAvatar={snapshot.state.domain.profile.own.avatar}
             pinnedEventIds={threadPinnedEventIds}
+            savedEventIds={threadSavedEventIds}
             forwardDestinations={forwardDestinationsFromSnapshot(snapshot)}
             onSetLocalUserAlias={threadSetLocalUserAliasStable}
             automaticBackfillEligible={
@@ -1551,6 +1618,8 @@ export function ContextualRightPanel({
         onDismissAssistantDraft={dismissThreadAssistantDraftStable}
         hasStagedUploads={threadStagedUploads.length > 0}
         mathModeEnabled={composerSettings.math_mode}
+        codeBlockWrap={snapshot.state.domain.settings.values.display.code_block_wrap}
+        roomId={threadRoomId}
         recentEmojis={composerSettings.recent_emojis}
         onMathModeChange={composerMathModeChangeStable}
         onRecentEmojisChange={onRecentEmojisChange}
@@ -1565,6 +1634,7 @@ export function ContextualRightPanel({
         onDocumentChange={threadDocumentChangeStable}
         onAttachFiles={threadAttachFilesStable}
         onMentionQueryChange={threadComposerMentionQueryChangeStable}
+        onOpenMatrixTarget={onOpenMatrixTarget ? threadOpenMatrixTargetStable : undefined}
         onScheduleSend={
           onThreadScheduleSend && threadRoomId && rootEventId ? threadScheduleSendStable : undefined
         }

@@ -125,7 +125,18 @@ fn secret_bearing_commands_redact_debug() {
         },
         room_id: "!room:example.test".to_owned(),
         thread_root_event_id: None,
-        body: BODY.to_owned(),
+        document: ComposerDocument::new(vec![
+            ComposerInline::Text {
+                text: BODY.to_owned(),
+            },
+            ComposerInline::Mention {
+                target: MentionTarget::User {
+                    user_id: "@private-mention:example.test".to_owned(),
+                    display_label: "Private Mention".to_owned(),
+                },
+                display_label: "Private Mention".to_owned(),
+            },
+        ]),
         send_at_ms: 1_900_000_000_000,
         draft_revision: 1.into(),
     });
@@ -202,6 +213,8 @@ fn secret_bearing_commands_redact_debug() {
             vec![
                 BODY,
                 "!room:example.test",
+                "@private-mention:example.test",
+                "Private Mention",
                 "https://schedule.example.test",
                 "@schedule:example.test",
                 "SCHEDULE-DEVICE",
@@ -230,6 +243,7 @@ fn auth_discovery_and_oidc_commands_redact_debug_and_do_not_require_ready_sessio
     let request_id = fake_request_id();
     let homeserver = "https://example.test".to_owned();
     let callback_url = "koushi-desktop://auth/callback?code=secret-code".to_owned();
+    let device_name = "Private OIDC Device".to_owned();
     let commands = [
         CoreCommand::Account(AccountCommand::DiscoverLogin {
             request_id,
@@ -239,6 +253,7 @@ fn auth_discovery_and_oidc_commands_redact_debug_and_do_not_require_ready_sessio
             request_id,
             homeserver: homeserver.clone(),
             method: koushi_state::DelegatedAuthMethod::OAuth,
+            device_display_name: Some(device_name.clone()),
         }),
         CoreCommand::Account(AccountCommand::CompleteOidcLogin {
             request_id,
@@ -259,6 +274,10 @@ fn auth_discovery_and_oidc_commands_redact_debug_and_do_not_require_ready_sessio
         assert!(
             !debug.contains(&callback_url),
             "Debug leaked callback URL: {debug}"
+        );
+        assert!(
+            !debug.contains(&device_name),
+            "Debug leaked device_display_name: {debug}"
         );
     }
 }

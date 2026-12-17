@@ -1,6 +1,8 @@
 export type NavigationInput = "pointer" | "keyboard" | "programmatic" | "notification";
 export interface SessionAccessTokenReply { access_token: string; homeserver: string; user_id: string; device_id: string }
 import type {
+  ComposerPreview,
+  PollKind,
   ReceiptSourceRef,
   ReaderWindowRequest,
   ReaderAvatarObservation,
@@ -38,6 +40,8 @@ import type {
   AccountTabsSnapshot,
   DesktopSnapshot,
   DesktopUpdateState,
+  GifProviderKind,
+  GifQueryKind,
   McpAssistantsState,
   McpExtensionOutcome,
   McpNeed,
@@ -47,11 +51,16 @@ import type {
   DirectoryQuery,
   DisplayPlatform,
   FilesViewScope,
+  ImagePackImageInfo,
+  ImagePackImageSource,
+  ImagePackScope,
+  ImagePackUsage,
   InviteScopeSelection,
   MentionSurface,
   NavigationPreferenceUpdate,
   OidcBrowserLaunchResponse,
   PresenceKind,
+  ResolvedCustomEmoji,
   RoomListFilter,
   RoomModerationAction,
   RoomNotificationMode,
@@ -173,7 +182,8 @@ export interface DesktopApi {
   discoverLoginMethods(homeserver: string): Promise<CommandSettlement>;
   startOidcLogin(
     homeserver: string,
-    method: DelegatedAuthMethod
+    method: DelegatedAuthMethod,
+    deviceDisplayName?: string
   ): Promise<OidcBrowserLaunchResponse>;
   cancelOidcLogin(): Promise<CommandAdmission>;
   completeOidcLogin(homeserver: string, callbackUrl: string): Promise<CommandSettlement>;
@@ -214,6 +224,40 @@ export interface DesktopApi {
   loadAccountManagementCapabilities(): Promise<CommandAdmission>;
   /** Account notification settings (#981). `load` is read-only. */
   loadAccountNotifications(): Promise<CommandAdmission>;
+  /** Personal saved messages / bookmarks (#60). */
+  listSavedMessages(): Promise<CommandAdmission>;
+  saveMessage(roomId: string, eventId: string): Promise<CommandAdmission>;
+  unsaveMessage(roomId: string, eventId: string): Promise<CommandAdmission>;
+  /** Custom emoji and sticker image packs (`im.ponies.user_emotes` / `m.image_pack`, #52). */
+  listImagePacks(roomId?: string | null): Promise<CommandAdmission>;
+  loadRoomImagePacks(roomId: string): Promise<CommandAdmission>;
+  createImagePack(
+    scope: ImagePackScope,
+    displayName: string,
+    attribution: string | null,
+    usage: ImagePackUsage[]
+  ): Promise<CommandAdmission>;
+  deleteImagePack(scope: ImagePackScope): Promise<CommandAdmission>;
+  addImagePackImage(
+    scope: ImagePackScope,
+    shortcode: string,
+    body: string | null,
+    usage: ImagePackUsage[],
+    source: ImagePackImageSource
+  ): Promise<CommandAdmission>;
+  removeImagePackImage(scope: ImagePackScope, shortcode: string): Promise<CommandAdmission>;
+  setImagePackShortcode(
+    scope: ImagePackScope,
+    oldShortcode: string,
+    newShortcode: string
+  ): Promise<CommandAdmission>;
+  importImagePack(
+    scope: ImagePackScope,
+    json: string,
+    replace: boolean
+  ): Promise<CommandAdmission>;
+  exportImagePack(scope: ImagePackScope): Promise<CommandAdmission>;
+  downloadImagePackThumbnail(mxcUri: string): Promise<CommandAdmission>;
   /** Contact security details (#1024); read-only. */
   loadContactSecurity(userId: string): Promise<CommandAdmission>;
   closeContactSecurity(): Promise<CommandAdmission>;
@@ -260,8 +304,23 @@ export interface DesktopApi {
     sink: NotificationSinkSettings,
     sample: NotificationDeliveryPreviewSample
   ): Promise<NotificationDeliveryPreview>;
+  /**
+   * #2202: store the user's GIF provider API key in Rust's credential store.
+   * Write-only; never echoed back in snapshots, events, or logs.
+   */
+  setGifProviderApiKey(provider: GifProviderKind, apiKey: string): Promise<CommandAdmission>;
+  clearGifProviderApiKey(provider: GifProviderKind): Promise<CommandAdmission>;
+  queryGifPicker(
+    kind: GifQueryKind,
+    query: string,
+    offset: number,
+    limit: number
+  ): Promise<CommandAdmission>;
+  fetchRemoteGifMedia(url: string): Promise<CommandAdmission>;
+  resetGifPickerSearch(): Promise<CommandAdmission>;
   changePassword(newPassword: string): Promise<CommandAdmission>;
   deactivateAccount(eraseData: boolean, password: string): Promise<CommandAdmission>;
+  signOutOtherSessions(deviceIds: string[], password?: string): Promise<CommandAdmission>;
   currentSessionAccessToken(expectedSession: {homeserver: string; user_id: string; device_id: string}): Promise<SessionAccessTokenReply>;
   probeLocalEncryptionHealth(): Promise<CommandAdmission>;
   resetLocalData(): Promise<CommandAdmission>;
@@ -318,6 +377,24 @@ export interface DesktopApi {
     keyEvent: ComposerKeyEvent,
     options: ComposerResolverOptions
   ): Promise<ComposerResolvedAction>;
+  /** #2341 / #52: the draft as the timeline will draw it once sent (Core-rendered). */
+  renderComposerPreview(
+    document: ComposerDocument,
+    roomId?: string | null
+  ): Promise<ComposerPreview>;
+  /** #52: resolve custom-emoji shortcodes in a composer draft via Rust image-pack rules. */
+  resolveComposerShortcodes(
+    text: string,
+    roomId?: string | null
+  ): Promise<ResolvedCustomEmoji[]>;
+  /** #52: send a Matrix `m.sticker` event to a room or thread timeline. */
+  sendSticker(
+    roomId: string,
+    body: string,
+    url: string,
+    info?: ImagePackImageInfo | null,
+    threadRootEventId?: string | null
+  ): Promise<CommandAdmission>;
   selectSpace(spaceId: string | null, input?: NavigationInput): Promise<CommandAdmission>;
   reorderSpaces(spaceIds: string[]): Promise<CommandAdmission>;
   /**
@@ -363,7 +440,7 @@ export interface DesktopApi {
     leaseId: string,
     rendererGeneration: string,
     target: ComposerTarget,
-    body: string,
+    document: ComposerDocument,
     sendAtMs: number,
     draftRevision: ComposerDraftRevision
   ): Promise<ComposerDraftAcceptanceResponse>;
@@ -406,7 +483,7 @@ export interface DesktopApi {
   cancelScheduledSend(scheduledId: string): Promise<CommandAdmission>;
   rescheduleScheduledSend(
     scheduledId: string,
-    body: string,
+    document: ComposerDocument,
     sendAtMs: number
   ): Promise<CommandAdmission>;
   retrySend(roomId: string, transactionId: string): Promise<CommandAdmission>;
@@ -418,6 +495,20 @@ export interface DesktopApi {
     reactionKey: string,
     reactionEventId: string
   ): Promise<CommandAdmission>;
+  startPoll(
+    roomId: string,
+    question: string,
+    options: string[],
+    kind: PollKind,
+    maxSelections?: number
+  ): Promise<CommandAdmission>;
+  /** #2519: reports the clicked option; Rust derives the vote payload. */
+  castPollVote(
+    roomId: string,
+    pollEventId: string,
+    optionId: string
+  ): Promise<CommandAdmission>;
+  endPoll(roomId: string, pollEventId: string): Promise<CommandAdmission>;
   sendReadReceipt(roomId: string, eventId: string, threadRootEventId?: string | null): Promise<void>;
   setFullyRead(roomId: string, eventId: string): Promise<void>;
   setTyping(roomId: string, isTyping: boolean): Promise<void>;

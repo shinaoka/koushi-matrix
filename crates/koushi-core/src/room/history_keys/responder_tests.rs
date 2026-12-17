@@ -85,3 +85,57 @@ async fn expired_rate_entries_are_pruned_even_at_capacity() {
     let ledger: Ledger = serde_json::from_slice(&persisted).unwrap();
     assert_eq!(ledger.responded.len(), 2);
 }
+
+#[tokio::test]
+async fn expired_unresolved_episode_ages_out_during_prune_while_unstarted_window_persists() {
+    let mut recovery = recovery().await;
+    let timestamp = now();
+    recovery.ledger.rooms.insert(
+        "!expired-unresolved:example.invalid".to_owned(),
+        Pending {
+            unresolved: true,
+            expires: timestamp.saturating_sub(1),
+            ..Default::default()
+        },
+    );
+    recovery.ledger.rooms.insert(
+        "!unstarted-window:example.invalid".to_owned(),
+        Pending {
+            unresolved: true,
+            expires: 0,
+            ..Default::default()
+        },
+    );
+    recovery.ledger.rooms.insert(
+        "!active-episode:example.invalid".to_owned(),
+        Pending {
+            unresolved: true,
+            expires: timestamp + 60,
+            ..Default::default()
+        },
+    );
+
+    recovery.prune().await.unwrap();
+
+    assert!(
+        !recovery
+            .ledger
+            .rooms
+            .contains_key("!expired-unresolved:example.invalid"),
+        "expired episode must age out even when unresolved stayed true"
+    );
+    assert!(
+        recovery
+            .ledger
+            .rooms
+            .contains_key("!unstarted-window:example.invalid"),
+        "unstarted recovery window (expires == 0) must persist until startup dispatch"
+    );
+    assert!(
+        recovery
+            .ledger
+            .rooms
+            .contains_key("!active-episode:example.invalid"),
+        "active unexpired episode must remain"
+    );
+}

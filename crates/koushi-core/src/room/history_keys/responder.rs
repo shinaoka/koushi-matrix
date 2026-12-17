@@ -9,10 +9,21 @@ const CACHE_LIMIT: usize = 32 * 1024 * 1024;
 mod tests;
 
 impl Recovery {
+    /// Prune expired episodes, receipts, rate-limit entries, and cached replies.
+    ///
+    /// Note: the room predicate `(p.unresolved && p.expires == 0) || p.expires > now()`
+    /// retains newly opened unstarted windows while ageing out expired episodes
+    /// after `REQUEST_LIFETIME` (30 days). As a consequence, a still-open
+    /// unresolved episode ages out silently from the ledger after `REQUEST_LIFETIME`
+    /// while room-facing state still says unresolved.
     pub(super) async fn prune(&mut self) -> Result<(), Failure> {
+        // Retain active unexpired episodes and newly opened recovery windows
+        // that have not dispatched yet (`expires == 0`). Expired episodes
+        // (`expires > 0 && expires <= now()`) age out even if an unrepaired
+        // historical gap prevented `unresolved=false`, bounding startup retries.
         self.ledger
             .rooms
-            .retain(|_, p| p.unresolved || p.expires > now());
+            .retain(|_, p| (p.unresolved && p.expires == 0) || p.expires > now());
         self.ledger.completed.retain(|_, c| c.expires > now());
         self.ledger
             .responded

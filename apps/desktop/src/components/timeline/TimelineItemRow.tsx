@@ -1,5 +1,7 @@
 import { useCalendarPresentation } from "./useCalendarPresentation";
 import {
+  Bookmark,
+  BookmarkMinus,
   Copy,
   Edit3,
   FileCode2,
@@ -21,6 +23,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -50,8 +53,20 @@ import {
   useFloatingPlacement
 } from "../floatingLayer";
 import { LazyEmojiPicker } from "../LazyEmojiPicker";
+import {
+  CustomEmojiImage,
+  collectCustomPackSections,
+  findCustomEmojiByMxc,
+  resolveReactionKeyForSend
+} from "../CustomEmojiImage";
+import { useAppStore } from "../../domain/appStore";
+import { QuickReactionBar } from "../QuickReactionBar";
+import { reactionKeyDisplayText } from "../reactionDisplay";
+export { reactionKeyDisplayText };
 import { Tooltip } from "../Tooltip";
 import { HistoryKeyRecoveryControl } from "../HistoryKeyRecoveryControl";
+import { PollBubble } from "./PollBubble";
+import { TimelineRemoteGifCard } from "./TimelineRemoteGifCard";
 import type { HistoryKeyRecoveryState } from "../../domain/types";
 
 import {
@@ -62,7 +77,6 @@ import {
 import type {
   MediaTransferProgress,
   ReceiptSourceRef,
-  ReactionSender,
   ReplyQuote,
   TimelineItem
 } from "../../domain/coreEvents";
@@ -78,7 +92,6 @@ import {
 import { resolvedAvatar } from "../../domain/avatarThumbnails";
 import { toExternalHttpUrl } from "../../domain/externalLinks";
 import type { TimelineForwardDestination } from "../../domain/projectionTypes";
-import type { TimelineDisplayRow } from "../../domain/timelineDisplayProjection";
 import type {
   AvatarThumbnailState,
   ComposerDocument,
@@ -105,14 +118,16 @@ import { ReactionSenders, type ReactionSenderProfile } from "./ReactionSenders";
 import { TimelineMediaAttachment } from "./TimelineMedia";
 import { mediaViewerEntryFromMedia, type MediaViewerEntry } from "../mediaViewer";
 import {
+  messageBodyAttributes,
+  renderEmotePrefix,
   renderFormattedBody,
-  renderPlainTextBody,
+  renderMessageBody,
+  useSpoilerReveal,
   type OpenMatrixTargetHandler
 } from "./TimelineMessageBody";
 import {
   formatCappedUnread,
-  uiDateTimeFormat,
-  uiListFormat
+  uiDateTimeFormat
 } from "../../domain/intlFormatCache";
 
 export type TimelineThreadAttention = {
@@ -146,6 +161,10 @@ export interface TimelineRowActionHandlers {
   onRedact: (roomId: string, eventId: string) => void;
   onPin: (roomId: string, eventId: string) => void;
   onUnpin: (roomId: string, eventId: string) => void;
+  onSaveMessage?: (roomId: string, eventId: string) => void;
+  onUnsaveMessage?: (roomId: string, eventId: string) => void;
+  onCastPollVote?: (roomId: string, pollEventId: string, optionId: string) => void;
+  onEndPoll?: (roomId: string, pollEventId: string) => void;
   onDownloadMedia: (roomId: string, eventId: string) => void;
   onLoadMessageSource: (roomId: string, eventId: string) => void;
   onRequestRoomKey: (roomId: string, eventId: string) => void;
@@ -284,74 +303,6 @@ export type TimelineAliasTarget = {
   originalDisplayLabel: string;
 };
 
-export function ThreadRootStatusPlaceholder({
-  row,
-  state,
-  roomId,
-  onOpenThread,
-  showThreadSummary = true
-}: {
-  row: TimelineDisplayRow;
-  state: "pending" | "failed";
-  roomId: string;
-  onOpenThread: TimelineRowActionHandlers["onOpenThread"];
-  showThreadSummary?: boolean;
-}) {
-  const replyCount = row.item.thread_summary?.reply_count ?? 0;
-  const rootEventId = row.content_event_id;
-  const displayKind = row.item.display_metadata?.kind;
-  // NotFound/Forbidden mean the server will not show this root to the
-  // account (e.g. sent before joining under joined-only history), which is
-  // permanent; other failures keep the generic unavailable text.
-  const rootNotVisible =
-    displayKind?.kind === "threadRootFailed" &&
-    (displayKind.failure_kind === "notFound" || displayKind.failure_kind === "forbidden");
-  const statusText =
-    state === "pending"
-      ? t("timeline.threadRootLoading")
-      : rootNotVisible
-        ? t("timeline.threadRootNotVisible")
-        : t("timeline.threadRootUnavailable");
-  const replyCountText = t(
-    replyCount === 1 ? "timeline.threadReplyCountOne" : "timeline.threadReplyCountMany",
-    { count: replyCount }
-  );
-  return (
-    <article
-      className="message thread-root-projection-placeholder"
-      data-item-id={row.row_id}
-      data-row-id={row.row_id}
-      data-content-event-id={row.content_event_id ?? undefined}
-      data-activity-event-id={row.activity_event_id ?? undefined}
-      data-event-id={row.activity_event_id ?? undefined}
-      data-thread-root-projection-state={state}
-    >
-      <div className="message-main">
-        <p className="timeline-thread-root-projection-status" role="status">
-          {statusText}
-        </p>
-        {showThreadSummary && rootEventId ? (
-          <button
-            className="thread-summary-chip"
-            type="button"
-            aria-label={t("timeline.openThreadSummary", { summary: replyCountText })}
-            onClick={() =>
-              onOpenThread(
-                roomId,
-                rootEventId,
-                replyCount > 0 ? "existingThread" : "newThreadDraft"
-              )
-            }
-          >
-            <MessageCircle size={13} />
-            <span>{replyCountText}</span>
-          </button>
-        ) : null}
-      </div>
-    </article>
-  );
-}
-
 function TimelineItemRowView({
   item,
   accountTabId,
@@ -359,6 +310,7 @@ function TimelineItemRowView({
   contentEventId,
   activityEventId,
   contentTimestampMs,
+  threadRootItem,
   roomId,
   presentationContext = "room",
   codeBlockWrap = true,
@@ -378,12 +330,17 @@ function TimelineItemRowView({
   onEditFormOpenChange,
   onRedact,
   isPinned = false,
+  isSaved = false,
   isContinuation = false,
   isTarget = false,
   noticeGroupExpanded = false,
   onToggleNoticeGroup,
   onPin = () => undefined,
   onUnpin = () => undefined,
+  onSaveMessage,
+  onUnsaveMessage,
+  onCastPollVote,
+  onEndPoll,
   onDownloadMedia = () => undefined,
   onLoadMessageSource = () => undefined,
   onRequestRoomKey = () => undefined,
@@ -400,6 +357,7 @@ function TimelineItemRowView({
   onReadMediaText,
   onReadMediaMarkdown,
   onReadMediaPdf,
+  onReadMediaBytes,
   forwardDestinations = [],
   onRetrySend = ignoreSendQueueAction,
   onCancelSend = ignoreSendQueueAction,
@@ -442,6 +400,8 @@ function TimelineItemRowView({
   activityEventId?: string | null;
   /** The content event timestamp, independent of presentation placement. */
   contentTimestampMs?: number | null;
+  /** Visible room root, when loaded, for the reply’s context label and count. */
+  threadRootItem?: TimelineItem;
   roomId: string;
   keyRequestPending?: boolean;
   presentationContext?: "room" | "thread" | "focused";
@@ -464,6 +424,7 @@ function TimelineItemRowView({
   onEditFormOpenChange?: (eventId: string, open: boolean) => void;
   onRedact: TimelineRowActionHandlers["onRedact"];
   isPinned?: boolean;
+  isSaved?: boolean;
   isContinuation?: boolean;
   isTarget?: boolean;
   /** #2041: whether this row's notice group is opened, so it shows its time. */
@@ -472,6 +433,10 @@ function TimelineItemRowView({
   onToggleNoticeGroup?: (groupId: string) => void;
   onPin?: TimelineRowActionHandlers["onPin"];
   onUnpin?: TimelineRowActionHandlers["onUnpin"];
+  onSaveMessage?: TimelineRowActionHandlers["onSaveMessage"];
+  onUnsaveMessage?: TimelineRowActionHandlers["onUnsaveMessage"];
+  onCastPollVote?: TimelineRowActionHandlers["onCastPollVote"];
+  onEndPoll?: TimelineRowActionHandlers["onEndPoll"];
   onDownloadMedia?: TimelineRowActionHandlers["onDownloadMedia"];
   onLoadMessageSource?: TimelineRowActionHandlers["onLoadMessageSource"];
   onRequestRoomKey?: TimelineRowActionHandlers["onRequestRoomKey"];
@@ -488,6 +453,7 @@ function TimelineItemRowView({
   onReadMediaText?: TimelineTransport["readMediaText"];
   onReadMediaMarkdown?: TimelineTransport["readMediaMarkdown"];
   onReadMediaPdf?: TimelineTransport["readMediaPdf"];
+  onReadMediaBytes?: TimelineTransport["readMediaBytes"];
   forwardDestinations?: readonly TimelineForwardDestination[];
   onRetrySend?: TimelineRowActionHandlers["onRetrySend"];
   onCancelSend?: TimelineRowActionHandlers["onCancelSend"];
@@ -557,7 +523,7 @@ function TimelineItemRowView({
   // timestamps a generic image name from the event's own time.
   const mediaSaveName: MediaSaveNameFacts | null = item.media
     ? {
-        kind: item.media.kind === "Image" ? "image" : "file",
+        kind: item.media.kind === "Image" || item.media.kind === "Sticker" ? "image" : "file",
         timestampMs: item.timestamp_ms
       }
     : null;
@@ -577,20 +543,44 @@ function TimelineItemRowView({
   // #2041: a notice is an information line, not a message. It has no avatar
   // slot and no separate sender column, and it offers no message actions.
   const isNoticeRow = messageKind === "notice";
+  const imagePacks = useAppStore((state) => state.snapshot?.state.domain.image_packs);
+  const gifMediaCache = useAppStore(
+    (state) => state.snapshot?.state.domain.gif_picker?.media_cache
+  );
+  const remoteGifs = item.remote_gifs ?? [];
+  const customEmojiPacks = useMemo(
+    () => collectCustomPackSections(imagePacks, "emoticon", roomId),
+    [imagePacks, roomId]
+  );
   const [isEditing, setEditing] = useState(false);
+  const hideStandaloneRemoteGifBody =
+    !isRedacted &&
+    !isEditing &&
+    remoteGifs.length === 1 &&
+    remoteGifs[0].standalone &&
+    gifMediaCache?.[remoteGifs[0].url]?.kind === "ready";
   const [editDocument, setEditDocument] = useState(() => documentFromText(item.body ?? ""));
-  const [isReactionPickerOpen, setReactionPickerOpen] = useState(false);
+  const [reactionPopoverMode, setReactionPopoverMode] = useState<
+    "closed" | "quick-bar" | "full-picker"
+  >("closed");
+  const [reactionAnchorPoint, setReactionAnchorPoint] = useState<{ x: number; y: number } | null>(
+    null
+  );
+  const isReactionPickerOpen = reactionPopoverMode !== "closed";
   const [isActionMenuOpen, setActionMenuOpen] = useState(false);
   const [isForwardMenuOpen, setForwardMenuOpen] = useState(false);
   const forwardMenuItemRef = useRef<HTMLDivElement>(null);
   const forwardMenuListRef = useRef<HTMLDivElement>(null);
-  const [revealedSpoilers, setRevealedSpoilers] = useState<ReadonlySet<string>>(
-    () => new Set()
-  );
+  const spoilerState = useSpoilerReveal();
   const reactionTriggerRef = useRef<HTMLButtonElement>(null);
   // #2111: the fixed list of everyone who reacted with one key. A tooltip
   // vanishes as soon as the pointer moves, so a chip opens this one instead.
-  const [senderListKey, setSenderListKey] = useState<string | null>(null);
+  // #2249: it opens on hover (`pinned: false`, no focus taken, closes when the
+  // pointer leaves) and a right-click, Control-click or hold pins it (focus
+  // moves in, it stays until dismissed).
+  const [senderList, setSenderList] = useState<{ key: string; pinned: boolean } | null>(null);
+  const senderListKey = senderList?.key ?? null;
+  const senderListPinned = senderList?.pinned ?? false;
   // The group the open sender list belongs to; a diff that removes the reaction
   // closes the list with it.
   const senderListGroup =
@@ -606,12 +596,7 @@ function TimelineItemRowView({
   // clips its rows (`.message-list { overflow: hidden }`, #2078), so a box above
   // a chip near the pane's top edge is cut off. Flip it below when the space
   // above the chip cannot hold it.
-  // #2212: the who-reacted list is drawn in the body-level layer, so a later row
-  // can never paint over it. One list is open at a time: the chip it belongs to.
-  const [openReactionTooltip, setOpenReactionTooltip] = useState<string | null>(null);
-  const reactionTooltipAnchorRef = useRef<HTMLElement | null>(null);
-  const reactionTooltipRef = useRef<HTMLSpanElement>(null);
-  const reactionTooltipCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reactionHoverCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const actionMenuControlRef = useRef<HTMLDivElement>(null);
   const actionMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const actionMenuListRef = useRef<HTMLDivElement>(null);
@@ -624,7 +609,7 @@ function TimelineItemRowView({
     // The last reactor removed the group, so the list lost its rows: drop the
     // key with them instead of re-opening the list when the group comes back.
     if (senderListKey !== null && senderListGroup === undefined) {
-      setSenderListKey(null);
+      setSenderList(null);
       longPressOpenedRef.current = false;
     }
   }, [senderListGroup, senderListKey]);
@@ -665,31 +650,23 @@ function TimelineItemRowView({
     placement: "below"
   });
 
-  const reactionTooltipPlacement = useFloatingPlacement({
-    align: "start",
-    anchorRef: reactionTooltipAnchorRef,
-    contentRef: reactionTooltipRef,
-    enabled: openReactionTooltip !== null,
-    placement: "above"
-  });
-
   useEffect(() => {
-    if (openReactionTooltip === null) {
+    if (senderListKey === null || senderListPinned) {
       return undefined;
     }
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.defaultPrevented) {
-        setOpenReactionTooltip(null);
+        setSenderList(null);
       }
     };
     document.addEventListener("keydown", closeOnEscape);
     return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [openReactionTooltip]);
+  }, [senderListKey, senderListPinned]);
 
   useEffect(
     () => () => {
-      if (reactionTooltipCloseTimerRef.current !== null) {
-        clearTimeout(reactionTooltipCloseTimerRef.current);
+      if (reactionHoverCloseTimerRef.current !== null) {
+        clearTimeout(reactionHoverCloseTimerRef.current);
       }
     },
     []
@@ -747,18 +724,42 @@ function TimelineItemRowView({
     };
   }, [isActionMenuOpen]);
 
-  // Outside-press dismissal is owned by EmojiPicker, which knows its own
-  // floating panel: a row-scoped containment check would read the panel's emoji
-  // buttons as outside presses now that the panel renders in the body layer.
+  // Outside-press dismissal is owned by QuickReactionBar (useOutsidePressDismissal)
+  // and EmojiPicker, which know their own floating panels.
+  const dismissReactionPopover = useCallback(() => {
+    setReactionPopoverMode("closed");
+    setReactionAnchorPoint(null);
+  }, []);
+
   const closeReactionPicker = useCallback(() => {
-    setReactionPickerOpen(false);
+    setReactionPopoverMode("closed");
+    setReactionAnchorPoint(null);
     reactionTriggerRef.current?.focus();
   }, []);
 
-  const toggleReactionPicker = useCallback(() => {
-    setActionMenuOpen(false);
-    setForwardMenuOpen(false);
-    setReactionPickerOpen((current) => !current);
+  const toggleReactionPicker = useCallback(
+    (event: MouseEvent<HTMLButtonElement>) => {
+      setActionMenuOpen(false);
+      setForwardMenuOpen(false);
+      setReactionPopoverMode((current) => {
+        if (current !== "closed") {
+          setReactionAnchorPoint(null);
+          return "closed";
+        }
+        const isPointerClick =
+          event.detail > 0 && (event.clientX !== 0 || event.clientY !== 0);
+        setReactionAnchorPoint(
+          isPointerClick ? { x: event.clientX, y: event.clientY } : null
+        );
+        return "quick-bar";
+      });
+    },
+    []
+  );
+
+  const openFullReactionPicker = useCallback(() => {
+    setReactionAnchorPoint(null);
+    setReactionPopoverMode("full-picker");
   }, []);
 
   const closeActionMenu = useCallback(() => {
@@ -774,22 +775,12 @@ function TimelineItemRowView({
     forwardMenuItemRef.current?.querySelector("button")?.focus();
   }, []);
 
-  const revealSpoiler = useCallback((spoilerKey: string) => {
-    setRevealedSpoilers((current) => {
-      if (current.has(spoilerKey)) {
-        return current;
-      }
-      const next = new Set(current);
-      next.add(spoilerKey);
-      return next;
-    });
-  }, []);
-
   const openEditForm = useCallback(() => {
     if (!eventId || isRedacted) {
       return;
     }
-    setReactionPickerOpen(false);
+    setReactionPopoverMode("closed");
+    setReactionAnchorPoint(null);
     setActionMenuOpen(false);
     setForwardMenuOpen(false);
     setEditDocument(item.actions?.editable_document ?? documentFromText(item.body ?? ""));
@@ -830,24 +821,37 @@ function TimelineItemRowView({
       if (!eventId) {
         return;
       }
+      const resolvedReactionKey = resolveReactionKeyForSend(
+        imagePacks,
+        reactionKey,
+        roomId
+      );
       const existingOwnReaction = item.reactions.find(
-        (reaction) => reaction.key === reactionKey && reaction.reacted_by_me
+        (reaction) => reaction.key === resolvedReactionKey && reaction.reacted_by_me
       );
       if (existingOwnReaction) {
         if (existingOwnReaction.my_reaction_event_id) {
           onRedactReaction(
             roomId,
             eventId,
-            reactionKey,
+            existingOwnReaction.key,
             existingOwnReaction.my_reaction_event_id
           );
         }
       } else {
-        onSendReaction(roomId, eventId, reactionKey);
+        onSendReaction(roomId, eventId, resolvedReactionKey);
       }
       closeReactionPicker();
     },
-    [closeReactionPicker, eventId, item.reactions, onRedactReaction, onSendReaction, roomId]
+    [
+      closeReactionPicker,
+      eventId,
+      imagePacks,
+      item.reactions,
+      onRedactReaction,
+      onSendReaction,
+      roomId
+    ]
   );
   const submitReply = useCallback(() => {
     if (!eventId) {
@@ -856,15 +860,14 @@ function TimelineItemRowView({
     onReply(roomId, eventId);
   }, [eventId, onReply, roomId]);
   const submitOpenThread = useCallback(() => {
-    if (!eventId) {
-      return;
-    }
+    const rootId = item.thread_root ?? eventId;
+    if (!rootId) return;
     const intent: ThreadOpenIntent =
-      (item.thread_summary?.reply_count ?? 0) > 0
+      item.thread_root || (item.thread_summary?.reply_count ?? 0) > 0
         ? "existingThread"
         : "newThreadDraft";
-    onOpenThread(roomId, eventId, intent);
-  }, [eventId, item.thread_summary?.reply_count, onOpenThread, roomId]);
+    onOpenThread(roomId, rootId, intent);
+  }, [eventId, item.thread_root, item.thread_summary?.reply_count, onOpenThread, roomId]);
   const submitRedaction = useCallback(() => {
     if (!eventId) {
       return;
@@ -890,7 +893,8 @@ function TimelineItemRowView({
     onDownloadMedia(roomId, eventId);
   }, [eventId, onDownloadMedia, roomId]);
   const openActionMenu = useCallback(() => {
-    setReactionPickerOpen(false);
+    setReactionPopoverMode("closed");
+    setReactionAnchorPoint(null);
     setForwardMenuOpen(false);
     setActionMenuOpen((current) => !current);
   }, []);
@@ -916,6 +920,17 @@ function TimelineItemRowView({
     onLoadMessageSource(roomId, eventId);
     closeActionMenu();
   }, [closeActionMenu, eventId, item.actions?.can_view_source, onLoadMessageSource, roomId]);
+  const toggleSavedMessage = useCallback(() => {
+    if (!eventId) {
+      return;
+    }
+    if (isSaved) {
+      onUnsaveMessage?.(roomId, eventId);
+    } else {
+      onSaveMessage?.(roomId, eventId);
+    }
+    closeActionMenu();
+  }, [closeActionMenu, eventId, isSaved, onSaveMessage, onUnsaveMessage, roomId]);
   const requestRoomKey = useCallback(() => {
     if (!eventId || !item.unable_to_decrypt?.can_request_keys) {
       return;
@@ -973,14 +988,35 @@ function TimelineItemRowView({
   // #2066: forwarding is a send-family command, so the lock hides it like Reply.
   const canForward = Boolean(!isNoticeRow && canWrite && eventId && item.actions?.can_forward);
   const canSetSenderAlias = Boolean(!isNoticeRow && eventId && item.sender && onOpenAliasDialog);
+  // #60: personal saved messages are account-data bookmarks, not room writes.
+  // An already-saved message can always be unsaved even if later redacted.
+  const canToggleSaved = Boolean(
+    !isNoticeRow &&
+      eventId &&
+      (!isRedacted || isSaved) &&
+      (isSaved ? onUnsaveMessage : onSaveMessage)
+  );
   const canShowMessageActionMenu =
     canSetSenderAlias ||
+    canToggleSaved ||
     canCopyMessage ||
     canCopyPermalink ||
     canViewSource ||
     canForward;
   const canShowThreadSummary = Boolean(showThreadSummary && eventId && item.thread_summary);
-  const separatePostingTime = presentationContext === "room" && canShowThreadSummary && activityId !== eventId;
+  const isRoomThreadReply = presentationContext === "room" && Boolean(item.thread_root);
+  const rootLabel = threadRootItem?.sender_label ? peopleFacingLabel(threadRootItem.sender_label) : null;
+  const threadOrigin = rootLabel
+    ? t("timeline.replyToThreadAuthor", { sender: `\u2068${rootLabel}\u2069` })
+    : t("timeline.threadReply");
+  const rootReplyCount = threadRootItem?.thread_summary?.reply_count;
+  const replyCountLabel = rootReplyCount
+    ? t(rootReplyCount === 1 ? "timeline.threadReplyCountOne" : "timeline.threadReplyCountMany", {
+        count: rootReplyCount
+      })
+    : null;
+  const hasReadableContent = !isRedacted && !item.unable_to_decrypt &&
+    Boolean(item.media || item.poll || item.body?.trim() || item.formatted?.plain_text.trim());
   const postingTimestampMs = contentTimestampMs ?? item.timestamp_ms ?? null;
   const canShowReactions = !isRedacted && !isEditing && item.reactions.length > 0;
   const senderAvatar = resolvedAvatar(item.sender_avatar, profile?.avatar, ownAvatar);
@@ -1024,7 +1060,6 @@ function TimelineItemRowView({
     threadUnreadCount > 0
       ? t("timeline.threadNotificationCount", { count: threadUnreadCount })
       : "";
-  const spoilerState = { revealed: revealedSpoilers, reveal: revealSpoiler };
   const displayBody = localizedTimelineItemBody(item);
   // #2041: the four profile notices build their sentence around `{sender}`, and
   // the line already shows that name as the profile button, so the sentence is
@@ -1052,47 +1087,15 @@ function TimelineItemRowView({
     (item.display_metadata?.group_position ?? 0) === 0;
   const replyLabel = t("timeline.replyToMessage");
   const replyInThreadLabel = t("timeline.replyInThread");
-  const messageBodyClassName = [
-    "message-body",
-    item.formatted ? "message-formatted-body" : null,
-    messageKind === "emote" ? "message-emote" : null,
-    messageKind === "notice" ? "message-notice" : null
-  ]
-    .filter(Boolean)
-    .join(" ");
-  // #874/#1123: the message's own `m.mentions` decides which text may render as
-  // a pill: the user ids it named, and whether it flagged the whole room.
-  const mentions = {
-    userIds: new Set(item.mentioned_user_ids ?? []),
-    room: item.mentions_room === true
-  };
-  const messageBodyContent = item.formatted
-    ? renderFormattedBody(
-        item.formatted,
-        item.link_ranges ?? [],
-        codeBlockWrap,
-        onCopyText,
-        searchHighlights,
-        spoilerState,
-        onOpenMatrixTarget,
-        mentions
-      )
-    : renderPlainTextBody(
-        noticeBody,
-        item.link_ranges ?? [],
-        item.spoiler_spans,
-        searchHighlights,
-        mentionProfileUsers,
-        spoilerState,
-        onOpenMatrixTarget,
-        mentions
-      );
-  const emotePrefix =
-    messageKind === "emote" ? (
-      <span className="message-emote-prefix" dir="auto">
-        * <span className="message-emote-sender">{senderDisplayLabel}</span>
-      </span>
-    ) : null;
+  const messageBodyContent = renderMessageBody(item, noticeBody, {
+    codeBlockWrap,
+    onCopyText,
+    spoilerState,
+    highlightRanges: searchHighlights,
+    profileUsers: mentionProfileUsers,
+    onOpenMatrixTarget
+  });
+  const emotePrefix = messageKind === "emote" ? renderEmotePrefix(senderDisplayLabel) : null;
   const replyQuote = !isRedacted ? item.reply_quote : null;
   const replyQuoteOpenable = Boolean(
     replyQuote?.can_open && replyQuote.permalink && onOpenReplyQuote
@@ -1211,6 +1214,21 @@ function TimelineItemRowView({
     <div className="message-body message-redacted" dir="auto">
       {t("timeline.redactedMessage")}
     </div>
+  ) : item.poll ? (
+    <PollBubble
+      poll={item.poll}
+      canWrite={canWrite}
+      onCastVote={(optionId) => {
+        if (eventId) {
+          onCastPollVote?.(roomId, eventId, optionId);
+        }
+      }}
+      onEndPoll={() => {
+        if (eventId) {
+          onEndPoll?.(roomId, eventId);
+        }
+      }}
+    />
   ) : isEditing ? (
     <ImeSafeForm className="message-edit-form" onSubmit={submitEdit}>
       <Composer
@@ -1254,11 +1272,7 @@ function TimelineItemRowView({
       </div>
     </ImeSafeForm>
   ) : (
-    <div
-      className={messageBodyClassName}
-      dir="auto"
-      data-code-block-wrap={item.formatted && codeBlockWrap ? "true" : undefined}
-    >
+    <div {...messageBodyAttributes(item, codeBlockWrap)}>
       {emotePrefix}
       {messageBodyContent}
       {item.notice_i18n?.replacement_room_id ? (
@@ -1283,6 +1297,27 @@ function TimelineItemRowView({
       ) : null}
     </div>
   );
+  const documentSource = useMemo(
+    () =>
+      eventId
+        ? {
+            roomId,
+            eventId,
+            threadRootEventId: item.thread_root ?? null,
+            permalink: item.actions?.permalink ?? null,
+            hasThread: Boolean(
+              item.thread_root || (item.thread_summary?.reply_count ?? 0) > 0
+            )
+          }
+        : undefined,
+    [
+      eventId,
+      item.actions?.permalink,
+      item.thread_root,
+      item.thread_summary?.reply_count,
+      roomId
+    ]
+  );
   const mediaContent =
     !isRedacted && item.media ? (
       <TimelineMediaAttachment
@@ -1296,12 +1331,14 @@ function TimelineItemRowView({
         onReadMediaText={onReadMediaText}
         onReadMediaMarkdown={onReadMediaMarkdown}
         onReadMediaPdf={onReadMediaPdf}
+        onReadMediaBytes={onReadMediaBytes}
         saveName={mediaSaveName}
         viewerEntry={
           eventId
             ? mediaViewerEntryFromMedia(eventId, item.media, item.timestamp_ms)
             : null
         }
+        documentSource={documentSource}
       />
     ) : null;
   /**
@@ -1331,22 +1368,23 @@ function TimelineItemRowView({
     }, REACTION_LONG_PRESS_MS);
   }
   /** The pointer crosses a gap between the chip and the list, so closing waits a beat. */
-  function cancelReactionTooltipClose() {
-    if (reactionTooltipCloseTimerRef.current !== null) {
-      clearTimeout(reactionTooltipCloseTimerRef.current);
-      reactionTooltipCloseTimerRef.current = null;
+  function cancelReactionHoverClose() {
+    if (reactionHoverCloseTimerRef.current !== null) {
+      clearTimeout(reactionHoverCloseTimerRef.current);
+      reactionHoverCloseTimerRef.current = null;
     }
   }
-  function showReactionTooltip(event: React.SyntheticEvent<HTMLElement>, pillKey: string) {
-    cancelReactionTooltipClose();
-    reactionTooltipAnchorRef.current = event.currentTarget;
-    setOpenReactionTooltip(pillKey);
+  function showReactionSendersOnHover(reactionKey: string, anchor: Element) {
+    cancelReactionHoverClose();
+    if (senderList?.pinned) return;
+    senderListAnchorRef.current = anchor;
+    setSenderList({ key: reactionKey, pinned: false });
   }
-  function scheduleReactionTooltipClose() {
-    cancelReactionTooltipClose();
-    reactionTooltipCloseTimerRef.current = setTimeout(() => {
-      reactionTooltipCloseTimerRef.current = null;
-      setOpenReactionTooltip(null);
+  function scheduleReactionHoverClose() {
+    cancelReactionHoverClose();
+    reactionHoverCloseTimerRef.current = setTimeout(() => {
+      reactionHoverCloseTimerRef.current = null;
+      setSenderList((current) => (current?.pinned ? current : null));
     }, REACTION_TOOLTIP_CLOSE_DELAY_MS);
   }
   /**
@@ -1368,23 +1406,30 @@ function TimelineItemRowView({
     longPressOpenedRef.current = false;
     return true;
   }
-  function openReactionSenders(reactionKey: string, anchor: Element) {
+  /**
+   * Pin the list to a chip. A right-click on the chip that already shows its
+   * pinned list closes it; `toggle: false` (the click of a Control-click) only
+   * ever opens.
+   */
+  function openReactionSenders(reactionKey: string, anchor: Element, toggle = true) {
+    cancelReactionHoverClose();
     // Where the focus came from: a right-click from the composer must return the
     // caret there, not to the chip the pointer happened to land on.
-    if (senderListKey === null) {
+    if (!senderList?.pinned) {
       const active = document.activeElement;
       senderListReturnFocusRef.current = active instanceof HTMLElement ? active : null;
     }
     senderListAnchorRef.current = anchor;
-    setSenderListKey((current) => {
-      if (current !== reactionKey) return reactionKey;
+    if (toggle && senderList?.pinned && senderList.key === reactionKey) {
       // A second right-click on the same chip closes what it opened.
       longPressOpenedRef.current = false;
-      return null;
-    });
+      setSenderList(null);
+      return;
+    }
+    setSenderList({ key: reactionKey, pinned: true });
   }
   function closeReactionSenders(restoreFocus = true) {
-    setSenderListKey(null);
+    setSenderList(null);
     longPressOpenedRef.current = false;
     if (!restoreFocus) return;
     const previous = senderListReturnFocusRef.current;
@@ -1414,7 +1459,7 @@ function TimelineItemRowView({
       canManage: canWrite && currentUserId === item.sender,
       canEdit: canWrite && canEditRow,
       canReply: canShowReply,
-      hasThread: item.thread_summary != null && presentationContext !== "thread",
+      hasThread: (item.thread_summary != null || isRoomThreadReply) && presentationContext !== "thread",
       senderUserId: item.sender ?? "",
       currentUserId: currentUserId ?? "",
       roomId,
@@ -1438,6 +1483,7 @@ function TimelineItemRowView({
       },
       onOpenEdit: openEditForm,
       onReply: submitReply,
+      onOpenThread: submitOpenThread,
       selectedText
     }, items);
   }
@@ -1500,13 +1546,31 @@ function TimelineItemRowView({
             </button>
           )}
         </Tooltip>
-        {isReactionPickerOpen ? (
+        {reactionPopoverMode === "quick-bar" ? (
+          <QuickReactionBar
+            anchorRef={reactionTriggerRef}
+            anchorPoint={reactionAnchorPoint}
+            ownReactionKeys={
+              new Set(
+                item.reactions
+                  .filter((reaction) => reaction.reacted_by_me)
+                  .map((reaction) => reaction.key)
+              )
+            }
+            onSelect={submitReaction}
+            onOpenFullPicker={openFullReactionPicker}
+            onClose={closeReactionPicker}
+            onDismiss={dismissReactionPopover}
+          />
+        ) : null}
+        {reactionPopoverMode === "full-picker" ? (
           <LazyEmojiPicker
             anchorRef={reactionTriggerRef}
             align="end"
             placement="below"
             className="timeline-reaction-emoji-picker"
             recentEmojis={recentEmojis}
+            customEmojiPacks={customEmojiPacks}
             onRecentEmojisChange={onRecentEmojisChange}
             onSelect={submitReaction}
             onClose={closeReactionPicker}
@@ -1608,9 +1672,27 @@ function TimelineItemRowView({
               </span>
             </button>
           ) : null}
-          {canCopyMessage ? (
+          {canToggleSaved ? (
             <button
               ref={!senderAliasTarget ? firstActionMenuItemRef : undefined}
+              className="message-action-menu-item"
+              type="button"
+              role="menuitem"
+              onClick={toggleSavedMessage}
+            >
+              {isSaved ? (
+                <BookmarkMinus size={14} aria-hidden="true" />
+              ) : (
+                <Bookmark size={14} aria-hidden="true" />
+              )}
+              <span>
+                {t(isSaved ? "savedMessages.unsaveAction" : "savedMessages.saveAction")}
+              </span>
+            </button>
+          ) : null}
+          {canCopyMessage ? (
+            <button
+              ref={!senderAliasTarget && !canToggleSaved ? firstActionMenuItemRef : undefined}
               className="message-action-menu-item"
               type="button"
               role="menuitem"
@@ -1623,7 +1705,7 @@ function TimelineItemRowView({
           {canCopyPermalink ? (
             <button
               ref={
-                !senderAliasTarget && !canCopyMessage
+                !senderAliasTarget && !canToggleSaved && !canCopyMessage
                   ? firstActionMenuItemRef
                   : undefined
               }
@@ -1639,7 +1721,10 @@ function TimelineItemRowView({
           {canViewSource ? (
             <button
               ref={
-                !senderAliasTarget && !canCopyMessage && !canCopyPermalink
+                !senderAliasTarget &&
+                !canToggleSaved &&
+                !canCopyMessage &&
+                !canCopyPermalink
                   ? firstActionMenuItemRef
                   : undefined
               }
@@ -1657,6 +1742,7 @@ function TimelineItemRowView({
               <button
                 ref={
                   !senderAliasTarget &&
+                  !canToggleSaved &&
                   !canCopyMessage &&
                   !canCopyPermalink &&
                   !canViewSource
@@ -1763,6 +1849,7 @@ function TimelineItemRowView({
       data-redacted={isRedacted || undefined}
       data-reply={item.in_reply_to_event_id ? "true" : undefined}
       data-message-kind={messageKind}
+      data-thread-reply={isRoomThreadReply || undefined}
       onContextMenu={handleContextMenu}
       onMouseDown={(event) => {
         // #1155: a right-button mousedown collapses the DOM selection before
@@ -1776,6 +1863,17 @@ function TimelineItemRowView({
     >
       {isNoticeRow ? null : avatarElement}
       <div className="message-main">
+        {isRoomThreadReply ? (
+          <div className="thread-reply-origin">
+            <Reply size={13} aria-hidden="true" />
+            <span>
+              {threadOrigin}
+              {threadRootItem?.timestamp_ms != null ? (
+                <> · {formatMessageTimestamp(threadRootItem.timestamp_ms, undefined, "activity")}</>
+              ) : null}
+            </span>
+          </div>
+        ) : null}
         <div className="message-heading">
           <MessageMeta
             senderDisplayLabel={senderDisplayLabel}
@@ -1789,9 +1887,7 @@ function TimelineItemRowView({
                 ? noticeGroupExpanded
                   ? postingTimestampMs
                   : null
-                : separatePostingTime
-                  ? null
-                  : postingTimestampMs
+                : postingTimestampMs
             }
             isEdited={item.is_edited}
             isRedacted={isRedacted}
@@ -1815,21 +1911,51 @@ function TimelineItemRowView({
           />
         </div>
         {isNoticeRow && !noticeNamesSender ? " " : null}
-        {separatePostingTime && postingTimestampMs !== null ? (
-          <div className="message-posted-at">
-            <span>{t("timeline.postedAt")}</span>
-            <MessageTimestamp timestampMs={postingTimestampMs} style="posted" />
-          </div>
-        ) : null}
         {replyQuoteContent}
-        {mediaContent ? (
+        {isRoomThreadReply && !isEditing ? (
+          <div
+            onClick={(event) => {
+              const target = event.target;
+              if (!(target instanceof Element) || event.defaultPrevented) return;
+              const control = target.closest(
+                "a, button, input, select, textarea, [role='button'], [role='link'], [tabindex]"
+              );
+              if (event.currentTarget.contains(control) || window.getSelection()?.isCollapsed === false) return;
+              submitOpenThread();
+            }}
+          >
+            {mediaContent}
+            {hideStandaloneRemoteGifBody ? null : bodyContent}
+            {eventId && hasReadableContent ? (
+              <span className="thread-reply-end" aria-hidden="true" data-thread-reply-end={eventId} />
+            ) : null}
+          </div>
+        ) : (
           <>
             {mediaContent}
-            {bodyContent}
+            {hideStandaloneRemoteGifBody ? null : bodyContent}
           </>
-        ) : (
-          bodyContent
         )}
+        {!isRedacted && remoteGifs.length > 0 ? (
+          <div className="timeline-remote-gif-list">
+            {remoteGifs.map((gif) => (
+              <TimelineRemoteGifCard key={gif.url} gif={gif} />
+            ))}
+          </div>
+        ) : null}
+        {isRoomThreadReply && !isEditing ? (
+          <button
+            type="button"
+            className="thread-reply-open"
+            aria-label={t("timeline.openThreadSummary", {
+              summary: replyCountLabel ? `${threadOrigin} · ${replyCountLabel}` : threadOrigin
+            })}
+            onClick={submitOpenThread}
+          >
+            {replyCountLabel ? <>{replyCountLabel} · </> : null}
+            {t("threads.open")}
+          </button>
+        ) : null}
         {isNoticeGroupHead && noticeGroupId && onToggleNoticeGroup ? (
           <button
             className="message-notice-group-toggle"
@@ -2017,15 +2143,27 @@ function TimelineItemRowView({
             {canShowReactions ? (
               <div className="message-reactions">
                 {item.reactions.map((reaction, index) => {
+                  const isCustomEmojiReaction = reaction.key.startsWith("mxc://");
+                  const customEmojiMeta = isCustomEmojiReaction
+                    ? findCustomEmojiByMxc(imagePacks, reaction.key, roomId)
+                    : null;
+                  const reactionAccessibleKey = customEmojiMeta
+                    ? `:${customEmojiMeta.shortcode}:`
+                    : reaction.key;
                   const ariaLabel = t("timeline.reactionSummary", {
-                    key: reaction.key,
+                    key: reactionAccessibleKey,
                     count: reaction.count
                   });
-                  const reactionTooltip = formatReactionTooltip(
-                    reaction.key,
-                    reaction.count,
-                    reaction.sender_preview,
-                    reactionSendersByUserId
+                  const reactionKeyVisual = isCustomEmojiReaction ? (
+                    <CustomEmojiImage
+                      mxcUri={reaction.key}
+                      alt={reactionAccessibleKey}
+                      title={customEmojiMeta ? `:${customEmojiMeta.shortcode}:` : reaction.key}
+                      className="reaction-custom-emoji"
+                      dataCustomEmojiMxc
+                    />
+                  ) : (
+                    reactionKeyDisplayText(reaction.key)
                   );
                   const pillKey = `${reaction.key}:${reaction.my_reaction_event_id ?? index}`;
                   // #2111: the shell owns the right-click and long-press. A
@@ -2042,44 +2180,30 @@ function TimelineItemRowView({
                         cancelReactionLongPress();
                         openReactionSenders(reaction.key, event.currentTarget);
                       }}
-                      onFocus={(event) => showReactionTooltip(event, pillKey)}
+                      onFocus={(event) =>
+                        showReactionSendersOnHover(reaction.key, event.currentTarget)
+                      }
                       onBlur={(event) => {
                         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                          scheduleReactionTooltipClose();
+                          scheduleReactionHoverClose();
                         }
                       }}
                       onPointerDown={(event) => startReactionLongPress(event, reaction.key)}
-                      onPointerEnter={(event) => showReactionTooltip(event, pillKey)}
+                      onPointerEnter={(event) => {
+                        if (event.pointerType === "touch") return;
+                        showReactionSendersOnHover(reaction.key, event.currentTarget);
+                      }}
                       onPointerMove={trackReactionLongPress}
                       onPointerUp={cancelReactionLongPress}
                       onPointerCancel={cancelReactionLongPress}
                       onPointerLeave={() => {
                         cancelReactionLongPress();
-                        scheduleReactionTooltipClose();
+                        scheduleReactionHoverClose();
                       }}
                     >
                       {pill}
                     </span>
                   );
-                  const tooltip =
-                    reactionTooltip && openReactionTooltip === pillKey ? (
-                      <FloatingLayer>
-                        <span
-                          ref={reactionTooltipRef}
-                          className="reaction-tooltip"
-                          role="tooltip"
-                          dir="auto"
-                          style={forwardListStyle(reactionTooltipPlacement)}
-                          // Entering the list keeps it open; it scrolls when the
-                          // names outgrow it, and a press inside must not toggle
-                          // the reaction.
-                          onPointerEnter={cancelReactionTooltipClose}
-                          onClick={(event) => event.stopPropagation()}
-                        >
-                          {reactionTooltip}
-                        </span>
-                      </FloatingLayer>
-                    ) : null;
                   if (!eventId) {
                     return shell(
                       <span
@@ -2088,10 +2212,9 @@ function TimelineItemRowView({
                         data-reacted-by-me={reaction.reacted_by_me || undefined}
                       >
                         <span className="reaction-pill-key" dir="auto">
-                          {reactionKeyDisplayText(reaction.key)}
+                          {reactionKeyVisual}
                         </span>
                         <span className="reaction-pill-count">{reaction.count}</span>
-                        {tooltip}
                       </span>
                     );
                   }
@@ -2103,10 +2226,17 @@ function TimelineItemRowView({
                       type="button"
                       aria-pressed={reaction.reacted_by_me}
                       // A right-click (or the ContextMenu key) opens the list, so
-                      // the chip announces one; its click still toggles.
+                      // the chip announces one; a plain click still toggles.
                       aria-haspopup="dialog"
                       disabled={!canWrite}
-                      onClick={() => {
+                      onClick={(event) => {
+                        // #2249: a Control-click is the macOS right-click. It
+                        // opens the list and never toggles the reaction.
+                        if (event.ctrlKey) {
+                          const shell = event.currentTarget.closest(".reaction-pill-shell");
+                          if (shell) openReactionSenders(reaction.key, shell, false);
+                          return;
+                        }
                         // A long press already opened the sender list; the click
                         // that ends it is not a toggle.
                         if (consumeReactionLongPress()) return;
@@ -2125,18 +2255,28 @@ function TimelineItemRowView({
                       }}
                     >
                       <span className="reaction-pill-key" dir="auto">
-                        {reactionKeyDisplayText(reaction.key)}
+                        {reactionKeyVisual}
                       </span>
                       <span className="reaction-pill-count">{reaction.count}</span>
-                      {tooltip}
                     </button>
                   );
                 })}
               </div>
             ) : null}
             {senderListGroup ? (
+              // `display: contents`: only React's enter/leave tracking, which
+              // follows the portal, is wanted, so the pointer can cross the gap
+              // to the hover list and keep it open.
+              <span
+                style={{ display: "contents" }}
+                onPointerEnter={cancelReactionHoverClose}
+                onPointerLeave={() => {
+                  if (!senderListPinned) scheduleReactionHoverClose();
+                }}
+              >
               <ReactionSenders
                 anchorRef={senderListAnchorRef}
+                focusOnOpen={senderListPinned}
                 currentUserId={currentUserId}
                 open
                 profiles={reactionSendersByUserId}
@@ -2151,6 +2291,7 @@ function TimelineItemRowView({
                 }
                 onRequestAvatarThumbnail={onRequestAvatarThumbnail}
               />
+              </span>
             ) : null}
             {receiptTotalCount > 0 ? (
               <ReceiptReaders
@@ -2250,9 +2391,6 @@ export function aliasTargetIsActive(target: TimelineAliasTarget): boolean {
   return Boolean(displayLabel && originalDisplayLabel && displayLabel !== originalDisplayLabel);
 }
 
-/** U+FE0F (emoji presentation) and U+FE0E (text presentation) selectors. */
-const EMOJI_VARIATION_SELECTORS = /[\uFE0E\uFE0F]/g;
-
 /** #2111: a hold on a chip opens its sender list after this delay. */
 const REACTION_LONG_PRESS_MS = 500;
 /** A hold that drifts further than this is a scroll or a swipe, not a hold. */
@@ -2270,59 +2408,6 @@ const NOTICE_KEYS_NAMING_THE_SENDER: ReadonlySet<TimelineNoticeI18nKey> = new Se
   "timeline.notice.profileDisplayNameAndAvatarChanged",
   "timeline.notice.profileUpdated"
 ]);
-
-/**
- * Bases the bundled Twemoji COLR font (#1380) carries only in their `*_fe0f`
- * form: its cmap and `unicode-range` omit the bare U+00A9, U+00AE, U+2122 and
- * U+24C2, so the bare code point falls back to the system emoji font.
- */
-const TWEMOJI_FE0F_ONLY_BASES = new Set(["\u00A9", "\u00AE", "\u2122", "\u24C2"]);
-
-/**
- * A reaction key as `--font-emoji` can paint it (#1380). Display only: the key
- * stays verbatim for matching, sending, redacting and the accessible name,
- * because Matrix treats `👍` (U+1F44D) and `👍️` (U+1F44D U+FE0F) as two
- * different reactions.
- *
- * The bundled Twemoji build declares a cmap format-14 subtable for exactly four
- * variation sequences (U+00A9, U+00AE, U+2122 and U+24C2 with U+FE0F). WebKit
- * treats any other `base + U+FE0F` cluster as unsupported by that font and falls
- * back to the next family in the stack for the whole cluster, so the thumb-up
- * that Koushi's own emoji picker sends (517 of its 1,940 entries contain U+FE0F)
- * painted the system artwork next to a bare `👍` pill that painted Twemoji.
- * Dropping the selector selects the glyph the font does have; the four inverted
- * bases get the selector they are missing.
- */
-export function reactionKeyDisplayText(reactionKey: string): string {
-  const base = reactionKey.replace(EMOJI_VARIATION_SELECTORS, "");
-  return TWEMOJI_FE0F_ONLY_BASES.has(base) ? `${base}\uFE0F` : base;
-}
-
-function formatReactionTooltip(
-  reactionKey: string,
-  totalCount: number,
-  senderPreview: readonly ReactionSender[],
-  sendersByUserId: Readonly<Record<string, ReactionSenderProfile>> = {}
-): string | null {
-  if (totalCount <= 0) {
-    return null;
-  }
-  const previewLabels = senderPreview.map((sender) =>
-    peopleFacingLabel(
-      sender.display_label?.trim() || sendersByUserId[sender.user_id]?.label || null
-    )
-  );
-  const overflowCount = Math.max(0, totalCount - previewLabels.length);
-  const labels =
-    overflowCount > 0
-      ? [...previewLabels, t("timeline.reactionSenderOverflow", { count: overflowCount })]
-      : previewLabels;
-  const names =
-    labels.length > 0
-      ? uiListFormat({ style: "long", type: "conjunction" }).format(labels)
-      : t("timeline.reactionSenderUnknown", { count: totalCount });
-  return t("timeline.reactionTooltip", { names, key: reactionKey });
-}
 
 function syntheticDateDividerTimestampMs(
   syntheticId: string | null,

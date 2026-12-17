@@ -151,6 +151,33 @@ describe("i18n message catalog", () => {
     expect(t("gate.secureBackupExplicitDisabledCopy", {}, "ja")).toMatch(/他の Matrix クライアント/);
   });
 
+  test("localizes the 15-minute WebKit memory cache clear copy across all locales (#2466)", () => {
+    const expected = {
+      en: /15 minutes/,
+      ja: /15 分ごと/,
+      ko: /15분마다/,
+      "zh-Hans": /15 分钟/,
+      "zh-Hant": /15 分鐘/
+    } as const;
+    const staleHourly = {
+      en: /hourly|every hour/i,
+      ja: /1 時間ごと/,
+      ko: /매시간/,
+      "zh-Hans": /每小时/,
+      "zh-Hant": /每小時/
+    } as const;
+    for (const locale of Object.keys(expected) as (keyof typeof expected)[]) {
+      for (const id of [
+        "settings.clearWebKitMemoryCache",
+        "settings.clearWebKitMemoryCacheDescription"
+      ] as const) {
+        const copy = catalogs[locale][id];
+        expect(copy, `${locale} ${id}`).toMatch(expected[locale]);
+        expect(copy, `${locale} ${id}`).not.toMatch(staleHourly[locale]);
+      }
+    }
+  });
+
   test("the disabled-backup gate says the requirement, not a choice (#1940)", () => {
     // The gate offers only re-enable or sign out, so the copy must read as a
     // requirement; "confirm only if you want" promised a choice the screen does
@@ -338,12 +365,6 @@ describe("i18n message catalog", () => {
   test("Japanese catalog provides representative localized labels", () => {
     expect(t("composer.replying", {}, "ja")).toBe("返信中");
     expect(t("action.send", {}, "ja")).toBe("送信");
-    expect(t("settings.threadRootLatestReply")).toBe(
-      "Place threaded conversations at their latest reply"
-    );
-    expect(t("settings.threadRootLatestReply", {}, "ja")).toBe(
-      "スレッドを最新の返信位置に表示する"
-    );
   });
 
   test("the room and member changes description names every row that stays visible (#2062)", () => {
@@ -590,12 +611,22 @@ const japaneseIdenticalMessageAllowlist = new Set<MessageId>([
   "settings.languageSimplifiedChinese",
   "settings.languageTraditionalChinese",
   "settings.languageKorean",
+  "timeline.mediaDocumentVersion",
   "timeline.mediaUploadProgress",
   "workspace.people",
   // Templates combine a localized reply count with user-provided sender/body text.
   "timeline.threadSummaryWithBody",
   "timeline.threadSummaryWithPreview",
-  "timeline.threadSummaryWithSender"
+  "timeline.threadSummaryWithSender",
+  // #2202: provider brand name, required Giphy attribution, GIF format badge,
+  // and MPAA rating codes stay identical across locales.
+  "settings.gifPickerProviderGiphy",
+  "settings.gifPickerRatingPg",
+  "settings.gifPickerRatingPg13",
+  "settings.gifPickerRatingR",
+  "composer.gifPoweredByGiphy",
+  "timeline.gifRemoteLabel",
+  "timeline.gifPausedBadge"
 ]);
 
 describe("Chinese and Korean catalogs (#1461)", () => {
@@ -679,6 +710,7 @@ const translatedLocaleIdenticalAllowlist = new Set<MessageId>([
   // language self-names, and the locale-independent download file name.
   "access.conditionSummarySeparator",
   "access.labelSeparator",
+  "accountTabs.deviceSummary",
   "accountTabs.select",
   "app.title",
   "auth.flowOidc",
@@ -696,6 +728,7 @@ const translatedLocaleIdenticalAllowlist = new Set<MessageId>([
   "settings.notificationDeliverySecretServerChan",
   "settings.twemojiColr",
   "timeline.downloadDefaultImageName",
+  "timeline.mediaDocumentVersion",
   "timeline.mediaUploadProgress",
   "timeline.threadSummaryWithBody",
   "timeline.threadSummaryWithPreview",
@@ -707,7 +740,16 @@ const translatedLocaleIdenticalAllowlist = new Set<MessageId>([
   "upload.resizeEighth",
   "upload.resizeHalf",
   "upload.resizeQuarter",
-  "window.title"
+  "window.title",
+  // #2202: provider brand name, required Giphy attribution, GIF format badge,
+  // and MPAA rating codes stay identical across locales.
+  "settings.gifPickerProviderGiphy",
+  "settings.gifPickerRatingPg",
+  "settings.gifPickerRatingPg13",
+  "settings.gifPickerRatingR",
+  "composer.gifPoweredByGiphy",
+  "timeline.gifRemoteLabel",
+  "timeline.gifPausedBadge"
 ]);
 
 function lineNumberAt(sourceFile: ts.SourceFile, node: ts.Node): number {

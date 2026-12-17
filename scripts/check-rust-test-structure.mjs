@@ -947,7 +947,7 @@ export function checkDesktopNativeWindowLifecycleContract(sourceOverride) {
   // The section spans both close-request branches: it opens at the macOS
   // unconditional hide and closes at the shared persistence path.
   const close = sourceSection(source, "tauri::WindowEvent::CloseRequested", "if window_event_should_persist");
-  for (const marker of ["prevent_close()", ".hide()", "window.is_fullscreen()", "window.set_fullscreen(false)", "= macos_close_requested_action(", "= close_requested_action(tray::tray_is_available(), close_to_tray)", "close_to_tray", "CloseRequestedAction::HideToTray"]) if (!close?.includes(marker)) failures.push(sourceContractFailure(rule, `close handler lacks ${marker}`));
+  for (const marker of ["prevent_close()", ".hide()", "window.is_fullscreen()", "window.set_fullscreen(false)", "= macos_close_requested_action(", "let tray_available = tray::tray_is_available();", "= close_requested_action(tray_available, close_to_tray)", "close_to_tray", "CloseRequestedAction::HideToTray"]) if (!close?.includes(marker)) failures.push(sourceContractFailure(rule, `close handler lacks ${marker}`));
   failures.push(...orderedMarkers(rule, close ?? "", ["window.set_fullscreen(false)", "window.hide()"]));
   if (close?.includes("AppCommand::Shutdown {")) failures.push(sourceContractFailure(rule, "close request submits shutdown"));
   return failures;
@@ -1374,6 +1374,7 @@ const sdkLibrarySourcePaths = [
   "src/client_session.rs",
   "src/contact_security.rs",
   "src/e2ee.rs",
+  "src/image_packs.rs",
   "src/lib.rs",
   "src/login_store.rs",
   "src/own_sessions.rs",
@@ -1382,6 +1383,7 @@ const sdkLibrarySourcePaths = [
   "src/retention.rs",
   "src/room_operations.rs",
   "src/room_projection.rs",
+  "src/saved_messages.rs",
   "src/search.rs",
   "src/sliding_sync_discovery.rs",
   "src/space_children.rs",
@@ -1703,11 +1705,21 @@ export function checkCoreRuntimeTimestampActivityProjection() {
   return failures;
 }
 
-export function checkCoreRuntimeExecutorBlockingPort() {
+export function checkCoreRuntimeExecutorBlockingPort({ srcRoot = path.join(repositoryRoot, "crates/koushi-core/src") } = {}) {
   const rule = "core.runtime.executor_blocking_port";
-  const source = coreSource("executor.rs");
+  const source = fs.readFileSync(path.join(srcRoot, "executor.rs"), "utf8");
   const failures = [];
   for (const marker of ["pub fn spawn_blocking", "tokio::task::spawn_blocking"]) if (!source.includes(marker)) failures.push(sourceContractFailure(rule, `executor blocking port lacks ${marker}`));
+  // External test files follow the same naming convention as the timeline guards.
+  const testOnly = /(?:^|\/)(?:tests|test_support|[a-z0-9_]+_(?:tests|test_support))(?:\.rs$|\/)/u;
+  for (const file of rustFilesUnder(srcRoot)) {
+    const relative = path.relative(srcRoot, file).split(path.sep).join("/");
+    if (relative === "executor.rs" || testOnly.test(relative)) continue;
+    const raw = fs.readFileSync(file, "utf8");
+    if (raw.includes("tokio::task::spawn_blocking") && productionOnly(raw, relative).includes("tokio::task::spawn_blocking")) {
+      failures.push(sourceContractFailure(rule, `${relative} bypasses executor::spawn_blocking`));
+    }
+  }
   return failures;
 }
 
@@ -1722,7 +1734,10 @@ export function checkCoreRuntimeThumbnailPaths() {
   const account = coreItemBody("account/profile.rs", "async fn download_avatar_thumbnail");
   const preview = coreItemBody("link_preview.rs", "async fn download_preview_image");
   const failures = [];
-  for (const [body, required, forbidden] of [[account, ["get_media_content", "true,"], ["avatar_thumbnails", "file://"]], [preview, ["get_media_content", "false,"], ["link_preview_thumbnails", "file://"]]]) {
+  // #2509: an avatar reads the keyed SDK store first, fetches with
+  // `use_cache = false`, and writes the store itself only after preparation
+  // accepted the source, so a rejected source never leaves a row behind.
+  for (const [body, required, forbidden] of [[account, ["get_cached_media_content", "get_media_content", "false)", "write_avatar_store_copy"], ["avatar_thumbnails", "file://"]], [preview, ["get_media_content", "false,"], ["link_preview_thumbnails", "file://"]]]) {
     for (const marker of required) if (!body?.includes(marker)) failures.push(sourceContractFailure(rule, `thumbnail helper lacks ${marker}`));
     for (const marker of forbidden) if (body?.includes(marker)) failures.push(sourceContractFailure(rule, `thumbnail helper contains forbidden ${marker}`));
   }
@@ -2412,7 +2427,9 @@ export function checkCoreTimelineSyncStartedRebuild() {
   if (!run?.includes("self.handle_sync_started(room_list_service, core_generation)")) failures.push(sourceContractFailure(rule, "SyncStarted is not routed by the manager"));
   for (const marker of ["self.room_list_service = Some(room_list_service.clone());", "self.subscribe_existing_timeline_rooms(&room_list_service)", "rebuild_existing_room_timelines_after_sync_started"]) if (!started?.includes(marker)) failures.push(sourceContractFailure(rule, `SyncStarted handler lacks ${marker}`));
   for (const marker of ["session_subscribed_rooms", "reconcile_room_subscriptions_with_generation"]) if (!timelineSource("residency.rs").includes(marker)) failures.push(sourceContractFailure(rule, `residency lacks ${marker}`));
-  if (!rebuild?.includes("matches!(key.kind, TimelineKind::Room { .. })")) failures.push(sourceContractFailure(rule, "SyncStarted rebuild is not room-only"));
+  // #2376: open threads are rebuilt with their rooms, so a reply decryptable
+  // after the handoff refreshes in the open thread as in the room preview.
+  if (!rebuild?.includes("TimelineKind::Room { .. } | TimelineKind::Thread { .. }")) failures.push(sourceContractFailure(rule, "SyncStarted rebuild is not limited to open rooms and threads"));
   if (rebuild?.includes("self.timelines.remove(&key);")) failures.push(sourceContractFailure(rule, "SyncStarted rebuild drops the existing actor before replacement"));
   if (!rebuild?.includes("replace_existing_room_timeline_after_sync_started")) failures.push(sourceContractFailure(rule, "SyncStarted rebuild lacks replacement swap"));
   if (!manager.includes("handle_sync_started")) failures.push(sourceContractFailure(rule, "manager source lacks SyncStarted handling"));
@@ -3910,7 +3927,7 @@ export function checkCoreQaTimeoutAndDirectoryOrder() {
   const run = source.split("async fn run_async").at(1)?.split("async fn cleanup_after_full_flow").at(0) ?? "";
   const directoryCall = "run_directory_stage(&config, &mut conn_a, conn_b).await?";
   const failures = [];
-  if (!waitBody.includes("tokio::time::timeout(SEND_QUEUE_EVENT_TIMEOUT, conn.recv_event())") || !waitBody.includes("first_completed={first_completed}")) failures.push(sourceContractFailure(rule, "SendQueue FIFO waiter lacks its dedicated timeout"));
+  if (!waitBody.includes("QaEventDeadline::after(SEND_QUEUE_EVENT_TIMEOUT)") || !waitBody.includes(".recv(conn)") || !waitBody.includes("first_completed={first_completed}")) failures.push(sourceContractFailure(rule, "SendQueue FIFO waiter lacks its dedicated timeout"));
   if (!source.includes("const SEND_QUEUE_EVENT_TIMEOUT: Duration = Duration::from_secs(300);")) failures.push(sourceContractFailure(rule, "SendQueue timeout is not 300 seconds"));
   if (!source.includes("const LOGIN_EVENT_TIMEOUT: Duration = Duration::from_secs(180);") || !loggedIn.includes("QaEventDeadline::after(LOGIN_EVENT_TIMEOUT)") || !loggedIn.includes(".recv(conn)")) failures.push(sourceContractFailure(rule, "login waiter lacks its dedicated timeout"));
   if (!login.includes("SessionState::Ready(info)") || !login.includes("Some(AccountKey(info.user_id))") || (loggedIn.match(/ready_account_key\(conn\)/gu) ?? []).length < 3) failures.push(sourceContractFailure(rule, "login waiter does not accept the authoritative Ready snapshot"));

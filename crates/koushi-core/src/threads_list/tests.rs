@@ -96,7 +96,9 @@ fn test_timeline_item(event_id: &str) -> TimelineItem {
         thread_root: None,
         thread_summary: None,
         media: None,
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,
@@ -1360,7 +1362,9 @@ fn ready_snapshot_remains_reemittable_after_temporary_canonical_root_overlap() {
         thread_root: None,
         thread_summary: None,
         media: None,
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,
@@ -1455,6 +1459,50 @@ fn thread_unread_is_gated_on_the_room_side_summary_identity() {
         window_thread_roots(&[summary_item("$newer:test", 2)]).len(),
         1
     );
+}
+
+/// #1634/#1636: the SDK learns a thread's receipts after the room summary shows the
+/// reply, so a first read can legitimately return 0. A root whose latest reply is from
+/// someone else but whose stored unread is still 0 is "awaiting a receipt" and must
+/// keep being rechecked; a read, an own reply or a non-zero value must not.
+#[test]
+fn a_foreign_reply_with_zero_stored_unread_awaits_the_thread_receipt() {
+    let mut service = ThreadRootProjectionService::default();
+    let room = "!room:test";
+    let item = |sender: Option<&str>| {
+        canonical_timeline_item(
+            "$root:test",
+            ThreadSummaryDto {
+                reply_count: 1,
+                unread_count: 0,
+                latest_event_id: Some("$reply:test".to_owned()),
+                latest_sender: sender.map(str::to_owned),
+                latest_sender_label: None,
+                latest_body_preview: None,
+                latest_timestamp_ms: Some(1),
+            },
+        )
+    };
+    let me = Some("@me:test");
+    let foreign = [item(Some("@b:test"))];
+    // First read raced the receipt and stored 0.
+    service.apply_thread_unread(
+        room,
+        "$root:test",
+        "$reply:test:1".to_owned(),
+        attention(0, 0),
+    );
+    assert!(service.has_root_awaiting_thread_receipt(room, &foreign, me));
+    assert!(!service.has_root_awaiting_thread_receipt(room, &[item(Some("@me:test"))], me));
+    assert!(!service.has_root_awaiting_thread_receipt(room, &[item(None)], me));
+    // Once the receipt arrives the root no longer awaits.
+    service.apply_thread_unread(
+        room,
+        "$root:test",
+        "$reply:test:1".to_owned(),
+        attention(1, 0),
+    );
+    assert!(!service.has_root_awaiting_thread_receipt(room, &foreign, me));
 }
 
 fn reply_quote(event_id: &str, state: koushi_state::ReplyQuoteState) -> koushi_state::ReplyQuote {
@@ -1560,7 +1608,290 @@ fn sender_label_falls_back_to_the_matrix_account_name() {
     // member who never set a display name must not become "Unknown user".
     let profile = TimelineDetails::Ready(Profile::default());
     assert_eq!(
-        super::sender_label(&profile, "@builder-bot:example.invalid"),
+        super::sender_label(
+            &koushi_state::ProfileState::default(),
+            "!room:example.invalid",
+            &profile,
+            "@builder-bot:example.invalid",
+            None,
+        ),
         Some("builder-bot".to_owned())
     );
+}
+
+/// #1634: in a long room the root of a fresh thread is outside the room window and
+/// is only tracked as a hydrated record. The unread refresh set, the forced set and
+/// the awaiting-receipt check must all see it, and an in-window copy must not be
+/// listed twice.
+#[test]
+fn an_off_window_hydrated_root_is_in_the_unread_root_set() {
+    let mut service = ThreadRootProjectionService::default();
+    let room = "!room:test";
+    let item = canonical_timeline_item(
+        "$root:test",
+        ThreadSummaryDto {
+            reply_count: 1,
+            unread_count: 0,
+            latest_event_id: Some("$reply:test".to_owned()),
+            latest_sender: Some("@b:test".to_owned()),
+            latest_sender_label: None,
+            latest_body_preview: None,
+            latest_timestamp_ms: Some(1),
+        },
+    );
+    service.seed_canonical_root(room, &item);
+    let me = Some("@me:test");
+
+    // The window is empty: the root is off-window.
+    let expected = vec![("$root:test".to_owned(), "$reply:test:1".to_owned())];
+    assert_eq!(service.roots_needing_unread_refresh(room, &[]), expected);
+    assert_eq!(service.roots_forced_unread_refresh(room, &[]), expected);
+    assert!(service.has_root_awaiting_thread_receipt(room, &[], me));
+    assert!(
+        service
+            .roots_needing_unread_refresh("!other:test", &[])
+            .is_empty()
+    );
+
+    // Present in the window too, it is listed once.
+    assert_eq!(
+        service.roots_needing_unread_refresh(room, std::slice::from_ref(&item)),
+        expected
+    );
+}
+
+/// A stale bundled root or an older/empty aggregate refresh must not regress
+/// the SDK's latest reply below the accepted aggregate, or the room timeline
+/// could never acknowledge the real latest reply.
+#[test]
+fn stale_summaries_and_refreshes_keep_the_sdk_latest_reply() {
+    let room = "!room:example.invalid";
+    let root = "$root:example.invalid";
+    let summary = |id: &str, reply_count: u32, ts: u64| ThreadSummaryDto {
+        reply_count,
+        unread_count: 0,
+        latest_event_id: Some(id.to_owned()),
+        latest_sender: None,
+        latest_sender_label: None,
+        latest_body_preview: None,
+        latest_timestamp_ms: Some(ts),
+    };
+    let latest = "$reply-b:example.invalid";
+    let older = "$reply-a:example.invalid";
+    let mut service = ThreadRootProjectionService::default();
+    service.seed_canonical_root(
+        room,
+        &canonical_timeline_item(root, summary(latest, 2, 200)),
+    );
+    assert!(service.can_observe_latest_reply(room, root, latest));
+
+    // Older bundled roots, with the same count or a provisional lower count.
+    for reply_count in [2, 1] {
+        service.seed_canonical_root(
+            room,
+            &canonical_timeline_item(root, summary(older, reply_count, 100)),
+        );
+        assert!(
+            service.can_observe_latest_reply(room, root, latest),
+            "an older bundled root (count {reply_count}) regressed the latest reply"
+        );
+    }
+
+    // A refresh whose aggregate is older, or names no latest event.
+    let activity = ThreadRootProjectionActivity {
+        room_id: room.to_owned(),
+        root_event_id: root.to_owned(),
+        activity_event_id: latest.to_owned(),
+        activity_timestamp_ms: Some(200),
+        activity_sender: None,
+        activity_sender_label: None,
+        activity_body_preview: None,
+    };
+    for latest_event_id in [Some(older.to_owned()), None] {
+        let refresh = service
+            .schedule_aggregate_refresh_with_canonical_root(
+                &activity,
+                AggregateRefreshCause::CanonicalBatch,
+                true,
+                true,
+                false,
+            )
+            .expect("aggregate refresh");
+        service.complete_refresh(
+            &refresh,
+            Ok(ThreadRootProjectionRefreshResult::Aggregate(
+                AuthoritativeThreadAggregate {
+                    reply_count: 2,
+                    latest_timestamp_ms: latest_event_id.as_ref().map(|_| 100),
+                    latest_event_id,
+                    latest_sender: None,
+                    latest_sender_label: None,
+                    latest_body_preview: None,
+                },
+            )),
+        );
+        assert!(
+            service.can_observe_latest_reply(room, root, latest),
+            "a stale aggregate refresh regressed the latest reply"
+        );
+    }
+}
+
+#[tokio::test]
+async fn threads_list_actor_resolves_sender_labels_from_profile_state() {
+    use koushi_protocol::event::{CoreEvent, ThreadsListEvent};
+    use koushi_protocol::ids::{RequestId, RuntimeConnectionId};
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{
+        AppAction, AppState, SessionAuthenticationMethod, SessionInfo, SessionState,
+        ThreadsListScope, UserProfile,
+    };
+    use matrix_sdk::ruma::room_id;
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use matrix_sdk_test::event_factory::EventFactory;
+    use tokio::sync::{broadcast, watch};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!room:example.invalid");
+    let alice = user_id!("@alice:example.invalid");
+    let bob = user_id!("@bob:example.invalid");
+    let root_id = event_id!("$root:example.invalid");
+    let reply_id = event_id!("$reply:example.invalid");
+
+    let reply_event = EventFactory::new()
+        .room(room_id)
+        .sender(bob)
+        .text_msg("Reply in thread")
+        .event_id(reply_id)
+        .into_raw_sync()
+        .cast_unchecked();
+    let thread_root = EventFactory::new()
+        .room(room_id)
+        .sender(alice)
+        .text_msg("Thread root")
+        .event_id(root_id)
+        .with_bundled_thread_summary(reply_event, 1, false)
+        .into_raw();
+
+    server
+        .mock_room_threads()
+        .ok(vec![thread_root], None)
+        .mock_once()
+        .mount()
+        .await;
+    let _room = server.sync_joined_room(&client, room_id).await;
+
+    let session = Arc::new(koushi_sdk::MatrixClientSession::from_client_for_testing(
+        client,
+        SessionInfo {
+            homeserver: server.uri(),
+            user_id: "@viewer:example.invalid".to_owned(),
+            device_id: "VIEWER".to_owned(),
+            authentication_method: SessionAuthenticationMethod::Password,
+        },
+    ));
+
+    let mut state = AppState {
+        session: SessionState::Ready(SessionInfo {
+            homeserver: server.uri(),
+            user_id: "@viewer:example.invalid".to_owned(),
+            device_id: "VIEWER".to_owned(),
+            authentication_method: SessionAuthenticationMethod::Password,
+        }),
+        ..AppState::default()
+    };
+    state
+        .profile
+        .local_aliases
+        .insert(alice.to_string(), "Alice Alias".to_owned());
+    state.profile.users.insert(
+        bob.to_string(),
+        UserProfile {
+            user_id: bob.to_string(),
+            display_name: Some("Bob Global".to_owned()),
+            display_label: "Bob Global".to_owned(),
+            original_display_label: "Bob Global".to_owned(),
+            mention_search_terms: Vec::new(),
+            avatar: None,
+        },
+    );
+    state
+        .profile
+        .room_users
+        .entry(room_id.to_string())
+        .or_default()
+        .insert(
+            bob.to_string(),
+            UserProfile {
+                user_id: bob.to_string(),
+                display_name: Some("Bob in Room".to_owned()),
+                display_label: "Bob in Room".to_owned(),
+                original_display_label: "Bob in Room".to_owned(),
+                mention_search_terms: Vec::new(),
+                avatar: None,
+            },
+        );
+    let (_snapshot_tx, snapshot_rx) = watch::channel(VersionedAppStateSnapshot {
+        generation: 1,
+        state,
+    });
+
+    let (action_tx, mut action_rx) = mpsc::channel(16);
+    let (event_tx, mut event_rx) = broadcast::channel(16);
+    let actor = super::ThreadsListActor::spawn(session, action_tx, event_tx, snapshot_rx);
+
+    let request_id = RequestId {
+        connection_id: RuntimeConnectionId(1),
+        sequence: 1,
+    };
+    assert!(
+        actor
+            .open(
+                request_id,
+                ThreadsListScope::Room {
+                    room_id: room_id.to_string(),
+                },
+                vec![room_id.to_string()],
+            )
+            .await
+    );
+
+    let actions = crate::executor::timeout(Duration::from_secs(10), action_rx.recv())
+        .await
+        .expect("timed out waiting for ThreadsListOpened action")
+        .expect("action channel closed");
+    let action_items = match actions.as_slice() {
+        [AppAction::ThreadsListOpened { items, .. }] => items,
+        other => panic!("expected ThreadsListOpened action, got {other:?}"),
+    };
+    assert_eq!(action_items.len(), 1);
+    assert_eq!(
+        action_items[0].root_sender_label.as_deref(),
+        Some("Alice Alias")
+    );
+    assert_eq!(
+        action_items[0].latest_sender_label.as_deref(),
+        Some("Bob in Room")
+    );
+
+    let event = crate::executor::timeout(Duration::from_secs(10), event_rx.recv())
+        .await
+        .expect("timed out waiting for ThreadsListEvent::Opened")
+        .expect("event channel closed");
+    let event_items = match event {
+        CoreEvent::ThreadsList(ThreadsListEvent::Opened { items, .. }) => items,
+        other => panic!("expected ThreadsListEvent::Opened, got {other:?}"),
+    };
+    assert_eq!(event_items.len(), 1);
+    assert_eq!(
+        event_items[0].root_sender_label.as_deref(),
+        Some("Alice Alias")
+    );
+    assert_eq!(
+        event_items[0].latest_sender_label.as_deref(),
+        Some("Bob in Room")
+    );
+
+    assert!(actor.shutdown().await);
 }

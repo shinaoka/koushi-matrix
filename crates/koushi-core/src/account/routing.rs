@@ -109,6 +109,9 @@ fn encrypted_user_content_target(
         }
         | TimelineCommand::UploadAndSendMedia {
             request_id, key, ..
+        }
+        | TimelineCommand::SendSticker {
+            request_id, key, ..
         } => Some(EncryptedUserContentTarget {
             request_id: *request_id,
             room_id: key.room_id(),
@@ -184,11 +187,13 @@ impl AccountActor {
         &mut self,
         command: TimelineCommand,
         formatting_options: koushi_state::ComposerFormattingOptions,
+        catalog_locale: koushi_state::CatalogLocale,
     ) {
         self.route_timeline_command_with_permit_and_formatting_options(
             command,
             None,
             Some(formatting_options),
+            catalog_locale,
         )
         .await;
     }
@@ -198,11 +203,13 @@ impl AccountActor {
         command: TimelineCommand,
         composer_permit: ForwardedComposerDraftPermit,
         formatting_options: koushi_state::ComposerFormattingOptions,
+        catalog_locale: koushi_state::CatalogLocale,
     ) {
         self.route_timeline_command_with_permit_and_formatting_options(
             command,
             Some(composer_permit),
             Some(formatting_options),
+            catalog_locale,
         )
         .await;
     }
@@ -216,6 +223,7 @@ impl AccountActor {
             command,
             composer_permit,
             None,
+            koushi_state::CatalogLocale::En,
         )
         .await;
     }
@@ -225,6 +233,7 @@ impl AccountActor {
         command: TimelineCommand,
         composer_permit: Option<ForwardedComposerDraftPermit>,
         formatting_options: Option<koushi_state::ComposerFormattingOptions>,
+        catalog_locale: koushi_state::CatalogLocale,
     ) {
         if !composer_timeline_command_targets_active_session(self.session_key_id.as_ref(), &command)
             && let Some((request_id, _)) = timeline_composer_account_fence(&command)
@@ -276,11 +285,13 @@ impl AccountActor {
             unencrypted_global_enabled,
             encrypted_global_enabled,
             room_overrides,
+            gif_picker,
         } = &command
         {
             self.link_preview_policy.unencrypted_global_enabled = *unencrypted_global_enabled;
             self.link_preview_policy.encrypted_global_enabled = *encrypted_global_enabled;
             self.link_preview_policy.room_overrides = room_overrides.clone();
+            self.link_preview_policy.gif_picker = *gif_picker;
         }
         let message = match (composer_permit, formatting_options) {
             (Some(composer_permit), Some(formatting_options)) => {
@@ -288,6 +299,7 @@ impl AccountActor {
                     command,
                     composer_permit,
                     formatting_options,
+                    catalog_locale,
                 }
             }
             (Some(composer_permit), None) => TimelineMessage::LeasedCommand {
@@ -297,6 +309,7 @@ impl AccountActor {
             (None, Some(formatting_options)) => TimelineMessage::CommandWithComposerFormatting {
                 command,
                 formatting_options,
+                catalog_locale,
             },
             (None, None) => TimelineMessage::Command(command),
         };
@@ -393,6 +406,7 @@ impl AccountActor {
                         session,
                         self.action_tx.clone(),
                         self.event_tx.clone(),
+                        self.snapshot_rx.clone(),
                     ));
                 }
                 if let Some(handle) = &self.threads_list_actor {

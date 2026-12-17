@@ -27,8 +27,7 @@ export interface ScrollAnchor {
 type ScrollAnchorCaptureOptions = {
   /**
    * Lets a caller exclude a row whose presentation position is itself being
-   * changed. This is essential for the latest-reply projection: restoring a
-   * moved root would preserve the wrong visual intent.
+   * changed by a projection transaction.
    */
   isEligible?: (row: TimelineDisplayRow) => boolean;
 };
@@ -87,37 +86,6 @@ export function captureAnchor(
     };
   }
   return fallback;
-}
-
-/**
- * A root shown at a reply's activity position is not a stable free-scroll
- * anchor: the next reply/redaction can relocate it again. Prefer a normal
- * material row and leave the anchor empty when no such row is mounted.
- */
-export function captureFreeScrollAnchor(
-  container: HTMLElement,
-  view: TimelineViewportModel
-): ScrollAnchor | null {
-  return captureAnchor(container, view, {
-    isEligible: (row) =>
-      row.content_event_id === null ||
-      row.activity_event_id === null ||
-      row.content_event_id === row.activity_event_id
-  });
-}
-
-/**
- * #1604: a pure prepend inserts rows above the viewport and moves no mounted
- * row, so any intersecting row can compensate it. The free-scroll exclusion
- * above guards long-lived memory against a later reply relocating a thread
- * root; it must not leave a prepend transaction without an anchor when every
- * visible row is such a root. Use this only for a prepend's own compensation.
- */
-export function capturePrependAnchor(
-  container: HTMLElement,
-  view: TimelineViewportModel
-): ScrollAnchor | null {
-  return captureFreeScrollAnchor(container, view) ?? captureAnchor(container, view);
 }
 
 /** Measure the anchor's local delta; only the viewport transaction may apply it. */

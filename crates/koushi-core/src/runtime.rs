@@ -12,6 +12,7 @@ mod avatar_diagnostics;
 mod composer;
 mod connection;
 mod deferred_dispatch;
+mod gif_picker;
 mod navigation;
 mod notification_delivery;
 mod profile_display_diagnostics;
@@ -41,7 +42,7 @@ use navigation::{
     command_supersedes_event_navigation, effects_open_focused_timeline,
     navigation_replacement_room_for_cleanup, unsubscribe_replaced_timeline_key,
 };
-use scheduled_send::scheduled_send_id;
+use scheduled_send::{scheduled_send_id, scheduled_send_session_key};
 
 pub use crate::view_scope_lifecycle::ScopeError;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -350,6 +351,10 @@ enum CoreCommandEnvelope {
     },
     #[cfg(any(test, feature = "test-hooks"))]
     Qa(CoreQaCommand),
+    /// Test hook: drain already-queued actor action batches through the reducer
+    /// and publish the resulting snapshot before acknowledging.
+    #[cfg(any(test, feature = "test-hooks"))]
+    FlushActorActionsForTesting(oneshot::Sender<()>),
     /// Export-time retention sample (#1344). Answered with the account's
     /// owner-side counters or `None`; the caller bounds the wait.
     RetentionDiagnostics(oneshot::Sender<Option<crate::search::AccountRetentionDiagnostics>>),
@@ -440,7 +445,9 @@ impl CoreCommandEnvelope {
             Self::ResolveReceiptWindow { .. } => {
                 panic!("expected public command envelope")
             }
-            Self::Qa(_) => panic!("expected public command envelope"),
+            Self::Qa(_) | Self::FlushActorActionsForTesting(_) => {
+                panic!("expected public command envelope")
+            }
         }
     }
 }
@@ -931,6 +938,7 @@ impl CoreRuntime {
                 sliding_sync_diagnostics.clone(),
                 Arc::clone(&native_artifacts),
                 account_work.clone(),
+                snapshot_rx.clone(),
             );
 
         let focused_projection_rx = account_actor
@@ -943,6 +951,7 @@ impl CoreRuntime {
         let view_scopes = crate::view_scope_lifecycle::ViewScopeRegistry::default();
         let (notification_delivery_outcome_tx, notification_delivery_outcome_rx) =
             mpsc::channel(notification_delivery::MAX_INFLIGHT_NOTIFICATION_DELIVERY_SENDS);
+        let (gif_picker_outcome_tx, gif_picker_outcome_rx) = mpsc::unbounded_channel();
         // Each lane arms its dwell from its own destination's timing on its first observation,
         // so the channel itself starts empty, with a fresh idempotency nonce for this run.
         let notification_delivery =
@@ -1007,6 +1016,9 @@ impl CoreRuntime {
             notification_delivery_sends: Vec::new(),
             notification_delivery_outcome_tx,
             notification_delivery_outcome_rx,
+            gif_picker_tasks: Vec::new(),
+            gif_picker_outcome_tx,
+            gif_picker_outcome_rx,
         };
         let view_lifetime = crate::view_scope_lifecycle::ViewRuntimeLifetime(view_scopes.clone());
         let (actor_completion_tx, actor_completion_rx) = watch::channel(None);
@@ -1189,15 +1201,33 @@ impl CoreRuntime {
 
     /// Test hook: project a Secure Backup gate verdict without a server
     /// inspection, through the AccountActor path that applies send admission and
-    /// publishes the gate. Not part of the public production API.
+    /// publishes the gate. Waits until AccountActor has applied send admission
+    /// and AppActor has reduced and published the resulting snapshot. Not part
+    /// of the public production API.
     #[cfg(any(test, feature = "test-hooks"))]
     pub async fn project_secure_backup_gate_for_testing(
         &self,
         gate: koushi_state::SecureBackupGateState,
     ) -> bool {
-        self.account_actor_test_handle
-            .send(AccountMessage::ProjectSecureBackupGateForTesting { gate })
+        if !self
+            .account_actor_test_handle
+            .project_secure_backup_gate_for_testing(gate)
             .await
+        {
+            return false;
+        }
+        let (acknowledged, completed) = oneshot::channel();
+        if self
+            .command_tx
+            .send(CoreCommandEnvelope::FlushActorActionsForTesting(
+                acknowledged,
+            ))
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        completed.await.is_ok()
     }
 
     /// Test hook: install an SDK session (for example one bound to a mock
@@ -1570,6 +1600,10 @@ struct AppActor {
         mpsc::Sender<notification_delivery::NotificationDeliverySendResult>,
     notification_delivery_outcome_rx:
         mpsc::Receiver<notification_delivery::NotificationDeliverySendResult>,
+    /// #2202: retained async tasks for GIF provider queries and remote GIF fetches.
+    gif_picker_tasks: Vec<AbortOnDrop<()>>,
+    gif_picker_outcome_tx: mpsc::UnboundedSender<gif_picker::GifPickerAsyncOutcome>,
+    gif_picker_outcome_rx: mpsc::UnboundedReceiver<gif_picker::GifPickerAsyncOutcome>,
 }
 
 #[derive(Clone, Copy)]
@@ -1728,6 +1762,48 @@ type PostProjectionWork = (
 );
 
 impl AppActor {
+    /// #2535: refuse a cancel or reschedule that would act on a `Local`
+    /// scheduled send whose dispatch is already in flight, reporting
+    /// `InvalidSendState` for the command's own request. Returns `true` when
+    /// the caller must stop.
+    ///
+    /// `ScheduledSendDispatchStarted` sets the flag before the captured
+    /// document leaves this actor, so while it is set the item belongs to that
+    /// dispatch. Removing the row would report a cancel while the send still
+    /// delivers the message; replacing it would let the stale completion remove
+    /// or retime the replacement under the shared `scheduled_id`; and a
+    /// reschedule clears the flag, so a new time already in the past would
+    /// re-arm a second local dispatch for the same item.
+    ///
+    /// Only `Local` items have this state. A `Server` item in flight is a
+    /// delivery check, and the server check, delivery and cancellation results
+    /// act only on the `delay_id` that is still the item's current handle
+    /// (#1973, #2488).
+    fn refuse_local_scheduled_send_in_flight(
+        &self,
+        request_id: RequestId,
+        scheduled_id: &str,
+    ) -> bool {
+        let in_flight = self
+            .state
+            .scheduled_sends
+            .items
+            .get(scheduled_id)
+            .is_some_and(|item| {
+                item.is_dispatching && matches!(item.handle, ScheduledSendHandle::Local)
+            });
+        if !in_flight {
+            return false;
+        }
+        self.emit(CoreEvent::OperationFailed {
+            request_id,
+            failure: CoreFailure::TimelineOperationFailed {
+                kind: TimelineFailureKind::InvalidSendState,
+            },
+        });
+        true
+    }
+
     /// Issue #450: the TimelineKey of the composer target a slash-command
     /// rejection should be keyed to (canonical user id account key).
     fn composer_target_notice_key(
@@ -1754,7 +1830,13 @@ impl AppActor {
     }
 
     async fn run(mut self) -> Result<(), CoreShutdownError> {
+        if self.state.settings.values.gif_picker.enabled {
+            self.spawn_gif_provider_key_hydration();
+        }
         loop {
+            // #1634: release (or move) the live-room gap-repair hold once the
+            // event navigation that owned it settled during the last turn.
+            self.sync_gap_repair_hold();
             // #1427: the attention projection this iteration sees is the one the previous one
             // published, so the delivery channel observes the same rooms the badge and the unread
             // marks already show. It publishes its own projection when it moves, which is once per
@@ -1819,8 +1901,15 @@ impl AppActor {
                         }
                     }
                 }
+                Some(gif_outcome) = self.gif_picker_outcome_rx.recv() => {
+                    let before_state = self.snapshot_tx.borrow().state.clone();
+                    if Box::pin(self.handle_gif_picker_async_outcome(gif_outcome)).await {
+                        self.publish_state_change(&before_state);
+                    }
+                }
                 settings_changed = receive_app_settings_update(&mut self.settings_updates) => {
                     if let Some(values) = settings_changed {
+                        let prev_gif_picker = self.state.settings.values.gif_picker;
                         self.account_actor
                             .set_search_crawler_speed(values.search_crawler_speed);
                         let before_state = self.state.clone();
@@ -1828,6 +1917,12 @@ impl AppActor {
                             .reduce_app_action(AppAction::AppSettingsSynchronized { values })
                             .await;
                         self.handle_ui_event_effects(&effects).await;
+                        if self.state.settings.values.gif_picker != prev_gif_picker {
+                            self.dispatch_settings_policy();
+                            if self.state.settings.values.gif_picker.enabled {
+                                self.spawn_gif_provider_key_hydration();
+                            }
+                        }
                         if self.state != before_state {
                             self.publish_state_change(&before_state);
                         }
@@ -2062,6 +2157,9 @@ impl AppActor {
                         redacted_event_ids.clone(),
                         hidden_event_ids.clone(),
                     );
+                }
+                AppAction::CanonicalActivityWindowReleased { room_id } => {
+                    self.activity_projection.release_canonical_window(room_id);
                 }
                 AppAction::ActivityResolutionRowsObserved { rows, .. } => {
                     self.activity_projection
@@ -2858,8 +2956,35 @@ impl AppActor {
                 let _ = response.send(result);
                 staged
             }
+            #[cfg(any(test, feature = "test-hooks"))]
+            CoreCommandEnvelope::FlushActorActionsForTesting(acknowledged) => {
+                Box::pin(self.handle_flush_actor_actions_for_testing(acknowledged)).await
+            }
             envelope => Box::pin(self.handle_public_command(envelope)).await,
         }
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    async fn handle_flush_actor_actions_for_testing(
+        &mut self,
+        acknowledged: oneshot::Sender<()>,
+    ) -> bool {
+        {
+            let published_state = self.snapshot_tx.borrow().state.clone();
+            if self.state != published_state {
+                self.publish_state_change(&published_state);
+            }
+        }
+        while let Ok(actions) = self.action_rx.try_recv() {
+            let composer_draft_test_completions =
+                Box::pin(self.apply_pending_composer_draft_test_mutations()).await;
+            Box::pin(self.commit_action_batch(actions, ActionBatchOrigin::Actor)).await;
+            for completion in composer_draft_test_completions {
+                let _ = completion.send(self.state.clone());
+            }
+        }
+        let _ = acknowledged.send(());
+        false
     }
 
     /// #1644: stage an MCP assistant draft. Every guard runs before the
@@ -3399,6 +3524,10 @@ impl AppActor {
             CoreCommandEnvelope::ResolveReceiptWindow { .. } => {
                 unreachable!("internal command routed to public handler")
             }
+            #[cfg(any(test, feature = "test-hooks"))]
+            CoreCommandEnvelope::FlushActorActionsForTesting(_) => {
+                unreachable!("internal command routed to public handler")
+            }
         };
         if let Some(admission) = admission {
             self.pending_command_admissions.push(admission);
@@ -3556,6 +3685,20 @@ impl AppActor {
                     return projected_state_changed;
                 }
                 self.handle_ui_event_effects(&effects).await;
+                if matches!(&account_command, AccountCommand::SavedMessages { .. })
+                    && let koushi_state::SavedMessagesOperationState::Failed {
+                        request_id,
+                        failure_kind,
+                        ..
+                    } = self.state.saved_messages.operation
+                    && request_id == command_request_id.sequence
+                {
+                    self.emit(CoreEvent::OperationFailed {
+                        request_id: command_request_id,
+                        failure: CoreFailure::SavedMessagesOperationFailed { kind: failure_kind },
+                    });
+                    return projected_state_changed;
+                }
                 let requires_projection_acceptance = matches!(
                     &account_command,
                     AccountCommand::BootstrapSecureBackup { .. }
@@ -3567,6 +3710,10 @@ impl AppActor {
                         | AccountCommand::StartDeviceCleanup { .. }
                         | AccountCommand::SubmitDeviceCleanupUia { .. }
                         | AccountCommand::EraseDeviceCleanupLocalDataAnyway { .. }
+                        | AccountCommand::ChangePassword { .. }
+                        | AccountCommand::DeactivateAccount { .. }
+                        | AccountCommand::SignOutOtherSessions { .. }
+                        | AccountCommand::SubmitAccountManagementUia { .. }
                         | AccountCommand::SubmitRecovery { .. }
                         | AccountCommand::StartSessionBootstrap { .. }
                         | AccountCommand::StartOwnUserSas { .. }
@@ -3586,6 +3733,9 @@ impl AppActor {
                             .or_else(|| history_export_projection_failure(&account_command))
                             .or_else(|| {
                                 contact_security_projection_failure(&self.state, &account_command)
+                            })
+                            .or_else(|| {
+                                account_management_projection_failure(&self.state, &account_command)
                             })
                             .unwrap_or(CoreFailure::SessionRequired);
                     self.emit(CoreEvent::OperationFailed {
@@ -3938,7 +4088,7 @@ impl AppActor {
                             expected_account,
                             room_id,
                             thread_root_event_id,
-                            body,
+                            document,
                             send_at_ms,
                             draft_revision,
                         } => {
@@ -3972,6 +4122,7 @@ impl AppActor {
                                     });
                                     return false;
                                 }
+                                let body = document.plain_body();
                                 // Issue #450: validate slash semantics BEFORE either
                                 // scheduled-send acceptance path clears the draft — a
                                 // recognized-but-unavailable command (/join, /invite) is
@@ -4022,7 +4173,7 @@ impl AppActor {
                                                 scheduled_id,
                                                 room_id,
                                                 thread_root_event_id,
-                                                body,
+                                                document,
                                                 send_at_ms,
                                                 draft_revision,
                                                 composer_permit: forwarded_permit,
@@ -4062,6 +4213,7 @@ impl AppActor {
                                     room_id,
                                     thread_root_event_id,
                                     body,
+                                    document: Some(document),
                                     send_at_ms,
                                     handle: ScheduledSendHandle::Local,
                                     is_dispatching: false,
@@ -4083,6 +4235,12 @@ impl AppActor {
                             scheduled_id,
                         } => {
                             Box::pin(async move {
+                                if self.refuse_local_scheduled_send_in_flight(
+                                    request_id,
+                                    &scheduled_id,
+                                ) {
+                                    return false;
+                                }
                                 if let Some(ScheduledSendHandle::Server { delay_id }) = self
                                     .state
                                     .scheduled_sends
@@ -4090,9 +4248,19 @@ impl AppActor {
                                     .get(&scheduled_id)
                                     .map(|item| item.handle.clone())
                                 {
+                                    let Some(origin_session_key) =
+                                        scheduled_send_session_key(&self.state)
+                                    else {
+                                        self.emit(CoreEvent::OperationFailed {
+                                            request_id,
+                                            failure: CoreFailure::SessionRequired,
+                                        });
+                                        return false;
+                                    };
                                     if !Box::pin(self.account_actor.send(
                                         AccountMessage::CancelServerDelayedSend {
                                             request_id,
+                                            origin_session_key,
                                             scheduled_id,
                                             delay_id,
                                         },
@@ -4109,7 +4277,10 @@ impl AppActor {
                                     return false;
                                 }
                                 let effects = Box::pin(self.reduce_app_action(
-                                    AppAction::ScheduledSendCancelled { scheduled_id },
+                                    AppAction::ScheduledSendCancelled {
+                                        scheduled_id,
+                                        delay_id: None,
+                                    },
                                 ))
                                 .await;
                                 Box::pin(self.handle_app_effects(request_id, effects)).await;
@@ -4120,10 +4291,21 @@ impl AppActor {
                         AppCommand::RescheduleScheduledSend {
                             request_id,
                             scheduled_id,
-                            body,
+                            document,
                             send_at_ms,
                         } => {
                             Box::pin(async move {
+                                // #2535: the fence comes before content validation.
+                                // An item whose dispatch is in flight is not editable
+                                // at all, so the answer is the in-flight send, not a
+                                // property of the replacement body.
+                                if self.refuse_local_scheduled_send_in_flight(
+                                    request_id,
+                                    &scheduled_id,
+                                ) {
+                                    return false;
+                                }
+                                let body = document.plain_body();
                                 // Issue #450: rescheduling must apply the same slash
                                 // validation as the initial schedule — otherwise a
                                 // recognized-but-unavailable command (/join, /invite)
@@ -4172,16 +4354,28 @@ impl AppActor {
                             }
                                 if let Some(item) =
                                     self.state.scheduled_sends.items.get(&scheduled_id).cloned()
-                                    && let ScheduledSendHandle::Server { delay_id } = item.handle
+                                    && let ScheduledSendHandle::Server { ref delay_id } =
+                                        item.handle
                                 {
+                                    let Some(origin_session_key) =
+                                        scheduled_send_session_key(&self.state)
+                                    else {
+                                        self.emit(CoreEvent::OperationFailed {
+                                            request_id,
+                                            failure: CoreFailure::SessionRequired,
+                                        });
+                                        return false;
+                                    };
+                                    let delay_id = delay_id.clone();
                                     if !Box::pin(
                                         self.account_actor.send(
                                             AccountMessage::RescheduleServerDelayedSend {
                                                 request_id,
+                                                origin_session_key,
                                                 scheduled_id,
                                                 room_id: item.room_id,
                                                 thread_root_event_id: item.thread_root_event_id,
-                                                body,
+                                                document,
                                                 delay_id,
                                                 send_at_ms,
                                                 // #1348: the replacement content also
@@ -4210,6 +4404,7 @@ impl AppActor {
                                     AppAction::ScheduledSendRescheduled {
                                         scheduled_id,
                                         body,
+                                        document: Some(document),
                                         send_at_ms,
                                         handle: ScheduledSendHandle::Local,
                                     },
@@ -4655,6 +4850,7 @@ impl AppActor {
                                     });
                                     return false;
                                 }
+                                let prev_gif_picker = self.state.settings.values.gif_picker;
                                 let effects = Box::pin(self.reduce_app_action(
                                     AppAction::SettingsUpdateRequested {
                                         request_id: request_id.sequence,
@@ -4663,6 +4859,12 @@ impl AppActor {
                                 ))
                                 .await;
                                 Box::pin(self.handle_app_effects(request_id, effects)).await;
+                                if self.state.settings.values.gif_picker != prev_gif_picker {
+                                    self.dispatch_settings_policy();
+                                    if self.state.settings.values.gif_picker.enabled {
+                                        self.spawn_gif_provider_key_hydration();
+                                    }
+                                }
                                 true
                             })
                             .await
@@ -4748,6 +4950,43 @@ impl AppActor {
                                 false
                             })
                             .await
+                        }
+                        AppCommand::SetGifProviderApiKey {
+                            request_id,
+                            provider,
+                            api_key,
+                        } => {
+                            Box::pin(
+                                self.handle_set_gif_provider_api_key(request_id, provider, api_key),
+                            )
+                            .await
+                        }
+                        AppCommand::ClearGifProviderApiKey {
+                            request_id,
+                            provider,
+                        } => {
+                            Box::pin(self.handle_clear_gif_provider_api_key(request_id, provider))
+                                .await
+                        }
+                        AppCommand::QueryGifPicker {
+                            request_id,
+                            kind,
+                            query,
+                            offset,
+                            limit,
+                        } => {
+                            Box::pin(
+                                self.handle_query_gif_picker(
+                                    request_id, kind, query, offset, limit,
+                                ),
+                            )
+                            .await
+                        }
+                        AppCommand::FetchRemoteGifMedia { request_id, url } => {
+                            Box::pin(self.handle_fetch_remote_gif_media(request_id, url)).await
+                        }
+                        AppCommand::ResetGifPickerSearch { .. } => {
+                            Box::pin(self.handle_reset_gif_picker_search()).await
                         }
                         AppCommand::ImportLegacySettings {
                             request_id,
@@ -5749,6 +5988,8 @@ impl AppActor {
                     return false;
                 }
                 let formatting_options = self.state.settings.values.composer.formatting_options();
+                let catalog_locale =
+                    koushi_state::resolve_catalog_locale(&self.state.settings.values.locale);
                 // Route to AccountActor (which forwards to TimelineManagerActor).
                 let message = if let Some(permit) = composer_permit.take() {
                     let request_id = timeline_composer_account_fence(&timeline_command)
@@ -5762,11 +6003,13 @@ impl AppActor {
                         composer_permit: self
                             .forward_composer_draft_permit(request_id, identity, permit),
                         formatting_options,
+                        catalog_locale,
                     }
                 } else {
                     crate::account::AccountMessage::TimelineCommandWithComposerFormatting {
                         command: timeline_command,
                         formatting_options,
+                        catalog_locale,
                     }
                 };
                 let _ = self.account_actor.send(message).await;
@@ -6455,6 +6698,9 @@ impl AppActor {
                         });
                         continue;
                     };
+                    // #1634: an event navigation's own room selection is
+                    // admitted already held.
+                    self.sync_gap_repair_hold();
                     let _ = self.account_actor.admit_navigation_projection(
                         crate::timeline::NavigationProjectionIntent {
                             generation: navigation_projection_generation
@@ -6647,6 +6893,15 @@ impl AppActor {
         }
         if *ui_event == UiEvent::LinkPreviewSettingsChanged {
             self.broadcast_link_preview_policy().await;
+        }
+        if *ui_event == UiEvent::ImagePacksChanged {
+            let _ = Box::pin(
+                self.account_actor
+                    .send(AccountMessage::SyncImagePacks(Arc::new(
+                        self.state.image_packs.clone(),
+                    ))),
+            )
+            .await;
         }
     }
 
@@ -6975,6 +7230,28 @@ fn contact_security_projection_failure(
     .then_some(CoreFailure::VerificationInProgress)
 }
 
+/// Account-management and UIA continuation commands refused by the reducer in
+/// a ready session: another operation is active, or the UIA flow does not
+/// match the pending continuation (#2480). Without a ready session the
+/// refusal stays `SessionRequired`.
+fn account_management_projection_failure(
+    state: &AppState,
+    command: &AccountCommand,
+) -> Option<CoreFailure> {
+    if !matches!(
+        command,
+        AccountCommand::ChangePassword { .. }
+            | AccountCommand::DeactivateAccount { .. }
+            | AccountCommand::SignOutOtherSessions { .. }
+            | AccountCommand::SubmitAccountManagementUia { .. }
+    ) {
+        return None;
+    }
+    matches!(state.session, SessionState::Ready(_)).then_some(CoreFailure::AccountOperationFailed {
+        kind: koushi_state::AuthFailureKind::Unsupported,
+    })
+}
+
 fn secure_backup_setup_projection_failure(
     state: &AppState,
     command: &AccountCommand,
@@ -7282,6 +7559,12 @@ fn account_command_projected_action(command: &AccountCommand) -> Option<AppActio
                 operation: AccountManagementOperation::DeactivateAccount,
             })
         }
+        AccountCommand::SignOutOtherSessions { request_id, .. } => {
+            Some(AppAction::AccountManagementRequested {
+                request_id: request_id.sequence,
+                operation: AccountManagementOperation::SignOutOtherSessions,
+            })
+        }
         AccountCommand::SubmitAccountManagementUia {
             request_id: _,
             flow_id,
@@ -7294,6 +7577,14 @@ fn account_command_projected_action(command: &AccountCommand) -> Option<AppActio
             request_id,
             request,
         } => Some(account_notifications_action(request_id.sequence, request)),
+        AccountCommand::SavedMessages {
+            request_id,
+            request,
+        } => Some(saved_messages_action(request_id.sequence, request)),
+        AccountCommand::ImagePacks {
+            request_id,
+            request,
+        } => image_packs_action(request_id.sequence, request),
         AccountCommand::ContactSecurity {
             request_id,
             request,
@@ -7469,5 +7760,69 @@ fn account_notifications_action(
     AppAction::AccountNotificationsOperationRequested {
         request_id,
         operation,
+    }
+}
+
+fn saved_messages_action(
+    request_id: u64,
+    request: &koushi_protocol::command::SavedMessagesRequest,
+) -> AppAction {
+    use koushi_protocol::command::SavedMessagesRequest as Request;
+    match request {
+        Request::List => AppAction::SavedMessagesLoadRequested { request_id },
+        Request::Save { room_id, event_id } => AppAction::SavedMessageSaveRequested {
+            request_id,
+            room_id: room_id.clone(),
+            event_id: event_id.clone(),
+        },
+        Request::Unsave { room_id, event_id } => AppAction::SavedMessageUnsaveRequested {
+            request_id,
+            room_id: room_id.clone(),
+            event_id: event_id.clone(),
+        },
+    }
+}
+
+fn image_packs_action(
+    request_id: u64,
+    request: &koushi_protocol::command::ImagePacksRequest,
+) -> Option<AppAction> {
+    use koushi_protocol::command::ImagePacksRequest as Request;
+    use koushi_state::ImagePacksOperation;
+    match request {
+        Request::List { .. } => Some(AppAction::ImagePacksLoadRequested { request_id }),
+        Request::LoadRoomPacks { .. } => None,
+        Request::CreatePack { .. } => Some(AppAction::ImagePackMutationRequested {
+            request_id,
+            operation: ImagePacksOperation::CreatePack,
+        }),
+        Request::DeletePack { .. } => Some(AppAction::ImagePackMutationRequested {
+            request_id,
+            operation: ImagePacksOperation::DeletePack,
+        }),
+        Request::AddImage { .. } => Some(AppAction::ImagePackMutationRequested {
+            request_id,
+            operation: ImagePacksOperation::AddImage,
+        }),
+        Request::RemoveImage { .. } => Some(AppAction::ImagePackMutationRequested {
+            request_id,
+            operation: ImagePacksOperation::RemoveImage,
+        }),
+        Request::SetShortcode { .. } => Some(AppAction::ImagePackMutationRequested {
+            request_id,
+            operation: ImagePacksOperation::SetShortcode,
+        }),
+        Request::ImportPack { .. } => Some(AppAction::ImagePackMutationRequested {
+            request_id,
+            operation: ImagePacksOperation::ImportPack,
+        }),
+        Request::ExportPack { .. } => Some(AppAction::ImagePackMutationRequested {
+            request_id,
+            operation: ImagePacksOperation::ExportPack,
+        }),
+        Request::DownloadThumbnail { mxc_uri } => Some(AppAction::ImagePackThumbnailRequested {
+            request_id,
+            mxc_uri: mxc_uri.clone(),
+        }),
     }
 }

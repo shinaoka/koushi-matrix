@@ -5,7 +5,11 @@ use wiremock::{
     matchers::{method, path},
 };
 
-use super::{MatrixClientSession, resolve_active_session_account_management_url};
+use super::{
+    AccountManagementDestination, MatrixClientSession,
+    resolve_active_session_account_management_destination,
+    resolve_active_session_account_management_url,
+};
 use koushi_state::{SessionAuthenticationMethod, SessionInfo};
 
 async fn password_session(server: &MatrixMockServer) -> MatrixClientSession {
@@ -286,4 +290,178 @@ async fn oauth_session_uses_public_server_metadata_devices_list_action() {
         destination.contains("org.matrix.sessions_list"),
         "{destination}"
     );
+}
+
+#[tokio::test]
+async fn native_sign_out_destination_is_absent_only_when_the_server_names_no_service() {
+    for response in [
+        ResponseTemplate::new(404),
+        ResponseTemplate::new(200).set_body_json(json!({
+            "m.homeserver": { "base_url": "https://matrix.example.test" }
+        })),
+    ] {
+        let server = MatrixMockServer::new().await;
+        // A homeserver without OAuth answers the metadata request with the
+        // spec's unrecognized-endpoint error, as Tuwunel does.
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex(r"/auth_metadata$"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+                "errcode": "M_UNRECOGNIZED",
+                "error": "Unrecognized request"
+            })))
+            .mount(server.server())
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/.well-known/matrix/client"))
+            .respond_with(response)
+            .expect(1)
+            .mount(server.server())
+            .await;
+
+        assert_eq!(
+            resolve_active_session_account_management_destination(&password_session(&server).await)
+                .await,
+            AccountManagementDestination::Absent
+        );
+    }
+}
+
+#[tokio::test]
+async fn native_sign_out_destination_stays_unresolved_on_failure_or_unusable_service() {
+    for response in [
+        ResponseTemplate::new(500),
+        ResponseTemplate::new(200).set_body_string("not-json"),
+        ResponseTemplate::new(200).set_body_json(json!({ "m.authentication": {} })),
+        ResponseTemplate::new(200).set_body_json(json!({
+            "org.matrix.msc2965.authentication": { "account": "javascript:alert(1)" }
+        })),
+    ] {
+        let server = MatrixMockServer::new().await;
+        Mock::given(method("GET"))
+            .and(path("/.well-known/matrix/client"))
+            .respond_with(response)
+            .expect(1)
+            .mount(server.server())
+            .await;
+
+        assert_eq!(
+            resolve_active_session_account_management_destination(&password_session(&server).await)
+                .await,
+            AccountManagementDestination::Unresolved
+        );
+    }
+}
+
+#[tokio::test]
+async fn native_sign_out_destination_is_unresolved_when_oauth_metadata_exists() {
+    let server = MatrixMockServer::new().await;
+    // Metadata without an account-management URI still means an OAuth server
+    // owns the account, so the native fallback must not be offered.
+    Mock::given(method("GET"))
+        .and(wiremock::matchers::path_regex(r"/auth_metadata$"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(server.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/.well-known/matrix/client"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(server.server())
+        .await;
+
+    assert_eq!(
+        resolve_active_session_account_management_destination(&password_session(&server).await)
+            .await,
+        AccountManagementDestination::Unresolved
+    );
+}
+
+#[tokio::test]
+async fn other_sessions_sign_out_auth_routes_from_session_auth_capability() {
+    use koushi_state::OtherSessionsSignOutAuth;
+    use matrix_sdk::authentication::matrix::MatrixSession;
+    use matrix_sdk::ruma::{owned_device_id, owned_user_id};
+    use matrix_sdk::{SessionMeta, SessionTokens};
+
+    let server = MatrixMockServer::new().await;
+
+    // Unlogged client has no auth API -> None.
+    assert_eq!(
+        crate::other_sessions_sign_out_auth(&password_session(&server).await),
+        None
+    );
+
+    // Native Matrix client: routed by the session's authentication method.
+    for (authentication_method, expected) in [
+        (
+            SessionAuthenticationMethod::Password,
+            Some(OtherSessionsSignOutAuth::Password),
+        ),
+        (
+            SessionAuthenticationMethod::Unknown,
+            Some(OtherSessionsSignOutAuth::Password),
+        ),
+        (
+            SessionAuthenticationMethod::Sso,
+            Some(OtherSessionsSignOutAuth::NoPassword),
+        ),
+        (
+            SessionAuthenticationMethod::Token,
+            Some(OtherSessionsSignOutAuth::NoPassword),
+        ),
+        (SessionAuthenticationMethod::OAuth, None),
+    ] {
+        let client = server.client_builder().unlogged().build().await;
+        client
+            .matrix_auth()
+            .restore_session(
+                MatrixSession {
+                    meta: SessionMeta {
+                        user_id: owned_user_id!("@alice:example.test"),
+                        device_id: owned_device_id!("NATIVEDEVICE"),
+                    },
+                    tokens: SessionTokens {
+                        access_token: "synthetic-token".to_owned(), // secret-scan: allow
+                        refresh_token: None,
+                    },
+                },
+                matrix_sdk_base::store::RoomLoadSettings::default(),
+            )
+            .await
+            .expect("restore synthetic native session");
+        let session = MatrixClientSession::from_client_for_testing(
+            client,
+            SessionInfo {
+                homeserver: server.server().uri(),
+                user_id: "@alice:example.test".to_owned(),
+                device_id: "NATIVEDEVICE".to_owned(),
+                authentication_method,
+            },
+        );
+        assert_eq!(
+            crate::other_sessions_sign_out_auth(&session),
+            expected,
+            "unexpected sign-out auth capability for {authentication_method:?}"
+        );
+    }
+
+    // Delegated OAuth client -> None.
+    let client = server.client_builder().unlogged().build().await;
+    client
+        .oauth()
+        .restore_session(
+            oauth::mock_session(matrix_sdk::test_utils::client::mock_session_tokens()),
+            matrix_sdk_base::store::RoomLoadSettings::default(),
+        )
+        .await
+        .expect("restore synthetic OAuth session");
+    let oauth_session = MatrixClientSession::from_client_for_testing(
+        client,
+        SessionInfo {
+            homeserver: server.server().uri(),
+            user_id: "@alice:example.test".to_owned(),
+            device_id: "OAUTHDEVICE".to_owned(),
+            authentication_method: SessionAuthenticationMethod::OAuth,
+        },
+    );
+    assert_eq!(crate::other_sessions_sign_out_auth(&oauth_session), None);
 }

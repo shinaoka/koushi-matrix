@@ -63,6 +63,18 @@ status, and **App Settings → Search history** for the shared background-work
 speed or pause control. See [Search](search.md). Rebuilding the index does not
 recover missing keys.
 
+## A video or audio file will not play
+
+Audio and video play inline with the media support this computer provides. A
+file whose format no installed decoder handles shows a note that the format
+cannot be played here, and the card's download tile still saves the file so you
+can open it in another player.
+
+On Linux the media support comes from GStreamer plugins, and H.264 video from
+phones needs a decoder that is often not installed by default. Install the
+decoder for that codec, then restart Koushi: on Debian or Ubuntu,
+`gstreamer1.0-libav`; on Fedora, `gstreamer1-plugin-libav`.
+
 ## Message will not send
 
 If you have already completed session verification and secure backup setup,
@@ -217,7 +229,7 @@ repository and your version. If the issue persists, open a
 
 When the problem involves sign-in, startup, sync, encryption, or a crash,
 attach the diagnostics report as a file. Select **Open diagnostics** at the top
-right of the window, select **Save to file…**, and attach the saved
+right of the window. When collection finishes, select **Save to file…** and attach the saved
 `koushi-diagnostics.txt`. The report is too long to paste, and the dialog notes
 that it omits private data: no message text, room or member names, Matrix IDs,
 email addresses, or file paths.
@@ -232,8 +244,14 @@ For memory growth, save reports before and after the activity that increases
 memory. Each report samples event-queue retention and renderer DOM, image,
 canvas, Blob URL and timeline-store counts. Image and text byte estimates are
 reference sizes, not measured WebKit or GPU allocations; unavailable engine
-measurements are explicitly marked. Reports sample the current state and do
-not force garbage collection or clear caches.
+measurements are explicitly marked. On macOS, the report also includes
+cumulative WebKit memory-cache clear attempts, successes, and failures since app
+launch, together with the latest clear timestamp, outcome, and observed
+before-minus-after native-process memory changes (in bytes, which can be
+positive, zero, or negative because concurrent activity moves memory rather than
+measuring exact cache bytes freed; WebKit WebContent/GPU process footprint is
+labeled separately as unavailable). Reports sample the current state and do not
+force garbage collection or clear caches.
 
 Never include passwords, recovery keys, access tokens, private messages, or
 key export files. If you are unsure what a diagnostics file contains, open it

@@ -111,7 +111,7 @@ async fn spawn_room_with_own_message(
         .activate_after_quiescence(&key)
         .await
         .generation;
-    let actor = TimelineActor::spawn(
+    let actor = TimelineActor::spawn_unclaimed(
         key.clone(),
         timeline,
         session,
@@ -125,7 +125,6 @@ async fn spawn_room_with_own_message(
         LinkPreviewContext::default(),
         manager.account_work.clone(),
         manager.thread_root_projection_service.clone(),
-        manager.thread_root_order,
         false,
         true,
         manager.timeline_actor_generations.clone(),
@@ -135,6 +134,7 @@ async fn spawn_room_with_own_message(
         manager.terminal_ingress.clone(),
         manager.msg_tx.clone(),
         own_avatar_mxc_uri.map(str::to_owned),
+        Default::default(),
     )
     .await;
 

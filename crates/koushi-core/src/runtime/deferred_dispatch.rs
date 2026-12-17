@@ -165,7 +165,6 @@ fn crawler_dispatch_of_message(message: AccountMessage) -> CrawlerDispatch {
 enum SettingsPolicyMessage {
     ReadReceipts(bool),
     Display {
-        thread_root_order: koushi_state::TimelineThreadRootOrder,
         hide_redacted: bool,
         show_room_and_member_changes: bool,
     },
@@ -173,6 +172,7 @@ enum SettingsPolicyMessage {
         unencrypted: bool,
         encrypted: bool,
         overrides: std::collections::BTreeMap<String, bool>,
+        gif_picker: koushi_state::GifPickerSettings,
     },
 }
 
@@ -183,11 +183,9 @@ impl SettingsPolicyMessage {
                 AccountMessage::ReadStatePolicyChanged { send_read_receipts }
             }
             Self::Display {
-                thread_root_order,
                 hide_redacted,
                 show_room_and_member_changes,
             } => AccountMessage::DisplayPolicyChanged {
-                thread_root_order,
                 hide_redacted,
                 show_room_and_member_changes,
             },
@@ -195,11 +193,13 @@ impl SettingsPolicyMessage {
                 unencrypted,
                 encrypted,
                 overrides,
+                gif_picker,
             } => AccountMessage::TimelineCommand(
                 koushi_protocol::command::TimelineCommand::BroadcastLinkPreviewPolicy {
                     unencrypted_global_enabled: unencrypted,
                     encrypted_global_enabled: encrypted,
                     room_overrides: overrides,
+                    gif_picker,
                 },
             ),
         }
@@ -309,7 +309,6 @@ impl AppActor {
         let mut messages = std::collections::VecDeque::from([
             SettingsPolicyMessage::ReadReceipts(values.notifications.send_read_receipts),
             SettingsPolicyMessage::Display {
-                thread_root_order: values.timeline.thread_root_order,
                 hide_redacted: values.display.hide_redacted,
                 show_room_and_member_changes: values.display.show_room_and_member_changes,
             },
@@ -319,6 +318,7 @@ impl AppActor {
                 unencrypted: values.display.url_previews_enabled,
                 encrypted: values.display.encrypted_url_previews_enabled,
                 overrides: self.state.link_preview_settings.room_overrides.clone(),
+                gif_picker: values.gif_picker,
             });
         }
         self.deferred_account_dispatch.settings_policy = None;

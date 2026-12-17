@@ -250,6 +250,43 @@ mod unix {
     }
 
     #[test]
+    fn an_empty_query_reaches_the_app_and_exits_6_not_2() {
+        // The documented contract leaves the blank-query rule to Koushi, which
+        // trims the text and answers unsupported (exit 6). A schema minLength
+        // used to refuse the empty string before connecting (exit 2) while a
+        // whitespace-only query went through, so the empty string was the one
+        // case where the app never got to decide.
+        let (_dir, endpoint, server, ready) =
+            app(json!({"isError":true,"structuredContent":{"error":{"code":"unsupported"}}}));
+        let mut child = cli()
+            .args(["search_messages", "--args-stdin", "--endpoint"])
+            .arg(endpoint)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(br#"{"account_id":"account:@member1:example.invalid","query":""}"#)
+            .expect("query");
+        let output = child.wait_with_output().expect("output");
+        assert_eq!(output.status.code(), Some(6));
+        assert!(output.stdout.is_empty());
+        assert_eq!(output.stderr, b"koushi: unsupported\n");
+        // The call reached the app rather than stopping at a local usage error.
+        ready
+            .recv_timeout(Duration::from_secs(5))
+            .expect("reaches the app");
+        assert_eq!(
+            server.join().expect("server")["arguments"],
+            json!({"account_id":"account:@member1:example.invalid","query":""})
+        );
+    }
+
+    #[test]
     fn repeated_options_fill_arrays_in_order() {
         let args = [
             "read_recent_activity",
@@ -443,5 +480,34 @@ mod unix {
         assert!(output.stdout.is_empty());
         assert_eq!(output.stderr, b"koushi: cancelled\n");
         server.join().expect("server observed EOF");
+    }
+
+    #[test]
+    fn a_shorter_timeout_during_approval_wait_exits_5_with_consent_required() {
+        let (_dir, endpoint, server) = crate::support::app_waiting_for_approval();
+        let output = cli()
+            .args([
+                "list_rooms",
+                "--account-id",
+                "account:@member1:example.invalid",
+                "--timeout",
+                "1",
+                "--endpoint",
+            ])
+            .arg(endpoint)
+            .output()
+            .expect("run");
+        assert_eq!(output.status.code(), Some(5));
+        assert!(output.stdout.is_empty());
+        assert_eq!(output.stderr, b"koushi: consent_required\n");
+        let request = server.join().expect("server");
+        let wait_ms = request
+            .get("approval_wait_ms")
+            .and_then(Value::as_u64)
+            .expect("shorter --timeout passes approval_wait_ms");
+        assert!(
+            wait_ms < 1000,
+            "approval_wait_ms ({wait_ms}) must stay below --timeout 1"
+        );
     }
 }

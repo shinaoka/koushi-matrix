@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { chmodSync, createWriteStream, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, openSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import net from "node:net";
 import { dirname, resolve } from "node:path";
@@ -35,6 +35,10 @@ export function minimalEnvironment() {
     "RUSTFLAGS",
     // kache records dependency digests for `kache why-miss` when this is set (AGENTS.md).
     "KACHE_EXPLAIN_MISS",
+    // Rootless Docker daemons are commonly selected via DOCKER_HOST, DOCKER_CONTEXT, or DOCKER_CONFIG.
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CONFIG",
     "TERM"
   ]) {
     if (process.env[key] !== undefined) {
@@ -192,12 +196,17 @@ export function selectedServers(value) {
 }
 
 export function startHomeserver(serverKind, configPath, logPath, options = {}) {
-  const log = createWriteStream(logPath, { flags: "a" });
-  const child = startHomeserverProcess(serverKind, configPath, options);
-  child.stdout.on("data", (chunk) => log.write(chunk));
-  child.stderr.on("data", (chunk) => log.write(chunk));
-  child.once("exit", () => log.end());
-  return child;
+  // Redirect child stdout/stderr directly to the log file descriptor instead of
+  // piping through Node's event loop: desktop-headless-local-qa runs cargo via
+  // spawnSync, which blocks the event loop and otherwise fills the OS pipe /
+  // container stdio buffer (~1.3 MiB on Synapse --scenario=all) and deadlocks
+  // the homeserver mid-run (#2422).
+  const logFd = openSync(logPath, "a");
+  try {
+    return startHomeserverProcess(serverKind, configPath, { ...options, logFd });
+  } finally {
+    closeSync(logFd);
+  }
 }
 
 function startHomeserverProcess(serverKind, configPath, options) {
@@ -205,7 +214,7 @@ function startHomeserverProcess(serverKind, configPath, options) {
     return spawn("tuwunel", ["--config", configPath], {
       cwd: repoRoot,
       env: minimalEnvironment(),
-      stdio: ["ignore", "pipe", "pipe"]
+      stdio: ["ignore", options.logFd, options.logFd]
     });
   }
   if (serverKind === "synapse") {
@@ -216,7 +225,7 @@ function startHomeserverProcess(serverKind, configPath, options) {
 
 function startSynapseHomeserver(
   configPath,
-  { serverName, port, dataDir, slidingSyncEnabled = true }
+  { serverName, port, dataDir, slidingSyncEnabled = true, logFd }
 ) {
   if (!serverName || !port || !dataDir) {
     throw new Error("Synapse local QA requires serverName, port, and dataDir");
@@ -243,7 +252,11 @@ function startSynapseHomeserver(
     }
   );
   if (build.status !== 0) {
-    throw new Error("local Synapse Docker image build failed");
+    // Docker's stderr is never echoed (it can carry local paths); report only
+    // an allow-listed failure kind so CI shows why the build failed.
+    const kind = dockerBuildFailureKind(`${build.stderr ?? ""}\n${build.stdout ?? ""}`, build.error);
+    const exit = build.signal ? `signal=${build.signal}` : `exit=${build.status}`;
+    throw new Error(`local Synapse Docker image build failed (kind=${kind}, ${exit})`);
   }
 
   const containerName = `koushi-synapse-local-qa-${process.pid}-${Date.now()}`;
@@ -252,7 +265,7 @@ function startSynapseHomeserver(
     [
       "run",
       "--rm",
-      ...synapseRuntimeIdentity(),
+      ...synapseRuntimeIdentity({ rootless: dockerIsRootless() }),
       "--name",
       containerName,
       "-p",
@@ -272,7 +285,7 @@ function startSynapseHomeserver(
     {
       cwd: repoRoot,
       env: minimalEnvironment(),
-      stdio: ["ignore", "pipe", "pipe"]
+      stdio: ["ignore", logFd, logFd]
     }
   );
   child.koushiDockerContainerName = containerName;
@@ -280,11 +293,50 @@ function startSynapseHomeserver(
   return child;
 }
 
+/**
+ * Whether `docker info --format '{{json .SecurityOptions}}'` (or plain
+ * `{{.SecurityOptions}}`) reports a rootless Docker daemon.
+ * @param {string | null | undefined} securityOptionsOutput
+ * @returns {boolean}
+ */
+export function isRootlessDockerSecurityOptions(securityOptionsOutput) {
+  const trimmed = String(securityOptionsOutput ?? "").trim();
+  if (!trimmed) return false;
+  let options;
+  try {
+    const parsed = JSON.parse(trimmed);
+    options = Array.isArray(parsed) ? parsed : [];
+  } catch {
+    if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) return false;
+    options = trimmed.slice(1, -1).trim().split(/\s+/).filter(Boolean);
+  }
+  return options.some(
+    (entry) =>
+      typeof entry === "string" &&
+      entry.split(",").some((part) => part.trim() === "name=rootless")
+  );
+}
+
+/** @returns {boolean} whether the Docker daemon runs rootless. */
+export function dockerIsRootless() {
+  const info = spawnSync("docker", ["info", "--format", "{{json .SecurityOptions}}"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    env: minimalEnvironment()
+  });
+  return info.status === 0 && isRootlessDockerSecurityOptions(info.stdout);
+}
+
 /** Docker's numeric identity preserves ownership of retained host fixtures. */
 export function synapseRuntimeIdentity({
   uid = process.getuid?.() ?? null,
-  gid = process.getgid?.() ?? null
+  gid = process.getgid?.() ?? null,
+  rootless = false
 } = {}) {
+  // Rootless Docker maps container root to the invoking host user. A numeric
+  // host UID would land in a subordinate-UID range and could not write the
+  // bind-mounted data directory, so run as container root (still the host user).
+  if (rootless) return ["--user", "0:0", "-e", "UID=0", "-e", "GID=0"];
   // Windows Docker Desktop maps host bind permissions and has no POSIX IDs.
   if (uid === null || gid === null) return ["--user", "991:991"];
   const identity = ["--user", `${uid}:${gid}`];
@@ -292,6 +344,37 @@ export function synapseRuntimeIdentity({
   // setting UID for non-root would make /start.py attempt chown and gosu.
   if (uid === 0) identity.push("-e", "UID=0", "-e", `GID=${gid}`);
   return identity;
+}
+
+/** Allow-listed `docker build` failure kinds, matched in order against its output. */
+const DOCKER_BUILD_FAILURE_KINDS = [
+  ["daemon_unavailable", /cannot connect to the docker daemon|permission denied while trying to connect|is the docker daemon running/i],
+  ["buildx_missing", /buildx (?:component|plugin) is missing|buildkit is enabled but the buildx/i],
+  ["registry_rate_limited", /toomanyrequests|too many requests|pull rate limit|rate limit exceeded/i],
+  ["registry_auth", /unauthorized|authentication required|access denied|denied: |error getting credentials|credential helper|docker-credential-/i],
+  ["manifest_unknown", /manifest unknown|manifest for .* not found|not found: manifest|no matching manifest/i],
+  ["registry_network", /dial tcp|i\/o timeout|tls handshake|no such host|connection refused|connection reset|context deadline exceeded|temporary failure in name resolution|net\/http|eof$|server misbehaving|503 service unavailable|502 bad gateway|500 internal server error/im],
+  ["disk_full", /no space left on device/i],
+  ["dockerfile_step", /executor failed running|process ".*" did not complete successfully|failed to solve/i]
+];
+
+/**
+ * Classifies a failed `docker build` without exposing its output.
+ *
+ * @param {string} output Combined stderr/stdout of the build.
+ * @param {Error | undefined} [spawnError] spawnSync error, if the process did not run.
+ * @returns {string} One allow-listed failure-kind token.
+ */
+export function dockerBuildFailureKind(output, spawnError) {
+  if (spawnError) {
+    return "spawn_failed";
+  }
+  for (const [kind, pattern] of DOCKER_BUILD_FAILURE_KINDS) {
+    if (pattern.test(output)) {
+      return kind;
+    }
+  }
+  return "unknown";
 }
 
 /** @returns {string} Dockerfile for the pinned local Synapse QA image. */

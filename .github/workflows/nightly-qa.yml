@@ -1,5 +1,9 @@
 name: Nightly aggregate QA
 
+# The `prepare` job runs ahead of both matrix lanes so any cold Rust or
+# vendored-SDK cache is paid once before `aggregate` and `focused` fan out,
+# and is saved even when a downstream QA lane fails.
+#
 # The full aggregate headless lane (every Core QA scenario against a real
 # disposable homeserver) is too long for PR CI and is a required local gate, so
 # run it nightly per server. A failure opens one issue per server labelled
@@ -17,7 +21,10 @@ name: Nightly aggregate QA
 # aggregate job. The scraped failure stage is diagnostic detail carried by the
 # body and the comments, because it varies run to run ("unknown" when the log
 # line is missing) and a title that carried it filed a fresh issue for every
-# recurrence of the same failure.
+# recurrence of the same failure. The aggregate job's detail is rendered by
+# scripts/nightly-qa-failure-coordinate.mjs from the validated
+# `Headless core QA failed: <stage>: scenario=… expected=… observed=…` line, so
+# the body and the comment carry the whole stage and that coordinate (#2277).
 #
 # A passing run is recorded on the open issue of each signature it covers, and
 # the issue closes after PASSES_TO_CLOSE consecutive passing runs once a commit
@@ -40,8 +47,86 @@ permissions:
   issues: write
 
 jobs:
+  prepare:
+    name: Prepare QA build cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      sdk-cache-key: ${{ steps.sdk-cache-key.outputs.key }}
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target-ci
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@191af2e1955bbe165f9bbacff2d2438002dff4d4 # 1.96.0
+      - name: Restore Rust build cache
+        id: rust-cache
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2.9.1
+        with:
+          workspaces: . -> target-ci
+          shared-key: nightly-qa
+      - name: Read vendored Matrix SDK revision
+        id: sdk-revision
+        run: echo "revision=$(git -C vendor/matrix-rust-sdk rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Read active rustc release
+        id: rustc
+        run: |
+          release="$(rustc -vV | sed -n 's/^release: //p')"
+          test -n "$release"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+      - name: Define vendored Matrix SDK cache key
+        id: sdk-cache-key
+        run: echo "key=koushi-nightly-sdk-artifacts-v1-${{ runner.os }}-rust-${{ steps.rustc.outputs.release }}-ci-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'apps/desktop/src-tauri/Cargo.toml', 'tests/*/Cargo.toml', 'spikes/*/Cargo.toml', '.github/workflows/nightly-qa.yml') }}-${{ steps.sdk-revision.outputs.revision }}" >> "$GITHUB_OUTPUT"
+      # rust-cache prunes path dependencies under the repository root, so the
+      # vendored SDK has its own exact-keyed cache (same pattern as ci.yml).
+      # Checkout stamps every file "now", which makes restored SDK artifacts
+      # stale unless tracked SDK sources are normalized to a fixed old mtime.
+      - name: Normalize vendored Matrix SDK source mtimes
+        working-directory: vendor/matrix-rust-sdk
+        run: git ls-files -z | xargs -0 touch -h -d '2000-01-01T00:00:00Z'
+      - name: Cache vendored Matrix SDK CI artifacts
+        id: sdk-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            target-ci/ci/.fingerprint/matrix-sdk-*
+            target-ci/ci/build/matrix-sdk-*
+            target-ci/ci/deps/libmatrix_sdk*
+            target-ci/ci/deps/matrix_sdk*.d
+          key: ${{ steps.sdk-cache-key.outputs.key }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Report Rust cache state
+        run: node scripts/ci-rust-cache-report.mjs --target-dir "$CARGO_TARGET_DIR" --profile ci --rust-cache-hit "${{ steps.rust-cache.outputs.cache-hit }}" --sdk-cache-hit "${{ steps.sdk-cache.outputs.cache-hit }}" --label nightly-prepare
+      - name: Submodule sync guard
+        run: node scripts/check-sdk-submodule.mjs
+      - name: Install build dependencies
+        if: steps.rust-cache.outputs.cache-hit != 'true' || steps.sdk-cache.outputs.cache-hit != 'true'
+        run: |
+          bash scripts/ci-apt-install.sh build-essential pkg-config libssl-dev
+      - name: Build QA binaries
+        if: steps.rust-cache.outputs.cache-hit != 'true' || steps.sdk-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 30
+        env:
+          CARGO_BUILD_JOBS: 8
+        # Pay any cold-cache compilation once here before the aggregate and
+        # focused matrix jobs fan out. Match each cargo run separately so both
+        # feature graphs (matrix-sdk with and without `testing`) are populated
+        # in the shared caches; because this job succeeds independently of QA
+        # scenario outcomes, a failing lane cannot leave the cache unsaved.
+        # Skipped when both caches already reported exact hits (verified above),
+        # because neither cache saves on an exact hit.
+        run: |
+          cargo build --profile ci -p koushi-sdk --features smoke --bin headless-local-qa
+          cargo build --profile ci -p koushi-qa --features qa-bin --bin headless-core-qa
+
   aggregate:
     name: Aggregate headless lane (${{ matrix.server }})
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -61,18 +146,33 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@191af2e1955bbe165f9bbacff2d2438002dff4d4 # 1.96.0
       - name: Restore Rust build cache
+        id: rust-cache
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2.9.1
         with:
           workspaces: . -> target-ci
-          shared-key: nightly-aggregate-qa
+          shared-key: nightly-qa
+          save-if: false
+      - name: Normalize vendored Matrix SDK source mtimes
+        working-directory: vendor/matrix-rust-sdk
+        run: git ls-files -z | xargs -0 touch -h -d '2000-01-01T00:00:00Z'
+      - name: Restore vendored Matrix SDK CI artifacts
+        id: sdk-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            target-ci/ci/.fingerprint/matrix-sdk-*
+            target-ci/ci/build/matrix-sdk-*
+            target-ci/ci/deps/libmatrix_sdk*
+            target-ci/ci/deps/matrix_sdk*.d
+          key: ${{ needs.prepare.outputs.sdk-cache-key }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
+      - name: Report Rust cache state
+        run: node scripts/ci-rust-cache-report.mjs --target-dir "$CARGO_TARGET_DIR" --profile ci --rust-cache-hit "${{ steps.rust-cache.outputs.cache-hit }}" --sdk-cache-hit "${{ steps.sdk-cache.outputs.cache-hit }}" --label "nightly-aggregate-${{ matrix.server }}"
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev
+          bash scripts/ci-apt-install.sh build-essential pkg-config libssl-dev
       - name: Submodule sync guard
         run: node scripts/check-sdk-submodule.mjs
       - name: Cache Tuwunel v2.0.0 download
@@ -103,11 +203,22 @@ jobs:
       - name: Verify Docker is available for Synapse
         if: matrix.server == 'synapse'
         run: docker version
+      - name: Build aggregate QA binaries
+        timeout-minutes: 30
+        env:
+          CARGO_BUILD_JOBS: 8
+        # Match each cargo run separately so feature unification cannot trigger
+        # a rebuild inside the aggregate QA-stage budget. External and vendored
+        # SDK artifacts are restored from the `prepare` job's caches, so this
+        # compiles only the workspace crates.
+        run: |
+          cargo build --profile ci -p koushi-sdk --features smoke --bin headless-local-qa
+          cargo build --profile ci -p koushi-qa --features qa-bin --bin headless-core-qa
       - name: Aggregate headless lane (Core, every scenario)
         run: |
           node scripts/desktop-headless-local-qa.mjs --run \
             --server=${{ matrix.server }} --core --scenario=all \
-            --cargo-profile=ci --timeout-ms=600000
+            --cargo-profile=ci --timeout-ms=1200000
       - name: Record the passing run on its open issue
         if: success() && github.ref == 'refs/heads/main'
         # Bookkeeping, not the gate: a transient `gh` failure must not fail the lane.
@@ -138,10 +249,18 @@ jobs:
           SERVER: ${{ matrix.server }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          stage=$(grep -he 'Headless core QA failed: ' \
-            .local-secrets/headless-local-qa/*/core-core-stderr.log 2>/dev/null \
-            | tail -1 | sed -E 's/^Headless core QA failed: ([^: ]+).*/\1/')
-          [ -n "$stage" ] || stage="unknown"
+          # #2277: the coordinate is parsed by a tested script, not by a sed that
+          # stopped at the stage's first word. The script reads the same
+          # validated logs, quotes only the stage and the scenario=/expected=/
+          # observed= fields, falls back to `stage unknown` with no fields, and
+          # always exits 0, so the aggregate lane never fails on its reporting.
+          logs=(.local-secrets/headless-local-qa/*/core-core-stderr.log)
+          # The script always exits 0 on its own; these fallbacks cover it being
+          # unable to run at all, so this step cannot fail on its own reporting.
+          detail=$(node scripts/nightly-qa-failure-coordinate.mjs --format=inline "${logs[@]}" \
+            || printf '%s' ' (stage `unknown`)')
+          bullets=$(node scripts/nightly-qa-failure-coordinate.mjs --format=bullets "${logs[@]}" \
+            || printf '%s' '- Failing stage: `unknown`')
           title="nightly-qa: aggregate headless lane failed (${SERVER})"
           # Identity is the signature label, never the title: the stage above is
           # scraped from a log and varies run to run ("unknown" when the line is
@@ -156,7 +275,7 @@ jobs:
             --limit 100 --json number --jq '.[0].number // ""')
           if [ -n "$number" ]; then
             gh issue comment "$number" --body \
-              "The nightly aggregate lane failed again on \`${SERVER}\` (stage \`${stage}\`): ${RUN_URL}"
+              "The nightly aggregate lane failed again on \`${SERVER}\`${detail}: ${RUN_URL}"
             exit 0
           fi
           # A recurrence after closure reopens the closed issue, so the failure's
@@ -165,15 +284,15 @@ jobs:
             --limit 1 --json number --jq '.[0].number // ""')
           if [ -n "$number" ]; then
             gh issue reopen "$number" --comment \
-              "The nightly aggregate lane failed again on \`${SERVER}\` after this issue was closed (stage \`${stage}\`): ${RUN_URL}"
+              "The nightly aggregate lane failed again on \`${SERVER}\` after this issue was closed${detail}: ${RUN_URL}"
             exit 0
           fi
           body=$(cat <<EOF
           The nightly aggregate headless lane failed on \`${SERVER}\`.
 
-          - Failing stage: \`${stage}\`
+          ${bullets}
           - Run: ${RUN_URL}
-          - Command: \`node scripts/desktop-headless-local-qa.mjs --run --server=${SERVER} --core --scenario=all --cargo-profile=ci --timeout-ms=600000\`
+          - Command: \`node scripts/desktop-headless-local-qa.mjs --run --server=${SERVER} --core --scenario=all --cargo-profile=ci --timeout-ms=1200000\`
           - Validated QA logs are attached to the run as \`nightly-aggregate-qa-${SERVER}-logs\`.
 
           Filed automatically by \`.github/workflows/nightly-qa.yml\`.
@@ -183,8 +302,9 @@ jobs:
 
   focused:
     name: Focused scenarios outside all (${{ matrix.server }})
+    needs: prepare
     runs-on: ubuntu-latest
-    # 14 scenarios at up to 10 min each, plus the build.
+    # Focused scenarios at up to 10 min each, plus the workspace build.
     timeout-minutes: 180
     strategy:
       fail-fast: false
@@ -203,18 +323,33 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@191af2e1955bbe165f9bbacff2d2438002dff4d4 # 1.96.0
       - name: Restore Rust build cache
+        id: rust-cache
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2.9.1
         with:
           workspaces: . -> target-ci
-          shared-key: nightly-focused-qa
+          shared-key: nightly-qa
+          save-if: false
+      - name: Normalize vendored Matrix SDK source mtimes
+        working-directory: vendor/matrix-rust-sdk
+        run: git ls-files -z | xargs -0 touch -h -d '2000-01-01T00:00:00Z'
+      - name: Restore vendored Matrix SDK CI artifacts
+        id: sdk-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            target-ci/ci/.fingerprint/matrix-sdk-*
+            target-ci/ci/build/matrix-sdk-*
+            target-ci/ci/deps/libmatrix_sdk*
+            target-ci/ci/deps/matrix_sdk*.d
+          key: ${{ needs.prepare.outputs.sdk-cache-key }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
+      - name: Report Rust cache state
+        run: node scripts/ci-rust-cache-report.mjs --target-dir "$CARGO_TARGET_DIR" --profile ci --rust-cache-hit "${{ steps.rust-cache.outputs.cache-hit }}" --sdk-cache-hit "${{ steps.sdk-cache.outputs.cache-hit }}" --label "nightly-focused-${{ matrix.server }}"
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev
+          bash scripts/ci-apt-install.sh build-essential pkg-config libssl-dev
       - name: Submodule sync guard
         run: node scripts/check-sdk-submodule.mjs
       - name: Cache Tuwunel v2.0.0 download
@@ -245,6 +380,17 @@ jobs:
       - name: Verify Docker is available for Synapse
         if: matrix.server == 'synapse'
         run: docker version
+      - name: Build focused QA binaries
+        timeout-minutes: 30
+        env:
+          CARGO_BUILD_JOBS: 8
+        # Match each cargo run separately so feature unification cannot trigger
+        # a rebuild inside any scenario's 600 s QA-stage budget. External and
+        # vendored SDK artifacts are restored from the `prepare` job's caches,
+        # so this compiles only the workspace crates.
+        run: |
+          cargo build --profile ci -p koushi-sdk --features smoke --bin headless-local-qa
+          cargo build --profile ci -p koushi-qa --features qa-bin --bin headless-core-qa
       - name: Focused nightly scenarios (continue past failures)
         run: |
           node scripts/headless-qa-lane.mjs --lane=nightly \

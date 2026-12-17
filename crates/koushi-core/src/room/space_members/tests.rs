@@ -181,6 +181,51 @@ fn space_members_projection_load_path_emits_non_empty_child_profile_observations
     );
 }
 
+/// #2347: a Space member with no display name is named by their account name
+/// in the projection entry and in the profile observation the load emits, so
+/// no surface reads "Unknown user" for them.
+#[test]
+fn space_member_without_display_name_is_named_by_account_name() {
+    let raw = MatrixSpaceMembersProjection {
+        space_id: "!space:example.invalid".to_owned(),
+        child_room_ids: vec!["!child:example.invalid".to_owned()],
+        space_joined: Vec::new(),
+        space_invited: Vec::new(),
+        child_room_only: vec![MatrixSpaceMemberEntry {
+            user_id: "@frank:example.invalid".to_owned(),
+            display_name: None,
+            avatar_url: Some("mxc://example.invalid/frank".to_owned()),
+            power_level: Some(0),
+            role: MatrixRoomMemberRole::User,
+            child_room_ids: vec!["!child:example.invalid".to_owned()],
+            role_options: Vec::new(),
+        }],
+        child_room_profiles: Vec::new(),
+        space_joined_input_count: 0,
+        space_invited_input_count: 0,
+        child_join_input_count: 1,
+        child_join_union_count: 1,
+        duplicate_child_membership_count: 0,
+        child_room_count: 1,
+        complete_child_room_count: 1,
+        incomplete_child_room_count: 0,
+        power_levels_revision: None,
+        can_edit_roles: false,
+    };
+
+    let profiles = user_profiles_from_space_projection(&raw);
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].display_label, "frank");
+    assert_eq!(profiles[0].original_display_label, "frank");
+
+    let projection = state_space_members_projection(raw, 5);
+    assert_eq!(projection.child_room_only[0].display_label, "frank");
+    assert_eq!(
+        projection.child_room_only[0].original_display_label,
+        "frank"
+    );
+}
+
 #[test]
 fn failed_space_member_diagnostics_do_not_fabricate_member_counts() {
     let _diagnostic_lock = koushi_diagnostics::test_support::lock();

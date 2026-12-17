@@ -291,21 +291,41 @@ pub(crate) enum AccountMessage {
         send_read_receipts: bool,
     },
     DisplayPolicyChanged {
-        thread_root_order: koushi_state::TimelineThreadRootOrder,
         /// #1110: applied inside Rust so the renderer never recomputes
         /// visibility from a display preference.
         hide_redacted: bool,
         /// #2041: the same rule for profile and membership notices.
         show_room_and_member_changes: bool,
     },
+    SyncImagePacks(Arc<koushi_state::ImagePacksState>),
+    ImagePackThumbnailFetched {
+        mxc_uri: String,
+        generation: u64,
+        thumbnail: AvatarThumbnailState,
+    },
+    ImagePacksListCompleted {
+        request_id: RequestId,
+        generation: u64,
+        user_id: String,
+        result: super::image_packs::ImagePacksListResult,
+    },
+    ImagePacksRoomPacksCompleted {
+        request_id: RequestId,
+        generation: u64,
+        user_id: String,
+        room_id: String,
+        result: super::image_packs::ImagePacksRoomPacksResult,
+    },
     TimelineCommandWithComposerFormatting {
         command: TimelineCommand,
         formatting_options: koushi_state::ComposerFormattingOptions,
+        catalog_locale: koushi_state::CatalogLocale,
     },
     LeasedTimelineCommandWithComposerFormatting {
         command: TimelineCommand,
         composer_permit: ForwardedComposerDraftPermit,
         formatting_options: koushi_state::ComposerFormattingOptions,
+        catalog_locale: koushi_state::CatalogLocale,
     },
     ResolveActivity {
         generation: u64,
@@ -318,7 +338,7 @@ pub(crate) enum AccountMessage {
         scheduled_id: String,
         room_id: String,
         thread_root_event_id: Option<String>,
-        body: String,
+        document: koushi_state::ComposerDocument,
         send_at_ms: u64,
         draft_revision: ComposerDraftRevision,
         composer_permit: ForwardedComposerDraftPermit,
@@ -332,12 +352,13 @@ pub(crate) enum AccountMessage {
         scheduled_id: String,
         room_id: String,
         thread_root_event_id: Option<String>,
-        body: String,
+        document: koushi_state::ComposerDocument,
         /// #1348: the live composer formatting for the local fallback dispatch.
         formatting_options: koushi_state::ComposerFormattingOptions,
     },
     CancelServerDelayedSend {
         request_id: RequestId,
+        origin_session_key: SessionKeyId,
         scheduled_id: String,
         delay_id: String,
     },
@@ -345,14 +366,25 @@ pub(crate) enum AccountMessage {
     CheckServerScheduledSend {
         origin_session_key: SessionKeyId,
         scheduled_id: String,
+        room_id: String,
+        thread_root_event_id: Option<String>,
         delay_id: String,
+    },
+    /// #2491: an actor-owned delivery-check task finished; the actor reduces
+    /// its outcome only after rechecking the originating session.
+    ServerScheduledSendCheckFinished {
+        origin_session_key: SessionKeyId,
+        scheduled_id: String,
+        delay_id: String,
+        outcome: Option<crate::scheduled_send::ServerSendOutcome>,
     },
     RescheduleServerDelayedSend {
         request_id: RequestId,
+        origin_session_key: SessionKeyId,
         scheduled_id: String,
         room_id: String,
         thread_root_event_id: Option<String>,
-        body: String,
+        document: koushi_state::ComposerDocument,
         delay_id: String,
         send_at_ms: u64,
         /// #1348: the live composer formatting for the replaced delayed content.
@@ -386,6 +418,14 @@ pub(crate) enum AccountMessage {
         response_tx: oneshot::Sender<bool>,
     },
     #[cfg(test)]
+    ConfigureTimelineShownEventsForTesting {
+        event_ids: std::collections::HashSet<String>,
+    },
+    #[cfg(test)]
+    ConfigureTimelineShownDelayedEventsForTesting {
+        delay_ids: std::collections::HashSet<String>,
+    },
+    #[cfg(test)]
     ConfigureEventCacheFetchForTesting {
         fetch: oneshot::Receiver<super::RoomEventLookupResult>,
     },
@@ -394,6 +434,12 @@ pub(crate) enum AccountMessage {
     #[cfg(test)]
     ConfigureSessionForTesting {
         session: std::sync::Arc<MatrixClientSession>,
+        acknowledged: oneshot::Sender<()>,
+    },
+    /// Clear `self.session` without aborting background tasks so tests can
+    /// exercise defensive missing-session drain paths.
+    #[cfg(test)]
+    ClearSessionForTesting {
         acknowledged: oneshot::Sender<()>,
     },
     #[cfg(test)]
@@ -444,7 +490,7 @@ pub(crate) enum AccountMessage {
     ActiveSessionAccountManagementUrlResolved {
         generation: u64,
         info: koushi_state::SessionInfo,
-        url: Option<String>,
+        destination: koushi_sdk::AccountManagementDestination,
     },
     #[cfg(test)]
     ConfigureAccountManagementDiscovery {
@@ -626,6 +672,29 @@ pub(crate) enum AccountMessage {
     #[cfg(any(test, feature = "test-hooks"))]
     ProjectSecureBackupGateForTesting {
         gate: koushi_state::SecureBackupGateState,
+        projected: oneshot::Sender<bool>,
+    },
+    /// #2304: settle an own-session inventory for the current session, with
+    /// an optional never-finishing check in flight whose abort drops
+    /// `in_flight`.
+    #[cfg(test)]
+    SeedOwnSessionInventory {
+        other_device_ids: Vec<String>,
+        in_flight: Option<oneshot::Sender<()>>,
+    },
+    #[cfg(test)]
+    InspectOwnSessionCheckGeneration {
+        response: oneshot::Sender<u64>,
+    },
+    /// Whether the own-session check schedule is armed and how many other
+    /// Device IDs its last settled inventory holds.
+    #[cfg(test)]
+    InspectOwnSessionSchedule {
+        response: oneshot::Sender<(bool, bool, bool, Option<usize>)>,
+    },
+    #[cfg(test)]
+    InspectCurrentDeviceId {
+        response: oneshot::Sender<Option<String>>,
     },
     #[cfg(test)]
     InspectSessionRuntime {
@@ -1070,6 +1139,24 @@ impl AccountActorHandle {
         acknowledged.await.unwrap_or(false)
     }
 
+    /// Test hook: project a Secure Backup gate verdict through AccountActor and
+    /// wait until send admission has been applied and the reducer action has
+    /// been queued for AppActor.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub async fn project_secure_backup_gate_for_testing(
+        &self,
+        gate: koushi_state::SecureBackupGateState,
+    ) -> bool {
+        let (projected, acknowledged) = oneshot::channel();
+        if !self
+            .send(AccountMessage::ProjectSecureBackupGateForTesting { gate, projected })
+            .await
+        {
+            return false;
+        }
+        acknowledged.await.unwrap_or(false)
+    }
+
     #[cfg(any(test, feature = "test-hooks"))]
     pub async fn residency_test_room_command(&self, command: RoomCommand) -> bool {
         let (accepted, acknowledged) = oneshot::channel();
@@ -1188,6 +1275,13 @@ impl AccountActorHandle {
     ) {
         self.navigation_projection
             .admit_focused_with_owner(focused, owner);
+    }
+
+    /// #1634: publish the room an in-flight event navigation is opening, so
+    /// TimelineManager holds that room's foreground gap repair until it
+    /// settles. Latest-wins; never waits for a mailbox.
+    pub(crate) fn set_gap_repair_hold(&self, room_id: Option<String>) {
+        self.navigation_projection.set_gap_repair_hold(room_id);
     }
 
     /// Hand committed navigation to RoomActor-owned enrichment without
@@ -1407,6 +1501,18 @@ pub struct AccountActor {
     /// pagination has priority over background search-history crawling.
     pub(super) account_work: crate::account_work::AccountWorkScheduler,
     pub(super) activity_resolution_task: Option<crate::executor::JoinHandle<()>>,
+    /// #2524: server delayed-event handles whose mutation succeeded but whose
+    /// result has not yet reached the async projection (`snapshot_rx`). Keyed
+    /// by `scheduled_id`; each value keeps the retired `delay_id` and whether
+    /// it was cancelled or is being replaced by a resend, so a stale handle
+    /// cannot act on the item until the projection catches up.
+    pub(super) retired_scheduled_send_delays:
+        HashMap<String, super::scheduled_send::RetiredScheduledSendDelay>,
+    /// #2491: actor-owned server delivery-check tasks, bounded by the check
+    /// timeout and aborted on session teardown and shutdown. Each task keeps
+    /// the item it checks so an abort can still release that item.
+    pub(super) server_scheduled_send_check_tasks:
+        Vec<super::scheduled_send::ServerScheduledSendCheckTask>,
     /// The room-history export task, retained until cancel, teardown, or
     /// replacement by the next export.
     pub(super) history_export: Option<super::history_export::ActiveHistoryExport>,
@@ -1426,6 +1532,10 @@ pub struct AccountActor {
     /// ThreadsListActor handle. Present only while the threads list view is
     /// open. Dropping the handle cancels the actor and its SDK subscriptions.
     pub(super) threads_list_actor: Option<crate::threads_list::ThreadsListActorHandle>,
+    /// Latest AppState snapshot receiver so child actors (e.g. ThreadsListActor)
+    /// resolve display names against the real ProfileState.
+    pub(super) snapshot_rx:
+        tokio::sync::watch::Receiver<koushi_protocol::state_update::VersionedAppStateSnapshot>,
     /// Recovery-state observer task for the active store-backed session.
     pub(super) recovery_observer: Option<RecoveryStateObservation>,
     /// Pending SDK identity reset continuation, held only inside AccountActor.
@@ -1497,6 +1607,10 @@ pub struct AccountActor {
     /// aborted whenever the promoted session is no longer usable.
     pub(super) account_management_discovery_task: Option<crate::executor::JoinHandle<()>>,
     pub(super) account_management_discovery_generation: u64,
+    /// #2304 / #2307: settled auth capability for in-app sign-out of other
+    /// sessions when the server offers no account-management destination.
+    /// Re-checked before every other-session sign-out request.
+    pub(super) other_sessions_sign_out_auth: Option<koushi_state::OtherSessionsSignOutAuth>,
     /// Incremented whenever optional account hydration is invalidated.
     pub(super) account_hydration_generation: u64,
     /// Synthetic flow id sequence for SDK-originated verification requests.
@@ -1509,6 +1623,12 @@ pub struct AccountActor {
     /// Actor-owned avatar thumbnail cache: mxc_uri -> last resolved state.
     /// Mutated only from the actor loop; no shared lock needed.
     pub(super) avatar_cache: HashMap<String, AvatarThumbnailState>,
+    /// Test seam: event ids the room timeline projection "shows" for the
+    /// scheduled-send retire check.
+    #[cfg(test)]
+    pub(super) timeline_shown_events_for_testing: Option<std::collections::HashSet<String>>,
+    #[cfg(test)]
+    pub(super) timeline_shown_delayed_events_for_testing: Option<std::collections::HashSet<String>>,
     #[cfg(test)]
     pub(super) event_cache_fetch_override: Option<oneshot::Receiver<super::RoomEventLookupResult>>,
     /// In-flight fetches: mxc_uri -> waiting request_ids (single-flight dedup).
@@ -1548,6 +1668,7 @@ pub struct AccountActor {
     /// terminal for the current demand and retried once when the demanded
     /// resource set changes.
     pub(super) avatar_capacity_evicted: std::collections::HashSet<String>,
+    pub(super) image_pack_thumbnails: super::image_packs::ImagePackThumbnailPool,
 }
 
 impl AccountActor {
@@ -1578,6 +1699,11 @@ impl AccountActor {
         initial_send_read_receipts: bool,
         sliding_sync_diagnostics: crate::SlidingSyncDiagnostics,
     ) -> AccountActorHandle {
+        let (_snapshot_tx, snapshot_rx) =
+            tokio::sync::watch::channel(koushi_protocol::state_update::VersionedAppStateSnapshot {
+                generation: 0,
+                state: koushi_state::AppState::default(),
+            });
         Self::spawn_with_diagnostics_and_native_artifacts(
             store_actor,
             action_tx,
@@ -1588,6 +1714,7 @@ impl AccountActor {
             sliding_sync_diagnostics,
             Arc::new(crate::native_artifact::RejectingNativeArtifactPort),
             crate::account_work::AccountWorkScheduler::default(),
+            snapshot_rx,
         )
     }
 
@@ -1605,6 +1732,9 @@ impl AccountActor {
         sliding_sync_diagnostics: crate::SlidingSyncDiagnostics,
         native_artifacts: Arc<dyn NativeArtifactPort>,
         account_work: crate::account_work::AccountWorkScheduler,
+        snapshot_rx: tokio::sync::watch::Receiver<
+            koushi_protocol::state_update::VersionedAppStateSnapshot,
+        >,
     ) -> AccountActorHandle {
         // AppActor forwards every Room/Timeline/Sync command here via send().await;
         // sized so heavy sync does not block the AppActor's forwarding.
@@ -1749,6 +1879,8 @@ impl AccountActor {
             focused_projection_tx,
             account_work,
             activity_resolution_task: None,
+            retired_scheduled_send_delays: HashMap::new(),
+            server_scheduled_send_check_tasks: Vec::new(),
             history_export: None,
             last_history_export: None,
             history_export_fs: super::history_export::default_history_export_fs(),
@@ -1757,6 +1889,7 @@ impl AccountActor {
             send_read_receipts: initial_send_read_receipts,
             search_actor: None,
             threads_list_actor: None,
+            snapshot_rx,
             recovery_observer: None,
             identity_reset_handle: None,
             identity_reset_flow_id: None,
@@ -1792,10 +1925,15 @@ impl AccountActor {
             account_hydration_task: None,
             account_management_discovery_task: None,
             account_management_discovery_generation: 0,
+            other_sessions_sign_out_auth: None,
             account_hydration_generation: 0,
             next_incoming_verification_sequence: INCOMING_VERIFICATION_FLOW_ID_BASE,
             pending_crawler_notification: None,
             avatar_cache: HashMap::new(),
+            #[cfg(test)]
+            timeline_shown_events_for_testing: None,
+            #[cfg(test)]
+            timeline_shown_delayed_events_for_testing: None,
             #[cfg(test)]
             event_cache_fetch_override: None,
             avatar_inflight: HashMap::new(),
@@ -1809,6 +1947,7 @@ impl AccountActor {
             avatar_demand: None,
             own_avatar_mxc_uri: None,
             avatar_capacity_evicted: std::collections::HashSet::new(),
+            image_pack_thumbnails: super::image_packs::ImagePackThumbnailPool::default(),
         };
         crate::executor::spawn(actor.run());
         AccountActorHandle {
@@ -2118,24 +2257,56 @@ impl AccountActor {
                     .await;
                 }
                 AccountMessage::DisplayPolicyChanged {
-                    thread_root_order,
                     hide_redacted,
                     show_room_and_member_changes,
                 } => {
-                    let _ = Box::pin(self.timeline_manager.set_display_policy(
-                        thread_root_order,
-                        hide_redacted,
-                        show_room_and_member_changes,
-                    ))
+                    let _ = Box::pin(
+                        self.timeline_manager
+                            .set_display_policy(hide_redacted, show_room_and_member_changes),
+                    )
+                    .await;
+                }
+                AccountMessage::SyncImagePacks(packs) => {
+                    self.handle_sync_image_packs(packs).await;
+                }
+                AccountMessage::ImagePackThumbnailFetched {
+                    mxc_uri,
+                    generation,
+                    thumbnail,
+                } => {
+                    self.handle_image_pack_thumbnail_fetched(mxc_uri, generation, thumbnail)
+                        .await;
+                }
+                AccountMessage::ImagePacksListCompleted {
+                    request_id,
+                    generation,
+                    user_id,
+                    result,
+                } => {
+                    self.handle_image_packs_list_completed(request_id, generation, user_id, result)
+                        .await;
+                }
+                AccountMessage::ImagePacksRoomPacksCompleted {
+                    request_id,
+                    generation,
+                    user_id,
+                    room_id,
+                    result,
+                } => {
+                    self.handle_image_packs_room_packs_completed(
+                        request_id, generation, user_id, room_id, result,
+                    )
                     .await;
                 }
                 AccountMessage::TimelineCommandWithComposerFormatting {
                     command,
                     formatting_options,
+                    catalog_locale,
                 } => {
                     Box::pin(self.route_timeline_command_with_formatting_options(
                         command,
                         formatting_options,
+                        catalog_locale,
                     ))
                     .await;
                 }
@@ -2143,11 +2314,13 @@ impl AccountActor {
                     command,
                     composer_permit,
                     formatting_options,
+                    catalog_locale,
                 } => {
                     Box::pin(self.route_leased_timeline_command_with_formatting_options(
                         command,
                         composer_permit,
                         formatting_options,
+                        catalog_locale,
                     ))
                     .await;
                 }
@@ -2216,24 +2389,24 @@ impl AccountActor {
                     scheduled_id,
                     room_id,
                     thread_root_event_id,
-                    body,
+                    document,
                     send_at_ms,
                     draft_revision,
                     composer_permit,
                     formatting_options,
                 } => {
-                    Box::pin(self.handle_schedule_server_delayed_send(
+                    self.box_schedule_server_delayed_send(
                         request_id,
                         expected_account,
                         scheduled_id,
                         room_id,
                         thread_root_event_id,
-                        body,
+                        document,
                         send_at_ms,
                         draft_revision,
                         composer_permit,
                         formatting_options,
-                    ))
+                    )
                     .await;
                 }
                 AccountMessage::DispatchLocalScheduledSend {
@@ -2242,64 +2415,86 @@ impl AccountActor {
                     scheduled_id,
                     room_id,
                     thread_root_event_id,
-                    body,
+                    document,
                     formatting_options,
                 } => {
-                    Box::pin(self.handle_dispatch_local_scheduled_send(
+                    self.box_dispatch_local_scheduled_send(
                         request_id,
                         origin_session_key,
                         scheduled_id,
                         room_id,
                         thread_root_event_id,
-                        body,
+                        document,
                         formatting_options,
-                    ))
+                    )
                     .await;
                 }
                 AccountMessage::CheckServerScheduledSend {
                     origin_session_key,
                     scheduled_id,
+                    room_id,
+                    thread_root_event_id,
                     delay_id,
                 } => {
-                    Box::pin(self.handle_check_server_scheduled_send(
+                    self.handle_check_server_scheduled_send(
+                        origin_session_key,
+                        scheduled_id,
+                        room_id,
+                        thread_root_event_id,
+                        delay_id,
+                    )
+                    .await;
+                }
+                AccountMessage::ServerScheduledSendCheckFinished {
+                    origin_session_key,
+                    scheduled_id,
+                    delay_id,
+                    outcome,
+                } => {
+                    self.handle_server_scheduled_send_check_finished(
                         origin_session_key,
                         scheduled_id,
                         delay_id,
-                    ))
+                        outcome,
+                    )
                     .await;
                 }
                 AccountMessage::CancelServerDelayedSend {
                     request_id,
+                    origin_session_key,
                     scheduled_id,
                     delay_id,
                 } => {
-                    Box::pin(self.handle_cancel_server_delayed_send(
+                    self.handle_cancel_server_delayed_send(
                         request_id,
+                        origin_session_key,
                         scheduled_id,
                         delay_id,
-                    ))
+                    )
                     .await;
                 }
                 AccountMessage::RescheduleServerDelayedSend {
                     request_id,
+                    origin_session_key,
                     scheduled_id,
                     room_id,
                     thread_root_event_id,
-                    body,
+                    document,
                     delay_id,
                     send_at_ms,
                     formatting_options,
                 } => {
-                    Box::pin(self.handle_reschedule_server_delayed_send(
+                    self.box_reschedule_server_delayed_send(
                         request_id,
+                        origin_session_key,
                         scheduled_id,
                         room_id,
                         thread_root_event_id,
-                        body,
+                        document,
                         delay_id,
                         send_at_ms,
                         formatting_options,
-                    ))
+                    )
                     .await;
                 }
                 AccountMessage::OpenTimelineAtTimestamp {
@@ -2315,6 +2510,14 @@ impl AccountActor {
                     .await;
                 }
                 #[cfg(test)]
+                AccountMessage::ConfigureTimelineShownEventsForTesting { event_ids } => {
+                    self.timeline_shown_events_for_testing = Some(event_ids);
+                }
+                #[cfg(test)]
+                AccountMessage::ConfigureTimelineShownDelayedEventsForTesting { delay_ids } => {
+                    self.timeline_shown_delayed_events_for_testing = Some(delay_ids);
+                }
+                #[cfg(test)]
                 AccountMessage::ConfigureEventCacheFetchForTesting { fetch } => {
                     self.event_cache_fetch_override = Some(fetch);
                 }
@@ -2324,6 +2527,11 @@ impl AccountActor {
                     acknowledged,
                 } => {
                     self.session = Some(session);
+                    let _ = acknowledged.send(());
+                }
+                #[cfg(test)]
+                AccountMessage::ClearSessionForTesting { acknowledged } => {
+                    self.session = None;
                     let _ = acknowledged.send(());
                 }
                 #[cfg(test)]
@@ -2462,10 +2670,12 @@ impl AccountActor {
                 AccountMessage::ActiveSessionAccountManagementUrlResolved {
                     generation,
                     info,
-                    url,
+                    destination,
                 } => {
                     Box::pin(self.handle_active_session_account_management_url_resolved(
-                        generation, info, url,
+                        generation,
+                        info,
+                        destination,
                     ))
                     .await;
                 }
@@ -2977,12 +3187,14 @@ impl AccountActor {
                     self.lifecycle_probe = Some(probe_tx);
                 }
                 #[cfg(any(test, feature = "test-hooks"))]
-                AccountMessage::ProjectSecureBackupGateForTesting { gate } => {
+                AccountMessage::ProjectSecureBackupGateForTesting { gate, projected } => {
                     self.secure_backup_admission_pinned = true;
                     self.set_secure_backup_send_admitted(gate.backup_is_ready())
                         .await;
-                    self.send_actions(vec![AppAction::SecureBackupGateChanged(gate)])
+                    let sent = self
+                        .send_actions(vec![AppAction::SecureBackupGateChanged(gate)])
                         .await;
+                    let _ = projected.send(sent);
                 }
                 #[cfg(any(test, feature = "test-hooks"))]
                 AccountMessage::ConfigureTrustObservation { observation } => {
@@ -2990,6 +3202,45 @@ impl AccountActor {
                         .trust_observation_override
                         .lock()
                         .expect("trust observation override lock") = Some(observation);
+                }
+                #[cfg(test)]
+                AccountMessage::SeedOwnSessionInventory {
+                    other_device_ids,
+                    in_flight,
+                } => {
+                    self.own_session_check.key_id = self.session_key_id.clone();
+                    self.own_session_check.other_device_ids =
+                        Some(other_device_ids.into_iter().collect());
+                    if let Some(in_flight) = in_flight {
+                        self.own_session_check.task = Some(crate::executor::spawn(async move {
+                            let _in_flight = in_flight;
+                            std::future::pending::<()>().await;
+                        }));
+                    }
+                }
+                #[cfg(test)]
+                AccountMessage::InspectOwnSessionCheckGeneration { response } => {
+                    let _ = response.send(self.own_session_check.generation);
+                }
+                #[cfg(test)]
+                AccountMessage::InspectOwnSessionSchedule { response } => {
+                    let _ = response.send((
+                        self.own_session_check.key_id.is_some(),
+                        self.own_session_check.timer.is_some(),
+                        self.own_session_check.task.is_some(),
+                        self.own_session_check
+                            .other_device_ids
+                            .as_ref()
+                            .map(|device_ids| device_ids.len()),
+                    ));
+                }
+                #[cfg(test)]
+                AccountMessage::InspectCurrentDeviceId { response } => {
+                    let _ = response.send(
+                        self.session
+                            .as_deref()
+                            .map(|session| session.info.device_id.clone()),
+                    );
                 }
                 #[cfg(test)]
                 AccountMessage::InspectSessionRuntime { response } => {
@@ -3226,6 +3477,7 @@ impl AccountActor {
                 } => {
                     self.pending_oidc_login = Some(PendingOidcAttempt {
                         start_request_id,
+                        device_display_name: None,
                         flow: PendingOidcFlow::Synthetic { homeserver },
                     });
                     self.oidc_completion_override = Some(session);
@@ -3237,6 +3489,7 @@ impl AccountActor {
                 } => {
                     self.pending_oidc_login = Some(PendingOidcAttempt {
                         start_request_id,
+                        device_display_name: None,
                         flow: PendingOidcFlow::Synthetic { homeserver },
                     });
                 }
@@ -3469,6 +3722,7 @@ impl AccountActor {
                                 path: cached.path,
                                 mime_type: cached.mime_type,
                                 size_bytes: cached.size_bytes,
+                                cache_pin: cached.pin,
                             }).map_err(|failure| match failure {
                                 crate::timeline::AttachmentFailure::RoomNotFound => {
                                     crate::direct_operations::AttachmentFetchFailure::RoomNotFound
@@ -3662,8 +3916,15 @@ impl AccountActor {
                 request_id,
                 homeserver,
                 method,
+                device_display_name,
             } => {
-                Box::pin(self.handle_start_oidc_login(request_id, homeserver, method)).await;
+                Box::pin(self.handle_start_oidc_login(
+                    request_id,
+                    homeserver,
+                    method,
+                    device_display_name,
+                ))
+                .await;
             }
             AccountCommand::CancelOidcLogin { .. } => {
                 self.handle_cancel_oidc_login();
@@ -3717,6 +3978,14 @@ impl AccountActor {
             } => {
                 Box::pin(self.handle_deactivate_account(request_id, erase_data, password)).await;
             }
+            AccountCommand::SignOutOtherSessions {
+                request_id,
+                device_ids,
+                password,
+            } => {
+                Box::pin(self.handle_sign_out_other_sessions(request_id, device_ids, password))
+                    .await;
+            }
             AccountCommand::SubmitAccountManagementUia {
                 request_id,
                 flow_id,
@@ -3730,6 +3999,18 @@ impl AccountActor {
                 request,
             } => {
                 Box::pin(self.handle_account_notifications(request_id, request)).await;
+            }
+            AccountCommand::SavedMessages {
+                request_id,
+                request,
+            } => {
+                Box::pin(self.handle_saved_messages(request_id, request)).await;
+            }
+            AccountCommand::ImagePacks {
+                request_id,
+                request,
+            } => {
+                Box::pin(self.handle_image_packs(request_id, request)).await;
             }
             AccountCommand::ContactSecurity {
                 request_id,

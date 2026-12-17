@@ -7,11 +7,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_MUTATION_CORRELATION: AtomicU64 = AtomicU64::new(1);
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use koushi_protocol::{
-    event::CoreEvent,
+    event::{CoreEvent, TimelineEvent},
     failure::{CoreFailure, TimelineFailureKind},
     ids::{RequestId, TimelineKey},
 };
-use koushi_state::{ComposerDocument, ComposerFormattingOptions};
+use koushi_state::{CatalogLocale, ComposerDocument, ComposerFormattingOptions, PollKind};
 use std::{
     collections::{HashMap, VecDeque},
     future::Future,
@@ -19,16 +19,25 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, mpsc, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, watch};
 mod context;
-pub(super) use context::{MutationContext, SentEventTransactions};
+pub(super) use context::{MutationContext, PollSelections, SentEventTransactions};
 
 pub(super) const MUTATION_CAPACITY: usize = 64;
 pub(super) const MUTATION_QUEUE_CAPACITY: usize = 8;
 pub(super) const MUTATION_DEADLINE: Duration = Duration::from_secs(30);
 
-type MutationFuture =
-    Pin<Box<dyn Future<Output = (Target, u64, Result<(), TimelineFailureKind>)> + Send>>;
+type MutationFuture = Pin<
+    Box<
+        dyn Future<
+                Output = (
+                    Target,
+                    u64,
+                    Result<Option<TimelineEvent>, TimelineFailureKind>,
+                ),
+            > + Send,
+    >,
+>;
 #[derive(Clone, Hash, PartialEq, Eq)]
 struct Target {
     key: TimelineKey,
@@ -54,6 +63,29 @@ pub(super) enum Mutation {
         reaction_key: String,
         reaction_event_id: String,
     },
+    StartPoll {
+        question: String,
+        options: Vec<String>,
+        kind: PollKind,
+        max_selections: u8,
+    },
+    CastVote {
+        poll_event_id: String,
+        option_ids: Vec<String>,
+    },
+    TogglePollOption {
+        poll_event_id: String,
+        option_id: String,
+    },
+    EndPoll {
+        poll_event_id: String,
+        locale: CatalogLocale,
+    },
+    Forward {
+        source_event_id: String,
+        destination_room_id: String,
+        transaction_id: String,
+    },
     #[cfg(test)]
     Synthetic {
         event_id: String,
@@ -67,6 +99,11 @@ impl Mutation {
             Self::Redact { .. } => "redact",
             Self::AddReaction { .. } => "send_reaction",
             Self::RemoveReaction { .. } => "redact_reaction",
+            Self::StartPoll { .. } => "start_poll",
+            Self::CastVote { .. } => "cast_vote",
+            Self::TogglePollOption { .. } => "toggle_poll_option",
+            Self::EndPoll { .. } => "end_poll",
+            Self::Forward { .. } => "forward_message",
             #[cfg(test)]
             Self::Synthetic { .. } => "synthetic",
         }
@@ -77,6 +114,13 @@ impl Mutation {
             | Self::Redact { event_id }
             | Self::AddReaction { event_id, .. }
             | Self::RemoveReaction { event_id, .. } => event_id,
+            Self::StartPoll { .. } => "poll:start",
+            Self::CastVote { poll_event_id, .. }
+            | Self::TogglePollOption { poll_event_id, .. }
+            | Self::EndPoll { poll_event_id, .. } => poll_event_id,
+            Self::Forward {
+                source_event_id, ..
+            } => source_event_id,
             #[cfg(test)]
             Self::Synthetic { event_id, .. } => event_id,
         }
@@ -88,13 +132,15 @@ struct Request {
     request_id: RequestId,
     correlation: u64,
     kind: &'static str,
-    admitted_at: tokio::time::Instant,
+    admitted_at: executor::Instant,
     context: MutationContext,
     mutation: Option<Mutation>,
-    deadline: tokio::time::Instant,
+    deadline: executor::Instant,
     events: broadcast::Sender<CoreEvent>,
     settled: bool,
-    _permit: OwnedSemaphorePermit,
+    permit: Option<OwnedSemaphorePermit>,
+    timeline_lease: Option<Arc<()>>,
+    settlement_notify: Arc<Notify>,
 }
 impl Request {
     fn trace(&self, stage: &'static str, outcome: &'static str) {
@@ -128,23 +174,32 @@ impl Request {
                 .to_owned(),
         }
     }
-    fn settle(&mut self, result: Result<(), TimelineFailureKind>) {
+    fn settle(&mut self, result: Result<Option<TimelineEvent>, TimelineFailureKind>) {
         if self.settled {
             return;
         }
         self.settled = true;
         self.trace("settled", if result.is_ok() { "success" } else { "failed" });
-        if let Err(kind) = result {
-            let _ = self.events.send(CoreEvent::OperationFailed {
-                request_id: self.request_id,
-                failure: CoreFailure::TimelineOperationFailed { kind },
-            });
+        match result {
+            Ok(Some(event)) => {
+                let _ = self.events.send(CoreEvent::Timeline(event));
+            }
+            Ok(None) => {}
+            Err(kind) => {
+                let _ = self.events.send(CoreEvent::OperationFailed {
+                    request_id: self.request_id,
+                    failure: CoreFailure::TimelineOperationFailed { kind },
+                });
+            }
         }
     }
 }
 impl Drop for Request {
     fn drop(&mut self) {
         self.settle(Err(TimelineFailureKind::Sdk));
+        drop(self.permit.take());
+        drop(self.timeline_lease.take());
+        self.settlement_notify.notify_one();
     }
 }
 struct TargetState {
@@ -161,6 +216,8 @@ pub(super) struct MutationLane {
     owner: Option<Owner>,
     slots: Arc<Semaphore>,
     deadline: Duration,
+    settlement_notify: Arc<Notify>,
+    timeline_leases: super::cold_room::TimelineWorkLeases,
 }
 impl Default for MutationLane {
     fn default() -> Self {
@@ -168,6 +225,8 @@ impl Default for MutationLane {
             owner: None,
             slots: Arc::new(Semaphore::new(MUTATION_CAPACITY)),
             deadline: MUTATION_DEADLINE,
+            settlement_notify: Arc::new(Notify::new()),
+            timeline_leases: Default::default(),
         }
     }
 }
@@ -179,6 +238,14 @@ impl Drop for MutationLane {
     }
 }
 impl MutationLane {
+    pub(super) fn has_timeline_work(&self, key: &TimelineKey) -> bool {
+        self.timeline_leases.is_held(key)
+    }
+
+    pub(super) fn settlement_notify(&self) -> Arc<Notify> {
+        self.settlement_notify.clone()
+    }
+
     #[cfg(test)]
     pub(super) fn with_deadline(deadline: Duration) -> Self {
         let mut lane = Self::default();
@@ -205,17 +272,20 @@ impl MutationLane {
                 return;
             }
         };
+        let timeline_lease = self.timeline_leases.acquire(&context.key);
         let mut request = Request {
             request_id,
             correlation: NEXT_MUTATION_CORRELATION.fetch_add(1, Ordering::Relaxed),
             kind: mutation.kind(),
-            admitted_at: tokio::time::Instant::now(),
+            admitted_at: executor::Instant::now(),
             context,
             mutation: Some(mutation),
-            deadline: tokio::time::Instant::now() + self.deadline,
+            deadline: executor::Instant::now() + self.deadline,
             events,
             settled: false,
-            _permit: permit,
+            permit: Some(permit),
+            timeline_lease: Some(timeline_lease),
+            settlement_notify: self.settlement_notify.clone(),
         };
         if !request.context.is_current() {
             request.settle(Err(TimelineFailureKind::NotSubscribed));
@@ -267,17 +337,17 @@ fn start(request: &mut Request, target: Target, tasks: &FuturesUnordered<Mutatio
         (target, correlation, result)
     }));
 }
-fn next_deadline(states: &HashMap<Target, TargetState>) -> tokio::time::Instant {
+fn next_deadline(states: &HashMap<Target, TargetState>) -> executor::Instant {
     states
         .values()
         .flat_map(|state| std::iter::once(&state.active).chain(state.queue.iter()))
         .filter(|request| !request.settled)
         .map(|request| request.deadline)
         .min()
-        .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(86400))
+        .unwrap_or_else(|| executor::Instant::now() + Duration::from_secs(86400))
 }
 fn expire(states: &mut HashMap<Target, TargetState>) {
-    let now = tokio::time::Instant::now();
+    let now = executor::Instant::now();
     for state in states.values_mut() {
         if state.active.deadline <= now {
             state.active.settle(Err(TimelineFailureKind::Sdk));
@@ -318,7 +388,7 @@ async fn run(mut ingress: mpsc::Receiver<Request>, mut stop: watch::Receiver<boo
                 let Some(mut request) = request else { break; };
                 let target = request.target();
                 if !request.context.is_current() { request.settle(Err(TimelineFailureKind::NotSubscribed)); continue; }
-                if request.deadline <= tokio::time::Instant::now() { request.settle(Err(TimelineFailureKind::Sdk)); continue; }
+                if request.deadline <= executor::Instant::now() { request.settle(Err(TimelineFailureKind::Sdk)); continue; }
                 if let Some(state) = states.get_mut(&target) {
                     if state.queue.len() >= MUTATION_QUEUE_CAPACITY { request.settle(Err(TimelineFailureKind::QueueOverflow)); }
                     else { state.queue.push_back(request); }
@@ -332,21 +402,21 @@ async fn run(mut ingress: mpsc::Receiver<Request>, mut stop: watch::Receiver<boo
                 if states.get(&target).is_none_or(|state| state.active.correlation != correlation) { continue; }
                 let Some(mut state) = states.remove(&target) else { continue; };
                 state.active.trace("execution_finished", if result.is_ok() { "success" } else { "failed" });
-                if state.active.deadline <= tokio::time::Instant::now() {
+                if state.active.deadline <= executor::Instant::now() {
                     state.active.settle(Err(TimelineFailureKind::Sdk));
                 } else {
                     state.active.settle(result);
                 }
                 drop(state.active);
                 while let Some(mut next) = state.queue.pop_front() {
-                    if next.deadline <= tokio::time::Instant::now() { next.settle(Err(TimelineFailureKind::Sdk)); continue; }
+                    if next.deadline <= executor::Instant::now() { next.settle(Err(TimelineFailureKind::Sdk)); continue; }
                     if !next.context.is_current() { next.settle(Err(TimelineFailureKind::NotSubscribed)); continue; }
                     start(&mut next, target.clone(), &tasks);
                     states.insert(target, TargetState { active: next, queue: state.queue });
                     break;
                 }
             }
-            _ = tokio::time::sleep_until(deadline), if !states.is_empty() => { expire(&mut states); }
+            _ = executor::sleep_until(deadline), if !states.is_empty() => { expire(&mut states); }
         }
         if stopping && tasks.is_empty() {
             break;

@@ -99,6 +99,23 @@ test("each agent-account row opens that account's settings", () => {
   expect(open).toHaveBeenCalledWith("account:@bot:example.invalid");
 });
 
+test("each account row shows its device display name and device id when present", () => {
+  const tabsWithDevices: AccountTabSummary[] = [
+    { ...tabs[0], deviceId: "ALICEDEV1", deviceDisplayName: "swarm:host-a:alice" },
+    { ...tabs[1], deviceId: "BOTDEV2", deviceDisplayName: null }
+  ];
+  render(
+    <AgentAccountsSection
+      agentAccounts={{ accounts: {} }}
+      accountTabs={tabsWithDevices}
+      isSaving={false}
+      onUpdateSettings={vi.fn()}
+    />
+  );
+  const summaries = screen.getAllByTestId("agent-account-device").map(el => el.textContent);
+  expect(summaries).toEqual(["swarm:host-a:alice (ALICEDEV1)", "Device BOTDEV2"]);
+});
+
 test("a mark no tab covers is listed as not signed in and can be removed", () => {
   const patches: SettingsPatch[] = [];
   render(

@@ -1,4 +1,5 @@
 import type { TimelineItem } from "../domain/coreEvents";
+import { canDecodeImageMime } from "./imageDecodeSupport";
 
 /**
  * Facts the save-name policy needs beyond the attachment's own filename (#1135).
@@ -24,6 +25,7 @@ const MEDIA_DOWNLOAD_MIME_TOKENS: Readonly<Record<string, string>> = {
   "video/mp4": "mp4",
   "video/webm": "webm",
   "video/x-m4v": "m4v",
+  "video/quicktime": "mov",
   // #2096: the inline player's audio types. The list mirrors the protocol's
   // `MIME_TOKENS`; a type without a token keeps the plain download card.
   "audio/mpeg": "mp3",
@@ -32,10 +34,25 @@ const MEDIA_DOWNLOAD_MIME_TOKENS: Readonly<Record<string, string>> = {
   "audio/aac": "aac",
   "audio/wav": "wav",
   "audio/x-wav": "wav",
+  "audio/vnd.wave": "wav",
+  "audio/wave": "wav",
+  "audio/x-pn-wav": "wav",
   "audio/flac": "flac",
   "audio/ogg": "ogg",
   "audio/opus": "opus"
 };
+
+/**
+ * Look up the `koushi-media` protocol token for a MIME type (#2316).
+ * Shared with the timeline card so inline playback and `mediaSourceUrl`
+ * agree on which types the protocol can serve.
+ */
+export function mediaDownloadMimeToken(
+  mimeType: string | null | undefined
+): string | null {
+  const mime = mimeType?.split(";")[0]?.trim().toLowerCase() ?? "";
+  return MEDIA_DOWNLOAD_MIME_TOKENS[mime] ?? null;
+}
 
 /**
  * Build a `koushi-media` URL for a downloaded image (#1619).
@@ -53,8 +70,10 @@ export function renderableMediaDownloadSourceUrl(
   if (!match) {
     return null;
   }
-  const mime = mimeType?.split(";")[0]?.trim().toLowerCase() ?? "";
-  const token = MEDIA_DOWNLOAD_MIME_TOKENS[mime];
+  if (!canDecodeImageMime(mimeType)) {
+    return null;
+  }
+  const token = mediaDownloadMimeToken(mimeType);
   if (!token) {
     return null;
   }
@@ -62,10 +81,28 @@ export function renderableMediaDownloadSourceUrl(
   return `${protocolBase}download/${token}/${match[1]}/${match[2]}${size}`;
 }
 
+/**
+ * Build a `koushi-media` URL that asks Rust to serve only the static first
+ * frame of a cached GIF for reduced-motion or offscreen pausing (#2202).
+ */
+export function renderableMediaDownloadStillSourceUrl(
+  sourceRef: string,
+  protocolBase: string
+): string | null {
+  const match = DOWNLOAD_SOURCE_REF.exec(sourceRef);
+  if (!match) {
+    return null;
+  }
+  const size = match[3] ? `/${match[3]}` : "";
+  return `${protocolBase}download/gif-still/${match[1]}/${match[2]}${size}`;
+}
+
 export interface LinkMediaPort {
   openHttpUrl(url: string): Promise<void>;
   mediaSourceUrl(sourceRef: string, mimeType?: string | null): string;
+  mediaStillSourceUrl(sourceRef: string): string | null;
   renderableThumbnailSourceUrl(sourceRef: string): string | null;
+  renderableThumbnailStillSourceUrl(sourceRef: string): string | null;
   renderableMediaDownloadSourceUrl(
     sourceRef: string,
     mimeType: string | null | undefined
@@ -92,12 +129,79 @@ export interface LinkMediaPort {
     accountTabId?: string
   ): Promise<TimelineFormattedBodyDto>;
   /**
+   * #2097: line-level diff between two downloaded Markdown attachment versions,
+   * computed by Core from both managed cache refs under the same size cap.
+   */
+  readDownloadedMarkdownDiff(
+    previousSourceRef: string,
+    currentSourceRef: string,
+    accountTabId?: string
+  ): Promise<MarkdownDocumentDiffDto>;
+  /**
    * #2096: the bytes of an already downloaded PDF, for the in-app viewer. Same
    * routing as `readDownloadedText`; the backend refuses a file above its cap
    * instead of truncating it, and no path crosses this boundary.
    */
   readDownloadedPdf(sourceRef: string, accountTabId?: string): Promise<Uint8Array>;
+  /**
+   * #2315: the bytes of a downloaded audio/video file, for a `blob:` player URL.
+   * Rejects with `MediaPlayerTooLargeError` above the backend's cap.
+   */
+  readDownloadedMediaBytes(sourceRef: string, accountTabId?: string): Promise<Uint8Array>;
+  /**
+   * #2509: keep a downloaded file in Core's byte-budgeted cache while a
+   * consumer that outlives its timeline row reads it (the media viewer's
+   * player issues range requests for as long as it is open). Resolves to a
+   * lease id, or `null` when there is nothing to hold.
+   */
+  holdDownloadedMedia(sourceRef: string, accountTabId?: string): Promise<number | null>;
+  /** #2509: release a lease from `holdDownloadedMedia`. */
+  releaseDownloadedMedia(leaseId: number): Promise<void>;
+}
+
+/** One quotable rendered block extracted by Core from a Markdown document (#2097). */
+export interface MarkdownDocumentBlockDto {
+  index: number;
+  heading_path: string[];
+  quote_text: string;
 }
 
 /** The formatted body Core renders for a Markdown document (#2097). */
-export type TimelineFormattedBodyDto = NonNullable<TimelineItem["formatted"]>;
+export type TimelineFormattedBodyDto = NonNullable<TimelineItem["formatted"]> & {
+  blocks?: MarkdownDocumentBlockDto[];
+};
+
+export type MarkdownDiffLineKind = "context" | "added" | "removed";
+
+export interface MarkdownDiffLineDto {
+  kind: MarkdownDiffLineKind;
+  old_line?: number | null;
+  new_line?: number | null;
+  text: string;
+}
+
+export interface MarkdownDiffHunkDto {
+  old_start: number;
+  old_count: number;
+  new_start: number;
+  new_count: number;
+  lines: MarkdownDiffLineDto[];
+}
+
+/** Grouped line-level diff DTO computed by Core for two `.md` versions (#2097). */
+export interface MarkdownDocumentDiffDto {
+  added_lines: number;
+  removed_lines: number;
+  hunks: MarkdownDiffHunkDto[];
+}
+
+/** The backend's stable error strings for the inline-player read (#2315). */
+export const MEDIA_PLAYER_TOO_LARGE_ERROR = "media-player:too-large";
+
+/** The file is above the inline-player cap: offer save instead of a player. */
+export class MediaPlayerTooLargeError extends Error {
+  constructor() {
+    super("media file is too large for inline playback");
+    this.name = "MediaPlayerTooLargeError";
+  }
+}

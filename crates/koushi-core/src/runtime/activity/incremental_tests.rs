@@ -44,7 +44,7 @@ fn read_room(index: usize) -> RoomSummary {
     room
 }
 
-fn open_activity_state(rooms: Vec<RoomSummary>) -> AppState {
+pub(super) fn open_activity_state(rooms: Vec<RoomSummary>) -> AppState {
     AppState {
         session: SessionState::Ready(SessionInfo {
             homeserver: "https://example.invalid".to_owned(),
@@ -79,7 +79,7 @@ fn placeholder_records_since(cursor: DetailCursor) -> usize {
         .count()
 }
 
-fn recent_rows(state: &AppState) -> Vec<ActivityRow> {
+pub(super) fn recent_rows(state: &AppState) -> Vec<ActivityRow> {
     let ActivityState::Open { recent, .. } = &state.activity else {
         panic!("Activity should be open");
     };
@@ -108,7 +108,7 @@ fn unread_rows(state: &AppState) -> Vec<ActivityRow> {
 }
 
 /// Apply the projection's update the way the runtime does after an action.
-fn apply_update(projection: &mut ActivityProjection, state: &mut AppState) -> bool {
+pub(super) fn apply_update(projection: &mut ActivityProjection, state: &mut AppState) -> bool {
     match projection.update_action_for_open_state(state) {
         Some(action) => {
             koushi_state::reduce(state, action);

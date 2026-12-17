@@ -38,6 +38,7 @@ fn live_receipt_summary_compacts_large_reader_input_with_exact_total() {
             receipts,
         }],
         None,
+        &std::collections::BTreeSet::new(),
     );
 
     assert_eq!(summaries.len(), 1);
@@ -71,10 +72,10 @@ use super::{
     msgtype_carries_editable_caption, project_local_megolm_rotation_reason,
     raw_event_reply_quote_media, reaction_groups_from_sdk, reply_quote_from_message_projection,
     reply_quote_from_timeline_item, reset_loading_link_previews_to_pending,
-    room_name_notice_projection, state_event_notice_body, state_event_notice_projection,
-    timeline_item_can_edit, timeline_item_can_react, timeline_item_can_redact,
-    timeline_item_should_be_hidden, validate_cancel_send, validate_redact_reaction,
-    validate_retry_send, validate_send_reaction,
+    room_name_notice_projection, spoiler_masked_preview, state_event_notice_body,
+    state_event_notice_projection, timeline_item_can_edit, timeline_item_can_react,
+    timeline_item_can_redact, timeline_item_should_be_hidden, validate_cancel_send,
+    validate_redact_reaction, validate_retry_send, validate_send_reaction,
 };
 
 use super::super::test_support::{fake_rid, room_key, timeline_item};
@@ -263,6 +264,88 @@ fn editable_document_uses_formatted_links_for_duplicate_mention_identity() {
     assert!(
         matches!(document.inlines.last(), Some(ComposerInline::Text { text }) if text.ends_with("typed @Same"))
     );
+}
+
+const ELEMENT_X_BODY: &str =
+    "候補 @bob:example.test\n[@bob:example.test](https://matrix.to/#/@bob:example.test) **確認**";
+const ELEMENT_X_HTML: &str = "候補 @bob:example.test<br><a href=\"https://matrix.to/#/@bob:example.test\">@bob:example.test</a> <strong>確認</strong>";
+
+#[test]
+fn element_x_edit_replaces_the_entire_mention_link_in_place() {
+    let document = composer_document_from_event_json(&serde_json::json!({
+        "content": {
+            "msgtype": "m.text", "body": ELEMENT_X_BODY,
+            "format": "org.matrix.custom.html", "formatted_body": ELEMENT_X_HTML,
+            "m.mentions": { "user_ids": ["@bob:example.test"] }
+        }
+    }))
+    .expect("editable mention");
+
+    assert!(matches!(document.inlines.as_slice(), [
+        ComposerInline::Text { text: before },
+        ComposerInline::Mention { display_label, target: MentionTarget::User { user_id, .. } },
+        ComposerInline::Text { text: after }
+    ] if before == "候補 @bob:example.test\n" && display_label == "bob:example.test"
+        && user_id == "@bob:example.test" && after == " **確認**"));
+    let EditedContent::RoomMessage(saved) = edited_document_content_for_edit_target(
+        None,
+        &document,
+        ComposerFormattingOptions::default(),
+    ) else {
+        panic!("expected a message edit")
+    };
+    let MessageType::Text(text) = saved.msgtype else {
+        panic!("expected a text edit")
+    };
+    assert_eq!(
+        text.body,
+        "候補 @bob:example.test\n@bob:example.test **確認**"
+    );
+    assert_eq!(text.formatted.unwrap().body.matches("matrix.to").count(), 1);
+    assert_eq!(
+        saved.mentions.unwrap().user_ids,
+        BTreeSet::from([OwnedUserId::try_from("@bob:example.test").unwrap()])
+    );
+}
+
+#[test]
+fn element_x_preview_consumes_the_mention_permalink() {
+    let msgtype = MessageType::Text(TextMessageEventContent::html(
+        ELEMENT_X_BODY,
+        ELEMENT_X_HTML,
+    ));
+    let mentions = Mentions::with_user_ids([OwnedUserId::try_from("@bob:example.test").unwrap()]);
+    assert_eq!(
+        mention_marked_message_preview(&msgtype, ELEMENT_X_BODY, Some(&mentions)),
+        "候補 @bob:example.test\n@bob:example.test **確認**"
+    );
+}
+
+#[test]
+fn element_x_reopens_an_edit_with_the_old_nested_mention_link() {
+    // Older edits could put the emitted mention anchor inside the fallback
+    // Markdown link. HTML parsing leaves an empty outer anchor beside the pill.
+    let href = "https://matrix.to/#/@bob:example.test";
+    let raw = serde_json::json!({"content": {
+        "body": format!("[@Bob]({href}) message"),
+        "format": "org.matrix.custom.html",
+        "formatted_body": format!(r#"<a href="{href}"><a href="{href}">@Bob</a></a> message"#),
+        "m.mentions": { "user_ids": ["@bob:example.test"] }
+    }});
+    let document = composer_document_from_event_json(&raw).expect("recover a single mention");
+    assert_eq!(document.plain_body(), "@Bob message");
+    assert_eq!(document.inlines.len(), 2);
+}
+
+#[test]
+fn element_x_link_without_mention_metadata_stays_an_ordinary_link() {
+    let mut raw = serde_json::json!({"content": {
+        "body": ELEMENT_X_BODY, "format": "org.matrix.custom.html",
+        "formatted_body": ELEMENT_X_HTML,
+    }});
+    assert!(composer_document_from_event_json(&raw).is_none());
+    raw["content"]["m.mentions"] = serde_json::json!({"user_ids": ["@other:example.test"]});
+    assert!(composer_document_from_event_json(&raw).is_none());
 }
 
 const ELEMENT_MENTION_HTML: &str =
@@ -669,6 +752,38 @@ fn room_name_notice_projects_redacted_content_as_safe_generic_notice() {
 }
 
 #[test]
+fn thread_title_preview_hides_spoiler() {
+    use matrix_sdk::ruma::events::room::message::{MessageType, TextMessageEventContent};
+
+    let body = "Winner: hidden words.";
+    let msgtype = MessageType::Text(TextMessageEventContent::html(
+        body,
+        "Winner: <span data-mx-spoiler>hidden words</span>.",
+    ));
+    assert_eq!(
+        mention_marked_message_preview(&msgtype, body, None),
+        "Winner: █████."
+    );
+}
+
+#[test]
+fn spoiler_masked_preview_handles_formatted_and_plain_bodies() {
+    assert_eq!(
+        spoiler_masked_preview(
+            "Winner: Team Blue.",
+            Some("Winner: <span data-mx-spoiler>Team Blue</span>.")
+        )
+        .as_deref(),
+        Some("Winner: █████.")
+    );
+    assert_eq!(
+        spoiler_masked_preview("Winner: ||Team Blue||.", None).as_deref(),
+        Some("Winner: █████.")
+    );
+    assert_eq!(spoiler_masked_preview("Winner: Team Blue.", None), None);
+}
+
+#[test]
 fn message_projection_extracts_formatted_spoiler_spans_with_reason() {
     let msgtype = MessageType::Emote(EmoteMessageEventContent::html(
         "plain fallback",
@@ -801,6 +916,25 @@ fn reply_quote_projection_retains_sanitized_formatted_body() {
 }
 
 #[test]
+fn reply_quote_preview_masks_spoilers_before_collapsing() {
+    for message in [
+        TextMessageEventContent::html("a secret", "a <span data-mx-spoiler>secret</span>"),
+        TextMessageEventContent::plain("a ||secret||"),
+    ] {
+        let body = message.body.clone();
+        let projection = message_projection_from_msgtype(&MessageType::Text(message), &body);
+        let quote = reply_quote_from_message_projection(
+            "!room:test",
+            "$reply:test",
+            None,
+            Some(projection),
+            Vec::new(),
+        );
+        assert_eq!(quote.body_preview.as_deref(), Some("a █████"));
+    }
+}
+
+#[test]
 fn reply_quote_carries_the_rust_owned_permalink_and_openability() {
     let projection = message_projection_from_msgtype(
         &MessageType::Text(TextMessageEventContent::plain("quoted body")),
@@ -853,6 +987,7 @@ fn captionless_media_projections_can_reply_and_carry_a_media_descriptor() {
             TimelineMediaKind::File => ReplyQuoteMediaKind::File,
             TimelineMediaKind::Image => ReplyQuoteMediaKind::Image,
             TimelineMediaKind::Video => ReplyQuoteMediaKind::Video,
+            TimelineMediaKind::Sticker => ReplyQuoteMediaKind::Sticker,
         };
 
         assert!(
@@ -2028,11 +2163,9 @@ async fn check_reopening_edit(with_reply: bool) {
         if with_reply {
             assert_eq!(projected.thread_summary.as_ref().unwrap().reply_count, 1);
             roots.seed_canonical_root(room_id.as_str(), &projected);
-            let data = roots.display_data_for_room(room_id.as_str());
             assert_eq!(
-                data[0]
-                    .item
-                    .as_ref()
+                roots
+                    .root_item(room_id.as_str(), original_id.as_str())
                     .unwrap()
                     .actions
                     .editable_document
@@ -2265,5 +2398,77 @@ fn redacted_row_is_visible_by_default_and_hidden_only_when_opted_in() {
     assert!(
         super::timeline_item_is_hidden(&redacted, true, false, true),
         "hide_redacted = true hides it"
+    );
+}
+
+#[test]
+fn live_receipt_summary_omits_ignored_readers_from_list_and_count() {
+    let receipt = |user: &str, ts| LiveReadReceipt {
+        user_id: user.to_owned(),
+        display_name: None,
+        original_display_label: String::new(),
+        avatar: None,
+        timestamp_ms: Some(ts),
+    };
+    let ignored = std::collections::BTreeSet::from(["@bad:example.invalid".to_owned()]);
+    let summaries = super::compact_live_receipt_summaries(
+        vec![LiveEventReceipts {
+            event_id: "$event:example.invalid".into(),
+            receipts: vec![
+                receipt("@bad:example.invalid", 30),
+                receipt("@good:example.invalid", 20),
+            ],
+        }],
+        None,
+        &ignored,
+    );
+    assert_eq!(summaries[0].total_count, 1);
+    assert_eq!(summaries[0].readers.len(), 1);
+    assert_eq!(summaries[0].readers[0].user_id, "@good:example.invalid");
+}
+
+/// #2515: the timeline-backed Activity row and the thread-root title read
+/// `eligible_activity_preview`; the spoiler the room row hides stays hidden.
+#[test]
+fn activity_preview_hides_spoiler_spans() {
+    let body = "The best answer came from Dana.";
+    let msgtype = MessageType::Text(
+        matrix_sdk::ruma::events::room::message::TextMessageEventContent::html(
+            body,
+            "The best answer came from <span data-mx-spoiler>Dana</span>.",
+        ),
+    );
+    let projection = message_projection_from_msgtype(&msgtype, body);
+    let mut item = timeline_item(
+        "$reply:example.test",
+        Some(body),
+        "@bob:example.test",
+        false,
+    );
+    item.formatted = projection.formatted;
+    item.spoiler_spans = projection.spoiler_spans;
+
+    assert_eq!(
+        eligible_activity_preview(&item).as_deref(),
+        Some("The best answer came from █████.")
+    );
+
+    let raw_plain_body = "The best answer came from ||Dana||.";
+    let plain_msgtype = MessageType::Text(
+        matrix_sdk::ruma::events::room::message::TextMessageEventContent::plain(raw_plain_body),
+    );
+    let projection = message_projection_from_msgtype(&plain_msgtype, raw_plain_body);
+    let rendered_plain_body = projection.body.as_deref().expect("projected plain body");
+    let mut plain_item = timeline_item(
+        "$plain-reply:example.test",
+        Some(rendered_plain_body),
+        "@bob:example.test",
+        false,
+    );
+    plain_item.formatted = projection.formatted;
+    plain_item.spoiler_spans = projection.spoiler_spans;
+    assert_eq!(
+        eligible_activity_preview(&plain_item).as_deref(),
+        Some("The best answer came from █████.")
     );
 }

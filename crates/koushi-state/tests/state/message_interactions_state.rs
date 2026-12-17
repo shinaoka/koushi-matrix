@@ -742,3 +742,25 @@ fn reply_quote_state_wire_names_cover_hydration_lifecycle() {
         );
     }
 }
+
+#[test]
+fn pinned_sender_without_display_name_is_named_by_account_name() {
+    let mut state = ready_state();
+    let mut event = pinned("$account-name:example.invalid", Some("hello"));
+    event.sender = Some("@frank:example.invalid".to_owned());
+
+    reduce(
+        &mut state,
+        AppAction::RoomPinnedEventsUpdated {
+            room_id: "!room:example.invalid".to_owned(),
+            pinned: vec![event],
+        },
+    );
+
+    assert_eq!(
+        state.room_interactions["!room:example.invalid"].pinned_events[0]
+            .sender_label
+            .as_deref(),
+        Some("frank")
+    );
+}

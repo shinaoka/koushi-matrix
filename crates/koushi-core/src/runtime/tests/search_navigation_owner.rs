@@ -63,8 +63,10 @@ struct Harness {
     manager: GatedFocusedBuildManager,
     /// Request id of every timeline command after the manager accepted it.
     forwarded_rx: mpsc::UnboundedReceiver<RequestId>,
+    store: StoreActor,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     _data_dir: tempfile::TempDir,
+    _cred_dir: tempfile::TempDir,
 }
 
 impl Drop for Harness {
@@ -117,8 +119,10 @@ fn state_with(
 
 fn start_with(state: AppState) -> Harness {
     let data_dir = tempfile::tempdir().expect("runtime data directory");
+    let cred_dir = tempfile::tempdir().expect("credential directory");
+    let store = crate::store::test_support::file_store_actor(&data_dir, &cred_dir);
     let (
-        actor,
+        mut actor,
         command_tx,
         action_tx,
         mut account_rx,
@@ -128,6 +132,7 @@ fn start_with(state: AppState) -> Harness {
         _event_navigation_prepared_tx,
         focused_projection_tx,
     ) = app_actor_event_navigation_fixture(data_dir.path(), state);
+    actor.composer_draft_store_actor = store.clone();
     let mut manager = crate::timeline::spawn_gated_focused_build_manager(
         navigation_projection_rx,
         focused_projection_tx.clone(),
@@ -179,8 +184,10 @@ fn start_with(state: AppState) -> Harness {
         focused_projection_tx,
         manager,
         forwarded_rx,
+        store,
         tasks: vec![account, actions, actor_task],
         _data_dir: data_dir,
+        _cred_dir: cred_dir,
     }
 }
 
@@ -236,6 +243,21 @@ impl Harness {
             .expect("close focused context command");
     }
 
+    async fn select_room_list_filter(
+        &mut self,
+        request_id: RequestId,
+        filter: koushi_state::RoomListFilter,
+    ) {
+        self.command_tx
+            .send(CoreCommandEnvelope::Public {
+                command: CoreCommand::App(AppCommand::SelectRoomListFilter { request_id, filter }),
+                composer_permit: None,
+                admission: None,
+            })
+            .await
+            .expect("select room list filter command");
+    }
+
     /// The close is complete once its request-correlated `Committed` is
     /// published, which follows the restore and the close. Returns the selection
     /// of every published navigation slice, so a half-applied restore is visible
@@ -244,7 +266,22 @@ impl Harness {
         &mut self,
         request_id: RequestId,
     ) -> Vec<(Option<String>, Option<String>)> {
+        self.wait_for_close_committed_with_filters(request_id)
+            .await
+            .0
+    }
+
+    /// Same as `wait_for_close_committed`, also returning every published
+    /// `room_list.active_filter` slice so a transient filter switch is visible.
+    async fn wait_for_close_committed_with_filters(
+        &mut self,
+        request_id: RequestId,
+    ) -> (
+        Vec<(Option<String>, Option<String>)>,
+        Vec<koushi_state::RoomListFilter>,
+    ) {
         let mut published = Vec::new();
+        let mut published_filters = Vec::new();
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 match self.event_rx.recv().await {
@@ -254,6 +291,9 @@ impl Harness {
                                 navigation.active_space_id.clone(),
                                 navigation.active_room_id.clone(),
                             ));
+                        }
+                        if let Some(room_list) = delta.changed.room_list.as_ref() {
+                            published_filters.push(room_list.active_filter);
                         }
                     }
                     Ok(CoreEvent::IntentLifecycle {
@@ -274,7 +314,7 @@ impl Harness {
         })
         .await
         .expect("the close must publish its committed outcome");
-        published
+        (published, published_filters)
     }
 
     /// The renderer's recovery `ensure_timeline_subscribed` for the same key.
@@ -1083,4 +1123,333 @@ async fn cancelling_a_space_only_prior_in_the_same_space_clears_the_navigation_r
                 )
         })
         .await;
+}
+
+/// #1850/#1879 audit item 11: when the prior selection is a Space with no room
+/// open and the pending navigation lands on a DM belonging to that same Space,
+/// cancelling must keep the user's room-list filter (`Rooms`) without publishing
+/// an intermediate switch to `People`, and must not leave the cancelled DM
+/// recorded in memory or persisted navigation state.
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_same_space_dm_navigation_keeps_the_prior_filter_and_space_memory() {
+    let mut state = space_only_prior_state();
+    for room in &mut state.rooms {
+        if room.room_id == ROOM {
+            room.is_dm = true;
+            room.dm_space_ids = vec![SPACE.to_owned()];
+        }
+    }
+    state.room_list.active_filter = koushi_state::RoomListFilter::Rooms;
+    let session_key = crate::runtime::navigation::navigation_session_key(&state)
+        .expect("ready session has navigation key");
+    let prior_memory = state.navigation.last_selection_by_space_id.clone();
+    let prior_legacy = state.navigation.last_room_by_space_id.clone();
+    let mut harness = start_with(state);
+
+    harness.navigate(request(1)).await;
+    let _held = harness.manager.build_started().await;
+    harness.close_focused_context(request(2)).await;
+    let (_published, published_filters) = harness
+        .wait_for_close_committed_with_filters(request(2))
+        .await;
+
+    let final_state = harness
+        .wait_for_state("cancel must restore the Space with no open room", |state| {
+            state.navigation.active_space_id.as_deref() == Some(SPACE)
+                && state.navigation.active_room_id.is_none()
+                && matches!(
+                    state.navigation.event_navigation,
+                    EventNavigationState::Idle
+                )
+        })
+        .await;
+    assert_eq!(
+        final_state.room_list.active_filter,
+        koushi_state::RoomListFilter::Rooms,
+        "a same-Space cancel must keep the user's prior room-list filter"
+    );
+    assert!(
+        published_filters
+            .iter()
+            .all(|filter| *filter == koushi_state::RoomListFilter::Rooms),
+        "no published room-list slice may transiently switch the filter: {published_filters:?}"
+    );
+    assert_eq!(
+        final_state
+            .room_list
+            .items
+            .iter()
+            .map(|item| item.room_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![SPACE_ROOM],
+        "the sidebar projection must show the Space's Rooms, not the cancelled DM"
+    );
+    assert_eq!(
+        final_state.navigation.last_selection_by_space_id, prior_memory,
+        "a same-Space cancel must not leave the cancelled DM in Space selection memory"
+    );
+    assert_eq!(
+        final_state.navigation.last_room_by_space_id, prior_legacy,
+        "a same-Space cancel must keep legacy Space room memory intact"
+    );
+    let persisted = harness
+        .store
+        .load_navigation(&session_key)
+        .expect("persisted navigation loads cleanly");
+    assert_eq!(
+        persisted.last_selection_by_space_id, prior_memory,
+        "persisted navigation must not retain the cancelled DM in Space selection memory"
+    );
+    assert_eq!(
+        persisted.last_room_by_space_id, prior_legacy,
+        "persisted navigation must keep legacy Space room memory intact"
+    );
+}
+
+/// #1850/#1879: a superseding navigation inherits the earliest prior snapshot,
+/// so cancelling restores the user's original non-default filter (`Unread`) and
+/// per-Space memory even after an intermediate navigation mutated them and a
+/// second navigation left the Space.
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_superseded_navigation_restores_prior_filter_and_space_memory() {
+    let mut in_space = unread_diagnostic_room(SPACE_ROOM);
+    in_space.parent_space_ids = vec![SPACE.to_owned()];
+    let mut dm_in_space = unread_diagnostic_room(ROOM);
+    dm_in_space.is_dm = true;
+    dm_in_space.dm_space_ids = vec![SPACE.to_owned()];
+    let mut state = state_with(
+        vec![in_space, dm_in_space, unread_diagnostic_room(OTHER_ROOM)],
+        vec![koushi_state::SpaceSummary {
+            space_id: SPACE.to_owned(),
+            raw_name: None,
+            display_name: "Synthetic space".to_owned(),
+            avatar: None,
+            join_rule: None,
+            topic: None,
+            child_room_ids: vec![SPACE_ROOM.to_owned()],
+            parent_side_child_room_ids: vec![SPACE_ROOM.to_owned()],
+            order: None,
+        }],
+        Some(SPACE_ROOM),
+    );
+    reduce(
+        &mut state,
+        AppAction::RoomListFilterSelected {
+            filter: koushi_state::RoomListFilter::Unread,
+        },
+    );
+    let session_key = crate::runtime::navigation::navigation_session_key(&state)
+        .expect("ready session has navigation key");
+    let prior_memory = state.navigation.last_selection_by_space_id.clone();
+    let prior_legacy = state.navigation.last_room_by_space_id.clone();
+    let mut harness = start_with(state);
+
+    // First navigation opens a DM in SPACE (mutating SPACE's remembered surface to Dms).
+    harness.navigate(request(1)).await;
+    let _first = harness.manager.build_started().await;
+    // Second navigation supersedes it and leaves SPACE for OTHER_ROOM in Home.
+    harness
+        .navigate_in(OTHER_ROOM, EventNavigationSource::Search, request(3))
+        .await;
+    let _second = harness.manager.build_started().await;
+
+    harness.close_focused_context(request(4)).await;
+    harness.wait_for_close_committed(request(4)).await;
+
+    let final_state = harness
+        .wait_for_state(
+            "cancel must restore the original Space, room, filter, and memory",
+            |state| {
+                state.navigation.active_space_id.as_deref() == Some(SPACE)
+                    && state.navigation.active_room_id.as_deref() == Some(SPACE_ROOM)
+                    && matches!(
+                        state.navigation.event_navigation,
+                        EventNavigationState::Idle
+                    )
+            },
+        )
+        .await;
+    assert_eq!(
+        final_state.room_list.active_filter,
+        koushi_state::RoomListFilter::Unread,
+        "cancel must restore the original Unread filter"
+    );
+    assert_eq!(
+        final_state.navigation.last_selection_by_space_id, prior_memory,
+        "cancel must restore the earliest Space selection memory"
+    );
+    assert_eq!(
+        final_state.navigation.last_room_by_space_id, prior_legacy,
+        "cancel must restore the earliest legacy Space room memory"
+    );
+    let persisted = harness
+        .store
+        .load_navigation(&session_key)
+        .expect("persisted navigation loads cleanly");
+    assert_eq!(persisted.last_selection_by_space_id, prior_memory);
+    assert_eq!(persisted.last_room_by_space_id, prior_legacy);
+}
+
+/// A room-list filter chosen by the user while an event navigation is pending
+/// does not supersede the navigation and must survive a subsequent cancel/restore
+/// without rolling back to the pre-navigation snapshot filter.
+#[tokio::test(start_paused = true)]
+async fn room_list_filter_selected_while_navigation_is_pending_survives_cancel() {
+    let mut state = space_only_prior_state();
+    for room in &mut state.rooms {
+        if room.room_id == ROOM {
+            room.is_dm = true;
+            room.dm_space_ids = vec![SPACE.to_owned()];
+        }
+    }
+    state.room_list.active_filter = koushi_state::RoomListFilter::Rooms;
+    let prior_memory = state.navigation.last_selection_by_space_id.clone();
+    let prior_legacy = state.navigation.last_room_by_space_id.clone();
+    let mut harness = start_with(state);
+
+    harness.navigate(request(1)).await;
+    let _held = harness.manager.build_started().await;
+    assert!(harness.is_opening());
+
+    harness
+        .select_room_list_filter(request(2), koushi_state::RoomListFilter::Unread)
+        .await;
+    let after_filter = harness
+        .wait_for_state(
+            "selecting a room-list filter while pending must apply it",
+            |state| state.room_list.active_filter == koushi_state::RoomListFilter::Unread,
+        )
+        .await;
+    assert!(
+        matches!(
+            after_filter.navigation.event_navigation,
+            EventNavigationState::Opening {
+                source: EventNavigationSource::Search,
+                ..
+            }
+        ),
+        "choosing a sidebar filter must keep the pending event navigation alive"
+    );
+
+    // Drain earlier deltas so `published_filters` records only the cancel/restore.
+    while harness.event_rx.try_recv().is_ok() {}
+    harness.close_focused_context(request(3)).await;
+    let (_published, published_filters) = harness
+        .wait_for_close_committed_with_filters(request(3))
+        .await;
+
+    let final_state = harness
+        .wait_for_state("cancel must restore the Space with no open room", |state| {
+            state.navigation.active_space_id.as_deref() == Some(SPACE)
+                && state.navigation.active_room_id.is_none()
+                && matches!(
+                    state.navigation.event_navigation,
+                    EventNavigationState::Idle
+                )
+        })
+        .await;
+    assert_eq!(
+        final_state.room_list.active_filter,
+        koushi_state::RoomListFilter::Unread,
+        "a room-list filter selected while navigation was pending must survive cancel"
+    );
+    assert!(
+        published_filters
+            .iter()
+            .all(|filter| *filter == koushi_state::RoomListFilter::Unread),
+        "cancel/restore must not transiently overwrite the user's filter: {published_filters:?}"
+    );
+    assert_eq!(
+        final_state.navigation.last_selection_by_space_id, prior_memory,
+        "cancel must still restore prior Space selection memory"
+    );
+    assert_eq!(
+        final_state.navigation.last_room_by_space_id, prior_legacy,
+        "cancel must still restore prior legacy Space room memory"
+    );
+}
+
+/// A room-list filter chosen while an event navigation is pending is preserved
+/// across a superseding navigation and survives a subsequent cancel/restore.
+#[tokio::test(start_paused = true)]
+async fn room_list_filter_selected_while_navigation_is_pending_survives_supersession_and_cancel() {
+    let mut in_space = unread_diagnostic_room(SPACE_ROOM);
+    in_space.parent_space_ids = vec![SPACE.to_owned()];
+    let mut dm_in_space = unread_diagnostic_room(ROOM);
+    dm_in_space.is_dm = true;
+    dm_in_space.dm_space_ids = vec![SPACE.to_owned()];
+    let mut state = state_with(
+        vec![in_space, dm_in_space, unread_diagnostic_room(OTHER_ROOM)],
+        vec![koushi_state::SpaceSummary {
+            space_id: SPACE.to_owned(),
+            raw_name: None,
+            display_name: "Synthetic space".to_owned(),
+            avatar: None,
+            join_rule: None,
+            topic: None,
+            child_room_ids: vec![SPACE_ROOM.to_owned()],
+            parent_side_child_room_ids: vec![SPACE_ROOM.to_owned()],
+            order: None,
+        }],
+        Some(SPACE_ROOM),
+    );
+    state.room_list.active_filter = koushi_state::RoomListFilter::Rooms;
+    let prior_memory = state.navigation.last_selection_by_space_id.clone();
+    let prior_legacy = state.navigation.last_room_by_space_id.clone();
+    let mut harness = start_with(state);
+
+    harness.navigate(request(1)).await;
+    let _first = harness.manager.build_started().await;
+
+    harness
+        .select_room_list_filter(request(2), koushi_state::RoomListFilter::Unread)
+        .await;
+    harness
+        .wait_for_state(
+            "selecting a room-list filter while pending must apply it",
+            |state| state.room_list.active_filter == koushi_state::RoomListFilter::Unread,
+        )
+        .await;
+
+    // A second navigation supersedes the first and leaves SPACE for OTHER_ROOM in Home.
+    harness
+        .navigate_in(OTHER_ROOM, EventNavigationSource::Search, request(3))
+        .await;
+    let _second = harness.manager.build_started().await;
+
+    while harness.event_rx.try_recv().is_ok() {}
+    harness.close_focused_context(request(4)).await;
+    let (_published, published_filters) = harness
+        .wait_for_close_committed_with_filters(request(4))
+        .await;
+
+    let final_state = harness
+        .wait_for_state(
+            "cancel must restore the original Space and room while keeping the user's filter",
+            |state| {
+                state.navigation.active_space_id.as_deref() == Some(SPACE)
+                    && state.navigation.active_room_id.as_deref() == Some(SPACE_ROOM)
+                    && matches!(
+                        state.navigation.event_navigation,
+                        EventNavigationState::Idle
+                    )
+            },
+        )
+        .await;
+    assert_eq!(
+        final_state.room_list.active_filter,
+        koushi_state::RoomListFilter::Unread,
+        "a filter selected while pending must survive supersession and cancel"
+    );
+    assert!(
+        published_filters
+            .iter()
+            .all(|filter| *filter == koushi_state::RoomListFilter::Unread),
+        "cancel/restore must not transiently overwrite the user's filter: {published_filters:?}"
+    );
+    assert_eq!(
+        final_state.navigation.last_selection_by_space_id,
+        prior_memory
+    );
+    assert_eq!(final_state.navigation.last_room_by_space_id, prior_legacy);
 }

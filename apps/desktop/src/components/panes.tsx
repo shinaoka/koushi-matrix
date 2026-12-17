@@ -37,7 +37,8 @@ import type {
   ComposerDocument,
   MentionSurface,
   ResolveComposerKeyAction,
-  SearchResult
+  SearchResult,
+  TimelineMediaGalleryItem
 } from "../domain/types";
 import { focusedTimelineKey, roomTimelineKey } from "../domain/coreEvents";
 import { invitePreviewLabel } from "../domain/roomDisplayLabel";
@@ -52,6 +53,7 @@ import {
   hasScheduledSendPersistenceFailure,
   roomAccessTooltipLabel,
   operationFailureLabel,
+  savedEventIdsForRoom,
   type ComposerModeProp,
   type OpenContextMenu
 } from "../app/uiShared";
@@ -80,12 +82,6 @@ import {
   PinnedMessagesEntry,
   SearchResults
 } from "./mediaLists";
-import {
-  MediaViewer,
-  imageViewerEntriesFromGallery,
-  mediaViewerEntryFromGallery,
-  type MediaViewerEntry
-} from "./mediaViewer";
 import { Composer, type ComposerSendingAccount } from "./composer";
 import { UploadStagingDialog, uploadStagingItemsAreSendable } from "./dialogs";
 import { ImeSafeForm, ImeTextField } from "./ImeTextControl";
@@ -789,6 +785,7 @@ export function TimelinePane({
   onRescheduleScheduledSend,
   onResultSelect,
   onScheduleSend,
+  onStartPoll,
   onSendText,
   onSetLocalUserAlias,
   onRequestAvatarThumbnail,
@@ -853,9 +850,14 @@ export function TimelinePane({
   onOpenSenderProfile?: TimelineRowActionHandlers["onOpenSenderProfile"];
   onStartDirectMessage?: (userId: string, displayLabel: string) => void;
   onOpenSenderDeviceAdvisory?: OpenSenderDeviceAdvisory;
-  onRescheduleScheduledSend: (scheduledId: string, body: string, sendAtMs: number) => void;
+  onRescheduleScheduledSend: (
+    scheduledId: string,
+    document: ComposerDocument,
+    sendAtMs: number
+  ) => void;
   onResultSelect: (roomId: string, eventId: string) => void;
   onScheduleSend: (sendAtMs: number, document: ComposerDocument) => void;
+  onStartPoll?: (payload: import("./PollCreatorDialog").StartPollPayload) => Promise<void>;
   onSendText: (document: ComposerDocument) => void;
   /** Localized transient notice rendered above the main composer (#450). */
   composerNotice?: string | null;
@@ -980,6 +982,7 @@ export function TimelinePane({
     () => pinnedEvents.map((event) => event.event_id),
     [pinnedEvents]
   );
+  const savedEventIds = savedEventIdsForRoom(snapshot, timelineRoomId);
   const stagedUploads = snapshot.state.ui.timeline.staged_uploads ?? [];
   const searchHighlightsByEventId = useMemo(
     () =>
@@ -999,10 +1002,6 @@ export function TimelinePane({
   const mediaGallery = snapshot.state.ui.timeline.media_gallery ?? [];
   const mediaDownloads = snapshot.state.ui.timeline.media_downloads ?? {};
   const mediaGalleryPagination = snapshot.state.ui.timeline.media_gallery_pagination ?? "idle";
-  const galleryImageEntries = useMemo(
-    () => imageViewerEntriesFromGallery(mediaGallery),
-    [mediaGallery]
-  );
   // #1969: page the room media browser. Rust owns coalescing and the end; the
   // identity changes with the state, so a caller still at the end asks again.
   const loadOlderMedia = useMemo(
@@ -1122,6 +1121,11 @@ export function TimelinePane({
   const onRescheduleScheduledSendStable = useStableEvent(onRescheduleScheduledSend);
   const onResultSelectStable = useStableEvent(onResultSelect);
   const onScheduleSendStable = useStableEvent(onScheduleSend);
+  const onStartPollStable = useCallback(
+    (payload: import("./PollCreatorDialog").StartPollPayload) =>
+      onStartPoll ? onStartPoll(payload) : Promise.resolve(),
+    [onStartPoll]
+  );
   const onSendTextStable = useStableEvent(onSendText);
   const onSetLocalUserAliasStable = useStableEvent(onSetLocalUserAlias);
   const onOpenPeopleStable = useStableEvent(onOpenPeople);
@@ -1137,26 +1141,15 @@ export function TimelinePane({
     (entry: TimelineDiagnosticLogEntry) => onTimelineDiagnosticLogEntry?.(entry)
   );
   const [galleryOpen, setGalleryOpen] = useState(false);
-  // #1969: an image is tracked by event id against the live image sequence,
-  // so older images the media browser adds extend navigation while it is open.
-  const [viewer, setViewer] = useState<{
-    eventId: string;
-    single: MediaViewerEntry;
-  } | null>(null);
-  const viewerInSequence = viewer
-    ? galleryImageEntries.some((entry) => entry.eventId === viewer.eventId)
-    : false;
-  const viewerEntries = viewer
-    ? viewerInSequence
-      ? galleryImageEntries
-      : [viewer.single]
-    : [];
-  const viewerIndex = viewer
-    ? Math.max(
-        0,
-        viewerEntries.findIndex((entry) => entry.eventId === viewer.eventId)
-      )
-    : 0;
+  // #2317: a gallery tile opens through the timeline's own opener (viewer or
+  // attachment card), which TimelineView registers.
+  const openGalleryItemRef = useRef<((item: TimelineMediaGalleryItem) => void) | null>(null);
+  const registerOpenGalleryItem = useCallback(
+    (handler: ((item: TimelineMediaGalleryItem) => void) | null) => {
+      openGalleryItemRef.current = handler;
+    },
+    []
+  );
   const jumpToLatestRef = useRef<(() => void) | null>(null);
   const registerJumpToLatest = useCallback((handler: (() => void) | null) => {
     jumpToLatestRef.current = handler;
@@ -1335,15 +1328,9 @@ export function TimelinePane({
           onLoadOlder={loadOlderMedia}
           onOpenItem={(index) => {
             const opened = mediaGallery[index];
-            if (!opened) {
-              return;
+            if (opened) {
+              openGalleryItemRef.current?.(opened);
             }
-            // #1810: an image opens in the room's image sequence; a file or
-            // video opens alone, because the image viewer never walks past it.
-            setViewer({
-              eventId: opened.event_id,
-              single: mediaViewerEntryFromGallery(opened)
-            });
           }}
         />
       ) : null}
@@ -1404,6 +1391,7 @@ export function TimelinePane({
               profileUsers={snapshot.state.domain.profile.users}
               ownAvatar={snapshot.state.domain.profile.own.avatar}
               pinnedEventIds={pinnedEventIds}
+              savedEventIds={savedEventIds}
               forwardDestinations={forwardDestinations}
               onSetLocalUserAlias={onSetLocalUserAliasStable}
               onOpenContextMenu={onOpenContextMenuStable}
@@ -1435,6 +1423,7 @@ export function TimelinePane({
               onDiagnosticsChange={onTimelineDiagnosticsChangeStable}
               onDiagnosticLogEntry={onTimelineDiagnosticLogEntryStable}
               onRegisterJumpToLatest={registerJumpToLatest}
+              onRegisterOpenGalleryItem={registerOpenGalleryItem}
               threadAttention={timelineThreadAttention}
             />
           ) : (
@@ -1505,6 +1494,7 @@ export function TimelinePane({
         onSendStagedUploads={onSendStagedAttachmentsStable}
         isSending={Boolean(snapshot.state.ui.timeline.composer.pending_transaction_id)}
         mathModeEnabled={snapshot.state.domain.settings.values.composer.math_mode}
+        codeBlockWrap={snapshot.state.domain.settings.values.display.code_block_wrap}
         recentEmojis={snapshot.state.domain.settings.values.composer.recent_emojis}
         onRecentEmojisChange={onRecentEmojisChangeStable}
         mentionCandidates={mentionCandidates}
@@ -1519,6 +1509,7 @@ export function TimelinePane({
         draftKey={composerDraftKey ?? timelineRoomId ?? "no-room"}
         assistantDraft={snapshot.state.ui.timeline.composer.assistant_draft ?? null}
         onDismissAssistantDraft={onDismissComposerAssistantDraftStable}
+        roomId={timelineRoomId}
         roomName={activeRoomName}
         onCancelReply={onCancelReplyStable}
         replyQuote={composerReplyQuoteValue}
@@ -1533,34 +1524,12 @@ export function TimelinePane({
         onDocumentChange={onComposerDocumentChangeStable}
         onMathModeChange={onComposerMathModeChangeStable}
         onMentionQueryChange={onComposerMentionQueryChangeStable}
+        onOpenMatrixTarget={onOpenMatrixTarget ? onOpenMatrixTargetStable : undefined}
         onScheduleSend={onScheduleSendStable}
+        onStartPoll={onStartPoll ? onStartPollStable : undefined}
         onSend={onSendTextStable}
         onDiagnosticLogEntry={onTimelineDiagnosticLogEntryStable}
       />
-      {viewer ? (
-        <MediaViewer
-          index={viewerIndex}
-          items={viewerEntries}
-          mediaDownloads={mediaDownloads}
-          onClose={() => setViewer(null)}
-          onSelectIndex={(next) => {
-            const entry = viewerEntries[next];
-            if (entry) {
-              setViewer({ eventId: entry.eventId, single: entry });
-            }
-          }}
-          onNearOldest={viewerInSequence ? viewerLoadOlderMedia : undefined}
-          onRequestDownload={
-            timelineTransport && timelineRoomId
-              ? (eventId) => {
-                  void timelineTransport
-                    .downloadMedia(timelineRoomId, eventId, timelineKey ?? undefined)
-                    .catch(() => undefined);
-                }
-              : undefined
-          }
-        />
-      ) : null}
     </main>
   );
 }

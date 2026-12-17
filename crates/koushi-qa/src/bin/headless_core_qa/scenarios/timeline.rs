@@ -1,6 +1,7 @@
 use super::cleanup::cleanup_logged_in_runtime;
 use super::diagnostics::{
     QaCannedTimelineEvent, QaTcpProxy, diagnostic_count_field, diagnostic_token_field,
+    scheduled_capability_token,
 };
 use super::event_wait::subscribe_timeline_for_qa;
 use super::event_wait::{
@@ -445,8 +446,10 @@ async fn wait_for_stress_replay_paginate(
     label: &str,
 ) -> Result<StressReplayPageResult, String> {
     let mut message_rows = 0usize;
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for replay paginate"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -770,7 +773,7 @@ pub(super) async fn run_scheduled_send_stage(
                 expected_account: expected_account.clone(),
                 room_id: room_id.to_owned(),
                 thread_root_event_id: None,
-                body: SCHEDULED_CREATE_BODY.to_owned(),
+                document: SCHEDULED_CREATE_BODY.into(),
                 send_at_ms: scheduled_qa_epoch_ms(Duration::from_secs(300)),
                 draft_revision: 0.into(),
             }),
@@ -798,18 +801,19 @@ pub(super) async fn run_scheduled_send_stage(
     println!("scheduled_capability=matches_server");
     println!("scheduled_create=ok");
 
-    let scheduled_id = created
+    let scheduled = created
         .timeline
         .scheduled_sends
         .first()
-        .map(|item| item.scheduled_id.clone())
         .ok_or_else(|| "scheduled_send: created item was missing from projection".to_owned())?;
+    let scheduled_id = scheduled.scheduled_id.clone();
+    let rescheduled_document = scheduled.composer_document();
     let rescheduled_at_ms = scheduled_qa_epoch_ms(Duration::from_secs(600));
     let reschedule_id = conn.next_request_id();
     conn.command(CoreCommand::App(AppCommand::RescheduleScheduledSend {
         request_id: reschedule_id,
         scheduled_id: scheduled_id.clone(),
-        body: SCHEDULED_CREATE_BODY.to_owned(),
+        document: rescheduled_document,
         send_at_ms: rescheduled_at_ms,
     }))
     .await
@@ -846,7 +850,7 @@ pub(super) async fn run_scheduled_send_stage(
                 expected_account: expected_account.clone(),
                 room_id: room_id.to_owned(),
                 thread_root_event_id: None,
-                body: SCHEDULED_FIRE_BODY.to_owned(),
+                document: SCHEDULED_FIRE_BODY.into(),
                 send_at_ms: scheduled_qa_epoch_ms(Duration::from_millis(250)),
                 draft_revision: 0.into(),
             }),
@@ -855,19 +859,28 @@ pub(super) async fn run_scheduled_send_stage(
     conn.release_composer_draft_lease(composer_generation, fire_lease)
         .map_err(|error| format!("scheduled_send: release fire lease failed: {error:?}"))?;
     fire_result.map_err(|error| format!("scheduled_send: submit fire schedule failed: {error}"))?;
-    let fire_created = wait_for_scheduled_send_count(conn, 1, "scheduled_send fire create").await?;
+    let (fire_created, fire_timeline_observed) = wait_for_scheduled_send_count_observing_timeline(
+        conn,
+        key,
+        1,
+        SCHEDULED_FIRE_BODY,
+        "scheduled_send fire create",
+    )
+    .await?;
     let fire_scheduled_id = fire_created
         .timeline
         .scheduled_sends
         .first()
         .map(|item| item.scheduled_id.clone())
         .ok_or_else(|| "scheduled_send: fire item was missing from projection".to_owned())?;
-    wait_for_scheduled_send_fired(
+    wait_for_scheduled_send_fired_with_initial_observation(
         conn,
         key,
         &fire_scheduled_id,
         SCHEDULED_FIRE_BODY,
+        fire_timeline_observed,
         "scheduled_send fire",
+        |line| eprintln!("{line}"),
     )
     .await?;
     println!("scheduled_fire=ok");
@@ -929,7 +942,7 @@ pub(super) async fn run_scheduled_send_stage(
                 expected_account: expected_account.clone(),
                 room_id: room_id.to_owned(),
                 thread_root_event_id: Some(root_event_id.clone()),
-                body: SCHEDULED_THREAD_REPLY_BODY.to_owned(),
+                document: SCHEDULED_THREAD_REPLY_BODY.into(),
                 send_at_ms: scheduled_qa_epoch_ms(Duration::from_millis(250)),
                 draft_revision: 0.into(),
             }),
@@ -940,8 +953,15 @@ pub(super) async fn run_scheduled_send_stage(
     thread_schedule
         .map_err(|error| format!("scheduled_send thread: submit schedule failed: {error}"))?;
 
-    let thread_created =
-        wait_for_scheduled_send_count(conn, 1, "scheduled_send thread create").await?;
+    let (thread_created, thread_timeline_observed) =
+        wait_for_scheduled_send_count_observing_timeline(
+            conn,
+            &thread_key,
+            1,
+            SCHEDULED_THREAD_REPLY_BODY,
+            "scheduled_send thread create",
+        )
+        .await?;
     let thread_scheduled_id = thread_created
         .timeline
         .scheduled_sends
@@ -952,13 +972,14 @@ pub(super) async fn run_scheduled_send_stage(
             "scheduled_send thread: the thread reservation never reached the room projection"
                 .to_owned()
         })?;
-
-    wait_for_scheduled_send_fired(
+    wait_for_scheduled_send_fired_with_initial_observation(
         conn,
         &thread_key,
         &thread_scheduled_id,
         SCHEDULED_THREAD_REPLY_BODY,
+        thread_timeline_observed,
         "scheduled_send thread fire",
+        |line| eprintln!("{line}"),
     )
     .await?;
     // The fire wait above already consumed the reply's own diff, so read the
@@ -1001,14 +1022,6 @@ async fn advertised_scheduled_send_capability(
     )
 }
 
-fn scheduled_capability_token(capability: ScheduledSendCapability) -> &'static str {
-    match capability {
-        ScheduledSendCapability::Unknown => "unknown",
-        ScheduledSendCapability::ServerDelayedEvents => "server_delayed_events",
-        ScheduledSendCapability::LocalFallback => "local_fallback",
-    }
-}
-
 fn scheduled_qa_epoch_ms(offset: Duration) -> u64 {
     SystemTime::now()
         .checked_add(offset)
@@ -1027,8 +1040,10 @@ async fn wait_for_selected_room(
         return Ok(());
     }
 
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for selected room"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1055,8 +1070,10 @@ async fn wait_for_scheduled_send_count(
         return Ok(snapshot);
     }
 
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for scheduled-send projection"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1071,6 +1088,52 @@ async fn wait_for_scheduled_send_count(
                 return Ok(conn.snapshot());
             }
             _ => {}
+        }
+    }
+}
+
+/// Wait for `scheduled_sends.len() == expected_count` while observing any
+/// `ItemsUpdated` diff for `expected_body` on `key`, so an early fire whose
+/// timeline diff arrives during the create wait is never discarded (#1636).
+pub(super) async fn wait_for_scheduled_send_count_observing_timeline(
+    conn: &mut CoreConnection,
+    key: &TimelineKey,
+    expected_count: usize,
+    expected_body: &str,
+    label: &str,
+) -> Result<(AppState, bool), String> {
+    let snapshot = conn.snapshot();
+    if snapshot.timeline.scheduled_sends.len() == expected_count {
+        return Ok((snapshot, false));
+    }
+
+    let mut timeline_observed = false;
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
+    loop {
+        let event = deadline
+            .recv(conn)
+            .await
+            .map_err(|_| format!("{label}: timed out waiting for scheduled-send projection"))?
+            .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
+
+        if let CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+            key: ref ev_key,
+            diffs,
+            ..
+        }) = event
+            && ev_key == key
+        {
+            visit_timeline_diff_items(&diffs, |item| {
+                if timeline_item_body_matches(item, expected_body) {
+                    timeline_observed = true;
+                }
+                Ok(())
+            })?;
+        }
+
+        let current = conn.snapshot();
+        if current.timeline.scheduled_sends.len() == expected_count {
+            return Ok((current, timeline_observed));
         }
     }
 }
@@ -1091,8 +1154,10 @@ async fn wait_for_scheduled_send_due(
         return Ok(());
     }
 
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for scheduled-send reschedule"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -1105,30 +1170,102 @@ async fn wait_for_scheduled_send_due(
     }
 }
 
-async fn wait_for_scheduled_send_fired(
+#[cfg(test)]
+pub(super) async fn wait_for_scheduled_send_fired_with_diagnostic(
     conn: &mut CoreConnection,
     key: &TimelineKey,
     scheduled_id: &str,
     expected_body: &str,
     label: &str,
+    on_failure: impl FnOnce(&str),
 ) -> Result<(), String> {
-    let mut queue_removed = scheduled_item_absent(&conn.snapshot(), scheduled_id);
-    let mut timeline_observed = false;
+    wait_for_scheduled_send_fired_with_initial_observation(
+        conn,
+        key,
+        scheduled_id,
+        expected_body,
+        false,
+        label,
+        on_failure,
+    )
+    .await
+}
 
+pub(super) async fn wait_for_scheduled_send_fired_with_initial_observation(
+    conn: &mut CoreConnection,
+    key: &TimelineKey,
+    scheduled_id: &str,
+    expected_body: &str,
+    initial_timeline_observed: bool,
+    label: &str,
+    on_failure: impl FnOnce(&str),
+) -> Result<(), String> {
+    use super::diagnostics::{ScheduledSendFireFailureArm, scheduled_send_fire_failure_line};
+
+    let mut queue_removed = scheduled_item_absent(&conn.snapshot(), scheduled_id);
+    let mut timeline_observed = initial_timeline_observed;
+    let mut on_failure = Some(on_failure);
+    let mut emit_failure = |arm: ScheduledSendFireFailureArm,
+                            queue_removed: bool,
+                            timeline_observed: bool,
+                            skipped: u64,
+                            capability: ScheduledSendCapability,
+                            failure: Option<crate::CoreFailure>| {
+        if let Some(callback) = on_failure.take() {
+            let line = scheduled_send_fire_failure_line(
+                arm,
+                queue_removed,
+                timeline_observed,
+                skipped,
+                capability,
+                failure,
+            );
+            callback(&line);
+        }
+    };
+
+    // Bound the full wait to one absolute deadline: periodic server-recheck
+    // `StateDelta` events (every 10 s) would otherwise reset a per-event
+    // timeout indefinitely and hide the diagnostic until the outer stage kill.
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
         if queue_removed && timeline_observed {
             return Ok(());
         }
 
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
-            .await
-            .map_err(|_| {
-                format!(
+        let event = match deadline.recv(conn).await {
+            Ok(Ok(event)) => event,
+            Err(_) => {
+                let capability = conn.snapshot().timeline.scheduled_send_capability;
+                emit_failure(
+                    ScheduledSendFireFailureArm::Timeout,
+                    queue_removed,
+                    timeline_observed,
+                    0,
+                    capability,
+                    None,
+                );
+                return Err(format!(
                     "{label}: timed out waiting for scheduled-send dispatch \
                      (queue_removed={queue_removed} timeline_observed={timeline_observed})"
-                )
-            })?
-            .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
+                ));
+            }
+            Ok(Err(lag)) => {
+                let capability = conn.snapshot().timeline.scheduled_send_capability;
+                emit_failure(
+                    ScheduledSendFireFailureArm::Lagged,
+                    queue_removed,
+                    timeline_observed,
+                    lag.skipped,
+                    capability,
+                    None,
+                );
+                return Err(format!(
+                    "{label}: event stream lagged (skipped={})",
+                    lag.skipped
+                ));
+            }
+        };
 
         match event {
             CoreEvent::StateDelta(_) => {
@@ -1150,6 +1287,15 @@ async fn wait_for_scheduled_send_fired(
                 request_id,
                 failure,
             } if request_id.connection_id.0 == 0 => {
+                let capability = conn.snapshot().timeline.scheduled_send_capability;
+                emit_failure(
+                    ScheduledSendFireFailureArm::InternalDispatchFailed,
+                    queue_removed,
+                    timeline_observed,
+                    0,
+                    capability,
+                    Some(failure),
+                );
                 return Err(format!(
                     "{label}: internal scheduled-send dispatch failed: {failure:?}"
                 ));
@@ -1487,6 +1633,9 @@ pub(super) fn assert_zero_display_projection_reset_fallback_delta(
     }
 }
 
+/// Releases `key` from Core's timeline manager and lets unsubscribe settle.
+/// Idempotent: `TimelineCommand::Unsubscribe` is a no-op in Core when `key` is
+/// already released.
 pub(super) async fn unsubscribe_timeline_for_qa(
     conn: &mut CoreConnection,
     key: &TimelineKey,
@@ -2102,6 +2251,9 @@ pub(super) async fn run_timeline_reconnect_scenario_impl(config: &QaConfig) -> R
             &mut detached_conn,
             &key_a,
             TimelineViewportObservation {
+                settled_thread_reply_event_ids: Vec::new(),
+                settled_thread_reply_generation: None,
+                settled_thread_reply_actor_generation: None,
                 display_window_revision: None,
                 first_visible_event_id: visible_gap.first_visible_event_id.clone(),
                 last_visible_event_id: visible_gap.last_visible_event_id.clone(),
@@ -2298,6 +2450,7 @@ async fn wait_for_projected_gap_and_item_for_qa(
     label: &str,
 ) -> Result<(Vec<TimelineItem>, QaVisibleGapSelection, (u64, u64), u32), String> {
     let mut capture = QaVisibleGapCapture::default();
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
         capture.observe_items(&items, expected_body, label)?;
         if let Some((visible_gap, initial_gap_projection)) = capture.projected_gap()
@@ -2312,7 +2465,8 @@ async fn wait_for_projected_gap_and_item_for_qa(
             ));
         }
 
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for a projected visible gap"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -2602,8 +2756,10 @@ async fn wait_for_activity_snapshot(
     request_id: RequestId,
     label: &str,
 ) -> Result<(Vec<String>, Vec<String>, Vec<String>), String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for Activity SnapshotLoaded"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -2763,6 +2919,11 @@ pub(super) async fn run_activity_stage(
     wait_for_activity_unread_empty(conn_a, "activity unread cleared").await?;
     println!("activity_markread=ok");
 
+    // #1634: close Activity so later stages in `--scenario=all` (notably
+    // `QaStage::Reply`'s anchored cache gap) do not inherit an open Activity
+    // surface that resolves unread rooms by back-paginating RoomEventCache.
+    super::scenario_anchored_history::close_activity_for_qa(conn_a, "activity close").await?;
+
     Ok(())
 }
 
@@ -2850,8 +3011,10 @@ pub(super) async fn wait_for_send_completions_in_order(
 ) -> Result<(), String> {
     let mut first_completed = false;
     let mut first_left_not_sent_after_retry = false;
+    let deadline = QaEventDeadline::after(SEND_QUEUE_EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(SEND_QUEUE_EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| {
                 format!(
@@ -2944,8 +3107,10 @@ pub(super) async fn wait_for_cancelled_or_removed_send(
     sdk_transaction_id: &str,
     label: &str,
 ) -> Result<(), String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for cancel"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -3174,8 +3339,10 @@ async fn wait_for_read_receipt_projection(
         return Ok(snapshot);
     }
 
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| {
                 format!(
@@ -3319,8 +3486,10 @@ async fn wait_for_live_signal_event(
     label: &str,
     matches_event: impl Fn(&LiveSignalsEvent) -> bool,
 ) -> Result<(), String> {
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for live-signal event"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -3348,8 +3517,10 @@ async fn wait_for_live_signal_snapshot(
         return Ok(snapshot);
     }
 
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for live-signal state"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -3512,8 +3683,10 @@ async fn wait_for_media_caption_edit(
     label: &str,
 ) -> Result<(), String> {
     let timeout = Duration::from_secs(60);
+    let deadline = QaEventDeadline::after(timeout);
     loop {
-        let event = tokio::time::timeout(timeout, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for caption edit Set diff"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -4644,13 +4817,15 @@ pub(super) async fn wait_for_stress_bodies_and_no_blank_rows(
     let mut pagination_ended = false;
     let mut current_paginate_request_id =
         submit_stress_backfill_paginate(conn, key, page_size, label).await?;
+    let mut deadline = QaEventDeadline::after(EVENT_TIMEOUT);
 
     loop {
         if remaining_bodies.is_empty() {
             return Ok(());
         }
 
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| {
                 format!(
@@ -4695,6 +4870,7 @@ pub(super) async fn wait_for_stress_bodies_and_no_blank_rows(
                     if !remaining_bodies.is_empty() && !pagination_ended {
                         current_paginate_request_id =
                             submit_stress_backfill_paginate(conn, key, page_size, label).await?;
+                        deadline = QaEventDeadline::after(EVENT_TIMEOUT);
                     }
                 }
                 PaginationState::EndReached => {
@@ -4820,8 +4996,10 @@ pub(super) async fn wait_for_thread_reply_item(
     .await
     .map_err(|e| format!("{label}: submit thread paginate failed: {e}"))?;
 
+    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
     loop {
-        let event = tokio::time::timeout(EVENT_TIMEOUT, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| {
                 format!("{label}: timed out waiting for thread reply body {expected_body:?}")
@@ -4969,13 +5147,14 @@ struct RoomThreadSummaryObserver<'a> {
     expected_latest_event_id: &'a str,
     expected_reply_count: u32,
     root_event_id: &'a str,
-    saw_projected_root_activity: bool,
+    saw_room_reply: bool,
     saw_summary: bool,
     saw_root_summary: bool,
     observed_reply_count: Option<u32>,
     latest_identity_matches: bool,
     latest_body_matches: bool,
     summary_count_sequence: Vec<u32>,
+    latest_root_item: Option<TimelineItem>,
 }
 
 impl<'a> RoomThreadSummaryObserver<'a> {
@@ -4990,26 +5169,27 @@ impl<'a> RoomThreadSummaryObserver<'a> {
             expected_latest_event_id,
             expected_reply_count,
             root_event_id,
-            saw_projected_root_activity: false,
+            saw_room_reply: false,
             saw_summary: false,
             saw_root_summary: false,
             observed_reply_count: None,
             latest_identity_matches: false,
             latest_body_matches: false,
             summary_count_sequence: Vec::new(),
+            latest_root_item: None,
         }
     }
 
     fn observe_item(&mut self, item: &TimelineItem) -> Result<(), String> {
-        if item.display_metadata.as_ref().is_some_and(|metadata| {
-            metadata.content_event_id.as_deref() == Some(self.root_event_id)
-                && metadata.activity_event_id.as_deref() == Some(self.expected_latest_event_id)
-                && matches!(
-                    metadata.kind,
-                    koushi_protocol::event::TimelineDisplayKind::ThreadRoot
-                )
-        }) {
-            self.saw_projected_root_activity = true;
+        if super::event_wait::is_root_thread_item(item, self.root_event_id) {
+            self.latest_root_item = Some(item.clone());
+        }
+        if !item.is_hidden
+            && timeline_item_event_id(item) == Some(self.expected_latest_event_id)
+            && item.thread_root.as_deref() == Some(self.root_event_id)
+            && timeline_item_body_contains(item, self.expected_thread_body)
+        {
+            self.saw_room_reply = true;
         }
         if timeline_item_event_id(item) == Some(self.root_event_id)
             && let Some(summary) = item.thread_summary.as_ref()
@@ -5035,17 +5215,21 @@ impl<'a> RoomThreadSummaryObserver<'a> {
     }
 
     fn is_complete(&self) -> bool {
-        self.saw_projected_root_activity && self.saw_summary
+        self.saw_room_reply && self.saw_summary
     }
 
     fn summary_is_complete(&self) -> bool {
         self.saw_summary
     }
 
+    fn into_latest_root_item(self) -> Option<TimelineItem> {
+        self.latest_root_item
+    }
+
     fn diagnostic(&self) -> String {
         format!(
-            "projected_root_activity={} root_summary={} reply_count={} expected_count={} latest_matches={} body_matches={} count_sequence={:?}",
-            self.saw_projected_root_activity,
+            "room_reply={} root_summary={} reply_count={} expected_count={} latest_matches={} body_matches={} count_sequence={:?}",
+            self.saw_room_reply,
             self.saw_root_summary,
             self.observed_reply_count
                 .map_or_else(|| "none".to_owned(), |count| count.to_string()),
@@ -5063,10 +5247,42 @@ impl<'a> RoomThreadSummaryObserver<'a> {
         Ok(self.is_complete())
     }
 
+    fn observe_initial_items(&mut self, items: &[TimelineItem]) -> Result<bool, String> {
+        self.latest_root_item = None;
+        self.observe_items(items)
+    }
+
     fn observe_diffs(&mut self, diffs: &[TimelineDiff]) -> Result<bool, String> {
-        visit_timeline_diff_items(diffs, |item| self.observe_item(item))?;
+        for diff in diffs {
+            match diff {
+                TimelineDiff::PushBack { item }
+                | TimelineDiff::PushFront { item }
+                | TimelineDiff::Insert { item, .. }
+                | TimelineDiff::Set { item, .. } => self.observe_item(item)?,
+                TimelineDiff::Reset { items } => {
+                    self.latest_root_item = None;
+                    for item in items {
+                        self.observe_item(item)?;
+                    }
+                }
+                TimelineDiff::Clear => {
+                    self.latest_root_item = None;
+                }
+                TimelineDiff::Remove { .. } | TimelineDiff::Truncate { .. } => {}
+            }
+        }
         Ok(self.is_complete())
     }
+}
+
+/// Private-data-free: booleans, counts and reconciliation tokens only, so the
+/// nightly coordinate says which half of the room convergence was missing.
+fn room_thread_summary_timeout(observer: &RoomThreadSummaryObserver<'_>) -> String {
+    format!(
+        "thread_summary failed: root item did not carry a reply summary ({} {})",
+        observer.diagnostic(),
+        thread_summary_reconciliation_diagnostic(),
+    )
 }
 
 #[expect(
@@ -5082,32 +5298,28 @@ pub(super) async fn wait_for_room_timeline_thread_summary(
     expected_reply_count: u32,
     root_event_id: &str,
     label: &str,
-) -> Result<(), String> {
+) -> Result<Option<TimelineItem>, String> {
     let mut observer = RoomThreadSummaryObserver::new(
         expected_thread_body,
         expected_latest_event_id,
         expected_reply_count,
         root_event_id,
     );
-    if observer.observe_items(initial_items)? {
-        return Ok(());
+    if observer.observe_initial_items(initial_items)? {
+        return Ok(observer.into_latest_root_item());
     }
 
     let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
     loop {
         let now = tokio::time::Instant::now();
         if now >= deadline {
-            return Err(
-                "thread_summary failed: root item did not carry a reply summary".to_owned(),
-            );
+            return Err(room_thread_summary_timeout(&observer));
         }
 
         let event =
             tokio::time::timeout(deadline.saturating_duration_since(now), conn.recv_event())
                 .await
-                .map_err(|_| {
-                    "thread_summary failed: root item did not carry a reply summary".to_owned()
-                })?
+                .map_err(|_| room_thread_summary_timeout(&observer))?
                 .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
 
         match event {
@@ -5116,8 +5328,8 @@ pub(super) async fn wait_for_room_timeline_thread_summary(
                 items,
                 ..
             }) if ev_key == key => {
-                if observer.observe_items(&items)? {
-                    return Ok(());
+                if observer.observe_initial_items(&items)? {
+                    return Ok(observer.into_latest_root_item());
                 }
             }
             CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
@@ -5125,11 +5337,50 @@ pub(super) async fn wait_for_room_timeline_thread_summary(
                 diffs,
                 ..
             }) if ev_key == key && observer.observe_diffs(&diffs)? => {
-                return Ok(());
+                return Ok(observer.into_latest_root_item());
             }
             _ => {}
         }
     }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches wait_for_room_timeline_thread_summary internal parameters"
+)]
+pub(super) async fn wait_for_room_thread_summary_and_chip_unread(
+    conn: &mut CoreConnection,
+    key: &TimelineKey,
+    initial_items: &[TimelineItem],
+    expected_thread_body: &str,
+    expected_latest_event_id: &str,
+    expected_reply_count: u32,
+    root_event_id: &str,
+    summary_label: &str,
+    chip_label: &str,
+    on_summary_observed: impl FnOnce(&CoreConnection),
+) -> Result<u32, String> {
+    let settled_root = wait_for_room_timeline_thread_summary(
+        conn,
+        key,
+        initial_items,
+        expected_thread_body,
+        expected_latest_event_id,
+        expected_reply_count,
+        root_event_id,
+        summary_label,
+    )
+    .await?;
+    on_summary_observed(conn);
+    super::event_wait::wait_for_root_thread_unread(
+        conn,
+        key,
+        settled_root.as_slice(),
+        root_event_id,
+        chip_label,
+        |unread| unread > 0,
+    )
+    .await
 }
 
 #[expect(
@@ -5234,35 +5485,6 @@ pub(super) async fn wait_for_thread_panel_and_room_summary(
             return Ok(());
         }
     }
-}
-
-#[allow(dead_code)]
-fn assert_room_timeline_projects_root_activity_and_summary(
-    items: &[TimelineItem],
-    expected_thread_body: &str,
-    root_event_id: &str,
-) -> Result<(), String> {
-    let projected = items.iter().any(|item| {
-        let Some(summary) = item.thread_summary.as_ref() else {
-            return false;
-        };
-        let Some(metadata) = item.display_metadata.as_ref() else {
-            return false;
-        };
-        metadata.content_event_id.as_deref() == Some(root_event_id)
-            && metadata.activity_event_id.as_deref() == summary.latest_event_id.as_deref()
-            && summary.reply_count >= 1
-            && summary
-                .latest_body_preview
-                .as_deref()
-                .is_some_and(|body| body.contains(expected_thread_body))
-    });
-    if !projected {
-        return Err(
-            "thread projection failed: Room root activity/summary was not observed".to_owned(),
-        );
-    }
-    Ok(())
 }
 
 pub(super) fn assert_thread_reply_relation(

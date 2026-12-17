@@ -29,11 +29,11 @@ describe("Rust timeline display adapter", () => {
     const root = {
       ...message("$root", 2),
       display_metadata: {
-        row_id: "thread-root:$root",
+        row_id: "$root",
         kind: { kind: "threadRoot" as const },
         content_event_id: "$root",
-        activity_event_id: "$reply",
-        display_timestamp_ms: 9
+        activity_event_id: "$root",
+        display_timestamp_ms: 2
       }
     };
     const second = message("$second", 3);
@@ -43,99 +43,15 @@ describe("Rust timeline display adapter", () => {
     );
     expect(eventRows.map((row) => row.row_id)).toEqual([
       "$second",
-      "thread-root:$root",
+      "$root",
       "$first"
     ]);
     expect(eventRows[1]).toMatchObject({
       content_event_id: "$root",
-      activity_event_id: "$reply",
-      display_timestamp_ms: 9,
+      activity_event_id: "$root",
+      display_timestamp_ms: 2,
       kind: "threadRoot"
     });
-  });
-
-  test("maps pending and failed Rust rows without synthesizing lifecycle state", () => {
-    const pending = {
-      ...message("$pending"),
-      id: { Synthetic: { synthetic_id: "thread-root-slot:$root" } },
-      display_metadata: {
-        row_id: "thread-root:$root",
-        kind: { kind: "threadRootPending" as const },
-        content_event_id: "$root",
-        activity_event_id: "$reply",
-        display_timestamp_ms: 4
-      }
-    };
-    const failed = {
-      ...message("$failed"),
-      display_metadata: {
-        row_id: "thread-root:$failed",
-        kind: { kind: "threadRootFailed" as const, failure_kind: "sdk" as const },
-        content_event_id: "$failed",
-        activity_event_id: "$reply-failed",
-        display_timestamp_ms: 5
-      }
-    };
-
-    const projectionRows = projectTimelineDisplayRows([pending, failed]).filter(
-      (row) => row.kind !== "dateDivider"
-    );
-    expect(projectionRows.map((row) => row.kind)).toEqual([
-      "threadRootPending",
-      "threadRootFailed"
-    ]);
-    expect(projectionRows[0]?.item.id).toEqual({
-      Synthetic: { synthetic_id: "thread-root-slot:$root" }
-    });
-  });
-
-  test("puts a root-less thread placeholder inside its reply's day (#1620)", () => {
-    const dayOne = Date.UTC(2027, 0, 1, 12);
-    const dayTwo = Date.UTC(2027, 0, 2, 18);
-    const before = message("$before", dayOne);
-    const after = message("$after", dayTwo + 60_000);
-    const divider = (id: string, timestamp: number): TimelineItem => ({
-      ...message(id, timestamp),
-      id: { Synthetic: { synthetic_id: `date-divider-input-${id}` } }
-    });
-    const placeholderKinds = [
-      { kind: "threadRootPending" as const },
-      { kind: "threadRootFailed" as const, failure_kind: "notFound" as const }
-    ];
-
-    for (const placeholderKind of placeholderKinds) {
-      const placeholder: TimelineItem = {
-        ...message("$reply", dayTwo),
-        id: { Synthetic: { synthetic_id: "thread-root-slot:$hidden-root" } },
-        timestamp_ms: null,
-        display_metadata: {
-          row_id: "thread-root:$hidden-root",
-          kind: placeholderKind,
-          content_event_id: "$hidden-root",
-          activity_event_id: "$reply",
-          display_timestamp_ms: dayTwo
-        }
-      };
-
-      const rows = projectTimelineDisplayRows([
-        divider("$day-one", dayOne),
-        before,
-        placeholder,
-        divider("$day-two", dayTwo),
-        after
-      ]);
-
-      expect(rows.filter((row) => row.kind === "dateDivider")).toHaveLength(2);
-      const dayTwoDivider = rows.findIndex(
-        (row) => row.kind === "dateDivider" && row.display_timestamp_ms === dayTwo
-      );
-      expect(dayTwoDivider, placeholderKind.kind).toBeGreaterThan(-1);
-      expect(rows[dayTwoDivider + 1]).toMatchObject({
-        kind: placeholderKind.kind,
-        row_id: "thread-root:$hidden-root"
-      });
-      expect(rows[dayTwoDivider + 1]?.display_timestamp_ms).toBe(dayTwo);
-    }
   });
 
   test("preserves renderer date dividers without changing Rust event order", () => {

@@ -91,13 +91,16 @@ test("room people labels never promote raw Matrix ids in timeline metadata", asy
   await expect(row.getByText("Sender Alias", { exact: true })).toBeVisible();
   await expect(row.getByText("Unknown user", { exact: true })).toBeVisible();
   await expect(row.getByText(/Latest Alias: Latest reply/)).toBeVisible();
-  // #2212: the who-reacted list is drawn in the body-level layer and mounts
-  // only while its chip is hovered or focused, so open it and read it there.
+  // #2249: the who-reacted list is the one surface that names the reactors. It
+  // is drawn in the body-level layer and mounts only while its chip is hovered
+  // or focused; each reactor is a row, and there is no second hover sentence.
   await row.getByRole("button", { name: /✅/ }).hover();
-  const reactionList = page.getByRole("tooltip");
-  await expect(
-    reactionList.getByText("Known Reactor and Unknown user reacted with ✅", { exact: true })
-  ).toBeVisible();
+  const reactionList = page.getByRole("dialog", { name: "Reacted with ✅" });
+  await expect(reactionList).toBeVisible();
+  await expect(reactionList.getByRole("listitem")).toHaveCount(2);
+  await expect(reactionList).toContainText("Known Reactor");
+  await expect(reactionList).toContainText("Unknown user");
+  await expect(page.getByRole("tooltip").getByText(/reacted with/)).toHaveCount(0);
   await expect(reactionList).not.toContainText("@raw-");
   await expect(reactionList).not.toContainText("@missing-reactor:example.invalid");
   await expect(row).not.toContainText("@raw-");
@@ -361,6 +364,7 @@ test("add reaction picker invokes send_reaction with the selected emoji", async 
   await page.evaluate(() => window.__harness.clearInvocations());
 
   await page.getByRole("button", { name: "Add reaction" }).first().click();
+  await page.getByRole("button", { name: "More reactions" }).click();
   await expect(page.getByRole("button", { name: "slightly smiling face" })).toBeVisible();
   await page.getByRole("button", { name: "slightly smiling face" }).click();
 
@@ -829,12 +833,17 @@ test("room media gallery opens a viewer from Rust-owned gallery projection", asy
   await viewer.getByRole("button", { name: "Close media viewer" }).click();
   await expect(viewer).toHaveCount(0);
 
-  // A file stays reachable from the gallery, alone, with no image navigation.
+  // #2317: a file tile no longer opens the image viewer. It launches the
+  // timeline's own attachment card, which starts the download a click on that
+  // card would start; the viewer stays closed.
+  await page.evaluate(() => {
+    window.__harness.setCommandResponse("download_media", () => window.__harness.currentSnapshot());
+  });
+  const downloadsBefore = await invocationCount(page, "download_media");
   await gallery.getByRole("button", { name: "Open old-file.pdf" }).click();
-  await expect(viewer).toBeVisible();
-  await expect(viewer.getByText("old-file.pdf", { exact: true })).toBeVisible();
-  await expect(viewer.getByRole("button", { name: "Next media" })).toHaveCount(0);
-  await viewer.getByRole("button", { name: "Close media viewer" }).click();
+  await expect
+    .poll(() => invocationCount(page, "download_media"))
+    .toBe(downloadsBefore + 1);
   await expect(viewer).toHaveCount(0);
 });
 

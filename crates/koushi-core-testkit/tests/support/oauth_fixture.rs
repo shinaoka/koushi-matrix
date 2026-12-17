@@ -150,6 +150,12 @@ impl OauthFixture {
     /// Start the disposable server. The listener is owned by a background
     /// thread that ends when the process ends.
     pub fn start() -> Self {
+        Self::start_with_initial_device_display_name(Some(""))
+    }
+
+    /// Start the disposable server with an initial device display name
+    /// reported by `GET /_matrix/client/v3/devices` before any rename.
+    pub fn start_with_initial_device_display_name(initial_name: Option<&str>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("oauth fixture should bind");
         let addr = listener.local_addr().expect("oauth fixture address");
         let origin = format!("http://{addr}");
@@ -163,6 +169,7 @@ impl OauthFixture {
             codes: Mutex::new(Vec::new()),
             registered_client: Mutex::new(None),
             current_device_id: Mutex::new("FIXTUREOAUTHDEVICE".to_owned()),
+            current_device_display_name: Mutex::new(initial_name.map(str::to_owned)),
         });
 
         std::thread::spawn(move || {
@@ -179,6 +186,14 @@ impl OauthFixture {
             observations,
             token_mode,
         }
+    }
+
+    /// Query `GET /_matrix/client/v3/devices` over TCP and return the parsed
+    /// JSON response body.
+    pub fn get_devices(&self) -> serde_json::Value {
+        let (status, _, body) = raw_get(&format!("{}/_matrix/client/v3/devices", self.homeserver));
+        assert_eq!(status, 200, "GET /_matrix/client/v3/devices status");
+        serde_json::from_str(&body).expect("devices response should be JSON")
     }
 
     pub fn observations(&self) -> &Arc<OauthObservations> {
@@ -225,6 +240,7 @@ struct ServerState {
     codes: Mutex<Vec<CodeBinding>>,
     registered_client: Mutex<Option<String>>,
     current_device_id: Mutex<String>,
+    current_device_display_name: Mutex<Option<String>>,
 }
 
 /// A lock that survives a poisoned mutex, so a failed test can never turn a
@@ -360,10 +376,14 @@ fn route(method: &str, target: &str, body: &str, state: &ServerState) -> Option<
     }
     if path == "/_matrix/client/v3/devices" && method == "GET" {
         let device_id = state.current_device_id.lock_or_poison().clone();
-        // An unnamed device, so admission must name *this* device.
-        return Response::ok(format!(
-            r#"{{"devices":[{{"device_id":"{device_id}","display_name":""}}]}}"#
-        ));
+        let display_name = state.current_device_display_name.lock_or_poison().clone();
+        let payload = serde_json::json!({
+            "devices": [{
+                "device_id": device_id,
+                "display_name": display_name,
+            }]
+        });
+        return Response::ok(payload.to_string());
     }
     if method == "PUT" && path.starts_with("/_matrix/client/v3/devices/") {
         let device_id = path
@@ -373,6 +393,9 @@ fn route(method: &str, target: &str, body: &str, state: &ServerState) -> Option<
             .ok()
             .and_then(|body| body["display_name"].as_str().map(str::to_owned))
             .unwrap_or_default();
+        if *state.current_device_id.lock_or_poison() == device_id {
+            *state.current_device_display_name.lock_or_poison() = Some(display_name.clone());
+        }
         state
             .observations
             .device_renames

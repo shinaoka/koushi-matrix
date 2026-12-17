@@ -1,9 +1,9 @@
 use super::{
     QaVisibleGapCapture, ReconnectPaginationStep, ReconnectPaginationWaiter, ReconnectProjection,
-    RoomThreadSummaryObserver, assert_room_timeline_projects_root_activity_and_summary,
-    assert_thread_reply_relation, diff_reflects_edit, select_visible_gap_for_qa,
-    thread_initial_items_need_paginate_backfill, thread_reply_should_repaginate_on_idle,
-    timeline_item_has_thread_summary_reply, timeline_item_has_visible_payload,
+    RoomThreadSummaryObserver, assert_thread_reply_relation, diff_reflects_edit,
+    select_visible_gap_for_qa, thread_initial_items_need_paginate_backfill,
+    thread_reply_should_repaginate_on_idle, timeline_item_has_thread_summary_reply,
+    timeline_item_has_visible_payload, wait_for_room_thread_summary_and_chip_unread,
 };
 use crate::contracts::{
     reconnect_test_bodies, reconnect_test_items, reconnect_test_request, synthetic_timeline_item,
@@ -755,7 +755,9 @@ fn finds_timeline_item_in_initial_items_by_body_substring() {
             thread_root: None,
             thread_summary: None,
             media: None,
+            poll: None,
             link_previews: None,
+            remote_gifs: Vec::new(),
             link_ranges: Vec::new(),
             mentioned_user_ids: Vec::new(),
             mentions_room: false,
@@ -791,7 +793,9 @@ fn finds_timeline_item_in_initial_items_by_body_substring() {
             thread_root: None,
             thread_summary: None,
             media: None,
+            poll: None,
             link_previews: None,
+            remote_gifs: Vec::new(),
             link_ranges: Vec::new(),
             mentioned_user_ids: Vec::new(),
             mentions_room: false,
@@ -838,7 +842,9 @@ fn thread_reply_missing_from_initial_items_requires_paginate_backfill() {
         thread_root: None,
         thread_summary: None,
         media: None,
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,
@@ -883,7 +889,9 @@ fn thread_reply_present_in_initial_items_does_not_require_backfill() {
         thread_root: None,
         thread_summary: None,
         media: None,
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,
@@ -947,54 +955,6 @@ fn thread_summary_helper_requires_root_item_with_reply_count() {
         &other_root,
         "$root:test"
     ));
-}
-
-#[test]
-fn room_thread_assertion_requires_rust_projected_root_activity_and_summary() {
-    let unprojected = synthetic_timeline_item(
-        "$root:test",
-        Some("root message"),
-        None,
-        None,
-        Some(ThreadSummaryDto {
-            reply_count: 1,
-            unread_count: 0,
-            latest_event_id: Some("$reply:test".to_owned()),
-            latest_sender: None,
-            latest_sender_label: None,
-            latest_body_preview: Some("Phase 11 QA thread reply from B".to_owned()),
-            latest_timestamp_ms: Some(2),
-        }),
-    );
-    assert!(
-        assert_room_timeline_projects_root_activity_and_summary(
-            std::slice::from_ref(&unprojected),
-            "Phase 11 QA thread reply from B",
-            "$root:test",
-        )
-        .is_err(),
-        "a Room display stream must carry Rust projection metadata"
-    );
-
-    let mut projected = unprojected;
-    projected.display_metadata = Some(koushi_protocol::event::TimelineDisplayMetadata {
-        row_id: "thread-root:$root:test".to_owned(),
-        kind: koushi_protocol::event::TimelineDisplayKind::ThreadRoot,
-        content_event_id: Some("$root:test".to_owned()),
-        activity_event_id: Some("$reply:test".to_owned()),
-        display_timestamp_ms: Some(2),
-        group_count: 1,
-        group_position: 0,
-        group_id: None,
-    });
-    assert!(
-        assert_room_timeline_projects_root_activity_and_summary(
-            &[projected],
-            "Phase 11 QA thread reply from B",
-            "$root:test",
-        )
-        .is_ok()
-    );
 }
 
 #[test]
@@ -1066,7 +1026,7 @@ fn room_thread_summary_observer_rejects_stale_non_null_summary_until_rust_advanc
     assert!(!observer.observe_items(&[stale_root]).unwrap());
     assert!(!observer.observe_items(&[live_reply]).unwrap());
 
-    let mut current_root = synthetic_timeline_item(
+    let current_root = synthetic_timeline_item(
         "$root:test",
         Some("root message"),
         None,
@@ -1081,16 +1041,6 @@ fn room_thread_summary_observer_rejects_stale_non_null_summary_until_rust_advanc
             latest_timestamp_ms: Some(200),
         }),
     );
-    current_root.display_metadata = Some(koushi_protocol::event::TimelineDisplayMetadata {
-        row_id: "thread-root:$root:test".to_owned(),
-        kind: koushi_protocol::event::TimelineDisplayKind::ThreadRoot,
-        content_event_id: Some("$root:test".to_owned()),
-        activity_event_id: Some("$reply-b:test".to_owned()),
-        display_timestamp_ms: Some(200),
-        group_count: 1,
-        group_position: 0,
-        group_id: None,
-    });
     assert!(
         observer
             .observe_diffs(&[TimelineDiff::Set {
@@ -1331,4 +1281,520 @@ fn edit_wait_accepts_the_edited_row_from_a_range_replacement() {
         item: original
     }));
     assert!(!accepts(TimelineDiff::Remove { index: 0 }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn thread_summary_then_chip_unread_observes_settled_root_from_summary_diff() {
+    let timeline_key = key();
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    let initial_items = vec![synthetic_timeline_item(
+        "$root:test",
+        Some("root message"),
+        None,
+        None,
+        None,
+    )];
+
+    let updated_root = synthetic_timeline_item(
+        "$root:test",
+        Some("root message"),
+        None,
+        None,
+        Some(ThreadSummaryDto {
+            reply_count: 1,
+            unread_count: 1,
+            latest_event_id: Some("$reply:test".to_owned()),
+            latest_sender: Some("@b:test".to_owned()),
+            latest_sender_label: None,
+            latest_body_preview: Some("Phase 11 QA thread reply from B".to_owned()),
+            latest_timestamp_ms: Some(200),
+        }),
+    );
+    let room_reply = synthetic_timeline_item(
+        "$reply:test",
+        Some("Phase 11 QA thread reply from B"),
+        Some("$root:test"),
+        Some("$root:test"),
+        None,
+    );
+
+    control.send_event(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+        key: timeline_key.clone(),
+        generation: TimelineGeneration(1),
+        batch_id: koushi_protocol::TimelineBatchId(1),
+        diffs: vec![
+            TimelineDiff::Set {
+                index: 0,
+                item: updated_root,
+            },
+            TimelineDiff::PushBack { item: room_reply },
+        ],
+    }));
+
+    let mut summary_callback_ran = false;
+    let unread = wait_for_room_thread_summary_and_chip_unread(
+        &mut conn,
+        &timeline_key,
+        &initial_items,
+        "Phase 11 QA thread reply from B",
+        "$reply:test",
+        1,
+        "$root:test",
+        "wait for A room live thread summary",
+        "chip dot after B thread reply",
+        |_| summary_callback_ran = true,
+    )
+    .await
+    .expect("chip dot waiter must observe the settled root updated during summary wait");
+
+    assert!(summary_callback_ran);
+    assert_eq!(unread, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn thread_summary_then_chip_unread_waits_for_delayed_unread_update() {
+    let timeline_key = key();
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    let initial_items = vec![synthetic_timeline_item(
+        "$root:test",
+        Some("root message"),
+        None,
+        None,
+        None,
+    )];
+
+    let root_with_unread = |unread_count| {
+        synthetic_timeline_item(
+            "$root:test",
+            Some("root message"),
+            None,
+            None,
+            Some(ThreadSummaryDto {
+                reply_count: 1,
+                unread_count,
+                latest_event_id: Some("$reply:test".to_owned()),
+                latest_sender: Some("@b:test".to_owned()),
+                latest_sender_label: None,
+                latest_body_preview: Some("Phase 11 QA thread reply from B".to_owned()),
+                latest_timestamp_ms: Some(200),
+            }),
+        )
+    };
+    let room_reply = synthetic_timeline_item(
+        "$reply:test",
+        Some("Phase 11 QA thread reply from B"),
+        Some("$root:test"),
+        Some("$root:test"),
+        None,
+    );
+
+    // First diff lands summary with unread_count=0; second diff repaints unread_count=1 via Reset.
+    control.send_event(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+        key: timeline_key.clone(),
+        generation: TimelineGeneration(1),
+        batch_id: koushi_protocol::TimelineBatchId(1),
+        diffs: vec![
+            TimelineDiff::Set {
+                index: 0,
+                item: root_with_unread(0),
+            },
+            TimelineDiff::PushBack {
+                item: room_reply.clone(),
+            },
+        ],
+    }));
+    control.send_event(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+        key: timeline_key.clone(),
+        generation: TimelineGeneration(1),
+        batch_id: koushi_protocol::TimelineBatchId(2),
+        diffs: vec![TimelineDiff::Reset {
+            items: vec![root_with_unread(1), room_reply],
+        }],
+    }));
+
+    let unread = wait_for_room_thread_summary_and_chip_unread(
+        &mut conn,
+        &timeline_key,
+        &initial_items,
+        "Phase 11 QA thread reply from B",
+        "$reply:test",
+        1,
+        "$root:test",
+        "wait for A room live thread summary",
+        "chip dot after B thread reply",
+        |_| {},
+    )
+    .await
+    .expect("chip dot waiter must still wait for a subsequent unread repaint when summary had 0");
+
+    assert_eq!(unread, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn scheduled_send_fire_timeout_emits_allowlisted_diagnostic_with_counters() {
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{AppState, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem};
+
+    let timeline_key = key();
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    let mut state = AppState::default();
+    state.timeline.scheduled_send_capability = ScheduledSendCapability::LocalFallback;
+    state.timeline.scheduled_sends = vec![ScheduledSendItem {
+        scheduled_id: "sched-private-id-1".to_owned(),
+        room_id: "!private-room:example.invalid".to_owned(),
+        thread_root_event_id: None,
+        body: "secret scheduled fire body".to_owned(),
+        document: None,
+        send_at_ms: 1000,
+        handle: ScheduledSendHandle::Local,
+        is_dispatching: false,
+    }];
+    control.send_snapshot(VersionedAppStateSnapshot {
+        generation: 1,
+        state: state.clone(),
+    });
+    // Item leaves queue, but timeline never observes the message.
+    state.timeline.scheduled_sends.clear();
+    control.send_snapshot(VersionedAppStateSnapshot {
+        generation: 2,
+        state,
+    });
+    control.send_event(crate::contracts::qa_state_delta_event());
+
+    let mut diagnostic = None;
+    let error = super::wait_for_scheduled_send_fired_with_diagnostic(
+        &mut conn,
+        &timeline_key,
+        "sched-private-id-1",
+        "secret scheduled fire body",
+        "scheduled_send fire",
+        |line| diagnostic = Some(line.to_owned()),
+    )
+    .await
+    .expect_err("timeout arm must fail");
+
+    assert!(error.contains("timed out"), "{error}");
+    let line = diagnostic.expect("timeout arm must emit scheduled_send_fire_failure diagnostic");
+    assert_eq!(
+        line,
+        "scheduled_send_fire_failure arm=timeout queue_removed=true timeline_observed=false skipped=0 capability=local_fallback failure_kind=none"
+    );
+    assert!(!line.contains("secret") && !line.contains("sched-private"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn scheduled_send_fire_timeout_does_not_reset_on_periodic_state_deltas() {
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{AppState, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem};
+
+    let timeline_key = key();
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    let mut state = AppState::default();
+    state.timeline.scheduled_send_capability = ScheduledSendCapability::ServerDelayedEvents;
+    state.timeline.scheduled_sends = vec![ScheduledSendItem {
+        scheduled_id: "sched-server-1".to_owned(),
+        room_id: "!private-room:example.invalid".to_owned(),
+        thread_root_event_id: None,
+        body: "secret scheduled fire body".to_owned(),
+        document: None,
+        send_at_ms: 1000,
+        handle: ScheduledSendHandle::Server {
+            delay_id: "delay-1".to_owned(),
+        },
+        is_dispatching: false,
+    }];
+    control.send_snapshot(VersionedAppStateSnapshot {
+        generation: 1,
+        state,
+    });
+
+    // Simulate 10 s server-recheck deferral StateDeltas arriving indefinitely.
+    let ticker = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+        loop {
+            interval.tick().await;
+            control.send_event(crate::contracts::qa_state_delta_event());
+        }
+    });
+
+    let started = tokio::time::Instant::now();
+    let mut diagnostic = None;
+    let error = super::wait_for_scheduled_send_fired_with_diagnostic(
+        &mut conn,
+        &timeline_key,
+        "sched-server-1",
+        "secret scheduled fire body",
+        "scheduled_send fire",
+        |line| diagnostic = Some(line.to_owned()),
+    )
+    .await
+    .expect_err("periodic StateDelta events must not extend the fire deadline");
+    let elapsed = started.elapsed();
+    ticker.abort();
+
+    assert_eq!(elapsed, crate::registry::EVENT_TIMEOUT);
+    assert!(error.contains("timed out"), "{error}");
+    assert_eq!(
+        diagnostic.as_deref(),
+        Some(
+            "scheduled_send_fire_failure arm=timeout queue_removed=false timeline_observed=false skipped=0 capability=server_delayed_events failure_kind=none"
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn scheduled_send_count_timeout_does_not_reset_on_periodic_state_deltas() {
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::AppState;
+
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    control.send_snapshot(VersionedAppStateSnapshot {
+        generation: 1,
+        state: AppState::default(),
+    });
+
+    let ticker = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+        loop {
+            interval.tick().await;
+            control.send_event(crate::contracts::qa_state_delta_event());
+        }
+    });
+
+    let started = tokio::time::Instant::now();
+    let error = super::wait_for_scheduled_send_count(&mut conn, 1, "scheduled_send fire create")
+        .await
+        .expect_err("periodic StateDelta events must not extend the count deadline");
+    let elapsed = started.elapsed();
+    ticker.abort();
+
+    assert_eq!(elapsed, crate::registry::EVENT_TIMEOUT);
+    assert!(error.contains("timed out"), "{error}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn scheduled_send_fire_lagged_emits_allowlisted_diagnostic_with_skipped_count() {
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{AppState, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem};
+
+    let timeline_key = key();
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(2);
+    let mut state = AppState::default();
+    state.timeline.scheduled_send_capability = ScheduledSendCapability::LocalFallback;
+    state.timeline.scheduled_sends = vec![ScheduledSendItem {
+        scheduled_id: "sched-private-id-2".to_owned(),
+        room_id: "!private-room:example.invalid".to_owned(),
+        thread_root_event_id: None,
+        body: "secret scheduled fire body".to_owned(),
+        document: None,
+        send_at_ms: 1000,
+        handle: ScheduledSendHandle::Local,
+        is_dispatching: false,
+    }];
+    control.send_snapshot(VersionedAppStateSnapshot {
+        generation: 1,
+        state,
+    });
+    // Overflow capacity-2 broadcast channel so recv_event returns EventStreamLag { skipped: 2 }.
+    for _ in 0..4 {
+        control.send_event(CoreEvent::Sync(crate::SyncEvent::Running));
+    }
+
+    let mut diagnostic = None;
+    let error = super::wait_for_scheduled_send_fired_with_diagnostic(
+        &mut conn,
+        &timeline_key,
+        "sched-private-id-2",
+        "secret scheduled fire body",
+        "scheduled_send fire",
+        |line| diagnostic = Some(line.to_owned()),
+    )
+    .await
+    .expect_err("lagged arm must fail");
+
+    assert!(error.contains("lagged"), "{error}");
+    let line = diagnostic.expect("lagged arm must emit scheduled_send_fire_failure diagnostic");
+    assert_eq!(
+        line,
+        "scheduled_send_fire_failure arm=lagged queue_removed=false timeline_observed=false skipped=2 capability=local_fallback failure_kind=none"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn scheduled_send_fire_internal_dispatch_failure_emits_allowlisted_diagnostic() {
+    use koushi_protocol::failure::{CoreFailure, TimelineFailureKind};
+    use koushi_protocol::ids::{RequestId, RuntimeConnectionId};
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{AppState, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem};
+
+    let timeline_key = key();
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    let mut state = AppState::default();
+    state.timeline.scheduled_send_capability = ScheduledSendCapability::LocalFallback;
+    state.timeline.scheduled_sends = vec![ScheduledSendItem {
+        scheduled_id: "sched-private-id-3".to_owned(),
+        room_id: "!private-room:example.invalid".to_owned(),
+        thread_root_event_id: None,
+        body: "secret scheduled fire body".to_owned(),
+        document: None,
+        send_at_ms: 1000,
+        handle: ScheduledSendHandle::Local,
+        is_dispatching: false,
+    }];
+    control.send_snapshot(VersionedAppStateSnapshot {
+        generation: 1,
+        state,
+    });
+    control.send_event(CoreEvent::OperationFailed {
+        request_id: RequestId {
+            connection_id: RuntimeConnectionId(0),
+            sequence: 7,
+        },
+        failure: CoreFailure::TimelineOperationFailed {
+            kind: TimelineFailureKind::Sdk,
+        },
+    });
+
+    let mut diagnostic = None;
+    let error = super::wait_for_scheduled_send_fired_with_diagnostic(
+        &mut conn,
+        &timeline_key,
+        "sched-private-id-3",
+        "secret scheduled fire body",
+        "scheduled_send fire",
+        |line| diagnostic = Some(line.to_owned()),
+    )
+    .await
+    .expect_err("internal dispatch failure arm must fail");
+
+    assert!(
+        error.contains("internal scheduled-send dispatch failed"),
+        "{error}"
+    );
+    let line =
+        diagnostic.expect("internal dispatch failure arm must emit diagnostic before returning");
+    assert_eq!(
+        line,
+        "scheduled_send_fire_failure arm=internal_dispatch_failed queue_removed=false timeline_observed=false skipped=0 capability=local_fallback failure_kind=timeline_sdk"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn unsubscribe_timeline_for_qa_is_idempotent_on_already_released_key() {
+    use koushi_protocol::command::{CoreCommand, TimelineCommand};
+
+    let timeline_key = key();
+    let (mut conn, mut control) = crate::CoreConnection::new_for_testing(8);
+    let server = tokio::spawn(async move {
+        let mut unsubscribed = Vec::new();
+        while let Some(command) = control.recv_command().await {
+            if let CoreCommand::Timeline(TimelineCommand::Unsubscribe { key, .. }) = command {
+                unsubscribed.push(key);
+            }
+        }
+        unsubscribed
+    });
+
+    super::unsubscribe_timeline_for_qa(&mut conn, &timeline_key, "first release")
+        .await
+        .expect("first unsubscribe should succeed");
+    super::unsubscribe_timeline_for_qa(&mut conn, &timeline_key, "second release")
+        .await
+        .expect("second unsubscribe on an already-released key should remain idempotent");
+    drop(conn);
+
+    assert_eq!(
+        server.await.unwrap(),
+        vec![timeline_key.clone(), timeline_key]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn scheduled_send_create_wait_preserves_early_timeline_diff_for_fire_waiter() {
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{AppState, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem};
+
+    let timeline_key = key();
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    let mut state = AppState::default();
+    state.timeline.scheduled_send_capability = ScheduledSendCapability::LocalFallback;
+    control.send_snapshot(VersionedAppStateSnapshot {
+        generation: 1,
+        state: state.clone(),
+    });
+
+    // The fired timeline diff arrives while the create waiter is still waiting
+    // for the queued scheduled-send state delta (early 250 ms fire under load).
+    let sender_key = timeline_key.clone();
+    let mut queued_state = state.clone();
+    queued_state.timeline.scheduled_sends = vec![ScheduledSendItem {
+        scheduled_id: "sched-early-1".to_owned(),
+        room_id: "!room:example.invalid".to_owned(),
+        thread_root_event_id: None,
+        body: "early fire body".to_owned(),
+        document: None,
+        send_at_ms: 1000,
+        handle: ScheduledSendHandle::Local,
+        is_dispatching: false,
+    }];
+    let retired_state = state;
+    let emitter = tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        control.send_event(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+            key: sender_key,
+            generation: TimelineGeneration(1),
+            batch_id: koushi_protocol::TimelineBatchId(1),
+            diffs: vec![TimelineDiff::PushBack {
+                item: synthetic_timeline_item(
+                    "$early-fire:example.invalid",
+                    Some("early fire body"),
+                    None,
+                    None,
+                    None,
+                ),
+            }],
+        }));
+        tokio::task::yield_now().await;
+        control.send_snapshot(VersionedAppStateSnapshot {
+            generation: 2,
+            state: queued_state,
+        });
+        control.send_event(crate::contracts::qa_state_delta_event());
+        control
+    });
+
+    let (created, timeline_observed) = super::wait_for_scheduled_send_count_observing_timeline(
+        &mut conn,
+        &timeline_key,
+        1,
+        "early fire body",
+        "scheduled_send fire create",
+    )
+    .await
+    .expect("create waiter must observe the queued item");
+    let control = emitter.await.unwrap();
+    assert_eq!(created.timeline.scheduled_sends.len(), 1);
+    assert!(
+        timeline_observed,
+        "early timeline diff arriving during create wait must be preserved"
+    );
+
+    // Queue now retires with no second timeline diff; fire waiter must complete immediately.
+    control.send_snapshot(VersionedAppStateSnapshot {
+        generation: 3,
+        state: retired_state,
+    });
+    control.send_event(crate::contracts::qa_state_delta_event());
+
+    super::wait_for_scheduled_send_fired_with_initial_observation(
+        &mut conn,
+        &timeline_key,
+        "sched-early-1",
+        "early fire body",
+        timeline_observed,
+        "scheduled_send fire",
+        |_| panic!("preserved early timeline diff must not trigger failure diagnostic"),
+    )
+    .await
+    .expect("fire waiter must complete once queue retires when diff arrived during create wait");
 }

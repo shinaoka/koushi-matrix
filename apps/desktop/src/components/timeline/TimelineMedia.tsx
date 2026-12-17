@@ -10,7 +10,6 @@ import {
   FileText,
   FileVideo,
   Presentation,
-  ImageIcon,
   Info,
   RefreshCw,
   XCircle
@@ -18,12 +17,14 @@ import {
 import { type CSSProperties, Fragment, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { t } from "../../i18n/messages";
+import { ModalDialog } from "../ModalDialog";
 import { Tooltip } from "../Tooltip";
 import { useOutsidePressDismissal } from "../popupDismissal";
 import type { MediaTransferProgress, TimelineItem } from "../../domain/coreEvents";
 import type { TimelineMediaDownloadState } from "../../domain/types";
-import { mediaSourceUrl, readDownloadedMarkdown, readDownloadedPdf, readDownloadedText } from "../../backend/linkMediaRuntime";
-import type { MediaSaveNameFacts } from "../../backend/linkMediaPort";
+import { useImageDecodeSupport } from "../../backend/imageDecodeSupport";
+import { mediaSourceUrl, mediaStillSourceUrl, readDownloadedMarkdown, readDownloadedMediaBytes, readDownloadedPdf, readDownloadedText } from "../../backend/linkMediaRuntime";
+import { mediaDownloadMimeToken, type MediaSaveNameFacts } from "../../backend/linkMediaPort";
 import type { TimelineTransport } from "./TimelineTransport";
 import { type FileTypeCategory, fileTypeCategory } from "./fileTypeCategory";
 import {
@@ -36,13 +37,21 @@ import {
   isMarkdownAttachment,
   textPreviewLines
 } from "./filePreview";
-import { type MarkdownDocument, useMarkdownDocumentOpener } from "./MarkdownDocumentContext";
+import {
+  type MarkdownDocument,
+  type MarkdownDocumentSource,
+  useMarkdownDocumentDiffOpener,
+  useMarkdownDocumentOpener
+} from "./MarkdownDocumentContext";
 import { parseMarkdownDocument, renderMarkdownDocument } from "./TimelineMessageBody";
 import { MediaPdfViewerDialog } from "./MediaPdfViewerDialog";
 import { runPdfThumbnailJob } from "./pdfThumbnailQueue";
+import { ImageAttachmentPlaceholder, formatMediaBytes } from "./ImageAttachmentPlaceholder";
+import { InlineMediaPlayer } from "./InlineMediaPlayer";
 import { MediaTextPreviewDialog } from "./MediaTextPreviewDialog";
 import { formatDimensions } from "../../app/uiShared";
 import { saveMediaSource, type MediaViewerEntry } from "../mediaViewer";
+import { AnimatedGifImage, isGifMimeType } from "../AnimatedGifImage";
 
 /** Top-level blocks of a document the card draws before the reader opens it. */
 const DOCUMENT_PREVIEW_BLOCKS = 4;
@@ -71,8 +80,11 @@ export function TimelineMediaAttachment({
   onReadMediaText,
   onReadMediaMarkdown,
   onReadMediaPdf,
+  onReadMediaBytes,
   saveName,
-  viewerEntry
+  viewerEntry,
+  documentSource,
+  launch
 }: {
   media: NonNullable<TimelineItem["media"]>;
   progress: MediaTransferProgress | null;
@@ -85,44 +97,81 @@ export function TimelineMediaAttachment({
   onReadMediaText?: TimelineTransport["readMediaText"];
   onReadMediaMarkdown?: TimelineTransport["readMediaMarkdown"];
   onReadMediaPdf?: TimelineTransport["readMediaPdf"];
+  onReadMediaBytes?: TimelineTransport["readMediaBytes"];
   saveName: MediaSaveNameFacts | null;
   /** The same image as the shared viewer displays it (#1810). */
   viewerEntry: MediaViewerEntry | null;
+  /** #2097: message identity for quoting blocks of a `.md` document into its thread. */
+  documentSource?: MarkdownDocumentSource;
+  /**
+   * #2317: the Images panel opens a non-image attachment through this same
+   * card instead of a second dispatcher. The card, mounted in a modal, runs the
+   * action a click on it would take for its kind (start the download, then play
+   * it inline, open the PDF viewer, the text dialog or the right-panel document,
+   * or the save dialog) and calls `onSettled` when the reader is done with it.
+   */
+  launch?: { onSettled: () => void };
 }) {
+  useImageDecodeSupport();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsTrigger = useRef<HTMLButtonElement>(null);
+  const isImageLike = media.kind === "Image" || media.kind === "Sticker";
+  const readyImageDownload =
+    downloadState?.kind === "ready" && isImageLike ? downloadState : null;
+  const readyImageMimeType = readyImageDownload?.mime_type ?? media.mimetype;
   const metadata = [
-    media.mimetype,
-    formatBytes(media.size),
+    isImageLike ? readyImageMimeType : media.mimetype,
+    formatMediaBytes(media.size),
     formatDimensions(media.width, media.height)
   ].filter((value): value is string => Boolean(value));
   const uploadProgressPercentValue = uploadProgressPercent(progress);
   const downloadProgress =
     downloadState?.kind === "pending" ? downloadState.progress : null;
   const downloadProgressPercent = uploadProgressPercent(downloadProgress);
-  const Icon = media.kind === "Image" ? ImageIcon : FileText;
   const displayBox = timelineMediaDisplayBox(media.width, media.height);
   const mediaFrameStyle = {
     "--media-frame-inline-size": `${displayBox.inlineSize}px`,
     "--media-frame-aspect-ratio": `${displayBox.inlineSize} / ${displayBox.blockSize}`
   } as CSSProperties;
-  const readyImageDownload =
-    downloadState?.kind === "ready" && media.kind === "Image" ? downloadState : null;
-  const readyImageMimeType = readyImageDownload?.mime_type ?? media.mimetype;
-  // An unknown image type has no protocol token; fall back to the plain
-  // download card instead of an <img> with an empty src.
+  // An unknown image type (or image/avif when the runtime probe says no) has no
+  // renderable URL; fall back to the placeholder card instead of an <img> with
+  // an empty or broken src.
   const readyImageSourceUrl =
     readyImageDownload === null
       ? null
       : mediaSourceUrl(readyImageDownload.source_ref, readyImageMimeType) || null;
+  const imageAttemptKey =
+    readyImageSourceUrl === null
+      ? null
+      : `${media.source.mxc_uri}\0${readyImageSourceUrl}`;
+  const [failedImageAttemptKey, setFailedImageAttemptKey] = useState<string | null>(null);
+  const imageDecodeFailed =
+    imageAttemptKey !== null && failedImageAttemptKey === imageAttemptKey;
+  useEffect(() => {
+    setFailedImageAttemptKey(null);
+  }, [imageAttemptKey]);
   const readyImagePreview =
-    readyImageDownload === null || readyImageSourceUrl === null
+    readyImageDownload === null || readyImageSourceUrl === null || imageDecodeFailed
       ? null
       : {
           sourceUrl: readyImageSourceUrl,
           width: readyImageDownload.width,
           height: readyImageDownload.height
         };
+  const saveReadyImage = () => {
+    if (!readyImageDownload) {
+      return;
+    }
+    void saveMediaSource(
+      readyImageDownload.source_ref,
+      readyImageSourceUrl ?? "",
+      media.filename,
+      saveName,
+      onSaveMediaFile
+    );
+  };
+  const showPlaceholderSave =
+    canDownload && readyImageDownload !== null && readyImagePreview === null;
   const progressPercent =
     uploadProgressPercentValue ?? downloadProgressPercent;
   // #2096: what this attachment can preview, decided from the category the card
@@ -130,7 +179,7 @@ export function TimelineMediaAttachment({
   // type keeps the plain card until a later stage (PDF needs a renderer). An
   // image decides its own branch from the media kind, so it never previews here.
   const fileType = fileTypeCategory(media.filename, media.mimetype, media.kind);
-  const previewKind = media.kind === "Image" ? "none" : filePreviewKind(fileType);
+  const previewKind = isImageLike ? "none" : filePreviewKind(fileType);
   const textPreviewAllowed =
     previewKind === "text" &&
     (media.size === null || media.size <= TEXT_PREVIEW_MAX_BYTES);
@@ -138,6 +187,10 @@ export function TimelineMediaAttachment({
   // the shell can show it in the right panel. Every other text type, and a `.md`
   // with nowhere to open, keeps the stage-1 plain-text preview.
   const openMarkdownDocument = useMarkdownDocumentOpener();
+  const openMarkdownDocumentDiff = useMarkdownDocumentDiffOpener();
+  const documentVersion = media.document_version ?? null;
+  const previousVersionNumber =
+    documentVersion && documentVersion.version > 1 ? documentVersion.version - 1 : null;
   const markdownAllowed =
     textPreviewAllowed &&
     openMarkdownDocument !== null &&
@@ -158,6 +211,10 @@ export function TimelineMediaAttachment({
     previewKind === "pdf" && media.size !== null && media.size > PDF_PREVIEW_MAX_BYTES;
   const readyDownload = downloadState?.kind === "ready" ? downloadState : null;
   const readyDownloadRef = readyDownload?.source_ref ?? null;
+  const inlineMediaMimeType = readyDownload?.mime_type ?? media.mimetype;
+  const playsInline =
+    (previewKind === "audio" || previewKind === "video") &&
+    mediaDownloadMimeToken(inlineMediaMimeType) !== null;
   const [previewText, setPreviewText] = useState<
     { kind: "loading" } | { kind: "ready"; text: string } | { kind: "failed" } | null
   >(null);
@@ -173,11 +230,35 @@ export function TimelineMediaAttachment({
     | null
   >(null);
   const [pdfDialogOpen, setPdfDialogOpen] = useState(false);
+  // #2317: once a launched card is settled or closed it must not act again: no
+  // late save dialog, no PDF/text dialog on a card the reader already left, and
+  // no preview read still running for it. `launchClosedRef` answers inside
+  // effects and async callbacks; `launchClosed` re-runs the read effects so
+  // their in-flight reads are cancelled.
+  const launchClosedRef = useRef(false);
+  const [launchClosed, setLaunchClosed] = useState(false);
+  useEffect(() => {
+    launchClosedRef.current = false;
+    return () => {
+      launchClosedRef.current = true;
+    };
+  }, []);
+  const launchSettled = launch?.onSettled;
+  const settleLaunch = useCallback(() => {
+    if (launchClosedRef.current) {
+      return;
+    }
+    launchClosedRef.current = true;
+    setLaunchClosed(true);
+    launchSettled?.();
+  }, [launchSettled]);
   const saveIntentRef = useRef(false);
   const requestDownload = useCallback(() => {
-    saveIntentRef.current = true;
+    // A launched card opens its own preview once the file lands; a save intent
+    // from a retry would also write it to disk.
+    saveIntentRef.current = !launch;
     onDownload();
-  }, [onDownload]);
+  }, [launch, onDownload]);
   useEffect(() => {
     if (downloadState?.kind === "failed") {
       saveIntentRef.current = false;
@@ -203,18 +284,26 @@ export function TimelineMediaAttachment({
   const readText = onReadMediaText ?? readDownloadedText;
   const readMarkdown = onReadMediaMarkdown ?? readDownloadedMarkdown;
   useEffect(() => {
-    if (!markdownAllowed || readyDownloadRef === null) {
+    if (launchClosed || !markdownAllowed || readyDownloadRef === null) {
       setPreviewDocument(null);
       return;
     }
     let cancelled = false;
     setPreviewDocument({ kind: "loading" });
     readMarkdown(readyDownloadRef).then(
-      (formatted) => {
+      (rendered) => {
         if (!cancelled) {
           setPreviewDocument({
             kind: "ready",
-            document: { filename: media.filename, formatted }
+            document: {
+              filename: media.filename,
+              formatted: {
+                html: rendered.html,
+                plain_text: rendered.plain_text,
+                code_blocks: rendered.code_blocks
+              },
+              blocks: rendered.blocks
+            }
           });
         }
       },
@@ -227,9 +316,9 @@ export function TimelineMediaAttachment({
     return () => {
       cancelled = true;
     };
-  }, [markdownAllowed, media.filename, readMarkdown, readyDownloadRef]);
+  }, [launchClosed, markdownAllowed, media.filename, readMarkdown, readyDownloadRef]);
   useEffect(() => {
-    if (!plainTextPreviewAllowed || readyDownloadRef === null) {
+    if (launchClosed || !plainTextPreviewAllowed || readyDownloadRef === null) {
       setPreviewText(null);
       return;
     }
@@ -250,7 +339,7 @@ export function TimelineMediaAttachment({
     return () => {
       cancelled = true;
     };
-  }, [readText, plainTextPreviewAllowed, readyDownloadRef]);
+  }, [launchClosed, readText, plainTextPreviewAllowed, readyDownloadRef]);
   // #2096 stage 2: page 1 as a thumbnail, drawn offscreen from the bytes the
   // Rust command returns. pdf.js loads on demand, so a room without a PDF never
   // pays for it; the document is destroyed as soon as the thumbnail exists, and
@@ -261,7 +350,7 @@ export function TimelineMediaAttachment({
     [readPdf, readyDownloadRef]
   );
   useEffect(() => {
-    if (!pdfPreviewAllowed || readyDownloadRef === null) {
+    if (launchClosed || !pdfPreviewAllowed || readyDownloadRef === null) {
       setPdfPreview(null);
       return;
     }
@@ -298,7 +387,105 @@ export function TimelineMediaAttachment({
     return () => {
       cancelled = true;
     };
-  }, [pdfPreviewAllowed, readPdfBytes, readyDownloadRef]);
+  }, [launchClosed, pdfPreviewAllowed, readPdfBytes, readyDownloadRef]);
+  // #2317: the launched card's one-shot dispatch, decided from the same
+  // facts the card's own click uses. It requests the download once, then acts
+  // once the file (and, for a preview, its read) is ready.
+  const launchRequestedRef = useRef(false);
+  const launchDoneRef = useRef(false);
+  const launchMode: "play" | "pdf" | "markdown" | "text" | "save" = playsInline
+    ? "play"
+    : pdfPreviewAllowed || pdfViewerOnly
+      ? "pdf"
+      : markdownAllowed
+        ? "markdown"
+        : plainTextPreviewAllowed
+          ? "text"
+          : "save";
+  useEffect(() => {
+    if (!launchSettled || launchClosedRef.current || launchDoneRef.current || !canDownload) {
+      return;
+    }
+    if (readyDownload === null) {
+      if (
+        downloadState?.kind !== "pending" &&
+        downloadState?.kind !== "failed" &&
+        !launchRequestedRef.current
+      ) {
+        launchRequestedRef.current = true;
+        onDownload();
+      }
+      return;
+    }
+    const done = () => {
+      launchDoneRef.current = true;
+    };
+    const saveNow = () => {
+      done();
+      void saveMediaSource(
+        readyDownload.source_ref,
+        mediaSourceUrl(readyDownload.source_ref, readyDownload.mime_type ?? media.mimetype),
+        media.filename,
+        saveName,
+        onSaveMediaFile
+      ).finally(settleLaunch);
+    };
+    if (launchMode === "play") {
+      done();
+    } else if (launchMode === "pdf") {
+      if (!pdfPreviewAllowed || pdfPreview?.kind === "ready") {
+        done();
+        setPdfDialogOpen(true);
+      } else if (pdfPreview?.kind === "failed" || pdfPreview?.kind === "tooManyPages") {
+        saveNow();
+      }
+    } else if (launchMode === "markdown") {
+      if (previewDocument?.kind === "ready" && openMarkdownDocument) {
+        done();
+        openMarkdownDocument(
+          documentSource ? { ...previewDocument.document, source: documentSource } : previewDocument.document
+        );
+        settleLaunch();
+      } else if (previewDocument?.kind === "failed") {
+        saveNow();
+      }
+    } else if (launchMode === "text") {
+      if (previewText?.kind === "ready") {
+        done();
+        setTextDialogOpen(true);
+      } else if (previewText?.kind === "failed") {
+        saveNow();
+      }
+    } else {
+      saveNow();
+    }
+  }, [
+    canDownload,
+    documentSource,
+    downloadState?.kind,
+    launchMode,
+    launchSettled,
+    media.filename,
+    media.mimetype,
+    onDownload,
+    onSaveMediaFile,
+    openMarkdownDocument,
+    pdfPreview,
+    pdfPreviewAllowed,
+    previewDocument,
+    previewText,
+    readyDownload,
+    saveName,
+    settleLaunch
+  ]);
+  const closePdfDialog = () => {
+    setPdfDialogOpen(false);
+    settleLaunch();
+  };
+  const closeTextDialog = () => {
+    setTextDialogOpen(false);
+    settleLaunch();
+  };
   useEffect(() => {
     if (!detailsOpen) {
       return;
@@ -312,6 +499,83 @@ export function TimelineMediaAttachment({
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [detailsOpen]);
+
+  if (media.kind === "Sticker") {
+    return (
+      <div
+        className="message-media message-media-sticker"
+        data-media-kind="Sticker"
+        data-media-encrypted={media.source.encrypted || undefined}
+        data-download-state={downloadState?.kind ?? "notRequested"}
+      >
+        {readyImagePreview && readyImageDownload ? (
+          isGifMimeType(readyImageMimeType) ? (
+            <AnimatedGifImage
+              className="message-media-sticker-image"
+              src={readyImagePreview.sourceUrl}
+              stillSrc={mediaStillSourceUrl(readyImageDownload.source_ref)}
+              alt={media.filename}
+              title={media.filename}
+              width={readyImagePreview.width ?? media.width ?? undefined}
+              height={readyImagePreview.height ?? media.height ?? undefined}
+              byteSize={media.size}
+              onError={() => {
+                if (imageAttemptKey !== null) {
+                  setFailedImageAttemptKey(imageAttemptKey);
+                }
+              }}
+            />
+          ) : (
+            <img
+              className="message-media-sticker-image"
+              src={readyImagePreview.sourceUrl}
+              alt={media.filename}
+              title={media.filename}
+              width={readyImagePreview.width ?? media.width ?? undefined}
+              height={readyImagePreview.height ?? media.height ?? undefined}
+              loading="lazy"
+              onError={() => {
+                if (imageAttemptKey !== null) {
+                  setFailedImageAttemptKey(imageAttemptKey);
+                }
+              }}
+            />
+          )
+        ) : (
+          <ImageAttachmentPlaceholder
+            filename={media.filename}
+            mimetype={readyImageMimeType}
+            size={media.size}
+            width={media.width}
+            height={media.height}
+            downloadKind={downloadState?.kind}
+            progressPercent={progressPercent}
+            onSave={showPlaceholderSave ? saveReadyImage : undefined}
+          />
+        )}
+        {!showPlaceholderSave && canDownload && downloadState?.kind === "failed" ? (
+          <div className="message-media-hover-actions is-visible">
+            <Tooltip label={t("timeline.mediaDownloadRetry")} placement="above">
+              {(tooltipProps) => (
+                <button
+                  className="message-media-hover-action"
+                  type="button"
+                  aria-label={t("timeline.mediaDownloadRetry")}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    requestDownload();
+                  }}
+                  {...tooltipProps}
+                >
+                  <RefreshCw size={16} />
+                </button>
+              )}
+            </Tooltip>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
 
   // #277: every image state owns the same figure box. Event metadata (or the
   // fixed fallback) determines its size before download starts; ready-state
@@ -343,44 +607,50 @@ export function TimelineMediaAttachment({
                       action, and the attachment name stays in `alt` and in the
                       media details popover. A native filename popup would paint
                       over the styled bubble. */}
-                  <img
-                    className="message-media-image"
-                    src={readyImagePreview.sourceUrl}
-                    alt={media.filename}
-                    width={readyImagePreview.width ?? undefined}
-                    height={readyImagePreview.height ?? undefined}
-                    loading="lazy"
-                  />
+                  {isGifMimeType(readyImageMimeType) ? (
+                    <AnimatedGifImage
+                      className="message-media-image"
+                      src={readyImagePreview.sourceUrl}
+                      stillSrc={mediaStillSourceUrl(readyImageDownload.source_ref)}
+                      alt={media.filename}
+                      width={readyImagePreview.width ?? media.width ?? undefined}
+                      height={readyImagePreview.height ?? media.height ?? undefined}
+                      byteSize={media.size}
+                      onError={() => {
+                        if (imageAttemptKey !== null) {
+                          setFailedImageAttemptKey(imageAttemptKey);
+                        }
+                      }}
+                    />
+                  ) : (
+                    <img
+                      className="message-media-image"
+                      src={readyImagePreview.sourceUrl}
+                      alt={media.filename}
+                      width={readyImagePreview.width ?? undefined}
+                      height={readyImagePreview.height ?? undefined}
+                      loading="lazy"
+                      onError={() => {
+                        if (imageAttemptKey !== null) {
+                          setFailedImageAttemptKey(imageAttemptKey);
+                        }
+                      }}
+                    />
+                  )}
                 </button>
               )}
             </Tooltip>
           ) : (
-            <div className="message-media-image-placeholder" aria-hidden="true">
-              <Icon className="message-media-icon" size={28} />
-              <span className="message-media-placeholder-title" dir="auto">
-                {media.filename}
-              </span>
-              {metadata.length > 0 ? (
-                <span className="message-media-placeholder-meta">
-                  {metadata.join(" · ")}
-                </span>
-              ) : null}
-              {downloadState?.kind === "pending" ? (
-                <span className="message-media-placeholder-meta">
-                  {t("timeline.mediaDownloadPending")}
-                </span>
-              ) : null}
-              {downloadState?.kind === "failed" ? (
-                <span className="message-media-error">
-                  {t("timeline.mediaDownloadFailed")}
-                </span>
-              ) : null}
-              {progressPercent !== null ? (
-                <span className="message-media-placeholder-meta">
-                  {t("timeline.mediaUploadProgress", { percent: progressPercent })}
-                </span>
-              ) : null}
-            </div>
+            <ImageAttachmentPlaceholder
+              filename={media.filename}
+              mimetype={readyImageMimeType}
+              size={media.size}
+              width={media.width}
+              height={media.height}
+              downloadKind={downloadState?.kind}
+              progressPercent={progressPercent}
+              onSave={showPlaceholderSave ? saveReadyImage : undefined}
+            />
           )}
           {media.source.encrypted ? (
             <span className="message-media-image-badge">{t("timeline.encryptedMedia")}</span>
@@ -408,7 +678,7 @@ export function TimelineMediaAttachment({
                 </button>
               )}
             </Tooltip>
-            {canDownload && downloadState?.kind === "failed" ? (
+            {showPlaceholderSave ? null : canDownload && downloadState?.kind === "failed" ? (
               <Tooltip label={t("timeline.mediaDownloadRetry")} placement="above">
                 {(tooltipProps) => (
                   <button
@@ -425,7 +695,7 @@ export function TimelineMediaAttachment({
                   </button>
                 )}
               </Tooltip>
-            ) : canDownload && readyImageDownload && readyImagePreview ? (
+            ) : canDownload && readyImageDownload ? (
               <Tooltip
                 label={t("timeline.downloadMedia", { filename: media.filename })}
                 placement="above"
@@ -437,13 +707,7 @@ export function TimelineMediaAttachment({
                     aria-label={t("timeline.downloadMedia", { filename: media.filename })}
                     onClick={(event) => {
                       event.stopPropagation();
-                      void saveMediaSource(
-                        readyImageDownload.source_ref,
-                        readyImagePreview.sourceUrl,
-                        media.filename,
-                        saveName,
-                        onSaveMediaFile
-                      );
+                      saveReadyImage();
                     }}
                     {...tooltipProps}
                   >
@@ -531,7 +795,7 @@ export function TimelineMediaAttachment({
               : t("timeline.mediaUploadProgress", { percent: downloadProgressPercent })
           ]
         : [
-            formatBytes(media.size),
+            formatMediaBytes(media.size),
             uploadProgressPercentValue === null
               ? null
               : t("timeline.mediaUploadProgress", { percent: uploadProgressPercentValue })
@@ -546,13 +810,15 @@ export function TimelineMediaAttachment({
       onSaveMediaFile
     );
   };
-  // #2096: a player is its own target, so its card background does nothing
+  // #2096/#2316: a player is its own target, so its card background does nothing
   // rather than saving by accident, and its tile's not-ready click only fetches:
-  // the reader who wanted to hear the file is not asked where to write it. A
-  // ready text preview opens what the card would otherwise save; the tile keeps
-  // saving, and nothing happens while the text is still being read (a click
-  // there must not turn into a Save dialog).
-  const playsInline = previewKind === "audio" || previewKind === "video";
+  // the reader who wanted to hear the file is not asked where to write it. Only
+  // types with a `koushi-media` protocol token can mount a player; anything
+  // without one stays a plain download card so its first click takes #709's
+  // save-intent path instead of a silent fetch. A ready text preview opens what
+  // the card would otherwise save; the tile keeps saving, and nothing happens
+  // while the text is still being read (a click there must not turn into a Save
+  // dialog).
   const cardAction: (() => void) | null = !canDownload
     ? null
     : downloadState?.kind === "pending"
@@ -571,7 +837,10 @@ export function TimelineMediaAttachment({
     [readyDocument]
   );
   const openDocument = readyDocument && openMarkdownDocument
-    ? () => openMarkdownDocument(readyDocument)
+    ? () =>
+        openMarkdownDocument(
+          documentSource ? { ...readyDocument, source: documentSource } : readyDocument
+        )
     : null;
   const pdfReady = pdfPreviewAllowed && pdfPreview?.kind === "ready";
   const pdfLoading = pdfPreviewAllowed && (pdfPreview === null || pdfPreview.kind === "loading");
@@ -598,12 +867,9 @@ export function TimelineMediaAttachment({
           : cardAction;
   // A type the player cannot render has no protocol token, and the empty URL
   // keeps the plain card rather than mounting a <video> that can never load.
-  const inlinePlayerUrl = playsInline && readyDownload !== null
-    ? mediaSourceUrl(
-        readyDownload.source_ref,
-        readyDownload.mime_type ?? media.mimetype
-      ) || null
-    : null;
+  // #2315: the player plays a `blob:` URL built from IPC bytes (WebKitGTK
+  // refuses custom schemes in media elements), so only the ref is needed here.
+  const inlinePlayerRef = playsInline && readyDownload !== null ? readyDownload.source_ref : null;
   const failed = downloadState?.kind === "failed";
   const tileLabel = failed
     ? t("timeline.mediaDownloadRetry")
@@ -645,7 +911,7 @@ export function TimelineMediaAttachment({
     </>
   );
 
-  return (
+  const card = (
     <div
       className="message-media message-media-file"
       data-media-kind={media.kind}
@@ -671,8 +937,15 @@ export function TimelineMediaAttachment({
       }
     >
       <div className="message-media-main">
-        <div className="message-media-title" dir="auto" title={media.filename}>
-          {media.filename}
+        <div className="message-media-title-row">
+          <div className="message-media-title" dir="auto" title={media.filename}>
+            {media.filename}
+          </div>
+          {documentVersion ? (
+            <span className="message-media-version-badge">
+              {t("timeline.mediaDocumentVersion", { version: documentVersion.version })}
+            </span>
+          ) : null}
         </div>
         <div className="message-media-meta">
           {statusText.map((part, index) => (
@@ -682,6 +955,32 @@ export function TimelineMediaAttachment({
             </Fragment>
           ))}
         </div>
+        {documentVersion?.previous_event_id &&
+        previousVersionNumber !== null &&
+        documentSource &&
+        openMarkdownDocumentDiff ? (
+          <div className="message-media-version-actions">
+            <button
+              type="button"
+              className="message-media-diff-button"
+              onClick={(event) => {
+                event.stopPropagation();
+                openMarkdownDocumentDiff({
+                  filename: media.filename,
+                  roomId: documentSource.roomId,
+                  previousEventId: documentVersion.previous_event_id!,
+                  previousVersion: previousVersionNumber,
+                  currentEventId: documentSource.eventId,
+                  currentVersion: documentVersion.version
+                });
+              }}
+            >
+              {t("timeline.mediaDocumentDiffWithPrevious", {
+                version: previousVersionNumber
+              })}
+            </button>
+          </div>
+        ) : null}
         {textReady && previewText?.kind === "ready" ? (
           // The preview is its own control so a keyboard reaches the whole file,
           // and the card's background click (the same action) covers the rest.
@@ -759,22 +1058,13 @@ export function TimelineMediaAttachment({
         {pdfPreviewAllowed && pdfPreview?.kind === "failed" ? (
           <p className="message-media-preview-note">{t("timeline.mediaPdfPreviewFailed")}</p>
         ) : null}
-        {inlinePlayerUrl && previewKind === "audio" ? (
-          <audio
-            className="message-media-audio-player"
-            src={inlinePlayerUrl}
-            controls
-            preload="metadata"
-            aria-label={t("timeline.mediaAudioPlayer", { filename: media.filename })}
-          />
-        ) : null}
-        {inlinePlayerUrl && previewKind === "video" ? (
-          <video
-            className="message-media-video-player"
-            src={inlinePlayerUrl}
-            controls
-            preload="metadata"
-            aria-label={t("timeline.mediaVideoPlayer", { filename: media.filename })}
+        {inlinePlayerRef && (previewKind === "audio" || previewKind === "video") ? (
+          <InlineMediaPlayer
+            kind={previewKind}
+            sourceRef={inlinePlayerRef}
+            mimeType={inlineMediaMimeType}
+            filename={media.filename}
+            readBytes={onReadMediaBytes ?? readDownloadedMediaBytes}
           />
         ) : null}
       </div>
@@ -824,17 +1114,28 @@ export function TimelineMediaAttachment({
         <MediaPdfViewerDialog
           filename={media.filename}
           readPdf={readPdfBytes}
-          onClose={() => setPdfDialogOpen(false)}
+          onClose={closePdfDialog}
         />
       ) : null}
       {textDialogOpen && previewText?.kind === "ready" ? (
         <MediaTextPreviewDialog
           filename={media.filename}
           text={previewText.text}
-          onClose={() => setTextDialogOpen(false)}
+          onClose={closeTextDialog}
         />
       ) : null}
     </div>
+  );
+  return launch ? (
+    <ModalDialog
+      className="media-launch-dialog"
+      title={media.filename}
+      onClose={settleLaunch}
+    >
+      {card}
+    </ModalDialog>
+  ) : (
+    card
   );
 }
 
@@ -861,19 +1162,6 @@ function MediaDetailsPopup({ anchor, onClose, children }: {
         event.preventDefault(); event.stopPropagation(); onClose(); anchor.current?.focus();
       }
     }}>{children}</div></FloatingLayer>;
-}
-
-function formatBytes(size: number | null): string | null {
-  if (size === null || !Number.isFinite(size) || size < 0) {
-    return null;
-  }
-  if (size < 1024) {
-    return `${size} B`;
-  }
-  if (size < 1024 * 1024) {
-    return `${Math.round(size / 1024)} KB`;
-  }
-  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 const TIMELINE_MEDIA_MAX_INLINE_PX = 420;

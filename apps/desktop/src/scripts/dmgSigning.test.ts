@@ -42,7 +42,11 @@ test("a local DMG without a certificate explicitly signs the whole app ad hoc", 
 });
 
 test("a signed release never falls back to ad-hoc signing", () => {
-  expect(printedBuildConfig(["--signed"]).bundle.macOS.signingIdentity).toBeUndefined();
+  expect(printedBuildConfig(["--signed"], {
+    KOUSHI_UPDATER_PUBLIC_KEY: "synthetic-public-key",
+    TAURI_SIGNING_PRIVATE_KEY: "synthetic-private-key",
+    TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "synthetic-password"
+  }).bundle.macOS.signingIdentity).toBeUndefined();
 });
 
 test("a certificate supplied for import is not replaced by ad-hoc signing", () => {

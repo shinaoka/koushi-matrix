@@ -39,6 +39,9 @@ export function personListBoundaryElement(anchor: Element): Element | null {
 /** Scroll distance from the end that still counts as "the reader reached it". */
 const NEAR_END_PX = 24;
 
+/** Room that makes a side worth opening on for a list kept clear of its anchor; otherwise the roomier side wins. */
+const CLEAR_OF_ANCHOR_COMFORTABLE_PX = 420;
+
 /**
  * A fixed, one-person-per-row popover anchored to a summary element.
  *
@@ -64,6 +67,8 @@ export function PersonListPopover({
   overflowText,
   dismissOnPointerLeave = false,
   focusOnOpen = false,
+  clearOfAnchor = false,
+  tabStops = true,
   resolveBoundaryElement,
   popupRef: popupRefProp,
   rowElements: rowElementsProp,
@@ -94,6 +99,20 @@ export function PersonListPopover({
    * leaves focus where the reader put it.
    */
   focusOnOpen?: boolean;
+  /**
+   * #2249: the box must never cover the summary it was opened from, because a
+   * hover list that sits on its chip steals the pointer and closes itself. It
+   * takes the side with room and is capped to that room, scrolling its rows,
+   * instead of being clamped across the anchor (#2248, which receipts keep).
+   */
+  clearOfAnchor?: boolean;
+  /**
+   * #2249: a list a chip opens on hover or focus is a preview, not a place to
+   * tab into: its close button and rows would otherwise join the page's tab
+   * order the moment a keyboard reader lands on the chip, and trap the cycle
+   * there. `false` keeps them focusable (click, arrow keys) but out of Tab.
+   */
+  tabStops?: boolean;
   resolveBoundaryElement?: (anchor: Element) => Element | null;
   popupRef?: React.RefObject<HTMLSpanElement | null>;
   rowElements?: Map<string, HTMLElement>;
@@ -195,11 +214,14 @@ export function PersonListPopover({
     // in CSS) instead of a width chosen by the caller.
     contentRef: popupRef,
     placement: "above",
+    // The side is judged on a constant, not the measured box: the cap below
+    // shrinks the measurement, which must not feed back into the side choice.
+    comfortableBlockSize: clearOfAnchor ? CLEAR_OF_ANCHOR_COMFORTABLE_PX : undefined,
     resolveBoundaryElement,
     // The box scrolls its own rows, so the room beside the anchor must not
     // narrow it: the resolver flips to the side that holds it and otherwise
     // clamps it into the bounds, across the anchor if need be.
-    shrinkToAnchor: false
+    shrinkToAnchor: clearOfAnchor ? undefined : false
   });
 
   if (!open) return null;
@@ -208,7 +230,9 @@ export function PersonListPopover({
   // a tab stop on its first row instead of losing every one of them.
   const focusedRowIsPresent = rows.some((row) => row.user_id === focusedUserId);
   const rowTabIndex = (index: number): number =>
-    (focusedRowIsPresent ? rows[index].user_id === focusedUserId : index === 0) ? 0 : -1;
+    !tabStops
+      ? -1
+      : (focusedRowIsPresent ? rows[index].user_id === focusedUserId : index === 0) ? 0 : -1;
   const putRow = (userId: string) => (node: HTMLSpanElement | HTMLButtonElement | null) => {
     if (node) rowElements.set(userId, node);
     else rowElements.delete(userId);
@@ -238,7 +262,12 @@ export function PersonListPopover({
           // next measurement read its own cap, so a busy first measure could
           // never grow).
           maxBlockSize: floatingPlacement
-            ? `${Math.max(0, floatingPlacement.bounds.bottom - floatingPlacement.bounds.top)}px`
+            ? `${Math.max(
+                0,
+                clearOfAnchor
+                  ? floatingPlacement.availableBlockSize
+                  : floatingPlacement.bounds.bottom - floatingPlacement.bounds.top
+              )}px`
             : "min(60vh, 420px)",
           overflowY: "auto"
         }}
@@ -303,6 +332,7 @@ export function PersonListPopover({
             <button
               type="button"
               className="receipt-reader-close"
+              tabIndex={tabStops ? undefined : -1}
               aria-label={t("shortcut.closeDialogOrMenu")}
               onClick={onClose}
               {...tooltipProps}

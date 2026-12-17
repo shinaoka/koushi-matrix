@@ -12,6 +12,19 @@ selection, probing, or forcing, so no lane takes a backend argument.
 
 - `--server` accepts `tuwunel`, `synapse`, or `both` for headless lanes
   (default `both`). Linux GUI lanes accept `tuwunel` only.
+- The headless driver's default stage budget is 90,000 ms for homeserver
+  readiness and the fixed SDK suite, and 240,000 ms for the Core stage
+  (including `reply`, on every Cargo profile). QA stage budgets include
+  `cargo run` compilation, not just binary execution; prebuild for cold runs.
+  `--timeout-ms=<milliseconds>` overrides each stage, including when smaller
+  than its default. The focused lane runner retains its explicit 600,000 ms
+  per-scenario budget, while the nightly aggregate lane (`--scenario=all`) uses
+  an explicit 1,200,000 ms outer budget; inside `headless-core-qa`, every stage
+  in `--scenario=all` is bounded by a deterministic per-stage timeout (180 s
+  default; 240 s for `login_sync` and `room_history_export`; 300 s for
+  `send_queue`) and emits private-data-free per-stage wall-time markers
+  (printed and appended to `GITHUB_STEP_SUMMARY`, naming the active stage on
+  failure or timeout).
 - `--core-backend`, `KOUSHI_QA_FORCE_SYNC_BACKEND`, `conduit`, and
   `timeline_legacy_*` scenarios are rejected by the runners. If you find one in
   a doc, plan, or transcript, it is a historical artifact — see
@@ -78,6 +91,16 @@ tokens, or raw SDK errors.
 Do not store post-login real-account screenshots: they can contain room names,
 Matrix IDs, message bodies, or attachment names. Rely on private-data-free QA
 window-title tokens instead.
+
+Failed headless QA runs never persist or upload raw child `stdout` or `stderr`
+because unvalidated failure output can carry local paths, Matrix identifiers,
+server text, or raw SDK errors (#2278). Instead,
+`scripts/lib/qa-output-artifacts.mjs` writes `${label}-stderr.log` with only
+the allow-listed closed-shape stall diagnostics, one machine-readable
+`error_class=<class> lane=<lane> stage=<stage>` line whose class comes from
+the closed set `timeout | crash | assertion | transport | unknown` (missing or
+unrecognized values map to `unknown`, never guessed from logs; #2336), and the
+validated failure coordinate.
 
 ## Headless core lane
 
@@ -163,11 +186,11 @@ runner enforces that table, not this one.
 | `timeline_stress` | sustained timeline load (needs `--core`, run alone) | — |
 | `activity` | account-wide Recent/Unread activity | `activity_recent=ok`, `activity_unread=ok`, `activity_resolution=ok`, `activity_markread=ok` |
 | `composer` | mentions, markdown, slash commands, IME guard | `mention_send=ok`, `markdown_send=ok`, `slash_command=ok`, `ime_guard=ok` |
-| `reply` | reply quote, open-original jump, anchored forward pagination to the live end, anchored backward pagination, the anchored live tail, and pin lifecycle | `reply_quote=ok`, `reply_quote_jump=ok`, `anchored_forward_live_end=ok`, `anchored_backward_history=ok`, `anchored_live_tail=ok`, `pin_event=ok`, `pinned_state=ok`, `unpin_event=ok` |
+| `reply` | reply quote, open-original jump, anchored backward pagination, anchored forward pagination to the live end, the anchored live tail, and pin lifecycle | `reply_quote=ok`, `reply_quote_jump=ok`, `anchored_backward_history=ok`, `anchored_forward_live_end=ok`, `anchored_live_tail=ok`, `pin_event=ok`, `pinned_state=ok`, `unpin_event=ok` |
 | `media` | upload staging, captions, compression, receive, gallery; a fresh device whose synced window excludes an older attachment pages the room media browser (`PaginateMediaGallery`) until the attachment is in the gallery and pagination reaches `ReachedStart`, then downloads it off-window (#1969) | `upload_staging=ok`, `media_gallery=ok`, `send_media=ok`, `media_caption=ok`, `image_compress=ok`, `recv_media=ok`, `media_caption_edit=ok`, `media_gallery_history_window_excludes_media=ok`, `media_gallery_history_reached_start=ok`, `media_gallery_history_download=ok`, `media_gallery_history=ok` |
 | `avatar_demand` | dedicated 1,500-reader source, eight visible plus eight prefetch images, scoped avatar bytes that the cache re-encodes to WebP (#1396), disjoint window move/return, cache reopen, shared in-flight cancellation and logout retirement with a retained scope; requires `--core`, separate from `all` | `avatar_window_requests=ok` |
 | `live_signals` | receipts, live reader source/ACK/download/scoped bytes/cache reopen/close, read markers, typing, presence, ignore/unignore history recovery | `read_receipt=ok`, `fully_read=ok`, `typing=ok`, `presence=ok`, `ignored_user_history_recovery=ok`, `live_signals=ok` |
-| `thread` | Rust-owned thread reply quote lifecycle, thread-root projection lifecycle, Room display block, and Thread panel relation; a search hit for a thread reply selected through the app's search-result path (`NavigateToEvent` with source `Search`) opens the Thread pane on the reply's root, subscribed and pinned to that reply, with the reply in the pane's thread timeline (#1880) | `thread_reply_quote_lifecycle=ok`, `thread_projection_lifecycle=stable`, `thread_summary=ok`, `thread_recv=ok`, `thread_search_select=ok` |
+| `thread` | Rust-owned thread reply quote lifecycle, thread-root projection lifecycle, chronological Room reply and root summary (the thread roots on a fresh latest room message and both participants report their room at the live end first, since Core shows a live appended row only to a renderer at the bottom), a settled room reply clearing its thread badge before the pane opens, and Thread panel relation; a search hit for a thread reply selected through the app's search-result path (`NavigateToEvent` with source `Search`) opens the Thread pane on the reply's root, subscribed and pinned to that reply, with the reply in the pane's thread timeline (#1880) | `thread_reply_quote_lifecycle=ok`, `thread_projection_lifecycle=stable`, `thread_summary=ok`, `thread_recv=ok`, `thread_search_select=ok` |
 | `edit_redact_search` | edit, redact, search | — |
 | `redact_edit_convergence` | redaction/edit room-latest and Activity convergence plus live Rust-projected Room/thread-panel summary advance, edit, redaction rollback, and real-runtime restore parity | `redact_edit_convergence=ok`, `thread_summary_convergence=ok` |
 | `search_crawler` | crawler-fed search index; `crawl_throttle` changes the speed Standard → Slow, requires that the snapshot applying it does not reset the room to Idle (the reducer invalidates in that same reduction), waits for the room to be Completed again (a completed room whose latest event changed may legitimately catch up, #996) and requires, checked on every turn, that no crawl was queued as `initial` since the change, read from the token-only `core.search crawl_enqueued cause=` diagnostic (#1634) | `crawl_backfill=ok`, `crawl_no_media_bytes=ok`, `crawl_throttle=ok`, `crawl_failure=ok` |
@@ -180,9 +203,14 @@ runner enforces that table, not this one.
 | `read_state_convergence` | local viewed boundary advances while receipt/read-marker writes are held or failed, then converges through the bounded Rust dispatcher; failed `read_markers` requests are classified by body key and checked against per-key adjacent retry intervals during repeated viewport checkpoints | `read_state_convergence=ok` |
 | `cached_read_before_first_sync` | #1737 restore slice: seeds one encrypted room and message on a disposable local server, restarts the runtime on the same encrypted stores, and withholds every Simplified Sliding Sync response, then proves the cached room list and the selected room's cached message are projected while the room list is still provisional (never an authoritative empty account), that projected `ConversationAccess` is readable-but-not-sendable and a send is refused before the network, that a full network cut keeps the cached content, and that releasing the held response promotes the list to authoritative, re-admits automatic read state for a fresh observation, and re-admits sending; requires `--core` | `cached_read_seed=ok`, `cached_read_first_response_withheld=ok`, `cached_read_list=ok`, `cached_read_timeline=ok`, `cached_read_send_blocked=ok`, `cached_read_network_blocked=ok`, `cached_read_promoted=ok`, `cached_read_read_state_admitted=ok`, `cached_read_post_admission_send=ok`, `cached_read_before_first_sync=ok` |
 | `hidden_state_acl` | one ordinary message followed by an unpaced burst of 125 real `m.room.server_acl` updates (#1110/#1117): every observed update stays hidden; within one existing `EVENT_TIMEOUT` deadline starting before the first replay request, a correlated re-subscription snapshot must contain the message and all 125 distinct ACL events (more raw items than the 120-row live-edge capacity), allowing Rust's bounded asynchronous gap recovery to finish after a limited sync without pacing the writes or explicitly driving repair; historical unions across snapshots/Reset do not establish readiness; viewing only the message converges to a server-confirmed read boundary and a zero unread count; requires `--core`, separate from `all` | `hidden_state_acl=ok` |
-| `thread_late_joiner` | in a `joined`-history room, a member who joins after the thread root was sent sees a permanent not-visible root row (`NotFound`/`Forbidden`, never a retryable failure, exported with `is_hidden == false` so its reply chip stays reachable, #1141) and can still open the thread and read the reply sent after they joined; a fresh device whose sync window no longer holds that reply opens the thread through `OpenThread` and the pane settles in `Open` or a visible `Failed(Forbidden|NotFound)`, never a silent close, and Retry/Close settle again (#1473) | `thread_late_joiner_root_not_visible=ok`, `thread_late_joiner_thread_panel=ok`, `thread_late_joiner_withheld_open_settled=ok`, `thread_late_joiner_withheld_retry_close=ok`, `thread_late_joiner=ok` |
+| `thread_room_read` | observe the end of the latest reply in the selected room and verify that the unread chip clears before opening its thread and the room badge returns to baseline | `thread_room_read=ok`, `thread_room_badge_cleared=ok` |
+| `thread_late_joiner` | in a `joined`-history room, a member who joins after the thread root was sent sees the post-join reply in the Room stream with its own body and a relation to the withheld root, and can open the thread to read it; a fresh device whose sync window no longer holds that reply opens the thread through `OpenThread` and the pane settles in `Open` or a visible `Failed(Forbidden|NotFound)`, never a silent close, and Retry/Close settle again (#1473) | `thread_late_joiner_room_reply=ok`, `thread_late_joiner_thread_panel=ok`, `thread_late_joiner_withheld_open_settled=ok`, `thread_late_joiner_withheld_retry_close=ok`, `thread_late_joiner=ok` |
 | `thread_receipt_fresh_session` | #1696 receipts set by another client before a fresh sign-in: B posts a main message, a thread root and five replies (the newest event is reply 5); a raw SDK session of A sets an unthreaded `m.read` on reply 5 in one room, and that receipt plus `m.read` with `thread_id` = root on reply 5 in a second room, prints which of them a full `/sync` returns (and, when available, a raw initial Simplified Sliding Sync response), and removes its device; a fresh A device then signs in and opens each room and its thread (paging the thread back until all replies are loaded), and the root chip, the room's thread unread and its badge must stay zero for 20 s; a correlated successful threaded read of reply 5 must leave them zero, and after a runtime restart (store restore) both rooms are checked again. A single collector observes both room and thread subscriptions without discarding either stream's history updates; the room summary, root chip and all five loaded replies must be observed. Every check reports its own token and the run fails at the end if any failed. Requires `--core`, separate from `all` | `thread_receipt_fresh_unthreaded=ok`, `thread_receipt_fresh_clash=ok`, `thread_receipt_fresh_read=ok`, `thread_receipt_fresh_restart=ok`, `thread_receipt_fresh_session=ok` |
 | `mcp_message_actions` | #1628 display-independent message read/action entry point an MCP caller uses, proven from two account runtimes on a disposable local homeserver: A posts synthetic messages in an unencrypted room both accounts joined (a redacted message of an encrypted room keeps `m.room.encrypted`, so that shape is covered by the `koushi-core` headless fixtures, not this lane, #1731), `Read` returns the sender, timestamp, `Text` kind, `content_available` and the body, a second `React` with the same key reports `added=false` with the existing reaction event id (no duplicate event), `Unreact` reports `removed=1` then `removed=0`, `Edit` shows up as the edited body on the next `Read`, and repeating `Edit` or `ThreadReply` with the same retry key replays the first event id instead of sending again (#1681), a second `Delete` reports `already_redacted=true` with no new event and the target then reads redacted without a body, and a `ThreadReply` reads back with its root. #1853/#1870: the one GUI value the lane asserts is the thread pane a direct thread reply reports, which is Rust state rather than a rendered view — with another room displayed the reply reports `thread_pane = not_opened_other_room` and leaves the displayed room and the closed pane alone, a replay of the same retry key reports the pane it left alone without sending again, and after selecting the replied room the reply reports `opened`, the pane is `Open` on the root the send resolved, and the displayed room does not move. `not_opened_background_account` needs one runtime with a second account tab and `not_opened_session_changed` a session change while the send is in flight, so neither is reproduced here: the first is covered by the `koushi-core` reveal tests, the second by no test. B re-reads the same events through the same operations, which proves the effects reached the homeserver rather than a local store, and B never mounts a timeline. Asserts no timeline row, receipt, or unread value. Requires `--core`, separate from `all`, runs on both servers | `mcp_thread_pane_other_room=ok`, `mcp_thread_pane_opened=ok`, `mcp_message_actions=ok` |
+| `saved_messages` | #60 Phase A Rust-owned personal saved messages persisted in private global `account_data` (`app.koushi.saved_messages`): initial `List` returns empty, saving two synthetic messages orders newest-save-first, duplicate save is idempotent and preserves the original timestamp, raw server `account_data` carries only `items[*].{room_id, event_id, ts}`, `Unsave` removes the target while repeating `Unsave` fails with `SavedMessagesFailureKind::NotSaved`, restarting `CoreRuntime` and restoring the session hydrates the persisted list automatically (saved item present, unsaved item gone), and an out-of-band update from another session reconciles on `List`; requires `--core`, separate from `all` | `saved_messages_initial_empty=ok`, `saved_messages_save_order=ok`, `saved_messages_duplicate_idempotent=ok`, `saved_messages_payload_minimal=ok`, `saved_messages_unsave=ok`, `saved_messages_unsave_not_saved=ok`, `saved_messages_reload_persisted=ok`, `saved_messages_remote_sync=ok`, `saved_messages=ok` |
+| `image_packs` | #52 Phase A Rust-owned custom emoji & sticker packs (`im.ponies.user_emotes` + per-room `m.image_pack` state): initial `List` returns empty, account pack create/upload/rename-shortcode persists raw `im.ponies.user_emotes`, room pack create/add persists raw `m.image_pack`, MSC2545 JSON export/import round-trips across packs, `SendSticker` emits an `m.sticker` event projected with `TimelineMediaKind::Sticker`, `:shortcode:` in composer text resolves to `<img data-mx-emoticon>` in `formatted_body`, `:shortcode:` in `SendReaction` resolves to the pack `mxc://` URI, and restarting `CoreRuntime` rehydrates persisted packs; requires `--core`, separate from `all` | `image_packs_initial_empty=ok`, `image_packs_account_crud=ok`, `image_packs_room_state=ok`, `image_packs_import_export=ok`, `image_packs_send_sticker=ok`, `image_packs_composer_shortcode=ok`, `image_packs_reaction_shortcode=ok`, `image_packs_reload_persisted=ok`, `image_packs=ok` |
+| `polls` | #50 Phase A Rust-owned MSC3381 polls (`org.matrix.msc3381.poll.{start,response,end}`) across two participants on a disposable local homeserver: `StartPoll` creates a disclosed poll projected for both creator (`can_end=true`) and member (`can_end=false`), `CastVote` updates the Rust-owned live tally with last-vote-wins per voter and deduplication of repeated option selections, non-creator `EndPoll` fails with `TimelineFailureKind::Forbidden`, creator `EndPoll` finalizes results and locks votes (`PollAlreadyEnded` on post-end vote), and an undisclosed poll hides counts while open (`results_visible=false`, `vote_count=None`, `total_votes=None`), reveals final counts on end, and exposes no per-voter detail; requires `--core`, separate from `all` | `poll_create=ok`, `poll_vote=ok`, `poll_end=ok`, `poll_undisclosed=ok`, `polls=ok` |
+| `gif_picker` | #2202 Phase A animated GIF upload preservation and opt-in Giphy provider flow against a disposable local homeserver and loopback fake Giphy stub (no external network): picker is off by default and rejects queries with `Disabled`, enabling + storing a synthetic API key projects `api_key_configured=true` without leaking the key in `Debug`/snapshots, provider query returns the fake Giphy URL, remote GIF fetch caches valid 2-frame GIF bytes and `extract_gif_first_frame` produces a static 1-frame GIF, sending the picked GIF carries the provider URL with no upload and projects `TimelineItem.remote_gifs` only for the allowlisted provider domain while rejecting an arbitrary third-party `.gif` URL, and uploading a local 2-frame `.gif` preserves animated `image/gif` media; requires `--core`, separate from `all` | `gif_default_off=ok`, `gif_key_configured=ok`, `gif_provider_query=ok`, `gif_remote_media_fetch=ok`, `gif_send_provider_url=ok`, `gif_upload_animated=ok`, `gif_picker=ok` |
 | `idle_sync_gap_inspection` | #1392 idle-sync gap-inspection benchmark: several resident encrypted rooms with a large persisted history run an idle window; every `core.timeline_gap_inspection` record with `continuity=complete` must report `event_bodies_decoded = 0` (healthy rooms decode nothing; gapped rooms decode only their minimal boundary events, reported separately), a completed `live_edge` inspection must be observed, the zero-room committed-response amplifier is counted, and p50/p95 inspection durations are printed (tunable via `KOUSHI_QA_IDLE_INSPECTION_ROOMS`, `KOUSHI_QA_IDLE_INSPECTION_MESSAGES_PER_ROOM`, `KOUSHI_QA_IDLE_INSPECTION_WINDOW_MS`) | `idle_sync_gap_inspection=ok` |
 | `scroll_back_cached_history` | Scroll-back latency over history the local stores already hold: seeds one encrypted room (`KOUSHI_QA_SCROLL_BACK_MESSAGES`, default 300, max 1,000) while sync runs, restarts the runtime on the same encrypted stores, waits for the restored timeline to be observably idle (no pagination in flight and no timeline event for a quiet window, instead of a fixed settlement sleep), then walks back to the start one renderer-sized backward page (100 events, pinned to the desktop constant by a source contract) at a time, each request only after the previous one settles; a request Core refuses while another pagination holds the timeline (silently, or as an instant `Idle` skip when a gap repair is active) is retried once the timeline is idle rather than reported as a timeout, and a gap-repair skip neither counts toward the walk budget nor lets the next request go in before the repair finishes. Per page it prints the wall time to the terminal pagination state, whether Core reached the SDK or only slid its display window, the SDK pagination duration and account work-gate wait from the `core.timeline` `paginate` records, the room `/messages` requests the QA proxy forwarded, and whether that page was store-served (reached the SDK with no forwarded request). The SDK keeps only its last-reloaded chunk in memory, so which pages the store serves depends on where the seeded sends left the chunk boundaries; that placement is not controlled, and window-only pages are counted apart because the scenario sends no viewport observation. The latency distribution (p50/p95/max over SDK pages, plus all-page wall times) is printed on every run, but the page budget `KOUSHI_QA_SCROLL_BACK_PAGE_BUDGET_MS` (default 500) is reported, not enforced: the `ci` profile on a small container-backed runner measures the runner. The lane fails only on a runaway page (`KOUSHI_QA_SCROLL_BACK_RUNAWAY_MS`, default 10,000), on never reaching the start, and on losing the cache path — at least one page must be store-served unless the walk forwarded no `/messages` request at all. Requires `--core`, separate from `all` | `scroll_back_seeded=ok`, `scroll_back_restored=ok`, `scroll_back_reached_start=ok`, `scroll_back_store_served=ok`, `scroll_back_no_runaway=ok`, `scroll_back_cached_history=ok` |
 | `notification_delivery` | #1427/#1460 device-local notification delivery, with each provider replaced by a loopback HTTP stub this scenario owns (never a real provider) and the sink credential written through the app's own command: a destination with no target selected leaves an unread direct message alone; with its categories on and a one second dwell the direct message produces no request before the dwell and exactly one after, authorized by the credential and addressed to the lane's own stub, naming the room by the label the badge shows with its counts, and carrying no room id, event id, account id or message text; a read that lands inside the dwell cancels the send and the same room unread again sends after a fresh dwell; a second delivery inside the destination's `timing.min_interval_secs` is held and released, not dropped, when the window reopens; a watched room sends while every category is off, and a room that joins a watched Space after the list was written sends too; the sink secret reaches neither the settings snapshot nor the diagnostics stream; changing the endpoint a stored credential was entered for takes that sink out of service and its credential out of the file store; with `content: Prefix` and a consent that covers the sink kind, its recipient and its endpoint, the delivered body quotes the full text of the room's newest message as a `> ` line under the room line, and with a prefix but no consent (read back as names only), with names only chosen, and when the newest event is a file message whose caption is the marker (no readable text), the delivery still succeeds and the marker reaches no body and no idempotency key; changing the destination, or the endpoint, that a stored consent was given for drops the consent and returns the destination to names only, so the next body carries no marker and on an endpoint change nothing is sent at all; and that marker reaches no serialized app-state snapshot, no settings file, no diagnostics stream, and no file the lane wrote; a second ServerChan destination on its own stub takes a synthetic `SCTqa<pid>` SendKey through the same command, drops a text consent when a SendKey is saved again, and sends exactly one request the app reads as accepted, a form POST to `{endpoint}/{SendKey}.send` with no bearer, naming the room kind and unread count and carrying no message text without consent, while the SendKey reaches no snapshot, settings file, diagnostics stream or captured body. Requires `--core`, separate from `all` | `notification_delivery_file_credential_store=ok`, `notification_delivery_unfocused=ok`, `notification_delivery_channel_off=ok`, `notification_delivery_dwell=ok`, `notification_delivery_request=ok`, `notification_delivery_body=ok`, `notification_delivery_read_cancels=ok`, `notification_delivery_rearm=ok`, `notification_delivery_min_interval=ok`, `notification_delivery_watched_room=ok`, `notification_delivery_watched_space=ok`, `notification_delivery_secret_hygiene=ok`, `notification_delivery_secret_binding=ok`, `notification_delivery_prefix=ok`, `notification_delivery_prefix_no_consent=ok`, `notification_delivery_prefix_option_off=ok`, `notification_delivery_prefix_no_text=ok`, `notification_delivery_prefix_consent_cleared=ok`, `notification_delivery_prefix_endpoint_cleared=ok`, `notification_delivery_prefix_hygiene=ok`, `notification_delivery_serverchan_configured=ok`, `notification_delivery_serverchan_sendkey_drops_consent=ok`, `notification_delivery_serverchan_request=ok`, `notification_delivery_serverchan_no_text=ok`, `notification_delivery_serverchan_secret_hygiene=ok`, `notification_delivery=ok` |
@@ -244,9 +272,14 @@ is the single source for which automation runs each scenario:
   umbrella `nightly-qa` label; the title is only a readable summary. A
   recurrence that scrapes a different failure stage therefore comments on the
   same issue instead of filing another one, and a recurrence after closure
-  reopens it. Each passing run is recorded on the open issue, which closes
-  after three consecutive passes once a commit on `main` references it
-  (`scripts/nightly-qa-record-passes.mjs`; REPOSITORY_RULES
+  reopens it. The aggregate job renders the diagnostic detail from the
+  validated `Headless core QA failed: <stage>: scenario=… expected=…
+  observed=…` line with `scripts/nightly-qa-failure-coordinate.mjs` (pinned by
+  its `node --test` case), so the body and the comment quote the whole stage
+  phrase and any coordinate fields, and `stage unknown` with no fields when the
+  line is missing or unparsable. Each passing run is recorded on the open
+  issue, which closes after three consecutive passes once a commit on `main`
+  references it (`scripts/nightly-qa-record-passes.mjs`; REPOSITORY_RULES
   "GitHub Issue Closure"). Only runs of `main` touch issues.
 - `EXCLUDED_SCENARIOS`: scenarios in no lane, each with a written reason.
 - `SERVER_EXCLUDED_SCENARIOS`: nightly scenarios a named server cannot satisfy,
@@ -369,6 +402,9 @@ scenario run. See [environment.md](environment.md#reusing-a-debug-build) for the
 | `local-message-actions` | hover-gated action menu, source/forward, redaction, `Hide deleted messages` toggle to `TimelineItem.is_hidden` | — |
 | `local-receipt-readers` | five real helper users, a real read receipt, compact `3 + 2` reader affordance, Tauri subscribe/receive/ACK and keyboard close | `gui_local_reader_subscribe=ok`, `gui_local_reader_close=ok` |
 | `local-pins` | pin affordances | — |
+| `local-saved-messages` | hover-gated `Save message` action, `Saved messages` rail panel, jump-to-source, and unsave waiting on Rust-owned `saved_messages` projection | `gui_local_saved_message_save=ok`, `gui_local_saved_message_jump=ok`, `gui_local_saved_message_unsave=ok` |
+| `local-stickers` | Account Settings image-pack CRUD/upload/rename/export, Sticker Picker `m.sticker` send into Rust timeline, custom-emoji `:shortcode:` resolution in composer and sent message, and custom-emoji reaction image rendering | `gui_local_stickers_pack_crud=ok`, `gui_local_stickers_send=ok`, `gui_local_stickers_composer_shortcode=ok`, `gui_local_stickers_reaction_shortcode=ok`, `gui_local_stickers=ok` |
+| `local-polls` | composer `+` → `Create poll`, `m.poll.start` poll bubble render, `m.poll.response` vote updating Rust-owned tally, and creator-only `End poll` finalizing and locking options | `gui_local_poll_create=ok`, `gui_local_poll_vote=ok`, `gui_local_poll_end=ok` |
 | `local-message-types` | injects `m.emote`, `m.notice`, and formatted spoiler events; checks `data-message-kind`, collapsed spoiler, reveal | — |
 | `local-composer` | mention autocomplete from `AppState.mention_candidates`, Bold toolbar, slash input, then Rust-owned `send=sent` plus composer clear | `gui_local_mention=ok`, `gui_local_markdown=ok`, `gui_local_slash=ok` |
 | `local-scheduled-send` | `Send later`, `datetime-local` via the shared setter, create/edit/cancel, a mouse-driven time adjustment, then a short-fuse schedule that must actually fire | `gui_local_scheduled_create=ok`, `gui_local_scheduled_reschedule=ok`, `gui_local_scheduled_cancel=ok`, `gui_local_scheduled_adjust=ok`, `gui_local_scheduled_fire=ok` |
@@ -419,6 +455,22 @@ Lane scope notes:
   adapter answers both the export and the import dialog with that ignored
   run-directory file. Release builds compile the override out
   (`scripts/desktop-release-gate-check.mjs`).
+
+## Manual inspection sandbox
+
+For a person to look at or listen to something in a real window without a real
+account. It confirms; it is not evidence ([verification.md](verification.md)).
+`scripts/desktop-manual-qa.mjs` only prints a checklist.
+
+```bash
+node scripts/desktop-manual-sandbox.mjs serve
+```
+
+```bash
+node scripts/desktop-manual-sandbox.mjs launch --binary=target/debug/koushi-desktop
+```
+
+Build the binary as in [environment.md](environment.md#reusing-a-debug-build).
 
 ## Browser-headless (Playwright) lane
 
@@ -646,3 +698,65 @@ send settle on their own HTTP responses, but the name arrives only by sync),
 then waits for that room-list projection. Host fixtures enable
 `KOUSHI_QA_CLI_FIXTURE=1` only in the existing debug/test-gated QA host mode;
 this is not a product credential injection or executable option.
+
+## macOS desktop memory regression lane
+
+Repeatable per-process memory regression and long-session harness for macOS
+desktop (`#2503`, `#2506`), built on
+[`scripts/desktop-macos-memory-sampler.mjs`](../../scripts/desktop-macos-memory-sampler.mjs)
+and [`scripts/lib/macos-memory-parser.mjs`](../../scripts/lib/macos-memory-parser.mjs).
+Full metric guide, interactive local recipes, and calibration rules live in
+[macos-memory-regression.md](../qa/macos-memory-regression.md) and
+[macos-memory-baseline-protocol.md](../qa/macos-memory-baseline-protocol.md).
+
+- **Cross-platform unit & synthetic trace gate (runs in PR CI):** tests plateau,
+  `#2479` 15-minute cache-clear sawtooth, sustained growth below budget,
+  process-restart PID turnover annotation, calibrated ceiling breaches, missing
+  data / incomplete checkpoints, and repeated-run calibration without requiring
+  macOS hardware.
+
+```bash
+node --test scripts/desktop-macos-memory-sampler.test.mjs scripts/desktop-macos-memory-regression.test.mjs
+node scripts/desktop-macos-memory-regression.mjs --verify-synthetic
+```
+
+- **Real macOS `WKWebView` measurement lane:** runs unattended `smoke` or `idle`
+  captures on `macos-15` via `.github/workflows/macos-memory-regression.yml`
+  (`workflow_dispatch` + weekly observation-only schedule on `main`) or locally
+  against a disposable local Tuwunel/Synapse/dummy sandbox. Interactive UI
+  workloads (`timeline_scroll`, `room_switch`, `window_sidebar_resize`, `media`,
+  `threads`, `search`, `minimize_restore`) and the opt-in 8–24 hour
+  `mixed_long_session` soak (`--opt-in-long-session --duration-hours=8..24`)
+  require a local interactive macOS desktop session and are never automated on
+  worker slots.
+
+```bash
+sudo node scripts/desktop-macos-memory-regression.mjs \
+  --run --workload=smoke --server=tuwunel --mode=observe \
+  --out-trace-json=/tmp/koushi-mem-smoke-trace.json \
+  --out-json=/tmp/koushi-mem-smoke-report.json \
+  --out-md=/tmp/koushi-mem-smoke-report.md
+```
+
+- **Mode & calibration discipline:** Default is `--mode=observe` (never fails on
+  provisional `#2503` targets; fails closed only on missing/partial data or
+  privacy violations). Calibrate across at least 3 repeated complete runs
+  (`--calibrate`) and confirm `ready_for_gating: true` before enabling
+  `--mode=gate --thresholds=<calibrated.json>`.
+- **Closed evidence tokens:** `macos_memory_workload=<id>`,
+  `macos_memory_mode=<observe|gate|calibrate|synthetic_verify>`,
+  `macos_memory_checkpoints=<ok|incomplete>`,
+  `macos_memory_trend=<plateau|sustained_growth|missing_data>`,
+  `macos_memory_annotations=cache_clears:<n>,process_restarts:<n>`,
+  `macos_memory_privacy=ok`, `macos_memory_cleanup=<ok|fail>`,
+  `macos_memory_regression=<ok|fail|observe_only>`,
+  `macos_memory_calibration_runs=<n>`,
+  `macos_memory_calibration_ready=<ok|noisy>`,
+  `macos_memory_synthetic_cases=<passed>/<total>`,
+  `macos_memory_synthetic_verify=<ok|fail>`.
+- **Cleanup and privacy:** Disposable local/dummy servers only; isolated temp
+  profiles (`KOUSHI_RESTORE_SESSION=0`, `KOUSHI_SKIP_SAVED_SESSIONS=1`,
+  `KOUSHI_SKIP_KEYCHAIN_PERSISTENCE=1`) and child process groups are terminated
+  and deleted on exit. Every artifact passes `assertPrivateDataFree()` and never
+  persists raw `vmmap`/`heap`/`footprint` dumps, home paths, machine names,
+  Matrix IDs, tokens, or external URLs.

@@ -3,6 +3,7 @@ use std::fmt;
 use koushi_state::{
     AvatarImage, AvatarThumbnailState, ComposerDocument, JapaneseCatalogProfile,
     MediaTransferProgress, OperationFailureKind, ReplyQuote, SubmissionId, ThreadsListItem,
+    TimelinePoll,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
@@ -250,6 +251,23 @@ pub enum TimelineEvent {
     DisplayLabelsUpdated {
         labels: Vec<TimelineDisplayLabelUpdate>,
     },
+    PollStarted {
+        request_id: RequestId,
+        key: TimelineKey,
+        event_id: String,
+    },
+    PollVoteCast {
+        request_id: RequestId,
+        key: TimelineKey,
+        poll_event_id: String,
+        event_id: String,
+    },
+    PollEnded {
+        request_id: RequestId,
+        key: TimelineKey,
+        poll_event_id: String,
+        event_id: String,
+    },
 }
 impl fmt::Debug for TimelineEvent {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -450,12 +468,38 @@ impl fmt::Debug for TimelineEvent {
                 .debug_struct("DisplayLabelsUpdated")
                 .field("label_count", &labels.len())
                 .finish(),
+            Self::PollStarted { request_id, .. } => formatter
+                .debug_struct("PollStarted")
+                .field("request_id", request_id)
+                .field("key", &"TimelineKey(..)")
+                .field("event_id", &"EventId(..)")
+                .finish(),
+            Self::PollVoteCast { request_id, .. } => formatter
+                .debug_struct("PollVoteCast")
+                .field("request_id", request_id)
+                .field("key", &"TimelineKey(..)")
+                .field("poll_event_id", &"EventId(..)")
+                .field("event_id", &"EventId(..)")
+                .finish(),
+            Self::PollEnded { request_id, .. } => formatter
+                .debug_struct("PollEnded")
+                .field("request_id", request_id)
+                .field("key", &"TimelineKey(..)")
+                .field("poll_event_id", &"EventId(..)")
+                .field("event_id", &"EventId(..)")
+                .finish(),
         }
     }
 }
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TimelineDisplayLabelUpdate {
     pub user_id: String,
+    /// #2367: the room this label was resolved for. One sender can carry a
+    /// different genuine room name in each room, so a consumer applies a
+    /// scoped entry only to that room's timelines. `None` is an account-wide
+    /// entry for every room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_id: Option<String>,
     pub display_label: String,
 }
 impl fmt::Debug for TimelineDisplayLabelUpdate {
@@ -463,6 +507,7 @@ impl fmt::Debug for TimelineDisplayLabelUpdate {
         formatter
             .debug_struct("TimelineDisplayLabelUpdate")
             .field("user_id", &"UserId(..)")
+            .field("room_id", &self.room_id.as_ref().map(|_| "RoomId(..)"))
             .field("display_label", &"DisplayLabel(..)")
             .finish()
     }
@@ -475,6 +520,13 @@ pub struct TimelineViewportObservation {
     pub last_visible_event_id: Option<String>,
     #[serde(default)]
     pub visible_gap_ids: Vec<TimelineGapId>,
+    /// Exact room replies whose content ends remained on screen after scrolling settled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settled_thread_reply_event_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_thread_reply_generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_thread_reply_actor_generation: Option<u64>,
     pub at_bottom: bool,
     /// How the viewport arrived at its current position (#872). The renderer
     /// reports the fact; the read-state machine decides whether it counts as
@@ -500,6 +552,10 @@ impl fmt::Debug for TimelineViewportObservation {
                 &self.last_visible_event_id.as_ref().map(|_| "EventId(..)"),
             )
             .field("visible_gap_count", &self.visible_gap_ids.len())
+            .field(
+                "settled_thread_reply_count",
+                &self.settled_thread_reply_event_ids.len(),
+            )
             .field("at_bottom", &self.at_bottom)
             .field("bottom_arrival", &self.bottom_arrival)
             .finish()
@@ -906,6 +962,48 @@ impl fmt::Debug for TimelineLinkRange {
             .finish()
     }
 }
+/// #2341: a composer draft as the timeline will draw it once sent.
+///
+/// Core builds the event content with the send path's own builder and projects
+/// it with the timeline's own message projection, so the fields are exactly the
+/// body-rendering fields of the sent message's `TimelineItem`.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ComposerPreview {
+    /// Nothing would be sent.
+    Empty,
+    /// The draft sends as this message.
+    Message {
+        body: Option<String>,
+        message_kind: TimelineMessageKind,
+        sender_label: Option<String>,
+        spoiler_spans: Vec<TimelineSpoilerSpan>,
+        formatted: Option<TimelineFormattedBody>,
+        link_ranges: Vec<TimelineLinkRange>,
+        mentioned_user_ids: Vec<String>,
+        mentions_room: bool,
+    },
+    /// The draft is a command (`/join`, `/invite`, ...), not a message.
+    NotPreviewable,
+}
+impl fmt::Debug for ComposerPreview {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => formatter.write_str("Empty"),
+            Self::Message {
+                message_kind,
+                formatted,
+                ..
+            } => formatter
+                .debug_struct("Message")
+                .field("message_kind", message_kind)
+                .field("body", &"MessageBody(..)")
+                .field("formatted", &formatted.is_some())
+                .finish_non_exhaustive(),
+            Self::NotPreviewable => formatter.write_str("NotPreviewable"),
+        }
+    }
+}
 /// Timeline item DTO. Phase 5 concretizes content kinds from the SDK
 /// projection; the identity contract is stable from Phase 1.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1050,7 +1148,14 @@ pub struct TimelineItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<TimelineMedia>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<TimelinePoll>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_previews: Option<Vec<LinkPreview>>,
+    /// #2202: remote GIF URLs projected by Rust ONLY when the opt-in GIF
+    /// picker is enabled and the URL host matches the configured provider's
+    /// media domain allowlist.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_gifs: Vec<TimelineRemoteGif>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub link_ranges: Vec<TimelineLinkRange>,
     /// User ids this message's `m.mentions` named (#874). The renderer derives
@@ -1092,6 +1197,26 @@ pub struct TimelineItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_metadata: Option<TimelineDisplayMetadata>,
 }
+/// One allowlisted remote GIF URL projected from a text message (#2202).
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TimelineRemoteGif {
+    pub url: String,
+    pub provider: koushi_state::GifProviderKind,
+    /// `true` when the trimmed message body consists solely of this URL.
+    pub standalone: bool,
+}
+
+impl fmt::Debug for TimelineRemoteGif {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TimelineRemoteGif")
+            .field("url", &"RemoteGifUrl(..)")
+            .field("provider", &self.provider)
+            .field("standalone", &self.standalone)
+            .finish()
+    }
+}
+
 /// Rust-owned room-key request presentation state for a timeline item
 /// (issue #460). Only closed tokens cross the wire.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1202,6 +1327,7 @@ impl fmt::Debug for TimelineItem {
                 &self.thread_summary.as_ref().map(|_| "ThreadSummary(..)"),
             )
             .field("media", &self.media)
+            .field("poll", &self.poll)
             .field(
                 "link_previews",
                 &self
@@ -1209,6 +1335,7 @@ impl fmt::Debug for TimelineItem {
                     .as_ref()
                     .map(|previews| format!("{} preview(s)", previews.len())),
             )
+            .field("remote_gifs", &self.remote_gifs.len())
             .field("link_ranges", &self.link_ranges.len())
             .field("reactions", &self.reactions)
             .field("can_react", &self.can_react)
@@ -1227,6 +1354,28 @@ impl fmt::Debug for TimelineItem {
             .finish()
     }
 }
+/// #2097: Rust-owned version metadata for a `.md` attachment that belongs to a
+/// multi-version chain within the same thread.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct MarkdownDocumentVersion {
+    /// 1-based version number in timeline order (`1, 2, ...`).
+    pub version: u32,
+    /// Event id of the immediately preceding version (`None` for v1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_event_id: Option<String>,
+}
+impl fmt::Debug for MarkdownDocumentVersion {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("MarkdownDocumentVersion")
+            .field("version", &self.version)
+            .field(
+                "previous_event_id",
+                &self.previous_event_id.as_ref().map(|_| "EventId(..)"),
+            )
+            .finish()
+    }
+}
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TimelineMedia {
     pub kind: TimelineMediaKind,
@@ -1237,6 +1386,10 @@ pub struct TimelineMedia {
     pub width: Option<u64>,
     pub height: Option<u64>,
     pub thumbnail: Option<TimelineMediaThumbnail>,
+    /// #2097: present when two or more `.md` attachments share the same exact
+    /// filename in the same thread (root included).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_version: Option<MarkdownDocumentVersion>,
 }
 impl fmt::Debug for TimelineMedia {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1250,6 +1403,7 @@ impl fmt::Debug for TimelineMedia {
             .field("width", &self.width)
             .field("height", &self.height)
             .field("thumbnail", &self.thumbnail)
+            .field("document_version", &self.document_version)
             .finish()
     }
 }
@@ -1259,6 +1413,7 @@ pub enum TimelineMediaKind {
     File,
     Audio,
     Video,
+    Sticker,
 }
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TimelineMediaSource {
@@ -1373,8 +1528,6 @@ impl fmt::Debug for ThreadSummaryDto {
 pub enum TimelineDisplayKind {
     Event,
     ThreadRoot,
-    ThreadRootPending,
-    ThreadRootFailed { failure_kind: OperationFailureKind },
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]

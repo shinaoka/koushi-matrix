@@ -43,6 +43,8 @@ export interface PdfRender {
 export interface PdfRenderResult {
   /** The page drew, but part of it (a font the file does not embed) could not be. */
   degraded: boolean;
+  /** CSS pixels per PDF point the page was drawn at, after fitting and the pixel budget. */
+  scale: number;
 }
 
 export class PdfRenderCancelled extends Error {
@@ -162,7 +164,7 @@ export async function openPdf(bytes: Uint8Array): Promise<PdfDocument> {
             }
             throw error;
           }
-          return { degraded: await hasMissingFonts(page) };
+          return { degraded: await hasMissingFonts(page), scale };
         } finally {
           page.cleanup();
         }

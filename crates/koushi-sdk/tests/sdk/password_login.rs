@@ -161,6 +161,8 @@ fn real_account_qa_report_counts_without_private_timeline_data() {
         event_id: "$event:example.invalid".into(),
         sender: "@private:example.invalid".into(),
         timestamp_ms: 1_820_000_000_000,
+        formatted_body: None,
+        formatted_mentions: None,
         body: "Private visible message body".into(),
         thread_root: None,
     }];
@@ -209,6 +211,8 @@ fn restored_real_account_qa_report_records_restore_without_private_data() {
         event_id: "$event:example.invalid".into(),
         sender: "@private:example.invalid".into(),
         timestamp_ms: 1_820_000_000_000,
+        formatted_body: None,
+        formatted_mentions: None,
         body: "Private visible message body".into(),
         thread_root: None,
     }];
@@ -255,6 +259,8 @@ fn real_account_qa_report_records_search_without_private_candidate_ids() {
         event_id: "$timeline-event:example.invalid".into(),
         sender: "@private:example.invalid".into(),
         timestamp_ms: 1_820_000_000_000,
+        formatted_body: None,
+        formatted_mentions: None,
         body: "Private visible message body".into(),
         thread_root: None,
     }];

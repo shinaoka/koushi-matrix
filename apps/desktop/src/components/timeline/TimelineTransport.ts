@@ -4,8 +4,11 @@ import type {
   TimelineGapId,
   TimelineKey
 } from "../../domain/coreEvents";
-import type { TimelineItem } from "../../domain/coreEvents";
-import type { MediaSaveNameFacts } from "../../backend/linkMediaPort";
+import type {
+  MarkdownDocumentDiffDto,
+  MediaSaveNameFacts,
+  TimelineFormattedBodyDto
+} from "../../backend/linkMediaPort";
 import type { ComposerDocument, TimelineScrollAnchor } from "../../domain/types";
 
 // ---------------------------------------------------------------------------
@@ -55,6 +58,17 @@ export interface TimelineTransport {
   pinEvent(roomId: string, eventId: string): Promise<void>;
   /** Unpin a timeline event in the room. */
   unpinEvent(roomId: string, eventId: string): Promise<void>;
+  /** Save a timeline event to the user's personal saved messages (#60). */
+  saveMessage?(roomId: string, eventId: string): Promise<void>;
+  /** Remove a timeline event from the user's personal saved messages (#60). */
+  unsaveMessage?(roomId: string, eventId: string): Promise<void>;
+  /** Cast a vote on an MSC3381 poll (#50). */
+  /** #2519: the clicked option; Rust owns the pending selection and vote payload. */
+  castPollVote?(roomId: string, pollEventId: string, optionId: string): Promise<void>;
+  /** End an MSC3381 poll (creator-only, #50). */
+  endPoll?(roomId: string, pollEventId: string): Promise<void>;
+  /** Fetch a Rust-allowlisted remote GIF URL into the bounded cache (#2202). */
+  fetchRemoteGifMedia?(url: string): Promise<void>;
   /** Download an event-backed media attachment. */
   downloadMedia(roomId: string, eventId: string, timelineKey?: TimelineKey): Promise<void>;
   /** Request the 96×96 thumbnail for a quoted original. */
@@ -82,9 +96,15 @@ export interface TimelineTransport {
    */
   readMediaText?(sourceRef: string): Promise<string>;
   /** #2097: read a downloaded Markdown attachment, rendered by Core. */
-  readMediaMarkdown?(sourceRef: string): Promise<NonNullable<TimelineItem["formatted"]>>;
+  readMediaMarkdown?(sourceRef: string): Promise<TimelineFormattedBodyDto>;
+  /** #2097: compute a line-level diff between two downloaded Markdown versions in Core. */
+  readMediaMarkdownDiff?(
+    previousSourceRef: string,
+    currentSourceRef: string
+  ): Promise<MarkdownDocumentDiffDto>;
   /** #2096: the bytes of a downloaded PDF, routed to the same tab as `readMediaText`. */
   readMediaPdf?(sourceRef: string): Promise<Uint8Array>;
+  readMediaBytes?(sourceRef: string): Promise<Uint8Array>;
   /** Download a Matrix avatar thumbnail and return its cancelable request sequence. */
   downloadAvatarThumbnail?(mxcUri: string): Promise<string | void>;
   /** Cancel a renderer-owned avatar thumbnail demand. */
@@ -121,7 +141,10 @@ export interface TimelineTransport {
      */
     bottomArrival: TimelineBottomArrival,
     threadRootEventId: string | null,
-    displayWindowRevision?: number
+    displayWindowRevision?: number,
+    settledThreadReplyEventIds?: string[],
+    settledThreadReplyGeneration?: number,
+    settledThreadReplyActorGeneration?: number
   ): Promise<void>;
   /** Persist the current room-local read/scroll anchor. */
   updateScrollAnchor?(roomId: string, anchor: TimelineScrollAnchor): Promise<void>;

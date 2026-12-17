@@ -4,14 +4,13 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
 use matrix_sdk_ui::timeline::{
     EncryptedMessage, TimelineItem as SdkTimelineItem, TimelineItemKind,
 };
 use tokio::sync::mpsc;
 
 use crate::executor;
-use koushi_protocol::event::{CoreEvent, TimelineEvent};
+use koushi_protocol::event::CoreEvent;
 use koushi_protocol::failure::TimelineFailureKind;
 use koushi_protocol::ids::RequestId;
 
@@ -232,7 +231,7 @@ pub(super) struct KeyRequestUiState {
 #[derive(Clone)]
 pub(super) struct PendingDecryptRetry {
     pub(super) event_id: String,
-    operation: u64,
+    pub(super) operation: u64,
     attempt: u8,
     actor_generation: u64,
     started_at: executor::Instant,
@@ -309,6 +308,146 @@ impl DecryptRetryController {
             actor_generation,
             DecryptRetrySettledResult::Timeout,
         )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum DecryptRetryNetworkOutcome {
+    ReadyForTimeout,
+    Failed,
+    TimedOut,
+}
+
+async fn execute_request_room_key_device_request(
+    session: &koushi_sdk::MatrixClientSession,
+    room_id: &str,
+    original_json: &matrix_sdk::ruma::serde::Raw<matrix_sdk::ruma::events::AnySyncTimelineEvent>,
+    operation: u64,
+    started_at: executor::Instant,
+    deadline: executor::Instant,
+) -> DecryptRetryNetworkOutcome {
+    match executor::timeout_at(
+        deadline,
+        koushi_sdk::request_room_key_for_event(session, room_id, original_json),
+    )
+    .await
+    {
+        Ok(Ok(())) => {
+            record_decrypt_retry_device_request(
+                operation,
+                DecryptRetryDeviceResult::Sent,
+                None,
+                started_at.elapsed(),
+            );
+            DecryptRetryNetworkOutcome::ReadyForTimeout
+        }
+        Ok(Err(error)) => {
+            record_decrypt_retry_device_request(
+                operation,
+                DecryptRetryDeviceResult::Failed,
+                Some(decrypt_retry_failure_for_room_operation(&error)),
+                started_at.elapsed(),
+            );
+            DecryptRetryNetworkOutcome::Failed
+        }
+        Err(_) => {
+            record_decrypt_retry_device_request(
+                operation,
+                DecryptRetryDeviceResult::Failed,
+                Some(DecryptRetryFailure::Timeout),
+                started_at.elapsed(),
+            );
+            DecryptRetryNetworkOutcome::TimedOut
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "owned worker inputs moved directly into the child task without adding a wrapper type"
+)]
+async fn execute_request_room_key_network(
+    session: Arc<koushi_sdk::MatrixClientSession>,
+    timeline: Arc<matrix_sdk_ui::timeline::Timeline>,
+    room_id: String,
+    original_json: matrix_sdk::ruma::serde::Raw<matrix_sdk::ruma::events::AnySyncTimelineEvent>,
+    session_id: Option<String>,
+    operation: u64,
+    started_at: executor::Instant,
+    deadline: executor::Instant,
+) -> DecryptRetryNetworkOutcome {
+    let Some(session_id) = session_id else {
+        return execute_request_room_key_device_request(
+            &session,
+            &room_id,
+            &original_json,
+            operation,
+            started_at,
+            deadline,
+        )
+        .await;
+    };
+    match executor::timeout_at(
+        deadline,
+        koushi_sdk::download_room_key_from_backup(&session, &room_id, &session_id),
+    )
+    .await
+    {
+        Ok(Ok(true)) => {
+            record_decrypt_retry_backup_lookup(
+                operation,
+                DecryptRetryBackupResult::Found,
+                started_at.elapsed(),
+            );
+            if executor::timeout_at(deadline, timeline.retry_decryption([session_id]))
+                .await
+                .is_err()
+            {
+                DecryptRetryNetworkOutcome::TimedOut
+            } else {
+                DecryptRetryNetworkOutcome::ReadyForTimeout
+            }
+        }
+        Ok(Ok(false)) => {
+            record_decrypt_retry_backup_lookup(
+                operation,
+                DecryptRetryBackupResult::NotFound,
+                started_at.elapsed(),
+            );
+            execute_request_room_key_device_request(
+                &session,
+                &room_id,
+                &original_json,
+                operation,
+                started_at,
+                deadline,
+            )
+            .await
+        }
+        Ok(Err(error)) => {
+            record_decrypt_retry_backup_lookup(
+                operation,
+                decrypt_retry_backup_result_for_error(&error),
+                started_at.elapsed(),
+            );
+            execute_request_room_key_device_request(
+                &session,
+                &room_id,
+                &original_json,
+                operation,
+                started_at,
+                deadline,
+            )
+            .await
+        }
+        Err(_) => {
+            record_decrypt_retry_backup_lookup(
+                operation,
+                DecryptRetryBackupResult::Timeout,
+                started_at.elapsed(),
+            );
+            DecryptRetryNetworkOutcome::TimedOut
+        }
     }
 }
 
@@ -407,6 +546,16 @@ impl TimelineActor {
         }) else {
             return;
         };
+        if self
+            .decrypt_retry_network_tasks
+            .get(&settlement.pending.event_id)
+            .is_some_and(|(in_flight_op, _)| *in_flight_op == settlement.pending.operation)
+            && let Some((_, task)) = self
+                .decrypt_retry_network_tasks
+                .remove(&settlement.pending.event_id)
+        {
+            task.abort();
+        }
         if let Some(task) = self.decrypt_retry_timeout_task.take() {
             task.abort();
         }
@@ -623,199 +772,107 @@ impl TimelineActor {
         if let Some(state) = self.key_request_states.get(&requested_event_id) {
             self.publish_key_request_state(&requested_event_id, state);
         }
-        let Some(session_id) = session_id else {
-            let result = executor::timeout_at(
-                pending.deadline,
-                koushi_sdk::request_room_key_for_event(
-                    &self.session,
-                    room_id.as_str(),
-                    &original_json,
-                ),
+        if let Some((_, task)) = self.decrypt_retry_network_tasks.remove(&requested_event_id) {
+            task.abort();
+        }
+        let session = Arc::clone(&self.session);
+        let timeline = Arc::clone(&self.timeline);
+        let msg_tx = self.msg_tx.clone();
+        let room_id = room_id.to_string();
+        let worker_event_id = requested_event_id.clone();
+        let operation = pending.operation;
+        let actor_generation = pending.actor_generation;
+        let started_at = pending.started_at;
+        let deadline = pending.deadline;
+        let task = executor::spawn(async move {
+            let outcome = execute_request_room_key_network(
+                session,
+                timeline,
+                room_id,
+                original_json,
+                session_id,
+                operation,
+                started_at,
+                deadline,
             )
             .await;
-            match result {
-                Ok(Ok(())) => record_decrypt_retry_device_request(
-                    pending.operation,
-                    DecryptRetryDeviceResult::Sent,
-                    None,
-                    pending.started_at.elapsed(),
-                ),
-                Ok(Err(error)) => {
-                    record_decrypt_retry_device_request(
-                        pending.operation,
-                        DecryptRetryDeviceResult::Failed,
-                        Some(decrypt_retry_failure_for_room_operation(&error)),
-                        pending.started_at.elapsed(),
-                    );
-                    self.settle_decrypt_retry(
-                        pending.operation,
-                        DecryptRetrySettledResult::StillMissing,
-                    );
+            let _ = msg_tx
+                .send(TimelineActorMessage::DecryptRetryNetworkFinished {
+                    event_id: worker_event_id,
+                    operation,
+                    actor_generation,
+                    request_id,
+                    outcome,
+                })
+                .await;
+        });
+        self.decrypt_retry_network_tasks
+            .insert(requested_event_id, (operation, task));
+    }
+    pub(super) fn handle_decrypt_retry_network_finished(
+        &mut self,
+        event_id: String,
+        operation: u64,
+        actor_generation: u64,
+        request_id: Option<RequestId>,
+        outcome: DecryptRetryNetworkOutcome,
+    ) {
+        if self.actor_generation != actor_generation {
+            return;
+        }
+        let matches_in_flight = self
+            .decrypt_retry_network_tasks
+            .get(&event_id)
+            .is_some_and(|(in_flight_op, _)| *in_flight_op == operation);
+        if !matches_in_flight {
+            return;
+        }
+        self.decrypt_retry_network_tasks.remove(&event_id);
+        if self.decrypt_retry.is_current(operation, actor_generation) {
+            match outcome {
+                DecryptRetryNetworkOutcome::ReadyForTimeout => {
+                    if let Some(pending) = self.decrypt_retry.pending.clone() {
+                        self.schedule_decrypt_retry_timeout(&pending);
+                    }
+                }
+                DecryptRetryNetworkOutcome::Failed => {
+                    self.settle_decrypt_retry(operation, DecryptRetrySettledResult::StillMissing);
                     if let Some(request_id) = request_id {
                         self.emit_timeline_failure(request_id, TimelineFailureKind::Sdk);
                     }
-                    return;
                 }
-                Err(_) => {
-                    record_decrypt_retry_device_request(
-                        pending.operation,
-                        DecryptRetryDeviceResult::Failed,
-                        Some(DecryptRetryFailure::Timeout),
-                        pending.started_at.elapsed(),
-                    );
-                    self.settle_decrypt_retry(
-                        pending.operation,
-                        DecryptRetrySettledResult::Timeout,
-                    );
-                    return;
+                DecryptRetryNetworkOutcome::TimedOut => {
+                    self.settle_decrypt_retry(operation, DecryptRetrySettledResult::Timeout);
                 }
             }
-            self.schedule_decrypt_retry_timeout(&pending);
-            return;
-        };
-        match executor::timeout_at(
-            pending.deadline,
-            koushi_sdk::download_room_key_from_backup(&self.session, room_id.as_str(), &session_id),
-        )
-        .await
-        {
-            Ok(Ok(true)) => {
-                record_decrypt_retry_backup_lookup(
-                    pending.operation,
-                    DecryptRetryBackupResult::Found,
-                    pending.started_at.elapsed(),
-                );
-                if executor::timeout_at(
-                    pending.deadline,
-                    self.timeline.retry_decryption([session_id]),
+        } else if outcome == DecryptRetryNetworkOutcome::Failed {
+            // The operation's active retry-wait window was superseded by a distinct
+            // event while its outbound network request ran independently. Surface a
+            // real send failure unless the event has already reached a terminal
+            // stage (e.g. recovered via diff or withheld via to-device).
+            let should_fail = self.key_request_states.get(&event_id).is_some_and(|state| {
+                !matches!(
+                    state.stage,
+                    "withheld" | "decryption_recovered" | "send_failed"
                 )
-                .await
-                .is_err()
-                {
-                    self.settle_decrypt_retry(
-                        pending.operation,
-                        DecryptRetrySettledResult::Timeout,
-                    );
-                    return;
+            });
+            if should_fail {
+                if let Some(state) = self.key_request_states.get_mut(&event_id) {
+                    state.stage = "send_failed";
+                    state.request_id = request_id.or(state.request_id);
                 }
-            }
-            Ok(Ok(false)) => {
-                record_decrypt_retry_backup_lookup(
-                    pending.operation,
-                    DecryptRetryBackupResult::NotFound,
-                    pending.started_at.elapsed(),
-                );
-                let result = executor::timeout_at(
-                    pending.deadline,
-                    koushi_sdk::request_room_key_for_event(
-                        &self.session,
-                        room_id.as_str(),
-                        &original_json,
-                    ),
-                )
-                .await;
-                match result {
-                    Ok(Ok(())) => record_decrypt_retry_device_request(
-                        pending.operation,
-                        DecryptRetryDeviceResult::Sent,
-                        None,
-                        pending.started_at.elapsed(),
-                    ),
-                    Ok(Err(error)) => {
-                        record_decrypt_retry_device_request(
-                            pending.operation,
-                            DecryptRetryDeviceResult::Failed,
-                            Some(decrypt_retry_failure_for_room_operation(&error)),
-                            pending.started_at.elapsed(),
-                        );
-                        self.settle_decrypt_retry(
-                            pending.operation,
-                            DecryptRetrySettledResult::StillMissing,
-                        );
-                        if let Some(request_id) = request_id {
-                            self.emit_timeline_failure(request_id, TimelineFailureKind::Sdk);
-                        }
-                        return;
-                    }
-                    Err(_) => {
-                        record_decrypt_retry_device_request(
-                            pending.operation,
-                            DecryptRetryDeviceResult::Failed,
-                            Some(DecryptRetryFailure::Timeout),
-                            pending.started_at.elapsed(),
-                        );
-                        self.settle_decrypt_retry(
-                            pending.operation,
-                            DecryptRetrySettledResult::Timeout,
-                        );
-                        return;
-                    }
+                if let Some(state) = self.key_request_states.get(&event_id) {
+                    self.publish_key_request_state(&event_id, state);
                 }
-            }
-            Ok(Err(error)) => {
-                record_decrypt_retry_backup_lookup(
-                    pending.operation,
-                    decrypt_retry_backup_result_for_error(&error),
-                    pending.started_at.elapsed(),
-                );
-                let result = executor::timeout_at(
-                    pending.deadline,
-                    koushi_sdk::request_room_key_for_event(
-                        &self.session,
-                        room_id.as_str(),
-                        &original_json,
-                    ),
-                )
-                .await;
-                match result {
-                    Ok(Ok(())) => record_decrypt_retry_device_request(
-                        pending.operation,
-                        DecryptRetryDeviceResult::Sent,
-                        None,
-                        pending.started_at.elapsed(),
-                    ),
-                    Ok(Err(error)) => {
-                        record_decrypt_retry_device_request(
-                            pending.operation,
-                            DecryptRetryDeviceResult::Failed,
-                            Some(decrypt_retry_failure_for_room_operation(&error)),
-                            pending.started_at.elapsed(),
-                        );
-                        self.settle_decrypt_retry(
-                            pending.operation,
-                            DecryptRetrySettledResult::StillMissing,
-                        );
-                        if let Some(request_id) = request_id {
-                            self.emit_timeline_failure(request_id, TimelineFailureKind::Sdk);
-                        }
-                        return;
-                    }
-                    Err(_) => {
-                        record_decrypt_retry_device_request(
-                            pending.operation,
-                            DecryptRetryDeviceResult::Failed,
-                            Some(DecryptRetryFailure::Timeout),
-                            pending.started_at.elapsed(),
-                        );
-                        self.settle_decrypt_retry(
-                            pending.operation,
-                            DecryptRetrySettledResult::Timeout,
-                        );
-                        return;
-                    }
+                if let Some(request_id) = request_id {
+                    self.emit_timeline_failure(request_id, TimelineFailureKind::Sdk);
                 }
-            }
-            Err(_) => {
-                record_decrypt_retry_backup_lookup(
-                    pending.operation,
-                    DecryptRetryBackupResult::Timeout,
-                    pending.started_at.elapsed(),
-                );
-                self.settle_decrypt_retry(pending.operation, DecryptRetrySettledResult::Timeout);
-                return;
             }
         }
-        self.schedule_decrypt_retry_timeout(&pending);
+        #[cfg(test)]
+        if let Some(tx) = &self.test_decrypt_retry_network_finished_tx {
+            let _ = tx.send((event_id, operation, outcome));
+        }
     }
     pub(super) async fn handle_request_late_decryption(
         &mut self,
@@ -936,7 +993,11 @@ impl TimelineActor {
     /// (issue #478): local store, then trusted backup, then own verified
     /// devices, then a bounded wait for sender re-sharing; finally local
     /// redecryption. Never requests keys from peers and never re-broadcasts.
-    pub(super) async fn handle_room_key_recovery_tick(
+    ///
+    /// Async crypto-store lookups and outbound network steps run in an
+    /// actor-owned child task so pending-send publication and incoming diffs
+    /// keep progressing on the actor loop (#1482).
+    pub(super) fn handle_room_key_recovery_tick(
         &mut self,
         session_id: String,
         attempt: u32,
@@ -951,88 +1012,169 @@ impl TimelineActor {
             Some(op) if attempt == op.attempts() && !op.is_terminal() => op.stage(),
             _ => return,
         };
+        if self.recovery_step_tasks.get(&session_id).is_some_and(
+            |(in_flight_attempt, in_flight_stage, _)| {
+                *in_flight_attempt == attempt && *in_flight_stage == stage
+            },
+        ) {
+            return;
+        }
+        if let Some(task) = self.recovery_tick_tasks.remove(&session_id) {
+            task.abort();
+        }
+        if let Some((_, _, task)) = self.recovery_step_tasks.remove(&session_id) {
+            task.abort();
+        }
         let room_id = self.key.room_id().to_owned();
-        let outcome = match stage {
-            RecoveryStage::CheckingLocal => {
-                match koushi_sdk::has_inbound_group_session(&self.session, &room_id, &session_id)
-                    .await
-                {
-                    Ok(true) => Outcome::LocalFound,
-                    Ok(false) | Err(_) => Outcome::LocalAbsent,
-                }
-            }
-            RecoveryStage::CheckingBackup => {
-                match koushi_sdk::download_room_key_from_backup(
-                    &self.session,
-                    &room_id,
-                    &session_id,
-                )
-                .await
-                {
-                    Ok(true) => Outcome::BackupImported,
-                    Ok(false) => Outcome::BackupAbsent,
-                    Err(_) => Outcome::BackupUnavailable,
-                }
-            }
-            RecoveryStage::RequestingOwnDevices => {
-                // Request from own verified devices via the standard
-                // m.room_key_request path using a matching UTD event.
-                let raw = self
-                    .timeline
-                    .items()
-                    .await
-                    .iter()
-                    .find_map(|item| {
-                        let event = item.as_event()?;
-                        let content = event.content();
-                        let utd = content.as_unable_to_decrypt()?;
-                        let EncryptedMessage::MegolmV1AesSha2 {
-                            session_id: sid, ..
-                        } = utd
-                        else {
-                            return None;
-                        };
-                        (sid.as_str() == session_id).then(|| event.original_json().cloned())
-                    })
-                    .flatten();
-                match raw {
-                    Some(raw) => {
-                        match koushi_sdk::request_room_key_for_event(&self.session, &room_id, &raw)
-                            .await
-                        {
-                            Ok(()) => Outcome::OwnDeviceRequestQueued,
-                            Err(_) => Outcome::OwnDeviceRequestFailed,
-                        }
-                    }
-                    None => Outcome::OwnDeviceRequestFailed,
-                }
-            }
+        match stage {
             RecoveryStage::RepairingOlm => {
                 // The standard Olm unwedge work (one-time-key claim and
                 // m.dummy) is flushed by the SDK's outgoing request pump on
                 // the next sync; record the closed stage and transition to
                 // waiting.
-                Outcome::OlmRepairFlushed
-            }
-            RecoveryStage::WaitingForKey => {
-                // The key may have arrived (sender re-sharing incl. #477).
-                match koushi_sdk::has_inbound_group_session(&self.session, &room_id, &session_id)
-                    .await
-                {
-                    Ok(true) => Outcome::KeyArrived,
-                    _ => Outcome::OwnDeviceRequestFailed,
-                }
+                self.apply_room_key_recovery_outcome(session_id, Outcome::OlmRepairFlushed);
             }
             RecoveryStage::KeyReceived | RecoveryStage::RetryingDecryption => {
                 // Key is stored: bounded local redecryption only.
                 koushi_sdk::request_late_decryption(&self.session, &room_id, [session_id.clone()]);
-                Outcome::RedecryptionRequested
+                self.apply_room_key_recovery_outcome(session_id, Outcome::RedecryptionRequested);
+            }
+            RecoveryStage::CheckingLocal
+            | RecoveryStage::CheckingBackup
+            | RecoveryStage::RequestingOwnDevices
+            | RecoveryStage::WaitingForKey => {
+                let session = Arc::clone(&self.session);
+                let timeline = Arc::clone(&self.timeline);
+                let msg_tx = self.msg_tx.clone();
+                let worker_session_id = session_id.clone();
+                let task = executor::spawn(async move {
+                    let outcome = match stage {
+                        RecoveryStage::CheckingLocal => {
+                            match koushi_sdk::has_inbound_group_session(
+                                &session,
+                                &room_id,
+                                &worker_session_id,
+                            )
+                            .await
+                            {
+                                Ok(true) => Outcome::LocalFound,
+                                Ok(false) | Err(_) => Outcome::LocalAbsent,
+                            }
+                        }
+                        RecoveryStage::CheckingBackup => {
+                            match koushi_sdk::download_room_key_from_backup(
+                                &session,
+                                &room_id,
+                                &worker_session_id,
+                            )
+                            .await
+                            {
+                                Ok(true) => Outcome::BackupImported,
+                                Ok(false) => Outcome::BackupAbsent,
+                                Err(_) => Outcome::BackupUnavailable,
+                            }
+                        }
+                        RecoveryStage::RequestingOwnDevices => {
+                            // Request from own verified devices via the standard
+                            // m.room_key_request path using a matching UTD event.
+                            let raw = timeline
+                                .items()
+                                .await
+                                .iter()
+                                .find_map(|item| {
+                                    let event = item.as_event()?;
+                                    let content = event.content();
+                                    let utd = content.as_unable_to_decrypt()?;
+                                    let EncryptedMessage::MegolmV1AesSha2 {
+                                        session_id: sid, ..
+                                    } = utd
+                                    else {
+                                        return None;
+                                    };
+                                    (sid.as_str() == worker_session_id)
+                                        .then(|| event.original_json().cloned())
+                                })
+                                .flatten();
+                            match raw {
+                                Some(raw) => match koushi_sdk::request_room_key_for_event(
+                                    &session, &room_id, &raw,
+                                )
+                                .await
+                                {
+                                    Ok(()) => Outcome::OwnDeviceRequestQueued,
+                                    Err(_) => Outcome::OwnDeviceRequestFailed,
+                                },
+                                None => Outcome::OwnDeviceRequestFailed,
+                            }
+                        }
+                        RecoveryStage::WaitingForKey => {
+                            // The key may have arrived (sender re-sharing incl. #477).
+                            match koushi_sdk::has_inbound_group_session(
+                                &session,
+                                &room_id,
+                                &worker_session_id,
+                            )
+                            .await
+                            {
+                                Ok(true) => Outcome::KeyArrived,
+                                _ => Outcome::OwnDeviceRequestFailed,
+                            }
+                        }
+                        _ => unreachable!("only async recovery stages spawn a worker"),
+                    };
+                    let _ = msg_tx
+                        .send(TimelineActorMessage::RoomKeyRecoveryStepFinished {
+                            session_id: worker_session_id,
+                            attempt,
+                            stage,
+                            actor_generation,
+                            outcome,
+                        })
+                        .await;
+                });
+                self.recovery_step_tasks
+                    .insert(session_id, (attempt, stage, task));
             }
             _ => {
                 // Other stages are not driver steps.
-                return;
             }
-        };
+        }
+    }
+    pub(super) fn handle_room_key_recovery_step_finished(
+        &mut self,
+        session_id: String,
+        attempt: u32,
+        stage: super::recovery_model::RecoveryStage,
+        actor_generation: u64,
+        outcome: super::recovery_model::RecoveryStepOutcome,
+    ) {
+        if self.actor_generation != actor_generation {
+            return;
+        }
+        let matches_in_flight = self.recovery_step_tasks.get(&session_id).is_some_and(
+            |(in_flight_attempt, in_flight_stage, _)| {
+                *in_flight_attempt == attempt && *in_flight_stage == stage
+            },
+        );
+        if !matches_in_flight {
+            return;
+        }
+        self.recovery_step_tasks.remove(&session_id);
+        let still_current = self
+            .room_key_recovery
+            .get(&session_id)
+            .is_some_and(|op| op.attempts() == attempt && op.stage() == stage && !op.is_terminal());
+        if !still_current {
+            return;
+        }
+        self.apply_room_key_recovery_outcome(session_id, outcome);
+    }
+    fn apply_room_key_recovery_outcome(
+        &mut self,
+        session_id: String,
+        outcome: super::recovery_model::RecoveryStepOutcome,
+    ) {
+        use super::recovery_model::RecoveryStage;
         let next = {
             let Some(op) = self.room_key_recovery.get_mut(&session_id) else {
                 return;
@@ -1078,69 +1220,11 @@ impl TimelineActor {
             }
         }
     }
-    pub(super) async fn handle_forward_message(
-        &mut self,
-        request_id: RequestId,
-        source_event_id: String,
-        destination_room_id: String,
-        transaction_id: String,
-    ) {
-        let Some(source) = self
-            .project_message_source_for_event(&source_event_id)
-            .await
-        else {
-            self.emit_timeline_failure(request_id, TimelineFailureKind::InvalidSendTarget);
-            return;
-        };
-        let Some(body) = source
-            .body
-            .as_deref()
-            .filter(|body| !body.trim().is_empty())
-        else {
-            self.emit_timeline_failure(request_id, TimelineFailureKind::InvalidSendState);
-            return;
-        };
-        if source.is_redacted {
-            self.emit_timeline_failure(request_id, TimelineFailureKind::InvalidSendState);
-            return;
-        }
-
-        let destination_room_id_parsed = match matrix_sdk::ruma::RoomId::parse(&destination_room_id)
-        {
-            Ok(room_id) => room_id,
-            Err(_) => {
-                self.emit_timeline_failure(request_id, TimelineFailureKind::InvalidSendTarget);
-                return;
-            }
-        };
-        let Some(destination_room) = self.session.client().get_room(&destination_room_id_parsed)
-        else {
-            self.emit_timeline_failure(request_id, TimelineFailureKind::InvalidSendTarget);
-            return;
-        };
-
-        let txn_id = matrix_sdk::ruma::OwnedTransactionId::from(transaction_id.clone());
-        let content = RoomMessageEventContent::text_plain(body);
-        match destination_room
-            .send(content)
-            .with_transaction_id(txn_id)
-            .await
-        {
-            Ok(result) => {
-                self.emit(CoreEvent::Timeline(TimelineEvent::MessageForwarded {
-                    request_id,
-                    key: self.key.clone(),
-                    destination_room_id,
-                    transaction_id,
-                    event_id: result.response.event_id.to_string(),
-                }));
-            }
-            Err(_) => {
-                self.emit_timeline_failure(request_id, TimelineFailureKind::Sdk);
-            }
-        }
-    }
 }
 
+#[cfg(test)]
+mod actor_liveness_tests;
+#[cfg(test)]
+mod recovery_tick_liveness_tests;
 #[cfg(test)]
 mod tests;

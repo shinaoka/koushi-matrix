@@ -5,7 +5,8 @@ use super::{
     projection_timeline_item, visit_timeline_diff_items, wait_for_initial_items_from_source,
     wait_for_logged_in, wait_for_logged_out, wait_for_operation_failed,
     wait_for_paired_event_until, wait_for_room_list_publication_from_source,
-    wait_for_session_restored, wait_for_withheld_event_projection_from_source,
+    wait_for_root_thread_unread, wait_for_session_restored,
+    wait_for_withheld_event_projection_from_source,
 };
 use crate::contracts::{
     IntervalQaEventSource, IntervalQaSnapshotEventSource, ScriptedQaEventSource,
@@ -333,7 +334,9 @@ fn find_timeline_item_with_body_finds_thread_reply_in_one_batch() {
         thread_root: None,
         thread_summary: None,
         media: None,
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,
@@ -380,7 +383,9 @@ fn find_timeline_item_with_body_returns_none_when_missing() {
         thread_root: None,
         thread_summary: None,
         media: None,
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,
@@ -454,7 +459,9 @@ fn send_flow_waiter_accepts_send_completed_before_local_echo() {
                     thread_root: None,
                     thread_summary: None,
                     media: None,
+                    poll: None,
                     link_previews: None,
+                    remote_gifs: Vec::new(),
                     link_ranges: Vec::new(),
                     mentioned_user_ids: Vec::new(),
                     mentions_room: false,
@@ -523,7 +530,9 @@ fn send_flow_waiter_status_reports_local_echo_send_state() {
                     thread_root: None,
                     thread_summary: None,
                     media: None,
+                    poll: None,
                     link_previews: None,
+                    remote_gifs: Vec::new(),
                     link_ranges: Vec::new(),
                     mentioned_user_ids: Vec::new(),
                     mentions_room: false,
@@ -593,7 +602,9 @@ fn send_flow_waiter_errors_when_local_echo_becomes_not_sent() {
                     thread_root: None,
                     thread_summary: None,
                     media: None,
+                    poll: None,
                     link_previews: None,
+                    remote_gifs: Vec::new(),
                     link_ranges: Vec::new(),
                     mentioned_user_ids: Vec::new(),
                     mentions_room: false,
@@ -1084,4 +1095,169 @@ async fn initial_items_timeout_reports_only_private_safe_causal_category_counts(
     assert!(error.contains("unrelated_events=1"));
     assert!(!error.contains("@qa:"));
     assert!(!error.contains("!room:"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn root_thread_unread_observes_reset_diff() {
+    let key = TimelineKey::room(AccountKey("@qa:example.invalid".to_owned()), "!room:test");
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    let updated_root = synthetic_timeline_item(
+        "$root:test",
+        Some("root message"),
+        None,
+        None,
+        Some(koushi_protocol::event::ThreadSummaryDto {
+            reply_count: 1,
+            unread_count: 1,
+            latest_event_id: Some("$reply:test".to_owned()),
+            latest_sender: Some("@b:test".to_owned()),
+            latest_sender_label: None,
+            latest_body_preview: Some("Phase 11 QA thread reply from B".to_owned()),
+            latest_timestamp_ms: Some(200),
+        }),
+    );
+
+    control.send_event(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+        key: key.clone(),
+        generation: koushi_protocol::ids::TimelineGeneration(1),
+        batch_id: koushi_protocol::TimelineBatchId(1),
+        diffs: vec![TimelineDiff::Reset {
+            items: vec![updated_root],
+        }],
+    }));
+
+    let unread = wait_for_root_thread_unread(
+        &mut conn,
+        &key,
+        &[],
+        "$root:test",
+        "chip dot after B thread reply",
+        |unread| unread > 0,
+    )
+    .await
+    .expect("wait_for_root_thread_unread must inspect TimelineDiff::Reset");
+
+    assert_eq!(unread, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn root_thread_unread_does_not_satisfy_clear_predicate_on_reset_without_root() {
+    let key = TimelineKey::room(AccountKey("@qa:example.invalid".to_owned()), "!room:test");
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    let unrelated = synthetic_timeline_item("$other:test", Some("other"), None, None, None);
+
+    control.send_event(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+        key: key.clone(),
+        generation: koushi_protocol::ids::TimelineGeneration(1),
+        batch_id: koushi_protocol::TimelineBatchId(1),
+        diffs: vec![TimelineDiff::Reset {
+            items: vec![unrelated],
+        }],
+    }));
+
+    let error = wait_for_root_thread_unread(
+        &mut conn,
+        &key,
+        &[],
+        "$root:test",
+        "chip dot after threaded read",
+        |unread| unread == 0,
+    )
+    .await
+    .expect_err("a Reset without the root must never satisfy unread == 0 vacuously");
+
+    assert!(error.contains("timed out waiting for the root's thread unread"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn root_thread_unread_observes_settled_batch_value_not_transient_diff() {
+    let key = TimelineKey::room(AccountKey("@qa:example.invalid".to_owned()), "!room:test");
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    let root_with_unread = |unread_count| {
+        synthetic_timeline_item(
+            "$root:test",
+            Some("root message"),
+            None,
+            None,
+            Some(koushi_protocol::event::ThreadSummaryDto {
+                reply_count: 1,
+                unread_count,
+                latest_event_id: Some("$reply:test".to_owned()),
+                latest_sender: Some("@b:test".to_owned()),
+                latest_sender_label: None,
+                latest_body_preview: Some("reply".to_owned()),
+                latest_timestamp_ms: Some(200),
+            }),
+        )
+    };
+
+    // A batch that transiently raises unread to 1 and then settles to 0 must
+    // not satisfy `unread > 0`.
+    control.send_event(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+        key: key.clone(),
+        generation: koushi_protocol::ids::TimelineGeneration(1),
+        batch_id: koushi_protocol::TimelineBatchId(1),
+        diffs: vec![
+            TimelineDiff::Set {
+                index: 0,
+                item: root_with_unread(1),
+            },
+            TimelineDiff::Set {
+                index: 0,
+                item: root_with_unread(0),
+            },
+        ],
+    }));
+
+    let error = wait_for_root_thread_unread(
+        &mut conn,
+        &key,
+        &[],
+        "$root:test",
+        "chip dot after B thread reply",
+        |unread| unread > 0,
+    )
+    .await
+    .expect_err("settled value 0 in the batch must not match unread > 0");
+
+    assert!(error.contains("timed out waiting for the root's thread unread"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_for_send_completed_does_not_reset_deadline_on_periodic_state_deltas() {
+    let (mut conn, control) = crate::CoreConnection::new_for_testing(16);
+    let key = TimelineKey::room(AccountKey("@qa:example.invalid".to_owned()), "!room:test");
+    let request_id = RequestId {
+        connection_id: koushi_protocol::ids::RuntimeConnectionId(1),
+        sequence: 99,
+    };
+
+    let ticker = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(10));
+        loop {
+            interval.tick().await;
+            control.send_event(crate::contracts::qa_state_delta_event());
+        }
+    });
+
+    let started = tokio::time::Instant::now();
+    let stall_reason = std::cell::RefCell::new(None);
+    let error = crate::event_wait::wait_for_send_completed_with_stall(
+        &mut conn,
+        request_id,
+        &key,
+        "bounded send completed",
+        |reason| *stall_reason.borrow_mut() = Some(reason.to_owned()),
+    )
+    .await
+    .expect_err("periodic StateDelta events must not extend wait_for_send_completed");
+    let elapsed = started.elapsed();
+    ticker.abort();
+
+    assert_eq!(elapsed, EVENT_TIMEOUT);
+    assert_eq!(stall_reason.into_inner().as_deref(), Some("timeout"));
+    assert!(
+        error.contains("timed out waiting for SendCompleted"),
+        "{error}"
+    );
 }

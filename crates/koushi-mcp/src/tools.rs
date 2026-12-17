@@ -223,6 +223,8 @@ fn list_accounts_output_schema() -> Value {
                         "user_id": { "type": ["string", "null"], "description": "The account's Matrix user id; present once this client holds a permission for the account, otherwise omitted." },
                         "homeserver": { "type": ["string", "null"], "description": "Homeserver the account is signed in to; present once this client holds a permission for the account, otherwise omitted." },
                         "display_name": { "type": ["string", "null"], "description": "Name derived from the user id; present once this client holds a permission for the account, otherwise omitted." },
+                        "device_id": { "type": ["string", "null"], "description": "Matrix device id of this signed-in session; present once this client holds a permission for the account, otherwise omitted." },
+                        "device_display_name": { "type": ["string", "null"], "description": "Device display name reported for this session; present once this client holds a permission for the account, otherwise omitted." },
                         "status": {
                             "type": "string",
                             "enum": ["ready", "locked", "verification_pending", "provisional", "signed_out", "unavailable"],
@@ -526,7 +528,9 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "type": "object",
                 "properties": {
                     "account_id": account_id_property(),
-                    "query": { "type": "string", "minLength": 1, "description": "Search text." },
+                    // No minLength: Koushi trims the query and answers a blank one
+                    // with unsupported, so the empty string must reach it (#2332).
+                    "query": { "type": "string", "description": "Search text." },
                     "room_ids": {
                         "type": "array",
                         "items": { "type": "string" },
@@ -857,9 +861,9 @@ pub fn find(name: &str) -> Option<ToolDefinition> {
 
 /// Validates the shape of a `tools/call` argument object.
 ///
-/// This is deliberately shallow: required properties, scalar types, and the
-/// account-id rule. Semantic checks (membership, grant, account state) belong
-/// to the app, which owns that state.
+/// This is deliberately shallow: required properties, scalar types, declared
+/// array item types, and the account-id rule. Semantic checks (membership,
+/// grant, account state) belong to the app, which owns that state.
 pub fn validate_arguments(name: &str, arguments: &Value) -> Result<(), String> {
     let Some(tool) = find(name) else {
         return Err(format!("unknown tool: {name}"));
@@ -882,16 +886,21 @@ pub fn validate_arguments(name: &str, arguments: &Value) -> Result<(), String> {
                 return Err(format!("unknown argument: {key}"));
             };
             let expected = property.get("type").and_then(Value::as_str);
-            let matches = match expected {
-                Some("string") => value.is_string(),
-                Some("integer") => value.is_i64() || value.is_u64(),
-                Some("array") => value.is_array(),
-                Some("object") => value.is_object(),
-                Some("boolean") => value.is_boolean(),
-                _ => true,
-            };
-            if !matches {
+            if !matches_schema_type(value, expected) {
                 return Err(format!("argument {key} has the wrong type"));
+            }
+            if expected == Some("array") {
+                let item_type = property
+                    .get("items")
+                    .and_then(|items| items.get("type"))
+                    .and_then(Value::as_str);
+                if let (Some(item_type), Some(items)) = (item_type, value.as_array())
+                    && items
+                        .iter()
+                        .any(|item| !matches_schema_type(item, Some(item_type)))
+                {
+                    return Err(format!("argument {key} has an item with the wrong type"));
+                }
             }
         }
     }
@@ -904,6 +913,17 @@ pub fn validate_arguments(name: &str, arguments: &Value) -> Result<(), String> {
         return Err("account_id must be a non-empty string".to_owned());
     }
     Ok(())
+}
+
+fn matches_schema_type(value: &Value, expected: Option<&str>) -> bool {
+    match expected {
+        Some("string") => value.is_string(),
+        Some("integer") => value.is_i64() || value.is_u64(),
+        Some("array") => value.is_array(),
+        Some("object") => value.is_object(),
+        Some("boolean") => value.is_boolean(),
+        _ => true,
+    }
 }
 
 #[cfg(test)]

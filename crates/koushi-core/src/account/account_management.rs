@@ -11,6 +11,8 @@ pub(super) struct PendingUiaOperation {
     operation: AccountManagementOperation,
     new_password: Option<koushi_state::AuthSecret>,
     erase_data: bool,
+    /// #2304: validated sign-out targets, kept only in the actor.
+    device_ids: Vec<String>,
     uiaa_session: Option<String>,
 }
 
@@ -34,18 +36,26 @@ impl AccountActor {
             .take();
         self.account_management_discovery_task = Some(crate::executor::spawn(async move {
             #[cfg(test)]
-            let url = match override_result {
-                Some(result) => result.await.unwrap_or(None),
-                None => koushi_sdk::resolve_active_session_account_management_url(&session).await,
+            let destination = match override_result {
+                Some(result) => match result.await {
+                    Ok(Some(url)) => koushi_sdk::AccountManagementDestination::Present(url),
+                    Ok(None) => koushi_sdk::AccountManagementDestination::Absent,
+                    Err(_) => koushi_sdk::AccountManagementDestination::Unresolved,
+                },
+                None => {
+                    koushi_sdk::resolve_active_session_account_management_destination(&session)
+                        .await
+                }
             };
             #[cfg(not(test))]
-            let url = koushi_sdk::resolve_active_session_account_management_url(&session).await;
+            let destination =
+                koushi_sdk::resolve_active_session_account_management_destination(&session).await;
             let _ = tx
                 .send(
                     super::actor::AccountMessage::ActiveSessionAccountManagementUrlResolved {
                         generation,
                         info,
-                        url,
+                        destination,
                     },
                 )
                 .await;
@@ -53,6 +63,7 @@ impl AccountActor {
     }
 
     pub(super) async fn stop_active_session_account_management_discovery(&mut self) {
+        self.other_sessions_sign_out_auth = None;
         self.account_management_discovery_generation =
             self.account_management_discovery_generation.wrapping_add(1);
         if let Some(task) = self.account_management_discovery_task.take() {
@@ -65,7 +76,7 @@ impl AccountActor {
         &mut self,
         generation: u64,
         info: koushi_state::SessionInfo,
-        url: Option<String>,
+        destination: koushi_sdk::AccountManagementDestination,
     ) {
         if generation != self.account_management_discovery_generation
             || !self.session_promoted
@@ -76,11 +87,214 @@ impl AccountActor {
         if let Some(task) = self.account_management_discovery_task.take() {
             let _ = task.await;
         }
-        self.send_actions(vec![AppAction::ActiveSessionAccountManagementUrlResolved {
-            info,
-            url: url.map(koushi_state::AccountManagementUrl::from_validated),
+        let auth = (destination == koushi_sdk::AccountManagementDestination::Absent)
+            .then(|| {
+                self.session
+                    .as_deref()
+                    .and_then(koushi_sdk::other_sessions_sign_out_auth)
+            })
+            .flatten();
+        self.other_sessions_sign_out_auth = auth;
+        self.send_actions(vec![
+            AppAction::ActiveSessionAccountManagementUrlResolved {
+                info: info.clone(),
+                url: destination
+                    .into_url()
+                    .map(koushi_state::AccountManagementUrl::from_validated),
+            },
+            AppAction::OtherSessionsSignOutAvailabilityResolved { info, auth },
+        ])
+        .await;
+    }
+
+    /// #2304 / #2307: sign out other sessions of an eligible Matrix account
+    /// whose server offers no account-management destination. Targets must
+    /// come from the last settled own-session inventory and never include this
+    /// session. Sessions created without a password (SSO / token) go straight
+    /// to `/delete_devices` and never ask for a password UIA prompt.
+    pub(super) async fn handle_sign_out_other_sessions(
+        &mut self,
+        request_id: RequestId,
+        device_ids: Vec<String>,
+        password: Option<koushi_state::AuthSecret>,
+    ) {
+        let operation = AccountManagementOperation::SignOutOtherSessions;
+        if self.account_management_start_is_blocked() {
+            drop(password);
+            self.reject_account_management_start_while_uia_pending(request_id, operation)
+                .await;
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            self.project_account_management_failure(
+                request_id,
+                operation,
+                AuthFailureKind::Sdk,
+                CoreFailure::SessionRequired,
+            )
+            .await;
+            return;
+        };
+        let Some((auth_capability, device_ids)) =
+            self.validated_sign_out_targets(&session, device_ids)
+        else {
+            self.project_account_management_failure(
+                request_id,
+                operation,
+                AuthFailureKind::Unsupported,
+                CoreFailure::AccountOperationFailed {
+                    kind: AuthFailureKind::Unsupported,
+                },
+            )
+            .await;
+            return;
+        };
+
+        let password = match auth_capability {
+            koushi_state::OtherSessionsSignOutAuth::Password => password,
+            koushi_state::OtherSessionsSignOutAuth::NoPassword => {
+                drop(password);
+                None
+            }
+        };
+
+        let mut result = koushi_sdk::sign_out_devices(&session, &device_ids, None, None).await;
+        // As deactivation: the dialog collects the password up front, so one
+        // password-only challenge is answered with it. Any other flow, or a
+        // second challenge, ends the attempt instead of looping.
+        if let (
+            Err(koushi_sdk::DeviceSignOutError::UiaaChallenge {
+                session: uiaa_session,
+                password_stage,
+            }),
+            Some(password),
+        ) = (&result, password)
+        {
+            if !password_stage {
+                self.project_account_management_failure(
+                    request_id,
+                    operation,
+                    AuthFailureKind::Unsupported,
+                    CoreFailure::AccountOperationFailed {
+                        kind: AuthFailureKind::Unsupported,
+                    },
+                )
+                .await;
+                return;
+            }
+            let auth = koushi_state::IdentityResetAuthRequest::UiaaPassword { password };
+            result = koushi_sdk::sign_out_devices(
+                &session,
+                &device_ids,
+                Some(&auth),
+                uiaa_session.as_deref(),
+            )
+            .await;
+            drop(auth);
+            if matches!(
+                result,
+                Err(koushi_sdk::DeviceSignOutError::UiaaChallenge { .. })
+            ) {
+                self.project_account_management_failure(
+                    request_id,
+                    operation,
+                    AuthFailureKind::Forbidden,
+                    CoreFailure::AccountOperationFailed {
+                        kind: AuthFailureKind::Forbidden,
+                    },
+                )
+                .await;
+                return;
+            }
+        }
+        match result {
+            Ok(()) => {
+                self.finish_other_sessions_sign_out(request_id.sequence)
+                    .await
+            }
+            Err(koushi_sdk::DeviceSignOutError::UiaaChallenge {
+                session: uiaa_session,
+                password_stage,
+            }) => {
+                if auth_capability != koushi_state::OtherSessionsSignOutAuth::Password
+                    || !password_stage
+                {
+                    self.project_account_management_failure(
+                        request_id,
+                        operation,
+                        AuthFailureKind::Unsupported,
+                        CoreFailure::AccountOperationFailed {
+                            kind: AuthFailureKind::Unsupported,
+                        },
+                    )
+                    .await;
+                    return;
+                }
+                let flow_id = request_id.sequence;
+                self.pending_uia_operations.insert(
+                    flow_id,
+                    PendingUiaOperation {
+                        operation,
+                        new_password: None,
+                        erase_data: false,
+                        device_ids,
+                        uiaa_session,
+                    },
+                );
+                self.send_actions(vec![AppAction::AccountManagementUiaRequired {
+                    request_id: request_id.sequence,
+                    flow_id,
+                    operation,
+                }])
+                .await;
+            }
+            Err(error) => {
+                let kind = device_sign_out_failure_kind(&error);
+                self.project_account_management_failure(
+                    request_id,
+                    operation,
+                    kind,
+                    CoreFailure::AccountOperationFailed { kind },
+                )
+                .await;
+            }
+        }
+    }
+
+    /// The session's settled sign-out auth capability and deduplicated
+    /// targets, or `None` when the request must be refused before any server
+    /// call: sign-out unavailable for this session, an empty list, the current
+    /// session, or an ID outside the last inventory.
+    fn validated_sign_out_targets(
+        &self,
+        session: &koushi_sdk::MatrixClientSession,
+        device_ids: Vec<String>,
+    ) -> Option<(koushi_state::OtherSessionsSignOutAuth, Vec<String>)> {
+        let auth_capability = self.other_sessions_sign_out_auth?;
+        if device_ids.is_empty() {
+            return None;
+        }
+        let inventory = self.own_session_check.other_device_ids.as_ref()?;
+        let targets: std::collections::BTreeSet<String> = device_ids.into_iter().collect();
+        let current = session.info.device_id.as_str();
+        if targets
+            .iter()
+            .any(|id| id == current || !inventory.contains(id))
+        {
+            return None;
+        }
+        Some((auth_capability, targets.into_iter().collect()))
+    }
+
+    async fn finish_other_sessions_sign_out(&mut self, flow_id: u64) {
+        self.pending_uia_operations.remove(&flow_id);
+        self.send_actions(vec![AppAction::AccountManagementSucceeded {
+            request_id: flow_id,
+            operation: AccountManagementOperation::SignOutOtherSessions,
         }])
         .await;
+        // The list and alert change only through a fresh server inventory.
+        self.request_own_session_check_now();
     }
 
     pub(super) async fn handle_load_account_management_capabilities(
@@ -111,6 +325,12 @@ impl AccountActor {
         new_password: koushi_state::AuthSecret,
     ) {
         let operation = AccountManagementOperation::ChangePassword;
+        if self.account_management_start_is_blocked() {
+            drop(new_password);
+            self.reject_account_management_start_while_uia_pending(request_id, operation)
+                .await;
+            return;
+        }
         let session = match &self.session {
             Some(session) => session.clone(),
             None => {
@@ -142,6 +362,7 @@ impl AccountActor {
                         operation,
                         new_password: Some(new_password),
                         erase_data: false,
+                        device_ids: Vec::new(),
                         uiaa_session: session,
                     },
                 );
@@ -174,6 +395,12 @@ impl AccountActor {
         password: Option<koushi_state::AuthSecret>,
     ) {
         let operation = AccountManagementOperation::DeactivateAccount;
+        if self.account_management_start_is_blocked() {
+            drop(password);
+            self.reject_account_management_start_while_uia_pending(request_id, operation)
+                .await;
+            return;
+        }
         let session = match &self.session {
             Some(session) => session.clone(),
             None => {
@@ -247,6 +474,7 @@ impl AccountActor {
                         operation,
                         new_password: None,
                         erase_data,
+                        device_ids: Vec::new(),
                         uiaa_session: session,
                     },
                 );
@@ -305,6 +533,11 @@ impl AccountActor {
         };
 
         let result = match operation {
+            AccountManagementOperation::SignOutOtherSessions => {
+                self.submit_other_sessions_sign_out_uia(request_id, flow_id, pending, auth)
+                    .await;
+                return;
+            }
             AccountManagementOperation::ChangePassword => {
                 let Some(new_password) = pending.new_password.as_ref() else {
                     self.project_account_management_failure(
@@ -387,6 +620,78 @@ impl AccountActor {
         }
     }
 
+    async fn submit_other_sessions_sign_out_uia(
+        &mut self,
+        request_id: RequestId,
+        flow_id: u64,
+        mut pending: PendingUiaOperation,
+        auth: koushi_state::IdentityResetAuthRequest,
+    ) {
+        let operation = pending.operation;
+        let flow_request_id = RequestId {
+            connection_id: request_id.connection_id,
+            sequence: flow_id,
+        };
+        let Some(session) = self.session.clone() else {
+            self.project_account_management_failure(
+                flow_request_id,
+                operation,
+                AuthFailureKind::Sdk,
+                CoreFailure::SessionRequired,
+            )
+            .await;
+            return;
+        };
+        // Availability may have been lost (trust demotion, rediscovery)
+        // while the challenge was pending.
+        if self.other_sessions_sign_out_auth
+            != Some(koushi_state::OtherSessionsSignOutAuth::Password)
+        {
+            drop(auth);
+            self.project_account_management_failure(
+                flow_request_id,
+                operation,
+                AuthFailureKind::Unsupported,
+                CoreFailure::AccountOperationFailed {
+                    kind: AuthFailureKind::Unsupported,
+                },
+            )
+            .await;
+            return;
+        }
+        let result = koushi_sdk::sign_out_devices(
+            &session,
+            &pending.device_ids,
+            Some(&auth),
+            pending.uiaa_session.as_deref(),
+        )
+        .await;
+        drop(auth);
+        match result {
+            Ok(()) => self.finish_other_sessions_sign_out(flow_id).await,
+            Err(koushi_sdk::DeviceSignOutError::UiaaChallenge { session, .. }) => {
+                pending.uiaa_session = session;
+                self.pending_uia_operations.insert(flow_id, pending);
+                self.emit_failure(
+                    request_id,
+                    CoreFailure::AccountOperationFailed {
+                        kind: AuthFailureKind::Forbidden,
+                    },
+                );
+            }
+            Err(error) => {
+                let kind = device_sign_out_failure_kind(&error);
+                self.project_account_management_failure(
+                    flow_request_id,
+                    operation,
+                    kind,
+                    CoreFailure::AccountOperationFailed { kind },
+                )
+                .await;
+            }
+        }
+    }
+
     async fn project_account_management_failure(
         &self,
         request_id: RequestId,
@@ -401,6 +706,38 @@ impl AccountActor {
         }])
         .await;
         self.emit_failure(request_id, failure);
+    }
+
+    /// The actor holds at most one pending account-management UIA
+    /// continuation; a second start must not begin another server operation
+    /// (#2480).
+    fn account_management_start_is_blocked(&self) -> bool {
+        !self.pending_uia_operations.is_empty()
+    }
+
+    async fn reject_account_management_start_while_uia_pending(
+        &mut self,
+        request_id: RequestId,
+        operation: AccountManagementOperation,
+    ) {
+        self.project_account_management_failure(
+            request_id,
+            operation,
+            AuthFailureKind::Unsupported,
+            CoreFailure::AccountOperationFailed {
+                kind: AuthFailureKind::Unsupported,
+            },
+        )
+        .await;
+    }
+}
+
+fn device_sign_out_failure_kind(error: &koushi_sdk::DeviceSignOutError) -> AuthFailureKind {
+    match error {
+        koushi_sdk::DeviceSignOutError::UiaaChallenge { .. } => AuthFailureKind::Forbidden,
+        koushi_sdk::DeviceSignOutError::RateLimited => AuthFailureKind::RateLimited,
+        koushi_sdk::DeviceSignOutError::Network => AuthFailureKind::Network,
+        koushi_sdk::DeviceSignOutError::Sdk => AuthFailureKind::Sdk,
     }
 }
 

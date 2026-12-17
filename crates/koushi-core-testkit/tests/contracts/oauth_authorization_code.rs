@@ -476,6 +476,7 @@ async fn submit_oauth_start(
             request_id,
             homeserver: homeserver.to_owned(),
             method: DelegatedAuthMethod::OAuth,
+            device_display_name: None,
         }))
         .await
         .expect("submit OAuth start");

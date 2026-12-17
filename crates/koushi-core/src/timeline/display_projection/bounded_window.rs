@@ -77,13 +77,6 @@ impl DisplayProjectionState {
             canonical
                 .iter()
                 .position(|item| event_id(item) == Some(activity))
-                .or_else(|| {
-                    let row = self
-                        .display_items
-                        .iter()
-                        .find(|item| event_id(item) == Some(activity))?;
-                    canonical.iter().position(|item| item.id == row.id)
-                })
         };
         let first = endpoint(context.viewport.first_visible_event_id.as_deref());
         let last = endpoint(context.viewport.last_visible_event_id.as_deref());
@@ -111,41 +104,6 @@ impl DisplayProjectionState {
             }
             if item_occupies_display_row(item) {
                 indices.insert(index);
-            }
-        }
-        // Existing thread activity must survive an unrelated replacement. These
-        // indices are bounded by the old window, unlike the canonical history.
-        for &index in &retained {
-            if indices.len() == WINDOW_SLOTS {
-                break;
-            }
-            if canonical[index].thread_root.is_some() {
-                indices.insert(index);
-            }
-        }
-        let mut latest_replies = indices
-            .iter()
-            .filter_map(|&index| {
-                canonical[index]
-                    .thread_root
-                    .as_deref()
-                    .map(|root| (root, index))
-            })
-            .collect::<HashMap<_, _>>();
-        for (index, item) in canonical.iter().enumerate().take(last + 1).skip(first) {
-            let Some(root) = item.thread_root.as_deref() else {
-                continue;
-            };
-            if let Some(previous) = latest_replies.get(root).copied()
-                && previous != first
-                && previous != last
-                && previous + 1 != canonical.len()
-            {
-                indices.remove(&previous);
-            }
-            if indices.len() < WINDOW_SLOTS {
-                indices.insert(index);
-                latest_replies.insert(root, index);
             }
         }
         let mut lookbehind = 0;
@@ -189,15 +147,11 @@ impl DisplayProjectionState {
         self.canonical_len = canonical.len();
         let mut slots = Vec::with_capacity(WINDOW_SLOTS);
         let mut rows = 0;
-        let mut roots = HashSet::new();
         for (index, item) in canonical.iter().enumerate().rev() {
             // Keep the real canonical end as a cursor even when it is hidden.
             let terminal = index + 1 == canonical.len();
             let row = item_occupies_display_row(item);
-            let reply = item.thread_root.as_deref().is_some_and(|root| {
-                roots.len() < ROOM_REPLAY_INITIAL_ITEMS_MAX - 1 && roots.insert(root)
-            });
-            if terminal || row || reply {
+            if terminal || row {
                 slots.push(DisplayProjectionSlot {
                     canonical_index: index,
                     item: item.clone(),
@@ -289,51 +243,13 @@ impl DisplayProjectionState {
     }
 
     fn observed_slots(&self, observation: &TimelineViewportObservation) -> Option<(usize, usize)> {
-        let slot_for_row = |row: &TimelineItem| {
-            event_id(row)
-                .and_then(|activity| {
-                    self.slots
-                        .iter()
-                        .position(|slot| event_id(&slot.item) == Some(activity))
-                })
-                .or_else(|| self.slots.iter().position(|slot| slot.item.id == row.id))
-        };
-        let endpoint = |activity: &str, prefer_next: bool| {
-            // Only genuinely projected rows can provide geometry evidence. A
-            // retained standalone root has product identity but no canonical
-            // slot; borrow a neighbor's geometry without changing read evidence.
-            let position = self
-                .display_items
+        let endpoint = |event: &str| {
+            self.slots
                 .iter()
-                .position(|row| !row.is_hidden && event_id(row) == Some(activity))?;
-            if let Some(index) = slot_for_row(&self.display_items[position]) {
-                return Some(index);
-            }
-            let next = || {
-                self.display_items[position + 1..]
-                    .iter()
-                    .filter(|row| !row.is_hidden)
-                    .find_map(slot_for_row)
-            };
-            let previous = || {
-                self.display_items[..position]
-                    .iter()
-                    .rev()
-                    .filter(|row| !row.is_hidden)
-                    .find_map(slot_for_row)
-            };
-            if prefer_next {
-                next()
-                    .or_else(previous)
-                    .or_else(|| (!self.slots.is_empty()).then_some(0))
-            } else {
-                previous()
-                    .or_else(next)
-                    .or_else(|| self.slots.len().checked_sub(1))
-            }
+                .position(|slot| !slot.item.is_hidden && event_id(&slot.item) == Some(event))
         };
-        let first = endpoint(observation.first_visible_event_id.as_deref()?, true)?;
-        let last = endpoint(observation.last_visible_event_id.as_deref()?, false)?;
+        let first = endpoint(observation.first_visible_event_id.as_deref()?)?;
+        let last = endpoint(observation.last_visible_event_id.as_deref()?)?;
         let (first, last) = (first.min(last), first.max(last));
         (last - first < WINDOW_SLOTS).then_some((first, last))
     }
@@ -370,7 +286,6 @@ impl DisplayProjectionState {
         self.canonical_len = canonical.len();
         let mut page = Vec::with_capacity(PAGE_ROWS + 1);
         let mut rows = 0;
-        let mut reply_roots = HashSet::new();
         let range: Box<dyn Iterator<Item = usize>> = if backwards {
             Box::new((0..start).rev())
         } else {
@@ -381,16 +296,6 @@ impl DisplayProjectionState {
         let mut terminal = None;
         for index in range {
             terminal = Some(index);
-            if let Some(root) = canonical[index].thread_root.as_deref()
-                && reply_roots.len() < PAGE_ROWS
-                && reply_roots.insert(root)
-            {
-                page.push(DisplayProjectionSlot {
-                    canonical_index: index,
-                    item: canonical[index].clone(),
-                    gap_before: GapEnds::default(),
-                });
-            }
             if item_occupies_display_row(&canonical[index]) {
                 page.push(DisplayProjectionSlot {
                     canonical_index: index,

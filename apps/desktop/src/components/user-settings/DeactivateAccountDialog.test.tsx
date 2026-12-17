@@ -15,7 +15,8 @@ const session = {
 const idle: AccountManagementState = { kind: "idle" };
 const enabled: AccountManagementCapabilities = {
   change_password: { kind: "enabled" },
-  deactivate_account: { kind: "enabled" }
+  deactivate_account: { kind: "enabled" },
+  sign_out_other_sessions: { kind: "unknown" }
 };
 
 function renderSection(
@@ -112,7 +113,8 @@ describe("account deactivation (#1503)", () => {
   test("the entry point is hidden when the server does not allow deactivation", () => {
     renderSection(vi.fn(), {
       change_password: { kind: "enabled" },
-      deactivate_account: { kind: "disabled" }
+      deactivate_account: { kind: "disabled" },
+      sign_out_other_sessions: { kind: "unknown" }
     });
     expect(screen.queryByTestId("deactivate-account-button")).toBeNull();
   });
@@ -173,5 +175,92 @@ describe("account deactivation (#1503)", () => {
     expect(onDeactivate).toHaveBeenCalledOnce();
     expect(onCancel).not.toHaveBeenCalled();
     expect(screen.getByTestId("deactivate-account-final-confirm")).toBeTruthy();
+  });
+
+  test("another active account-management operation blocks the deactivation steps", () => {
+    render(
+      <DeactivateAccountDialog
+        userId="@member:example.invalid"
+        accountManagement={{
+          kind: "awaitingUia",
+          request_id: 45,
+          flow_id: 10,
+          operation: "changePassword"
+        }}
+        onCancel={vi.fn()}
+        onDeactivate={vi.fn()}
+      />
+    );
+    typePassword("synthetic-password");
+    expect((screen.getByTestId("deactivate-account-continue") as HTMLButtonElement).disabled).toBe(
+      true
+    );
+  });
+
+  test("disables account-management entry points while a UIA challenge is pending", () => {
+    render(
+      <AccountManagementSection
+        accountManagement={{
+          kind: "awaitingUia",
+          request_id: 42,
+          flow_id: 7,
+          operation: "changePassword"
+        }}
+        accountManagementCapabilities={enabled}
+        accountManagementUrl={null}
+        currentSession={session}
+        onLoadAccountManagementCapabilities={vi.fn()}
+        onChangePassword={vi.fn()}
+        onDeactivateAccount={vi.fn()}
+        onManageAccount={vi.fn()}
+        onSubmitAccountManagementUia={vi.fn()}
+      />
+    );
+
+    expect((screen.getByTestId("change-password-button") as HTMLButtonElement).disabled).toBe(
+      true
+    );
+    expect((screen.getByTestId("deactivate-account-button") as HTMLButtonElement).disabled).toBe(
+      true
+    );
+  });
+
+  test("disables the change-password submit while a UIA challenge is pending", () => {
+    const onChangePassword = vi.fn();
+    const props = {
+      accountManagementCapabilities: enabled,
+      accountManagementUrl: null,
+      currentSession: session,
+      onLoadAccountManagementCapabilities: vi.fn(),
+      onChangePassword,
+      onDeactivateAccount: vi.fn(),
+      onManageAccount: vi.fn(),
+      onSubmitAccountManagementUia: vi.fn()
+    };
+    const { rerender } = render(
+      <AccountManagementSection {...props} accountManagement={idle} />
+    );
+    fireEvent.click(screen.getByTestId("change-password-button"));
+    const newPassword = screen.getByTestId("change-password-input") as HTMLInputElement;
+    newPassword.value = "synthetic-new-password";
+    fireEvent.input(newPassword);
+    const confirmPassword = screen.getByTestId("change-password-confirm-input") as HTMLInputElement;
+    confirmPassword.value = "synthetic-new-password";
+    fireEvent.input(confirmPassword);
+    const submit = screen.getByTestId("change-password-submit") as HTMLButtonElement;
+    expect(submit.disabled).toBe(false);
+
+    rerender(
+      <AccountManagementSection
+        {...props}
+        accountManagement={{
+          kind: "awaitingUia",
+          request_id: 43,
+          flow_id: 8,
+          operation: "changePassword"
+        }}
+      />
+    );
+    expect(submit.disabled).toBe(true);
   });
 });

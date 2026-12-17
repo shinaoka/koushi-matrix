@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 use crate::composer_shortcuts::ComposerFormattingOptions;
 
+use super::gif_picker::GifPickerSettings;
 use super::notification_delivery::{
     NotificationDeliverySettings, deserialize_notification_delivery,
 };
@@ -41,18 +42,45 @@ fn default_thread_list_order() -> ThreadListOrder {
     ThreadListOrder::LatestReply
 }
 
-fn default_timeline_thread_root_order() -> TimelineThreadRootOrder {
-    // Product default since #366: threaded conversations surface at their
-    // latest reply. A persisted "rootEvent" value keeps the user's choice.
-    TimelineThreadRootOrder::LatestReply
-}
-
 /// #542: the sidebar's product default is true recent-conversation order.
 /// Attention stays visible through badges, highlighting, and the Activity
 /// surface, but no longer moves a room; `Activity` remains deserializable for
 /// settings an older build persisted.
 fn default_room_list_sort() -> RoomListSort {
     RoomListSort::RecentFirst
+}
+
+pub const MAX_QUICK_REACTIONS: usize = 16;
+pub const MAX_QUICK_REACTION_CHARS: usize = 32;
+
+fn canonicalize_quick_reactions(reactions: Vec<String>) -> Vec<String> {
+    let mut canonical = Vec::with_capacity(reactions.len().min(MAX_QUICK_REACTIONS));
+    for reaction in reactions {
+        let reaction = reaction.trim();
+        if reaction.is_empty()
+            || reaction.chars().count() > MAX_QUICK_REACTION_CHARS
+            || reaction.chars().any(char::is_control)
+        {
+            continue;
+        }
+        if !canonical.iter().any(|existing| existing == reaction) {
+            canonical.push(reaction.to_owned());
+            if canonical.len() == MAX_QUICK_REACTIONS {
+                break;
+            }
+        }
+    }
+    canonical
+}
+
+fn deserialize_optional_quick_reactions<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<Vec<String>>::deserialize(deserializer)
+        .map(|opt| opt.map(canonicalize_quick_reactions))
 }
 
 fn canonicalize_recent_emojis(emojis: Vec<String>) -> Vec<String> {
@@ -140,6 +168,8 @@ pub struct SettingsValues {
     #[serde(default)]
     pub composer: ComposerSettings,
     #[serde(default)]
+    pub quick_reactions: QuickReactionsSettings,
+    #[serde(default)]
     pub notifications: NotificationSettings,
     /// Account-owned device-local notification delivery (#1427). Boxed like the
     /// settings patch, so the block does not dominate the effect enum's largest variant.
@@ -150,7 +180,7 @@ pub struct SettingsValues {
     #[serde(default)]
     pub media: MediaSettings,
     #[serde(default)]
-    pub timeline: TimelineSettings,
+    pub gif_picker: GifPickerSettings,
     #[serde(default = "default_thread_list_order")]
     pub thread_list_order: ThreadListOrder,
     #[serde(default = "default_room_list_sort")]
@@ -161,6 +191,8 @@ pub struct SettingsValues {
     pub sidebar: SidebarSettings,
     #[serde(default)]
     pub window: WindowSettings,
+    #[serde(default)]
+    pub webview: WebViewSettings,
     #[serde(default)]
     pub updates: UpdatesSettings,
     #[serde(default)]
@@ -179,12 +211,15 @@ pub struct AppSettingsValues {
     pub typography: TypographySettings,
     pub keyboard: KeyboardSettings,
     pub composer_math_mode: bool,
+    #[serde(default)]
+    pub quick_reactions: QuickReactionsSettings,
     pub display: AppDisplaySettings,
     pub media: MediaSettings,
-    pub timeline: TimelineSettings,
+    pub gif_picker: GifPickerSettings,
     pub thread_list_order: ThreadListOrder,
     pub search_crawler_speed: super::search_crawler::SearchCrawlerSpeed,
     pub window: WindowSettings,
+    pub webview: WebViewSettings,
     pub updates: UpdatesSettings,
     pub mcp: McpSettings,
     pub agent_accounts: AgentAccounts,
@@ -249,16 +284,18 @@ impl SettingsValues {
             typography: self.typography.clone(),
             keyboard: self.keyboard.clone(),
             composer_math_mode: self.composer.math_mode,
+            quick_reactions: self.quick_reactions.clone(),
             display: AppDisplaySettings {
                 code_block_wrap: self.display.code_block_wrap,
                 hide_redacted: self.display.hide_redacted,
                 show_room_and_member_changes: self.display.show_room_and_member_changes,
             },
             media: self.media.clone(),
-            timeline: self.timeline.clone(),
+            gif_picker: self.gif_picker,
             thread_list_order: self.thread_list_order,
             search_crawler_speed: self.search_crawler.speed,
             window: self.window,
+            webview: self.webview,
             updates: self.updates,
             mcp: self.mcp.clone(),
             agent_accounts: self.agent_accounts.clone(),
@@ -297,13 +334,15 @@ impl SettingsValues {
         self.typography = app.typography.clone();
         self.keyboard = app.keyboard.clone();
         self.composer.math_mode = app.composer_math_mode;
+        self.quick_reactions = app.quick_reactions.canonicalized();
         self.display.code_block_wrap = app.display.code_block_wrap;
         self.display.hide_redacted = app.display.hide_redacted;
         self.media = app.media.clone();
-        self.timeline = app.timeline.clone();
+        self.gif_picker = app.gif_picker;
         self.thread_list_order = app.thread_list_order;
         self.search_crawler.speed = app.search_crawler_speed;
         self.window = app.window;
+        self.webview = app.webview;
         self.updates = app.updates;
         self.mcp = app.mcp.clone();
         self.agent_accounts = app.agent_accounts.clone();
@@ -349,14 +388,17 @@ impl SettingsValues {
             if let Some(media) = patch.media {
                 self.media = media;
             }
-            if let Some(timeline) = patch.timeline {
-                self.timeline = timeline;
+            if let Some(gif_picker) = patch.gif_picker {
+                self.gif_picker = gif_picker;
             }
             if let Some(thread_list_order) = patch.thread_list_order {
                 self.thread_list_order = thread_list_order;
             }
             if let Some(window) = patch.window {
                 self.window = window;
+            }
+            if let Some(webview) = patch.webview {
+                self.webview = webview;
             }
             if let Some(updates) = patch.updates {
                 self.updates = updates;
@@ -375,6 +417,9 @@ impl SettingsValues {
             }
             if let Some(imported) = patch.legacy_frontend_preferences_imported {
                 self.legacy_frontend_preferences_imported = imported;
+            }
+            if let Some(quick_reactions) = patch.quick_reactions {
+                self.quick_reactions = quick_reactions.canonicalized();
             }
         }
         if let Some(composer) = patch.composer {
@@ -456,8 +501,8 @@ impl AppSettingsValues {
         if let Some(value) = &patch.media {
             self.media = value.clone();
         }
-        if let Some(value) = &patch.timeline {
-            self.timeline = value.clone();
+        if let Some(value) = patch.gif_picker {
+            self.gif_picker = value;
         }
         if let Some(value) = patch.thread_list_order {
             self.thread_list_order = value;
@@ -467,6 +512,9 @@ impl AppSettingsValues {
         }
         if let Some(value) = patch.window {
             self.window = value;
+        }
+        if let Some(value) = patch.webview {
+            self.webview = value;
         }
         if let Some(value) = &patch.updates {
             self.updates = *value;
@@ -483,6 +531,9 @@ impl AppSettingsValues {
         }
         if let Some(value) = patch.legacy_frontend_preferences_imported {
             self.legacy_frontend_preferences_imported = value;
+        }
+        if let Some(value) = &patch.quick_reactions {
+            self.quick_reactions = value.canonicalized();
         }
     }
 }
@@ -798,9 +849,13 @@ pub struct TypographySettings {
 }
 
 impl Default for TypographySettings {
+    /// Bundled Inter by default, as Element does: the type scale then has the
+    /// same widths and its four weights on every platform. `System` remains a
+    /// choice; `system-ui` on Linux is whatever face the distribution or user
+    /// installed, often with only regular and bold.
     fn default() -> Self {
         Self {
-            font: FontPreference::System,
+            font: FontPreference::Inter,
             emoji: EmojiPreference::System,
         }
     }
@@ -872,6 +927,41 @@ impl Default for ComposerSettings {
             math_mode: true,
             recent_emojis: Vec::new(),
         }
+    }
+}
+
+/// Device-local quick-reaction bar configuration (#2013), app scope.
+///
+/// `reactions: None` follows the account's frequently used emojis with built-in
+/// common fallbacks. `reactions: Some(list)` uses the user's explicit ordered
+/// list (which may include custom text reactions).
+#[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct QuickReactionsSettings {
+    #[serde(default, deserialize_with = "deserialize_optional_quick_reactions")]
+    pub reactions: Option<Vec<String>>,
+}
+
+impl QuickReactionsSettings {
+    pub fn canonicalized(&self) -> Self {
+        Self {
+            reactions: self
+                .reactions
+                .as_ref()
+                .map(|list| canonicalize_quick_reactions(list.clone())),
+        }
+    }
+}
+
+impl std::fmt::Debug for QuickReactionsSettings {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("QuickReactionsSettings")
+            .field("customized", &self.reactions.is_some())
+            .field(
+                "reaction_count",
+                &self.reactions.as_ref().map_or(0, Vec::len),
+            )
+            .finish()
     }
 }
 
@@ -991,6 +1081,27 @@ impl Default for WindowSettings {
         Self {
             close_to_tray: default_close_to_tray(),
             emoji_picker_size: None,
+        }
+    }
+}
+
+/// Desktop WebView preferences, app scope (#2394, #2466).
+///
+/// `clear_memory_cache_hourly` gates periodic (every 15 minutes) clearing of
+/// WebKit's in-memory website cache (`WKWebsiteDataTypeMemoryCache`) on macOS.
+/// The persisted field name is kept for compatibility with installs that saved
+/// `clear_memory_cache_hourly` under the original hourly schedule (#2394).
+/// Other platforms leave this setting unused and hide its UI control.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WebViewSettings {
+    #[serde(default = "default_true")]
+    pub clear_memory_cache_hourly: bool,
+}
+
+impl Default for WebViewSettings {
+    fn default() -> Self {
+        Self {
+            clear_memory_cache_hourly: true,
         }
     }
 }
@@ -1177,27 +1288,6 @@ impl Default for ImageUploadCompressionPolicy {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct TimelineSettings {
-    #[serde(default = "default_timeline_thread_root_order")]
-    pub thread_root_order: TimelineThreadRootOrder,
-}
-
-impl Default for TimelineSettings {
-    fn default() -> Self {
-        Self {
-            thread_root_order: default_timeline_thread_root_order(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum TimelineThreadRootOrder {
-    RootEvent,
-    LatestReply,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 #[derive(Default)]
@@ -1246,6 +1336,8 @@ pub struct SettingsPatch {
     pub typography: Option<TypographySettings>,
     pub keyboard: Option<KeyboardSettings>,
     pub composer: Option<ComposerSettings>,
+    #[serde(default)]
+    pub quick_reactions: Option<QuickReactionsSettings>,
     pub notifications: Option<NotificationSettings>,
     /// Account-owned device-local delivery (#1427). The patch carries the whole
     /// block, as the notification block does, and Core re-canonicalizes it.
@@ -1257,7 +1349,8 @@ pub struct SettingsPatch {
     pub delivery_bindings_from_core: bool,
     pub display: Option<DisplaySettings>,
     pub media: Option<MediaSettings>,
-    pub timeline: Option<TimelineSettings>,
+    #[serde(default)]
+    pub gif_picker: Option<GifPickerSettings>,
     pub thread_list_order: Option<ThreadListOrder>,
     pub room_list_sort: Option<RoomListSort>,
     pub search_crawler: Option<SearchCrawlerSettings>,
@@ -1267,6 +1360,8 @@ pub struct SettingsPatch {
     pub sidebar_section: Option<SidebarSectionPatch>,
     #[serde(default)]
     pub window: Option<WindowSettings>,
+    #[serde(default)]
+    pub webview: Option<WebViewSettings>,
     #[serde(default)]
     pub updates: Option<UpdatesSettings>,
     #[serde(default)]

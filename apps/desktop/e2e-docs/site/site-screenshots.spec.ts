@@ -15,6 +15,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { catalogs, type MessageId } from "../../src/i18n/messages";
 import type { TimelineItem } from "../../src/domain/coreEvents";
 import type { DesktopSnapshot, NotificationSinkSettings, RoomSummary, SearchResult } from "../../src/domain/types";
+import { pushSnapshot } from "../../e2e/support/stateUpdates";
 import { createReadmeFixture, type ReadmeFixture } from "../readmeFixture";
 import { SITE_LOCALES, SITE_TEXT, type SiteLocale } from "./siteText";
 
@@ -234,12 +235,17 @@ async function openWorkspace(page: Page, locale: SiteLocale, options: SceneOptio
     const event = fixture.initialItems as { kind: "Timeline"; event: { InitialItems: { items: TimelineItem[] } } };
     event.event.InitialItems.items = options.mutateItems(event.event.InitialItems.items, session.user_id);
   }
-  await page.evaluate(async ({ accountTabs, stateUpdate, initialItems }) => {
-    await window.__harness.pushAccountTabs(accountTabs);
-    window.__harness.pushStateUpdate(stateUpdate);
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    await window.__harness.pushCoreEvent(initialItems);
-  }, fixture);
+  await page.evaluate((accountTabs) => window.__harness.pushAccountTabs(accountTabs), fixture.accountTabs);
+  await pushSnapshot(page, fixture.snapshot);
+  await expect
+    .poll(
+      async () => {
+        await page.evaluate((initialItems) => window.__harness.pushCoreEvent(initialItems), fixture.initialItems);
+        return page.locator('[data-event-id="$readme-message-00:example.invalid"]').count();
+      },
+      { timeout: 10_000, intervals: [25, 50, 100, 250] }
+    )
+    .toBe(1);
   await expect(page.locator("html")).toHaveAttribute("lang", locale);
   await expect(
     page.locator("article.message[data-event-id] .message-body").filter({ hasText: SITE_TEXT[locale].fixture.messages[0] })

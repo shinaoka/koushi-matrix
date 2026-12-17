@@ -1,17 +1,25 @@
 /* @vitest-environment jsdom */
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setRendererSelectedAccountTabId } from "../client";
+import { mediaDownloadMimeToken } from "../linkMediaPort";
 import { tauriLinkMediaPort } from "./linkMediaPort";
 
 vi.mock("@tauri-apps/api/core", () => ({
   convertFileSrc: vi.fn((path: string) => `asset://${path}`),
   invoke: vi.fn(async (command: string) =>
-    command === "default_media_save_path" ? "/downloads/default.png" : undefined
+    command === "default_media_save_path"
+      ? "/downloads/default.png"
+      : command === "hold_downloaded_media"
+        ? 42
+        : undefined
   )
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({
@@ -21,9 +29,13 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: vi.fn(async () => undefined)
 }));
 
+const defaultInvoke = vi.mocked(invoke).getMockImplementation();
+
 afterEach(() => {
   setRendererSelectedAccountTabId(null);
   vi.clearAllMocks();
+  // A test that replaces `invoke` for one scenario must not leak it.
+  vi.mocked(invoke).mockImplementation(defaultInvoke!);
 });
 
 const DOWNLOAD_REF = "download/1234567890123456/6543210987654321";
@@ -114,6 +126,41 @@ describe("Tauri link/media port", () => {
       )
     ).toBeNull();
     expect(tauriLinkMediaPort.mediaSourceUrl(DOWNLOAD_REF, "application/pdf")).toBe("");
+  });
+
+  it("maps WAV MIME aliases to the wav protocol token and stays in sync with Rust MIME_TOKENS (#2387)", () => {
+    for (const mimeType of [
+      "audio/wav",
+      "audio/x-wav",
+      "audio/vnd.wave",
+      "audio/wave",
+      "audio/x-pn-wav",
+      "AUDIO/VND.WAVE; codecs=1"
+    ]) {
+      expect(mediaDownloadMimeToken(mimeType), mimeType).toBe("wav");
+    }
+
+    const tsSource = readFileSync(resolve(__dirname, "../linkMediaPort.ts"), "utf8");
+    const tsBlock = tsSource.match(/const MEDIA_DOWNLOAD_MIME_TOKENS[^=]*=\s*\{([\s\S]*?)\};/)?.[1];
+    expect(tsBlock).toBeDefined();
+    const tsTokens = new Set(
+      Array.from(tsBlock!.matchAll(/:\s*"([^"]+)"/g), (match) => match[1])
+    );
+
+    const rustSource = readFileSync(
+      resolve(__dirname, "../../../src-tauri/src/media_download.rs"),
+      "utf8"
+    );
+    const rustBlock = rustSource.match(/const MIME_TOKENS[^=]*=\s*&\[([\s\S]*?)\];/)?.[1];
+    expect(rustBlock).toBeDefined();
+    const rustTokens = Array.from(
+      rustBlock!.matchAll(/\(\s*"([^"]+)"\s*,\s*"[^"]+"\s*\)/g),
+      (match) => match[1]
+    );
+
+    expect(rustTokens.length).toBeGreaterThan(0);
+    expect(new Set(rustTokens).size).toBe(rustTokens.length);
+    expect(Array.from(tsTokens).sort()).toEqual([...rustTokens].sort());
   });
 
   it("mints the Windows localhost thumbnail URI on Windows", () => {
@@ -237,5 +284,60 @@ describe("Tauri link/media port", () => {
     await tauriLinkMediaPort.saveMediaFile(DOWNLOAD_REF, "media.png", null);
 
     expect(invoke).not.toHaveBeenCalledWith("save_downloaded_media", expect.anything());
+    // The hold taken before the dialog is released on cancel too (#2509).
+    expect(invoke).toHaveBeenCalledWith("release_downloaded_media", { leaseId: 42 });
+  });
+
+  it("holds the cached file from before the dialog until the copy is done (#2509)", async () => {
+    const order: string[] = [];
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      order.push(command);
+      if (command === "default_media_save_path") return "/downloads/default.png";
+      if (command === "hold_downloaded_media") return 42;
+      return undefined;
+    });
+    vi.mocked(saveDialog).mockImplementationOnce(async () => {
+      order.push("dialog");
+      return "/downloads/chosen.png";
+    });
+
+    await tauriLinkMediaPort.saveMediaFile(DOWNLOAD_REF, "media.png", null);
+
+    expect(invoke).toHaveBeenCalledWith("hold_downloaded_media", { sourceRef: DOWNLOAD_REF });
+    expect(order).toEqual([
+      "hold_downloaded_media",
+      "default_media_save_path",
+      "dialog",
+      "save_downloaded_media",
+      "release_downloaded_media"
+    ]);
+    expect(invoke).toHaveBeenCalledWith("release_downloaded_media", { leaseId: 42 });
+  });
+
+  it("releases the hold when the save itself fails (#2509)", async () => {
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === "hold_downloaded_media") return 7;
+      if (command === "save_downloaded_media") throw new Error("disk full");
+      return undefined;
+    });
+
+    await expect(
+      tauriLinkMediaPort.saveMediaFile(DOWNLOAD_REF, "media.png", null)
+    ).rejects.toThrow("disk full");
+    expect(invoke).toHaveBeenCalledWith("release_downloaded_media", { leaseId: 7 });
+  });
+
+  it("still saves when no hold could be taken (#2509)", async () => {
+    vi.mocked(invoke).mockImplementation(async (command: string) =>
+      command === "hold_downloaded_media" ? null : undefined
+    );
+
+    await tauriLinkMediaPort.saveMediaFile(DOWNLOAD_REF, "media.png", null);
+
+    expect(invoke).toHaveBeenCalledWith("save_downloaded_media", {
+      sourceRef: DOWNLOAD_REF,
+      destinationPath: "/downloads/chosen.png"
+    });
+    expect(invoke).not.toHaveBeenCalledWith("release_downloaded_media", expect.anything());
   });
 });

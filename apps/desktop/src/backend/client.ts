@@ -18,6 +18,8 @@ import type {
   AccountTabsSnapshot,
   DesktopSnapshot,
   DesktopUpdateState,
+  GifProviderKind,
+  GifQueryKind,
   McpAssistantsState,
   McpExtensionOutcome,
   McpNeed,
@@ -34,10 +36,15 @@ import type {
   PreparedUploadSendResponse,
   DelegatedAuthMethod,
   DirectoryQuery,
+  ImagePackImageInfo,
+  ImagePackImageSource,
+  ImagePackScope,
+  ImagePackUsage,
   MentionSurface,
   NavigationPreferenceUpdate,
   OidcBrowserLaunchResponse,
   PresenceKind,
+  ResolvedCustomEmoji,
   InviteScopeSelection,
   RoomListFilter,
   RoomModerationAction,
@@ -80,6 +87,7 @@ import type {
 } from "../domain/types";
 import type { DiagnosticLogSnapshot } from "../domain/diagnostics";
 import type {
+  ComposerPreview,
   ReceiptSourceRef,
   ReaderWindowRequest,
   ReaderAvatarObservation,
@@ -255,11 +263,17 @@ export class TauriDesktopApi implements DesktopApi {
 
   async startOidcLogin(
     homeserver: string,
-    method: DelegatedAuthMethod
+    method: DelegatedAuthMethod,
+    deviceDisplayName?: string
   ): Promise<OidcBrowserLaunchResponse> {
-    const args = this.accountTabId === undefined
-      ? { homeserver, method }
-      : { homeserver, method, accountTabId: this.accountTabId };
+    const trimmedDeviceDisplayName = deviceDisplayName?.trim() || undefined;
+    const args: Record<string, unknown> = { homeserver, method };
+    if (trimmedDeviceDisplayName !== undefined) {
+      args.deviceDisplayName = trimmedDeviceDisplayName;
+    }
+    if (this.accountTabId !== undefined) {
+      args.accountTabId = this.accountTabId;
+    }
     return this.invokeCommand<OidcBrowserLaunchResponse>("start_oidc_login", args);
   }
 
@@ -416,6 +430,106 @@ export class TauriDesktopApi implements DesktopApi {
     return this.invokeCommand<CommandAdmission>("load_account_notifications");
   }
 
+  async listSavedMessages(): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("list_saved_messages");
+  }
+
+  async saveMessage(roomId: string, eventId: string): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("save_message", { roomId, eventId });
+  }
+
+  async unsaveMessage(roomId: string, eventId: string): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("unsave_message", { roomId, eventId });
+  }
+
+  async listImagePacks(roomId?: string | null): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("list_image_packs", {
+      roomId: roomId ?? null
+    });
+  }
+
+  async loadRoomImagePacks(roomId: string): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("load_room_image_packs", { roomId });
+  }
+
+  async createImagePack(
+    scope: ImagePackScope,
+    displayName: string,
+    attribution: string | null,
+    usage: ImagePackUsage[]
+  ): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("create_image_pack", {
+      scope,
+      displayName,
+      attribution,
+      usage
+    });
+  }
+
+  async deleteImagePack(scope: ImagePackScope): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("delete_image_pack", { scope });
+  }
+
+  async addImagePackImage(
+    scope: ImagePackScope,
+    shortcode: string,
+    body: string | null,
+    usage: ImagePackUsage[],
+    source: ImagePackImageSource
+  ): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("add_image_pack_image", {
+      scope,
+      shortcode,
+      body,
+      usage,
+      source
+    });
+  }
+
+  async removeImagePackImage(
+    scope: ImagePackScope,
+    shortcode: string
+  ): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("remove_image_pack_image", {
+      scope,
+      shortcode
+    });
+  }
+
+  async setImagePackShortcode(
+    scope: ImagePackScope,
+    oldShortcode: string,
+    newShortcode: string
+  ): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("set_image_pack_shortcode", {
+      scope,
+      oldShortcode,
+      newShortcode
+    });
+  }
+
+  async importImagePack(
+    scope: ImagePackScope,
+    json: string,
+    replace: boolean
+  ): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("import_image_pack", {
+      scope,
+      json,
+      replace
+    });
+  }
+
+  async exportImagePack(scope: ImagePackScope): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("export_image_pack", { scope });
+  }
+
+  async downloadImagePackThumbnail(mxcUri: string): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("download_image_pack_thumbnail", {
+      mxcUri
+    });
+  }
+
   async loadContactSecurity(userId: string): Promise<CommandAdmission> {
     return this.invokeCommand<CommandAdmission>("load_contact_security", { userId });
   }
@@ -533,6 +647,50 @@ export class TauriDesktopApi implements DesktopApi {
     });
   }
 
+  /**
+   * #2202: store the user's GIF provider API key in Rust's credential store.
+   * Write-only: the value never appears in snapshots, events, or logs.
+   */
+  async setGifProviderApiKey(
+    provider: GifProviderKind,
+    apiKey: string
+  ): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("set_gif_provider_api_key", {
+      provider,
+      apiKey
+    });
+  }
+
+  async clearGifProviderApiKey(provider: GifProviderKind): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("clear_gif_provider_api_key", {
+      provider
+    });
+  }
+
+  async queryGifPicker(
+    kind: GifQueryKind,
+    query: string,
+    offset: number,
+    limit: number
+  ): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("query_gif_picker", {
+      kind,
+      query,
+      offset,
+      limit
+    });
+  }
+
+  async fetchRemoteGifMedia(url: string): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("fetch_remote_gif_media", {
+      url
+    });
+  }
+
+  async resetGifPickerSearch(): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("reset_gif_picker_search");
+  }
+
   async loadAccountManagementCapabilities(): Promise<CommandAdmission> {
     return this.invokeCommand<CommandAdmission>("load_account_management_capabilities");
   }
@@ -543,6 +701,13 @@ export class TauriDesktopApi implements DesktopApi {
 
   async deactivateAccount(eraseData: boolean, password: string): Promise<CommandAdmission> {
     return this.invokeCommand<CommandAdmission>("deactivate_account", { eraseData, password });
+  }
+
+  async signOutOtherSessions(deviceIds: string[], password?: string): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("sign_out_other_sessions", {
+      deviceIds,
+      password: password ?? null
+    });
   }
 
   async currentSessionAccessToken(expectedSession: { homeserver: string; user_id: string; device_id: string }): Promise<import("./desktopApi").SessionAccessTokenReply> {
@@ -707,6 +872,42 @@ export class TauriDesktopApi implements DesktopApi {
     });
   }
 
+  async renderComposerPreview(
+    document: ComposerDocument,
+    roomId?: string | null
+  ): Promise<ComposerPreview> {
+    return this.invokeCommand<ComposerPreview>("render_composer_preview", {
+      document,
+      roomId: roomId ?? null
+    });
+  }
+
+  async resolveComposerShortcodes(
+    text: string,
+    roomId?: string | null
+  ): Promise<ResolvedCustomEmoji[]> {
+    return this.invokeCommand<ResolvedCustomEmoji[]>("resolve_composer_shortcodes", {
+      text,
+      roomId: roomId ?? null
+    });
+  }
+
+  async sendSticker(
+    roomId: string,
+    body: string,
+    url: string,
+    info?: ImagePackImageInfo | null,
+    threadRootEventId?: string | null
+  ): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("send_sticker", {
+      roomId,
+      threadRootEventId: threadRootEventId ?? null,
+      body,
+      url,
+      info: info ?? null
+    });
+  }
+
   async selectSpace(spaceId: string | null, input?: import("./desktopApi").NavigationInput): Promise<CommandAdmission> {
     return this.invokeCommand<CommandAdmission>("select_space", { spaceId, ...(input ? { input } : {}) });
   }
@@ -781,7 +982,7 @@ export class TauriDesktopApi implements DesktopApi {
     leaseId: string,
     rendererGeneration: string,
     target: ComposerTarget,
-    body: string,
+    document: ComposerDocument,
     sendAtMs: number,
     draftRevision: ComposerDraftRevision
   ): Promise<ComposerDraftAcceptanceResponse> {
@@ -792,7 +993,7 @@ export class TauriDesktopApi implements DesktopApi {
       leaseId,
       rendererGeneration,
       target,
-      body,
+      document,
       sendAtMs,
       draftRevision
     });
@@ -894,10 +1095,10 @@ export class TauriDesktopApi implements DesktopApi {
 
   async rescheduleScheduledSend(
     scheduledId: string,
-    body: string,
+    document: ComposerDocument,
     sendAtMs: number
   ): Promise<CommandAdmission> {
-    return this.invokeCommand<CommandAdmission>("reschedule_scheduled_send", { scheduledId, body, sendAtMs });
+    return this.invokeCommand<CommandAdmission>("reschedule_scheduled_send", { scheduledId, document, sendAtMs });
   }
 
   async retrySend(roomId: string, transactionId: string): Promise<CommandAdmission> {
@@ -927,6 +1128,41 @@ export class TauriDesktopApi implements DesktopApi {
       eventId,
       reactionKey,
       reactionEventId
+    });
+  }
+
+  async startPoll(
+    roomId: string,
+    question: string,
+    options: string[],
+    kind: import("../domain/coreEvents").PollKind,
+    maxSelections = 1
+  ): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("start_poll", {
+      roomId,
+      question,
+      options,
+      kind,
+      maxSelections
+    });
+  }
+
+  async castPollVote(
+    roomId: string,
+    pollEventId: string,
+    optionId: string
+  ): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("cast_poll_vote", {
+      roomId,
+      pollEventId,
+      optionId
+    });
+  }
+
+  async endPoll(roomId: string, pollEventId: string): Promise<CommandAdmission> {
+    return this.invokeCommand<CommandAdmission>("end_poll", {
+      roomId,
+      pollEventId
     });
   }
 

@@ -896,6 +896,37 @@ function readyPreviewState(mimeType: string): unknown {
   };
 }
 
+type SeenVideoPlayer = { src: string | null; label: string | null; controls: boolean };
+
+/**
+ * #2350: a playable source for the inline player, so the media stack does not
+ * report the format as unsupported. 0.1 s of 8 kHz mono 8-bit unsigned PCM.
+ */
+function silentWavBytes(): number[] {
+  const sampleCount = 800;
+  const bytes = new Uint8Array(44 + sampleCount);
+  const view = new DataView(bytes.buffer);
+  const ascii = (offset: number, text: string) => {
+    for (let index = 0; index < text.length; index += 1) {
+      bytes[offset + index] = text.charCodeAt(index);
+    }
+  };
+  ascii(0, "RIFF");
+  view.setUint32(4, 36 + sampleCount, true);
+  ascii(8, "WAVEfmt ");
+  view.setUint32(16, 16, true); // fmt chunk size
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, 8000, true); // sample rate
+  view.setUint32(28, 8000, true); // byte rate
+  view.setUint16(32, 1, true); // block align
+  view.setUint16(34, 8, true); // bits per sample
+  ascii(36, "data");
+  view.setUint32(40, sampleCount, true);
+  bytes.fill(128, 44); // unsigned 8-bit silence
+  return Array.from(bytes);
+}
+
 test("a small text attachment previews its first lines without writing to Downloads", async ({
   page
 }) => {
@@ -1042,16 +1073,41 @@ test("a downloaded PDF shows page 1, opens in the viewer and pages without savin
     });
   await expect.poll(paintedPixels).toBeGreaterThan(0);
 
+  // It opens fitted to the body's width: the page neither overflows nor leaves
+  // the dialog's width unused.
+  const body = dialog.locator(".media-pdf-viewer-body");
+  const fitted = () =>
+    body.evaluate((element: HTMLElement) => {
+      const canvasElement = element.querySelector("canvas");
+      const style = getComputedStyle(element);
+      const room =
+        element.clientWidth - parseFloat(style.paddingInlineStart) - parseFloat(style.paddingInlineEnd);
+      return {
+        overflows: element.scrollWidth > element.clientWidth,
+        gap: room - (canvasElement?.getBoundingClientRect().width ?? 0)
+      };
+    });
+  await expect.poll(async () => (await fitted()).gap).toBeLessThan(2);
+  expect((await fitted()).overflows).toBe(false);
+  await expect(dialog.getByRole("button", { name: t("timeline.pdfViewerFitWidth") })).toHaveAttribute(
+    "aria-pressed",
+    "true"
+  );
+
   await dialog.getByRole("button", { name: t("timeline.pdfViewerNext") }).click();
   await expect(dialog.getByText(t("timeline.pdfViewerPage", { page: 2, count: 3 }))).toBeVisible();
-  await dialog.getByRole("button", { name: t("timeline.pdfViewerZoomIn") }).click();
-  await expect(dialog).toContainText("125%");
+  const zoomLevel = dialog.locator(".media-pdf-viewer-zoom");
+  const fittedLevel = await zoomLevel.textContent();
+  // The fixture's 200pt page fits above the largest step, so zoom steps down.
+  await dialog.getByRole("button", { name: t("timeline.pdfViewerZoomOut") }).click();
+  await expect(zoomLevel).not.toHaveText(fittedLevel ?? "");
+  await expect(zoomLevel).toHaveText(/^(50|75|100|125|150|200|300)%$/);
   await expect.poll(paintedPixels).toBeGreaterThan(0);
 
   // Zooming several steps at once must not strand a stale page or an error.
-  const zoomIn = dialog.getByRole("button", { name: t("timeline.pdfViewerZoomIn") });
-  await zoomIn.click();
-  await zoomIn.click();
+  const zoomOut = dialog.getByRole("button", { name: t("timeline.pdfViewerZoomOut") });
+  await zoomOut.click();
+  await zoomOut.click();
   await dialog.getByRole("button", { name: t("timeline.pdfViewerNext") }).click();
   await expect(dialog.getByText(t("timeline.pdfViewerPage", { page: 3, count: 3 }))).toBeVisible();
   await expect.poll(paintedPixels).toBeGreaterThan(0);
@@ -1119,26 +1175,40 @@ test("a PDF above the byte cap is neither fetched nor previewed", async ({ page 
 test("a downloaded audio attachment plays inline from the media cache", async ({ page }) => {
   await gotoReadyShell(page);
   const eventId = "$media-audio:example.invalid";
+  // #2350: the element must be able to decode these bytes, otherwise the
+  // media stack's error legitimately replaces the player with the format note.
+  const bytes = silentWavBytes();
+  await page.evaluate((wav) => {
+    window.__harness.setCommandResponse("read_downloaded_media_bytes", () => wav);
+  }, bytes);
   await seedTimelineItems(page, [
-    makeAttachmentItem(eventId, { filename: "voice.mp3", mimetype: "audio/mpeg", size: 64000 })
+    makeAttachmentItem(eventId, { filename: "voice.wav", mimetype: "audio/wav", size: bytes.length })
   ]);
   const mediaCard = page.locator(`[data-event-id="${eventId}"]`).locator(".message-media");
   await expect(mediaCard).toBeVisible();
   await expect(mediaCard.locator("audio")).toHaveCount(0);
 
-  await pushMediaDownloadState(page, eventId, readyPreviewState("audio/mpeg"));
+  await pushMediaDownloadState(page, eventId, readyPreviewState("audio/wav"));
 
   const player = mediaCard.locator("audio");
   await expect(player).toBeVisible();
   await expect(player).toHaveAttribute("controls", "");
-  await expect(player).toHaveAttribute(
-    "src",
-    `koushi-media://localhost/download/mp3/1234567890123456/6543210987654321`
-  );
+  // #2315: the player plays a `blob:` URL built from IPC bytes, not the custom scheme.
+  await expect(player).toHaveAttribute("src", /^blob:/);
+  expect(
+    await page.evaluate(() => window.__harness.invocationsOf("read_downloaded_media_bytes").length)
+  ).toBe(1);
   await expect(player).toHaveAttribute(
     "aria-label",
-    t("timeline.mediaAudioPlayer", { filename: "voice.mp3" })
+    t("timeline.mediaAudioPlayer", { filename: "voice.wav" })
   );
+  // #2350: a supported source keeps the player and shows no format note;
+  // readyState > 0 (HAVE_METADATA) under preload="metadata" proves the media
+  // stack accepted the container and metadata without erroring.
+  await expect
+    .poll(() => player.evaluate((element) => (element as HTMLMediaElement).readyState))
+    .toBeGreaterThan(0);
+  await expect(mediaCard).not.toContainText(t("timeline.mediaPlayerUnsupportedFormat"));
   // An audio attachment never fetches itself, and nothing was saved.
   expect(await page.evaluate(() => window.__harness.invocationsOf("download_media").length)).toBe(0);
   expect(
@@ -1149,36 +1219,80 @@ test("a downloaded audio attachment plays inline from the media cache", async ({
   ).toBe(0);
   // The tile is still the save control.
   await expect(
-    mediaCard.getByRole("button", { name: t("timeline.downloadMedia", { filename: "voice.mp3" }) })
+    mediaCard.getByRole("button", { name: t("timeline.downloadMedia", { filename: "voice.wav" }) })
   ).toBeVisible();
 });
 
-test("a downloaded video attachment plays inline from the media cache", async ({ page }) => {
+test("a downloaded video attachment the decoder cannot play says so and keeps the save action (#2350)", async ({
+  page
+}) => {
   await gotoReadyShell(page);
   const eventId = "$media-video:example.invalid";
+  await page.evaluate(() => {
+    window.__harness.setCommandResponse("read_downloaded_media_bytes", () => [0, 1, 2, 3]);
+  });
   await seedTimelineItems(page, [
     makeAttachmentItem(eventId, { filename: "clip.mp4", mimetype: "video/mp4", size: 900000 })
   ]);
+  const mediaCard = page.locator(`[data-event-id="${eventId}"]`).locator(".message-media");
+  await expect(mediaCard.locator("video")).toHaveCount(0);
+  // #2315: the player mounts from the IPC bytes over a `blob:` URL. These four
+  // bytes decode to nothing, so #2350 then replaces it; record the element as
+  // it appears, before the media stack reports the error.
+  await page.evaluate(() => {
+    const seen: SeenVideoPlayer = { src: null, label: null, controls: false };
+    (window as Window & { __seenVideoPlayer?: SeenVideoPlayer }).__seenVideoPlayer = seen;
+    const observer = new MutationObserver(() => {
+      const video = document.querySelector<HTMLVideoElement>(".message-media video");
+      if (video === null) {
+        return;
+      }
+      seen.src = video.getAttribute("src");
+      seen.label = video.getAttribute("aria-label");
+      seen.controls = video.hasAttribute("controls");
+      observer.disconnect();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
   await pushMediaDownloadState(page, eventId, readyPreviewState("video/mp4"));
 
+  await expect(mediaCard).toContainText(t("timeline.mediaPlayerUnsupportedFormat"));
+  await expect(mediaCard.locator("video, audio")).toHaveCount(0);
+  const seen = await page.evaluate(
+    () => (window as Window & { __seenVideoPlayer?: SeenVideoPlayer }).__seenVideoPlayer ?? null
+  );
+  expect(seen).not.toBeNull();
+  expect(seen?.src).toMatch(/^blob:/);
+  expect(seen?.controls).toBe(true);
+  expect(seen?.label).toBe(t("timeline.mediaVideoPlayer", { filename: "clip.mp4" }));
+  expect(
+    await page.evaluate(() => window.__harness.invocationsOf("read_downloaded_media_bytes").length)
+  ).toBe(1);
+  expect(await saveCallCount(page)).toBe(0);
+  // The card's save action stays available next to the note.
+  await expect(
+    mediaCard.getByRole("button", { name: t("timeline.downloadMedia", { filename: "clip.mp4" }) })
+  ).toBeVisible();
+});
+
+test("a media file above the player cap shows the too-large note and no player (#2315)", async ({ page }) => {
+  await gotoReadyShell(page);
+  const eventId = "$media-video-too-large:example.invalid";
+  await page.evaluate(() => {
+    window.__harness.setCommandResponse("read_downloaded_media_bytes", () => {
+      throw "media-player:too-large";
+    });
+  });
+  await seedTimelineItems(page, [
+    makeAttachmentItem(eventId, { filename: "big.mp4", mimetype: "video/mp4", size: 900000 })
+  ]);
+  await pushMediaDownloadState(page, eventId, readyPreviewState("video/mp4"));
   const mediaCard = page.locator(`[data-event-id="${eventId}"]`).locator(".message-media");
-  const player = mediaCard.locator("video");
-  await expect(player).toBeVisible();
-  await expect(player).toHaveAttribute("controls", "");
-  await expect(player).toHaveAttribute(
-    "src",
-    `koushi-media://localhost/download/mp4/1234567890123456/6543210987654321`
-  );
-  await expect(player).toHaveAttribute(
-    "aria-label",
-    t("timeline.mediaVideoPlayer", { filename: "clip.mp4" })
-  );
-  expect(
-    await page.evaluate(() => window.__harness.invocationsOf("save_downloaded_media").length)
-  ).toBe(0);
-  expect(
-    await page.evaluate(() => window.__harness.invocationsOf("default_media_save_path").length)
-  ).toBe(0);
+  await expect(mediaCard).toContainText(t("timeline.mediaPlayerTooLarge"));
+  await expect(mediaCard.locator("video")).toHaveCount(0);
+  await expect(
+    mediaCard.getByRole("button", { name: t("timeline.downloadMedia", { filename: "big.mp4" }) })
+  ).toBeVisible();
 });
 
 // #2097: what Core's `read_downloaded_media_markdown` answers for the fixture
@@ -1369,4 +1483,514 @@ test("a .txt attachment keeps the plain-text preview (#2097)", async ({ page }) 
   expect(
     await page.evaluate(() => window.__harness.invocationsOf("read_downloaded_media_markdown").length)
   ).toBe(0);
+});
+
+const QUOTABLE_MARKDOWN_DOCUMENT_DTO = {
+  html:
+    '<h1 id="md-h0">Release plan</h1>' +
+    "<p>Intro with <strong>bold</strong> and <code>code</code>.</p>" +
+    '<h2 id="md-h1">Details</h2>' +
+    "<table><thead><tr><th>Step</th><th>Owner</th></tr></thead>" +
+    "<tbody><tr><td>Build</td><td>Ana</td></tr></tbody></table>" +
+    '<pre><code class="language-rust">fn main() {}\n</code></pre>',
+  plain_text: "Release plan\nIntro with bold and code.\nDetails\nStep Owner\nBuild Ana\nfn main() {}",
+  code_blocks: [{ language: "rust", body: "fn main() {}\n" }],
+  blocks: [
+    { index: 0, heading_path: [], quote_text: "Release plan" },
+    { index: 1, heading_path: ["Release plan"], quote_text: "Intro with bold and code." },
+    { index: 2, heading_path: ["Release plan"], quote_text: "Details" },
+    { index: 3, heading_path: ["Release plan", "Details"], quote_text: "Step" },
+    { index: 4, heading_path: ["Release plan", "Details"], quote_text: "Owner" },
+    { index: 5, heading_path: ["Release plan", "Details"], quote_text: "Build" },
+    { index: 6, heading_path: ["Release plan", "Details"], quote_text: "Ana" },
+    { index: 7, heading_path: ["Release plan", "Details"], quote_text: "fn main() {}" }
+  ]
+};
+
+test("selecting one block in a .md document offers Reply and prefills the file thread composer (#2097)", async ({
+  page
+}) => {
+  const eventId = "$md-quote-reply:example.invalid";
+  const card = await openMarkdownCard(page, eventId, QUOTABLE_MARKDOWN_DOCUMENT_DTO, {
+    filename: "plan.md",
+    mimetype: "text/markdown",
+    size: 2048
+  });
+
+  await page.evaluate((rootEventId) => {
+    window.__harness.setCommandResponse("open_thread", () => {
+      const snapshot = window.__harness.currentSnapshot();
+      const next = {
+        ...snapshot,
+        state: {
+          ...snapshot.state,
+          ui: {
+            ...snapshot.state.ui,
+            thread: {
+              kind: "open",
+              room_id: "!harness-room:example.invalid",
+              root_event_id: rootEventId,
+              intent: "newThreadDraft",
+              is_subscribed: true,
+              staged_uploads: [],
+              composer: {
+                ...snapshot.state.ui.timeline.composer,
+                mode: "Plain",
+                draft: "",
+                document: { version: 2, inlines: [] }
+              }
+            }
+          }
+        }
+      };
+      window.__harness.setSnapshot(next);
+      return next;
+    });
+    window.__harness.setCommandResponse("set_thread_composer_reply_target", (args) => {
+      const snapshot = window.__harness.currentSnapshot();
+      const targetId = (args as { eventId?: string } | undefined)?.eventId ?? rootEventId;
+      const thread = snapshot.state.ui.thread;
+      const next = {
+        ...snapshot,
+        state: {
+          ...snapshot.state,
+          ui: {
+            ...snapshot.state.ui,
+            thread:
+              thread.kind === "open"
+                ? {
+                    ...thread,
+                    composer: {
+                      ...thread.composer,
+                      mode: { Reply: { in_reply_to_event_id: targetId } }
+                    }
+                  }
+                : thread
+          }
+        }
+      };
+      window.__harness.setSnapshot(next);
+      return next;
+    });
+  }, eventId);
+
+  await card.locator(".message-media-doc-preview").click();
+  const doc = page.getByTestId("markdown-document");
+  await expect(doc).toBeVisible();
+
+  // Selecting nothing shows no Reply affordance.
+  await expect(
+    doc.getByRole("button", { name: t("timeline.mediaDocumentReplyBlock") })
+  ).toHaveCount(0);
+
+  // Select inside one table cell under Details.
+  await page.evaluate(() => {
+    const cell = document.querySelector('[data-testid="markdown-document"] td');
+    const selection = window.getSelection();
+    if (!cell?.firstChild || !selection) throw new Error("missing cell");
+    const range = document.createRange();
+    range.setStart(cell.firstChild, 0);
+    range.setEnd(cell.firstChild, cell.textContent?.length ?? 0);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+
+  const replyButton = doc.getByRole("button", { name: t("timeline.mediaDocumentReplyBlock") });
+  await expect(replyButton).toBeVisible();
+  await replyButton.click();
+
+  await expect
+    .poll(() => page.evaluate(() => window.__harness.invocationsOf("open_thread").at(-1)?.args))
+    .toMatchObject({
+      roomId: "!harness-room:example.invalid",
+      rootEventId: eventId,
+      intent: "newThreadDraft"
+    });
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.__harness.invocationsOf("set_thread_composer_reply_target").at(-1)?.args
+      )
+    )
+    .toMatchObject({
+      roomId: "!harness-room:example.invalid",
+      rootEventId: eventId,
+      eventId
+    });
+
+  const panel = page.getByRole("complementary", { name: t("panel.context") });
+  const threadComposer = panel.getByRole("textbox", { name: t("timeline.threadComposer") });
+  await expect(threadComposer).toContainText("> plan.md — Release plan › Details");
+  await expect(threadComposer).toContainText("> Build");
+});
+
+test("falls back to a plain room reply when opening a thread for a .md document fails (#2097)", async ({
+  page
+}) => {
+  const eventId = "$md-quote-fallback:example.invalid";
+  const card = await openMarkdownCard(page, eventId, QUOTABLE_MARKDOWN_DOCUMENT_DTO, {
+    filename: "plan.md",
+    mimetype: "text/markdown",
+    size: 2048
+  });
+
+  await page.evaluate(() => {
+    window.__harness.setCommandResponse("open_thread", () => {
+      throw new Error("threads unsupported");
+    });
+  });
+
+  await card.locator(".message-media-doc-preview").click();
+  const doc = page.getByTestId("markdown-document");
+  await expect(doc).toBeVisible();
+
+  await page.evaluate(() => {
+    const paragraph = document.querySelector('[data-testid="markdown-document"] p');
+    const selection = window.getSelection();
+    if (!paragraph?.firstChild || !selection) throw new Error("missing paragraph");
+    const range = document.createRange();
+    range.setStart(paragraph.firstChild, 0);
+    range.setEnd(paragraph.firstChild, 5);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+
+  await doc.getByRole("button", { name: t("timeline.mediaDocumentReplyBlock") }).click();
+
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.__harness.invocationsOf("set_composer_reply_target").at(-1)?.args
+      )
+    )
+    .toMatchObject({
+      roomId: "!harness-room:example.invalid",
+      eventId
+    });
+
+  const roomComposer = page.getByRole("textbox", { name: t("composer.messageComposer") });
+  await expect(roomComposer).toContainText("> plan.md — Release plan");
+  await expect(roomComposer).toContainText("> Intro with bold and code.");
+});
+
+test("falls back once to a plain room reply when open_thread settles in the failed thread state (#2097)", async ({
+  page
+}) => {
+  const eventId = "$md-quote-failed-state:example.invalid";
+  const card = await openMarkdownCard(page, eventId, QUOTABLE_MARKDOWN_DOCUMENT_DTO, {
+    filename: "plan.md",
+    mimetype: "text/markdown",
+    size: 2048
+  });
+
+  await page.evaluate((rootEventId) => {
+    window.__harness.setCommandResponse("open_thread", () => {
+      const snapshot = window.__harness.currentSnapshot();
+      const next = {
+        ...snapshot,
+        state: {
+          ...snapshot.state,
+          ui: {
+            ...snapshot.state.ui,
+            thread: {
+              kind: "failed",
+              room_id: "!harness-room:example.invalid",
+              root_event_id: rootEventId,
+              intent: "newThreadDraft",
+              error_kind: "sdk"
+            }
+          }
+        }
+      };
+      window.__harness.setSnapshot(next);
+      return next;
+    });
+  }, eventId);
+
+  await card.locator(".message-media-doc-preview").click();
+  const doc = page.getByTestId("markdown-document");
+  await expect(doc).toBeVisible();
+
+  await page.evaluate(() => {
+    const paragraph = document.querySelector('[data-testid="markdown-document"] p');
+    const selection = window.getSelection();
+    if (!paragraph?.firstChild || !selection) throw new Error("missing paragraph");
+    const range = document.createRange();
+    range.setStart(paragraph.firstChild, 0);
+    range.setEnd(paragraph.firstChild, 5);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+
+  await doc.getByRole("button", { name: t("timeline.mediaDocumentReplyBlock") }).click();
+
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.__harness.invocationsOf("set_composer_reply_target").at(-1)?.args
+      )
+    )
+    .toMatchObject({
+      roomId: "!harness-room:example.invalid",
+      eventId
+    });
+
+  const roomComposer = page.getByRole("textbox", { name: t("composer.messageComposer") });
+  await expect(roomComposer).toContainText("> plan.md — Release plan");
+  await expect(roomComposer).toContainText("> Intro with bold and code.");
+  const composerText = await roomComposer.innerText();
+  expect(composerText.match(/> plan\.md — Release plan/g)).toHaveLength(1);
+});
+
+const MARKDOWN_DOCUMENT_DIFF_DTO = {
+  added_lines: 2,
+  removed_lines: 1,
+  hunks: [
+    {
+      old_start: 1,
+      old_count: 3,
+      new_start: 1,
+      new_count: 4,
+      lines: [
+        { kind: "context", old_line: 1, new_line: 1, text: "# Release plan" },
+        { kind: "removed", old_line: 2, new_line: null, text: "Old **status**" },
+        { kind: "added", old_line: null, new_line: 2, text: "New **status**" },
+        { kind: "added", old_line: null, new_line: 3, text: "<script>window.__diffXss = true</script>" },
+        { kind: "context", old_line: 3, new_line: 4, text: "End" }
+      ]
+    }
+  ]
+};
+
+test("versioned .md attachment shows version label and opens plain-text diff with ± counts (#2097)", async ({
+  page
+}) => {
+  await gotoReadyShell(page);
+  const v1EventId = "$md-diff-v1:example.invalid";
+  const v2EventId = "$md-diff-v2:example.invalid";
+  const v1Ref = "download/1234567890123456/1111111111111111";
+  const v2Ref = "download/1234567890123456/2222222222222222";
+
+  await page.evaluate(
+    ({ docDto, diffDto }) => {
+      window.__harness.setCommandResponse("read_downloaded_media_markdown", docDto);
+      window.__harness.setCommandResponse("read_downloaded_media_markdown_diff", diffDto);
+    },
+    { docDto: MARKDOWN_DOCUMENT_DTO, diffDto: MARKDOWN_DOCUMENT_DIFF_DTO }
+  );
+
+  const v1Item = makeAttachmentItem(v1EventId, {
+    filename: "plan.md",
+    mimetype: "text/markdown",
+    size: 512
+  });
+  (v1Item.media as Record<string, unknown>).document_version = {
+    version: 1,
+    previous_event_id: null
+  };
+  const v2Item = makeAttachmentItem(v2EventId, {
+    filename: "plan.md",
+    mimetype: "text/markdown",
+    size: 640
+  });
+  v2Item.thread_root = v1EventId;
+  (v2Item.media as Record<string, unknown>).document_version = {
+    version: 2,
+    previous_event_id: v1EventId
+  };
+
+  await seedTimelineItems(page, [v1Item, v2Item]);
+  await pushMediaDownloadState(page, v1EventId, {
+    kind: "ready",
+    source_ref: v1Ref,
+    width: null,
+    height: null,
+    mime_type: "text/markdown"
+  });
+  await pushMediaDownloadState(page, v2EventId, {
+    kind: "ready",
+    source_ref: v2Ref,
+    width: null,
+    height: null,
+    mime_type: "text/markdown"
+  });
+
+  const v1Card = page.locator(`[data-event-id="${v1EventId}"] .message-media`);
+  const v2Card = page.locator(`[data-event-id="${v2EventId}"] .message-media`);
+  await expect(v1Card.locator(".message-media-version-badge")).toHaveText("v1");
+  await expect(v1Card.getByRole("button", { name: /Diff with/ })).toHaveCount(0);
+  await expect(v2Card.locator(".message-media-version-badge")).toHaveText("v2");
+
+  const diffButton = v2Card.getByRole("button", { name: "Diff with v1" });
+  await expect(diffButton).toBeVisible();
+  await diffButton.click();
+
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.__harness.invocationsOf("read_downloaded_media_markdown_diff").at(-1)?.args
+      )
+    )
+    .toMatchObject({
+      previousSourceRef: v1Ref,
+      currentSourceRef: v2Ref
+    });
+
+  const diffPanel = page.getByTestId("markdown-document-diff");
+  await expect(diffPanel).toBeVisible();
+  await expect(diffPanel).toContainText("+2");
+  await expect(diffPanel).toContainText("-1");
+  await expect(diffPanel).toContainText("Old **status**");
+  await expect(diffPanel).toContainText("New **status**");
+  await expect(diffPanel).toContainText("<script>window.__diffXss = true</script>");
+  // Diff lines must be plain text: no HTML injection and no Markdown re-render.
+  await expect(diffPanel.locator("script")).toHaveCount(0);
+  await expect(diffPanel.locator("strong")).toHaveCount(0);
+  expect(
+    await page.evaluate(() => (window as unknown as { __diffXss?: boolean }).__diffXss)
+  ).toBeUndefined();
+});
+
+// ---------------------------------------------------------------------------
+// #2357: undecodable images fall back to the placeholder card, and the startup
+// AVIF probe gates image/avif inline rendering when the webview lacks a decoder.
+// ---------------------------------------------------------------------------
+
+const VALID_1X1_AVIF_DATA_URL =
+  "data:image/avif;base64,AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAEcbWV0YQAAAAAAAABIaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAGNhdmlmIC0gaHR0cHM6Ly9naXRodWIuY29tL2xpbmstdS9jYXZpZgAAAAAeaWxvYwAAAAAEQAABAAEAAAAAAUQAAQAAABcAAAAqaWluZgEAAAAAAAABAAAAGmluZmUCAAAAAAEAAGF2MDFJbWFnZQAAAAAOcGl0bQAAAAAAAQAAAHJpcHJwAAAAUmlwY28AAAAQcGFzcAAAAAEAAAABAAAAFGlzcGUAAAAAAAAAAQAAAAEAAAAQcGl4aQAAAAADCAgIAAAAFmF2MUOBAAwACggYAAYICGgIIAAAABhpcG1hAAAAAAAAAAEAAQUBAoMDhAAAAB9tZGF0CggYAAYICGgIIBoFHiAAAEQiBACwDoA=";
+
+test("undecodable image falls back to the placeholder card with Save (#2357)", async ({
+  page
+}) => {
+  await gotoReadyShell(page);
+  const eventId = "$media-broken-img:example.invalid";
+  await seedTimelineItems(page, [makeImageItem(eventId)]);
+
+  // Malformed bytes trigger a real browser <img> error event.
+  await pushMediaDownloadState(page, eventId, {
+    kind: "ready",
+    source_ref: "data:image/jpeg;base64,AAAA",
+    width: 800,
+    height: 600,
+    mime_type: "image/jpeg"
+  });
+
+  const article = page.locator(`[data-event-id="${eventId}"]`);
+  const placeholder = article.locator(".message-media-image-placeholder");
+  await expect(placeholder).toBeVisible();
+  await expect(article.locator("img")).toHaveCount(0);
+  await expect(placeholder).toContainText("photo.jpg");
+  await expect(placeholder).toContainText("image/jpeg");
+  await expect(placeholder).toContainText("100 KB");
+  await expect(
+    placeholder.getByRole("button", { name: t("timeline.downloadMedia", { filename: "photo.jpg" }) })
+  ).toBeVisible();
+});
+
+test("startup AVIF probe renders AVIF inline when supported and falls back when AVIF decoding is unavailable (#2357)", async ({
+  page,
+  context,
+  browserName
+}) => {
+  await gotoReadyShell(page);
+  // Chromium always decodes AVIF; WebKit builds may or may not ship libavif, so
+  // check the engine's real createImageBitmap capability before asserting inline
+  // rendering on non-Chromium engines.
+  const nativeAvifSupported =
+    browserName === "chromium"
+      ? true
+      : await page.evaluate(async (dataUrl) => {
+          try {
+            const response = await fetch(dataUrl);
+            const blob = await response.blob();
+            const bitmap = await createImageBitmap(blob);
+            const ok = bitmap.width > 0 && bitmap.height > 0;
+            bitmap.close?.();
+            return ok;
+          } catch {
+            return false;
+          }
+        }, VALID_1X1_AVIF_DATA_URL);
+
+  const okEventId = "$media-avif-ok:example.invalid";
+  const okItem = makeImageItem(okEventId);
+  okItem.media = {
+    ...(okItem.media as Record<string, unknown>),
+    filename: "pic-labelled-avif.avif",
+    mimetype: "image/avif",
+    size: 12 * 1024,
+    width: 320,
+    height: 200
+  };
+  await seedTimelineItems(page, [okItem]);
+  await pushMediaDownloadState(page, okEventId, {
+    kind: "ready",
+    source_ref: VALID_1X1_AVIF_DATA_URL,
+    width: 320,
+    height: 200,
+    mime_type: "image/avif"
+  });
+
+  const okArticle = page.locator(`[data-event-id="${okEventId}"]`);
+  if (nativeAvifSupported) {
+    const okImg = okArticle.locator("img.message-media-image");
+    await expect(okImg).toBeVisible();
+    await expect
+      .poll(() => okImg.evaluate((el) => (el as HTMLImageElement).naturalWidth))
+      .toBe(1);
+  } else {
+    await expect(okArticle.locator(".message-media-image-placeholder")).toBeVisible();
+    await expect(okArticle.locator("img")).toHaveCount(0);
+  }
+
+  // Second page with createImageBitmap rejecting AVIF (simulating WebKitGTK without libavif).
+  const noAvifPage = await context.newPage();
+  await noAvifPage.addInitScript(() => {
+    const original = globalThis.createImageBitmap;
+    globalThis.createImageBitmap = ((source: ImageBitmapSource, ...rest: unknown[]) => {
+      if (source instanceof Blob && source.type === "image/avif") {
+        return Promise.reject(new DOMException("AVIF unsupported", "InvalidStateError"));
+      }
+      return (original as (...args: unknown[]) => Promise<ImageBitmap>)(source, ...rest);
+    }) as typeof createImageBitmap;
+  });
+  try {
+    await gotoReadyShell(noAvifPage);
+    const blockedEventId = "$media-avif-blocked:example.invalid";
+    const blockedItem = makeImageItem(blockedEventId);
+    blockedItem.media = {
+      ...(blockedItem.media as Record<string, unknown>),
+      filename: "pic-labelled-avif.avif",
+      mimetype: "image/avif",
+      size: 12 * 1024,
+      width: 320,
+      height: 200
+    };
+    await seedTimelineItems(noAvifPage, [blockedItem]);
+    await pushMediaDownloadState(noAvifPage, blockedEventId, {
+      kind: "ready",
+      source_ref: "download/1234567890123456/6543210987654321",
+      width: 320,
+      height: 200,
+      mime_type: "image/avif"
+    });
+
+    const blockedArticle = noAvifPage.locator(`[data-event-id="${blockedEventId}"]`);
+    const placeholder = blockedArticle.locator(".message-media-image-placeholder");
+    await expect(placeholder).toBeVisible();
+    await expect(blockedArticle.locator("img")).toHaveCount(0);
+    await expect(placeholder).toContainText("pic-labelled-avif.avif");
+    await expect(placeholder).toContainText("image/avif");
+    await expect(placeholder).toContainText("12 KB");
+    await expect(
+      placeholder.getByRole("button", {
+        name: t("timeline.downloadMedia", { filename: "pic-labelled-avif.avif" })
+      })
+    ).toBeVisible();
+  } finally {
+    await noAvifPage.close();
+  }
 });

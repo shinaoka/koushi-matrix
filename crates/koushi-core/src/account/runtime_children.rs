@@ -206,6 +206,10 @@ impl AccountActor {
         self.stop_contact_security_observer().await;
         self.retire_own_session_check();
         self.stop_session_change_observer().await;
+        self.abort_server_scheduled_send_checks().await;
+        // #2524: retired delayed-event handles fence the session that retired
+        // them; a replacement session or projection must start without them.
+        self.retired_scheduled_send_delays.clear();
         self.record_lifecycle_probe("shutdown_stop_timeline_actor");
         self.stop_timeline_actor().await;
         self.stop_read_persistence_worker().await;
@@ -227,6 +231,7 @@ impl AccountActor {
         self.cancel_identity_reset_handle().await;
         self.invalidate_account_hydration();
         self.abort_avatar_fetch_tasks();
+        self.abort_image_pack_thumbnail_tasks();
         self.pending_uia_operations.clear();
         self.pending_notification_email = None;
         self.provisional_persistable = None;
@@ -594,6 +599,7 @@ impl AccountActor {
         self.stop_contact_security_observer().await;
         self.record_lifecycle_probe("stop_session_change_observer");
         self.stop_session_change_observer().await;
+        self.retire_own_session_check();
         self.stop_active_session_account_management_discovery()
             .await;
         self.record_lifecycle_probe("stop_timeline_manager");
@@ -619,6 +625,7 @@ impl AccountActor {
         self.invalidate_account_hydration();
         self.record_lifecycle_probe("abort_attention_media_tasks");
         self.abort_avatar_fetch_tasks();
+        self.abort_image_pack_thumbnail_tasks();
     }
 }
 

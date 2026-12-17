@@ -9,8 +9,11 @@ import { fileURLToPath } from "node:url";
 
 import { failureStage, resultLine, skipLine } from "./headless-qa-lane.mjs";
 import {
+  AGGREGATE_TIMEOUT_MS,
   NIGHTLY_SCENARIOS,
+  SCENARIO_TIMEOUT_MS,
   coreRequiredScenarios,
+  headlessStageTimeoutMs,
   laneCoverageViolations,
   registeredScenarios,
   scenarioCoverage,
@@ -24,6 +27,20 @@ const registryPath = join(
   "crates/koushi-qa/src/bin/headless_core_qa/registry.rs"
 );
 const runnerPath = join(repoRoot, "scripts/desktop-headless-local-qa.mjs");
+
+test("Core stages (including reply) get four minutes without extending cheap stages", () => {
+  assert.equal(headlessStageTimeoutMs("core"), 240000);
+  assert.equal(headlessStageTimeoutMs("sdk"), 90000);
+  assert.equal(headlessStageTimeoutMs("startup"), 90000);
+});
+
+test("explicit timeout strings override every stage, even below the defaults", () => {
+  for (const override of ["1000", "90000", "240000", "600000"]) {
+    for (const stage of ["startup", "sdk", "core"]) {
+      assert.equal(headlessStageTimeoutMs(stage, override), Number(override));
+    }
+  }
+});
 
 const registryFixture = `
 impl QaScenario {
@@ -132,15 +149,21 @@ test("the repository registry is fully covered", () => {
 // `docs/agents/qa-lanes.md` together.
 const SDK_SKIPPED_AT_D811E7E0E = [
   "timeline_stress",
+  "thread_room_read",
   "history_key_recovery_window",
   "scroll_back_cached_history",
   "notification_delivery",
   "avatar_demand",
   "account_notifications",
-  "user_verification"
+  "user_verification",
+  "saved_messages",
+  "image_packs",
+  "polls",
+  "gif_picker"
 ];
 const CORE_REQUIRED_AT_D811E7E0E = [
   "timeline_stress",
+  "thread_room_read",
   "redact_edit_convergence",
   "search_crawler_catchup",
   "read_state_convergence",
@@ -154,7 +177,11 @@ const CORE_REQUIRED_AT_D811E7E0E = [
   "cached_read_before_first_sync",
   "avatar_demand",
   "account_notifications",
-  "user_verification"
+  "user_verification",
+  "saved_messages",
+  "image_packs",
+  "polls",
+  "gif_picker"
 ];
 
 const sorted = (names) => [...names].sort();
@@ -346,4 +373,35 @@ test("outer timeout failure line keeps a scenario stage", () => {
     failureStage("Headless core QA failed: timeout timeline_stress: progress=none\n"),
     "timeout timeline_stress"
   );
+});
+
+// #2274: a non-zero exit writes a validated coordinate after the same stage
+// clause, so the lane gets the child's stage instead of `unknown`.
+test("failed-scenario coordinate keeps the child's stage", () => {
+  assert.equal(
+    failureStage(
+      "Headless core QA failed: history recovery crash replay: " +
+        "scenario=history_key_recovery_window " +
+        "expected=history_recovery_policy_race_guard=ok " +
+        "observed=history_recovery_crash_replay=ok\n"
+    ),
+    "history recovery crash replay"
+  );
+});
+
+test("nightly aggregate workflow prebuilds QA binaries before its AGGREGATE_TIMEOUT_MS stage", () => {
+  assert.ok(AGGREGATE_TIMEOUT_MS > SCENARIO_TIMEOUT_MS);
+  const workflow = readFileSync(join(repoRoot, ".github/workflows/nightly-qa.yml"), "utf8");
+  const aggregateStart = workflow.indexOf("\n  aggregate:\n");
+  const focusedStart = workflow.indexOf("\n  focused:\n");
+  assert.ok(aggregateStart >= 0 && focusedStart > aggregateStart);
+  const aggregateJob = workflow.slice(aggregateStart, focusedStart);
+  const buildStep = aggregateJob.indexOf("Build aggregate QA binaries");
+  const runStep = aggregateJob.indexOf("Aggregate headless lane (Core, every scenario)");
+  assert.ok(buildStep >= 0 && runStep > buildStep, "prebuild step must precede aggregate QA run");
+  assert.match(
+    aggregateJob,
+    new RegExp(`--scenario=all[\\s\\S]*?--timeout-ms=${AGGREGATE_TIMEOUT_MS}\\b`)
+  );
+  assert.doesNotMatch(aggregateJob, /--timeout-ms=600000\b/);
 });

@@ -51,6 +51,7 @@ async fn edit_uses_command_formatting_options_in_the_sdk_local_echo() {
                 document: ComposerDocument::from_plain_text("Energy $E=mc^2$"),
             },
             formatting_options: ComposerFormattingOptions { math_mode: false },
+            catalog_locale: koushi_state::CatalogLocale::En,
         })
         .await
         .unwrap();

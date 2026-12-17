@@ -1,7 +1,7 @@
 /**
  * Render adapter for Rust-owned timeline display items.
  *
- * Rust owns thread placement, suppression, row identity and display timestamps.
+ * Rust owns timeline ordering, row identity and display timestamps.
  * This module only maps those fields to the renderer and adds presentation-only
  * date dividers and gap placeholders.
  */
@@ -24,8 +24,6 @@ export type TimelineDisplayRow = {
   kind:
     | "event"
     | "threadRoot"
-    | "threadRootPending"
-    | "threadRootFailed"
     | "dateDivider"
     | "timelineGap";
 };
@@ -127,19 +125,7 @@ export function projectNoticeGroups(
 }
 
 export function projectTimelineDisplayRows(items: readonly TimelineItem[]): TimelineDisplayRow[] {
-  const rows = items.map((item) => displayRowFromItem(item));
-  const latestReplyPlacement = rows.some(
-    (row) =>
-      (row.kind === "threadRoot" ||
-        row.kind === "threadRootPending" ||
-        row.kind === "threadRootFailed") &&
-      row.content_event_id !== null &&
-      row.activity_event_id !== null &&
-      row.content_event_id !== row.activity_event_id
-  );
-  return latestReplyPlacement && rows.some((row) => row.kind === "dateDivider")
-    ? rebuildDateDividers(rows.filter((row) => row.kind !== "dateDivider"))
-    : rows;
+  return items.map(displayRowFromItem);
 }
 
 function displayRowFromItem(item: TimelineItem): TimelineDisplayRow {
@@ -175,89 +161,13 @@ function displayRowFromItem(item: TimelineItem): TimelineDisplayRow {
   return {
     row_id: metadata?.row_id ?? timelineItemDomId(item.id),
     item,
-    kind:
-      kind === "threadRootPending"
-        ? "threadRootPending"
-        : kind === "threadRootFailed"
-          ? "threadRootFailed"
-          : kind === "threadRoot"
-            ? "threadRoot"
-            : "event",
+    kind,
     content_event_id: metadata?.content_event_id ?? eventId,
     activity_event_id: metadata?.activity_event_id ?? eventId,
     gap_id: null,
     content_timestamp_ms: item.timestamp_ms,
     display_timestamp_ms: metadata?.display_timestamp_ms ?? item.timestamp_ms
   };
-}
-
-function rebuildDateDividers(rows: readonly TimelineDisplayRow[]): TimelineDisplayRow[] {
-  const rebuilt: TimelineDisplayRow[] = [];
-  let previousDateKey: string | null = null;
-  let dividerOrdinal = 0;
-
-  for (const row of rows) {
-    const timestampMs = finiteTimestamp(row.display_timestamp_ms);
-    if (isDateDividerSource(row) && timestampMs !== null) {
-      const dateKey = localDateKey(timestampMs);
-      if (dateKey !== previousDateKey) {
-        rebuilt.push(dateDividerRow(timestampMs, dividerOrdinal));
-        dividerOrdinal += 1;
-        previousDateKey = dateKey;
-      }
-    }
-    rebuilt.push(row);
-  }
-  return rebuilt;
-}
-
-function isDateDividerSource(row: TimelineDisplayRow): boolean {
-  return (
-    !row.item.is_hidden &&
-    ("Event" in row.item.id ||
-      "Transaction" in row.item.id ||
-      // A root-less thread placeholder is a Synthetic row positioned at its
-      // latest reply, and Rust gives it that reply's display timestamp. It
-      // must start its reply's day (#1620) instead of staying under the
-      // previous day until the next real event supplies a separator.
-      row.kind === "threadRoot" ||
-      row.kind === "threadRootPending" ||
-      row.kind === "threadRootFailed")
-  );
-}
-
-function dateDividerRow(timestampMs: number, ordinal: number): TimelineDisplayRow {
-  const item: TimelineItem = {
-    id: { Synthetic: { synthetic_id: `date-divider-${timestampMs}` } },
-    sender: null,
-    body: null,
-    timestamp_ms: timestampMs,
-    in_reply_to_event_id: null,
-    thread_root: null,
-    thread_summary: null,
-    reactions: [],
-    can_react: false,
-    is_redacted: false,
-    is_hidden: false,
-    can_redact: false,
-    is_edited: false,
-    can_edit: false
-  };
-  return {
-    row_id: `date-divider:${localDateKey(timestampMs)}:${ordinal}`,
-    item,
-    kind: "dateDivider",
-    content_event_id: null,
-    activity_event_id: null,
-    gap_id: null,
-    content_timestamp_ms: null,
-    display_timestamp_ms: timestampMs
-  };
-}
-
-function localDateKey(timestampMs: number): string {
-  const date = new Date(timestampMs);
-  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
 }
 
 function isDateDivider(item: TimelineItem): boolean {
@@ -281,10 +191,4 @@ function timelineGapIdForPlaceholder(item: TimelineItem): TimelineGapId | null {
 
 function eventIdFor(item: TimelineItem): string | null {
   return "Event" in item.id ? item.id.Event.event_id : null;
-}
-
-export function finiteTimestamp(timestampMs: number | null): number | null {
-  return typeof timestampMs === "number" && Number.isFinite(timestampMs)
-    ? timestampMs
-    : null;
 }

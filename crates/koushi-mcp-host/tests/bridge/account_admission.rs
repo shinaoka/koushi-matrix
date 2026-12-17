@@ -213,6 +213,28 @@ impl Harness {
             .count()
     }
 
+    /// Waits until the broker has seen the authorized call, so a test can
+    /// revoke or lock the account while the handler is waiting, not before
+    /// authorization.
+    async fn wait_for_authorization(&self) {
+        let mut state = self.broker.subscribe();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if state
+                    .borrow()
+                    .assistants
+                    .iter()
+                    .any(|assistant| assistant.last_used_ms.is_some())
+                {
+                    return;
+                }
+                state.changed().await.expect("broker state must stay open");
+            }
+        })
+        .await
+        .expect("the call must authorize before the test changes access");
+    }
+
     fn file(&self, name: &str) -> String {
         let path = self.dir.path().join(name);
         std::fs::write(&path, b"synthetic notes").expect("write fixture");
@@ -331,6 +353,96 @@ async fn a_ready_account_is_served() {
     harness.stop().await;
 }
 
+/// #2485: malformed room filters reach the host as unsupported instead of
+/// being dropped into an all-rooms search.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn malformed_search_room_ids_are_refused_before_the_search() {
+    for room_ids in [
+        json!([123]),
+        json!(["!room:example.invalid", 123]),
+        json!("!room:example.invalid"),
+        json!(null),
+    ] {
+        let mut harness = Harness::start(
+            Some(granted("read")),
+            ConsentMode::FailClosed,
+            Session::Ready,
+        )
+        .await;
+        let reply = harness
+            .call(
+                "search_messages",
+                json!({"account_id": ACCOUNT, "query": "hello", "room_ids": room_ids}),
+            )
+            .await;
+        assert!(reply.contains("unsupported"), "{room_ids}: {reply}");
+        assert!(reply.contains("\"isError\":true"), "{room_ids}: {reply}");
+        harness.stop().await;
+    }
+}
+
+/// #2486: reading permission revoked while `wait_for_events` waits must be
+/// observed before events are returned.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revoking_read_during_wait_for_events_refuses_the_result() {
+    let mut harness = Harness::start(
+        Some(granted("read")),
+        ConsentMode::FailClosed,
+        Session::Ready,
+    )
+    .await;
+    let id = harness
+        .request(
+            "wait_for_events",
+            json!({"account_id": ACCOUNT, "timeout_s": 2}),
+        )
+        .await;
+    harness.wait_for_authorization().await;
+    harness
+        .broker
+        .set_permission("pi", ACCOUNT, Need::Read, false)
+        .await
+        .expect("revoke read");
+    let reply = harness.line().await;
+    assert!(reply.contains(&format!("\"id\":{id}")), "{reply}");
+    assert!(reply.contains("consent_required"), "{reply}");
+    assert!(reply.contains("\"isError\":true"), "{reply}");
+    harness.stop().await;
+}
+
+/// #2486: an account locked while `wait_for_events` waits is not allowed to
+/// return a quiet or non-empty result either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn locking_the_account_during_wait_for_events_refuses_the_result() {
+    let mut harness = Harness::start(
+        Some(granted("read")),
+        ConsentMode::FailClosed,
+        Session::Ready,
+    )
+    .await;
+    let id = harness
+        .request(
+            "wait_for_events",
+            json!({"account_id": ACCOUNT, "timeout_s": 2}),
+        )
+        .await;
+    harness.wait_for_authorization().await;
+    support::apply_actions(
+        &harness.core,
+        vec![AppAction::SessionAuthenticationInvalidated { soft_logout: false }],
+    )
+    .await;
+    support::wait_for_session(&harness.core, |session| {
+        matches!(session, SessionState::Locked(_))
+    })
+    .await;
+    let reply = harness.line().await;
+    assert!(reply.contains(&format!("\"id\":{id}")), "{reply}");
+    assert!(reply.contains("account_unavailable"), "{reply}");
+    assert!(reply.contains("\"isError\":true"), "{reply}");
+    harness.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_account_locked_while_its_approval_waited_is_refused() {
     let mut harness = Harness::start(None, ConsentMode::Interactive, Session::Ready).await;
@@ -406,5 +518,72 @@ async fn a_ready_account_is_listed_as_ready() {
     let reply = harness.call("list_accounts", json!({})).await;
     assert!(reply.contains(ACCOUNT), "{reply}");
     assert!(reply.contains("\"status\":\"ready\""), "{reply}");
+    assert!(!reply.contains("\"device_id\""), "{reply}");
+    assert!(!reply.contains("\"device_display_name\""), "{reply}");
+    harness.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn list_accounts_reports_device_id_and_display_name_when_granted() {
+    let grant = json!({
+        "account_id": ACCOUNT,
+        "read": true,
+        "send": false,
+        "attachments": false,
+        "message_actions": false,
+        "draft": false,
+    });
+    let mut harness = Harness::start(Some(grant), ConsentMode::FailClosed, Session::Ready).await;
+    support::apply_actions(
+        &harness.core,
+        vec![
+            AppAction::CurrentSessionStatusRefreshRequested {
+                request_id: 1,
+                trigger: koushi_state::SessionStatusRefreshTrigger::Manual,
+                now_ms: 100,
+            },
+            AppAction::CurrentSessionStatusRefreshed {
+                request_id: 1,
+                details: koushi_state::CurrentSessionStatusDetails::new(
+                    Some("swarm:host-a:bot".to_owned()),
+                    "SYNTHETIC".to_owned(),
+                    koushi_state::SessionAuthenticationMethod::Password,
+                    koushi_state::CurrentSessionSyncState::Running,
+                    koushi_state::CurrentDeviceTrustState::Verified,
+                    true,
+                    koushi_state::OwnIdentityVerification::Verified,
+                    koushi_state::CurrentSessionBackupState::Ready,
+                    100,
+                ),
+            },
+        ],
+    )
+    .await;
+    let mut connection = harness.core.attach();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if connection
+                .snapshot()
+                .current_session_status
+                .device_display_name()
+                == Some("swarm:host-a:bot")
+            {
+                return;
+            }
+            connection
+                .recv_event()
+                .await
+                .expect("core event stream must remain open");
+        }
+    })
+    .await
+    .expect("current session status device display name must settle");
+
+    let reply = harness.call("list_accounts", json!({})).await;
+    assert!(reply.contains("\"device_id\":\"SYNTHETIC\""), "{reply}");
+    assert!(
+        reply.contains("\"device_display_name\":\"swarm:host-a:bot\""),
+        "{reply}"
+    );
     harness.stop().await;
 }

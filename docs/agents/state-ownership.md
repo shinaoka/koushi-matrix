@@ -97,6 +97,13 @@ regression publishes (#1061). Regenerate it with
 `UPDATE_ACTIVITY_RENDERER_GOLDEN=1 cargo test -p koushi-core --lib activity_renderer_states`,
 then follow the same inspect-and-rerun procedure.
 
+A `ComposerPreview` shape change (the `render_composer_preview` command's
+answer, #2341) also affects `apps/desktop/src/domain/composerPreview.generated.json`,
+which `composerPreviewWire.test.ts` compares with literals of the TypeScript
+mirror. Regenerate it with
+`UPDATE_COMPOSER_PREVIEW_GOLDEN=1 cargo test -p koushi-desktop --lib composer_preview_wire_format_matches_checked_in_contract_artifact`,
+then follow the same inspect-and-rerun procedure.
+
 Likewise, rerun the frontend snapshot golden test without `UPDATE_GOLDEN` after
 regeneration. Neither update switch substitutes for checking the intended shape.
 
@@ -234,10 +241,6 @@ carry tokens and counts only. The full prohibited list is in
   must wait for DOM state such as `.message`, `data-event-id`, or
   `button[aria-label="Message actions"]`; `timeline_items=0` in the QA title can
   be normal because that token comes from the snapshot DTO.
-- `send_text` must route through the SDK UI `Timeline::send` path, not a direct
-  `room.send_queue().send` call. The latter can settle `SendCompleted` while
-  starving the event-driven `TimelineView` of local-echo diffs in the Linux
-  WebView lane.
 - Core must not depend on that SDK local-echo diff for first visibility. The
   session-scoped send coordinator owns one bounded pending display projection
   from accepted client transaction through SDK/event identity convergence. The
@@ -288,12 +291,14 @@ carry tokens and counts only. The full prohibited list is in
 ## Local viewed and server-confirmed read state
 
 `TimelineActor` owns the verified local viewed boundary for Room and Thread
-windows. It accepts only an at-bottom viewport observation of the final eligible
-visible row. In Room timelines, a row's latest-reply activity identity is resolved
-back to displayed content; the boundary is the latest eligible displayed main
-conversation event, never a hidden thread reply. Hidden replies after that event
+windows. A Thread window accepts only an at-bottom viewport observation of the final
+eligible visible row. In Room timelines each displayed event has its own identity; the
+boundary is the latest eligible displayed main conversation event, accepted once it is in
+a viewport of a window that reaches the live end. Thread replies after that event
 must not stall the main conversation's read progress. Thread timelines retain
-per-thread reading. Every accepted target has exact actor-generation
+per-thread reading. In a Room, a separate settled-visibility observation can
+advance the receipt for the exact latest visible reply in its own thread.
+Every accepted target has exact actor-generation
 and position-index evidence, and is not obscured by a visible gap. It emits the
 local boundary immediately; it never calls receipt or read-marker IPC.
 
@@ -347,6 +352,12 @@ npm --prefix apps/desktop run test -- --run src/components/TimelineView.live-sta
   Thread/Focused navigation, cache eviction, and projection replay release actor
   resources but never remove room residency. Successful leave removes that room;
   logout, account switch/reset, or account deletion drops the session owner.
+- A committed switch lets the timeline manager retire the outgoing Room's
+  presentation actor and release its history once its accepted work settles.
+  Ready travels after earlier actor read reports, carries lightweight read
+  identities for re-entry, and is fenced by the latest committed foreground and
+  exact actor generation. The manager awaits teardown in one owned cleanup slot.
+  See the [cold Room history release](../architecture/state-machine.md#cold-room-history-release) contract.
 - Room-list and leave intents are serialized through the manager mailbox.
   Visible-range intents are fenced by the current sync generation; successful
   leave uses a manager-instance typed handle installed before room operations
@@ -537,8 +548,8 @@ npm --prefix apps/desktop run test -- --run src/components/TimelineView.live-sta
   thread contribution to a room badge rests on the named SDK event-cache filters,
   not on a badge. Rust State mirrors only
   explicit Core lifecycle actions. The Room actor's `DisplayProjectionState`
-  applies root-event/latest-reply order, standalone-reply suppression, stable row
-  identity and display-relative diffs. `TimelineItem` display metadata is a
+  retains canonical order and event identity for each visible root and reply
+  and emits display-relative diffs. `TimelineItem` display metadata is a
   hand-maintained Rust/Tauri/TypeScript wire contract and must update every mirror
   listed in [Snapshot and wire-contract mirrors](#snapshot-and-wire-contract-mirrors).
   `timelineStore` applies the projected items/diffs and prunes only an entire
@@ -592,7 +603,10 @@ npm --prefix apps/desktop run test -- --run src/components/TimelineView.live-sta
 - Read-receipt readers carry both `display_name` (the Rust-projected visible
   label, despite the legacy field name) and `original_display_label` for
   alias-free hover/profile context. React must not recover original names by
-  looking up profiles or stripping a local alias.
+  looking up profiles or stripping a local alias. A reader with no alias or
+  display name is named by their account name rather than "Unknown user"
+  (#2347); a label equal to the account name is treated as that fallback, not as
+  an observed name, so a display name seen later still wins.
 - Timeline live-signal commands route through `TimelineCommand` and the
   subscribed `TimelineActor`: `SendReadReceipt`, `SetFullyRead`, and `SetTyping`.
   Account presence routes through `AccountCommand::SetPresence`. Keep SDK handles
@@ -612,6 +626,11 @@ npm --prefix apps/desktop run test -- --run src/components/TimelineView.live-sta
   event reference, and dispatch `mark_activity_read`; it must not sort,
   synthesize unread membership, clear rows locally, or derive account-wide
   Activity from `TimelineView` DOM state.
+- Activity sender labels resolve through the #2367 sender-label policy
+  (`resolve_sender_label`), which ends in the account name, so a sender with no
+  display name is named by their account name (never an empty label, which React
+  renders as "Unknown sender") and their row avatar initial comes from that name
+  rather than the room label (#2347).
 - Activity rows are observed by room `TimelineActor`s as `ActivityRowsObserved`
   and materialized by the `AppActor`'s Activity projection cache. The projection
   fills room labels, unread flags, highlight flags, low-priority exclusion, and
@@ -1017,6 +1036,15 @@ npm --prefix apps/desktop run test -- --run src/components/TimelineView.live-sta
   placeholder. Do not repair missing labels in React by
   joining sender ids to `local_aliases`, and do not re-derive the account-name
   fallback there.
+- Every other people-facing label producer uses that same fallback in the same
+  order (#2347): the room-aware timeline resolver
+  (`resolve_timeline_user_display_label_in_room`) for read-receipt readers,
+  pinned messages, and Files senders, the #2367 `resolve_sender_label` policy
+  for Activity rows, and the shared
+  `resolve_people_label` input for Space members and observed profiles
+  (`ProfileResolutionSource::AccountName`). Only a label without a usable
+  account name keeps the unknown-user placeholder. Do not copy the localpart
+  parse into a new surface; pass the user id to one of those two resolvers.
 - Existing timeline rows are relabeled through the keyless Rust
   `TimelineEvent::DisplayLabelsUpdated` patch stream after profile/alias changes.
   Frontend stores may match raw identity fields and apply the supplied labels
@@ -1070,7 +1098,10 @@ npm --prefix apps/desktop run test -- --run src/components/TimelineView.live-sta
   adding only the English catalog makes runtime `t(...)` calls fail before the
   typecheck catches the missing key.
 - Mention candidates come from Rust-owned `AppState.mention_candidates`,
-  projected from SDK room member profiles during room-list observation. React may
+  projected from SDK room member profiles during room-list observation. A
+  candidate's `display_label` and `original_display_label` end in the account
+  name when the member has no alias or display name, so accepting the suggestion
+  never inserts or sends "@Unknown user" (#2347). React may
   insert a selected candidate only as an atomic `ComposerDocument` mention node;
   it must not keep parallel pills/mention metadata.
 
@@ -1334,6 +1365,15 @@ normal QA-title mode and cannot change product title semantics.
   composer-send shortcut preferences a React or localStorage source of truth.
   Recent emoji is a Rust-canonical distinct MRU capped at 24; the picker owns only
   open/search/category/focus presentation.
+- Quick reactions (#2013) are Rust-owned app-scoped `SettingsValues.quick_reactions`
+  (persisted in `settings/settings.json` via `AppSettingsValues`, capped at 16
+  canonical tokens of up to 32 characters and redacted in `Debug`). Rust projects
+  the effective list into `domain.quick_reactions_profile`: when uncustomized
+  (`reactions: None`), it takes the account's `composer.recent_emojis` padded
+  with built-in common reactions; when customized, it returns the user's exact
+  ordered list. React renders `quick_reactions_profile` directly in
+  `QuickReactionBar` and `QuickReactionsSection` and dispatches typed
+  `update_settings` patches with `scope: "app"`.
 - Home subsection/DM memory and per-Space local name/icon presentation are
   account-private encrypted `NavigationState`, not general settings. AppActor
   loads the current navigation store before accepting mutation/import, Core
@@ -1418,8 +1458,9 @@ normal QA-title mode and cannot change product title semantics.
   or mirror registry. A renderer must begin the current runtime generation,
   acquire a lease for the exact Ready account and active main/thread target,
   and pass Core's live generation/lease/scope check for every terminal permit.
-- Scheduled/send-later state follows the same boundary. The full queue and local
-  fallback timer are Rust/core-owned; React may render only
+- Scheduled/send-later state follows the same boundary. The full queue (items
+  plus their mention-bearing typed composer documents) and local fallback timer
+  are Rust/core-owned; React may render only
   `snapshot.state.timeline.scheduled_sends` for the selected room and
   `scheduled_send_capability` — plus, while the explicitly opened scheduled-sends
   panel is `Open` (#1160), the Rust-projected
@@ -1437,8 +1478,13 @@ normal QA-title mode and cannot change product title semantics.
   The local fallback timer must consider only `ScheduledSendHandle::Local` items;
   server handles are owned by the homeserver and must not be fired by the local
   timer. Core only confirms a due server item's delivery against the MSC4140
-  delayed-event listing and then retires it (#1973); any finalised entry retires
-  it, including an event another device cancelled. Do not add browser timers,
+  delayed-event listing (falling back to the per-delay lookup when absent or
+  unreadable) and the room/thread timeline and then retires it (#1973, #2337):
+  an error-free finalised send retires once its `event_id` is visible in the
+  timeline, an entry absent from both listing and per-delay lookup retires once
+  a self-authored timeline event carrying its
+  `unsigned.org.matrix.msc4140.delay_id` is visible, and an error-free
+  finalised cancel from another device retires as cancelled elsewhere. Do not add browser timers,
   React-local scheduled-message maps, raw Matrix delayed-event calls, or
   logs/screenshots containing scheduled message bodies or server delayed-event
   handles.
@@ -1456,6 +1502,9 @@ normal QA-title mode and cannot change product title semantics.
   `encrypted_url_previews_enabled` to false for unversioned files, since they may
   carry the retired `true` default without an opt-in; opt-ins saved at version 1
   or later are preserved.
+  Version 6 moves a stored `typography.font` of `system` to `inter` once, since
+  every older file carries the retired System default; `system` saved at version
+  6 or later is a choice and is preserved.
 
 ## MCP assistants
 
@@ -1655,7 +1704,14 @@ normal QA-title mode and cannot change product title semantics.
   logout, replacement, or switch. Login discovery owns no account-management
   URL. React renders **Manage account & devices** only when the Rust destination
   exists and never fetches metadata, constructs a URL, retries discovery, or
-  renders local remote-device list/rename/sign-out controls.
+  renders remote-device rename controls. Other-session sign-out (#2304 / #2307)
+  renders only while Rust reports `sign_out_other_sessions: Enabled { auth }`,
+  which Rust sets only when the server settled as offering no destination and
+  routes from the session's auth capability (`Password` vs `NoPassword` for
+  SSO/token-only sessions). React asks for a password only when `auth` is
+  `Password`, dispatches Device IDs from the Rust-projected list (the core
+  re-validates them against its own inventory), and keeps no
+  pending/success/failure state of its own; it reads `account_management`.
 - Account notification settings (#981) are Rust-owned server state in
   `AppState.account_notifications` (mirrors: `koushi_state` →
   `koushi_protocol::state_update` changed slice → Tauri `dto.rs` domain slice →

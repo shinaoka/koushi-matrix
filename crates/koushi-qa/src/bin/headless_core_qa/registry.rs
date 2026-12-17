@@ -44,6 +44,18 @@ pub(super) const E2EE_EVENT_TIMEOUT: Duration = Duration::from_secs(90);
 
 pub(super) const SEND_QUEUE_EVENT_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Deterministic per-stage ceiling inside the multi-stage orchestrator (`all`)
+/// so a single hanging stage fails loudly with its own name instead of burning
+/// through the outer runner budget.
+pub(super) const AGGREGATE_STAGE_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Per-stage ceiling for stages whose internal single-operation timeout is 180 s
+/// (`LOGIN_EVENT_TIMEOUT` / `EXPORT_TIMEOUT`).
+pub(super) const EXTENDED_STAGE_TIMEOUT: Duration = Duration::from_secs(240);
+
+/// Per-stage ceiling for `TimelineStress` (focused-only; outside `all`).
+pub(super) const TIMELINE_STRESS_STAGE_TIMEOUT: Duration = Duration::from_secs(540);
+
 pub(super) const TIMELINE_UNSUBSCRIBE_SETTLE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) const TIMELINE_RECONNECT_EXPECTED_BODY_COUNT: usize = 21;
@@ -51,6 +63,8 @@ pub(super) const TIMELINE_RECONNECT_EXPECTED_BODY_COUNT: usize = 21;
 pub(super) const TIMELINE_RECONNECT_MIN_INITIAL_BODIES: usize = 20;
 
 pub(super) const TIMELINE_RECONNECT_PAGINATE_EVENT_COUNT: u16 = 64;
+
+pub(super) const THREAD_ROOT_BODY: &str = "Phase 11 QA thread root from A";
 
 pub(super) const THREAD_REPLY_BODY: &str = "Phase 11 QA thread reply from B";
 
@@ -118,6 +132,7 @@ pub(super) enum QaScenario {
     Media,
     LiveSignals,
     Thread,
+    ThreadRoomRead,
     EditRedactSearch,
     RedactEditConvergence,
     SearchCrawler,
@@ -137,6 +152,10 @@ pub(super) enum QaScenario {
     NotificationDelivery,
     McpMessageActions,
     CachedReadBeforeFirstSync,
+    SavedMessages,
+    ImagePacks,
+    Polls,
+    GifPicker,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -188,6 +207,85 @@ pub(super) enum QaStage {
     NotificationDelivery,
     McpMessageActions,
     CachedReadBeforeFirstSync,
+    SavedMessages,
+    ImagePacks,
+    Polls,
+    GifPicker,
+}
+
+impl QaStage {
+    /// Canonical lowercase snake_case stage name emitted in timeout errors so
+    /// the runner and nightly issue reporter can attribute a stall to a named
+    /// scenario even before that stage prints its first progress token.
+    pub(super) fn slug(self) -> &'static str {
+        match self {
+            Self::AvatarDemand => "avatar_demand",
+            Self::AccountNotifications => "account_notifications",
+            Self::UserVerification => "user_verification",
+            Self::Safety => "safety",
+            Self::LoginSync => "login_sync",
+            Self::SessionStatus => "session_status",
+            Self::CredentialHealth => "credential_health",
+            Self::NativeAttention => "native_attention",
+            Self::E2eeTrust => "e2ee_trust",
+            Self::E2eeLoginStore => "e2ee_login_store",
+            Self::DeviceCleanup => "device_cleanup",
+            Self::GateRestore => "gate_restore",
+            Self::GateNegative => "gate_negative",
+            Self::GateNoProof => "gate_no_proof",
+            Self::InvitesDm => "invites_dm",
+            Self::RoomSpace => "room_space",
+            Self::Directory => "directory",
+            Self::RoomManagement => "room_management",
+            Self::RoomPeopleProjection => "room_people_projection",
+            Self::Timeline => "timeline",
+            Self::TimelineReconnect => "timeline_reconnect",
+            Self::TimelineStress => "timeline_stress",
+            Self::Activity => "activity",
+            Self::Composer => "composer",
+            Self::Reply => "reply",
+            Self::Media => "media",
+            Self::LiveSignals => "live_signals",
+            Self::Thread => "thread",
+            Self::EditRedactSearch => "edit_redact_search",
+            Self::RedactEditConvergence => "redact_edit_convergence",
+            Self::SearchCrawler => "search_crawler",
+            Self::SearchCrawlerCatchup => "search_crawler_catchup",
+            Self::RoomHistoryExport => "room_history_export",
+            Self::ScheduledSend => "scheduled_send",
+            Self::SendQueue => "send_queue",
+            Self::RestoreCleanup => "restore_cleanup",
+            Self::LinkPreview => "link_preview",
+            Self::ReadStateConvergence => "read_state_convergence",
+            Self::HiddenStateAcl => "hidden_state_acl",
+            Self::ThreadLateJoiner => "thread_late_joiner",
+            Self::ThreadReceiptFreshSession => "thread_receipt_fresh_session",
+            Self::HistoryKeyRecoveryWindow => "history_key_recovery_window",
+            Self::IdleSyncGapInspection => "idle_sync_gap_inspection",
+            Self::ScrollBackCachedHistory => "scroll_back_cached_history",
+            Self::NotificationDelivery => "notification_delivery",
+            Self::McpMessageActions => "mcp_message_actions",
+            Self::CachedReadBeforeFirstSync => "cached_read_before_first_sync",
+            Self::SavedMessages => "saved_messages",
+            Self::ImagePacks => "image_packs",
+            Self::Polls => "polls",
+            Self::GifPicker => "gif_picker",
+        }
+    }
+
+    /// Deterministic per-stage timeout inside the multi-stage orchestrator.
+    /// Every stage stays strictly below the 600 s single-scenario ceiling while
+    /// leaving room for each stage's documented internal operation timeouts, so
+    /// a hung stage exits with its own stage name instead of an anonymous
+    /// `timeout all`.
+    pub(super) const fn stage_timeout(self) -> Duration {
+        match self {
+            Self::LoginSync | Self::RoomHistoryExport => EXTENDED_STAGE_TIMEOUT,
+            Self::SendQueue => SEND_QUEUE_EVENT_TIMEOUT,
+            Self::TimelineStress => TIMELINE_STRESS_STAGE_TIMEOUT,
+            _ => AGGREGATE_STAGE_TIMEOUT,
+        }
+    }
 }
 
 /// Which headless local QA stages cover a registered scenario (#2245).
@@ -301,6 +399,7 @@ impl QaScenario {
             "media" => Ok(Self::Media),
             "live_signals" => Ok(Self::LiveSignals),
             "thread" => Ok(Self::Thread),
+            "thread_room_read" => Ok(Self::ThreadRoomRead),
             "edit_redact_search" => Ok(Self::EditRedactSearch),
             "redact_edit_convergence" => Ok(Self::RedactEditConvergence),
             "search_crawler" => Ok(Self::SearchCrawler),
@@ -323,8 +422,12 @@ impl QaScenario {
             "avatar_demand" => Ok(Self::AvatarDemand),
             "account_notifications" => Ok(Self::AccountNotifications),
             "user_verification" => Ok(Self::UserVerification),
+            "saved_messages" => Ok(Self::SavedMessages),
+            "image_packs" => Ok(Self::ImagePacks),
+            "polls" => Ok(Self::Polls),
+            "gif_picker" => Ok(Self::GifPicker),
             other => Err(format!(
-                "{ENV_QA_SCENARIO} must be one of all, safety, login_sync, session_status, credential_health, native_attention, e2ee_trust, e2ee_login_store, device_cleanup, invites_dm, room_space, directory, room_management, room_people_projection, timeline, timeline_reconnect, timeline_stress, activity, composer, reply, media, live_signals, thread, edit_redact_search, redact_edit_convergence, search_crawler, search_crawler_catchup, room_history_export, scheduled_send, restore_cleanup, link_preview, read_state_convergence, hidden_state_acl, thread_late_joiner, thread_receipt_fresh_session, history_key_recovery_window, idle_sync_gap_inspection, scroll_back_cached_history, avatar_demand, account_notifications, user_verification, notification_delivery, mcp_message_actions; got {other}"
+                "{ENV_QA_SCENARIO} must be one of all, safety, login_sync, session_status, credential_health, native_attention, e2ee_trust, e2ee_login_store, device_cleanup, invites_dm, room_space, directory, room_management, room_people_projection, timeline, timeline_reconnect, timeline_stress, activity, composer, reply, media, live_signals, thread, edit_redact_search, redact_edit_convergence, search_crawler, search_crawler_catchup, room_history_export, scheduled_send, restore_cleanup, link_preview, read_state_convergence, hidden_state_acl, thread_late_joiner, thread_receipt_fresh_session, history_key_recovery_window, idle_sync_gap_inspection, scroll_back_cached_history, avatar_demand, account_notifications, user_verification, notification_delivery, mcp_message_actions, saved_messages, image_packs, polls, gif_picker; got {other}"
             )),
         }
     }
@@ -363,6 +466,7 @@ impl QaScenario {
             Self::Media => QaCoverage::SdkSuite,
             Self::LiveSignals => QaCoverage::SdkSuite,
             Self::Thread => QaCoverage::SdkSuite,
+            Self::ThreadRoomRead => QaCoverage::CoreOnly,
             Self::EditRedactSearch => QaCoverage::SdkSuite,
             Self::RedactEditConvergence => QaCoverage::SdkSuiteRequiringCore,
             Self::SearchCrawler => QaCoverage::SdkSuite,
@@ -382,6 +486,10 @@ impl QaScenario {
             Self::NotificationDelivery => QaCoverage::CoreOnly,
             Self::McpMessageActions => QaCoverage::SdkSuiteRequiringCore,
             Self::CachedReadBeforeFirstSync => QaCoverage::SdkSuiteRequiringCore,
+            Self::SavedMessages => QaCoverage::CoreOnly,
+            Self::ImagePacks => QaCoverage::CoreOnly,
+            Self::Polls => QaCoverage::CoreOnly,
+            Self::GifPicker => QaCoverage::CoreOnly,
         }
     }
 
@@ -406,6 +514,10 @@ impl QaScenario {
                     | QaStage::NotificationDelivery
                     | QaStage::McpMessageActions
                     | QaStage::CachedReadBeforeFirstSync
+                    | QaStage::SavedMessages
+                    | QaStage::ImagePacks
+                    | QaStage::Polls
+                    | QaStage::GifPicker
             ),
             Self::Safety => matches!(stage, QaStage::Safety),
             Self::UserVerification => matches!(
@@ -531,6 +643,14 @@ impl QaScenario {
                     | QaStage::Timeline
                     | QaStage::LiveSignals
             ),
+            Self::ThreadRoomRead => matches!(
+                stage,
+                QaStage::Safety
+                    | QaStage::LoginSync
+                    | QaStage::RoomSpace
+                    | QaStage::Timeline
+                    | QaStage::Thread
+            ),
             Self::Thread => matches!(
                 stage,
                 QaStage::Safety
@@ -625,6 +745,18 @@ impl QaScenario {
             }
             Self::McpMessageActions => {
                 matches!(stage, QaStage::Safety | QaStage::McpMessageActions)
+            }
+            Self::SavedMessages => {
+                matches!(stage, QaStage::Safety | QaStage::SavedMessages)
+            }
+            Self::ImagePacks => {
+                matches!(stage, QaStage::Safety | QaStage::ImagePacks)
+            }
+            Self::Polls => {
+                matches!(stage, QaStage::Safety | QaStage::Polls)
+            }
+            Self::GifPicker => {
+                matches!(stage, QaStage::Safety | QaStage::GifPicker)
             }
             Self::IdleSyncGapInspection => {
                 matches!(stage, QaStage::Safety | QaStage::IdleSyncGapInspection)
@@ -793,8 +925,8 @@ pub(super) fn tokens_for_stage(stage: QaStage) -> &'static [&'static str] {
         QaStage::Reply => &[
             "reply=ok",
             "reply_quote=ok",
-            "anchored_forward_live_end=ok",
             "anchored_backward_history=ok",
+            "anchored_forward_live_end=ok",
             "anchored_live_tail=ok",
             "pin_event=ok",
             "pinned_state=ok",
@@ -918,7 +1050,7 @@ pub(super) fn tokens_for_stage(stage: QaStage) -> &'static [&'static str] {
             "history_key_recovery_window=ok",
         ],
         QaStage::ThreadLateJoiner => &[
-            "thread_late_joiner_root_not_visible=ok",
+            "thread_late_joiner_room_reply=ok",
             "thread_late_joiner_thread_panel=ok",
             "thread_late_joiner_withheld_open_settled=ok",
             "thread_late_joiner_withheld_retry_close=ok",
@@ -989,6 +1121,44 @@ pub(super) fn tokens_for_stage(stage: QaStage) -> &'static [&'static str] {
             "account_notifications_keyword_remove=ok",
             "account_notifications=ok",
         ],
+        QaStage::SavedMessages => &[
+            "saved_messages_initial_empty=ok",
+            "saved_messages_save_order=ok",
+            "saved_messages_duplicate_idempotent=ok",
+            "saved_messages_payload_minimal=ok",
+            "saved_messages_unsave=ok",
+            "saved_messages_unsave_not_saved=ok",
+            "saved_messages_reload_persisted=ok",
+            "saved_messages_remote_sync=ok",
+            "saved_messages=ok",
+        ],
+        QaStage::ImagePacks => &[
+            "image_packs_initial_empty=ok",
+            "image_packs_account_crud=ok",
+            "image_packs_room_state=ok",
+            "image_packs_import_export=ok",
+            "image_packs_send_sticker=ok",
+            "image_packs_composer_shortcode=ok",
+            "image_packs_reaction_shortcode=ok",
+            "image_packs_reload_persisted=ok",
+            "image_packs=ok",
+        ],
+        QaStage::Polls => &[
+            "poll_create=ok",
+            "poll_vote=ok",
+            "poll_end=ok",
+            "poll_undisclosed=ok",
+            "polls=ok",
+        ],
+        QaStage::GifPicker => &[
+            "gif_default_off=ok",
+            "gif_key_configured=ok",
+            "gif_provider_query=ok",
+            "gif_remote_media_fetch=ok",
+            "gif_send_provider_url=ok",
+            "gif_upload_animated=ok",
+            "gif_picker=ok",
+        ],
     }
 }
 
@@ -1042,8 +1212,8 @@ fn implemented_final_tokens() -> Vec<&'static str> {
         "ime_guard=ok",
         "reply=ok",
         "reply_quote=ok",
-        "anchored_forward_live_end=ok",
         "anchored_backward_history=ok",
+        "anchored_forward_live_end=ok",
         "anchored_live_tail=ok",
         "pin_event=ok",
         "pinned_state=ok",
@@ -1252,6 +1422,13 @@ pub(super) fn stages_for_scenario(scenario: QaScenario) -> Vec<QaStage> {
             QaStage::Timeline,
             QaStage::LiveSignals,
         ],
+        QaScenario::ThreadRoomRead => vec![
+            QaStage::Safety,
+            QaStage::LoginSync,
+            QaStage::RoomSpace,
+            QaStage::Timeline,
+            QaStage::Thread,
+        ],
         QaScenario::Thread => vec![
             QaStage::Safety,
             QaStage::LoginSync,
@@ -1338,6 +1515,10 @@ pub(super) fn stages_for_scenario(scenario: QaScenario) -> Vec<QaStage> {
             vec![QaStage::Safety, QaStage::ThreadReceiptFreshSession]
         }
         QaScenario::McpMessageActions => vec![QaStage::Safety, QaStage::McpMessageActions],
+        QaScenario::SavedMessages => vec![QaStage::Safety, QaStage::SavedMessages],
+        QaScenario::ImagePacks => vec![QaStage::Safety, QaStage::ImagePacks],
+        QaScenario::Polls => vec![QaStage::Safety, QaStage::Polls],
+        QaScenario::GifPicker => vec![QaStage::Safety, QaStage::GifPicker],
         QaScenario::SearchCrawlerCatchup => vec![QaStage::Safety, QaStage::SearchCrawlerCatchup],
         QaScenario::All => vec![
             QaStage::Safety,
@@ -1421,6 +1602,16 @@ pub(super) fn final_tokens_for_scenario(scenario: QaScenario) -> Vec<&'static st
             tokens.dedup();
             tokens
         }
+        QaScenario::ThreadRoomRead => {
+            let mut tokens = stages_for_scenario(scenario)
+                .into_iter()
+                .flat_map(|stage| tokens_for_stage(stage).iter().copied())
+                .collect::<Vec<_>>();
+            tokens.push("thread_room_read=ok");
+            tokens.push("restore_cleanup=ok");
+            tokens.dedup();
+            tokens
+        }
         QaScenario::TimelineReconnect
         | QaScenario::DeviceCleanup
         | QaScenario::GateRestore
@@ -1437,7 +1628,11 @@ pub(super) fn final_tokens_for_scenario(scenario: QaScenario) -> Vec<&'static st
         | QaScenario::ScrollBackCachedHistory
         | QaScenario::NotificationDelivery
         | QaScenario::McpMessageActions
-        | QaScenario::CachedReadBeforeFirstSync => stages_for_scenario(scenario)
+        | QaScenario::CachedReadBeforeFirstSync
+        | QaScenario::SavedMessages
+        | QaScenario::ImagePacks
+        | QaScenario::Polls
+        | QaScenario::GifPicker => stages_for_scenario(scenario)
             .into_iter()
             .flat_map(|stage| tokens_for_stage(stage).iter().copied())
             .collect(),

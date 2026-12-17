@@ -354,10 +354,15 @@ impl CoreCommandPolicy for CoreCommand {
                     | TimelineCommand::ForwardMessage { .. }
                     | TimelineCommand::RetrySend { .. }
                     | TimelineCommand::UploadAndSendMedia { .. }
+                    | TimelineCommand::SendSticker { .. }
                     | TimelineCommand::EditText { .. }
                     | TimelineCommand::Redact { .. }
                     | TimelineCommand::SendReaction { .. }
                     | TimelineCommand::RedactReaction { .. }
+                    | TimelineCommand::StartPoll { .. }
+                    | TimelineCommand::CastVote { .. }
+                    | TimelineCommand::TogglePollOption { .. }
+                    | TimelineCommand::EndPoll { .. }
             ),
             Self::App(
                 AppCommand::ScheduleSend { .. } | AppCommand::RescheduleScheduledSend { .. },
@@ -398,8 +403,11 @@ fn account_command_requires_ready_session(command: &AccountCommand) -> bool {
             | AccountCommand::LoadAccountManagementCapabilities { .. }
             | AccountCommand::ChangePassword { .. }
             | AccountCommand::DeactivateAccount { .. }
+            | AccountCommand::SignOutOtherSessions { .. }
             | AccountCommand::SubmitAccountManagementUia { .. }
             | AccountCommand::AccountNotifications { .. }
+            | AccountCommand::SavedMessages { .. }
+            | AccountCommand::ImagePacks { .. }
             | AccountCommand::ContactSecurity {
                 request: koushi_protocol::command::ContactSecurityRequest::Load { .. }
                     | koushi_protocol::command::ContactSecurityRequest::RequestVerification { .. },

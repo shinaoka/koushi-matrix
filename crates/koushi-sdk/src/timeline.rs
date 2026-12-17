@@ -66,6 +66,24 @@ impl MatrixCommittedRoomTimelineCheckpoint {
 
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
+    pub fn for_testing(
+        room_id: matrix_sdk::ruma::OwnedRoomId,
+        generation: u64,
+        response_sequence: u64,
+        observation_sequence: Option<u64>,
+    ) -> Self {
+        Self {
+            generation,
+            response_sequence,
+            observation_sequence,
+            room_id,
+            has_timeline_update: observation_sequence.is_some(),
+            inserted_gap: None,
+        }
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
     pub fn from_gap_for_testing(
         generation: u64,
         response_sequence: u64,
@@ -722,16 +740,29 @@ impl MatrixClientSession {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct MatrixTimelineItem {
     pub room_id: String,
     pub event_id: String,
     pub sender: String,
     pub timestamp_ms: u64,
     pub body: String,
+    pub formatted_body: Option<String>,
+    pub formatted_mentions: Option<crate::MatrixFormattedMentions>,
     /// Thread root when this item is a thread reply, so unread-resolved
     /// Activity rows route to the Thread panel (#965).
     pub thread_root: Option<String>,
+}
+
+impl std::fmt::Debug for MatrixTimelineItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MatrixTimelineItem")
+            .field("room_id", &self.room_id)
+            .field("event_id", &self.event_id)
+            .field("timestamp_ms", &self.timestamp_ms)
+            .field("thread_root", &self.thread_root)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

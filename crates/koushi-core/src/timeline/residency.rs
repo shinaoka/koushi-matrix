@@ -31,12 +31,11 @@ use koushi_protocol::ids::{TimelineKey, TimelineKind};
 // BEGIN GENERATED SIBLING IMPORTS
 #[cfg(any(test, feature = "test-hooks"))]
 use super::actor::TimelineActorHandle;
-use super::actor::TimelineActorMessage;
 use super::diagnostics::{
     record_residency_intent, record_subscription_reconcile, record_subscription_room_coverage,
     subscription_count_bucket,
 };
-use super::gap_repair::GlobalResponseCommit;
+use super::gap_repair::{GlobalResponseCommit, SyncActorDelivery};
 use super::manager::{TimelineManagerActor, TimelineMessage, internal_timeline_request_id};
 #[cfg(any(test, feature = "test-hooks"))]
 use super::navigation::TimelineActorGenerationGate;
@@ -156,9 +155,8 @@ impl Drop for TimelineSubscriptionResidencyPermit {
     }
 }
 
-/// Cloneable, narrow residency ingress shared by the RoomActor and the
-/// session-owned timeline manager. It is intentionally not a generic timeline
-/// command authority.
+/// Cloneable ingress for RoomActor membership and acknowledged-read facts
+/// routed to the matching account's timeline manager.
 #[derive(Clone)]
 pub(crate) struct TimelineSubscriptionResidencyHandle {
     pub(super) tx: mpsc::Sender<TimelineMessage>,
@@ -166,6 +164,22 @@ pub(crate) struct TimelineSubscriptionResidencyHandle {
 }
 
 impl TimelineSubscriptionResidencyHandle {
+    pub(crate) async fn room_read_acknowledged(&self, room_id: String, event_id: String) {
+        let (acknowledged, acceptance) = oneshot::channel();
+        if self
+            .tx
+            .send(TimelineMessage::RoomReadAcknowledged {
+                room_id,
+                event_id,
+                acknowledged,
+            })
+            .await
+            .is_ok()
+        {
+            let _ = acceptance.await;
+        }
+    }
+
     pub(crate) fn begin_operation(&self) -> Option<TimelineSubscriptionResidencyPermit> {
         if self.tx.is_closed() {
             return None;
@@ -387,9 +401,15 @@ impl TimelineManagerActor {
             msg_tx,
             msg_rx,
             control_rx: None,
+            deferred_ingress: Default::default(),
+            installed_room_selection_claims: Default::default(),
             navigation_projection_rx: None,
             last_navigation_projection_generation: 0,
             applied_room_projection: None,
+            gap_repair_hold: None,
+            held_gap_repair_demand: None,
+            anchored_page_hold: Default::default(),
+            cold_rooms: Default::default(),
             terminal_ingress,
             terminal_rx,
             search_index_tx: None,
@@ -398,7 +418,7 @@ impl TimelineManagerActor {
             data_dir: None,
             link_preview_policy: LinkPreviewContext::default(),
             composer_formatting_options: ComposerFormattingOptions::default(),
-            thread_root_order: koushi_state::TimelineThreadRootOrder::LatestReply,
+            image_packs: Arc::new(koushi_state::ImagePacksState::default()),
             hide_redacted: false,
             show_room_and_member_changes: true,
             account_work: AccountWorkScheduler::default(),
@@ -408,6 +428,7 @@ impl TimelineManagerActor {
             thread_root_projection_fetches: ThreadRootProjectionFetchRegistry::default(),
             timeline_actor_generations: Arc::new(TimelineActorGenerationGate::default()),
             live_tail_refreshes: LiveTailRefreshCoordinator::new(),
+            sync_deliveries: Default::default(),
             focused_builds: Default::default(),
             #[cfg(any(test, feature = "test-hooks"))]
             test_session_available: true,
@@ -807,6 +828,7 @@ impl TimelineManagerActor {
     }
 
     async fn quiesce_left_room_timelines(&mut self, room_id: &OwnedRoomId) {
+        self.cold_rooms.forget_read_boundary(room_id.as_str());
         let mut keys = self
             .timelines
             .keys()
@@ -933,12 +955,11 @@ impl TimelineManagerActor {
             for actor_key in retained_room_keys {
                 if let Some(handle) = self.timelines.get_mut(&actor_key) {
                     handle.subscription_generation = Some(generation);
-                    let _ = handle
-                        .send(TimelineActorMessage::UpdateSubscriptionGeneration(
-                            generation,
-                        ))
-                        .await;
                 }
+                self.deliver_sync_update_to_actor(
+                    &actor_key,
+                    SyncActorDelivery::UpdateSubscriptionGeneration(generation),
+                );
             }
         }
         record_subscription_reconcile(
@@ -1007,10 +1028,19 @@ impl TimelineManagerActor {
         .await;
     }
     async fn rebuild_existing_room_timelines_after_sync_started(&mut self) {
+        // #2376: an open thread is rebuilt with its room. Both were opened from
+        // pre-handoff state, and only a rebuilt SDK timeline re-derives (and
+        // re-decrypts) its rows; otherwise the room preview recovers while
+        // the open thread keeps stale undecryptable rows until a restart.
         let keys = self
             .timelines
             .keys()
-            .filter(|key| matches!(key.kind, TimelineKind::Room { .. }))
+            .filter(|key| {
+                matches!(
+                    key.kind,
+                    TimelineKind::Room { .. } | TimelineKind::Thread { .. }
+                )
+            })
             .cloned()
             .collect::<Vec<_>>();
         for key in keys {
@@ -1029,17 +1059,26 @@ impl TimelineManagerActor {
             .room_list_service
             .as_ref()
             .map(|service| service.subscription_generation().get());
+        // A rebuilt open thread keeps the existing-thread hydration gate, so an
+        // empty SDK thread cache re-hydrates instead of blanking the pane.
+        let initial_backfill = if matches!(key.kind, TimelineKind::Thread { .. }) {
+            koushi_protocol::command::InitialBackfillPolicy::RequiredForExistingThread
+        } else {
+            koushi_protocol::command::InitialBackfillPolicy::Disabled
+        };
         match Box::pin(self.build_timeline_actor_handle(
             request_id,
             &key,
             activation.generation,
             subscription_generation,
-            koushi_protocol::command::InitialBackfillPolicy::Disabled,
+            initial_backfill,
+            None,
         ))
         .await
         {
             Ok(handle) => {
                 self.emit_timeline_subscribed_action(&key).await;
+                self.sync_deliveries.clear_key(&key);
                 if let Some(previous) = self.timelines.insert(key.clone(), handle) {
                     previous.stop().await;
                 }
@@ -1047,7 +1086,11 @@ impl TimelineManagerActor {
                 self.replay_retained_room_subscription_checkpoint(&key)
                     .await;
             }
-            Err(kind) => {
+            Err(super::manager::BuildActorError::Superseded) => {
+                self.timeline_actor_generations
+                    .restore_failed_activation(&key, activation);
+            }
+            Err(super::manager::BuildActorError::Failed(kind)) => {
                 self.timeline_actor_generations
                     .restore_failed_activation(&key, activation);
                 self.emit_subscription_failure(request_id, &key, kind, true)

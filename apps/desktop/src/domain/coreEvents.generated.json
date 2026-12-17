@@ -1,4 +1,54 @@
 {
+  "accountImagePackExported": {
+    "event": {
+      "ImagePackExported": {
+        "account_key": "@u:example.test",
+        "json": "{\"images\":{},\"pack\":{}}",
+        "request_id": {
+          "connection_id": 3,
+          "sequence": 7
+        },
+        "scope": {
+          "kind": "account"
+        }
+      }
+    },
+    "kind": "Account"
+  },
+  "accountImagePacksUpdated": {
+    "event": {
+      "ImagePacksUpdated": {
+        "account_key": "@u:example.test",
+        "account_pack": {
+          "images": {
+            "wave": {
+              "body": "Wave",
+              "url": "mxc://example.invalid/wave",
+              "usage": [
+                "emoticon",
+                "sticker"
+              ]
+            }
+          },
+          "pack": {
+            "display_name": "Fixture Pack",
+            "usage": [
+              "emoticon"
+            ]
+          },
+          "scope": {
+            "kind": "account"
+          }
+        },
+        "request_id": {
+          "connection_id": 3,
+          "sequence": 7
+        },
+        "room_packs": {}
+      }
+    },
+    "kind": "Account"
+  },
   "accountOidcAuthorizationCreated": {
     "event": {
       "OidcAuthorizationCreated": {
@@ -26,6 +76,25 @@
     "event": {
       "ReportCompleted": {
         "kind": "user",
+        "request_id": {
+          "connection_id": 3,
+          "sequence": 7
+        }
+      }
+    },
+    "kind": "Account"
+  },
+  "accountSavedMessagesUpdated": {
+    "event": {
+      "SavedMessagesUpdated": {
+        "account_key": "@u:example.test",
+        "items": [
+          {
+            "event_id": "$saved-1:example.invalid",
+            "room_id": "!room:example.invalid",
+            "ts": 1760000000000
+          }
+        ],
         "request_id": {
           "connection_id": 3,
           "sequence": 7
@@ -313,6 +382,42 @@
       }
     },
     "kind": "NativeAttention"
+  },
+  "operationFailedImagePacks": {
+    "failure": {
+      "ImagePacksOperationFailed": {
+        "kind": "invalidShortcode"
+      }
+    },
+    "kind": "OperationFailed",
+    "request_id": {
+      "connection_id": 3,
+      "sequence": 7
+    }
+  },
+  "operationFailedPollAlreadyEnded": {
+    "failure": {
+      "TimelineOperationFailed": {
+        "kind": "PollAlreadyEnded"
+      }
+    },
+    "kind": "OperationFailed",
+    "request_id": {
+      "connection_id": 3,
+      "sequence": 7
+    }
+  },
+  "operationFailedSavedMessages": {
+    "failure": {
+      "SavedMessagesOperationFailed": {
+        "kind": "notSaved"
+      }
+    },
+    "kind": "OperationFailed",
+    "request_id": {
+      "connection_id": 3,
+      "sequence": 7
+    }
   },
   "operationFailedSessionNotFound": {
     "failure": "SessionNotFound",
@@ -763,7 +868,7 @@
           },
           "session_epoch": 42
         },
-        "schema_version": 14
+        "schema_version": 17
       }
     },
     "generation": 1,
@@ -902,13 +1007,13 @@
             "can_react": true,
             "can_redact": true,
             "display_metadata": {
-              "activity_event_id": "$thread-reply:example.test",
+              "activity_event_id": "$e1",
               "content_event_id": "$e1",
-              "display_timestamp_ms": 124,
+              "display_timestamp_ms": 123,
               "kind": {
                 "kind": "threadRoot"
               },
-              "row_id": "thread-root:$e1"
+              "row_id": "$e1"
             },
             "formatted": {
               "code_blocks": [
@@ -1006,13 +1111,13 @@
             "can_react": true,
             "can_redact": true,
             "display_metadata": {
-              "activity_event_id": "$thread-reply:example.test",
+              "activity_event_id": "$e1",
               "content_event_id": "$e1",
-              "display_timestamp_ms": 124,
+              "display_timestamp_ms": 123,
               "kind": {
                 "kind": "threadRoot"
               },
-              "row_id": "thread-root:$e1"
+              "row_id": "$e1"
             },
             "formatted": {
               "code_blocks": [
@@ -1115,13 +1220,13 @@
             "can_react": true,
             "can_redact": true,
             "display_metadata": {
-              "activity_event_id": "$thread-reply:example.test",
+              "activity_event_id": "$e1",
               "content_event_id": "$e1",
-              "display_timestamp_ms": 124,
+              "display_timestamp_ms": 123,
               "kind": {
                 "kind": "threadRoot"
               },
-              "row_id": "thread-root:$e1"
+              "row_id": "$e1"
             },
             "formatted": {
               "code_blocks": [
@@ -1222,13 +1327,13 @@
             "can_react": true,
             "can_redact": true,
             "display_metadata": {
-              "activity_event_id": "$thread-reply:example.test",
+              "activity_event_id": "$e1",
               "content_event_id": "$e1",
-              "display_timestamp_ms": 124,
+              "display_timestamp_ms": 123,
               "kind": {
                 "kind": "threadRoot"
               },
-              "row_id": "thread-root:$e1"
+              "row_id": "$e1"
             },
             "formatted": {
               "code_blocks": [
@@ -1329,13 +1434,13 @@
             "can_react": true,
             "can_redact": true,
             "display_metadata": {
-              "activity_event_id": "$thread-reply:example.test",
+              "activity_event_id": "$e1",
               "content_event_id": "$e1",
-              "display_timestamp_ms": 124,
+              "display_timestamp_ms": 123,
               "kind": {
                 "kind": "threadRoot"
               },
-              "row_id": "thread-root:$e1"
+              "row_id": "$e1"
             },
             "formatted": {
               "code_blocks": [
@@ -1436,13 +1541,13 @@
             "can_react": true,
             "can_redact": true,
             "display_metadata": {
-              "activity_event_id": "$thread-reply:example.test",
+              "activity_event_id": "$e1",
               "content_event_id": "$e1",
-              "display_timestamp_ms": 124,
+              "display_timestamp_ms": 123,
               "kind": {
                 "kind": "threadRoot"
               },
-              "row_id": "thread-root:$e1"
+              "row_id": "$e1"
             },
             "formatted": {
               "code_blocks": [
@@ -1527,6 +1632,95 @@
     },
     "kind": "Timeline"
   },
+  "timelineInitialPoll": {
+    "event": {
+      "InitialItems": {
+        "actor_generation": 1,
+        "cause_request_id": {
+          "connection_id": 3,
+          "sequence": 7
+        },
+        "generation": 1,
+        "items": [
+          {
+            "actions": {
+              "can_copy": false,
+              "can_forward": false,
+              "can_permalink": false,
+              "can_pin": false,
+              "can_reply": false,
+              "can_view_source": false
+            },
+            "body": "Synthetic poll question?",
+            "can_edit": false,
+            "can_react": true,
+            "can_redact": true,
+            "id": {
+              "Event": {
+                "event_id": "$poll-start:example.test"
+              }
+            },
+            "in_reply_to_event_id": null,
+            "is_edited": false,
+            "is_hidden": false,
+            "is_redacted": false,
+            "mentions_room": false,
+            "message_kind": "text",
+            "poll": {
+              "canEnd": true,
+              "canVote": true,
+              "hasBeenEdited": false,
+              "isEnded": false,
+              "kind": "disclosed",
+              "maxSelections": 1,
+              "options": [
+                {
+                  "id": "opt-a",
+                  "isWinner": false,
+                  "text": "Option A",
+                  "voteCount": 2,
+                  "votedByMe": true
+                },
+                {
+                  "id": "opt-b",
+                  "isWinner": false,
+                  "text": "Option B",
+                  "voteCount": 1,
+                  "votedByMe": false
+                }
+              ],
+              "ownVoteOptionIds": [
+                "opt-a"
+              ],
+              "question": "Synthetic poll question?",
+              "resultsVisible": true,
+              "totalVotes": 3
+            },
+            "reactions": [],
+            "sender": "@u:example.test",
+            "sender_label": "User",
+            "spoiler_spans": [],
+            "thread_root": null,
+            "thread_summary": null,
+            "timestamp_ms": 1760000000000
+          }
+        ],
+        "key": {
+          "account_key": "@u:example.test",
+          "kind": {
+            "Room": {
+              "room_id": "!r:example.test"
+            }
+          }
+        },
+        "request_id": {
+          "connection_id": 3,
+          "sequence": 7
+        }
+      }
+    },
+    "kind": "Timeline"
+  },
   "timelineItemsUpdated": {
     "event": {
       "ItemsUpdated": {
@@ -1567,13 +1761,13 @@
                 "can_react": true,
                 "can_redact": true,
                 "display_metadata": {
-                  "activity_event_id": "$thread-reply:example.test",
+                  "activity_event_id": "$e1",
                   "content_event_id": "$e1",
-                  "display_timestamp_ms": 124,
+                  "display_timestamp_ms": 123,
                   "kind": {
                     "kind": "threadRoot"
                   },
-                  "row_id": "thread-root:$e1"
+                  "row_id": "$e1"
                 },
                 "formatted": {
                   "code_blocks": [
@@ -1717,6 +1911,13 @@
             "mentions_room": false,
             "message_kind": "text",
             "reactions": [],
+            "remote_gifs": [
+              {
+                "provider": "giphy",
+                "standalone": false,
+                "url": "https://media.giphy.com/media/fixture123/giphy.gif"
+              }
+            ],
             "sender": "@u:example.test",
             "sender_label": null,
             "spoiler_spans": [],
@@ -1874,6 +2075,56 @@
             "thread_root": null,
             "thread_summary": null,
             "timestamp_ms": 456
+          },
+          {
+            "actions": {
+              "can_copy": false,
+              "can_forward": false,
+              "can_permalink": false,
+              "can_pin": false,
+              "can_reply": false,
+              "can_view_source": false
+            },
+            "body": "plan.md",
+            "can_edit": false,
+            "can_react": true,
+            "can_redact": true,
+            "id": {
+              "Event": {
+                "event_id": "$md2"
+              }
+            },
+            "in_reply_to_event_id": "$md1",
+            "is_edited": false,
+            "is_hidden": false,
+            "is_redacted": false,
+            "media": {
+              "document_version": {
+                "previous_event_id": "$md1",
+                "version": 2
+              },
+              "filename": "plan.md",
+              "height": null,
+              "kind": "File",
+              "mimetype": "text/markdown",
+              "size": 128,
+              "source": {
+                "encrypted": false,
+                "encryption_version": null,
+                "mxc_uri": "mxc://example.test/plan-v2"
+              },
+              "thumbnail": null,
+              "width": null
+            },
+            "mentions_room": false,
+            "message_kind": "text",
+            "reactions": [],
+            "sender": "@u:example.test",
+            "sender_label": null,
+            "spoiler_spans": [],
+            "thread_root": "$md1",
+            "thread_summary": null,
+            "timestamp_ms": 457
           }
         ],
         "key": {
@@ -2049,6 +2300,68 @@
         "prepend_expected": false,
         "request_id": null,
         "state": "EndReached"
+      }
+    },
+    "kind": "Timeline"
+  },
+  "timelinePollEnded": {
+    "event": {
+      "PollEnded": {
+        "event_id": "$poll-end:example.test",
+        "key": {
+          "account_key": "@u:example.test",
+          "kind": {
+            "Room": {
+              "room_id": "!r:example.test"
+            }
+          }
+        },
+        "poll_event_id": "$poll-start:example.test",
+        "request_id": {
+          "connection_id": 3,
+          "sequence": 7
+        }
+      }
+    },
+    "kind": "Timeline"
+  },
+  "timelinePollStarted": {
+    "event": {
+      "PollStarted": {
+        "event_id": "$poll-start:example.test",
+        "key": {
+          "account_key": "@u:example.test",
+          "kind": {
+            "Room": {
+              "room_id": "!r:example.test"
+            }
+          }
+        },
+        "request_id": {
+          "connection_id": 3,
+          "sequence": 7
+        }
+      }
+    },
+    "kind": "Timeline"
+  },
+  "timelinePollVoteCast": {
+    "event": {
+      "PollVoteCast": {
+        "event_id": "$poll-vote:example.test",
+        "key": {
+          "account_key": "@u:example.test",
+          "kind": {
+            "Room": {
+              "room_id": "!r:example.test"
+            }
+          }
+        },
+        "poll_event_id": "$poll-start:example.test",
+        "request_id": {
+          "connection_id": 3,
+          "sequence": 7
+        }
       }
     },
     "kind": "Timeline"

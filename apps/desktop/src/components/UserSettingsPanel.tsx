@@ -1,6 +1,6 @@
 import { SessionAccessTokenSection } from "./user-settings/SessionAccessTokenSection";
 import { secureBackupGateOperational } from "./SessionVerificationGate";
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
   Bell,
   Code2,
@@ -8,7 +8,6 @@ import {
   Edit3,
   EyeOff,
   ExternalLink,
-  History,
   Image,
   Link,
   LogOut,
@@ -43,8 +42,15 @@ import {
 import { TrustSection } from "./user-settings/TrustSection";
 import { AppearanceControls, LanguageControls } from "./user-settings/AppearanceControls";
 import { EmojiPickerSizeRow } from "./user-settings/EmojiPickerSizeRow";
+import { QuickReactionsSection } from "./user-settings/QuickReactionsSection";
+import { GifPickerSection } from "./user-settings/GifPickerSection";
+import { ImagePacksSection } from "./user-settings/ImagePacksSection";
+import { writeClipboardText } from "./timeline/TimelineMessageBody";
+import { useImagePacksRuntime } from "./CustomEmojiImage";
+import { useGifPickerRuntime } from "./GifPickerRuntimeContext";
+import { useAppStore } from "../domain/appStore";
 import { DetailRow } from "./user-settings/SettingsStatusPrimitives";
-import type { DisplayDensity } from "../domain/types";
+import type { DeviceTrustSummary, DisplayDensity } from "../domain/types";
 import {
   notificationPermissionPrompt,
   type NotificationPermission
@@ -55,7 +61,12 @@ import { avatarInitial, currentSavedSession } from "../app/uiShared";
 import { currentSessionStatusDetails } from "../domain/currentSessionStatus";
 import type { RuntimeAlert } from "./Shell";
 import { ModalDialog } from "./ModalDialog";
-import { OtherOwnSessionsList } from "./ownSessions";
+import {
+  type OwnSessionsSignOutRoute,
+  OtherOwnSessionsList,
+  SignOutOwnSessionsDialog,
+  ownSessionsSignOutRoute
+} from "./ownSessions";
 import { toExternalHttpUrl } from "../domain/externalLinks";
 import type {
   AccountTabSummary,
@@ -81,12 +92,18 @@ import type {
   SecureBackupSetupIntent,
   SpaceSummary,
   ProfileState,
-  TimelineSettings,
+  WebViewSettings,
   WindowSettings
 } from "../domain/types";
 
 /** #1468: the Notifications page's source tabs, one per owner of a notification path. */
 type NotificationTabId = "os" | "device" | "homeserver";
+
+const SIGN_OUT_HINT_BY_ROUTE: Record<OwnSessionsSignOutRoute, MessageId> = {
+  server: "ownSessions.signOutHint",
+  koushi: "ownSessions.signOutHintInKoushi",
+  none: "ownSessions.signOutHintOtherClient"
+};
 
 export function UserSettingsPanel({
   initialCategory = "account",
@@ -146,6 +163,7 @@ export function UserSettingsPanel({
   catalogLocale = "en",
   onChangePassword,
   onDeactivateAccount,
+  onSignOutOtherSessions = () => undefined,
   onSubmitAccountManagementUia,
   onStartCrawlRoom,
   onStopCrawlRoom,
@@ -233,6 +251,7 @@ export function UserSettingsPanel({
   onRetryRuntimeAlert?: (kind: RuntimeAlert["kind"]) => void;
   onChangePassword: (newPassword: string) => void;
   onDeactivateAccount: (eraseData: boolean, password: string) => void;
+  onSignOutOtherSessions?: (deviceIds: string[], password?: string) => void;
   onSubmitAccountManagementUia: (flowId: number, password: string) => void;
   onStartCrawlRoom?: (roomId: string) => void;
   onStopCrawlRoom?: (roomId: string) => void;
@@ -251,6 +270,31 @@ export function UserSettingsPanel({
   /** App scope: the account tabs that label MCP assistant permissions (#1536). */
   accountTabs?: readonly AccountTabSummary[];
 }) {
+  const [signOutTargets, setSignOutTargets] = useState<DeviceTrustSummary[] | null>(null);
+  const imagePacksRuntime = useImagePacksRuntime();
+  const gifPickerRuntime = useGifPickerRuntime();
+  const storeImagePacks = useAppStore((state) => state.snapshot?.state.domain.image_packs);
+  const effectiveImagePacks = storeImagePacks ?? {
+    load: { kind: "idle" as const },
+    room_packs: {},
+    thumbnails: {},
+    operation: { kind: "idle" as const },
+    pending_mutations: [],
+    resolved: {
+      default: { emoticon_sections: [], sticker_sections: [], mxc_lookup: {} },
+      by_room: {}
+    }
+  };
+  const signOutCapability = accountManagementCapabilities.sign_out_other_sessions;
+  const signOutRoute = ownSessionsSignOutRoute(
+    toExternalHttpUrl(accountManagementUrl) !== null,
+    signOutCapability.kind
+  );
+  const signOutAuth =
+    signOutRoute === "koushi" && signOutCapability.kind === "enabled"
+      ? signOutCapability.auth
+      : null;
+  const closeSignOutDialog = useCallback(() => setSignOutTargets(null), []);
   const sessionStatusRefreshOwnerRef = useRef<string | null>(null);
   useEffect(() => {
     const owner = currentSession ? sessionKey(currentSession) : null;
@@ -270,13 +314,16 @@ export function UserSettingsPanel({
   const selectedLocale = settings.values.locale;
   const selectedFont = settings.values.typography.font;
   const selectedEmoji = settings.values.typography.emoji;
-  const selectedTimeline = settings.values.timeline;
   const selectedNotifications = settings.values.notifications;
   const selectedDisplay = settings.values.display;
   const selectedWindow = settings.values.window;
+  const selectedWebView = settings.values.webview;
   // macOS hides on close unconditionally (overview.md, "Desktop Window
   // Lifecycle And Tray"), so the setting has nothing to control there.
   const closeToTrayIsConfigurable = platform !== "macos";
+  // Periodic (every 15 minutes) WKWebsiteDataTypeMemoryCache clearing is a
+  // macOS WKWebView mitigation (#2394, #2466) and is not exposed on Windows or Linux.
+  const webKitMemoryCacheClearIsConfigurable = platform === "macos";
   const isSaving = settings.persistence.kind === "saving";
   const [displayNameDraft, setDisplayNameDraft] = useState(profile.own.display_name ?? "");
   const visibleCategories = settingsCategories.filter((category) =>
@@ -486,6 +533,32 @@ export function UserSettingsPanel({
             onManageAccount={onManageAccount}
             onSubmitAccountManagementUia={onSubmitAccountManagementUia}
           />
+          {settingsScope === "account" && imagePacksRuntime.createImagePack ? (
+            <ImagePacksSection
+              imagePacks={effectiveImagePacks}
+              rooms={rooms ?? []}
+              exportedPack={imagePacksRuntime.exportedPack ?? null}
+              onRefresh={(roomId) => imagePacksRuntime.listImagePacks?.(roomId)}
+              onLoadRoomPacks={(roomId) => imagePacksRuntime.loadRoomImagePacks?.(roomId)}
+              onCreatePack={(scope, displayName, attribution, usage) =>
+                imagePacksRuntime.createImagePack?.(scope, displayName, attribution, usage)
+              }
+              onDeletePack={(scope) => imagePacksRuntime.deleteImagePack?.(scope)}
+              onAddImage={(scope, shortcode, body, usage, source) =>
+                imagePacksRuntime.addImagePackImage?.(scope, shortcode, body, usage, source)
+              }
+              onRemoveImage={(scope, shortcode) =>
+                imagePacksRuntime.removeImagePackImage?.(scope, shortcode)
+              }
+              onSetShortcode={(scope, oldShortcode, newShortcode) =>
+                imagePacksRuntime.setImagePackShortcode?.(scope, oldShortcode, newShortcode)
+              }
+              onImportPack={(scope, json, replace) =>
+                imagePacksRuntime.importImagePack?.(scope, json, replace)
+              }
+              onExportPack={(scope) => imagePacksRuntime.exportImagePack?.(scope)}
+            />
+          ) : null}
         </div>
         <div id="settings-page-sessions" role="tabpanel" aria-labelledby="settings-tab-sessions" className="settings-category" hidden={activeCategory !== "sessions"} tabIndex={0}>
           <section
@@ -610,7 +683,7 @@ export function UserSettingsPanel({
                 disabled={!currentSession?.device_id}
                 onClick={() => {
                   if (currentSession?.device_id) {
-                    void navigator.clipboard?.writeText(currentSession.device_id);
+                    void writeClipboardText(currentSession.device_id).catch(() => undefined);
                   }
                 }}
               >
@@ -649,9 +722,24 @@ export function UserSettingsPanel({
             aria-label={t("ownSessions.otherSessions")}
           >
             <h3>{t("ownSessions.otherSessions")}</h3>
-            <OtherOwnSessionsList devices={e2eeTrust.devices} label={t("ownSessions.otherSessions")} />
-            {toExternalHttpUrl(accountManagementUrl) ? (
-              <p className="profile-settings-hint">{t("ownSessions.signOutHint")}</p>
+            <OtherOwnSessionsList
+              devices={e2eeTrust.devices}
+              label={t("ownSessions.otherSessions")}
+              onSignOut={signOutRoute === "koushi" ? setSignOutTargets : undefined}
+              signOutDisabled={
+                accountManagement.kind === "working" || accountManagement.kind === "awaitingUia"
+              }
+            />
+            <p className="profile-settings-hint">{t(SIGN_OUT_HINT_BY_ROUTE[signOutRoute])}</p>
+            {signOutTargets && currentSession && signOutAuth ? (
+              <SignOutOwnSessionsDialog
+                userId={currentSession.user_id}
+                targets={signOutTargets}
+                auth={signOutAuth}
+                accountManagement={accountManagement}
+                onCancel={closeSignOutDialog}
+                onSignOut={onSignOutOtherSessions}
+              />
             ) : null}
           </section>
         </div>
@@ -872,6 +960,15 @@ export function UserSettingsPanel({
                   onSelect={onUpdateSettings}
                 />
               ) : null}
+              {webKitMemoryCacheClearIsConfigurable ? (
+                <WebViewToggle
+                  label={t("settings.clearWebKitMemoryCache")}
+                  description={t("settings.clearWebKitMemoryCacheDescription")}
+                  settingKey="clear_memory_cache_hourly"
+                  current={selectedWebView}
+                  onSelect={onUpdateSettings}
+                />
+              ) : null}
             </div>
             <EmojiPickerSizeRow />
           </section>
@@ -889,14 +986,20 @@ export function UserSettingsPanel({
                 current={selectedDisplay}
                 onSelect={onUpdateSettings}
               />
-              <TimelineThreadRootOrderToggle
-                label={t("settings.threadRootLatestReply")}
-                description={t("settings.threadRootLatestReplyDescription")}
-                current={selectedTimeline}
-                onSelect={onUpdateSettings}
-              />
             </div>
           </section>
+          <QuickReactionsSection
+            settings={settings}
+            isSaving={isSaving}
+            onUpdateSettings={onUpdateSettings}
+          />
+          <GifPickerSection
+            settings={settings}
+            isSaving={isSaving}
+            onUpdateSettings={onUpdateSettings}
+            onSetGifProviderApiKey={gifPickerRuntime.setGifProviderApiKey}
+            onClearGifProviderApiKey={gifPickerRuntime.clearGifProviderApiKey}
+          />
         </div>
         <div id="settings-page-keyboard" role="tabpanel" aria-labelledby="settings-tab-keyboard" className="settings-category" hidden={activeCategory !== "keyboard"} tabIndex={0}>
           <section id="settings-keyboard" className="settings-section" aria-label={t("settings.keyboard")}>
@@ -1071,6 +1174,7 @@ export function UserSettingsPanel({
 
 export function AppSettingsDialog({
   snapshot,
+  initialCategory = "appearance",
   onUpdateSettings,
   accountTabs = [],
   onSettingsScopeChange,
@@ -1078,6 +1182,7 @@ export function AppSettingsDialog({
   onClose
 }: {
   snapshot: DesktopSnapshot;
+  initialCategory?: "appearance" | "preferences";
   onUpdateSettings: (patch: SettingsPatch) => void;
   accountTabs?: readonly AccountTabSummary[];
   /** Same scope transition the account menu uses. */
@@ -1095,7 +1200,7 @@ export function AppSettingsDialog({
       onClose={onClose}
     >
       <UserSettingsPanel
-        initialCategory="appearance"
+        initialCategory={initialCategory}
         settingsScope="app"
         onSettingsScopeChange={onSettingsScopeChange}
         onOpenAccountSettings={onOpenAccountSettings}
@@ -1337,48 +1442,6 @@ function NotificationOsPermissionNotice({
   );
 }
 
-function TimelineThreadRootOrderToggle({
-  label,
-  description,
-  current,
-  onSelect
-}: {
-  label: string;
-  description: string;
-  current: TimelineSettings;
-  onSelect: (patch: SettingsPatch) => void;
-}) {
-  const checked = current.thread_root_order.kind === "latestReply";
-  return (
-    <button
-      className="settings-toggle-row"
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={() => {
-        onSelect({
-          timeline: {
-            ...current,
-            thread_root_order: { kind: checked ? "rootEvent" : "latestReply" }
-          }
-        });
-      }}
-    >
-      <span className="settings-toggle-copy">
-        <span className="settings-toggle-label">
-          <History size={15} aria-hidden="true" />
-          <span>{label}</span>
-        </span>
-        <span className="settings-toggle-description">{description}</span>
-      </span>
-      <span className="settings-switch-track" aria-hidden="true">
-        <span className="settings-switch-thumb" />
-      </span>
-    </button>
-  );
-}
-
 const DISPLAY_TOGGLE_ICONS = {
   code: Code2,
   hideRedacted: EyeOff,
@@ -1459,6 +1522,52 @@ function WindowToggle({
       onClick={() => {
         onSelect({
           window: {
+            ...current,
+            [settingKey]: !checked
+          }
+        });
+      }}
+    >
+      <span className="settings-toggle-copy">
+        <span className="settings-toggle-label">
+          <Monitor size={15} aria-hidden="true" />
+          <span>{label}</span>
+        </span>
+        {description ? (
+          <span className="settings-toggle-description">{description}</span>
+        ) : null}
+      </span>
+      <span className="settings-switch-track" aria-hidden="true">
+        <span className="settings-switch-thumb" />
+      </span>
+    </button>
+  );
+}
+
+function WebViewToggle({
+  label,
+  description,
+  settingKey,
+  current,
+  onSelect
+}: {
+  label: string;
+  description?: string;
+  settingKey: "clear_memory_cache_hourly";
+  current: WebViewSettings;
+  onSelect: (patch: SettingsPatch) => void;
+}) {
+  const checked = current[settingKey];
+  return (
+    <button
+      className="settings-toggle-row"
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => {
+        onSelect({
+          webview: {
             ...current,
             [settingKey]: !checked
           }

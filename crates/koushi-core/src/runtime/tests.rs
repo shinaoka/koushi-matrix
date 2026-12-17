@@ -924,6 +924,143 @@ async fn projection_rejected_restore_emits_one_correlated_failure_without_routin
 }
 
 #[tokio::test]
+async fn projection_rejected_account_management_commands_emit_one_failure_without_routing() {
+    use koushi_state::{AccountManagementOperation, AccountManagementState};
+
+    // Each command variant is refused by the reducer projection: starts while
+    // another operation is active, and a UIA submission for a flow that is not
+    // the pending one.
+    for command_index in 0..4 {
+        let (runtime, _stores) = CoreRuntime::start_isolated_with_event_capacity(16);
+        let mut connection = runtime.attach();
+        let (initial_actions, expected_account_management) = match command_index {
+            3 => (
+                vec![
+                    AppAction::AccountManagementRequested {
+                        request_id: 1,
+                        operation: AccountManagementOperation::ChangePassword,
+                    },
+                    AppAction::AccountManagementUiaRequired {
+                        request_id: 1,
+                        flow_id: 7,
+                        operation: AccountManagementOperation::ChangePassword,
+                    },
+                ],
+                AccountManagementState::AwaitingUia {
+                    request_id: 1,
+                    flow_id: 7,
+                    operation: AccountManagementOperation::ChangePassword,
+                },
+            ),
+            _ => (
+                vec![AppAction::AccountManagementRequested {
+                    request_id: 1,
+                    operation: AccountManagementOperation::ChangePassword,
+                }],
+                AccountManagementState::Working {
+                    request_id: 1,
+                    operation: AccountManagementOperation::ChangePassword,
+                },
+            ),
+        };
+        runtime
+            .inject_actions(vec![
+                AppAction::AppStarted,
+                AppAction::RestoreSessionSucceeded(SessionInfo {
+                    homeserver: "https://example.invalid".to_owned(),
+                    user_id: "@me:example.invalid".to_owned(),
+                    device_id: "DEVICE".to_owned(),
+                    authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+                }),
+                AppAction::CurrentDeviceTrustChanged(
+                    koushi_state::CurrentDeviceTrustState::Verified,
+                ),
+            ])
+            .await;
+        wait_for_runtime_snapshot(&mut connection, |state| {
+            matches!(state.session, SessionState::Ready(_))
+        })
+        .await;
+        runtime.inject_actions(initial_actions).await;
+        wait_for_runtime_snapshot(&mut connection, |state| {
+            state.account_management == expected_account_management
+        })
+        .await;
+
+        let request_id = connection.next_request_id();
+        let command = match command_index {
+            0 => AccountCommand::ChangePassword {
+                request_id,
+                new_password: koushi_state::AuthSecret::new("synthetic-new-password"),
+            },
+            1 => AccountCommand::DeactivateAccount {
+                request_id,
+                erase_data: false,
+                password: None,
+            },
+            2 => AccountCommand::SignOutOtherSessions {
+                request_id,
+                device_ids: vec!["OTHERDEVICE".to_owned()],
+                password: None,
+            },
+            _ => AccountCommand::SubmitAccountManagementUia {
+                request_id,
+                flow_id: 8,
+                auth: koushi_state::IdentityResetAuthRequest::UiaaPassword {
+                    password: koushi_state::AuthSecret::new("synthetic-password"),
+                },
+            },
+        };
+        connection
+            .command(CoreCommand::Account(command))
+            .await
+            .expect("account-management command should enter the bounded runtime inbox");
+        let marker_request_id = connection.next_request_id();
+        connection
+            .command(CoreCommand::Account(AccountCommand::QuerySavedSessions {
+                request_id: marker_request_id,
+            }))
+            .await
+            .expect("ordered marker should enter the bounded runtime inbox");
+
+        let expected_failure = CoreFailure::AccountOperationFailed {
+            kind: koushi_state::AuthFailureKind::Unsupported,
+        };
+        let mut rejection_count = 0;
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(1), connection.recv_event())
+                .await
+                .expect("projection rejection should settle before the ordered marker")
+                .expect("event stream should remain open");
+            match event {
+                CoreEvent::OperationFailed {
+                    request_id: failed,
+                    failure,
+                } if failed == request_id => {
+                    assert_eq!(failure, expected_failure);
+                    rejection_count += 1;
+                }
+                CoreEvent::Account(AccountEvent::SavedSessionsListed {
+                    request_id: listed,
+                    ..
+                }) if listed == marker_request_id => break,
+                _ => {}
+            }
+        }
+        assert_eq!(
+            rejection_count, 1,
+            "a projection-rejected account-management command must have exactly one terminal failure"
+        );
+        assert_eq!(
+            connection.snapshot().account_management,
+            expected_account_management,
+            "the rejected command must not replace the active operation"
+        );
+        runtime.shutdown_handle().abort();
+    }
+}
+
+#[tokio::test]
 async fn actor_profile_changes_emit_timeline_display_label_updates() {
     let (runtime, _stores) = CoreRuntime::start_isolated_with_event_capacity(8);
     let mut connection = runtime.attach();
@@ -1254,6 +1391,123 @@ fn replacement_thread_helper_preserves_same_key_and_unsubscribes_different_key()
     );
 }
 
+/// #1634 (anchored backward premise): the AppActor names the room an event
+/// navigation is opening in the retained navigation demand together with the
+/// internal selection of that room, and clears it once the navigation
+/// settles, so TimelineManager holds that live room's foreground gap repair
+/// exactly while the focused build may still seed from its cache.
+#[tokio::test(start_paused = true)]
+async fn event_navigation_publishes_gap_repair_hold_with_its_room_selection() {
+    let data_dir = tempfile::tempdir().expect("runtime data directory");
+    let away_room = "!away:example.invalid";
+    let target_room = "!anchored:example.invalid";
+    let mut state = AppState {
+        session: SessionState::Ready(SessionInfo {
+            homeserver: "https://example.invalid".to_owned(),
+            user_id: "@synthetic:example.invalid".to_owned(),
+            device_id: "SYNTHETIC".to_owned(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        }),
+        ..AppState::default()
+    };
+    state.rooms = vec![
+        unread_diagnostic_room(away_room),
+        unread_diagnostic_room(target_room),
+    ];
+    state.navigation.active_room_id = Some(away_room.to_owned());
+    state.timeline.room_id = Some(away_room.to_owned());
+    let (
+        actor,
+        command_tx,
+        _action_tx,
+        mut account_rx,
+        _event_rx,
+        _snapshot_rx,
+        mut navigation_projection_rx,
+        _event_navigation_prepared_tx,
+        _focused_projection_tx,
+    ) = app_actor_event_navigation_fixture(data_dir.path(), state);
+    let actor_task = tokio::spawn(actor.run());
+    command_tx
+        .send(CoreCommandEnvelope::Public {
+            command: CoreCommand::App(AppCommand::NavigateToEvent {
+                request_id: RequestId {
+                    connection_id: RuntimeConnectionId(1634),
+                    sequence: 1,
+                },
+                room_id: target_room.to_owned(),
+                event_id: "$anchor:example.invalid".to_owned(),
+                source: koushi_state::EventNavigationSource::ReplyQuote,
+                missing_target_policy:
+                    koushi_protocol::command::EventNavigationMissingTargetPolicy::Fail,
+            }),
+            composer_permit: None,
+            admission: None,
+        })
+        .await
+        .expect("event navigation command");
+
+    let demand = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            navigation_projection_rx
+                .changed()
+                .await
+                .expect("navigation demand channel");
+            let demand = navigation_projection_rx.borrow_and_update().clone();
+            if demand
+                .room
+                .as_ref()
+                .is_some_and(|room| room.key.room_id() == target_room)
+            {
+                break demand;
+            }
+        }
+    })
+    .await
+    .expect("the event navigation selects its target room");
+    assert_eq!(
+        demand.gap_repair_hold.as_deref(),
+        Some(target_room),
+        "the target room's selection is admitted held"
+    );
+
+    // Nothing holds the target: the navigation fails and settles.
+    loop {
+        if let AccountMessage::FindCachedRoomEvent { response_tx, .. } =
+            tokio::time::timeout(Duration::from_secs(1), account_rx.recv())
+                .await
+                .expect("lookup should be routed")
+                .expect("lookup message")
+        {
+            assert_eq!(
+                navigation_projection_rx.borrow().gap_repair_hold.as_deref(),
+                Some(target_room),
+                "the hold lasts while the navigation is still opening"
+            );
+            response_tx
+                .send(crate::account::RoomEventLookupResult::Missing)
+                .expect("missing lookup response");
+            break;
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while navigation_projection_rx
+            .borrow_and_update()
+            .gap_repair_hold
+            .is_some()
+        {
+            navigation_projection_rx
+                .changed()
+                .await
+                .expect("navigation demand channel");
+        }
+    })
+    .await
+    .expect("a settled navigation releases the gap-repair hold");
+
+    actor_task.abort();
+}
+
 #[tokio::test]
 async fn committed_room_cleanup_bypasses_a_saturated_account_mailbox() {
     let data_dir = tempfile::tempdir().expect("runtime data directory");
@@ -1312,6 +1566,7 @@ async fn committed_room_cleanup_bypasses_a_saturated_account_mailbox() {
     let notification_delivery =
         crate::notification_delivery::channel::NotificationDeliveryChannel::new();
     let (notification_delivery_outcome_tx, notification_delivery_outcome_rx) = mpsc::channel(1);
+    let (gif_picker_outcome_tx, gif_picker_outcome_rx) = mpsc::unbounded_channel();
     let actor = AppActor {
         view_scopes: crate::view_scope_lifecycle::ViewScopeRegistry::default(),
         sliding_sync_diagnostics: crate::SlidingSyncDiagnostics::default(),
@@ -1370,6 +1625,9 @@ async fn committed_room_cleanup_bypasses_a_saturated_account_mailbox() {
         notification_delivery_sends: Vec::new(),
         notification_delivery_outcome_tx,
         notification_delivery_outcome_rx,
+        gif_picker_tasks: Vec::new(),
+        gif_picker_outcome_tx,
+        gif_picker_outcome_rx,
     };
     let actor_task = executor::spawn(actor.run());
 
@@ -1751,6 +2009,7 @@ async fn same_batch_select_room_settles_only_final_selection() {
     let notification_delivery =
         crate::notification_delivery::channel::NotificationDeliveryChannel::new();
     let (notification_delivery_outcome_tx, notification_delivery_outcome_rx) = mpsc::channel(1);
+    let (gif_picker_outcome_tx, gif_picker_outcome_rx) = mpsc::unbounded_channel();
     let actor = AppActor {
         view_scopes: crate::view_scope_lifecycle::ViewScopeRegistry::default(),
         sliding_sync_diagnostics: crate::SlidingSyncDiagnostics::default(),
@@ -1809,6 +2068,9 @@ async fn same_batch_select_room_settles_only_final_selection() {
         notification_delivery_sends: Vec::new(),
         notification_delivery_outcome_tx,
         notification_delivery_outcome_rx,
+        gif_picker_tasks: Vec::new(),
+        gif_picker_outcome_tx,
+        gif_picker_outcome_rx,
     };
     let actor_task = executor::spawn(actor.run());
 
@@ -2061,6 +2323,7 @@ fn oidc_authorization_start_only_projects_discovery() {
             request_id,
             homeserver: "https://matrix.example.org".to_owned(),
             method: koushi_state::DelegatedAuthMethod::OAuth,
+            device_display_name: None,
         }),
         Some(AppAction::LoginDiscoveryRequested {
             homeserver: "https://matrix.example.org".to_owned(),
@@ -3631,6 +3894,7 @@ fn app_actor_fixture_with_work(
     let notification_delivery =
         crate::notification_delivery::channel::NotificationDeliveryChannel::new();
     let (notification_delivery_outcome_tx, notification_delivery_outcome_rx) = mpsc::channel(1);
+    let (gif_picker_outcome_tx, gif_picker_outcome_rx) = mpsc::unbounded_channel();
     let actor = AppActor {
         view_scopes: crate::view_scope_lifecycle::ViewScopeRegistry::default(),
         sliding_sync_diagnostics: crate::SlidingSyncDiagnostics::default(),
@@ -3689,6 +3953,9 @@ fn app_actor_fixture_with_work(
         notification_delivery_sends: Vec::new(),
         notification_delivery_outcome_tx,
         notification_delivery_outcome_rx,
+        gif_picker_tasks: Vec::new(),
+        gif_picker_outcome_tx,
+        gif_picker_outcome_rx,
     };
     (
         actor,
@@ -5596,6 +5863,7 @@ async fn scheduled_sends_open_command_emits_the_projection_through_the_runtime()
         room_id: "!room:example.invalid".to_owned(),
         thread_root_event_id: None,
         body: "runtime body".to_owned(),
+        document: None,
         send_at_ms: 1_900_000_000_000,
         handle: koushi_state::ScheduledSendHandle::Local,
         is_dispatching: false,
@@ -5918,7 +6186,11 @@ mod direct_history;
 #[path = "tests/assistant_drafts.rs"]
 mod assistant_drafts;
 mod pin_send_lock;
+mod scheduled_send_dispatch_fence;
 mod scheduled_send_lock;
 
 #[path = "tests/mcp_thread_reply_reveal.rs"]
 mod mcp_thread_reply_reveal;
+
+#[path = "tests/secure_backup_gate_fixture.rs"]
+mod secure_backup_gate_fixture;

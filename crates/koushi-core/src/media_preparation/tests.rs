@@ -699,3 +699,168 @@ fn bmp_declared_as_png_stages_as_a_ready_png_image() {
         (30, 7)
     );
 }
+
+fn synthetic_ftyp_box(major: &[u8; 4], compatible: &[&[u8; 4]]) -> Vec<u8> {
+    let size = 16 + compatible.len() * 4;
+    let mut bytes = Vec::with_capacity(size);
+    bytes.extend_from_slice(&(size as u32).to_be_bytes());
+    bytes.extend_from_slice(b"ftyp");
+    bytes.extend_from_slice(major);
+    bytes.extend_from_slice(&0u32.to_be_bytes());
+    for brand in compatible {
+        bytes.extend_from_slice(*brand);
+    }
+    bytes
+}
+
+/// #2369: an AVIF attachment whose `ftyp` box lists `mif1` must stage as ready
+/// `image/avif` rather than failing on the HEIF path or being relabelled
+/// `image/heif`.
+#[test]
+fn avif_attachment_with_mif1_stages_ready_as_image_avif() {
+    let target = target(None);
+    let avif_bytes = synthetic_ftyp_box(b"avif", &[b"avif", b"mif1", b"miaf", b"MA1B"]);
+
+    for (staged_id, declared_mime) in [
+        ("avif-declared", "image/avif"),
+        ("avif-octet-stream", "application/octet-stream"),
+        ("avif-empty-mime", ""),
+    ] {
+        let mut registry = MediaPreparationRegistry::default();
+        let item = registry
+            .prepare_items(
+                &target,
+                vec![StageUploadBytesInput {
+                    staged_id: staged_id.to_owned(),
+                    position: 1,
+                    filename: "pic.avif".to_owned(),
+                    mime_type: declared_mime.to_owned(),
+                    bytes: avif_bytes.clone(),
+                }],
+                ImageUploadCompressionPolicy::default(),
+            )
+            .pop()
+            .expect("one staged AVIF item");
+
+        assert!(
+            matches!(item.preparation, StagedUploadPreparation::Ready { .. }),
+            "AVIF with declared MIME {declared_mime:?} must stage ready, got {:?}",
+            item.preparation
+        );
+        assert_eq!(item.mime_type, "image/avif");
+        let upload = registry
+            .selected_upload(&target, staged_id)
+            .expect("selected upload bytes");
+        assert_eq!(upload.descriptor.mime_type, "image/avif");
+        assert_eq!(upload.bytes, avif_bytes);
+    }
+
+    // Even when a caller mislabels AVIF bytes as PNG so image preparation
+    // fails, "Use original" must keep `image/avif`, never `image/heif`.
+    let mut registry = MediaPreparationRegistry::default();
+    let failed = registry
+        .prepare_items(
+            &target,
+            vec![StageUploadBytesInput {
+                staged_id: "avif-mislabeled".to_owned(),
+                position: 1,
+                filename: "pic.png".to_owned(),
+                mime_type: "image/png".to_owned(),
+                bytes: avif_bytes.clone(),
+            }],
+            ImageUploadCompressionPolicy::default(),
+        )
+        .pop()
+        .expect("one failed mislabeled AVIF item");
+    assert!(matches!(
+        failed.preparation,
+        StagedUploadPreparation::Failed {
+            failure_kind: MediaPreparationFailureKind::Decode,
+            can_use_original: true,
+        }
+    ));
+    assert_eq!(failed.mime_type, "image/avif");
+
+    let original = registry
+        .use_original(&target, "avif-mislabeled")
+        .expect("original fallback for mislabeled AVIF");
+    assert!(matches!(
+        original.preparation,
+        StagedUploadPreparation::Ready { .. }
+    ));
+    assert_eq!(original.mime_type, "image/avif");
+    let upload = registry
+        .selected_upload(&target, "avif-mislabeled")
+        .expect("selected original AVIF");
+    assert_eq!(upload.descriptor.mime_type, "image/avif");
+    assert_eq!(upload.bytes, avif_bytes);
+}
+
+/// #2369: when a non-HEIC `mif1` container enters HEIF preparation and fails,
+/// "Use original" must keep the attachment's own MIME type rather than the
+/// `image/heif` probe type chosen only to select a preparation path.
+#[test]
+fn use_original_keeps_declared_mime_when_generic_mif1_heif_preparation_fails() {
+    let target = target(None);
+    let mut registry = MediaPreparationRegistry::default();
+    let mif1_other = synthetic_ftyp_box(b"jxl ", &[b"jxl ", b"mif1", b"miaf"]);
+
+    let failed = registry
+        .prepare_items(
+            &target,
+            vec![StageUploadBytesInput {
+                staged_id: "jxl-1".to_owned(),
+                position: 1,
+                filename: "photo.jxl".to_owned(),
+                mime_type: "image/jxl".to_owned(),
+                bytes: mif1_other.clone(),
+            }],
+            ImageUploadCompressionPolicy::default(),
+        )
+        .pop()
+        .expect("one failed generic mif1 item");
+    assert!(matches!(
+        failed.preparation,
+        StagedUploadPreparation::Failed {
+            failure_kind: MediaPreparationFailureKind::Decode,
+            can_use_original: true,
+        }
+    ));
+    assert_eq!(failed.mime_type, "image/jxl");
+
+    let original = registry
+        .use_original(&target, "jxl-1")
+        .expect("original fallback preserves declared MIME");
+    assert!(matches!(
+        original.preparation,
+        StagedUploadPreparation::Ready { .. }
+    ));
+    assert_eq!(original.mime_type, "image/jxl");
+    let upload = registry
+        .selected_upload(&target, "jxl-1")
+        .expect("selected original upload");
+    assert_eq!(upload.descriptor.mime_type, "image/jxl");
+    assert_eq!(upload.bytes, mif1_other);
+
+    // When no specific MIME was declared for a generic `mif1` container, the
+    // fallback still reports the content-detected `image/heif`.
+    let unlabeled_failed = registry
+        .prepare_items(
+            &target,
+            vec![StageUploadBytesInput {
+                staged_id: "heif-unlabeled".to_owned(),
+                position: 2,
+                filename: "photo.heif".to_owned(),
+                mime_type: String::new(),
+                bytes: synthetic_ftyp_box(b"mif1", &[b"mif1", b"miaf"]),
+            }],
+            ImageUploadCompressionPolicy::default(),
+        )
+        .pop()
+        .expect("one failed unlabeled mif1 item");
+    assert_eq!(unlabeled_failed.mime_type, "image/heif");
+    let unlabeled_original = registry
+        .use_original(&target, "heif-unlabeled")
+        .expect("unlabeled mif1 fallback");
+    assert_eq!(unlabeled_original.mime_type, "image/heif");
+}

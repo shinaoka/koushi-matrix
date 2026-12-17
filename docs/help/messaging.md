@@ -24,7 +24,10 @@ the colon, so `@builder-bot:example.com` appears as `builder-bot` — never as a
 blank line or a raw `@user:server` ID. A name you set as an alias for that
 person takes precedence over the account name. Select the name to open the
 person's profile, which shows the full Matrix ID. The same rule names people in
-a reply quote, a thread summary, the Threads list, and a notification.
+a reply quote, a thread summary, the Threads list, a notification, a message's
+reader list, **Pinned messages**, **Room info → Files**, **Activity**, a Space's
+member list, and the @-mention suggestions: accepting a suggestion for such a
+person inserts and sends `@builder-bot`, never `@Unknown user`.
 
 ## Format a message
 
@@ -40,12 +43,26 @@ shortcuts do nothing while an IME composition is in progress or while the
 composer is read-only. The full shortcut list is under
 **App Settings → Keyboard**.
 
+To check the result before sending, select **Preview** at the end of the
+formatting row. The draft is shown exactly as the timeline will draw it once
+sent — formatting, links, mentions, math and spoilers included — and follows the
+**Math** switch. The formatting, mention and emoji buttons are unavailable while
+the preview shows; **Send** still sends the draft. **Cmd + Shift + P**
+(**Ctrl** on Windows and Linux) switches between the draft and its preview. To
+return to the same draft, click anywhere in the preview's text, select
+**Preview** again, or press **Esc**. Sending also returns the composer to
+writing. Commands such as `/join` and `/invite` are not previewed, because they
+do not send a message. Message edits have no preview.
+
 ## Read older messages
 
 Scroll upward to read earlier messages. Older history loads automatically as you
 approach it; availability depends on the server, room history policy, and keys
 for encrypted messages. New messages do not pull you to the bottom while you are
 reading earlier history.
+
+When you return to a room, Koushi may need to load earlier messages again.
+Scroll upward or use search to find a message from an earlier position.
 
 To return to the newest messages, use the down-arrow **Latest** button in the
 room header. While you are scrolled up and new messages from other people are
@@ -100,7 +117,12 @@ reservations for **Home** (the whole account) or for the Space that was selected
 when you opened it. Each entry shows its time, message text, destination room,
 its own delivery label, and a **Thread reply** marker when it sends into a
 thread. **Edit** changes the time or text; **Cancel scheduled send** removes the
-reservation.
+reservation. While a reservation delivered by this app is already being sent,
+both are refused and the entry stays as it is; if that send fails, the entry is
+queued for a retry and can be edited or cancelled again.
+
+Scheduled messages keep the draft's formatting and mentions; **Preview** before
+**Schedule send** shows the same body that delivery will produce.
 
 Two limits matter:
 
@@ -213,11 +235,18 @@ For a failed send, see [sending troubleshooting](troubleshooting.md#message-will
 ## Preview a file without saving it
 
 Text and source files show their first lines in the timeline card, and audio and
-video files play in the card once they are downloaded. Selecting a text file's
+video files play in the card once they are downloaded. A file whose format this
+computer cannot decode shows a note that the format cannot be played here; the
+download tile still saves a copy. Selecting a text file's
 card opens the whole file in a preview window. A Markdown file (`.md` or
 `.markdown`) shows its first blocks as a rendered document instead, and selecting
 it opens the whole document in the right panel when the window has one, otherwise
-it keeps the plain-text preview. The card's download tile still saves a copy to
+it keeps the plain-text preview. In the right panel, selecting text within a
+single heading, paragraph, code block, or table cell offers **Reply** to quote
+that block into a thread on the file's message. Posting another Markdown file
+with the exact same filename in the same thread labels each version (`v1`, `v2`,
+and so on) and adds **Diff with v1** (the previous version) on newer cards to
+open a plain-text line diff in the right panel. The card's download tile still saves a copy to
 your computer. Previews read Koushi's own download cache, never your Downloads
 folder, and nothing is sent to another service.
 
@@ -292,11 +321,16 @@ older messages (yesterday, weekday within the past week, month/day this year,
 year for earlier years). Hover or focus a timestamp to read the full date and
 time. Date labels update at local midnight and when the window resumes.
 
-When a thread root moves to its latest reply position in the room timeline,
-its original date and time appear on a separate **Posted** line above the
-message, including the weekday and the year for earlier years. The reply
-summary shows **Latest reply** with its own date and time below the reply
-button. Hover or focus either timestamp for the full date and time.
+Thread replies appear in the room at the time they were sent. The original
+message stays at its posting time. Select a reply to open its thread pane and
+read the original message and the conversation together. You can also open
+the thread from the reply summary below the original message. A reply at the
+bottom of the room does not advance the room read marker past the last main
+message. When the end of a thread’s latest reply stays on screen after
+scrolling stops, Koushi advances that thread’s read receipt to the reply you
+saw, if read receipts are enabled. This works from the room, even with newer
+room messages below it. A reply that arrives off-screen stays unread until
+you read it or a later receipt covers it.
 
 Undo/Redo uses the focused message editor's history in room, thread and message
 editing composers. Use Cmd+Z / Shift+Cmd+Z on macOS; Ctrl+Z / Ctrl+Y or

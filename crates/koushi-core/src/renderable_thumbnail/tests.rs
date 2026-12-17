@@ -594,6 +594,40 @@ fn ready_thumbnail_refs_survive_session_cache_churn() {
 fn lookup_rejects_uri_and_traversal_instead_of_parsing_adapter_schemes() {
     assert!(lookup_renderable_thumbnail("../avatar/0123456789abcdef").is_none());
     assert!(lookup_renderable_thumbnail("avatar/not-hex").is_none());
+    assert!(validated_renderable_thumbnail_ref("unknown/0123456789abcdef").is_none());
+    assert!(validated_renderable_thumbnail_ref("image-pack/not-hex").is_none());
+    assert_eq!(
+        validated_renderable_thumbnail_ref("image-pack/0123456789abcdef"),
+        Some("image-pack/0123456789abcdef")
+    );
+}
+
+#[test]
+fn lookup_renderable_thumbnail_returns_bytes_for_image_pack_ref() {
+    let _guard = cache_test_lock();
+    clear_renderable_thumbnail_cache();
+
+    let ready = store_renderable_thumbnail(
+        RenderableThumbnailKind::ImagePack,
+        "mxc://example.test/pack-emoji",
+        b"pack-emoji-bytes".to_vec(),
+    )
+    .expect("image-pack thumbnail bytes are within the cache bound");
+    let AvatarThumbnailState::Ready { source_ref, .. } = ready else {
+        panic!("image-pack thumbnail should be ready");
+    };
+    assert!(
+        source_ref.starts_with("image-pack/"),
+        "expected image-pack/ prefix, got {source_ref}"
+    );
+    assert_eq!(
+        validated_renderable_thumbnail_ref(&source_ref),
+        Some(source_ref.as_str())
+    );
+
+    let content =
+        lookup_renderable_thumbnail(&source_ref).expect("image-pack thumbnail should be cached");
+    assert_eq!(content.bytes, b"pack-emoji-bytes");
 }
 
 #[test]

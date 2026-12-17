@@ -70,6 +70,7 @@ fn banner_body(
         live_room_id,
         live_room_id,
         true,
+        None,
     )
     .state
     .notification
@@ -99,6 +100,14 @@ fn a_verified_decrypted_message_becomes_the_body() {
     assert_eq!(
         live_body(&room(Some("decrypted text")), true).as_deref(),
         Some("decrypted text")
+    );
+}
+
+#[test]
+fn a_masked_spoiler_preview_reaches_the_native_notification_payload() {
+    assert_eq!(
+        live_body(&room(Some("Winner: █████.")), true).as_deref(),
+        Some("Winner: █████.")
     );
 }
 
@@ -210,6 +219,7 @@ fn the_preview_is_one_bounded_line_and_never_printed() {
         Some(ROOM),
         Some(ROOM),
         true,
+        None,
     );
     assert!(!format!("{projection:?}").contains("private banner text"));
 }

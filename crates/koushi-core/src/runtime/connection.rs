@@ -287,6 +287,9 @@ pub struct CoreConnection {
     /// process-wide diagnostic ring to the runtime it is talking to.
     sliding_sync_diagnostics: crate::SlidingSyncDiagnostics,
     next_sequence: AtomicU64,
+    /// #2367: the per-room SDK sender-name hints of the timeline rows this
+    /// consumer was shown, so a profile-change patch is projected per room.
+    timeline_sender_hints: std::sync::Mutex<crate::event_projection::TimelineSenderHints>,
 }
 
 /// Lightweight command submitter that can be cloned without cloning event or
@@ -353,6 +356,7 @@ impl CoreRuntime {
             snapshot_rx: self.snapshot_rx.clone(),
             sliding_sync_diagnostics: self.sliding_sync_diagnostics.clone(),
             next_sequence: AtomicU64::new(1),
+            timeline_sender_hints: Default::default(),
         }
     }
 }
@@ -532,7 +536,7 @@ impl CoreCommandHandle {
                 unreachable!("composer admission creates a public command")
             }
             #[cfg(any(test, feature = "test-hooks"))]
-            CoreCommandEnvelope::Qa(_) => {
+            CoreCommandEnvelope::Qa(_) | CoreCommandEnvelope::FlushActorActionsForTesting(_) => {
                 unreachable!("composer admission creates a public command")
             }
             CoreCommandEnvelope::RetentionDiagnostics(_) => {
@@ -637,7 +641,9 @@ impl CoreConnectionTestControl {
                 command
             }
             #[cfg(any(test, feature = "test-hooks"))]
-            CoreCommandEnvelope::Qa(_) => unreachable!("test control received QA command"),
+            CoreCommandEnvelope::Qa(_) | CoreCommandEnvelope::FlushActorActionsForTesting(_) => {
+                unreachable!("test control received internal test command")
+            }
             CoreCommandEnvelope::ReadReceiptWindow { .. }
             | CoreCommandEnvelope::ReaderPrepared(_) => {
                 unreachable!("test control expected a public command")
@@ -1019,6 +1025,7 @@ impl CoreConnection {
                 snapshot_rx,
                 sliding_sync_diagnostics: crate::SlidingSyncDiagnostics::default(),
                 next_sequence: AtomicU64::new(1),
+                timeline_sender_hints: Default::default(),
             },
             CoreConnectionTestControl {
                 command_rx,
@@ -1231,7 +1238,7 @@ impl CoreConnection {
         target: koushi_state::ComposerTarget,
     ) -> Result<u64, crate::media_staging::MediaStagingError> {
         let service = Arc::clone(&self.media_staging);
-        service.clear(self, target).await
+        Box::pin(service.clear(self, target)).await
     }
 
     pub async fn prepared_upload_preview(
@@ -1417,6 +1424,19 @@ impl CoreConnection {
         match &mut event {
             CoreEvent::Timeline(timeline_event) => {
                 let snapshot = self.snapshot_rx.borrow().state.clone();
+                // #2367: record the raw SDK hints before projection replaces
+                // them, and project profile patches per room from that record.
+                let mut hints = self
+                    .timeline_sender_hints
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                hints.observe(timeline_event);
+                if let koushi_protocol::event::TimelineEvent::DisplayLabelsUpdated { labels } =
+                    timeline_event
+                {
+                    hints.project_label_updates(labels, &snapshot);
+                }
+                drop(hints);
                 project_timeline_event_display_labels(timeline_event, &snapshot);
             }
             CoreEvent::Room(room_event) => {
@@ -1554,14 +1574,14 @@ impl CoreConnection {
         missing_target_policy: EventNavigationMissingTargetPolicy,
         timeout: Duration,
     ) -> Result<VersionedAppStateSnapshot, EventNavigationError> {
-        let deadline = tokio::time::Instant::now() + timeout;
+        let deadline = crate::executor::Instant::now() + timeout;
         let baseline = self.snapshot().navigation.event_navigation.generation();
         let generation = baseline
             .checked_add(1)
             .ok_or(EventNavigationError::Rejected)?;
         let request_id = self.next_request_id();
         let (target_room_id, target_event_id) = (room_id.clone(), event_id.clone());
-        tokio::time::timeout_at(
+        crate::executor::timeout_at(
             deadline,
             self.command(CoreCommand::App(AppCommand::NavigateToEvent {
                 request_id,
@@ -1650,7 +1670,7 @@ impl CoreConnection {
                         snapshot_stream_open = false;
                     }
                 },
-                _ = tokio::time::sleep_until(deadline) => {
+                _ = crate::executor::sleep_until(deadline) => {
                     return terminal(&self.versioned_snapshot())
                         .unwrap_or(Err(EventNavigationError::Timeout));
                 }
@@ -1687,7 +1707,7 @@ impl CoreConnection {
         timeout: Duration,
         origin: koushi_diagnostics::NavigationOrigin,
     ) -> Result<u64, SelectRoomError> {
-        let deadline = tokio::time::Instant::now() + timeout;
+        let deadline = crate::executor::Instant::now() + timeout;
         let baseline_generation = self.state_generation();
         let request_id = self.next_request_id();
         let operation = crate::navigation_diagnostics::NavigationOperation::room_selection(
@@ -1697,7 +1717,7 @@ impl CoreConnection {
             room_id.clone(),
         );
         let result = async {
-            tokio::time::timeout_at(
+            crate::executor::timeout_at(
                 deadline,
                 self.command(CoreCommand::Room(RoomCommand::SelectRoom {
                     request_id,

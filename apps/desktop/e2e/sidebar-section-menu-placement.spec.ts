@@ -263,5 +263,5 @@ test("the menu keeps the sidebar header's typography out of the sidebar", async 
   // Portaled out of `.section-title`, so the inherited header font is gone
   // unless the menu states it itself: a body-level menu must not re-typograph.
   expect(await item.evaluate((element) => getComputedStyle(element).fontSize)).toBe("13px");
-  expect(await item.evaluate((element) => getComputedStyle(element).fontWeight)).toBe("800");
+  expect(await item.evaluate((element) => getComputedStyle(element).fontWeight)).toBe("700");
 });

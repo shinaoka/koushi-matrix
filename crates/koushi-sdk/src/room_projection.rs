@@ -111,6 +111,52 @@ impl fmt::Debug for MatrixConversationActivity {
     }
 }
 
+/// Wire facts needed to render a text preview with the sender's mention labels.
+#[derive(Clone, Eq, PartialEq)]
+pub struct MatrixFormattedMentions {
+    pub html: String,
+    pub user_ids: Vec<String>,
+}
+
+impl fmt::Debug for MatrixFormattedMentions {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("MatrixFormattedMentions(..)")
+    }
+}
+
+impl MatrixFormattedMentions {
+    pub fn from_message(
+        msgtype: &matrix_sdk::ruma::events::room::message::MessageType,
+        mentions: Option<&matrix_sdk::ruma::events::Mentions>,
+    ) -> Option<Self> {
+        let ids = &mentions?.user_ids;
+        if ids.is_empty() {
+            return None;
+        }
+        Some(Self {
+            html: formatted_message_html(msgtype)?.to_owned(),
+            user_ids: ids.iter().map(ToString::to_string).collect(),
+        })
+    }
+}
+
+pub(crate) fn formatted_message_html(
+    msgtype: &matrix_sdk::ruma::events::room::message::MessageType,
+) -> Option<&str> {
+    use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType};
+    let formatted = match msgtype {
+        MessageType::Text(content) => content.formatted.as_ref(),
+        MessageType::Notice(content) => content.formatted.as_ref(),
+        MessageType::Emote(content) => content.formatted.as_ref(),
+        MessageType::Audio(content) => content.formatted_caption(),
+        MessageType::File(content) => content.formatted_caption(),
+        MessageType::Image(content) => content.formatted_caption(),
+        MessageType::Video(content) => content.formatted_caption(),
+        _ => None,
+    }?;
+    (formatted.format == MessageFormat::Html).then_some(formatted.body.as_str())
+}
+
 #[derive(Clone, Eq, PartialEq)]
 pub struct MatrixRoomLatestEventSummary {
     pub event_id: String,
@@ -118,6 +164,10 @@ pub struct MatrixRoomLatestEventSummary {
     pub sender_label: Option<String>,
     pub sender_avatar_mxc_uri: Option<String>,
     pub preview: Option<String>,
+    /// HTML of the message the preview was read from, so Core can hide its
+    /// spoiler spans (#2515). `None` for anything that is not an HTML message.
+    pub formatted_body: Option<String>,
+    pub formatted_mentions: Option<MatrixFormattedMentions>,
     /// #1427: the decrypted body when the latest event is a plain text message this
     /// device can read, and `None` for anything else. The room-list `preview` above is
     /// a display value that may be a localized placeholder ("Unable to decrypt
@@ -157,6 +207,10 @@ impl fmt::Debug for MatrixRoomLatestEventSummary {
                 &self.sender_avatar_mxc_uri.as_ref().map(|_| "MxcUri(..)"),
             )
             .field("preview", &self.preview.as_ref().map(|_| "Preview(..)"))
+            .field(
+                "formatted_body",
+                &self.formatted_body.as_ref().map(|_| "FormattedBody(..)"),
+            )
             .field(
                 "message_text",
                 &self.message_text.as_ref().map(|_| "MessageText(..)"),
@@ -2531,6 +2585,11 @@ pub(super) fn matrix_timeline_update_from_ui(
             sender: event.sender().to_string(),
             timestamp_ms: event.timestamp().0.into(),
             body: content.body().to_owned(),
+            formatted_body: formatted_message_html(content.msgtype()).map(str::to_owned),
+            formatted_mentions: MatrixFormattedMentions::from_message(
+                content.msgtype(),
+                content.mentions(),
+            ),
             thread_root: event
                 .content()
                 .thread_root()
@@ -3134,6 +3193,7 @@ async fn matrix_room_latest_remote_event_projection(
         (relation_type.as_deref() == Some("m.replace")).then_some(relation_event_id)
     };
 
+    let mut replacement_mentions = None;
     let (identity_event, preview_content, facts_content) = if is_redacted {
         let content =
             matrix_sdk_ui::timeline::TimelineItemContent::from_event(room, timeline_event.clone())
@@ -3165,6 +3225,19 @@ async fn matrix_room_latest_remote_event_projection(
         let preview_content =
             matrix_sdk_ui::timeline::TimelineItemContent::from_event(room, timeline_event.clone())
                 .await;
+        // The SDK's content-only conversion keeps the replacement msgtype but
+        // drops its mentions. Read the full final set from m.new_content.
+        use matrix_sdk::ruma::events::room::message::{Relation, RoomMessageEventContent};
+        if let Ok(Some(content)) = timeline_event
+            .raw()
+            .get_field::<RoomMessageEventContent>("content")
+            && let Some(Relation::Replacement(edit)) = content.relates_to
+        {
+            replacement_mentions = MatrixFormattedMentions::from_message(
+                &edit.new_content.msgtype,
+                edit.new_content.mentions.as_ref(),
+            );
+        }
         (original_event, preview_content, facts_content)
     } else {
         let content =
@@ -3240,6 +3313,21 @@ async fn matrix_room_latest_remote_event_projection(
                     .and_then(matrix_latest_event_preview)
             })
             .flatten(),
+        formatted_body: preview_content
+            .as_ref()
+            .filter(|_| !is_redacted)
+            .and_then(|content| content.as_message())
+            .and_then(|message| formatted_message_html(message.msgtype()))
+            .map(str::to_owned),
+        formatted_mentions: replacement_mentions.or_else(|| {
+            preview_content
+                .as_ref()
+                .filter(|_| !is_redacted)
+                .and_then(|content| content.as_message())
+                .and_then(|message| {
+                    MatrixFormattedMentions::from_message(message.msgtype(), message.mentions())
+                })
+        }),
         // A redacted event has no body to read, whatever the preview says.
         message_text: (!is_redacted)
             .then(|| {
@@ -3343,12 +3431,15 @@ fn matrix_local_latest_event_projection(
             newest_conversation_activity(cached_conversation_activity, conversation_activity),
         );
     };
+    let (preview, formatted_mentions) = matrix_local_latest_event_preview(&value.content);
     let latest_event = MatrixRoomLatestEventSummary {
         event_id: event_id.to_owned(),
         sender_id: sender_id.clone(),
         sender_label: sender_id,
         sender_avatar_mxc_uri: None,
-        preview: matrix_local_latest_event_preview(&value.content),
+        preview,
+        formatted_body: matrix_local_latest_event_formatted_body(&value.content),
+        formatted_mentions,
         message_text: matrix_local_latest_event_message_text(&value.content),
         timestamp_ms,
         event_type: Some(event_type.to_owned()),
@@ -3596,12 +3687,22 @@ fn matrix_local_latest_event_message_text(
 
 fn matrix_local_latest_event_preview(
     content: &matrix_sdk::store::SerializableEventContent,
+) -> (Option<String>, Option<MatrixFormattedMentions>) {
+    match content.deserialize() {
+        Ok(matrix_sdk::ruma::events::AnyMessageLikeEventContent::RoomMessage(message)) => (
+            Some(message.body().to_owned()),
+            MatrixFormattedMentions::from_message(&message.msgtype, message.mentions.as_ref()),
+        ),
+        _ => (None, None),
+    }
+}
+
+fn matrix_local_latest_event_formatted_body(
+    content: &matrix_sdk::store::SerializableEventContent,
 ) -> Option<String> {
-    let content: matrix_sdk::ruma::events::AnyMessageLikeEventContent =
-        content.deserialize().ok()?;
-    match content {
-        matrix_sdk::ruma::events::AnyMessageLikeEventContent::RoomMessage(message) => {
-            Some(message.body().to_owned())
+    match content.deserialize() {
+        Ok(matrix_sdk::ruma::events::AnyMessageLikeEventContent::RoomMessage(message)) => {
+            formatted_message_html(&message.msgtype).map(str::to_owned)
         }
         _ => None,
     }

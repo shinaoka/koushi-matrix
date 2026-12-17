@@ -8,7 +8,7 @@ use koushi_state::LiveEventReceipts;
 
 use matrix_sdk_ui::timeline::{
     EncryptedMessage, EventTimelineItem, TimelineFocus, TimelineItem as SdkTimelineItem,
-    TimelineReadReceiptTracking,
+    TimelineItemContent, TimelineReadReceiptTracking,
 };
 use tokio::sync::{broadcast, mpsc};
 
@@ -116,6 +116,80 @@ fn pending_display_inputs_for_incoming_transactions(
     (pending_items, suppressed)
 }
 
+/// #2286: the members whose `m.room.member` profile content changed in a diff
+/// batch, as the SDK resolved the change (the state key, not the event sender).
+fn profile_change_member_user_ids(
+    diffs: &[eyeball_im::VectorDiff<Arc<SdkTimelineItem>>],
+) -> Vec<String> {
+    let mut user_ids = Vec::new();
+    for diff in diffs {
+        let values: Vec<&Arc<SdkTimelineItem>> = match diff {
+            eyeball_im::VectorDiff::PushFront { value }
+            | eyeball_im::VectorDiff::PushBack { value }
+            | eyeball_im::VectorDiff::Insert { value, .. }
+            | eyeball_im::VectorDiff::Set { value, .. } => vec![value],
+            eyeball_im::VectorDiff::Reset { values }
+            | eyeball_im::VectorDiff::Append { values } => values.iter().collect(),
+            eyeball_im::VectorDiff::PopFront
+            | eyeball_im::VectorDiff::PopBack
+            | eyeball_im::VectorDiff::Remove { .. }
+            | eyeball_im::VectorDiff::Truncate { .. }
+            | eyeball_im::VectorDiff::Clear => continue,
+        };
+        for value in values {
+            let Some(event) = value.as_event() else {
+                continue;
+            };
+            if let TimelineItemContent::ProfileChange(change) = event.content() {
+                user_ids.push(change.user_id().to_string());
+            }
+        }
+    }
+    user_ids.sort_unstable();
+    user_ids.dedup();
+    user_ids
+}
+
+/// #2267: the row keys a batch's visibility change moves read receipts off or
+/// onto, or an empty list when no row's `is_hidden` changed.
+///
+/// The event ids whose row changed are returned together with the row each one
+/// published under before the batch (`before` is the display projection as
+/// committed before it), so a row that was hidden until now has the row that
+/// stood for it republished too, and not only its own.
+fn receipt_row_rekeys_for_visibility_change(
+    previous_items: &[TimelineItem],
+    batch_items: &[TimelineItem],
+    before: &DisplayProjectionState,
+) -> Vec<String> {
+    let previously_hidden = previous_items
+        .iter()
+        .filter_map(|item| {
+            let event_id = timeline_item_event_id(item)?;
+            Some((event_id, item.is_hidden))
+        })
+        .collect::<HashMap<_, _>>();
+    let mut rekeys = BTreeSet::new();
+    for item in batch_items {
+        let Some(event_id) = timeline_item_event_id(item) else {
+            continue;
+        };
+        let changed = match previously_hidden.get(event_id) {
+            Some(was_hidden) => *was_hidden != item.is_hidden,
+            // A row that arrives already hidden draws nothing, but a receipt
+            // the same window observed for it was published under its own event
+            // id until now.
+            None => item.is_hidden,
+        };
+        if !changed {
+            continue;
+        }
+        rekeys.insert(event_id.to_owned());
+        rekeys.insert(before.receipt_row(event_id).to_owned());
+    }
+    rekeys.into_iter().collect()
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum TimelineRelayControl {
     Overflow {
@@ -217,6 +291,31 @@ impl TimelineRelayBatch {
     }
 }
 
+/// Decide whether the room timeline can report a history-decryption observation.
+///
+/// Any visible UTD event immediately opens/keeps the recovery window (`Some(true)`).
+/// Closing the window (`Some(false)`) requires continuity proven `Complete` with no
+/// pending live-edge gap work, so a gapped live edge never closes an active episode
+/// before older encrypted history behind the gap is inspected. If an older gap
+/// remains permanently unrepaired (`NoProgress`, `UnsupportedAnchor`, or
+/// `budget_exhausted`), `Recovery::prune` bounds the window by the 30-day episode
+/// lifetime (`REQUEST_LIFETIME`) rather than retrying indefinitely.
+pub(super) fn history_decryption_observation(
+    has_utd: bool,
+    continuity: koushi_sdk::MatrixTimelineContinuity,
+    live_edge_gap_work_pending: bool,
+) -> Option<bool> {
+    if has_utd {
+        Some(true)
+    } else if continuity == koushi_sdk::MatrixTimelineContinuity::Complete
+        && !live_edge_gap_work_pending
+    {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 impl TimelineActor {
     pub(super) async fn handle_relay_control(&mut self, control: TimelineRelayControl) {
         match control {
@@ -271,10 +370,17 @@ impl TimelineActor {
             return;
         }
         let items = self.timeline.items().await;
-        let unresolved = items
+        let has_utd = items
             .iter()
             .filter_map(|item| item.as_event())
             .any(|event| event.content().as_unable_to_decrypt().is_some());
+        let Some(unresolved) = history_decryption_observation(
+            has_utd,
+            self.gap_repair.continuity(),
+            self.has_pending_live_edge_gap_work(),
+        ) else {
+            return;
+        };
         let _ = tx
             .send(crate::room::RoomMessage::HistoryUndecryptableObserved {
                 room_id: self.key.room_id().to_owned(),
@@ -291,6 +397,16 @@ impl TimelineActor {
     ) {
         if diffs.is_empty() {
             return;
+        }
+        // Any non-empty room diff batch can arrive before the matching
+        // `RoomSubscriptionCheckpoint` (for example, a sync batch that appends a
+        // live-edge event alongside an inserted gap). Invalidate cached
+        // continuity so `report_history_decryption()` never emits a premature
+        // `unresolved=false` from a stale `Complete` snapshot; post-diff gap
+        // inspection re-establishes `Complete` (and emits `unresolved=false`)
+        // once the event cache is verified healthy.
+        if matches!(self.key.kind, TimelineKind::Room { .. }) {
+            self.gap_repair.invalidate_continuity();
         }
         self.report_history_decryption().await;
         // #478: start/join standard-only recovery for genuine missing-session
@@ -377,9 +493,13 @@ impl TimelineActor {
                         &event_id,
                     )
                     .is_none()
-                    && let Some(state) = self.key_request_states.get(&event_id)
                 {
-                    self.publish_key_request_state(&event_id, state);
+                    if let Some((_, task)) = self.decrypt_retry_network_tasks.remove(&event_id) {
+                        task.abort();
+                    }
+                    if let Some(state) = self.key_request_states.get(&event_id) {
+                        self.publish_key_request_state(&event_id, state);
+                    }
                 }
             }
         }
@@ -401,6 +521,8 @@ impl TimelineActor {
             self.settle_decrypt_retry(operation, result);
         }
         let sdk_diffs = diffs;
+        // #2286: the members whose room profile content changed in this batch.
+        let profile_change_user_ids = profile_change_member_user_ids(&sdk_diffs);
         // Issue #460: automatic one-shot key requests for Thread timelines.
         // Admission is Rust-owned (the automatic guard in
         // handle_request_room_key refuses repeats for events that already
@@ -584,6 +706,18 @@ impl TimelineActor {
         };
         let mut raw_navigation_items = previous_navigation_items.clone();
         apply_timeline_diffs_to_items(&mut raw_navigation_items, &core_diffs);
+        // #2267: a batch can hide a row (a redaction while "Hide deleted
+        // messages" is on, a message from an ignored sender) without changing
+        // any receipt endpoint, so the endpoint batch below republishes
+        // nothing. Record the rows whose visibility changed; once the batch is
+        // committed their readers are re-keyed exactly as a policy pass does it.
+        // `self.display_projection` is still the pre-batch projection here, so
+        // it names the row a reader is being moved off.
+        let receipt_row_rekeys = receipt_row_rekeys_for_visibility_change(
+            &previous_navigation_items,
+            &raw_navigation_items,
+            &self.display_projection,
+        );
         let mut thread_summary_affected_roots = thread_summary_affected_root_event_ids(
             &self.key,
             &previous_navigation_items,
@@ -628,7 +762,6 @@ impl TimelineActor {
                     self.own_avatar_mxc_uri.as_deref(),
                 )
                 .with_thread_roots(
-                    self.thread_root_order,
                     self.thread_root_projection_service
                         .lock()
                         .expect("thread-root projection service lock must not be poisoned")
@@ -671,6 +804,12 @@ impl TimelineActor {
                         &self.media_downloads_in_progress,
                     );
                 }
+                // A handed-out entry stays pinned exactly as long as its event's
+                // media metadata is kept (resident or still downloading).
+                self.media_cache_pins.retain_events(&self.media_sources);
+                // A quote preview's pin follows the rows that quote it.
+                self.reply_quote_media_pins
+                    .retain_quoted_by(navigation_items);
 
                 let emitted_batch_id = self.next_batch_id;
                 record_thread_projection(
@@ -826,6 +965,12 @@ impl TimelineActor {
             return;
         }
 
+        if !receipt_row_rekeys.is_empty()
+            && !self.republish_row_receipts_for(&receipt_row_rekeys).await
+        {
+            return;
+        }
+
         if let Some((room_id, receipts_by_event)) = receipts_action
             && !emit_live_receipt_observation_actions(
                 self.session.as_ref(),
@@ -834,12 +979,25 @@ impl TimelineActor {
                 &self.key,
                 self.actor_generation,
                 &room_id,
+                &self.ignored_user_ids,
                 receipts_by_row(
                     &self.display_projection,
                     &self.receipt_endpoints,
                     receipts_by_event,
                 ),
             )
+            .await
+        {
+            return;
+        }
+
+        // #2286: a member's rename or new avatar is published here as a profile
+        // notice, but the room profile rows a reader label resolves against were
+        // only refreshed when a receipt was observed. Republish the changed
+        // members from the local store, so the reader list and the row tooltip
+        // carry the new name while the room stays open and quiet.
+        if !self
+            .republish_changed_member_profiles(profile_change_user_ids)
             .await
         {
             return;
@@ -1230,7 +1388,6 @@ impl TimelineActor {
             ),
             &self.event_tx,
             &self.thread_root_projection_service,
-            self.thread_root_order,
             &self.viewport_observation,
             &self.timeline_actor_generations,
             &self.key,
@@ -1249,6 +1406,7 @@ impl TimelineActor {
                     super::receipt_endpoints::ReceiptEndpointMirror::new(current_items.iter());
                 self.next_batch_id = TimelineBatchId(0);
                 self.gap_repair.clear_projected_gaps();
+                self.gap_repair.invalidate_continuity();
                 replace_authoritative_cache(&mut self.media_sources, replacement_media_sources);
             },
         ) {
@@ -1272,6 +1430,7 @@ impl TimelineActor {
                 &self.key,
                 self.actor_generation,
                 &receipt_observation.room_id,
+                &self.ignored_user_ids,
                 receipts_by_row(
                     &self.display_projection,
                     &self.receipt_endpoints,
@@ -1597,7 +1756,6 @@ pub(super) fn commit_authoritative_recovery_window<F>(
     own_avatar: (Option<&str>, Option<&str>),
     event_tx: &broadcast::Sender<CoreEvent>,
     thread_root_projection_service: &Arc<Mutex<ThreadRootProjectionService>>,
-    thread_root_order: koushi_state::TimelineThreadRootOrder,
     viewport: &TimelineViewportObservation,
     timeline_actor_generations: &Arc<TimelineActorGenerationGate>,
     key: &TimelineKey,
@@ -1635,7 +1793,6 @@ where
         .with_send_states(send_statuses)
         .with_own_avatar(own_avatar.0, own_avatar.1)
         .with_thread_roots(
-            thread_root_order,
             thread_root_projection_service
                 .lock()
                 .expect("thread-root projection service lock must not be poisoned")
@@ -1853,6 +2010,8 @@ mod canonical_subscription_tests;
 mod display_policy_visibility_tests;
 #[cfg(test)]
 mod ignored_reset_tests;
+#[cfg(test)]
+mod issue_2286_tests;
 #[cfg(test)]
 mod reply_quote_actor_tests;
 #[cfg(test)]

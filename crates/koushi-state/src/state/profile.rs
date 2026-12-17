@@ -148,11 +148,13 @@ pub enum ProfileResolutionSource {
     Payload,
     GlobalCache,
     LocalHomeserver,
+    AccountName,
     Unresolved,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct ProfileResolutionInput<'a> {
+    pub user_id: Option<&'a str>,
     pub local_alias: Option<&'a str>,
     pub relevant_room_label: Option<&'a str>,
     pub space_room_label: Option<&'a str>,
@@ -165,6 +167,7 @@ impl fmt::Debug for ProfileResolutionInput<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ProfileResolutionInput")
+            .field("has_user_id", &self.user_id.is_some())
             .field("has_local_alias", &self.local_alias.is_some())
             .field(
                 "has_relevant_room_label",
@@ -199,8 +202,9 @@ impl fmt::Debug for ProfileResolution {
 
 /// Resolve a people-facing label in the same order for Space members and
 /// receipt/Seen fallbacks. Room observations are deliberately ahead of the
-/// account cache; aliases always win and an unresolved person gets a stable
-/// localized-surface fallback token rather than an MXID.
+/// account cache; aliases always win. A person without any display name falls
+/// back to their Matrix account name (#2347), and only an id without a usable
+/// account name gets the stable localized-surface fallback token.
 pub fn resolve_people_label(input: ProfileResolutionInput<'_>) -> ProfileResolution {
     [
         (ProfileResolutionSource::LocalAlias, input.local_alias),
@@ -214,6 +218,10 @@ pub fn resolve_people_label(input: ProfileResolutionInput<'_>) -> ProfileResolut
         (
             ProfileResolutionSource::LocalHomeserver,
             input.local_homeserver_label,
+        ),
+        (
+            ProfileResolutionSource::AccountName,
+            input.user_id.and_then(matrix_account_name),
         ),
     ]
     .into_iter()
@@ -390,6 +398,23 @@ fn resolve_optional_user_display_name_with_room(
     upstream_display_name: Option<&str>,
     own_user_id: Option<&str>,
 ) -> Option<String> {
+    resolve_optional_user_display_name_with_room_ref(
+        profiles,
+        room_display_name,
+        user_id,
+        upstream_display_name,
+        own_user_id,
+    )
+    .map(str::to_owned)
+}
+
+fn resolve_optional_user_display_name_with_room_ref<'a>(
+    profiles: &'a ProfileState,
+    room_display_name: Option<&'a str>,
+    user_id: &str,
+    upstream_display_name: Option<&'a str>,
+    own_user_id: Option<&str>,
+) -> Option<&'a str> {
     profiles
         .local_aliases
         .get(user_id)
@@ -422,7 +447,6 @@ fn resolve_optional_user_display_name_with_room(
                 .map(str::trim)
                 .filter(|display_name| !display_name.is_empty())
         })
-        .map(str::to_owned)
 }
 
 /// The single producer of the timeline sender label (#2215).
@@ -472,6 +496,64 @@ pub fn resolve_timeline_user_display_label_in_room(
         own_user_id,
     )
     .or_else(|| matrix_account_name(user_id).map(str::to_owned))
+}
+
+/// The genuine upstream display-name hint a producer supplied for a sender, or
+/// `None` when it had none (#2367).
+///
+/// Some producers (local-echo latest events, pending sends) place the sender's
+/// own Matrix ID in their name field. That is a placeholder, not a name: passed
+/// to the resolver as an upstream hint it would outrank the room member's real
+/// name. An empty, whitespace-only, or id-equal value is therefore no hint.
+pub fn genuine_sender_name_hint<'a>(user_id: &str, hint: Option<&'a str>) -> Option<&'a str> {
+    let user_id = user_id.trim();
+    hint.map(str::trim)
+        .filter(|hint| !hint.is_empty() && *hint != user_id)
+}
+
+/// The single sender-label policy for already-published timeline-derived rows
+/// (#2367): Activity Recent rows and the timeline's profile-change patches.
+///
+/// `hint` is the producer's raw upstream display-name hint; a missing hint is
+/// `None`, never a synthesized id. The label then resolves through
+/// [`resolve_timeline_user_display_label_in_room`] (local alias, genuine hint,
+/// room member name, account-wide name, own profile, account-name fallback).
+/// Without a sender id, only a genuine hint can label the row.
+pub fn resolve_sender_label(
+    profiles: &ProfileState,
+    room_id: Option<&str>,
+    sender_id: Option<&str>,
+    hint: Option<&str>,
+    own_user_id: Option<&str>,
+) -> Option<String> {
+    resolve_sender_label_ref(profiles, room_id, sender_id, hint, own_user_id).map(str::to_owned)
+}
+
+/// Borrowing form of [`resolve_sender_label`], for callers that only compare
+/// a published label with the policy's current answer.
+pub fn resolve_sender_label_ref<'a>(
+    profiles: &'a ProfileState,
+    room_id: Option<&str>,
+    sender_id: Option<&'a str>,
+    hint: Option<&'a str>,
+    own_user_id: Option<&str>,
+) -> Option<&'a str> {
+    let Some(sender_id) = sender_id.map(str::trim).filter(|id| !id.is_empty()) else {
+        return hint.map(str::trim).filter(|hint| !hint.is_empty());
+    };
+    let hint = genuine_sender_name_hint(sender_id, hint);
+    let room_display_name = room_id
+        .and_then(|room_id| profiles.room_users.get(room_id))
+        .and_then(|users| users.get(sender_id))
+        .and_then(|profile| profile.display_name.as_deref());
+    resolve_optional_user_display_name_with_room_ref(
+        profiles,
+        room_display_name,
+        sender_id,
+        hint,
+        own_user_id,
+    )
+    .or_else(|| matrix_account_name(sender_id))
 }
 
 /// The Matrix account name for a user id: its localpart.
@@ -604,11 +686,23 @@ fn projected_room_summary_display_labels(
         && let Some(user_id) = room.dm_user_ids.first()
     {
         // #1050: the SDK's English empty-room name is not a member name; let
-        // the member's profile or identity fallback label the DM instead.
+        // the member's profile (room-scoped first, then account-wide) or
+        // identity fallback label the DM instead.
         let upstream = room
             .display_name_placeholder
             .is_none()
-            .then_some(room.display_name.as_str());
+            .then_some(room.display_name.as_str())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                profiles
+                    .room_users
+                    .get(&room.room_id)
+                    .and_then(|users| users.get(user_id))
+                    .and_then(|profile| profile.display_name.as_deref())
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+            });
         return (
             resolve_user_display_name(profiles, user_id, upstream, own_user_id),
             original_user_display_name(profiles, user_id, upstream, own_user_id),

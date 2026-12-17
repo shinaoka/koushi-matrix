@@ -1135,7 +1135,15 @@ describe("TimelineView", () => {
     });
     hoverFirstReaction();
     await waitFor(() => {
-      expect(screen.getByText("Ken Alias and Satoshi reacted with 😢")).toBeTruthy();
+      const dialog = screen.getByRole("dialog", { name: "Reacted with 😢" });
+      expect(
+        Array.from(dialog.querySelectorAll(".receipt-reader-name")).map((n) => n.textContent)
+      ).toEqual(["Ken Alias", "Satoshi"]);
+    });
+    // One surface: the hover sentence is gone.
+    expect(screen.queryByText(/reacted with 😢/)).toBeNull();
+    expect(document.querySelector(".reaction-tooltip")).toBeNull();
+    await waitFor(() => {
     });
   });
 
@@ -1196,7 +1204,8 @@ describe("TimelineView", () => {
     });
     hoverFirstReaction();
     await waitFor(() => {
-      expect(screen.getByText("Xuanzhe Xia reacted with 👍")).toBeTruthy();
+      const dialog = screen.getByRole("dialog", { name: "Reacted with 👍" });
+      expect(dialog.textContent).toContain("Xuanzhe Xia");
     });
   });
 
@@ -1258,9 +1267,10 @@ describe("TimelineView", () => {
     await waitFor(() => {
       // Five reactors, five names: no "N more" behind a cap the renderer cannot
       // see past.
+      const dialog = screen.getByRole("dialog", { name: "Reacted with 🎉" });
       expect(
-        screen.getByText("Alice, Bob, Carol, Dana, and Erin reacted with 🎉")
-      ).toBeTruthy();
+        Array.from(dialog.querySelectorAll(".receipt-reader-name")).map((n) => n.textContent)
+      ).toEqual(["Alice", "Bob", "Carol", "Dana", "Erin"]);
     });
   });
 
@@ -1343,6 +1353,73 @@ describe("TimelineView", () => {
     // contract while the list is open.
     fireEvent.click(pill);
     expect(sendReaction).toHaveBeenCalledTimes(1);
+    expect(pill.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("a Control-click opens the reactor list and sends no reaction (#2249)", async () => {
+    let emit: (payload: CoreEventPayload) => void = () => undefined;
+    const sendReaction = vi.fn(async () => undefined);
+    const openSenderProfile = vi.fn();
+    const transport = baseTransport({
+      listenCoreEvents(nextListener) {
+        emit = nextListener;
+        return () => undefined;
+      },
+      sendReaction
+    });
+
+    render(
+      <TimelineView
+        currentUserId="@a:example.invalid"
+        timelineKey={KEY}
+        roomId="!room:example.invalid"
+        transport={transport}
+        onOpenSenderProfile={openSenderProfile}
+        onReply={vi.fn()}
+      />
+    );
+
+    act(() => {
+      emit({
+        kind: "Timeline",
+        event: {
+          InitialItems: {
+            request_id: null,
+            key: KEY,
+            generation: 1,
+            items: [
+              {
+                ...message("$reacted", "Reacted message"),
+                reactions: [
+                  {
+                    key: "🎉",
+                    count: 3,
+                    reacted_by_me: false,
+                    my_reaction_event_id: null,
+                    sender_preview: [
+                      { user_id: "@a:example.invalid", display_label: "Alice" },
+                      { user_id: "@b:example.invalid", display_label: "Bob" },
+                      { user_id: "@c:example.invalid", display_label: "Carol" }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      });
+    });
+
+    const pill = await screen.findByRole("button", { name: /Reaction 🎉/ });
+    // macOS: a Control-click is a contextmenu followed by a click with Control.
+    fireEvent.pointerDown(pill, { button: 0, ctrlKey: true, pointerType: "mouse" });
+    fireEvent.contextMenu(pill, { ctrlKey: true });
+    fireEvent.click(pill, { ctrlKey: true });
+
+    // The list is open (and stays open: the click did not toggle it shut), and
+    // the Control-click did not react.
+    await screen.findByRole("dialog", { name: "Reacted with 🎉" });
+    expect(sendReaction).not.toHaveBeenCalled();
     expect(pill.getAttribute("aria-pressed")).toBe("false");
   });
 

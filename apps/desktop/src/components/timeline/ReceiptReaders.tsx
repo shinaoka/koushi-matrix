@@ -211,6 +211,10 @@ export function ReceiptReaders({
 
     let cancelled = false;
     const ownedObjectUrls: string[] = [];
+    const revokeOwnedObjectUrls = () => {
+      for (const url of ownedObjectUrls) revokeTrackedObjectURL(url);
+      ownedObjectUrls.length = 0;
+    };
     const loadResources = async (): Promise<void> => {
       const entries: Array<readonly [string, string]> = [];
       // Keep host reads serialized. The window is bounded, but a Promise.all over
@@ -237,7 +241,7 @@ export function ReceiptReaders({
         }
       }
       if (cancelled) {
-        for (const url of ownedObjectUrls) revokeTrackedObjectURL(url);
+        revokeOwnedObjectUrls();
         return;
       }
       setReaderResourceUrls(Object.fromEntries(entries));
@@ -245,7 +249,7 @@ export function ReceiptReaders({
     void loadResources();
     return () => {
       cancelled = true;
-      for (const url of ownedObjectUrls) revokeTrackedObjectURL(url);
+      revokeOwnedObjectUrls();
     };
   }, [readerInstalledRevision, readerResourceIdentity, readerScope, receiptApi]);
   useEffect(() => {

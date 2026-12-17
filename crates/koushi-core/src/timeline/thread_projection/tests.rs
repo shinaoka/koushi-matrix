@@ -486,7 +486,9 @@ fn timeline_message_item(event_id: &str, sender: &str) -> TimelineItem {
         thread_root: None,
         thread_summary: None,
         media: None,
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,
@@ -760,7 +762,11 @@ fn loaded_old_root_raw_event_projects_renderable_snapshot_with_latest_activity_i
                             "event_id": "$stale-latest:test",
                             "sender": "@bob:test",
                             "origin_server_ts": 1_700_000_050_000_u64,
-                            "content": { "body": "stale preview" }
+                            "content": {
+                                "body": "stale secret",
+                                "format": "org.matrix.custom.html",
+                                "formatted_body": "stale <span data-mx-spoiler>secret</span>"
+                            }
                     }
                 }
             }
@@ -787,6 +793,15 @@ fn loaded_old_root_raw_event_projects_renderable_snapshot_with_latest_activity_i
         Some(3)
     );
 
+    assert_eq!(
+        item.thread_summary
+            .as_ref()
+            .unwrap()
+            .latest_body_preview
+            .as_deref(),
+        Some("stale █████")
+    );
+
     let authoritative = thread_root_item_with_authoritative_aggregate(
         &item,
         &AuthoritativeThreadAggregate {
@@ -811,6 +826,49 @@ fn loaded_old_root_raw_event_projects_renderable_snapshot_with_latest_activity_i
             .as_ref()
             .map(|summary| summary.reply_count),
         Some(4)
+    );
+}
+
+#[test]
+fn loaded_old_root_raw_latest_preview_hides_plain_spoiler() {
+    let activity = ThreadRootProjectionActivity {
+        room_id: "!room:test".to_owned(),
+        root_event_id: "$old-root:test".to_owned(),
+        activity_event_id: "$latest-reply:test".to_owned(),
+        activity_timestamp_ms: Some(1_700_000_100_000),
+        activity_sender: Some("@latest:test".to_owned()),
+        activity_sender_label: Some("Latest".to_owned()),
+        activity_body_preview: Some("live reply preview".to_owned()),
+    };
+    let raw = serde_json::json!({
+            "type": "m.room.message",
+            "event_id": "$old-root:test",
+            "sender": "@alice:test",
+            "origin_server_ts": 1_700_000_000_000_u64,
+            "content": { "msgtype": "m.text", "body": "Winner: ||Team Blue||." },
+            "unsigned": {
+                "m.relations": {
+                    "m.thread": {
+                        "count": 1,
+                        "latest_event": {
+                            "event_id": "$stale-latest:test",
+                            "sender": "@bob:test",
+                            "origin_server_ts": 1_700_000_050_000_u64,
+                            "content": { "msgtype": "m.text", "body": "Winner: ||Team Blue||." }
+                        }
+                    }
+                }
+            }
+        }
+    );
+
+    let item = thread_root_projection_item_from_raw(&room_key(), None, &activity, raw)
+        .expect("valid loaded root must yield a renderable snapshot");
+    assert_eq!(
+        item.thread_summary
+            .as_ref()
+            .and_then(|summary| summary.latest_body_preview.as_deref()),
+        Some("Winner: █████.")
     );
 }
 

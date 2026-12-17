@@ -1508,3 +1508,242 @@ fn undecodable_avatar_content_is_rejected_by_the_avatar_entry_cap() {
         )
     );
 }
+
+/// #2509: the keyed SDK media store keeps the bytes the homeserver served so an
+/// avatar renders offline and after a restart. Only a source that fits an avatar
+/// slot is worth that encrypted, never-evicted SQLite row; anything larger is
+/// released and the bounded thumbnail is what survives.
+///
+/// The boundary only; the release itself is exercised end-to-end by
+/// `account::profile::tests::oversized_avatar_sources_are_released_from_the_sdk_media_store`.
+#[test]
+fn the_avatar_store_persist_cap_is_one_mebibyte_and_excludes_only_larger_sources() {
+    use super::profile::{
+        AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES, avatar_source_exceeds_store_persist_cap,
+    };
+
+    assert_eq!(AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES, 1024 * 1024);
+    assert!(!avatar_source_exceeds_store_persist_cap(0));
+    assert!(!avatar_source_exceeds_store_persist_cap(48 * 1024));
+    assert!(!avatar_source_exceeds_store_persist_cap(
+        AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES
+    ));
+    assert!(avatar_source_exceeds_store_persist_cap(
+        AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES + 1
+    ));
+    assert!(avatar_source_exceeds_store_persist_cap(16 * 1024 * 1024));
+}
+
+/// An uncompressed 24-bit BMP of `width x width` pixels.
+///
+/// Used as an avatar *source* that is larger than
+/// [`super::profile::AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES`] but still decodable, so the
+/// download yields a retained `120 px` thumbnail either way.
+fn uncompressed_bmp(width: usize) -> Vec<u8> {
+    let row_bytes = width * 3;
+    let pixel_bytes = row_bytes * width;
+    let mut bytes = Vec::with_capacity(54 + pixel_bytes);
+    bytes.extend_from_slice(b"BM");
+    bytes.extend_from_slice(&((54 + pixel_bytes) as u32).to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&54u32.to_le_bytes());
+    bytes.extend_from_slice(&40u32.to_le_bytes());
+    bytes.extend_from_slice(&(width as i32).to_le_bytes());
+    bytes.extend_from_slice(&(width as i32).to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&24u16.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
+    bytes.extend_from_slice(&2835i32.to_le_bytes());
+    bytes.extend_from_slice(&2835i32.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    for y in 0..width {
+        for x in 0..width {
+            bytes.extend_from_slice(&[(x % 256) as u8, (y % 256) as u8, 0x40]);
+        }
+    }
+    bytes
+}
+
+/// A session over a persisted keyed store, so the avatar's persistent copy can
+/// be read back after a restart.
+async fn restore_persisted_avatar_session(
+    server: &MatrixMockServer,
+    data_dir: &std::path::Path,
+) -> MatrixClientSession {
+    let persisted = koushi_sdk::PersistableMatrixSession::from_json(
+        &serde_json::json!({
+            "homeserver": server.uri(),
+            "access_token": "1234",
+            "device_id": "OVERSIZEAVATARDEVICE",
+            "user_id": "@oversize-avatar:localhost"
+        })
+        .to_string(),
+    )
+    .expect("synthetic Matrix session");
+    let store_config = koushi_sdk::MatrixClientStoreConfig::new(
+        data_dir.join("matrix-store"),
+        koushi_sdk::MatrixClientStoreKey::new([43; 32]),
+    )
+    .with_cache_path(data_dir.join("matrix-cache"));
+    koushi_sdk::restore_session_with_store(&persisted, Some(&store_config))
+        .await
+        .expect("restore avatar test session")
+}
+
+/// `#2509`: an oversized avatar source does not stay in the keyed SDK media store
+/// as the bytes the homeserver served, but a bounded copy does, so the avatar
+/// still renders after a restart with no network.
+#[tokio::test]
+async fn an_oversized_avatar_source_is_stored_bounded_and_still_renders_offline() {
+    let _cache_guard = crate::renderable_thumbnail::test_cache_lock_async().await;
+    let server = MatrixMockServer::new().await;
+    server.mock_versions().ok().mount().await;
+    let source = uncompressed_bmp(700);
+    assert!(source.len() > super::profile::AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES);
+    server
+        .mock_authed_media_download()
+        .ok_bytes(source)
+        .named("oversized avatar source fetched once, then served from the bounded store copy")
+        .expect(1)
+        .mount()
+        .await;
+    let data_dir = tempdir().expect("data tempdir");
+    let mxc_uri = "mxc://localhost/oversized-avatar";
+
+    let online = restore_persisted_avatar_session(&server, data_dir.path()).await;
+    let state = super::profile::download_avatar_thumbnail(&online, mxc_uri)
+        .await
+        .expect("oversized avatar fetch");
+    let AvatarThumbnailState::Ready { source_ref, .. } = state else {
+        panic!("oversized avatar should be ready");
+    };
+    assert!(source_ref.starts_with("avatar/"));
+    // What the store kept is the bounded thumbnail, not the 1.4 MiB source.
+    let stored = online
+        .client()
+        .media()
+        .get_cached_media_content(&matrix_sdk::media::MediaRequestParameters {
+            source: matrix_sdk::ruma::events::room::MediaSource::Plain(mxc_uri.into()),
+            format: matrix_sdk::media::MediaFormat::File,
+        })
+        .await
+        .expect("read the stored avatar copy")
+        .expect("a persistent avatar copy stays in the store");
+    assert!(
+        stored.len() <= super::profile::AVATAR_MEDIA_STORE_PERSIST_MAX_BYTES,
+        "the persistent copy is bounded ({} bytes)",
+        stored.len()
+    );
+    drop(online);
+    crate::renderable_thumbnail::clear_renderable_thumbnail_cache();
+
+    // Restart: the in-memory thumbnail cache is empty and the network is not
+    // expected a second time, so the avatar has to come from the store copy.
+    let offline = restore_persisted_avatar_session(&server, data_dir.path()).await;
+    let state = super::profile::download_avatar_thumbnail(&offline, mxc_uri)
+        .await
+        .expect("the bounded store copy renders offline after a restart");
+    assert!(matches!(state, AvatarThumbnailState::Ready { .. }));
+}
+
+/// Review round 2 (profile.rs:316): the SDK caches fetched bytes before avatar
+/// preparation runs. A source the avatar path rejects — here an oversized,
+/// undecodable blob the avatar entry cap refuses, and a small corrupt image —
+/// must not stay in the persistent store, where every retry would be served the
+/// same rejected row and the cap would be bypassed.
+#[tokio::test]
+async fn a_rejected_avatar_source_is_removed_from_the_sdk_media_store() {
+    let _cache_guard = crate::renderable_thumbnail::test_cache_lock_async().await;
+    for (label, source) in [
+        ("oversized undecodable", vec![0x5a_u8; 2 * 1024 * 1024]),
+        (
+            "corrupt png",
+            b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x10\0\0\0\x10\x08\x06\0\0\0garbage".to_vec(),
+        ),
+    ] {
+        let server = MatrixMockServer::new().await;
+        server.mock_versions().ok().mount().await;
+        server
+            .mock_authed_media_download()
+            .ok_bytes(source)
+            .named("rejected avatar source, fetched on every attempt")
+            .expect(2)
+            .mount()
+            .await;
+        let data_dir = tempdir().expect("data tempdir");
+        let mxc_uri = "mxc://localhost/rejected-avatar";
+        let session = restore_persisted_avatar_session(&server, data_dir.path()).await;
+        let stored_file = matrix_sdk::media::MediaRequestParameters {
+            source: matrix_sdk::ruma::events::room::MediaSource::Plain(mxc_uri.into()),
+            format: matrix_sdk::media::MediaFormat::File,
+        };
+
+        for attempt in 0..2 {
+            let result = super::profile::download_avatar_thumbnail(&session, mxc_uri).await;
+            assert_eq!(
+                result,
+                Err(AvatarThumbnailFailureKind::Unsupported),
+                "{label}: attempt {attempt} is rejected"
+            );
+            let stored = session
+                .client()
+                .media()
+                .get_cached_media_content(&stored_file)
+                .await
+                .expect("read the store");
+            assert!(
+                stored.is_none(),
+                "{label}: attempt {attempt} left the rejected source in the store"
+            );
+        }
+        // `expect(2)`: the second attempt fetched again rather than being served
+        // the rejected bytes from the store.
+        drop(session);
+        server.verify_and_reset().await;
+    }
+}
+
+/// Review round 2 (profile.rs:316, ordering): a fetch no longer writes the
+/// keyed store before preparation, so nothing can be left behind by a source
+/// that fails or by a cancel before the write. A rejected row that an older
+/// build already stored is removed on the first attempt that reads it, and the
+/// next attempt goes to the network instead of the store.
+#[tokio::test]
+async fn a_rejected_row_left_by_an_older_build_is_removed_on_read() {
+    let _cache_guard = crate::renderable_thumbnail::test_cache_lock_async().await;
+    let server = MatrixMockServer::new().await;
+    server.mock_versions().ok().mount().await;
+    let mxc_uri = "mxc://localhost/legacy-rejected-avatar";
+    let data_dir = tempdir().expect("data tempdir");
+    let session = restore_persisted_avatar_session(&server, data_dir.path()).await;
+    let stored_file = matrix_sdk::media::MediaRequestParameters {
+        source: matrix_sdk::ruma::events::room::MediaSource::Plain(mxc_uri.into()),
+        format: matrix_sdk::media::MediaFormat::File,
+    };
+    // The row an older build wrote before preparation rejected it.
+    session
+        .client()
+        .media_store()
+        .lock()
+        .await
+        .expect("media store")
+        .add_media_content(
+            &stored_file,
+            vec![0x5a_u8; 2 * 1024 * 1024],
+            matrix_sdk_base::media::store::IgnoreMediaRetentionPolicy::Yes,
+        )
+        .await
+        .expect("seed the legacy row");
+
+    let result = super::profile::download_avatar_thumbnail(&session, mxc_uri).await;
+    assert_eq!(result, Err(AvatarThumbnailFailureKind::Unsupported));
+    let stored = session
+        .client()
+        .media()
+        .get_cached_media_content(&stored_file)
+        .await
+        .expect("read the store");
+    assert!(stored.is_none(), "the legacy rejected row was removed");
+}

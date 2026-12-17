@@ -851,6 +851,66 @@ async fn submit_recovery_without_session_emits_session_required() {
     }
 }
 
+/// #2288: the handler took a registered staging file but has no session. The
+/// plaintext file must be deleted and the request must settle as a failure.
+#[tokio::test]
+async fn a_migrated_key_import_without_a_session_deletes_the_staging_file() {
+    use crate::native_artifact::{NativeArtifactKind, NativeArtifactPort, NativeArtifactRegistry};
+
+    let cred_dir = tempdir().expect("tempdir");
+    let data_dir = tempdir().expect("tempdir");
+    let staging_dir = tempdir().expect("tempdir");
+    let staging = staging_dir.path().join("koushi-migrated-keys-handler.json");
+    std::fs::write(&staging, b"synthetic").expect("staging file");
+    let registry = Arc::new(NativeArtifactRegistry::new());
+    let (handle, mut action_rx, mut event_rx) =
+        super::super::test_support::spawn_actor_with_native_artifacts(
+            cred_dir.path(),
+            data_dir.path(),
+            registry.clone(),
+        );
+
+    let request_id = test_request_id();
+    registry
+        .register(
+            request_id,
+            NativeArtifactKind::MigratedRoomKeysStaging,
+            staging.clone(),
+        )
+        .expect("register");
+    assert!(
+        handle
+            .send(AccountMessage::Command(
+                AccountCommand::ImportMigratedRoomKeys { request_id }
+            ))
+            .await
+    );
+
+    let actions = action_rx.recv().await.expect("import failure action batch");
+    assert_eq!(
+        actions,
+        vec![AppAction::RoomKeyImportFailed {
+            request_id: request_id.sequence,
+            kind: koushi_state::TrustOperationFailureKind::Sdk,
+        }]
+    );
+    match event_rx.recv().await.expect("event") {
+        CoreEvent::OperationFailed {
+            request_id: ev_id,
+            failure,
+        } => {
+            assert_eq!(ev_id, request_id);
+            assert_eq!(failure, CoreFailure::SessionRequired);
+        }
+        other => panic!("expected OperationFailed(SessionRequired), got {other:?}"),
+    }
+    assert!(
+        !staging.exists(),
+        "the handler must delete the staging file"
+    );
+    assert!(registry.is_empty());
+}
+
 /// Network-free: E2EE trust commands require an active store-backed
 /// session. Runtime may allow recovery commands while AppState is
 /// NeedsRecovery; without an actor session they must still fail as

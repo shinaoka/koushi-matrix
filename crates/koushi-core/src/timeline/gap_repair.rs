@@ -1,6 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::pin::Pin;
 use std::time::{Duration, Instant};
 
+use futures_util::stream::FuturesUnordered;
 use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel};
 use koushi_sdk::{
     MatrixCommittedRoomTimelineCheckpoint as MatrixRoomSubscriptionCheckpoint,
@@ -12,8 +15,7 @@ use koushi_sdk::{
 use koushi_state::{AppAction, TimelineContinuityInspection, TimelineGapRepairFailureKind};
 
 use matrix_sdk_ui::timeline::GapRepairProjectionId;
-#[cfg(test)]
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::account_work::AccountWorkKind;
 use crate::causal_projection::{
@@ -31,7 +33,9 @@ use koushi_protocol::event::{
 use koushi_protocol::ids::{TimelineBatchId, TimelineGeneration, TimelineKey, TimelineKind};
 
 // BEGIN GENERATED SIBLING IMPORTS
-use super::actor::{TimelineActor, TimelineActorControl, TimelineActorMessage};
+use super::actor::{
+    TimelineActor, TimelineActorControl, TimelineActorHandle, TimelineActorMessage,
+};
 use super::diagnostics::{
     TimelineGapSelectionDiagnostic, record_live_catchup_gate, record_live_tail_cancellation,
     record_live_tail_commit, record_live_tail_queue, record_live_tail_reconciliation,
@@ -49,7 +53,336 @@ use super::read_state::ReadRetrySource;
 /// actor completion is stale and room navigation may continue.
 pub(super) const LIVE_TAIL_CANCELLATION_DEADLINE: Duration = Duration::from_millis(100);
 
+/// Sync-delivery update routed from `TimelineManagerActor` to a room
+/// `TimelineActor` without ever awaiting that actor's ordinary mailbox.
+pub(super) enum SyncActorDelivery {
+    UpdateSubscriptionGeneration(u64),
+    RoomSubscriptionCheckpoint(MatrixRoomSubscriptionCheckpoint),
+    GlobalResponseCommitted(GlobalResponseCommit),
+}
+
+impl SyncActorDelivery {
+    fn into_actor_message(self) -> TimelineActorMessage {
+        match self {
+            Self::UpdateSubscriptionGeneration(generation) => {
+                TimelineActorMessage::UpdateSubscriptionGeneration(generation)
+            }
+            Self::RoomSubscriptionCheckpoint(checkpoint) => {
+                TimelineActorMessage::RoomSubscriptionCheckpoint(checkpoint)
+            }
+            Self::GlobalResponseCommitted(commit) => {
+                TimelineActorMessage::GlobalResponseCommitted(commit)
+            }
+        }
+    }
+}
+
+pub(super) struct SyncDeliveryPermitCompletion {
+    key: TimelineKey,
+    epoch: u64,
+    permit: Option<mpsc::OwnedPermit<TimelineActorMessage>>,
+}
+
+type SyncDeliveryPermitFuture =
+    Pin<Box<dyn Future<Output = SyncDeliveryPermitCompletion> + Send + 'static>>;
+
+struct PendingActorSyncDelivery {
+    epoch: u64,
+    cancel_waiter: Option<oneshot::Sender<()>>,
+    subscription_generation: Option<u64>,
+    /// Earliest generation advance that was coalesced away into
+    /// `subscription_generation`. The actor requires exact generation equality
+    /// before it accepts a checkpoint, so a parked checkpoint produced under an
+    /// intermediate generation must still be preceded by that generation's
+    /// advance (#2398).
+    min_deferred_generation: Option<u64>,
+    current_checkpoint: Option<MatrixRoomSubscriptionCheckpoint>,
+    deferred_checkpoint: Option<MatrixRoomSubscriptionCheckpoint>,
+    global_commit: Option<GlobalResponseCommit>,
+}
+
+impl PendingActorSyncDelivery {
+    fn new(epoch: u64, cancel_waiter: oneshot::Sender<()>) -> Self {
+        Self {
+            epoch,
+            cancel_waiter: Some(cancel_waiter),
+            subscription_generation: None,
+            min_deferred_generation: None,
+            current_checkpoint: None,
+            deferred_checkpoint: None,
+            global_commit: None,
+        }
+    }
+
+    fn coalesce(&mut self, delivery: SyncActorDelivery) {
+        match delivery {
+            SyncActorDelivery::UpdateSubscriptionGeneration(generation) => {
+                self.subscription_generation = Some(
+                    self.subscription_generation
+                        .map_or(generation, |current| current.max(generation)),
+                );
+                // The maximum above is only safe to jump over when no parked
+                // checkpoint belongs to a generation in between, so remember
+                // the earliest advance that must still reach the actor.
+                self.min_deferred_generation = Some(
+                    self.min_deferred_generation
+                        .map_or(generation, |earliest| earliest.min(generation)),
+                );
+            }
+            SyncActorDelivery::RoomSubscriptionCheckpoint(checkpoint) => {
+                let _ = retain_room_subscription_checkpoint(
+                    &mut self.current_checkpoint,
+                    &mut self.deferred_checkpoint,
+                    checkpoint,
+                );
+            }
+            SyncActorDelivery::GlobalResponseCommitted(commit) => {
+                // Intermediate commits are coalesced to the maximum
+                // deliberately: the actor's `GlobalCommitFence` is monotone on
+                // latest, so a jump is safe and ordering relative to
+                // checkpoints is unchanged.
+                if self.global_commit.is_none_or(|current| commit > current) {
+                    self.global_commit = Some(commit);
+                }
+            }
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        debug_assert_eq!(
+            self.subscription_generation.is_none(),
+            self.min_deferred_generation.is_none(),
+            "a deferred generation step only exists with a coalesced advance"
+        );
+        self.subscription_generation.is_none()
+            && self.current_checkpoint.is_none()
+            && self.deferred_checkpoint.is_none()
+            && self.global_commit.is_none()
+    }
+
+    /// Pop the next coalesced message in causal order:
+    /// 1. Any checkpoint from before a pending generation advance (so the actor
+    ///    still accepts it under its previous expected generation).
+    /// 2. The generation advance itself — including each intermediate advance
+    ///    that was coalesced into the maximum, replayed immediately before the
+    ///    parked checkpoint it produced.
+    /// 3. Retained checkpoints (`current`, promoting `deferred` if present).
+    /// 4. The latest global response commit (after checkpoints, so an updated
+    ///    room suppresses omission-only live-edge probes).
+    fn pop_next(&mut self) -> Option<TimelineActorMessage> {
+        if let Some(current) = self.current_checkpoint.as_ref()
+            && self
+                .subscription_generation
+                .is_none_or(|generation| current.generation() < generation)
+        {
+            // The actor drops a checkpoint whose generation is not exactly its
+            // expected generation, so an intermediate generation that was
+            // coalesced into the maximum must be replayed before its checkpoint;
+            // otherwise a gap-bearing checkpoint never reaches the actor and its
+            // live-edge repair is skipped (#2398).
+            let checkpoint_generation = current.generation();
+            if self
+                .min_deferred_generation
+                .is_some_and(|earliest| checkpoint_generation >= earliest)
+            {
+                self.min_deferred_generation = Some(checkpoint_generation.saturating_add(1));
+                return Some(TimelineActorMessage::UpdateSubscriptionGeneration(
+                    checkpoint_generation,
+                ));
+            }
+            let checkpoint = self.current_checkpoint.take()?;
+            if let Some(deferred) = self.deferred_checkpoint.take() {
+                self.current_checkpoint = Some(deferred);
+            }
+            return Some(TimelineActorMessage::RoomSubscriptionCheckpoint(checkpoint));
+        }
+        if let Some(generation) = self.subscription_generation.take() {
+            // The actor is now at the coalesced generation, so no earlier step
+            // is outstanding.
+            self.min_deferred_generation = None;
+            return Some(TimelineActorMessage::UpdateSubscriptionGeneration(
+                generation,
+            ));
+        }
+        if let Some(checkpoint) = self
+            .current_checkpoint
+            .take()
+            .or_else(|| self.deferred_checkpoint.take())
+        {
+            if let Some(deferred) = self.deferred_checkpoint.take() {
+                self.current_checkpoint = Some(deferred);
+            }
+            return Some(TimelineActorMessage::RoomSubscriptionCheckpoint(checkpoint));
+        }
+        self.global_commit
+            .take()
+            .map(TimelineActorMessage::GlobalResponseCommitted)
+    }
+}
+
+/// Manager-owned bounded coalescing queue for sync checkpoints, global commits,
+/// and subscription-generation updates when a `TimelineActor` mailbox is full
+/// (#2393 / #1634).
+#[derive(Default)]
+pub(super) struct SyncDeliverySupervisor {
+    next_epoch: u64,
+    pending: HashMap<TimelineKey, PendingActorSyncDelivery>,
+    pub(super) tasks: FuturesUnordered<SyncDeliveryPermitFuture>,
+}
+
+impl SyncDeliverySupervisor {
+    /// Drops any coalesced pending sync updates for `key` and cancels its
+    /// in-flight `reserve_owned` waiter via the dropped `cancel_waiter` sender.
+    /// The epoch guard in `complete_reservation` also discards any already-ready
+    /// permit from a prior epoch.
+    pub(super) fn clear_key(&mut self, key: &TimelineKey) {
+        self.pending.remove(key);
+    }
+
+    pub(super) fn cancel_all(&mut self) {
+        self.pending.clear();
+        self.tasks = FuturesUnordered::new();
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_pending(&self, key: &TimelineKey) -> bool {
+        self.pending.contains_key(key)
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
+
+    fn spawn_reservation(
+        &mut self,
+        key: TimelineKey,
+        epoch: u64,
+        tx: mpsc::Sender<TimelineActorMessage>,
+        cancel_rx: oneshot::Receiver<()>,
+    ) {
+        self.tasks.push(Box::pin(async move {
+            let permit = tokio::select! {
+                biased;
+                _ = cancel_rx => None,
+                permit = tx.reserve_owned() => permit.ok(),
+            };
+            SyncDeliveryPermitCompletion { key, epoch, permit }
+        }));
+    }
+
+    pub(super) fn deliver_or_defer(
+        &mut self,
+        key: &TimelineKey,
+        handle: &TimelineActorHandle,
+        delivery: SyncActorDelivery,
+    ) {
+        if !self.pending.contains_key(key) {
+            match handle.try_reserve() {
+                Ok(permit) => {
+                    handle.note_cold_room_activity();
+                    permit.send(delivery.into_actor_message());
+                    return;
+                }
+                Err(mpsc::error::TrySendError::Closed(())) => return,
+                Err(mpsc::error::TrySendError::Full(())) => {}
+            }
+        }
+        let spawn = if let Some(entry) = self.pending.get_mut(key) {
+            entry.coalesce(delivery);
+            None
+        } else {
+            self.next_epoch = self.next_epoch.wrapping_add(1).max(1);
+            let epoch = self.next_epoch;
+            let (cancel_tx, cancel_rx) = oneshot::channel();
+            let mut entry = PendingActorSyncDelivery::new(epoch, cancel_tx);
+            entry.coalesce(delivery);
+            self.pending.insert(key.clone(), entry);
+            Some((epoch, cancel_rx))
+        };
+        if let Some((epoch, cancel_rx)) = spawn {
+            self.spawn_reservation(key.clone(), epoch, handle.tx.clone(), cancel_rx);
+        }
+    }
+
+    pub(super) fn complete_reservation(
+        &mut self,
+        completion: SyncDeliveryPermitCompletion,
+        timelines: &HashMap<TimelineKey, TimelineActorHandle>,
+    ) {
+        let SyncDeliveryPermitCompletion { key, epoch, permit } = completion;
+        if self
+            .pending
+            .get(&key)
+            .is_none_or(|entry| entry.epoch != epoch)
+        {
+            return;
+        }
+        let (Some(handle), Some(permit)) = (timelines.get(&key), permit) else {
+            self.pending.remove(&key);
+            return;
+        };
+        let Some(entry) = self.pending.get_mut(&key) else {
+            return;
+        };
+        entry.cancel_waiter = None;
+        let Some(message) = entry.pop_next() else {
+            debug_assert!(
+                false,
+                "pending sync delivery must contain at least one message"
+            );
+            self.pending.remove(&key);
+            return;
+        };
+        handle.note_cold_room_activity();
+        permit.send(message);
+        while !entry.is_empty() {
+            match handle.try_reserve() {
+                Ok(next_permit) => {
+                    let Some(message) = entry.pop_next() else {
+                        debug_assert!(
+                            false,
+                            "non-empty pending sync delivery must yield a message"
+                        );
+                        break;
+                    };
+                    handle.note_cold_room_activity();
+                    next_permit.send(message);
+                }
+                Err(mpsc::error::TrySendError::Full(())) => {
+                    let (cancel_tx, cancel_rx) = oneshot::channel();
+                    entry.cancel_waiter = Some(cancel_tx);
+                    let tx = handle.tx.clone();
+                    self.spawn_reservation(key, epoch, tx, cancel_rx);
+                    return;
+                }
+                Err(mpsc::error::TrySendError::Closed(())) => {
+                    self.pending.remove(&key);
+                    return;
+                }
+            }
+        }
+        self.pending.remove(&key);
+    }
+}
+
 impl TimelineManagerActor {
+    pub(super) fn deliver_sync_update_to_actor(
+        &mut self,
+        key: &TimelineKey,
+        delivery: SyncActorDelivery,
+    ) {
+        let Some(handle) = self.timelines.get(key) else {
+            return;
+        };
+        self.sync_deliveries.deliver_or_defer(key, handle, delivery);
+    }
+
+    pub(super) fn handle_sync_delivery_permit(&mut self, completion: SyncDeliveryPermitCompletion) {
+        self.sync_deliveries
+            .complete_reservation(completion, &self.timelines);
+    }
+
     pub(super) async fn invalidate_live_tail_epoch_for_existing_rooms(
         &mut self,
         service_epoch: u64,
@@ -163,13 +496,10 @@ impl TimelineManagerActor {
             );
             record_live_tail_queue("foreground", &actions);
             self.apply_live_tail_scheduler_actions(actions).await;
-            if let Some(handle) = self.timelines.get(&key) {
-                let _ = handle
-                    .send(TimelineActorMessage::RoomSubscriptionCheckpoint(
-                        checkpoint.clone(),
-                    ))
-                    .await;
-            }
+            self.deliver_sync_update_to_actor(
+                &key,
+                SyncActorDelivery::RoomSubscriptionCheckpoint(checkpoint.clone()),
+            );
         }
     }
     pub(super) async fn handle_all_rooms_response_committed(
@@ -215,11 +545,10 @@ impl TimelineManagerActor {
             .map(|(key, _)| key.clone())
             .collect::<Vec<_>>();
         for key in targets {
-            if let Some(handle) = self.timelines.get(&key) {
-                let _ = handle
-                    .send(TimelineActorMessage::GlobalResponseCommitted(commit))
-                    .await;
-            }
+            self.deliver_sync_update_to_actor(
+                &key,
+                SyncActorDelivery::GlobalResponseCommitted(commit),
+            );
         }
     }
     pub(super) async fn apply_live_tail_scheduler_actions(
@@ -350,6 +679,14 @@ impl TimelineManagerActor {
 
 fn is_global_commit_inspection_target(kind: &TimelineKind) -> bool {
     matches!(kind, TimelineKind::Room { .. })
+}
+
+/// #2323: holds one repair batch's scheduler permit after admission, before
+/// its SDK call, so a test can prove other work is not serialized behind it.
+#[cfg(test)]
+pub(super) struct TestGapRepairAdmissionPause {
+    pub(super) admitted: oneshot::Sender<AccountWorkKind>,
+    pub(super) release: oneshot::Receiver<()>,
 }
 
 #[cfg(test)]
@@ -1430,6 +1767,7 @@ pub(super) struct TimelineGapRepairTracker {
     live_edge_target: Option<String>,
     live_edge_batches_processed: u32,
     last_live_edge_selection: Option<LiveEdgeGapSelection>,
+    continuity: Option<MatrixTimelineContinuity>,
 }
 
 impl TimelineGapRepairTracker {
@@ -1465,6 +1803,18 @@ impl TimelineGapRepairTracker {
     pub(super) fn clear_projected_gaps(&mut self) {
         self.projected_gaps.clear();
         self.last_projected_candidate = None;
+    }
+
+    pub(super) fn continuity(&self) -> MatrixTimelineContinuity {
+        self.continuity.unwrap_or(MatrixTimelineContinuity::Unknown)
+    }
+
+    pub(super) fn set_continuity(&mut self, continuity: MatrixTimelineContinuity) {
+        self.continuity = Some(continuity);
+    }
+
+    pub(super) fn invalidate_continuity(&mut self) {
+        self.continuity = Some(MatrixTimelineContinuity::Unknown);
     }
 
     pub(super) fn observe_live_edge_target(&mut self, target: Option<String>) -> bool {
@@ -1604,8 +1954,8 @@ impl TimelineGapRepairTracker {
         self.attempt_demand_revision = Some(demand_revision);
         self.batches_processed = 0;
         self.consecutive_no_progress_batches = 0;
-        self.live_edge_batches_processed = 0;
-        self.last_live_edge_selection = None;
+        // A repair page can change the SDK topology without moving the live
+        // edge. Keep the live-edge budget and fingerprint across those pages.
         Some(TimelineGapAttemptAdmission {
             attempt_number: self.attempt_number,
             reason,
@@ -1661,9 +2011,10 @@ impl TimelineActor {
         {
             return;
         }
-        if let Some((_, cancellation, task)) = self.live_tail_refresh.take() {
+        if let Some((_, cancellation, _)) = self.live_tail_refresh.as_ref() {
             cancellation.cancel();
-            drop(task);
+            self.deferred_live_tail_start = Some((epoch, operation_generation, limit));
+            return;
         }
 
         let cancellation = MatrixLiveTailRefreshCancellation::new();
@@ -1700,6 +2051,21 @@ impl TimelineActor {
         });
         self.live_tail_refresh = Some((operation_generation, cancellation, task));
     }
+
+    pub(super) fn cancel_live_tail_start(&mut self, operation_generation: u64) {
+        if self
+            .deferred_live_tail_start
+            .is_some_and(|(_, deferred, _)| deferred == operation_generation)
+        {
+            self.deferred_live_tail_start = None;
+        }
+        if let Some((current, cancellation, _)) = self.live_tail_refresh.as_ref()
+            && *current == operation_generation
+        {
+            cancellation.cancel();
+        }
+    }
+
     pub(super) async fn handle_live_tail_refresh_finished(
         &mut self,
         actor_generation: u64,
@@ -1717,7 +2083,14 @@ impl TimelineActor {
         {
             return;
         }
-        let _ = self.live_tail_refresh.take();
+        if let Some((_, _, task)) = self.live_tail_refresh.as_mut() {
+            let _ = task.await;
+        }
+        self.live_tail_refresh.take();
+        if let Some((epoch, operation_generation, limit)) = self.deferred_live_tail_start.take() {
+            self.start_live_tail_refresh(epoch, operation_generation, limit);
+            return;
+        }
         record_live_tail_commit("completed", operation_generation);
         record_live_tail_reconciliation(result.diagnostics, operation_generation);
         let outcome = result.outcome;
@@ -1911,6 +2284,14 @@ impl TimelineActor {
                 .await;
         }));
     }
+    pub(super) fn has_pending_live_edge_gap_work(&self) -> bool {
+        matches!(
+            self.gap_repair.pending_trigger,
+            Some(TimelineGapRepairTrigger::LiveEdge)
+        ) || self.global_commit_fence.has_pending_inspection()
+            || self.gap_projection_correlation.is_pending()
+            || self.pending_gap_projection.is_some()
+    }
     pub(super) fn live_catchup_gate(&self) -> LiveCatchupGate {
         if self.global_commit_fence.has_pending_inspection() {
             return LiveCatchupGate::InspectCommittedLiveEdge;
@@ -2009,6 +2390,8 @@ impl TimelineActor {
                     .await;
                 match inspection.continuity {
                     MatrixTimelineContinuity::Gapped => {
+                        self.gap_repair
+                            .set_continuity(MatrixTimelineContinuity::Gapped);
                         self.gap_repair.gap_count = known_gap_count;
                         let mut committed_descriptor = None;
                         let mut selection = if global_commit.is_some() {
@@ -2316,10 +2699,24 @@ impl TimelineActor {
                         )
                         .await;
                     }
-                    MatrixTimelineContinuity::Unknown | MatrixTimelineContinuity::Complete => {
+                    MatrixTimelineContinuity::Unknown => {
+                        self.gap_repair
+                            .set_continuity(MatrixTimelineContinuity::Unknown);
                         self.gap_repair.gap_count = 0;
                         self.gap_repair.live_edge_batches_processed = 0;
                         self.gap_repair.last_live_edge_selection = None;
+                    }
+                    MatrixTimelineContinuity::Complete => {
+                        self.gap_repair.gap_count = 0;
+                        self.gap_repair.live_edge_batches_processed = 0;
+                        self.gap_repair.last_live_edge_selection = None;
+                        if self.has_pending_live_edge_gap_work() {
+                            self.gap_repair.invalidate_continuity();
+                        } else {
+                            self.gap_repair
+                                .set_continuity(MatrixTimelineContinuity::Complete);
+                            self.report_history_decryption().await;
+                        }
                     }
                 }
             }
@@ -2334,6 +2731,7 @@ impl TimelineActor {
                 );
                 let known_gap_count = self.gap_repair.gap_count;
                 if known_gap_count == 0 {
+                    self.gap_repair.invalidate_continuity();
                     let _ = self
                         .emit_action_reliable(AppAction::TimelineContinuityInspected {
                             room_id,
@@ -2488,7 +2886,9 @@ impl TimelineActor {
         let timeline = self.timeline.clone();
         let actor_tx = self.msg_tx.clone();
         let work_kind = gap_repair_work_kind(trigger, self.gap_repair.last_projected_candidate);
-        let account_work = self.account_work.clone();
+        // #2328: tag the permit with this room so a concurrent selection of the
+        // same room can observe and reuse the in-flight repair.
+        let account_work = self.account_work.for_room_repair(&room_id);
         let budget = timeline_gap_repair_budget(trigger, work_kind);
         let actor_generation = self.actor_generation;
         let timeline_generation = self.generation;
@@ -2497,12 +2897,19 @@ impl TimelineActor {
             .begin(actor_generation, projection_operation);
         #[cfg(test)]
         let completion_pause = self.test_gap_repair_completion_pause.take();
+        #[cfg(test)]
+        let admission_pause = self.test_gap_repair_admission_pause.take();
         self.gap_work_task = Some(executor::spawn(async move {
             // One bounded batch per permit: the slot is released before local
             // projection settlement so a send or visible pagination does not
             // wait for it, and the next batch re-enters scheduling.
             let mut result = {
                 let permit = account_work.acquire(work_kind).await;
+                #[cfg(test)]
+                if let Some(TestGapRepairAdmissionPause { admitted, release }) = admission_pause {
+                    let _ = admitted.send(work_kind);
+                    let _ = release.await;
+                }
                 let outcome = session
                     .repair_room_timeline_gap(
                         &descriptor,

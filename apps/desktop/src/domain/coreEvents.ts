@@ -28,6 +28,7 @@
 import type {
   AppDomainState,
   AppUiState,
+  GifProviderKind,
   AttachmentResult,
   LiveEventReceiptSummary,
   UserProfile,
@@ -137,6 +138,9 @@ export type TimelineFailureKind =
   | "NotSubscribed"
   | "InvalidReactionTarget"
   | "InvalidReactionState"
+  | "InvalidPollInput"
+  | "InvalidPollTarget"
+  | "PollAlreadyEnded"
   | "InvalidSendTarget"
   | "InvalidSendState"
   | "SecureBackupRequired"
@@ -190,7 +194,7 @@ export interface ReactionSender {
   display_label: string | null;
 }
 
-export type TimelineMediaKind = "Image" | "File" | "Audio" | "Video";
+export type TimelineMediaKind = "Image" | "Sticker" | "File" | "Audio" | "Video";
 
 export interface TimelineMediaSource {
   mxc_uri: string;
@@ -206,6 +210,11 @@ export interface TimelineMediaThumbnail {
   height: number | null;
 }
 
+export interface MarkdownDocumentVersion {
+  version: number;
+  previous_event_id?: string | null;
+}
+
 export interface TimelineMedia {
   kind: TimelineMediaKind;
   filename: string;
@@ -215,6 +224,7 @@ export interface TimelineMedia {
   width: number | null;
   height: number | null;
   thumbnail: TimelineMediaThumbnail | null;
+  document_version?: MarkdownDocumentVersion | null;
 }
 
 export type { LinkPreview, LinkPreviewImage, LinkPreviewState } from "./linkPreview";
@@ -296,6 +306,26 @@ export interface TimelineLinkRange {
   end_utf16: number;
 }
 
+/**
+ * #2341: mirror of `koushi_protocol::event::ComposerPreview`, a composer draft
+ * as the timeline will draw it once sent. The `message` fields are the sent
+ * message's own body-rendering fields.
+ */
+export type ComposerPreview =
+  | { kind: "empty" }
+  | { kind: "notPreviewable" }
+  | {
+      kind: "message";
+      body: string | null;
+      message_kind: TimelineMessageKind;
+      sender_label: string | null;
+      spoiler_spans: TimelineSpoilerSpan[];
+      formatted: TimelineFormattedBody | null;
+      link_ranges: TimelineLinkRange[];
+      mentioned_user_ids: string[];
+      mentions_room: boolean;
+    };
+
 export type TimelineNoticeI18nKey =
   | "timeline.notice.roomCreate"
   | "timeline.notice.roomPowerLevels"
@@ -337,6 +367,33 @@ export interface TimelineNoticeI18n {
   new_name?: string | null;
 }
 
+export type PollKind = "disclosed" | "undisclosed";
+
+export interface PollOptionProjection {
+  id: string;
+  text: string;
+  voteCount?: number | null;
+  votedByMe: boolean;
+  isWinner: boolean;
+}
+
+export interface TimelinePoll {
+  question: string;
+  kind: PollKind;
+  maxSelections: number;
+  options: PollOptionProjection[];
+  ownVoteOptionIds: string[];
+  /** Rust-owned unconfirmed selection (#2519); held by the core mutation lane, absent on projected items. */
+  pendingOptionIds?: string[];
+  totalVotes?: number | null;
+  resultsVisible: boolean;
+  isEnded: boolean;
+  endedAtMs?: number | null;
+  hasBeenEdited: boolean;
+  canVote: boolean;
+  canEnd: boolean;
+}
+
 export interface TimelineItem {
   id: TimelineItemId;
   sender: string | null;
@@ -353,7 +410,10 @@ export interface TimelineItem {
   thread_root: string | null;
   thread_summary: ThreadSummaryDto | null;
   media?: TimelineMedia | null;
+  poll?: TimelinePoll | null;
   link_previews?: LinkPreview[];
+  /** Provider-allowlisted remote GIF URLs projected by Rust (#2202). */
+  remote_gifs?: TimelineRemoteGif[];
   link_ranges?: TimelineLinkRange[];
   /** User ids this message's `m.mentions` named (#874). Absent when none. */
   mentioned_user_ids?: string[];
@@ -371,6 +431,12 @@ export interface TimelineItem {
   unable_to_decrypt?: TimelineUnableToDecrypt | null;
   request_state?: RoomKeyRequestStateDto | null;
   display_metadata?: TimelineDisplayMetadata | null;
+}
+
+export interface TimelineRemoteGif {
+  url: string;
+  provider: GifProviderKind;
+  standalone: boolean;
 }
 
 export interface RoomKeyRequestStateDto {
@@ -419,9 +485,7 @@ export interface ThreadSummaryDto {
 
 export type TimelineDisplayKind =
   | { kind: "event" }
-  | { kind: "threadRoot" }
-  | { kind: "threadRootPending" }
-  | { kind: "threadRootFailed"; failure_kind: OperationFailureKind };
+  | { kind: "threadRoot" };
 
 export interface TimelineDisplayMetadata {
   row_id: string;
@@ -474,6 +538,11 @@ export interface MediaTransferProgress {
 
 export interface TimelineDisplayLabelUpdate {
   user_id: string;
+  /**
+   * #2367: the room this label is resolved for. Absent for an account-wide
+   * entry, which applies to every room's timelines.
+   */
+  room_id?: string | null;
   display_label: string;
 }
 
@@ -694,6 +763,29 @@ export type TimelineEvent =
       DisplayLabelsUpdated: {
         labels: TimelineDisplayLabelUpdate[];
       };
+    }
+  | {
+      PollStarted: {
+        request_id: RequestId;
+        key: TimelineKey;
+        event_id: string;
+      };
+    }
+  | {
+      PollVoteCast: {
+        request_id: RequestId;
+        key: TimelineKey;
+        poll_event_id: string;
+        event_id: string;
+      };
+    }
+  | {
+      PollEnded: {
+        request_id: RequestId;
+        key: TimelineKey;
+        poll_event_id: string;
+        event_id: string;
+      };
     };
 
 // ---------------------------------------------------------------------------
@@ -724,7 +816,30 @@ export type AccountEvent =
         thumbnail: AvatarThumbnailState;
       };
     }
-  | { ReportCompleted: { request_id: RequestId; kind: ReportKind } };
+  | { ReportCompleted: { request_id: RequestId; kind: ReportKind } }
+  | {
+      SavedMessagesUpdated: {
+        request_id: RequestId;
+        account_key: string;
+        items: import("./types").SavedMessageItem[];
+      };
+    }
+  | {
+      ImagePacksUpdated: {
+        request_id: RequestId;
+        account_key: string;
+        account_pack: import("./types").ImagePack | null;
+        room_packs: Record<string, import("./types").ImagePack[]>;
+      };
+    }
+  | {
+      ImagePackExported: {
+        request_id: RequestId;
+        account_key: string;
+        scope: import("./types").ImagePackScope;
+        json: string;
+      };
+    };
 
 export type SyncEvent =
   | { Started: { request_id: RequestId | null } }
@@ -1428,6 +1543,8 @@ export type CoreFailure =
   | { RoomOperationFailed: { kind: string } }
   | { TimelineOperationFailed: { kind: TimelineFailureKind } }
   | { ReportOperationFailed: { kind: ReportFailureKind } }
+  | { SavedMessagesOperationFailed: { kind: import("./types").SavedMessagesFailureKind } }
+  | { ImagePacksOperationFailed: { kind: import("./types").ImagePacksFailureKind } }
   | { SearchFailed: { kind: string } }
   | "LocalEncryptionUnavailable"
   | "VerificationInProgress"

@@ -119,7 +119,36 @@ describe("DesktopApi command contract", () => {
         "setThreadComposerReplyTarget",
         "requestReplyQuoteThumbnail",
         "cancelThreadComposerReply",
-        "dismissAssistantDraftMarker"
+        "dismissAssistantDraftMarker",
+        // #2341: a pure read of Core's rendering of a draft; no state transport.
+        "renderComposerPreview",
+        // #60: personal saved messages / bookmarks.
+        "listSavedMessages",
+        "saveMessage",
+        "unsaveMessage",
+        // #52: custom emoji / sticker image packs and m.sticker send.
+        "listImagePacks",
+        "loadRoomImagePacks",
+        "createImagePack",
+        "deleteImagePack",
+        "addImagePackImage",
+        "removeImagePackImage",
+        "setImagePackShortcode",
+        "importImagePack",
+        "exportImagePack",
+        "downloadImagePackThumbnail",
+        "resolveComposerShortcodes",
+        "sendSticker",
+        // #50: MSC3381 polls.
+        "startPoll",
+        "castPollVote",
+        "endPoll",
+        // #2202: opt-in GIF picker and remote GIF media fetch.
+        "setGifProviderApiKey",
+        "clearGifProviderApiKey",
+        "queryGifPicker",
+        "fetchRemoteGifMedia",
+        "resetGifPickerSearch"
       )
       .sort();
     expect(new Set(current).size).toBe(current.length);

@@ -293,6 +293,61 @@ fn canonical_activity_authority_hidden_reversal_and_redaction_tombstone_converge
 }
 
 #[test]
+fn releasing_room_history_drops_the_activity_window_but_keeps_redaction_evidence() {
+    let room_id = "!cold-room:example.invalid";
+    let latest = "$latest:example.invalid";
+    let removed = "$redacted:example.invalid";
+    let mut room = unread_diagnostic_room(room_id);
+    room.latest_event = Some(RoomLatestEventSummary {
+        event_id: latest.to_owned(),
+        relation_type: None,
+        relation_event_id: None,
+        thread_root_event_id: None,
+        sender_id: Some("@member:example.invalid".to_owned()),
+        sender_label: None,
+        sender_avatar: None,
+        preview: Some("Room-list preview".to_owned()),
+        message_text: None,
+        timestamp_ms: 50,
+        is_redacted: false,
+    });
+    let state = AppState {
+        rooms: vec![room],
+        ..Default::default()
+    };
+    let row = ActivityRow::event(
+        room_id.to_owned(),
+        latest.to_owned(),
+        None,
+        String::new(),
+        None,
+        Some("Timeline preview".to_owned()),
+        50,
+        false,
+        false,
+    );
+    let mut projection = ActivityProjection::default();
+    projection.reconcile_canonical_window(
+        room_id.to_owned(),
+        vec![row],
+        vec![removed.to_owned()],
+        vec!["$hidden:example.invalid".to_owned()],
+    );
+    assert_eq!(
+        projection.snapshot(&state).0.rows[0].preview.as_deref(),
+        Some("Timeline preview")
+    );
+
+    projection.release_canonical_window(room_id);
+    assert_eq!(
+        projection.snapshot(&state).0.rows[0].preview.as_deref(),
+        Some("Room-list preview")
+    );
+    assert!(!projection.hidden_event_ids_by_room.contains_key(room_id));
+    assert!(projection.redacted_event_ids.contains(removed));
+}
+
+#[test]
 fn canonical_activity_provenance_enforces_every_reviewed_bound() {
     let row = |room_index: usize, event_index: usize| {
         ActivityRow::event(
@@ -1100,6 +1155,70 @@ fn activity_sender_avatar_falls_back_to_the_own_profile_for_both_row_paths() {
             row.sender_avatar.as_ref(),
             Some(&own_avatar),
             "each row path must use the own profile when the sender avatar is the local user"
+        );
+    }
+}
+
+#[test]
+fn activity_sender_without_display_name_is_named_by_account_name_on_both_row_paths() {
+    let sender_id = "@frank:example.invalid";
+    let canonical_room_id = "!canonical:example.invalid";
+    let latest_room_id = "!latest:example.invalid";
+
+    let mut canonical_room = unread_diagnostic_room(canonical_room_id);
+    canonical_room.latest_event = Some(RoomLatestEventSummary {
+        event_id: "$canonical:example.invalid".to_owned(),
+        relation_type: None,
+        relation_event_id: None,
+        thread_root_event_id: None,
+        sender_id: Some(sender_id.to_owned()),
+        sender_label: None,
+        sender_avatar: None,
+        preview: Some("Synthetic body".to_owned()),
+        message_text: None,
+        timestamp_ms: 42,
+        is_redacted: false,
+    });
+    let mut latest_room = unread_diagnostic_room(latest_room_id);
+    latest_room.latest_event = Some(RoomLatestEventSummary {
+        event_id: "$latest:example.invalid".to_owned(),
+        relation_type: None,
+        relation_event_id: None,
+        thread_root_event_id: None,
+        sender_id: Some(sender_id.to_owned()),
+        sender_label: None,
+        sender_avatar: None,
+        preview: Some("Synthetic body".to_owned()),
+        message_text: None,
+        timestamp_ms: 41,
+        is_redacted: false,
+    });
+    let state = AppState {
+        rooms: vec![canonical_room, latest_room],
+        ..Default::default()
+    };
+
+    let mut projection = ActivityProjection::default();
+    projection.ingest(vec![ActivityRow::event(
+        canonical_room_id.to_owned(),
+        "$canonical:example.invalid".to_owned(),
+        Some(sender_id.to_owned()),
+        "Canonical room".to_owned(),
+        None,
+        Some("Synthetic body".to_owned()),
+        42,
+        false,
+        false,
+    )]);
+
+    let (recent, _unread, _excluded) = projection.snapshot(&state);
+
+    assert_eq!(recent.rows.len(), 2);
+    for row in recent.rows {
+        assert_eq!(
+            row.sender_label.as_deref(),
+            Some("frank"),
+            "each row path must name a sender without a display name by their account name"
         );
     }
 }

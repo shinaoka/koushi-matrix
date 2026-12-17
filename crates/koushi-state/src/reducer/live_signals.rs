@@ -41,12 +41,24 @@ pub(crate) fn handle_live_room_profiles_observed(
 
     if changed {
         let own_user_id = session_user_id(state).map(str::to_owned);
-        crate::state::refresh_live_receipt_display_projection(
+        crate::state::refresh_live_typing_user_display_projection(
             &mut state.live_signals,
             &state.profile,
             own_user_id.as_deref(),
         );
-        vec![AppEffect::EmitUiEvent(UiEvent::LiveSignalsChanged)]
+        let room_list_changed =
+            super::refresh_open_room_summary_display_projection(state, own_user_id.as_deref());
+        let native_attention_changed = room_list_changed
+            && super::refresh_native_attention_candidate_display_projection(state);
+        let mut effects = vec![AppEffect::EmitUiEvent(UiEvent::LiveSignalsChanged)];
+        if room_list_changed {
+            super::recompute_room_list_projection(state);
+            effects.push(AppEffect::EmitUiEvent(UiEvent::RoomListChanged));
+        }
+        if native_attention_changed {
+            effects.push(AppEffect::EmitUiEvent(UiEvent::NativeAttentionChanged));
+        }
+        effects
     } else {
         Vec::new()
     }
@@ -129,6 +141,7 @@ pub(crate) fn handle_live_room_receipts_window_reconciled(
     }
     .into_room_signals_with_room_profiles(
         &state.profile,
+        &room_id,
         relevant_room_profiles,
         own_user_id.as_deref(),
     );
@@ -235,7 +248,7 @@ pub(crate) fn handle_typing_users_updated(
         fully_read_event_id: None,
         typing_user_ids: user_ids,
     }
-    .into_room_signals_with_profiles(&state.profile, own_user_id.as_deref());
+    .into_room_signals_with_profiles(&state.profile, &room_id, own_user_id.as_deref());
     let room = state.live_signals.rooms.entry(room_id).or_default();
     room.typing_user_ids = normalized.typing_user_ids;
     room.typing_users = normalized.typing_users;

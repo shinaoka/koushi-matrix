@@ -21,7 +21,9 @@ mod basic_operation;
 mod contact_security;
 mod directory;
 mod e2ee;
+mod gif_picker;
 mod history_export;
+mod image_packs;
 mod invite_workflow;
 mod live_signals;
 mod local_encryption;
@@ -32,6 +34,7 @@ mod notification_delivery;
 mod profile;
 mod room;
 mod room_management;
+mod saved_messages;
 mod scheduled_sends;
 mod search;
 mod sender_device_advisories;
@@ -493,6 +496,9 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
         AppAction::LoginDiscoveryFailed { homeserver, kind } => {
             session::handle_login_discovery_failed(state, homeserver, kind)
         }
+        AppAction::OtherSessionsSignOutAvailabilityResolved { info, auth } => {
+            account::handle_other_sessions_sign_out_availability_resolved(state, info, auth)
+        }
         AppAction::ActiveSessionAccountManagementUrlResolved { info, url } => {
             session::handle_active_session_account_management_url_resolved(state, info, url)
         }
@@ -594,6 +600,137 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
         }
         AppAction::AccountNotificationsLoadRequested { request_id } => {
             account_notifications::handle_load_requested(state, request_id)
+        }
+        AppAction::SavedMessagesHydrated { items } => saved_messages::handle_hydrated(state, items),
+        AppAction::SavedMessagesLoadRequested { request_id } => {
+            saved_messages::handle_load_requested(state, request_id)
+        }
+        AppAction::SavedMessagesLoaded { request_id, items } => {
+            saved_messages::handle_loaded(state, request_id, items)
+        }
+        AppAction::SavedMessagesLoadFailed {
+            request_id,
+            failure_kind,
+        } => saved_messages::handle_load_failed(state, request_id, failure_kind),
+        AppAction::SavedMessageSaveRequested {
+            request_id,
+            room_id,
+            event_id,
+        } => saved_messages::handle_save_requested(state, request_id, room_id, event_id),
+        AppAction::SavedMessageUnsaveRequested {
+            request_id,
+            room_id,
+            event_id,
+        } => saved_messages::handle_unsave_requested(state, request_id, room_id, event_id),
+        AppAction::SavedMessageOperationSucceeded {
+            request_id,
+            operation,
+            items,
+        } => saved_messages::handle_operation_succeeded(state, request_id, operation, items),
+        AppAction::SavedMessageOperationFailed {
+            request_id,
+            operation,
+            failure_kind,
+            items,
+        } => saved_messages::handle_operation_failed(
+            state,
+            request_id,
+            operation,
+            failure_kind,
+            items,
+        ),
+        AppAction::ImagePacksHydrated {
+            account_pack,
+            room_packs,
+        } => image_packs::handle_hydrated(state, account_pack, room_packs),
+        AppAction::ImagePacksLoadRequested { request_id } => {
+            image_packs::handle_load_requested(state, request_id)
+        }
+        AppAction::ImagePacksLoaded {
+            request_id,
+            account_pack,
+            room_packs,
+        } => image_packs::handle_loaded(state, request_id, account_pack, room_packs),
+        AppAction::ImagePacksLoadFailed {
+            request_id,
+            failure_kind,
+        } => image_packs::handle_load_failed(state, request_id, failure_kind),
+        AppAction::ImagePackRoomUpdated { room_id, packs } => {
+            image_packs::handle_room_updated(state, room_id, packs)
+        }
+        AppAction::ImagePackMutationRequested {
+            request_id,
+            operation,
+        } => image_packs::handle_mutation_requested(state, request_id, operation),
+        AppAction::ImagePackMutationSucceeded {
+            request_id,
+            operation,
+            scope,
+            pack,
+        } => image_packs::handle_mutation_succeeded(state, request_id, operation, scope, pack),
+        AppAction::ImagePackMutationFailed {
+            request_id,
+            operation,
+            failure_kind,
+            reconciled,
+        } => image_packs::handle_mutation_failed(
+            state,
+            request_id,
+            operation,
+            failure_kind,
+            reconciled,
+        ),
+        AppAction::ImagePackThumbnailRequested {
+            request_id,
+            mxc_uri,
+        } => image_packs::handle_thumbnail_requested(state, request_id, mxc_uri),
+        AppAction::ImagePackThumbnailUpdated { mxc_uri, thumbnail } => {
+            image_packs::handle_thumbnail_updated(state, mxc_uri, thumbnail)
+        }
+        AppAction::GifPickerApiKeyHydrated { configured } => {
+            gif_picker::handle_api_key_hydrated(state, configured)
+        }
+        AppAction::GifPickerApiKeyMutationRequested { request_id, saving } => {
+            gif_picker::handle_api_key_mutation_requested(state, request_id, saving)
+        }
+        AppAction::GifPickerApiKeyMutationSucceeded {
+            request_id,
+            configured,
+        } => gif_picker::handle_api_key_mutation_succeeded(state, request_id, configured),
+        AppAction::GifPickerApiKeyMutationFailed {
+            request_id,
+            failure_kind,
+        } => gif_picker::handle_api_key_mutation_failed(state, request_id, failure_kind),
+        AppAction::GifPickerQueryRequested {
+            request_id,
+            query_kind,
+            offset,
+        } => gif_picker::handle_query_requested(state, request_id, query_kind, offset),
+        AppAction::GifPickerQuerySucceeded {
+            request_id,
+            query_kind,
+            results,
+            has_more,
+            next_offset,
+        } => gif_picker::handle_query_succeeded(
+            state,
+            request_id,
+            query_kind,
+            results,
+            has_more,
+            next_offset,
+        ),
+        AppAction::GifPickerQueryFailed {
+            request_id,
+            query_kind,
+            failure_kind,
+        } => gif_picker::handle_query_failed(state, request_id, query_kind, failure_kind),
+        AppAction::GifPickerSearchReset => gif_picker::handle_search_reset(state),
+        AppAction::GifRemoteMediaRequested { url } => {
+            gif_picker::handle_remote_media_requested(state, url)
+        }
+        AppAction::GifRemoteMediaUpdated { url, media_state } => {
+            gif_picker::handle_remote_media_updated(state, url, media_state)
         }
         AppAction::AccountNotificationsLoaded {
             request_id,
@@ -1364,7 +1501,8 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
             excluded_room_ids,
         ),
         AppAction::ActivityRowsObserved { .. } => activity::handle_activity_rows_observed(state),
-        AppAction::CanonicalActivityWindowReconciled { .. } => {
+        AppAction::CanonicalActivityWindowReconciled { .. }
+        | AppAction::CanonicalActivityWindowReleased { .. } => {
             activity::handle_canonical_activity_window_reconciled(state)
         }
         AppAction::ActivityResolutionRowsObserved { .. } => {
@@ -1526,6 +1664,16 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
         AppAction::SelectSpaceWithoutRoom { space_id } => {
             navigation::handle_select_space_without_room(state, space_id)
         }
+        AppAction::RestorePriorNavigationSnapshot {
+            active_filter,
+            last_selection_by_space_id,
+            last_room_by_space_id,
+        } => navigation::handle_restore_prior_navigation_snapshot(
+            state,
+            active_filter,
+            last_selection_by_space_id,
+            last_room_by_space_id,
+        ),
         AppAction::ReorderSpaces { space_ids } => {
             navigation::handle_reorder_spaces(state, space_ids)
         }
@@ -1611,18 +1759,23 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
         AppAction::ScheduledSendRescheduled {
             scheduled_id,
             body,
+            document,
             send_at_ms,
             handle,
         } => timeline::handle_scheduled_send_rescheduled(
             state,
             scheduled_id,
             body,
+            document,
             send_at_ms,
             handle,
         ),
-        AppAction::ScheduledSendCancelled { scheduled_id }
-        | AppAction::ScheduledSendDispatched { scheduled_id } => {
-            timeline::handle_scheduled_send_cancelled_or_dispatched(state, scheduled_id)
+        AppAction::ScheduledSendCancelled {
+            scheduled_id,
+            delay_id,
+        } => timeline::handle_scheduled_send_cancelled(state, scheduled_id, delay_id),
+        AppAction::ScheduledSendDispatched { scheduled_id } => {
+            timeline::handle_scheduled_send_dispatched(state, scheduled_id)
         }
         AppAction::ScheduledSendServerCheckStarted {
             scheduled_id,
@@ -1642,6 +1795,14 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
             scheduled_id,
             delay_id,
         } => timeline::handle_scheduled_send_server_delivered(state, scheduled_id, delay_id),
+        AppAction::ScheduledSendServerCancelledElsewhere {
+            scheduled_id,
+            delay_id,
+        } => timeline::handle_scheduled_send_server_cancelled_elsewhere(
+            state,
+            scheduled_id,
+            delay_id,
+        ),
         AppAction::ScheduledSendPersistenceFailed { message } => {
             timeline::handle_scheduled_send_persistence_failed(state, message)
         }
@@ -2367,6 +2528,8 @@ pub(crate) fn clear_session_views(state: &mut AppState) -> Vec<AppEffect> {
         state.account_management_capabilities != AccountManagementCapabilities::default();
     let had_account_notifications =
         state.account_notifications != crate::state::AccountNotificationsState::default();
+    let had_saved_messages = state.saved_messages != crate::state::SavedMessagesState::default();
+    let had_image_packs = state.image_packs != crate::state::ImagePacksState::default();
     let had_contact_security =
         state.contact_security != crate::state::ContactSecurityState::default();
     let had_sender_device_advisories =
@@ -2435,6 +2598,8 @@ pub(crate) fn clear_session_views(state: &mut AppState) -> Vec<AppEffect> {
     state.account_management = AccountManagementState::Idle;
     state.account_management_capabilities = AccountManagementCapabilities::default();
     state.account_notifications = Default::default();
+    state.saved_messages = Default::default();
+    state.image_packs = Default::default();
     state.contact_security = Default::default();
     state.sender_device_advisories = Default::default();
     state.soft_logout_reauth = SoftLogoutReauthState::Idle;
@@ -2488,6 +2653,12 @@ pub(crate) fn clear_session_views(state: &mut AppState) -> Vec<AppEffect> {
     }
     if had_account_notifications {
         effects.push(AppEffect::EmitUiEvent(UiEvent::AccountNotificationsChanged));
+    }
+    if had_saved_messages {
+        effects.push(AppEffect::EmitUiEvent(UiEvent::SavedMessagesChanged));
+    }
+    if had_image_packs {
+        effects.push(AppEffect::EmitUiEvent(UiEvent::ImagePacksChanged));
     }
     if had_contact_security {
         effects.push(AppEffect::EmitUiEvent(UiEvent::ContactSecurityChanged));

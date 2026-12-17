@@ -336,6 +336,48 @@ impl CredentialStoreBackend {
         }
     }
 
+    // --- Device-local GIF provider API keys (#2202) ---
+
+    pub fn save_gif_provider_api_key(
+        &self,
+        id: &koushi_key::GifProviderSecretId,
+        api_key: &koushi_key::GifProviderApiKey,
+    ) -> Result<(), koushi_key::LocalSecretError> {
+        match self {
+            Self::OsKeychain(store) => store.save_gif_provider_api_key(id, api_key),
+            #[cfg(any(debug_assertions, test, feature = "test-hooks"))]
+            Self::FileDir(store) => store.save_named(&id.account_name(), api_key.as_str()),
+            Self::InMemory(store) => store.save_gif_provider_api_key(id, api_key),
+        }
+    }
+
+    pub fn load_gif_provider_api_key(
+        &self,
+        id: &koushi_key::GifProviderSecretId,
+    ) -> Result<koushi_key::GifProviderApiKey, koushi_key::LocalSecretError> {
+        match self {
+            Self::OsKeychain(store) => store.load_gif_provider_api_key(id),
+            #[cfg(any(debug_assertions, test, feature = "test-hooks"))]
+            Self::FileDir(store) => {
+                let value = store.load_named(&id.account_name())?;
+                koushi_key::GifProviderApiKey::new(value)
+            }
+            Self::InMemory(store) => store.load_gif_provider_api_key(id),
+        }
+    }
+
+    pub fn delete_gif_provider_api_key(
+        &self,
+        id: &koushi_key::GifProviderSecretId,
+    ) -> Result<(), koushi_key::LocalSecretError> {
+        match self {
+            Self::OsKeychain(store) => store.delete_gif_provider_api_key(id),
+            #[cfg(any(debug_assertions, test, feature = "test-hooks"))]
+            Self::FileDir(store) => store.delete_named(&id.account_name()),
+            Self::InMemory(store) => store.delete_gif_provider_api_key(id),
+        }
+    }
+
     pub fn save_last_session(
         &self,
         key_id: &SessionKeyId,
@@ -701,6 +743,28 @@ impl OsCredentialStore {
         self.primary.delete_notification_sink_secret(id)
     }
 
+    fn save_gif_provider_api_key(
+        &self,
+        id: &koushi_key::GifProviderSecretId,
+        api_key: &koushi_key::GifProviderApiKey,
+    ) -> Result<(), koushi_key::LocalSecretError> {
+        self.primary.save_gif_provider_api_key(id, api_key)
+    }
+
+    fn load_gif_provider_api_key(
+        &self,
+        id: &koushi_key::GifProviderSecretId,
+    ) -> Result<koushi_key::GifProviderApiKey, koushi_key::LocalSecretError> {
+        self.primary.load_gif_provider_api_key(id)
+    }
+
+    fn delete_gif_provider_api_key(
+        &self,
+        id: &koushi_key::GifProviderSecretId,
+    ) -> Result<(), koushi_key::LocalSecretError> {
+        self.primary.delete_gif_provider_api_key(id)
+    }
+
     fn save_last_session(&self, key_id: &SessionKeyId) -> Result<(), koushi_key::LocalSecretError> {
         self.mutate_vault(|data| data.set_last_session(Some(key_id.clone())))
     }
@@ -1011,9 +1075,9 @@ pub fn local_secret_error_health(error: &koushi_key::LocalSecretError) -> LocalE
         // Sink-secret validation errors are caller mistakes, not storage-health
         // facts: they are reported as unknown rather than as a corrupt store.
         koushi_key::LocalSecretError::InvalidNotificationSinkSecretId
-        | koushi_key::LocalSecretError::InvalidNotificationSinkSecret => {
-            LocalEncryptionHealth::Unknown
-        }
+        | koushi_key::LocalSecretError::InvalidNotificationSinkSecret
+        | koushi_key::LocalSecretError::InvalidGifProviderSecretId
+        | koushi_key::LocalSecretError::InvalidGifProviderApiKey => LocalEncryptionHealth::Unknown,
     }
 }
 

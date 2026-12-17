@@ -731,44 +731,107 @@ fn fetch_well_known_client(homeserver: &Homeserver) -> Option<DelegatedAuthLinks
 /// Resolve the server-owned account/device-management destination for the
 /// authenticated session. Absence and every discovery failure are a missing
 /// capability, never a session failure.
+/// The settled outcome of active-session account-management discovery.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AccountManagementDestination {
+    /// A usable, credential-free HTTP(S) destination.
+    Present(String),
+    /// The server authoritatively offers no destination: no OAuth server
+    /// metadata, and a well-known client document that is missing (404) or
+    /// names no authentication service (#2304).
+    Absent,
+    /// Discovery failed, timed out, or found an authentication service
+    /// without a usable destination. Nothing may be assumed either way.
+    Unresolved,
+}
+
+impl AccountManagementDestination {
+    pub fn into_url(self) -> Option<String> {
+        match self {
+            Self::Present(url) => Some(url),
+            Self::Absent | Self::Unresolved => None,
+        }
+    }
+}
+
 pub async fn resolve_active_session_account_management_url(
     session: &MatrixClientSession,
 ) -> Option<String> {
+    resolve_active_session_account_management_destination(session)
+        .await
+        .into_url()
+}
+
+pub async fn resolve_active_session_account_management_destination(
+    session: &MatrixClientSession,
+) -> AccountManagementDestination {
     use matrix_sdk::ruma::api::client::discovery::get_authorization_server_metadata::v1::AccountManagementActionData;
 
     // Like Element Web, discover delegated management even when this session
     // logged in through the legacy password/SSO API instead of native OAuth.
-    if let Ok(Ok(metadata)) = tokio::time::timeout(
+    let metadata = tokio::time::timeout(
         WELL_KNOWN_CLIENT_TIMEOUT,
         session.client().oauth().server_metadata(),
     )
-    .await
-        && let Some(url) =
-            metadata.account_management_url_with_action(AccountManagementActionData::DevicesList)
-        && let Some(url) = parse_discovered_http_url_str(url.as_str())
-    {
-        return Some(url);
-    }
+    .await;
+    let oauth_not_supported = match &metadata {
+        Ok(Ok(metadata)) => {
+            if let Some(url) = metadata
+                .account_management_url_with_action(AccountManagementActionData::DevicesList)
+                && let Some(url) = parse_discovered_http_url_str(url.as_str())
+            {
+                return AccountManagementDestination::Present(url);
+            }
+            false
+        }
+        Ok(Err(error)) => error.is_not_supported(),
+        Err(_) => false,
+    };
     if session.client().oauth().full_session().is_some() {
-        return None;
+        return AccountManagementDestination::Unresolved;
     }
 
-    let homeserver = Homeserver::parse(&session.info.homeserver).ok()?;
-    let response = reqwest::Client::builder()
+    let Ok(homeserver) = Homeserver::parse(&session.info.homeserver) else {
+        return AccountManagementDestination::Unresolved;
+    };
+    let Ok(client) = reqwest::Client::builder()
         .timeout(WELL_KNOWN_CLIENT_TIMEOUT)
         .user_agent("matrix-desktop-active-session/0.1")
         .build()
-        .ok()?
-        .get(homeserver.well_known_client_url())
-        .send()
-        .await
-        .ok()?;
-    if response.status().as_u16() != 200 {
-        return None;
+    else {
+        return AccountManagementDestination::Unresolved;
+    };
+    let Ok(response) = client.get(homeserver.well_known_client_url()).send().await else {
+        return AccountManagementDestination::Unresolved;
+    };
+    let absent_if_supported = |oauth_not_supported: bool| {
+        if oauth_not_supported {
+            AccountManagementDestination::Absent
+        } else {
+            AccountManagementDestination::Unresolved
+        }
+    };
+    match response.status().as_u16() {
+        200 => {}
+        404 => return absent_if_supported(oauth_not_supported),
+        _ => return AccountManagementDestination::Unresolved,
     }
-    let body = response.text().await.ok()?;
-    let value = serde_json::from_str::<serde_json::Value>(&body).ok()?;
-    parse_account_management_url_from_well_known(&value)
+    let Ok(body) = response.text().await else {
+        return AccountManagementDestination::Unresolved;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
+        return AccountManagementDestination::Unresolved;
+    };
+    if let Some(url) = parse_account_management_url_from_well_known(&value) {
+        return AccountManagementDestination::Present(url);
+    }
+    let names_authentication_service = value.get("m.authentication").is_some()
+        || value.get("org.matrix.msc2965.authentication").is_some();
+    if names_authentication_service {
+        AccountManagementDestination::Unresolved
+    } else {
+        absent_if_supported(oauth_not_supported)
+    }
 }
 
 pub fn login_with_password_blocking(
@@ -876,8 +939,10 @@ async fn login_with_password_on_store(
     if let Some(device_id) = requested_device_id {
         login = login.device_id(device_id);
     }
-    if let Some(device_display_name) = request.device_display_name.as_deref() {
-        login = login.initial_device_display_name(device_display_name);
+    if let Some(device_display_name) =
+        koushi_state::normalize_device_display_name(request.device_display_name.as_deref())
+    {
+        login = login.initial_device_display_name(&device_display_name);
     }
     // #2226: the SDK's login builder retries by default. A rate-limited
     // refusal (`M_LIMIT_EXCEEDED` with `retry_after_ms`) would then sleep

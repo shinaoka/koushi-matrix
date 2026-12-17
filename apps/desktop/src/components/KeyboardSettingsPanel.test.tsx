@@ -21,6 +21,8 @@ describe("KeyboardSettingsPanel", () => {
             typography: { font: "system", emoji: "system" },
             keyboard: { composer_send_shortcut: "enter" },
             composer: { math_mode: true, recent_emojis: [] },
+            quick_reactions: { reactions: null },
+            gif_picker: { enabled: false, provider: "giphy", rating: "pg" },
             notifications: {
               desktop_notifications: true,
               sound: true,
@@ -38,6 +40,7 @@ describe("KeyboardSettingsPanel", () => {
               encrypted_url_previews_enabled: false
             },
             window: { close_to_tray: true },
+            webview: { clear_memory_cache_hourly: true },
               updates: { auto_check: true, include_prereleases: false },
               mcp: { enabled: true, allowed_senders: { added: [], removed: [] } },
               agent_accounts: { accounts: {} },
@@ -48,9 +51,6 @@ describe("KeyboardSettingsPanel", () => {
                 target_long_edge: 2048,
                 quality_percent: 82
               }
-            },
-            timeline: {
-              thread_root_order: { kind: "rootEvent" }
             },
             search_crawler: {
               speed: "standard" as const,
@@ -91,6 +91,8 @@ describe("KeyboardSettingsPanel", () => {
             typography: { font: "system", emoji: "system" },
             keyboard: { composer_send_shortcut: "modEnter" },
             composer: { math_mode: true, recent_emojis: [] },
+            quick_reactions: { reactions: null },
+            gif_picker: { enabled: false, provider: "giphy", rating: "pg" },
             notifications: {
               desktop_notifications: true,
               sound: true,
@@ -108,6 +110,7 @@ describe("KeyboardSettingsPanel", () => {
               encrypted_url_previews_enabled: false
             },
             window: { close_to_tray: true },
+            webview: { clear_memory_cache_hourly: true },
               updates: { auto_check: true, include_prereleases: false },
               mcp: { enabled: true, allowed_senders: { added: [], removed: [] } },
               agent_accounts: { accounts: {} },
@@ -118,9 +121,6 @@ describe("KeyboardSettingsPanel", () => {
                 target_long_edge: 2048,
                 quality_percent: 82
               }
-            },
-            timeline: {
-              thread_root_order: { kind: "rootEvent" }
             },
             search_crawler: {
               speed: "standard",

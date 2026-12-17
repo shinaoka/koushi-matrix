@@ -3,7 +3,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { isRendererSelectedAccountTabId } from "./client";
 import { desktopEventPort } from "./desktopEventRuntime";
 import type { MediaSaveNameFacts } from "./linkMediaPort";
-import { readDownloadedMarkdown, readDownloadedPdf, readDownloadedText, saveReadyMediaFile } from "./linkMediaRuntime";
+import {
+  readDownloadedMarkdown,
+  readDownloadedMarkdownDiff,
+  readDownloadedMediaBytes,
+  readDownloadedPdf,
+  readDownloadedText,
+  saveReadyMediaFile
+} from "./linkMediaRuntime";
 import { isTauriRuntime } from "./runtimeEnvironment";
 import type { TimelineTransport } from "../components/timeline/TimelineTransport";
 import type {
@@ -108,6 +115,12 @@ export function createTauriTimelineTransport(accountTabId?: string): TimelineTra
         reactionEventId
       });
     },
+    async castPollVote(roomId: string, pollEventId: string, optionId: string) {
+      await invokeAccount("cast_poll_vote", { roomId, pollEventId, optionId });
+    },
+    async endPoll(roomId: string, pollEventId: string) {
+      await invokeAccount("end_poll", { roomId, pollEventId });
+    },
     async sendReadReceipt(roomId: string, eventId: string, threadRootEventId?: string | null) {
       await invokeAccount("send_read_receipt", { roomId, eventId, threadRootEventId });
     },
@@ -128,6 +141,12 @@ export function createTauriTimelineTransport(accountTabId?: string): TimelineTra
     },
     async unpinEvent(roomId: string, eventId: string) {
       await invokeAccount("unpin_event", { roomId, eventId });
+    },
+    async saveMessage(roomId: string, eventId: string) {
+      await invokeAccount("save_message", { roomId, eventId });
+    },
+    async unsaveMessage(roomId: string, eventId: string) {
+      await invokeAccount("unsave_message", { roomId, eventId });
     },
     async downloadMedia(roomId: string, eventId: string, timelineKey?: TimelineKey) {
       await invokeAccount("download_media", { roomId, eventId, timelineKey });
@@ -159,8 +178,14 @@ export function createTauriTimelineTransport(accountTabId?: string): TimelineTra
     async readMediaMarkdown(sourceRef: string) {
       return readDownloadedMarkdown(sourceRef, accountTabId);
     },
+    async readMediaMarkdownDiff(previousSourceRef: string, currentSourceRef: string) {
+      return readDownloadedMarkdownDiff(previousSourceRef, currentSourceRef, accountTabId);
+    },
     async readMediaPdf(sourceRef: string) {
       return readDownloadedPdf(sourceRef, accountTabId);
+    },
+    async readMediaBytes(sourceRef: string) {
+      return readDownloadedMediaBytes(sourceRef, accountTabId);
     },
     async downloadAvatarThumbnail(mxcUri: string): Promise<string> {
       return invokeAccount<string>("download_avatar_thumbnail", { mxcUri });
@@ -200,7 +225,10 @@ export function createTauriTimelineTransport(accountTabId?: string): TimelineTra
       atBottom: boolean,
       bottomArrival: TimelineBottomArrival,
       threadRootEventId: string | null,
-      displayWindowRevision?: number
+      displayWindowRevision?: number,
+      settledThreadReplyEventIds?: string[],
+      settledThreadReplyGeneration?: number,
+      settledThreadReplyActorGeneration?: number
     ) {
       await invokeAccount("observe_timeline_viewport", {
         roomId,
@@ -210,7 +238,10 @@ export function createTauriTimelineTransport(accountTabId?: string): TimelineTra
         atBottom,
         bottomArrival,
         threadRootEventId,
-        displayWindowRevision
+        displayWindowRevision,
+        settledThreadReplyEventIds,
+        settledThreadReplyGeneration,
+        settledThreadReplyActorGeneration
       });
     },
     async updateScrollAnchor(roomId: string, anchor: TimelineScrollAnchor) {

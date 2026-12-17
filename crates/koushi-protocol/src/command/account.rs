@@ -172,6 +172,212 @@ impl fmt::Debug for SecureBackupPassphraseChangeRequest {
     }
 }
 
+/// Personal saved-messages / bookmark requests (`app.koushi.saved_messages`, #60).
+///
+/// Carries only Matrix `(room_id, event_id)` targets; both are redacted in `Debug`.
+#[derive(Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SavedMessagesRequest {
+    /// Read-only refresh of `app.koushi.saved_messages` from the homeserver.
+    List,
+    /// Save a message reference by `(room_id, event_id)`. Duplicate save is idempotent.
+    Save { room_id: String, event_id: String },
+    /// Remove a saved message reference by `(room_id, event_id)`.
+    /// Fails with `SavedMessagesFailureKind::NotSaved` when the item is not saved.
+    Unsave { room_id: String, event_id: String },
+}
+
+/// Source image payload when adding an image to a custom emoji/sticker pack (#52).
+#[derive(Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ImagePackImageSource {
+    /// Reference an existing Matrix content URI (`mxc://...`).
+    Mxc {
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        info: Option<koushi_state::ImagePackImageInfo>,
+    },
+    /// Upload image bytes to the homeserver media repository first.
+    Upload {
+        filename: String,
+        mime_type: String,
+        bytes: Vec<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u64>,
+    },
+}
+
+impl fmt::Debug for ImagePackImageSource {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mxc { info, .. } => formatter
+                .debug_struct("Mxc")
+                .field("url", &"MxcUri(..)")
+                .field("info", info)
+                .finish(),
+            Self::Upload {
+                mime_type,
+                bytes,
+                width,
+                height,
+                ..
+            } => formatter
+                .debug_struct("Upload")
+                .field("filename", &"Filename(..)")
+                .field("mime_type", mime_type)
+                .field("bytes_len", &bytes.len())
+                .field("width", width)
+                .field("height", height)
+                .finish(),
+        }
+    }
+}
+
+/// Custom emoji and sticker image-pack requests (`im.ponies.user_emotes` +
+/// `m.image_pack`, #52). All user/room identifiers, URLs, shortcodes, JSON, and
+/// image bytes are redacted in `Debug`.
+#[derive(Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ImagePacksRequest {
+    /// Read account-level `im.ponies.user_emotes` and per-room `m.image_pack`
+    /// state (either for `room_id` or across joined rooms when `None`).
+    List {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        room_id: Option<String>,
+    },
+    /// Load per-room `m.image_pack` state events for a specific room.
+    LoadRoomPacks { room_id: String },
+    /// Create a new pack at `scope`.
+    CreatePack {
+        scope: koushi_state::ImagePackScope,
+        display_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attribution: Option<String>,
+        #[serde(default)]
+        usage: Vec<koushi_state::ImagePackUsage>,
+    },
+    /// Delete an existing pack at `scope`.
+    DeletePack { scope: koushi_state::ImagePackScope },
+    /// Add or replace an image entry in `scope`.
+    AddImage {
+        scope: koushi_state::ImagePackScope,
+        shortcode: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        #[serde(default)]
+        usage: Vec<koushi_state::ImagePackUsage>,
+        source: ImagePackImageSource,
+    },
+    /// Remove an image entry from `scope`.
+    RemoveImage {
+        scope: koushi_state::ImagePackScope,
+        shortcode: String,
+    },
+    /// Rename an image entry's shortcode inside `scope`.
+    SetShortcode {
+        scope: koushi_state::ImagePackScope,
+        old_shortcode: String,
+        new_shortcode: String,
+    },
+    /// Import an MSC2545 JSON payload into `scope`.
+    ImportPack {
+        scope: koushi_state::ImagePackScope,
+        json: String,
+        #[serde(default)]
+        replace: bool,
+    },
+    /// Export an existing pack at `scope` as canonical MSC2545 JSON.
+    ExportPack { scope: koushi_state::ImagePackScope },
+    /// Download and cache a renderable thumbnail for a pack image `mxc://` URI.
+    DownloadThumbnail { mxc_uri: String },
+}
+
+impl fmt::Debug for ImagePacksRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::List { room_id } => formatter
+                .debug_struct("List")
+                .field("has_room_id", &room_id.is_some())
+                .finish(),
+            Self::LoadRoomPacks { .. } => formatter
+                .debug_struct("LoadRoomPacks")
+                .field("room_id", &"RoomId(..)")
+                .finish(),
+            Self::CreatePack { scope, usage, .. } => formatter
+                .debug_struct("CreatePack")
+                .field("scope", scope)
+                .field("display_name", &"DisplayName(..)")
+                .field("usage", usage)
+                .finish(),
+            Self::DeletePack { scope } => formatter
+                .debug_struct("DeletePack")
+                .field("scope", scope)
+                .finish(),
+            Self::AddImage {
+                scope,
+                usage,
+                source,
+                ..
+            } => formatter
+                .debug_struct("AddImage")
+                .field("scope", scope)
+                .field("shortcode", &"Shortcode(..)")
+                .field("usage", usage)
+                .field("source", source)
+                .finish(),
+            Self::RemoveImage { scope, .. } => formatter
+                .debug_struct("RemoveImage")
+                .field("scope", scope)
+                .field("shortcode", &"Shortcode(..)")
+                .finish(),
+            Self::SetShortcode { scope, .. } => formatter
+                .debug_struct("SetShortcode")
+                .field("scope", scope)
+                .field("old_shortcode", &"Shortcode(..)")
+                .field("new_shortcode", &"Shortcode(..)")
+                .finish(),
+            Self::ImportPack {
+                scope,
+                json,
+                replace,
+            } => formatter
+                .debug_struct("ImportPack")
+                .field("scope", scope)
+                .field("json_bytes", &json.len())
+                .field("replace", replace)
+                .finish(),
+            Self::ExportPack { scope } => formatter
+                .debug_struct("ExportPack")
+                .field("scope", scope)
+                .finish(),
+            Self::DownloadThumbnail { .. } => formatter
+                .debug_struct("DownloadThumbnail")
+                .field("mxc_uri", &"MxcUri(..)")
+                .finish(),
+        }
+    }
+}
+
+impl fmt::Debug for SavedMessagesRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::List => formatter.write_str("List"),
+            Self::Save { .. } => formatter
+                .debug_struct("Save")
+                .field("room_id", &"RoomId(..)")
+                .field("event_id", &"EventId(..)")
+                .finish(),
+            Self::Unsave { .. } => formatter
+                .debug_struct("Unsave")
+                .field("room_id", &"RoomId(..)")
+                .field("event_id", &"EventId(..)")
+                .finish(),
+        }
+    }
+}
+
 /// Account notification settings requests (#981).
 ///
 /// `RequestEmailToken` carries the address being verified and
@@ -319,6 +525,9 @@ pub enum AccountCommand {
         /// The user's bounded chosen delegated method (#1267). Core maps this
         /// choice plus validated discovery onto the SDK start selection.
         method: koushi_state::DelegatedAuthMethod,
+        /// Optional device display name chosen by the person signing in (#2158).
+        /// When `None` (or blank), Core keeps the platform default.
+        device_display_name: Option<String>,
     },
     /// Retire the pending browser (OAuth/SSO) attempt without starting a new
     /// one (#1267). Idempotent: cancelling when nothing is pending succeeds
@@ -382,6 +591,15 @@ pub enum AccountCommand {
         /// this password instead of asking for it again.
         password: Option<koushi_state::AuthSecret>,
     },
+    /// #2304: sign out other sessions of the active native Matrix account.
+    /// The core rejects an empty list and the active session's own Device ID.
+    SignOutOtherSessions {
+        request_id: RequestId,
+        device_ids: Vec<String>,
+        /// Password collected up front by the confirmation dialog, answering
+        /// one UIA challenge as deactivation does.
+        password: Option<koushi_state::AuthSecret>,
+    },
     SubmitAccountManagementUia {
         request_id: RequestId,
         flow_id: u64,
@@ -390,6 +608,14 @@ pub enum AccountCommand {
     AccountNotifications {
         request_id: RequestId,
         request: AccountNotificationsRequest,
+    },
+    SavedMessages {
+        request_id: RequestId,
+        request: SavedMessagesRequest,
+    },
+    ImagePacks {
+        request_id: RequestId,
+        request: ImagePacksRequest,
     },
     ContactSecurity {
         request_id: RequestId,
@@ -618,12 +844,19 @@ impl fmt::Debug for AccountCommand {
                 .field("homeserver", &"Homeserver(..)")
                 .finish(),
             Self::StartOidcLogin {
-                request_id, method, ..
+                request_id,
+                method,
+                device_display_name,
+                ..
             } => formatter
                 .debug_struct("StartOidcLogin")
                 .field("request_id", request_id)
                 .field("homeserver", &"Homeserver(..)")
                 .field("method", method)
+                .field(
+                    "device_display_name",
+                    &device_display_name.as_ref().map(|_| "DeviceName(..)"),
+                )
                 .finish(),
             Self::CancelOidcLogin { request_id } => formatter
                 .debug_struct("CancelOidcLogin")
@@ -696,6 +929,16 @@ impl fmt::Debug for AccountCommand {
                 .field("erase_data", erase_data)
                 .field("password", &password.as_ref().map(|_| "AuthSecret(..)"))
                 .finish(),
+            Self::SignOutOtherSessions {
+                request_id,
+                device_ids,
+                password,
+            } => formatter
+                .debug_struct("SignOutOtherSessions")
+                .field("request_id", request_id)
+                .field("device_count", &device_ids.len())
+                .field("password", &password.as_ref().map(|_| "AuthSecret(..)"))
+                .finish(),
             Self::SubmitAccountManagementUia {
                 request_id,
                 flow_id,
@@ -711,6 +954,22 @@ impl fmt::Debug for AccountCommand {
                 request,
             } => formatter
                 .debug_struct("AccountNotifications")
+                .field("request_id", request_id)
+                .field("request", request)
+                .finish(),
+            Self::SavedMessages {
+                request_id,
+                request,
+            } => formatter
+                .debug_struct("SavedMessages")
+                .field("request_id", request_id)
+                .field("request", request)
+                .finish(),
+            Self::ImagePacks {
+                request_id,
+                request,
+            } => formatter
+                .debug_struct("ImagePacks")
                 .field("request_id", request_id)
                 .field("request", request)
                 .finish(),
@@ -1058,6 +1317,22 @@ mod tests {
     }
 
     #[test]
+    fn sign_out_other_sessions_debug_redacts_device_ids_and_password() {
+        let command = AccountCommand::SignOutOtherSessions {
+            request_id: RequestId {
+                connection_id: crate::ids::RuntimeConnectionId(1),
+                sequence: 1,
+            },
+            device_ids: vec!["SYNTHETICDEVICE".to_owned()],
+            password: Some(koushi_state::AuthSecret::new("synthetic-secret")),
+        };
+        let debug = format!("{command:?}");
+        assert!(debug.contains("device_count: 1"), "{debug}");
+        assert!(!debug.contains("SYNTHETICDEVICE"), "{debug}");
+        assert!(!debug.contains("synthetic-secret"), "{debug}");
+    }
+
+    #[test]
     fn deactivate_account_debug_redacts_the_password() {
         let command = AccountCommand::DeactivateAccount {
             request_id: fake_rid(12),
@@ -1132,5 +1407,51 @@ mod tests {
         let debug = format!("{submit:?}");
         assert!(debug.contains("AuthSecret(..)"), "{debug}");
         assert!(!debug.contains("private-cleanup-password"), "{debug}");
+    }
+
+    #[test]
+    fn saved_messages_commands_and_events_redact_room_and_event_ids() {
+        let save = CoreCommand::Account(AccountCommand::SavedMessages {
+            request_id: fake_rid(51),
+            request: SavedMessagesRequest::Save {
+                room_id: "!private-room:example.invalid".to_owned(),
+                event_id: "$private-event:example.invalid".to_owned(),
+            },
+        });
+        let unsave = CoreCommand::Account(AccountCommand::SavedMessages {
+            request_id: fake_rid(52),
+            request: SavedMessagesRequest::Unsave {
+                room_id: "!private-room:example.invalid".to_owned(),
+                event_id: "$private-event:example.invalid".to_owned(),
+            },
+        });
+        let list = CoreCommand::Account(AccountCommand::SavedMessages {
+            request_id: fake_rid(53),
+            request: SavedMessagesRequest::List,
+        });
+        let updated = crate::event::AccountEvent::SavedMessagesUpdated {
+            request_id: fake_rid(51),
+            account_key: AccountKey("@private-user:example.invalid".to_owned()),
+            items: vec![koushi_state::SavedMessageItem {
+                room_id: "!private-room:example.invalid".to_owned(),
+                event_id: "$private-event:example.invalid".to_owned(),
+                ts: 1_700_000_000_000,
+            }],
+        };
+
+        assert_eq!(save.request_id(), fake_rid(51));
+        assert_eq!(unsave.request_id(), fake_rid(52));
+        assert_eq!(list.request_id(), fake_rid(53));
+
+        for debug in [
+            format!("{save:?}"),
+            format!("{unsave:?}"),
+            format!("{list:?}"),
+            format!("{updated:?}"),
+        ] {
+            assert!(!debug.contains("!private-room:example.invalid"), "{debug}");
+            assert!(!debug.contains("$private-event:example.invalid"), "{debug}");
+            assert!(!debug.contains("@private-user:example.invalid"), "{debug}");
+        }
     }
 }

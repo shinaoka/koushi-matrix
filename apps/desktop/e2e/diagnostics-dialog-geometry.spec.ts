@@ -238,6 +238,48 @@ async function openDiagnostics(page: Page, height: number): Promise<void> {
   await expect(page.locator(".diagnostics-output")).toContainText("診断ログ 1:");
 }
 
+test("opens diagnostics before the report arrives and ignores a dismissed request", async ({
+  page
+}) => {
+  await gotoReadyShell(page);
+  const command = "get_diagnostic_snapshot";
+  await page.evaluate((name) => window.__harness.deferCommand(name), command);
+  const open = page.getByRole("button", { name: t("diagnostics.open") }).first();
+  const dialog = page.getByRole("dialog", { name: t("diagnostics.title") });
+  const copy = dialog.getByRole("button", { name: t("diagnostics.copy") });
+  const save = dialog.getByRole("button", { name: t("diagnostics.save") });
+
+  await open.click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("status")).toHaveText(t("diagnostics.collecting"));
+  await expect(copy).toBeDisabled();
+  await expect(save).toBeDisabled();
+  await dialog.getByRole("button", {
+    name: t("action.close", { title: t("diagnostics.title") })
+  }).click();
+  await expect(dialog).toBeHidden();
+
+  await open.click();
+  await expect(dialog).toBeVisible();
+  await page.evaluate((name) => {
+    window.__harness.resolveDeferredCommand(name, 0, {
+      entries: [{ timestampMs: 1, source: "fixture", message: "kind=dismissed_sample" }],
+      droppedEntries: 0
+    });
+  }, command);
+  await expect(copy).toBeDisabled();
+  await page.evaluate((name) => {
+    window.__harness.resolveDeferredCommand(name, 0, {
+      entries: [{ timestampMs: 2, source: "fixture", message: "kind=current_sample" }],
+      droppedEntries: 0
+    });
+  }, command);
+  await expect(dialog.locator(".diagnostics-output")).toContainText("kind=current_sample");
+  await expect(dialog.locator(".diagnostics-output")).not.toContainText("kind=dismissed_sample");
+  await expect(copy).toBeEnabled();
+  await expect(save).toBeEnabled();
+});
+
 for (const height of CONSTRAINED_HEIGHTS) {
   test(`copying a long report leaves the dialog geometry unchanged at ${height}px`, async ({
     page

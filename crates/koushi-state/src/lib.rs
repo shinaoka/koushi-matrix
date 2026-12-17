@@ -9,6 +9,7 @@ mod composer_shortcuts;
 mod effect;
 mod locale_profile;
 mod notification_text;
+mod quick_reactions_profile;
 mod reducer;
 mod room_access;
 mod room_address;
@@ -20,7 +21,10 @@ mod state;
 mod submission;
 mod typography_profile;
 
-pub use action::{AppAction, AuthSecret, IdentityResetAuthRequest, LoginRequest, RecoveryRequest};
+pub use action::{
+    AppAction, AuthSecret, IdentityResetAuthRequest, LoginRequest, RecoveryRequest,
+    normalize_device_display_name,
+};
 pub use avatar_demand::{
     AVATAR_PREFETCH_CAPACITY, AVATAR_VISIBLE_CAPACITY, AvatarDemandContext, AvatarDemandError,
     AvatarDemandState, VIEW_SCOPE_CAPACITY,
@@ -100,8 +104,10 @@ pub use state::{
     DirectoryQueryState, DirectoryRoomPreview, DirectoryRoomSummary, DirectoryState,
     DisplayDensity, DisplaySettings, E2eeKeyManagementState, E2eeRecoveryState, E2eeTrustState,
     EmojiPreference, EventNavigationFailureKind, EventNavigationSource, EventNavigationState,
-    FilesViewScope, FilesViewState, FocusedContextState, FontPreference, HistoryKeyRecoveryFailure,
-    HistoryKeyRecoveryState, HistoryKeyRecoveryStatus, HomeSelection,
+    FilesViewScope, FilesViewState, FocusedContextState, FontPreference, GifContentRating,
+    GifPickerFailureKind, GifPickerKeyMutation, GifPickerSearchState, GifPickerSettings,
+    GifPickerState, GifProviderKind, GifQueryKind, GifRemoteMediaState, GifSearchResult,
+    HistoryKeyRecoveryFailure, HistoryKeyRecoveryState, HistoryKeyRecoveryStatus, HomeSelection,
     INVITE_ALREADY_IN_SPACE_MESSAGE, IdentityResetAuthType, IdentityResetState,
     IgnoredUserUpdateState, ImageUploadCompressionMode, ImageUploadCompressionPolicy,
     InviteDestination, InviteDestinationKind, InviteDestinationResult, InviteDestinationResultKind,
@@ -113,13 +119,13 @@ pub use state::{
     LiveEventReceiptSummaryUpdate, LiveEventReceipts, LiveReadReceipt, LiveRoomSignalUpdate,
     LiveSignalsState, LiveTypingUser, LocalEncryptionHealth, LocalEncryptionState,
     LocalUserAliasUpdateState, LocaleSettings, LoginAttemptId, LoginFlow, LoginFlowKind,
-    MAX_MENTION_CANDIDATE_TARGETS, MAX_NOTIFICATION_DELIVERY_DWELL_SECS,
-    MAX_NOTIFICATION_DELIVERY_MESSAGE_SOURCE_CHARS, MAX_NOTIFICATION_DELIVERY_MIN_INTERVAL_SECS,
-    MAX_NOTIFICATION_DELIVERY_PREFIX_GRAPHEMES, MAX_NOTIFICATION_DELIVERY_SINKS,
-    MAX_NOTIFICATION_EMAIL_LEN, MAX_NOTIFICATION_KEYWORD_CHARS, MAX_NOTIFICATION_KEYWORDS,
-    MAX_SPACE_LOCAL_PRESENTATIONS, MainTimelineAnchor, McpSettings, MediaGalleryPagination,
-    MediaGalleryStore, MediaPreparationFailureKind, MediaSettings, MediaTransferProgress,
-    MentionAllowedSenders, MentionCandidate, MentionCandidateMembership,
+    MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES, MAX_GIF_SEARCH_PAGE_LIMIT, MAX_MENTION_CANDIDATE_TARGETS,
+    MAX_NOTIFICATION_DELIVERY_DWELL_SECS, MAX_NOTIFICATION_DELIVERY_MESSAGE_SOURCE_CHARS,
+    MAX_NOTIFICATION_DELIVERY_MIN_INTERVAL_SECS, MAX_NOTIFICATION_DELIVERY_PREFIX_GRAPHEMES,
+    MAX_NOTIFICATION_DELIVERY_SINKS, MAX_NOTIFICATION_EMAIL_LEN, MAX_NOTIFICATION_KEYWORD_CHARS,
+    MAX_NOTIFICATION_KEYWORDS, MAX_SPACE_LOCAL_PRESENTATIONS, MainTimelineAnchor, McpSettings,
+    MediaGalleryPagination, MediaGalleryStore, MediaPreparationFailureKind, MediaSettings,
+    MediaTransferProgress, MentionAllowedSenders, MentionCandidate, MentionCandidateMembership,
     MentionCandidatesCompleteness, MentionCandidatesFailureKind, MentionCandidatesState,
     MentionCandidatesTarget, MentionSurface, MissingTargetPolicy,
     NOTIFICATION_DELIVERY_MAIL_TEXT_BUDGET, NOTIFICATION_DELIVERY_SERVERCHAN_TEXT_BUDGET,
@@ -136,27 +142,31 @@ pub use state::{
     NotificationDeliveryTiming, NotificationEmailAddress, NotificationEmailManagement,
     NotificationKeywordRuleState, NotificationSettings, NotificationSinkConfig,
     NotificationSinkSettings, OWN_SESSION_CHECK_INTERVAL_MS, OWN_SESSION_CHECK_RETRY_MS,
-    OperationFailureKind, OwnIdentityVerification, OwnProfile, PendingComposerSendKind,
-    PendingKeyCountBucket, PendingNotificationEmail, PinOp, PinOperationState, PinnedEvent,
-    PinnedEventState, PreparedUploadFormat, PreparedUploadVariant, PresenceKind, ProfileResolution,
-    ProfileResolutionInput, ProfileResolutionSource, ProfileState, ProfileUpdateRequest,
-    ProfileUpdateState, ProvisionalPhase, QrLoginState, RECENTLY_JOINED_ROOM_LIMIT, ReceiptScope,
-    RecentlyJoinedRoomIds, RecoveryKeyDeliveryState, RecoveryKeyMaterial, RecoveryMethod,
-    ReplyQuote, ReplyQuoteCodeBlock, ReplyQuoteFormattedBody, ReplyQuoteMedia, ReplyQuoteMediaKind,
-    ReplyQuoteState, RestrictedConditions, RoomAccessCondition, RoomAccessDraft,
-    RoomAccessDraftScope, RoomAccessObservation, RoomAccessPolicy, RoomAccessPreview,
-    RoomAccessPreviewContext, RoomActivityRecord, RoomActivityState, RoomAllowTarget,
-    RoomAllowTargetKind, RoomAttentionCandidate, RoomAttentionKind, RoomAttentionProjection,
-    RoomAttentionSummary, RoomHistoryVisibility, RoomInteractionState, RoomJoinRule,
-    RoomKeyExportState, RoomKeyImportState, RoomLatestEventSummary, RoomListEntryKind,
-    RoomListFailureKind, RoomListFilter, RoomListProjection, RoomListProjectionItem,
-    RoomListReadiness, RoomListSort, RoomListSource, RoomLiveSignals, RoomManagementOperationKind,
-    RoomManagementOperationState, RoomManagementState, RoomMemberMembership, RoomMemberRole,
-    RoomMemberRoleOption, RoomMemberSummary, RoomMentionPermission, RoomModerationAction,
-    RoomNamePlaceholder, RoomNotificationMode, RoomNotificationModeOperation,
-    RoomNotificationSettings, RoomPermissionFacts, RoomPreference, RoomPreferencesState,
-    RoomSettingChange, RoomSettingsSnapshot, RoomSummary, RoomTagInfo, RoomTagKind, RoomTags,
-    RoomUrlPreviews, SESSION_STATUS_FAILURE_BACKOFF_BASE_MS, SESSION_STATUS_FAILURE_BACKOFF_CAP_MS,
+    OperationFailureKind, OtherSessionsSignOutAuth, OtherSessionsSignOutCapability,
+    OwnIdentityVerification, OwnProfile, POLL_MAX_OPTIONS, POLL_MIN_OPTIONS,
+    PendingComposerSendKind, PendingKeyCountBucket, PendingNotificationEmail, PinOp,
+    PinOperationState, PinnedEvent, PinnedEventState, PollAggregate, PollEndInput, PollKind,
+    PollOptionProjection, PollOptionSpec, PollResponseInput, PollSelectionEvent, PollStartInput,
+    PollValidationError, PollVoteValidationError, PreparedUploadFormat, PreparedUploadVariant,
+    PresenceKind, ProfileResolution, ProfileResolutionInput, ProfileResolutionSource, ProfileState,
+    ProfileUpdateRequest, ProfileUpdateState, ProvisionalPhase, QrLoginState,
+    RECENTLY_JOINED_ROOM_LIMIT, ReceiptScope, RecentlyJoinedRoomIds, RecoveryKeyDeliveryState,
+    RecoveryKeyMaterial, RecoveryMethod, ReplyQuote, ReplyQuoteCodeBlock, ReplyQuoteFormattedBody,
+    ReplyQuoteMedia, ReplyQuoteMediaKind, ReplyQuoteState, RestrictedConditions,
+    RoomAccessCondition, RoomAccessDraft, RoomAccessDraftScope, RoomAccessObservation,
+    RoomAccessPolicy, RoomAccessPreview, RoomAccessPreviewContext, RoomActivityRecord,
+    RoomActivityState, RoomAllowTarget, RoomAllowTargetKind, RoomAttentionCandidate,
+    RoomAttentionKind, RoomAttentionProjection, RoomAttentionSummary, RoomHistoryVisibility,
+    RoomInteractionState, RoomJoinRule, RoomKeyExportState, RoomKeyImportState,
+    RoomLatestEventSummary, RoomListEntryKind, RoomListFailureKind, RoomListFilter,
+    RoomListProjection, RoomListProjectionItem, RoomListReadiness, RoomListSort, RoomListSource,
+    RoomLiveSignals, RoomManagementOperationKind, RoomManagementOperationState,
+    RoomManagementState, RoomMemberMembership, RoomMemberRole, RoomMemberRoleOption,
+    RoomMemberSummary, RoomMentionPermission, RoomModerationAction, RoomNamePlaceholder,
+    RoomNotificationMode, RoomNotificationModeOperation, RoomNotificationSettings,
+    RoomPermissionFacts, RoomPreference, RoomPreferencesState, RoomSettingChange,
+    RoomSettingsSnapshot, RoomSummary, RoomTagInfo, RoomTagKind, RoomTags, RoomUrlPreviews,
+    SESSION_STATUS_FAILURE_BACKOFF_BASE_MS, SESSION_STATUS_FAILURE_BACKOFF_CAP_MS,
     SESSION_STATUS_FRESHNESS_MS, SESSION_STATUS_SCHEDULED_REQUEST_ID_BASE, SIDEBAR_HOME_SCOPE_KEY,
     SasEmoji, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem, ScheduledSendStore,
     ScheduledSendsListState, ScheduledSendsScope, SearchCrawlerFailureKind,
@@ -188,34 +198,35 @@ pub use state::{
     ThreadsListState, TimelineContinuityInspection, TimelineContinuityState,
     TimelineGapRepairFailureKind, TimelineMediaDownloadState, TimelineMediaGalleryItem,
     TimelineMediaGalleryMedia, TimelineMediaGallerySource, TimelineMediaGalleryThumbnail,
-    TimelineMediaKind, TimelinePaneState, TimelineScrollAnchor, TimelineScrollAnchorEdge,
-    TimelineSettings, TimelineThreadRootOrder, TrustOperationFailureKind, TypographySettings,
+    TimelineMediaKind, TimelinePaneState, TimelinePoll, TimelineScrollAnchor,
+    TimelineScrollAnchorEdge, TrustOperationFailureKind, TypographySettings,
     UnverifiedOwnSessionsAlert, UpdatesSettings, UploadStagingStore, UserProfile, UserTrustState,
-    VerificationAccountKind, VerificationCancelReason, VerificationFlowState,
+    ValidatedPollStart, VerificationAccountKind, VerificationCancelReason, VerificationFlowState,
     VerificationGateFailureKind, VerificationGateRejectReason, VerificationGateState,
     VerificationInitiator, VerificationMethod, VerificationMethodCapability, VerificationTarget,
-    WindowSettings, access_policy_target_rejection, admit_space_member_cancellation,
-    admit_space_member_invite, admit_space_member_role, admit_space_members_load,
-    attention_room_candidates, attention_room_candidates_for_state,
+    WebViewSettings, WindowSettings, access_policy_target_rejection,
+    admit_space_member_cancellation, admit_space_member_invite, admit_space_member_role,
+    admit_space_members_load, attention_room_candidates, attention_room_candidates_for_state,
     bounded_notification_delivery_message_source, canonical_access_policy,
     compute_room_list_projection, confirmed_access_policy, confirmed_room_access_outcome,
-    enrich_live_receipt, history_key_request_targets_all, is_ignored_user, matrix_account_name,
-    native_attention_capabilities_for_platform, native_attention_projection_from_rooms,
-    native_attention_state_from_rooms, normalize_notification_email,
-    normalize_notification_keyword, normalize_notification_keyword_removal,
-    own_session_check_due_at_ms, preview_create_room_access, preview_room_access_draft,
+    enrich_live_receipt, genuine_sender_name_hint, history_key_request_targets_all,
+    is_ignored_user, matrix_account_name, native_attention_capabilities_for_platform,
+    native_attention_projection_from_rooms, native_attention_state_from_rooms,
+    normalize_notification_email, normalize_notification_keyword,
+    normalize_notification_keyword_removal, own_session_check_due_at_ms, poll_ended_fallback_text,
+    preview_create_room_access, preview_room_access_draft, project_poll_from_votes,
     refresh_live_receipt_display_projection, refresh_live_typing_user_display_projection,
     refresh_profile_user_display_projection, refresh_room_settings_member_display_projection,
     refresh_room_summary_display_projection, resolve_live_receipt_profile,
     resolve_optional_user_display_name, resolve_optional_user_display_name_in_room,
-    resolve_people_label, resolve_timeline_user_display_label,
-    resolve_timeline_user_display_label_in_room, resolve_user_display_name,
-    room_activity_unread_count, room_attention_kind, room_attention_projection,
-    room_attention_summary, search_query_too_short, secure_backup_failure_is_retryable,
-    session_status_failure_backoff_ms, sidebar_scope_key, sort_activity_rows,
-    sort_threads_list_items, staged_upload_item_with_completed_output,
+    resolve_people_label, resolve_sender_label, resolve_sender_label_ref,
+    resolve_timeline_user_display_label, resolve_timeline_user_display_label_in_room,
+    resolve_user_display_name, room_activity_unread_count, room_attention_kind,
+    room_attention_projection, room_attention_summary, search_query_too_short,
+    secure_backup_failure_is_retryable, session_status_failure_backoff_ms, sidebar_scope_key,
+    sort_activity_rows, sort_threads_list_items, staged_upload_item_with_completed_output,
     staged_upload_send_consumes_composer_draft, staged_uploads_are_sendable,
-    unverified_own_sessions_alert,
+    unverified_own_sessions_alert, validate_poll_start, validate_poll_vote,
 };
 
 pub fn encrypted_messaging_is_admitted(state: &AppState) -> bool {
@@ -235,6 +246,30 @@ pub use state::{SpaceChildLinkOutcome, SpaceChildLinkResult, SpaceChildLinkResul
 pub use space_leave::{
     SpaceLeaveCandidate, admit_space_leave_room_ids, space_leave_candidates_for_state,
 };
+// Personal saved message bookmarks (#60) keep their own block so the feature
+// does not edit the shared list above.
+pub use state::{
+    MAX_SAVED_MESSAGE_TIMESTAMP_MS, SavedMessageItem, SavedMessagesAccountData,
+    SavedMessagesFailureKind, SavedMessagesLoadState, SavedMessagesOperation,
+    SavedMessagesOperationState, SavedMessagesPendingMutation, SavedMessagesState,
+    apply_save_to_saved_messages, apply_unsave_to_saved_messages, is_valid_saved_message_timestamp,
+    normalize_saved_messages, validate_saved_message_target,
+};
+// Custom emoji and sticker image packs (#52) keep their own block.
+pub use state::{
+    ImagePack, ImagePackExportPayload, ImagePackImage, ImagePackImageInfo, ImagePackInfo,
+    ImagePackScope, ImagePackUsage, ImagePacksFailureKind, ImagePacksLoadState,
+    ImagePacksOperation, ImagePacksOperationState, ImagePacksPendingMutation,
+    ImagePacksResolvedView, ImagePacksState, MAX_IMAGE_PACK_SHORTCODE_LEN, ResolvedCustomEmoji,
+    ResolvedImagePackEntry, ResolvedImagePackSection, ResolvedMxcEmoji, ResolvedRoomImagePacks,
+    apply_add_image_to_pack, apply_remove_image_from_pack, apply_set_shortcode_in_pack,
+    effective_image_usage, image_pack_from_export_payload, image_pack_to_export_payload,
+    normalize_image_pack, normalize_image_pack_export_payload, normalize_shortcode,
+    normalize_usage, resolve_composer_document_custom_emojis, resolve_composer_shortcodes_in_html,
+    resolve_composer_text_custom_emojis, resolve_custom_emoji_by_mxc,
+    resolve_custom_emoji_shortcode, resolve_image_packs_view, resolve_reaction_key_for_send,
+    validate_image_pack_scope, validate_mxc_uri,
+};
 // History export keeps its own block so the feature does not edit the shared
 // list above.
 pub use state::{
@@ -247,11 +282,16 @@ pub use submission::{
 };
 // Composer-draft persistence limits consumed by koushi-core's store and the
 // state-crate integration tests; root-re-exported so `state` can stay crate-internal.
+pub use quick_reactions_profile::{
+    DEFAULT_QUICK_REACTION_COUNT, DEFAULT_QUICK_REACTIONS, QuickReactionsProfile,
+    resolve_quick_reactions_profile,
+};
 pub use state::{
     MAX_LIVE_COMPOSER_ROOM_TOMBSTONES, MAX_LIVE_COMPOSER_THREAD_TOMBSTONES,
     MAX_PERSISTED_COMPOSER_DRAFT_BYTES, MAX_PERSISTED_COMPOSER_DRAFT_ROOM_COUNT,
     MAX_PERSISTED_COMPOSER_DRAFT_THREAD_COUNT,
 };
+pub use state::{MAX_QUICK_REACTION_CHARS, MAX_QUICK_REACTIONS, QuickReactionsSettings};
 pub use typography_profile::{
     TypographyAssetStatus, TypographyDisplayProfile, resolve_typography_display_profile,
 };

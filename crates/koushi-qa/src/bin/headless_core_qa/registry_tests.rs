@@ -1,6 +1,10 @@
+use std::time::Duration;
+
 use super::{
-    DEVICE_A, QaCoverage, QaScenario, QaStage, final_tokens_for_scenario, implemented_final_tokens,
-    parse_env_flag, scenario_preflight_error, scenario_report, stages_for_scenario,
+    AGGREGATE_STAGE_TIMEOUT, DEVICE_A, EVENT_TIMEOUT, EXTENDED_STAGE_TIMEOUT, LOGIN_EVENT_TIMEOUT,
+    QaCoverage, QaScenario, QaStage, SEND_QUEUE_EVENT_TIMEOUT, TIMELINE_STRESS_STAGE_TIMEOUT,
+    final_tokens_for_scenario, implemented_final_tokens, parse_env_flag, scenario_preflight_error,
+    scenario_report, stages_for_scenario,
 };
 
 #[test]
@@ -165,6 +169,18 @@ fn parses_all_scenarios_from_env_value_including_directory() {
         QaScenario::from_env_value("mcp_message_actions").unwrap(),
         QaScenario::McpMessageActions
     );
+    assert_eq!(
+        QaScenario::from_env_value("saved_messages").unwrap(),
+        QaScenario::SavedMessages
+    );
+    assert_eq!(
+        QaScenario::from_env_value("polls").unwrap(),
+        QaScenario::Polls
+    );
+    assert_eq!(
+        QaScenario::from_env_value("gif_picker").unwrap(),
+        QaScenario::GifPicker
+    );
 }
 
 #[test]
@@ -324,7 +340,7 @@ fn thread_late_joiner_is_registered_with_private_safe_final_tokens() {
         final_tokens_for_scenario(scenario),
         [
             "safety=ok",
-            "thread_late_joiner_root_not_visible=ok",
+            "thread_late_joiner_room_reply=ok",
             "thread_late_joiner_thread_panel=ok",
             "thread_late_joiner_withheld_open_settled=ok",
             "thread_late_joiner_withheld_retry_close=ok",
@@ -649,8 +665,8 @@ fn implemented_final_tokens_include_thread() {
             "ime_guard=ok",
             "reply=ok",
             "reply_quote=ok",
-            "anchored_forward_live_end=ok",
             "anchored_backward_history=ok",
+            "anchored_forward_live_end=ok",
             "anchored_live_tail=ok",
             "pin_event=ok",
             "pinned_state=ok",
@@ -913,8 +929,8 @@ fn final_tokens_follow_the_requested_scenario_including_composer() {
             "ime_guard=ok",
             "reply=ok",
             "reply_quote=ok",
-            "anchored_forward_live_end=ok",
             "anchored_backward_history=ok",
+            "anchored_forward_live_end=ok",
             "anchored_live_tail=ok",
             "pin_event=ok",
             "pinned_state=ok",
@@ -973,8 +989,8 @@ fn final_tokens_follow_the_requested_scenario_including_composer() {
             "hide_redacted=ok",
             "reply=ok",
             "reply_quote=ok",
-            "anchored_forward_live_end=ok",
             "anchored_backward_history=ok",
+            "anchored_forward_live_end=ok",
             "anchored_live_tail=ok",
             "pin_event=ok",
             "pinned_state=ok",
@@ -1115,8 +1131,8 @@ fn implemented_final_tokens_include_safety() {
             "ime_guard=ok",
             "reply=ok",
             "reply_quote=ok",
-            "anchored_forward_live_end=ok",
             "anchored_backward_history=ok",
+            "anchored_forward_live_end=ok",
             "anchored_live_tail=ok",
             "pin_event=ok",
             "pinned_state=ok",
@@ -1269,6 +1285,10 @@ fn coverage_pins_the_runner_sdk_skip_and_core_guards() {
         "avatar_demand",
         "account_notifications",
         "user_verification",
+        "saved_messages",
+        "image_packs",
+        "polls",
+        "gif_picker",
     ];
     // Scenario names that require `--core` but still run the fixed SDK suite.
     let requiring_core = [
@@ -1308,4 +1328,238 @@ fn coverage_pins_the_runner_sdk_skip_and_core_guards() {
         assert!(!scenario.coverage().skips_fixed_sdk_suite(), "{name}");
         assert!(!scenario.coverage().requires_core(), "{name}");
     }
+}
+
+#[test]
+fn thread_room_read_final_tokens_include_thread_room_read_and_badge_cleared() {
+    let tokens = final_tokens_for_scenario(QaScenario::ThreadRoomRead);
+    assert!(tokens.contains(&"thread_room_read=ok"));
+    assert!(tokens.contains(&"thread_room_badge_cleared=ok"));
+}
+
+#[test]
+fn saved_messages_is_registered_with_private_safe_final_tokens() {
+    let scenario = QaScenario::from_env_value("saved_messages").unwrap();
+    assert_eq!(scenario, QaScenario::SavedMessages);
+    assert_eq!(scenario.coverage(), QaCoverage::CoreOnly);
+    assert_eq!(
+        stages_for_scenario(scenario),
+        [QaStage::Safety, QaStage::SavedMessages]
+    );
+    assert!(!QaScenario::All.should_run_stage(QaStage::SavedMessages));
+    assert_eq!(
+        final_tokens_for_scenario(scenario),
+        [
+            "safety=ok",
+            "saved_messages_initial_empty=ok",
+            "saved_messages_save_order=ok",
+            "saved_messages_duplicate_idempotent=ok",
+            "saved_messages_payload_minimal=ok",
+            "saved_messages_unsave=ok",
+            "saved_messages_unsave_not_saved=ok",
+            "saved_messages_reload_persisted=ok",
+            "saved_messages_remote_sync=ok",
+            "saved_messages=ok",
+        ]
+    );
+    let report = scenario_report("local", scenario);
+    assert!(report.contains("saved_messages=ok"));
+    assert!(!report.contains('@'));
+    assert!(!report.contains('!'));
+    assert!(!report.contains('$'));
+}
+
+#[test]
+fn image_packs_is_registered_with_private_safe_final_tokens() {
+    let scenario = QaScenario::from_env_value("image_packs").unwrap();
+    assert_eq!(scenario, QaScenario::ImagePacks);
+    assert_eq!(scenario.coverage(), QaCoverage::CoreOnly);
+    assert_eq!(
+        stages_for_scenario(scenario),
+        [QaStage::Safety, QaStage::ImagePacks]
+    );
+    assert!(!QaScenario::All.should_run_stage(QaStage::ImagePacks));
+    assert_eq!(
+        final_tokens_for_scenario(scenario),
+        [
+            "safety=ok",
+            "image_packs_initial_empty=ok",
+            "image_packs_account_crud=ok",
+            "image_packs_room_state=ok",
+            "image_packs_import_export=ok",
+            "image_packs_send_sticker=ok",
+            "image_packs_composer_shortcode=ok",
+            "image_packs_reaction_shortcode=ok",
+            "image_packs_reload_persisted=ok",
+            "image_packs=ok",
+        ]
+    );
+    let report = scenario_report("local", scenario);
+    assert!(report.contains("image_packs=ok"));
+    assert!(!report.contains('@'));
+    assert!(!report.contains('!'));
+    assert!(!report.contains('$'));
+}
+
+#[test]
+fn polls_is_registered_with_private_safe_final_tokens() {
+    let scenario = QaScenario::from_env_value("polls").unwrap();
+    assert_eq!(scenario, QaScenario::Polls);
+    assert_eq!(scenario.coverage(), QaCoverage::CoreOnly);
+    assert_eq!(
+        stages_for_scenario(scenario),
+        [QaStage::Safety, QaStage::Polls]
+    );
+    assert!(!QaScenario::All.should_run_stage(QaStage::Polls));
+    assert_eq!(
+        final_tokens_for_scenario(scenario),
+        [
+            "safety=ok",
+            "poll_create=ok",
+            "poll_vote=ok",
+            "poll_end=ok",
+            "poll_undisclosed=ok",
+            "polls=ok",
+        ]
+    );
+    let report = scenario_report("local", scenario);
+    assert!(report.contains("poll_create=ok"));
+    assert!(report.contains("poll_vote=ok"));
+    assert!(report.contains("poll_end=ok"));
+    assert!(report.contains("poll_undisclosed=ok"));
+    assert!(report.contains("polls=ok"));
+    assert!(!report.contains('@'));
+    assert!(!report.contains('!'));
+    assert!(!report.contains('$'));
+}
+
+#[test]
+fn gif_picker_is_registered_with_private_safe_final_tokens() {
+    let scenario = QaScenario::from_env_value("gif_picker").unwrap();
+    assert_eq!(scenario, QaScenario::GifPicker);
+    assert_eq!(scenario.coverage(), QaCoverage::CoreOnly);
+    assert_eq!(
+        stages_for_scenario(scenario),
+        [QaStage::Safety, QaStage::GifPicker]
+    );
+    assert!(!QaScenario::All.should_run_stage(QaStage::GifPicker));
+    assert_eq!(
+        final_tokens_for_scenario(scenario),
+        [
+            "safety=ok",
+            "gif_default_off=ok",
+            "gif_key_configured=ok",
+            "gif_provider_query=ok",
+            "gif_remote_media_fetch=ok",
+            "gif_send_provider_url=ok",
+            "gif_upload_animated=ok",
+            "gif_picker=ok",
+        ]
+    );
+    let report = scenario_report("local", scenario);
+    assert!(report.contains("gif_default_off=ok"));
+    assert!(report.contains("gif_key_configured=ok"));
+    assert!(report.contains("gif_provider_query=ok"));
+    assert!(report.contains("gif_remote_media_fetch=ok"));
+    assert!(report.contains("gif_send_provider_url=ok"));
+    assert!(report.contains("gif_upload_animated=ok"));
+    assert!(report.contains("gif_picker=ok"));
+    assert!(!report.contains('@'));
+    assert!(!report.contains('!'));
+    assert!(!report.contains('$'));
+}
+
+#[test]
+fn every_stage_in_all_has_a_private_safe_slug_and_bounded_timeout() {
+    let outer_runner_budget = Duration::from_secs(600);
+    let mut seen = std::collections::BTreeSet::new();
+    for stage in stages_for_scenario(QaScenario::All) {
+        let slug = stage.slug();
+        assert!(!slug.is_empty(), "empty slug for {stage:?}");
+        assert!(
+            slug.chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_'),
+            "stage slug {slug:?} for {stage:?} must be lowercase snake_case"
+        );
+        assert!(seen.insert(slug), "duplicate stage slug: {slug}");
+        let timeout = stage.stage_timeout();
+        assert!(
+            timeout >= EVENT_TIMEOUT,
+            "stage {slug} timeout {timeout:?} must cover EVENT_TIMEOUT"
+        );
+        assert!(
+            !timeout.is_zero() && timeout < outer_runner_budget,
+            "stage {slug} timeout {timeout:?} must be strictly below the 600 s single-scenario ceiling"
+        );
+    }
+    assert!(seen.contains("scheduled_send"));
+    assert!(seen.contains("reply"));
+    assert!(seen.contains("restore_cleanup"));
+    assert_eq!(QaStage::ScheduledSend.slug(), "scheduled_send");
+    assert_eq!(
+        QaStage::ScheduledSend.stage_timeout(),
+        AGGREGATE_STAGE_TIMEOUT
+    );
+    assert!(QaStage::LoginSync.stage_timeout() >= LOGIN_EVENT_TIMEOUT);
+    assert_eq!(QaStage::LoginSync.stage_timeout(), EXTENDED_STAGE_TIMEOUT);
+    assert_eq!(
+        QaStage::RoomHistoryExport.stage_timeout(),
+        EXTENDED_STAGE_TIMEOUT
+    );
+    assert_eq!(QaStage::SendQueue.stage_timeout(), SEND_QUEUE_EVENT_TIMEOUT);
+    assert_eq!(
+        QaStage::TimelineStress.stage_timeout(),
+        TIMELINE_STRESS_STAGE_TIMEOUT
+    );
+    assert!(QaStage::TimelineStress.stage_timeout() < outer_runner_budget);
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_stage_with_timeout_fails_deterministically_naming_the_hanging_stage() {
+    let ok = crate::orchestrator::run_stage_with_timeout(
+        QaStage::ScheduledSend,
+        Duration::from_secs(180),
+        async { Ok::<_, String>(42usize) },
+    )
+    .await;
+    assert_eq!(ok, Ok(42));
+
+    let inner_err = crate::orchestrator::run_stage_with_timeout(
+        QaStage::ScheduledSend,
+        Duration::from_secs(180),
+        async { Err::<(), String>("scheduled_send fire: timed out".to_owned()) },
+    )
+    .await;
+    assert_eq!(inner_err, Err("scheduled_send fire: timed out".to_owned()));
+
+    let started = tokio::time::Instant::now();
+    let error = crate::orchestrator::run_stage_with_timeout(
+        QaStage::ScheduledSend,
+        AGGREGATE_STAGE_TIMEOUT,
+        std::future::pending::<Result<(), String>>(),
+    )
+    .await
+    .expect_err("a hung stage must fail deterministically at its per-stage budget");
+    assert_eq!(started.elapsed(), AGGREGATE_STAGE_TIMEOUT);
+    assert_eq!(
+        error,
+        "stage scheduled_send timed out: exceeded 180s per-stage budget"
+    );
+    let clause = error.split(':').next().unwrap_or("");
+    assert_eq!(clause, "stage scheduled_send timed out");
+    assert!(!clause.chars().any(|ch| ch.is_ascii_digit()));
+
+    let named_started = tokio::time::Instant::now();
+    let named_error = crate::orchestrator::run_named_stage_with_timeout(
+        "login_sync_b",
+        EXTENDED_STAGE_TIMEOUT,
+        std::future::pending::<Result<(), String>>(),
+    )
+    .await
+    .expect_err("a hung named stage must fail deterministically at its budget");
+    assert_eq!(named_started.elapsed(), EXTENDED_STAGE_TIMEOUT);
+    assert_eq!(
+        named_error,
+        "stage login_sync_b timed out: exceeded 240s per-stage budget"
+    );
 }

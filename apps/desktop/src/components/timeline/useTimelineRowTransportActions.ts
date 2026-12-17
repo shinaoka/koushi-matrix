@@ -16,6 +16,10 @@ type TimelineRowTransportActions = Pick<
   | "onRedact"
   | "onPin"
   | "onUnpin"
+  | "onSaveMessage"
+  | "onUnsaveMessage"
+  | "onCastPollVote"
+  | "onEndPoll"
   | "onDownloadMedia"
   | "onLoadMessageSource"
   | "onForwardMessage"
@@ -79,6 +83,32 @@ export function useTimelineRowTransportActions(
     },
     [transport]
   );
+  const onSaveMessage = useCallback(
+    (targetRoomId: string, eventId: string) => {
+      void transport.saveMessage?.(targetRoomId, eventId)?.catch(() => undefined);
+    },
+    [transport]
+  );
+  const onUnsaveMessage = useCallback(
+    (targetRoomId: string, eventId: string) => {
+      void transport.unsaveMessage?.(targetRoomId, eventId)?.catch(() => undefined);
+    },
+    [transport]
+  );
+  const onCastPollVote = useCallback(
+    (targetRoomId: string, pollEventId: string, optionId: string) => {
+      // Rust applies `VoteFailed` to its pending selection when the vote fails,
+      // so the renderer has no selection state to roll back here (#2519).
+      void transport.castPollVote?.(targetRoomId, pollEventId, optionId)?.catch(() => undefined);
+    },
+    [transport]
+  );
+  const onEndPoll = useCallback(
+    (targetRoomId: string, pollEventId: string) => {
+      void transport.endPoll?.(targetRoomId, pollEventId)?.catch(() => undefined);
+    },
+    [transport]
+  );
   const onDownloadMedia = useCallback(
     (targetRoomId: string, eventId: string) => {
       void transport.downloadMedia(targetRoomId, eventId).catch(() => undefined);
@@ -135,6 +165,10 @@ export function useTimelineRowTransportActions(
     onRedact,
     onPin,
     onUnpin,
+    onSaveMessage: transport.saveMessage ? onSaveMessage : undefined,
+    onUnsaveMessage: transport.unsaveMessage ? onUnsaveMessage : undefined,
+    onCastPollVote: transport.castPollVote ? onCastPollVote : undefined,
+    onEndPoll: transport.endPoll ? onEndPoll : undefined,
     onDownloadMedia,
     onLoadMessageSource,
     onForwardMessage,

@@ -1,6 +1,6 @@
 [package]
 name = "koushi-desktop"
-version = "0.41.1"
+version = "0.42.2"
 edition = "2024"
 license = "MIT"
 
@@ -29,9 +29,9 @@ serde_json = "1"
 # Chrome DevTools Protocol client for Element Desktop's own key export (#1871).
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 tokio-tungstenite = "0.30"
-tauri-plugin-dialog = "2.7.1"
+tauri-plugin-dialog = "2.9.0"
 tauri-plugin-notification = "2.3.3"
-tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
+tauri = { version = "2.13", features = ["protocol-asset", "tray-icon", "linux-ksni"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "sync", "time"] }
 # Builds the Claude Desktop extension (#1536 follow-up); stored entries only.
 zip = { version = "9", default-features = false }
@@ -54,14 +54,24 @@ tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 # Same GTK 3 binding Tauri already links; used for the clipboard image read
 # and shared-mime-info lookups.
-gtk = "0.18"
+gtk = "0.19"
 # glibc `mallinfo2` symbol lookup for the #1344 diagnostic memory audit.
 # Only glibc builds have that symbol; resolved through `dlsym` so an older
 # runtime reports it unavailable instead of failing to load.
 libc = "0.2"
 # Same WebKitGTK binding wry already links; used to enable spell checking,
 # which WebKitGTK leaves off by default.
-webkit2gtk = "2.0.2"
+webkit2gtk = "3"
+# Asks the session's StatusNotifierWatcher whether a tray host is registered
+# (#2327): the Linux tray builds even when nothing can display it. Same
+# zbus 5 that ksni and notify-rust already link.
+zbus = "5"
+# Koushi's own StatusNotifierItem tray (#2327): ksni hands the tray callback
+# the XDG activation token Wayland needs to raise the window, and Tauri 2.13's
+# tray drops it. The same ksni Tauri's `linux-ksni` tray-icon links; the GDK
+# Wayland binding is the one tao links.
+ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
+gdkwayland-sys = "0.19"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # UNUserNotificationCenter delegate delivers body clicks asynchronously.
@@ -78,7 +88,10 @@ block2 = "0.6"
 libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSWindow", "NSSound", "NSView", "NSRunningApplication"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSUserDefaults"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDate", "NSSet", "NSString", "NSUserDefaults"] }
+# Hourly in-memory WebKit website cache clearing (#2394): accesses the main
+# WKWebView's WKWebsiteDataStore and removes only WKWebsiteDataTypeMemoryCache.
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataRecord", "WKWebsiteDataStore"] }
 # HEIC/HEIF still decoding for media preparation (#1147): ImageIO source and
 # primary-image thumbnail, rendered into an sRGB Core Graphics bitmap.
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFCGTypes", "CFData", "CFDictionary", "CFNumber", "CFString"] }

@@ -53,6 +53,13 @@ pub(super) const INITIAL_EMPTY_ROOM_HYDRATION_MAX_ROUNDS: u8 = 8;
 
 pub(super) const ROOM_REPLAY_INITIAL_ITEMS_MAX: usize = 120;
 
+/// #1848: 45 s. It normally outlasts the 5 s lookup plus the 30 s focused build
+/// budget (`FOCUSED_TIMELINE_BUILD_TIMEOUT`); the selection and admission steps
+/// also run under this deadline. AppActor owns the navigation that it bounds;
+/// it lives here because #1634's anchored-page gap-repair hold is bounded by
+/// the same deadline.
+pub(crate) const EVENT_NAVIGATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct FocusedProjectionCommitted {
     pub(crate) projection_request_id: RequestId,
@@ -97,7 +104,8 @@ pub(crate) struct NavigationProjectionCleanup {
 /// actor is retired by the manager. AppActor admits both synchronously, in
 /// program order, and always before it sends the mailbox `Subscribe` for a new
 /// focused key, so a retained value can never retire a newer focused owner.
-/// Cached room actors and session residency are never retired from here.
+/// The outgoing Room actor becomes eligible for cleanup. Session subscription
+/// residency does not depend on a presentation actor.
 #[derive(Clone, Default)]
 pub(crate) struct NavigationProjectionDemand {
     pub(crate) room: Option<NavigationProjectionIntent>,
@@ -112,6 +120,16 @@ pub(crate) struct NavigationProjectionDemand {
     /// build; any other subscribe for the key (a renderer recovery/replay) is
     /// an observer. Cleared whenever `focused` changes without a new owner.
     pub(crate) focused_owner: Option<RequestId>,
+    /// #1634: the room an event navigation is still opening (selected, not
+    /// yet settled). Foreground gap repair of that room's live timeline is
+    /// held until this clears, so the cache the focused build seeds from is
+    /// not back-filled under it while the build is in flight.
+    pub(crate) gap_repair_hold: Option<String>,
+    /// #1634: the latest hold that began, with a generation bumped each time
+    /// a hold begins. Never cleared, so a manager that polls only after the
+    /// navigation already settled (and `gap_repair_hold` cleared) still sees
+    /// that an event navigation opened that room.
+    pub(crate) last_gap_repair_hold: Option<(u64, String)>,
 }
 
 impl NavigationProjectionDemand {
@@ -193,6 +211,25 @@ impl NavigationProjectionIngress {
     #[cfg(test)]
     pub(crate) fn admit_focused(&self, focused: Option<TimelineKey>) {
         self.admit_focused_with_owner(focused, None);
+    }
+
+    /// #1634: publish the room an event navigation is opening (or `None`
+    /// once it settled). Wakes the manager only when the hold changes.
+    pub(crate) fn set_gap_repair_hold(&self, room_id: Option<String>) {
+        self.tx.send_if_modified(|demand| {
+            if demand.gap_repair_hold == room_id {
+                return false;
+            }
+            if let Some(room) = room_id.as_ref() {
+                let generation = demand
+                    .last_gap_repair_hold
+                    .as_ref()
+                    .map_or(1, |(generation, _)| generation.wrapping_add(1));
+                demand.last_gap_repair_hold = Some((generation, room.clone()));
+            }
+            demand.gap_repair_hold = room_id;
+            true
+        });
     }
 
     /// #1465: replace the desired focused foreground together with the
@@ -418,6 +455,29 @@ impl TimelineActorGenerationGate {
     /// replay lease has finished. As with replacement, the mutex is dropped
     /// before awaiting a watch change.
     pub(super) async fn invalidate_and_quiesce(&self, key: &TimelineKey) {
+        self.invalidate_generation_and_quiesce(key, None).await;
+    }
+
+    pub(super) fn fence_cold_room(&self, key: &TimelineKey, generation: u64) -> bool {
+        let mut state = self
+            .state
+            .lock()
+            .expect("timeline actor generation lock must not be poisoned");
+        let Some(entry) = state.entries.get_mut(key) else {
+            return false;
+        };
+        if entry.generation != generation || entry.replacing {
+            return false;
+        }
+        entry.replacing = true;
+        true
+    }
+
+    pub(super) async fn invalidate_generation_and_quiesce(
+        &self,
+        key: &TimelineKey,
+        generation: Option<u64>,
+    ) {
         let mut changes = self.changes.subscribe();
         loop {
             let complete = {
@@ -428,6 +488,9 @@ impl TimelineActorGenerationGate {
                 let Some(entry) = state.entries.get_mut(key) else {
                     return;
                 };
+                if generation.is_some_and(|generation| entry.generation != generation) {
+                    return;
+                }
                 entry.replacing = true;
                 if entry.active_leases != 0 {
                     false
@@ -826,7 +889,26 @@ impl TimelineManagerActor {
         // never anchor over the committed foreground.
         self.retire_undesired_focused_timelines(demand.focused.as_ref())
             .await;
+        // #1634: apply the hold before the room part, so a selection admitted
+        // together with its hold is already held, while skipping a resume of a
+        // departed room when this same poll moves the foreground elsewhere.
+        let incoming_room = demand
+            .room
+            .as_ref()
+            .filter(|intent| {
+                intent.generation >= self.last_navigation_projection_generation
+                    && self.applied_room_projection != Some(demand.room_revision)
+            })
+            .map(|intent| &intent.key);
+        self.apply_gap_repair_hold(
+            demand.gap_repair_hold.clone(),
+            demand.last_gap_repair_hold.as_ref(),
+            demand.focused.as_ref(),
+            incoming_room,
+        )
+        .await;
         let Some(intent) = demand.room else {
+            self.account_work.set_selected_room(None);
             return;
         };
         if intent.generation < self.last_navigation_projection_generation {
@@ -844,6 +926,8 @@ impl TimelineManagerActor {
         if intent.generation > self.last_navigation_projection_generation {
             self.last_navigation_projection_generation = intent.generation;
         }
+        self.cold_rooms
+            .select(intent.key.clone(), intent.generation);
         let actual_foreground = self
             .live_tail_refreshes
             .active_key()
@@ -917,21 +1001,18 @@ impl TimelineManagerActor {
             }
         }
 
-        Box::pin(self.handle_subscribe(
+        let selection_generation = self.account_work.set_selected_room(Some(key.room_id()));
+        Box::pin(self.handle_subscribe_with_selection_claim(
             request_id,
             key.clone(),
             replay_existing,
             emit_failure_terminal,
             koushi_protocol::command::InitialBackfillPolicy::Disabled,
+            Some(selection_generation),
         ))
         .await;
-        if let Some(handle) = self.timelines.get(&key) {
-            let deadline = executor::Instant::now() + LIVE_TAIL_CANCELLATION_DEADLINE;
-            let _ = executor::timeout_at(
-                deadline,
-                handle.send_control(TimelineActorControl::BeginGapRepairDemand),
-            )
-            .await;
+        if self.timelines.contains_key(&key) {
+            self.begin_or_hold_foreground_gap_demand(&key).await;
             self.apply_live_tail_scheduler_actions(starts).await;
             return;
         }
@@ -959,15 +1040,266 @@ impl TimelineManagerActor {
         if self.live_tail_refreshes.active_key() != Some(key) {
             return;
         }
+        self.begin_or_hold_foreground_gap_demand(key).await;
+    }
+
+    /// #1634: an event navigation selects its target room before the focused
+    /// view is built, and the SDK seeds that build from the gap-free run of
+    /// the room event cache around the target. Foreground gap repair of the
+    /// live room back-fills exactly that cache, so while the navigation is
+    /// opening it would decide the anchored view's first window (it could
+    /// open already holding the history its first backward page must fetch).
+    ///
+    /// Invariant: while a room is held (`gap_repair_held`), its live timeline
+    /// has no foreground gap demand: no `BeginGapRepairDemand` reaches it, and
+    /// a demand already running when the hold starts is ended. Every begin of
+    /// a foreground demand (selection or actor replacement) passes through
+    /// here; a held one is parked in `held_gap_repair_demand` and begins only
+    /// when every hold of that room has released and the room is still the
+    /// foreground.
+    async fn begin_or_hold_foreground_gap_demand(&mut self, key: &TimelineKey) {
+        self.begin_or_hold_foreground_gap_demand_as(
+            key,
+            TimelineActorControl::BeginGapRepairDemand,
+        )
+        .await;
+    }
+
+    async fn begin_or_hold_foreground_gap_demand_as(
+        &mut self,
+        key: &TimelineKey,
+        control: TimelineActorControl,
+    ) {
+        if self.gap_repair_held(key.room_id()) {
+            self.held_gap_repair_demand = Some(key.clone());
+            return;
+        }
+        if self.held_gap_repair_demand.as_ref() == Some(key) {
+            self.held_gap_repair_demand = None;
+        }
         if let Some(handle) = self.timelines.get(key) {
+            let deadline = executor::Instant::now() + LIVE_TAIL_CANCELLATION_DEADLINE;
+            let _ = executor::timeout_at(deadline, handle.send_control(control)).await;
+        }
+    }
+
+    /// #1634: whether foreground gap repair of `room_id` is held: an event
+    /// navigation is opening the room, or the anchored view it opened has not
+    /// yet settled its first backward page.
+    pub(super) fn gap_repair_held(&self, room_id: &str) -> bool {
+        self.gap_repair_hold.as_deref() == Some(room_id)
+            || self
+                .anchored_page_hold
+                .current
+                .as_ref()
+                .is_some_and(|hold| hold.focused.room_id() == room_id)
+    }
+
+    /// #1634: mirror the retained hold.
+    ///
+    /// - A new hold of the current live-tail foreground ends the demand that
+    ///   is already running there (a reply-quote jump inside the open room
+    ///   selects nothing new, so no selection would end it) and parks it.
+    /// - An event navigation of a room that ended while `focused` is an
+    ///   anchored view of that room extends the hold until the view's first
+    ///   backward page settles, bounded by [`EVENT_NAVIGATION_TIMEOUT`]. The
+    ///   end is derived from the retained demand, not only from an observed
+    ///   `Some -> None` edge: a hold generation this manager has not applied
+    ///   whose room is no longer held is a navigation that began and settled
+    ///   between two polls (the manager was busy for all of it).
+    /// - A first backward page that settled before the extension would start
+    ///   (its report can overtake the demand) means no extension.
+    /// - The extension ends early when `focused` no longer names its view.
+    /// - Once no hold covers it, the parked demand resumes, provided that
+    ///   room is still the live-tail foreground; a room the user has since
+    ///   left stays without demand.
+    pub(super) async fn apply_gap_repair_hold(
+        &mut self,
+        hold: Option<String>,
+        last_hold: Option<&(u64, String)>,
+        focused: Option<&TimelineKey>,
+        incoming_room: Option<&TimelineKey>,
+    ) {
+        let mut ended = Vec::new();
+        if self.gap_repair_hold != hold {
+            let released = std::mem::replace(&mut self.gap_repair_hold, hold.clone());
+            if let Some(released) = released
+                && hold.as_deref() != Some(released.as_str())
+            {
+                ended.push(released);
+            }
+        }
+        if let Some((generation, room)) = last_hold
+            && *generation != self.anchored_page_hold.applied_hold_generation
+        {
+            self.anchored_page_hold.applied_hold_generation = *generation;
+            if hold.as_deref() == Some(room.as_str()) {
+                // Still opening: no page of its view can have settled yet,
+                // so an earlier page of the same view must not count.
+                self.anchored_page_hold.settled_page = None;
+            } else {
+                ended.push(room.clone());
+            }
+        }
+        let state = &mut self.anchored_page_hold;
+        if state
+            .settled_page
+            .as_ref()
+            .is_some_and(|(hold_generation, settled)| {
+                *hold_generation != state.applied_hold_generation || Some(settled) != focused
+            })
+        {
+            state.settled_page = None;
+        }
+        if state
+            .current
+            .as_ref()
+            .is_some_and(|extension| Some(&extension.focused) != focused)
+        {
+            state.current = None;
+        }
+        if let Some(anchored) = focused.filter(|key| {
+            matches!(key.kind, TimelineKind::Focused { .. })
+                && ended.iter().any(|room| room == key.room_id())
+        }) && !self.anchored_page_hold.settled_page.as_ref().is_some_and(
+            |(hold_generation, settled)| {
+                *hold_generation == self.anchored_page_hold.applied_hold_generation
+                    && settled == anchored
+            },
+        ) && self
+            .anchored_page_hold
+            .current
+            .as_ref()
+            .is_none_or(|extension| &extension.focused != anchored)
+        {
+            self.start_anchored_page_hold(anchored.clone());
+        }
+        self.resume_held_gap_demand(incoming_room).await;
+        self.hold_running_foreground_gap_demand().await;
+    }
+
+    fn start_anchored_page_hold(&mut self, focused: TimelineKey) {
+        let state = &mut self.anchored_page_hold;
+        state.next_hold_id = state.next_hold_id.wrapping_add(1);
+        let hold_id = state.next_hold_id;
+        let tx = self.msg_tx.clone();
+        let key = focused.clone();
+        let expiry = executor::AbortOnDrop::new(executor::spawn(async move {
+            executor::sleep(EVENT_NAVIGATION_TIMEOUT).await;
+            let _ = tx
+                .send(super::manager::TimelineMessage::AnchoredPageHoldExpired { key, hold_id })
+                .await;
+        }));
+        state.current = Some(AnchoredPageHold {
+            focused,
+            hold_id,
+            _expiry: expiry,
+        });
+    }
+
+    /// Ends the live-tail foreground's running demand when a hold now covers
+    /// its room and the demand is not already parked.
+    async fn hold_running_foreground_gap_demand(&mut self) {
+        let Some(active) = self.live_tail_refreshes.active_key().cloned() else {
+            return;
+        };
+        if !matches!(active.kind, TimelineKind::Room { .. })
+            || !self.gap_repair_held(active.room_id())
+            || self.held_gap_repair_demand.as_ref() == Some(&active)
+        {
+            return;
+        }
+        self.held_gap_repair_demand = Some(active.clone());
+        if let Some(handle) = self.timelines.get(&active) {
             let deadline = executor::Instant::now() + LIVE_TAIL_CANCELLATION_DEADLINE;
             let _ = executor::timeout_at(
                 deadline,
-                handle.send_control(TimelineActorControl::BeginGapRepairDemand),
+                handle.send_control(TimelineActorControl::EndGapRepairDemand),
             )
             .await;
         }
     }
+
+    /// Resumes the parked demand once no hold covers its room, unless this
+    /// poll is already moving the foreground to another room. It resumes with
+    /// a gap inspection: a live-tail snapshot that settled while the demand
+    /// was held queued no repair of the newest unlocated gap.
+    async fn resume_held_gap_demand(&mut self, incoming_room: Option<&TimelineKey>) {
+        let Some(held) = self.held_gap_repair_demand.clone() else {
+            return;
+        };
+        if self.gap_repair_held(held.room_id()) {
+            return;
+        }
+        self.held_gap_repair_demand = None;
+        if self.live_tail_refreshes.active_key() == Some(&held)
+            && incoming_room.is_none_or(|next| next == &held)
+        {
+            self.begin_or_hold_foreground_gap_demand_as(
+                &held,
+                TimelineActorControl::ResumeGapRepairDemand,
+            )
+            .await;
+        }
+    }
+
+    /// #1634: a backward page of `key` settled. It ends the extension of
+    /// that view, and is remembered for the currently applied hold generation
+    /// so an extension that would start after the report (the report overtook
+    /// the demand) does not start, while a later navigation to the same view
+    /// still extends.
+    pub(super) async fn handle_anchored_backward_page_settled(&mut self, key: &TimelineKey) {
+        let state = &mut self.anchored_page_hold;
+        state.settled_page = Some((state.applied_hold_generation, key.clone()));
+        if state
+            .current
+            .as_ref()
+            .is_some_and(|extension| &extension.focused == key)
+        {
+            state.current = None;
+            self.resume_held_gap_demand(None).await;
+        }
+    }
+
+    pub(super) async fn handle_anchored_page_hold_expired(
+        &mut self,
+        key: &TimelineKey,
+        hold_id: u64,
+    ) {
+        let state = &mut self.anchored_page_hold;
+        if state
+            .current
+            .as_ref()
+            .is_some_and(|extension| &extension.focused == key && extension.hold_id == hold_id)
+        {
+            state.current = None;
+            self.resume_held_gap_demand(None).await;
+        }
+    }
+}
+
+/// #1634: the hold of an anchored view's room, kept after its event
+/// navigation settled until the view's first backward page settles. The
+/// expiry task bounds it; dropping the hold aborts the task.
+pub(super) struct AnchoredPageHold {
+    pub(super) focused: TimelineKey,
+    pub(super) hold_id: u64,
+    _expiry: executor::AbortOnDrop<()>,
+}
+
+/// #1634: TimelineManager's anchored-page hold state.
+#[derive(Default)]
+pub(super) struct AnchoredPageHoldState {
+    pub(super) current: Option<AnchoredPageHold>,
+    /// Monotonic id of the latest extension; an expiry names the one it
+    /// bounds, so a stale expiry never ends a newer extension.
+    next_hold_id: u64,
+    /// The hold generation of the retained demand last applied.
+    applied_hold_generation: u64,
+    /// `(applied_hold_generation, focused)` for the view whose backward page
+    /// last settled; honoured only for that hold generation while it stays
+    /// the demanded focused timeline.
+    settled_page: Option<(u64, TimelineKey)>,
 }
 
 /// Wait for channel capacity without publishing, then synchronously validate
@@ -1005,6 +1337,20 @@ pub(super) struct PaginationCompletion {
     /// #1676: the SDK's final row after a `Focused` forward page reached the
     /// end and the SDK timeline applied it.
     pub(super) focused_end_tail: Option<String>,
+}
+
+impl PaginationCompletion {
+    /// #2278: whether this page may claim the end, once the actor knows the
+    /// projection state. See [`settled_pagination_state`].
+    pub(super) fn settled(
+        mut self,
+        direction: PaginationDirection,
+        focused: bool,
+        end_confirmed: bool,
+    ) -> Self {
+        self.state = settled_pagination_state(self.state, direction, focused, end_confirmed);
+        self
+    }
 }
 
 fn backward_pagination_changed_oldest_edge(
@@ -1323,6 +1669,66 @@ impl TimelineActor {
             )],
         );
     }
+    /// #2278: the completion to report. A forward end of an anchored key that
+    /// the projection has not confirmed is `Idle` (retryable) at most
+    /// [`ANCHORED_END_UNCONFIRMED_RETRY_CAP`] times in a row; after that it is
+    /// the explicit, terminal `Failed { Sdk }` and the unconfirmed end is
+    /// recorded as a privacy-safe diagnostic, mirrored to stderr, so the UI
+    /// stops asking and a report distinguishes a final row that never reached
+    /// the projection from one the SDK never returned.
+    pub(super) fn settle_pagination_completion(
+        &mut self,
+        direction: PaginationDirection,
+        completion: PaginationCompletion,
+    ) -> PaginationCompletion {
+        let focused = matches!(self.key.kind, TimelineKind::Focused { .. });
+        let confirmed = self.focused_live_tail.latched().is_some();
+        if confirmed {
+            self.unconfirmed_forward_ends = 0;
+        }
+        let unconfirmed_end = completion.state == PaginationState::EndReached
+            && direction == PaginationDirection::Forward
+            && focused
+            && !confirmed;
+        let mut settled = completion.settled(direction, focused, confirmed);
+        if unconfirmed_end {
+            self.unconfirmed_forward_ends = self.unconfirmed_forward_ends.saturating_add(1);
+            if self.unconfirmed_forward_ends > ANCHORED_END_UNCONFIRMED_RETRY_CAP {
+                // The final row the SDK reported may be present here while the
+                // projection never took it, or the SDK final-tail lookup may
+                // have returned no row at all.
+                let final_row = if self.focused_live_tail.pending().is_some() {
+                    "present_unprojected"
+                } else {
+                    "absent"
+                };
+                koushi_diagnostics::record_and_stderr(
+                    DiagnosticEvent::new(
+                        DiagnosticLevel::Warn,
+                        "core.timeline_pagination",
+                        "anchored_forward_end_unconfirmed",
+                    )
+                    .field(DiagnosticField::token(
+                        "outcome",
+                        "unconfirmed_end_terminal",
+                    ))
+                    .field(DiagnosticField::count(
+                        "attempts",
+                        u64::from(self.unconfirmed_forward_ends - 1),
+                    ))
+                    .field(DiagnosticField::token("final_row", final_row))
+                    .field(DiagnosticField::token(
+                        "timeline_kind",
+                        timeline_key_trace_kind(&self.key),
+                    )),
+                );
+                settled.state = PaginationState::Failed {
+                    kind: TimelineFailureKind::Sdk,
+                };
+            }
+        }
+        settled
+    }
     pub(super) fn emit_pagination_completion(
         &self,
         request_id: RequestId,
@@ -1603,10 +2009,14 @@ pub(super) fn should_hydrate_empty_initial_room_timeline(
     kind: &TimelineKind,
     items: &[TimelineItem],
 ) -> bool {
+    // A date divider (or any other synthetic marker) is not content: a
+    // snapshot whose only non-hidden rows are synthetic still reads as empty,
+    // so it needs the same guarded backfill (#2328).
     matches!(kind, TimelineKind::Room { .. })
-        && !items
-            .iter()
-            .any(super::display_projection::item_occupies_display_row)
+        && !items.iter().any(|item| {
+            !matches!(item.id, TimelineItemId::Synthetic { .. })
+                && super::display_projection::item_occupies_display_row(item)
+        })
 }
 
 pub(super) fn activity_rows_from_timeline_items(
@@ -1771,12 +2181,7 @@ pub(super) fn derive_timeline_navigation_snapshot_with_read_state(
 
 /// Key the Room "Read up to here" divider to a displayed row.
 ///
-/// Latest-reply ordering shows a thread root at its newest reply's position, so
-/// a root the canonical boundary already covers can render below the boundary
-/// row. The divider follows the last displayed row whose content is at or
-/// before the boundary, named by that row's activity identity — the identity
-/// React matches. Thread replies stay out of Room unread state; while main
-/// conversation content is unread, the unread divider owns placement.
+/// Select the last displayed main event at or before the read boundary.
 pub(super) fn align_read_marker_display_to_display_rows(
     kind: &TimelineKind,
     navigation_items: &[TimelineItem],
@@ -1793,23 +2198,20 @@ pub(super) fn align_read_marker_display_to_display_rows(
     else {
         return;
     };
-    let canonical_positions = navigation_items
-        .iter()
-        .enumerate()
-        .filter_map(|(index, item)| timeline_item_event_id(item).map(|event_id| (event_id, index)))
-        .collect::<HashMap<_, _>>();
-    let Some(&boundary_index) = canonical_positions.get(boundary) else {
+    let Some(boundary_index) = item_index_for_event_id(navigation_items, boundary) else {
         return;
     };
-    let anchor = display_items.iter().rev().find_map(|row| {
-        let metadata = row.display_metadata.as_ref()?;
-        let content_index = canonical_positions.get(metadata.content_event_id.as_deref()?)?;
-        (*content_index <= boundary_index)
-            .then_some(metadata.activity_event_id.as_deref())
-            .flatten()
-    });
-    if let Some(anchor) = anchor
-        && anchor != boundary
+    let displayed: HashSet<_> = display_items
+        .iter()
+        .filter(|item| !item.is_hidden && navigation_item_in_scope(kind, item))
+        .filter_map(timeline_item_event_id)
+        .collect();
+    if let Some(anchor) = navigation_items[..=boundary_index]
+        .iter()
+        .rev()
+        .filter(|item| !item.is_hidden && navigation_item_in_scope(kind, item))
+        .filter_map(timeline_item_event_id)
+        .find(|id| displayed.contains(id))
     {
         snapshot.read_marker_display_event_id = Some(anchor.to_owned());
     }
@@ -1817,11 +2219,8 @@ pub(super) fn align_read_marker_display_to_display_rows(
 
 /// Key the Room "New messages" divider to a displayed row.
 ///
-/// `first_unread_event_id` stays canonical for counts and diagnostics. Latest-
-/// reply ordering shows an unread thread root at its newest reply's position,
-/// possibly after other unread rows, so the divider precedes the first
-/// displayed row whose content is unread, named by that row's activity
-/// identity — the identity React matches.
+/// Preserve the canonical first unread for counts while placing the divider
+/// on the earliest unread main event in the current display window.
 pub(super) fn align_first_unread_display_to_display_rows(
     kind: &TimelineKind,
     navigation_items: &[TimelineItem],
@@ -1847,13 +2246,11 @@ pub(super) fn align_first_unread_display_to_display_rows(
         })
         .filter_map(timeline_item_event_id)
         .collect::<HashSet<_>>();
-    let anchor = display_items.iter().find_map(|row| {
-        let metadata = row.display_metadata.as_ref()?;
-        unread_content
-            .contains(metadata.content_event_id.as_deref()?)
-            .then_some(metadata.activity_event_id.as_deref())
-            .flatten()
-    });
+    let anchor = display_items
+        .iter()
+        .filter(|item| !item.is_hidden && navigation_item_in_scope(kind, item))
+        .filter_map(timeline_item_event_id)
+        .find(|id| unread_content.contains(id));
     if let Some(anchor) = anchor {
         snapshot.first_unread_display_event_id = Some(anchor.to_owned());
     }
@@ -1870,7 +2267,7 @@ fn timeline_unread_position_token(position: TimelineUnreadPosition) -> &'static 
 }
 
 /// Correlate the Room fully-read marker, canonical unread projection, Thread
-/// receipt, and latest-reply display projection without logging private IDs.
+/// receipt, and displayed thread activity without logging private IDs.
 /// Equality and position booleans preserve the useful causal relationships
 /// while keeping room, event, and user identifiers out of diagnostics.
 fn timeline_unread_consistency_diagnostic_event(
@@ -2204,6 +2601,33 @@ where
         Ok(Ok(false)) => PaginationAttempt::Idle,
         Ok(Err(err)) => PaginationAttempt::Failed(classify_pagination_error(&err)),
         Err(_) => PaginationAttempt::Failed(TimelineFailureKind::Timeout),
+    }
+}
+
+/// #2278: how many consecutive unconfirmed anchored forward ends are reported
+/// `Idle` (so the caller paginates again) before the explicit failure.
+pub(super) const ANCHORED_END_UNCONFIRMED_RETRY_CAP: u32 = 3;
+
+/// #2278: the state a finished page reports. A forward page of an anchored
+/// (`Focused`) key exhausts the SDK's event-focused cache before the view is
+/// necessarily live, so `EndReached` alone cannot claim the end: it needs the
+/// final page's newest row in the projection (`end_confirmed`). Below that the
+/// page is `Idle`, so the caller paginates again instead of ending the view one
+/// row short of live with no diff that could ever carry that row.
+pub(super) fn settled_pagination_state(
+    state: PaginationState,
+    direction: PaginationDirection,
+    focused: bool,
+    end_confirmed: bool,
+) -> PaginationState {
+    if state == PaginationState::EndReached
+        && direction == PaginationDirection::Forward
+        && focused
+        && !end_confirmed
+    {
+        PaginationState::Idle
+    } else {
+        state
     }
 }
 

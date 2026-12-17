@@ -75,6 +75,8 @@ fn normalize_rooms_preserves_latest_redaction_fact() {
                 sender_id: None,
                 sender_label: None,
                 sender_avatar_mxc_uri: None,
+                formatted_body: None,
+                formatted_mentions: None,
                 preview: Some("deleted".to_owned()),
                 message_text: None,
                 timestamp_ms: 42,
@@ -793,5 +795,90 @@ fn normalize_rooms_carries_the_sdk_empty_room_placeholder() {
     assert_eq!(
         room.display_label_placeholder,
         Some(koushi_state::RoomNamePlaceholder::Empty)
+    );
+}
+
+/// #2515: the room's latest-event preview feeds the room list and the
+/// Activity fallback row; a spoiler span stays hidden there too.
+#[test]
+fn normalize_rooms_hides_spoiler_in_latest_event_preview() {
+    let mut snapshot = MatrixRoomListSnapshot {
+        rooms: vec![MatrixRoomListRoom {
+            display_name_placeholder: None,
+            room_id: "!room:example.test".to_owned(),
+            display_name: "Room".to_owned(),
+            avatar_mxc_uri: None,
+            is_dm: false,
+            dm_user_ids: Vec::new(),
+            tags: MatrixRoomTags::default(),
+            unread_count: 0,
+            notification_count: 0,
+            highlight_count: 0,
+            marked_unread: false,
+            recency_stamp: None,
+            conversation_activity: None,
+            latest_event: Some(MatrixRoomLatestEventSummary {
+                event_id: "$winner:example.test".to_owned(),
+                sender_id: None,
+                sender_label: None,
+                sender_avatar_mxc_uri: None,
+                formatted_mentions: None,
+                preview: Some("🦀 Winner: Team Blue.".to_owned()),
+                formatted_body: Some(
+                    "🦀 Winner: <span data-mx-spoiler>Team Blue</span>.".to_owned(),
+                ),
+                message_text: Some("🦀 Winner: Team Blue.".to_owned()),
+                timestamp_ms: 42,
+                event_type: Some("m.room.message".to_owned()),
+                relation_type: None,
+                relation_event_id: None,
+                thread_root_event_id: None,
+                content_converted: true,
+                is_threaded: false,
+                is_reply: false,
+                has_thread_summary: false,
+                has_reactions: false,
+                is_redacted: false,
+            }),
+            parent_space_ids: Vec::new(),
+            is_encrypted: false,
+            joined_members: 1,
+        }],
+        ..MatrixRoomListSnapshot::default()
+    };
+
+    let latest_event =
+        |snapshot: &MatrixRoomListSnapshot| normalize_rooms(snapshot)[0].latest_event.clone();
+    let preview =
+        |snapshot: &MatrixRoomListSnapshot| latest_event(snapshot).and_then(|event| event.preview);
+    assert_eq!(preview(&snapshot).as_deref(), Some("🦀 Winner: █████."));
+    assert_eq!(
+        latest_event(&snapshot)
+            .and_then(|event| event.message_text)
+            .as_deref(),
+        Some("🦀 Winner: █████."),
+        "the OS notification banner and delivery digest use message_text"
+    );
+
+    let latest = snapshot.rooms[0]
+        .latest_event
+        .as_mut()
+        .expect("latest event");
+    latest.formatted_body = Some("<b>Winner</b>: Team Blue.".to_owned());
+    assert_eq!(preview(&snapshot).as_deref(), Some("🦀 Winner: Team Blue."));
+
+    let latest = snapshot.rooms[0]
+        .latest_event
+        .as_mut()
+        .expect("latest event");
+    latest.preview = Some("Winner: ||Team Blue||.".to_owned());
+    latest.message_text = Some("Winner: ||Team Blue||.".to_owned());
+    latest.formatted_body = None;
+    assert_eq!(preview(&snapshot).as_deref(), Some("Winner: █████."));
+    assert_eq!(
+        latest_event(&snapshot)
+            .and_then(|event| event.message_text)
+            .as_deref(),
+        Some("Winner: █████.")
     );
 }

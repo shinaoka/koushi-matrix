@@ -81,7 +81,9 @@ pub(super) fn timeline_item(
         thread_root: None,
         thread_summary: None,
         media: None,
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,
@@ -144,6 +146,10 @@ pub(super) fn gap_demand_test_actor_handle(
                     .lock()
                     .expect("gap demand log lock")
                     .push(format!("begin:{label}")),
+                TimelineActorMessage::ResumeGapRepairDemand => log
+                    .lock()
+                    .expect("gap demand log lock")
+                    .push(format!("resume:{label}")),
                 TimelineActorMessage::EndGapRepairDemand => log
                     .lock()
                     .expect("gap demand log lock")
@@ -205,9 +211,15 @@ pub(super) fn live_tail_test_manager(
         msg_tx,
         msg_rx,
         control_rx: None,
+        deferred_ingress: Default::default(),
+        installed_room_selection_claims: Default::default(),
         navigation_projection_rx: None,
         last_navigation_projection_generation: 0,
         applied_room_projection: None,
+        gap_repair_hold: None,
+        held_gap_repair_demand: None,
+        anchored_page_hold: Default::default(),
+        cold_rooms: Default::default(),
         terminal_ingress,
         terminal_rx,
         search_index_tx: None,
@@ -216,8 +228,8 @@ pub(super) fn live_tail_test_manager(
         data_dir: None,
         link_preview_policy: LinkPreviewContext::default(),
         composer_formatting_options: ComposerFormattingOptions::default(),
+        image_packs: Arc::new(koushi_state::ImagePacksState::default()),
         account_work: AccountWorkScheduler::default(),
-        thread_root_order: koushi_state::TimelineThreadRootOrder::LatestReply,
         hide_redacted: false,
         show_room_and_member_changes: true,
         thread_root_projection_service: Arc::new(
@@ -226,6 +238,7 @@ pub(super) fn live_tail_test_manager(
         thread_root_projection_fetches: ThreadRootProjectionFetchRegistry::default(),
         timeline_actor_generations: Arc::new(TimelineActorGenerationGate::default()),
         live_tail_refreshes: LiveTailRefreshCoordinator::new(),
+        sync_deliveries: Default::default(),
         focused_builds: Default::default(),
         test_session_available: true,
     }
@@ -265,6 +278,7 @@ pub(super) fn timeline_media_item(
             width: Some(160),
             height: Some(120),
         }),
+        document_version: None,
     });
     item
 }

@@ -48,7 +48,12 @@
 //! Message bodies appear in `TimelineItem.body` (visible UI state per canon)
 
 mod actor;
+mod cold_room;
 pub(crate) mod composer;
+mod composer_preview;
+pub use composer_preview::{
+    render_composer_preview, render_composer_preview_for_state, render_composer_preview_with_packs,
+};
 mod diagnostics;
 mod direct_attachment;
 mod direct_message;
@@ -59,15 +64,28 @@ mod focused_live_tail;
 mod gap_repair;
 pub(crate) mod html_sanitize;
 mod markdown_document;
-pub use markdown_document::render_markdown_document;
+pub use markdown_document::{
+    MARKDOWN_QUOTE_MAX_CHARS, MarkdownDiffHunk, MarkdownDiffLine, MarkdownDiffLineKind,
+    MarkdownDocumentBlock, MarkdownDocumentDiff, RenderedMarkdownDocument, diff_markdown_documents,
+    format_markdown_block_quote, normalize_markdown_quote_text, render_markdown_document,
+    render_markdown_document_model,
+};
 mod item_projection;
 mod manager;
 mod media;
 mod media_browser;
+mod media_cache_budget;
+pub use media_browser::MEDIA_BROWSER_START_SETTLE_TIMEOUT;
+pub use media_cache_budget::{
+    MEDIA_CACHE_LEASE_MAX_AGE, MEDIA_CACHE_LEASE_MAX_COUNT, MediaDownloadCacheStats,
+    acquire_media_cache_lease, cache_stats as media_download_cache_stats,
+    release_media_cache_lease,
+};
 mod mutation;
 pub(crate) use direct_attachment::{AttachmentFailure, fetch_attachment};
-pub(crate) use direct_message::run_direct_message_action;
+pub(crate) use direct_message::{latest_valid_edit_matching, run_direct_message_action};
 pub(crate) use direct_room_messages::read_room_messages;
+pub(crate) use media_cache_budget::MediaCachePin;
 mod navigation;
 mod outbound_send;
 mod read_state;
@@ -79,6 +97,7 @@ mod relay;
 mod reply_quote_hydration;
 mod residency;
 mod room_key_recovery;
+mod room_spawn;
 mod sender_device_advisories;
 #[cfg(test)]
 mod test_support;
@@ -106,16 +125,20 @@ pub(crate) use focused_build::FOCUSED_TIMELINE_BUILD_TIMEOUT;
 pub(crate) use focused_build::gated_manager::{
     GatedFocusedBuildManager, spawn_gated_focused_build_manager,
 };
-pub(crate) use item_projection::mention_marked_message_preview;
 pub use item_projection::sdk_item_to_timeline_item;
 /// #1110: the single authoritative row-visibility policy, shared by the
 /// timeline actor's projection and the consumer export.
 pub(crate) use item_projection::timeline_item_is_hidden;
+pub(crate) use item_projection::{
+    mention_marked_message_preview, message_preview_from_mention_facts,
+    raw_content_spoiler_preview, spoiler_masked_preview,
+};
 pub(crate) use manager::TimelineMessage;
 pub use manager::{
     TIMELINE_DIFF_QUEUE_CAPACITY, TimelineManagerActor, TimelineManagerHandle,
     TimelineResidencyDiagnostics,
 };
+pub(crate) use navigation::EVENT_NAVIGATION_TIMEOUT;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use navigation::display_projection_reset_fallback_count;
 pub(crate) use navigation::{

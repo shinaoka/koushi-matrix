@@ -163,8 +163,21 @@ pub(super) struct LockedSessionRecord {
     pub(super) binding: Option<AccountStoreConfig>,
 }
 
+async fn apply_login_device_display_name(
+    session: &MatrixClientSession,
+    chosen_name: Option<&str>,
+    platform: koushi_state::DisplayPlatform,
+) -> koushi_sdk::MatrixDeviceNameOutcome {
+    if let Some(chosen) = koushi_state::normalize_device_display_name(chosen_name) {
+        koushi_sdk::set_device_display_name(session, &chosen).await
+    } else {
+        koushi_sdk::ensure_device_display_name(session, platform.oauth_device_display_name()).await
+    }
+}
+
 pub(super) struct PendingOidcAttempt {
     pub(super) start_request_id: RequestId,
+    pub(super) device_display_name: Option<String>,
     pub(super) flow: PendingOidcFlow,
 }
 
@@ -215,7 +228,7 @@ async fn wait_for_server_logout_best_effort<F>(timeout: Duration, request: F) ->
 where
     F: Future<Output = Result<(), koushi_sdk::PasswordLoginError>>,
 {
-    match tokio::time::timeout(timeout, request).await {
+    match executor::timeout(timeout, request).await {
         Ok(Ok(())) => ServerLogoutOutcome::Completed,
         Ok(Err(_)) => ServerLogoutOutcome::Failed,
         Err(_) => ServerLogoutOutcome::TimedOut,
@@ -573,8 +586,7 @@ impl AccountActor {
     ) {
         let requested_homeserver = homeserver.clone();
         let discovery_result =
-            tokio::task::spawn_blocking(move || koushi_sdk::discover_login_flows(&homeserver))
-                .await;
+            executor::spawn_blocking(move || koushi_sdk::discover_login_flows(&homeserver)).await;
 
         match discovery_result {
             Ok(Ok(discovery)) => {
@@ -619,6 +631,7 @@ impl AccountActor {
         request_id: RequestId,
         homeserver: String,
         method: DelegatedAuthMethod,
+        device_display_name: Option<String>,
     ) {
         let homeserver = match koushi_sdk::resolve_homeserver(&homeserver).await {
             Ok(homeserver) => homeserver,
@@ -675,6 +688,12 @@ impl AccountActor {
                 )
             };
 
+        let chosen_device_display_name = if self.locked_session_record.is_some() {
+            None
+        } else {
+            koushi_state::normalize_device_display_name(device_display_name.as_deref())
+        };
+
         match koushi_sdk::start_oidc_login_with_store(
             &normalized_homeserver,
             OIDC_REDIRECT_URI,
@@ -688,6 +707,7 @@ impl AccountActor {
             Ok((pending, authorization)) => {
                 self.pending_oidc_login = Some(PendingOidcAttempt {
                     start_request_id: request_id,
+                    device_display_name: chosen_device_display_name,
                     flow: PendingOidcFlow::Sdk {
                         pending,
                         allocation,
@@ -774,8 +794,8 @@ impl AccountActor {
         };
         let PendingOidcAttempt {
             start_request_id,
+            device_display_name: chosen_device_display_name,
             flow: pending,
-            ..
         } = pending_attempt;
         let homeserver = pending.homeserver().to_owned();
         let method = pending.method();
@@ -846,11 +866,12 @@ impl AccountActor {
             }
         };
 
-        let device_name_outcome = match tokio::time::timeout(
+        let device_name_outcome = match executor::timeout(
             DEVICE_NAME_TIMEOUT,
-            koushi_sdk::ensure_device_display_name(
+            apply_login_device_display_name(
                 &login_session,
-                platform.oauth_device_display_name(),
+                chosen_device_display_name.as_deref(),
+                platform,
             ),
         )
         .await
@@ -968,6 +989,9 @@ impl AccountActor {
             self.emit_failure(request_id, CoreFailure::SessionRequired);
             return;
         }
+
+        request.device_display_name =
+            koushi_state::normalize_device_display_name(request.device_display_name.as_deref());
 
         // A server name may delegate its client API through well-known; every
         // later step (saved-device lookup, login, session identity) must use
@@ -1203,11 +1227,12 @@ impl AccountActor {
 
         let info = login_session.info.clone();
         let account_key = account_key_from_info(&info);
-        let device_name_outcome = match tokio::time::timeout(
+        let device_name_outcome = match executor::timeout(
             DEVICE_NAME_TIMEOUT,
-            koushi_sdk::ensure_device_display_name(
+            apply_login_device_display_name(
                 &login_session,
-                platform.oauth_device_display_name(),
+                request.device_display_name.as_deref(),
+                platform,
             ),
         )
         .await

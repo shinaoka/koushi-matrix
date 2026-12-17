@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import childProcess, { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import {
+  dockerBuildFailureKind,
   homeserverFixtureCapabilities,
   minimalEnvironment,
   selectedServers,
+  startHomeserver,
   synapseDockerfile,
   synapseEntrypoint,
   tuwunelConfig,
@@ -71,6 +74,36 @@ test("minimalEnvironment forwards the kache miss-diagnostics switch unchanged", 
     false,
     "an unset variable must not become an empty one"
   );
+});
+
+test("minimalEnvironment forwards Docker daemon selection variables unchanged", (t) => {
+  const keys = ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"];
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  });
+
+  process.env.DOCKER_HOST = "unix:///synthetic/rootless/docker.sock";
+  process.env.DOCKER_CONTEXT = "synthetic-rootless";
+  process.env.DOCKER_CONFIG = "/synthetic/docker-config";
+  const forwarded = minimalEnvironment();
+  assert.equal(forwarded.DOCKER_HOST, "unix:///synthetic/rootless/docker.sock");
+  assert.equal(forwarded.DOCKER_CONTEXT, "synthetic-rootless");
+  assert.equal(forwarded.DOCKER_CONFIG, "/synthetic/docker-config");
+
+  for (const key of keys) {
+    delete process.env[key];
+  }
+  const omitted = minimalEnvironment();
+  for (const key of keys) {
+    assert.equal(key in omitted, false, `unset ${key} must not appear in minimalEnvironment`);
+  }
 });
 
 test("Synapse readiness waits for its native membership-table migrations", async (t) => {
@@ -162,6 +195,26 @@ test("Synapse readiness rejects a probe that finishes beyond its deadline", asyn
 test("Tuwunel readiness never invokes the Synapse probe", async (t) => {
   mockReadiness(t, () => assert.fail("unexpected container probe"));
   await waitForHomeserver("http://example.invalid", { exitCode: null }, 1000, "synthetic.log");
+});
+
+test("docker build failures map to allow-listed kinds without echoing output", () => {
+  const cases = [
+    ["ERROR: toomanyrequests: You have reached your unauthenticated pull rate limit.", "registry_rate_limited"],
+    ["ERROR: failed to authorize: failed to fetch oauth token: 401 Unauthorized", "registry_auth"],
+    ["error getting credentials - err: exit status 1", "registry_auth"],
+    ["docker.io/matrixdotorg/synapse:v9.9.9: not found: manifest unknown", "manifest_unknown"],
+    ['failed to do request: Head "https://registry-1.docker.io/v2/": dial tcp: i/o timeout', "registry_network"],
+    ["Cannot connect to the Docker daemon at unix:///var/run/docker.sock.", "daemon_unavailable"],
+    ["ERROR: BuildKit is enabled but the buildx component is missing or broken.", "buildx_missing"],
+    ["write /var/lib/docker/tmp: no space left on device", "disk_full"],
+    ['ERROR: process "/bin/sh -c chmod 755 /x" did not complete successfully: exit code: 1', "dockerfile_step"],
+    ["something nobody anticipated /home/someone/private", "unknown"]
+  ];
+  for (const [output, kind] of cases) {
+    assert.equal(dockerBuildFailureKind(output), kind, output);
+  }
+  assert.equal(dockerBuildFailureKind("", new Error("spawn docker ENOENT")), "spawn_failed");
+  assert.match(dockerBuildFailureKind("anything"), /^[a-z_]+$/);
 });
 
 test("Synapse fixture pins matrixdotorg/synapse v1.157.0", () => {
@@ -364,3 +417,101 @@ test("server selection rejects unknown values", () => {
     /--server must be tuwunel, synapse, or both/
   );
 });
+
+for (const serverKind of ["synapse", "tuwunel"]) {
+  test(`startHomeserver (${serverKind}) logs >256 KiB without deadlocking while spawnSync blocks the event loop`, async () => {
+    const directory = mkdtempSync(join(tmpdir(), `koushi-log-deadlock-${serverKind}-`));
+    const previousPath = process.env.PATH;
+    let child;
+    try {
+      const donePath = join(directory, "done.txt");
+      const logPath = join(directory, "homeserver.log");
+      const chunkBytes = 256 * 1024;
+      const emitLogs = `
+const { writeFileSync, writeSync } = require("node:fs");
+const outChunk = Buffer.from("S".repeat(${chunkBytes - 1}) + "\\n");
+const errChunk = Buffer.from("E".repeat(${chunkBytes - 1}) + "\\n");
+function writeAll(fd, buf) {
+  let offset = 0;
+  while (offset < buf.length) {
+    offset += writeSync(fd, buf, offset, buf.length - offset);
+  }
+}
+writeAll(1, outChunk);
+writeAll(2, errChunk);
+writeFileSync(${JSON.stringify(donePath)}, "ok");
+`;
+      if (serverKind === "synapse") {
+        const docker = join(directory, "docker");
+        writeFileSync(
+          docker,
+          `#!${process.execPath}
+if (process.argv[2] === 'info') {
+  process.stdout.write('["name=seccomp,profile=builtin","name=rootless"]\\n');
+  process.exit(0);
+}
+if (process.argv[2] === 'build') {
+  process.exit(0);
+}
+if (process.argv[2] === 'run') {
+${emitLogs}
+}
+`
+        );
+        chmodSync(docker, 0o700);
+      } else {
+        const tuwunel = join(directory, "tuwunel");
+        writeFileSync(tuwunel, `#!${process.execPath}\n${emitLogs}`);
+        chmodSync(tuwunel, 0o700);
+      }
+      process.env.PATH = `${directory}:${previousPath}`;
+      child = startHomeserver(
+        serverKind,
+        join(directory, "config"),
+        logPath,
+        serverKind === "synapse"
+          ? { serverName: "deadlock.localhost", port: 18008, dataDir: join(directory, "data") }
+          : {}
+      );
+      // Mirror desktop-headless-local-qa.mjs calling spawnSync("cargo", ...):
+      // while this synchronous child runs, the parent Node event loop cannot
+      // drain piped stdout/stderr from the homeserver child.
+      const blocker = spawnSync(
+        process.execPath,
+        [
+          "-e",
+          `const { existsSync } = require("node:fs");
+const deadline = Date.now() + 3000;
+while (!existsSync(${JSON.stringify(donePath)})) {
+  if (Date.now() >= deadline) process.exit(1);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+}`
+        ],
+        { encoding: "utf8", timeout: 5000 }
+      );
+      assert.equal(
+        blocker.status,
+        0,
+        `${serverKind} homeserver deadlocked on stdout/stderr while spawnSync blocked the Node event loop`
+      );
+      if (child.exitCode === null) {
+        await once(child, "exit");
+      }
+      assert.equal(child.exitCode, 0);
+      const logged = readFileSync(logPath, "utf8");
+      assert.ok(
+        logged.length >= chunkBytes * 2,
+        `expected at least ${chunkBytes * 2} logged bytes, got ${logged.length}`
+      );
+      assert.ok(logged.includes("S".repeat(64)), "expected stdout output in homeserver log");
+      assert.ok(logged.includes("E".repeat(64)), "expected stderr output in homeserver log");
+    } finally {
+      if (child && child.exitCode === null) {
+        child.kill("SIGKILL");
+        await once(child, "exit");
+      }
+      process.env.PATH = previousPath;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+}

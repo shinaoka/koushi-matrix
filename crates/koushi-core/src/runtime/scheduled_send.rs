@@ -158,6 +158,8 @@ impl super::AppActor {
             .send(AccountMessage::CheckServerScheduledSend {
                 origin_session_key,
                 scheduled_id: scheduled_id.clone(),
+                room_id: item.room_id,
+                thread_root_event_id: item.thread_root_event_id,
                 delay_id: delay_id.clone(),
             })
             .await
@@ -187,6 +189,7 @@ impl super::AppActor {
         self.handle_ui_event_effects(&effects).await;
 
         let request_id = self.next_internal_request_id();
+        let document = item.composer_document();
         if !self
             .account_actor
             .send(AccountMessage::DispatchLocalScheduledSend {
@@ -195,7 +198,7 @@ impl super::AppActor {
                 scheduled_id: scheduled_id.clone(),
                 room_id: item.room_id,
                 thread_root_event_id: item.thread_root_event_id,
-                body: item.body,
+                document,
                 // #1348: a local fallback dispatch is an ordinary room send, so it
                 // uses the composer formatting in force at dispatch time.
                 formatting_options: self.state.settings.values.composer.formatting_options(),

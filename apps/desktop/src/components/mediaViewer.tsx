@@ -30,11 +30,14 @@ import {
   anchoredListStyle,
   useFloatingPlacement
 } from "./floatingLayer";
-import { Tooltip } from "./Tooltip";
+import { ViewerIconButton, arrowPagingStep } from "./viewerControls";
 import { onMenuKeyDown } from "./ContextMenuSurface";
 import { t } from "../i18n/messages";
-import { mediaSourceUrl } from "../backend/linkMediaRuntime";
+import { useImageDecodeSupport } from "../backend/imageDecodeSupport";
+import { mediaSourceUrl, mediaStillSourceUrl } from "../backend/linkMediaRuntime";
+import { AnimatedGifImage, isGifMimeType } from "./AnimatedGifImage";
 import type { MediaSaveNameFacts } from "../backend/linkMediaPort";
+import { ImageAttachmentPlaceholder } from "./timeline/ImageAttachmentPlaceholder";
 import {
   createTrackedObjectURL,
   revokeTrackedObjectURL
@@ -46,7 +49,13 @@ import type {
   TimelineMediaKind
 } from "../domain/types";
 import type { TimelineTransport } from "./timeline/TimelineTransport";
-import { ICON_SIZE, formatDimensions, formatUploadBytes } from "../app/uiShared";
+import { useDownloadedMediaHold } from "./useDownloadedMediaHold";
+import {
+  ICON_SIZE,
+  formatDimensions,
+  formatUploadBytes,
+  isImageLikeMediaKind
+} from "../app/uiShared";
 
 /**
  * The per-image actions the timeline supplies for one event (#1810). The
@@ -93,7 +102,7 @@ export function mediaViewerEntryFromGallery(item: TimelineMediaGalleryItem): Med
     mimetype: item.media.mimetype,
     encrypted: item.media.source.encrypted,
     saveName: {
-      kind: item.media.kind === "Image" ? "image" : "file",
+      kind: isImageLikeMediaKind(item.media.kind) ? "image" : "file",
       timestampMs: item.timestamp_ms
     }
   };
@@ -106,7 +115,9 @@ export function mediaViewerEntryFromGallery(item: TimelineMediaGalleryItem): Med
 export function imageViewerEntriesFromGallery(
   items: readonly TimelineMediaGalleryItem[]
 ): MediaViewerEntry[] {
-  return items.filter((item) => item.media.kind === "Image").map(mediaViewerEntryFromGallery);
+  return items
+    .filter((item) => isImageLikeMediaKind(item.media.kind))
+    .map(mediaViewerEntryFromGallery);
 }
 
 /** The viewer entry for one timeline row, used by the single-item fallback. */
@@ -132,12 +143,15 @@ export function mediaViewerEntryFromMedia(
     height: media.height,
     mimetype: media.mimetype,
     encrypted: media.source.encrypted,
-    saveName: { kind: media.kind === "Image" ? "image" : "file", timestampMs }
+    saveName: {
+      kind: isImageLikeMediaKind(media.kind) ? "image" : "file",
+      timestampMs
+    }
   };
 }
 
 async function downloadMediaSource(sourceUrl: string, filename: string): Promise<void> {
-  if (typeof document === "undefined") {
+  if (!sourceUrl || typeof document === "undefined") {
     return;
   }
 
@@ -236,6 +250,32 @@ function panLimits(
  * sequence and supplies per-event actions, the gallery supplies its own index
  * and no actions.
  */
+/** A video in the viewer stage; stops its element before unmount or switch. */
+function ViewerVideo({ src, label }: { src: string; label: string }) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    // StrictMode rehearses effects: restore the source the cleanup removed.
+    if (video.getAttribute("src") !== src) video.setAttribute("src", src);
+    return () => {
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+    };
+  }, [src]);
+  return (
+    <video
+      ref={videoRef}
+      className="media-viewer-video"
+      src={src}
+      aria-label={label}
+      controls
+      playsInline
+    />
+  );
+}
+
 export function MediaViewer({
   index,
   items,
@@ -263,6 +303,7 @@ export function MediaViewer({
   actionsFor?: (eventId: string) => MediaViewerActions | null;
   onSaveMediaFile?: TimelineTransport["saveMediaFile"];
 }) {
+  useImageDecodeSupport();
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<ViewerPan>({ x: 0, y: 0 });
   const [isPanning, setPanning] = useState(false);
@@ -294,10 +335,11 @@ export function MediaViewer({
   const safeIndex = Math.min(Math.max(index, 0), Math.max(items.length - 1, 0));
   const item = items[safeIndex];
   const label = item ? item.filename || item.eventId : "";
+  const itemIsImageLike = item ? isImageLikeMediaKind(item.kind) : false;
   // #1784/#1792: the size line carries pixel dimensions for images and videos
   // only; the format is the timeline viewer's (`size · widthxheight`).
   const dimensions =
-    item && (item.kind === "Image" || item.kind === "Video")
+    item && (itemIsImageLike || item.kind === "Video")
       ? formatDimensions(item.width, item.height)
       : null;
   const metadata = [
@@ -305,12 +347,30 @@ export function MediaViewer({
     dimensions
   ].filter((value): value is string => Boolean(value));
   const download = item ? mediaDownloads[item.eventId] : undefined;
+  const readyMimeType =
+    download?.kind === "ready"
+      ? (download.mime_type ?? item?.mimetype ?? null)
+      : (item?.mimetype ?? null);
   // The protocol mints one URL per ready download, whatever the kind.
   const readyUrl =
     download?.kind === "ready"
-      ? mediaSourceUrl(download.source_ref, download.mime_type ?? item?.mimetype ?? null)
+      ? mediaSourceUrl(download.source_ref, readyMimeType)
       : null;
-  const sourceUrl = item && item.kind === "Image" ? readyUrl : null;
+  // #2509: the viewer can outlive the row that pinned this file, and its player
+  // reads it in ranges for as long as it is open; hold it until then.
+  useDownloadedMediaHold(download?.kind === "ready" ? download.source_ref : null);
+  const sourceUrl = itemIsImageLike ? readyUrl : null;
+  const imageAttemptKey =
+    item && sourceUrl ? `${item.eventId}\0${sourceUrl}` : null;
+  const [failedImageAttemptKey, setFailedImageAttemptKey] = useState<string | null>(null);
+  const imageDecodeFailed =
+    imageAttemptKey !== null && failedImageAttemptKey === imageAttemptKey;
+  useEffect(() => {
+    setFailedImageAttemptKey(null);
+  }, [imageAttemptKey]);
+  const canShowImage = Boolean(sourceUrl) && !imageDecodeFailed;
+  const showImageFallback =
+    itemIsImageLike && download?.kind === "ready" && !canShowImage;
   const actions = item ? (actionsFor?.(item.eventId) ?? null) : null;
   const timelineFooter = actionsFor !== undefined;
   const canForward = Boolean(actions?.canForward && actions.forwardDestinations.length > 0);
@@ -443,13 +503,13 @@ export function MediaViewer({
     if (download?.kind !== "ready") {
       // #1810: the viewer fetches the image it shows; files and videos keep the
       // gallery's placeholder instead of starting a download.
-      if (item.kind === "Image") {
+      if (isImageLikeMediaKind(item.kind)) {
         request(item.eventId);
       }
       return;
     }
     for (const neighbour of [items[safeIndex - 1], items[safeIndex + 1]]) {
-      if (neighbour?.kind === "Image") {
+      if (neighbour && isImageLikeMediaKind(neighbour.kind)) {
         request(neighbour.eventId);
       }
     }
@@ -586,20 +646,15 @@ export function MediaViewer({
                 })}
               </span>
             ) : null}
-            <Tooltip label={t("mediaGallery.close")} placement="below" align="end">
-              {(tooltipProps) => (
-                <button
-                  ref={closeButtonRef}
-                  className="icon-button"
-                  type="button"
-                  aria-label={t("mediaGallery.close")}
-                  onClick={onClose}
-                  {...tooltipProps}
-                >
-                  <X size={ICON_SIZE.small} />
-                </button>
-              )}
-            </Tooltip>
+            <ViewerIconButton
+              label={t("mediaGallery.close")}
+              placement="below"
+              align="end"
+              buttonRef={closeButtonRef}
+              onClick={onClose}
+            >
+              <X size={ICON_SIZE.small} />
+            </ViewerIconButton>
           </div>
         </header>
         <div
@@ -610,8 +665,8 @@ export function MediaViewer({
             if (event.button !== 0) {
               return;
             }
-            // A video's own controls must keep the pointer (#1810).
-            if (event.target instanceof HTMLElement && event.target.closest("video")) {
+            // A video's or placeholder button's own controls must keep the pointer (#1810).
+            if (event.target instanceof Element && event.target.closest("video, button")) {
               return;
             }
             // A stale burst from an earlier swipe must not join this gesture.
@@ -685,12 +740,14 @@ export function MediaViewer({
             // A fitted image has nothing to reveal, so the key keeps its default.
             if (next.x === pan.x && next.y === pan.y) {
               // #1810: an arrow that cannot pan navigates instead.
-              if (event.key === "ArrowLeft" && showNavigation) {
+              const pagingStep = arrowPagingStep(event);
+              if (pagingStep !== null && showNavigation) {
                 event.preventDefault();
-                goPrevious();
-              } else if (event.key === "ArrowRight" && showNavigation) {
-                event.preventDefault();
-                goNext();
+                if (pagingStep < 0) {
+                  goPrevious();
+                } else {
+                  goNext();
+                }
               }
               return;
             }
@@ -699,25 +756,64 @@ export function MediaViewer({
           }}
         >
           {item.kind === "Video" && readyUrl ? (
-            <video
-              className="media-viewer-video"
-              src={readyUrl}
-              aria-label={label}
-              controls
-              playsInline
-            />
-          ) : sourceUrl ? (
-            <img
-              ref={imageRef}
-              className="media-viewer-image"
-              src={sourceUrl}
-              alt={label}
-              draggable={false}
-              style={{
-                transform: `translate(${pan.x + swipeX}px, ${pan.y}px) scale(${zoom})`
+            <ViewerVideo key={item.eventId} src={readyUrl} label={label} />
+          ) : canShowImage && sourceUrl ? (
+            isGifMimeType(readyMimeType) ? (
+              <AnimatedGifImage
+                ref={imageRef}
+                className="media-viewer-image"
+                src={sourceUrl}
+                stillSrc={
+                  download?.kind === "ready" ? mediaStillSourceUrl(download.source_ref) : null
+                }
+                alt={label}
+                alwaysVisible
+                draggable={false}
+                onError={() => {
+                  if (imageAttemptKey !== null) {
+                    setFailedImageAttemptKey(imageAttemptKey);
+                  }
+                }}
+                style={{
+                  transform: `translate(${pan.x + swipeX}px, ${pan.y}px) scale(${zoom})`
+                }}
+              />
+            ) : (
+              <img
+                ref={imageRef}
+                className="media-viewer-image"
+                src={sourceUrl}
+                alt={label}
+                draggable={false}
+                onError={() => {
+                  if (imageAttemptKey !== null) {
+                    setFailedImageAttemptKey(imageAttemptKey);
+                  }
+                }}
+                style={{
+                  transform: `translate(${pan.x + swipeX}px, ${pan.y}px) scale(${zoom})`
+                }}
+              />
+            )
+          ) : showImageFallback && download?.kind === "ready" ? (
+            <ImageAttachmentPlaceholder
+              className="media-viewer-image-placeholder"
+              filename={label}
+              mimetype={readyMimeType}
+              size={item.size}
+              width={item.width}
+              height={item.height}
+              onSave={() => {
+                void saveMediaSource(
+                  download.source_ref,
+                  readyUrl ?? "",
+                  item.filename,
+                  item.saveName,
+                  onSaveMediaFile
+                );
               }}
             />
-          ) : item.kind === "Image" ? (
+          ) : itemIsImageLike ? (
             <div className="media-viewer-image-placeholder" style={{ transform: `scale(${zoom})` }}>
               <ImageIcon size={ICON_SIZE.emptyState} aria-hidden="true" />
               {/* #1810: the viewer asks for the image it shows, so a not-ready
@@ -736,110 +832,75 @@ export function MediaViewer({
         </div>
         <footer className="media-viewer-actions">
           {showNavigation ? (
-            <Tooltip label={t("mediaGallery.previous")} placement="above">
-              {(tooltipProps) => (
-                <button
-                  className="icon-button"
-                  type="button"
-                  aria-label={t("mediaGallery.previous")}
-                  disabled={safeIndex <= 0}
-                  onClick={goPrevious}
-                  {...tooltipProps}
-                >
-                  <ChevronLeft size={ICON_SIZE.control} />
-                </button>
-              )}
-            </Tooltip>
+            <ViewerIconButton
+              label={t("mediaGallery.previous")}
+              placement="above"
+              disabled={safeIndex <= 0}
+              onClick={goPrevious}
+            >
+              <ChevronLeft size={ICON_SIZE.control} />
+            </ViewerIconButton>
           ) : null}
-          <Tooltip label={t("mediaGallery.zoomOut")} placement="above">
-            {(tooltipProps) => (
-              <button
-                className="icon-button"
-                type="button"
-                aria-label={t("mediaGallery.zoomOut")}
-                onClick={() => changeZoom(-0.25)}
-                {...tooltipProps}
-              >
-                <ZoomOut size={ICON_SIZE.control} />
-              </button>
-            )}
-          </Tooltip>
-          <Tooltip label={t("mediaGallery.zoomIn")} placement="above">
-            {(tooltipProps) => (
-              <button
-                className="icon-button"
-                type="button"
-                aria-label={t("mediaGallery.zoomIn")}
-                onClick={() => changeZoom(0.25)}
-                {...tooltipProps}
-              >
-                <ZoomIn size={ICON_SIZE.control} />
-              </button>
-            )}
-          </Tooltip>
+          <ViewerIconButton
+            label={t("mediaGallery.zoomOut")}
+            placement="above"
+            onClick={() => changeZoom(-0.25)}
+          >
+            <ZoomOut size={ICON_SIZE.control} />
+          </ViewerIconButton>
+          <ViewerIconButton
+            label={t("mediaGallery.zoomIn")}
+            placement="above"
+            onClick={() => changeZoom(0.25)}
+          >
+            <ZoomIn size={ICON_SIZE.control} />
+          </ViewerIconButton>
           {showNavigation ? (
-            <Tooltip label={t("mediaGallery.next")} placement="above">
-              {(tooltipProps) => (
-                <button
-                  className="icon-button"
-                  type="button"
-                  aria-label={t("mediaGallery.next")}
-                  disabled={safeIndex >= items.length - 1}
-                  onClick={goNext}
-                  {...tooltipProps}
-                >
-                  <ChevronRight size={ICON_SIZE.control} />
-                </button>
-              )}
-            </Tooltip>
+            <ViewerIconButton
+              label={t("mediaGallery.next")}
+              placement="above"
+              disabled={safeIndex >= items.length - 1}
+              onClick={goNext}
+            >
+              <ChevronRight size={ICON_SIZE.control} />
+            </ViewerIconButton>
           ) : null}
-          {timelineFooter ? (
-            <Tooltip label={t("timeline.downloadMedia", { filename: label })} placement="above">
-              {(tooltipProps) => (
-                <button
-                  className="icon-button"
-                  type="button"
-                  aria-label={t("timeline.downloadMedia", { filename: label })}
-                  disabled={download?.kind !== "ready"}
-                  onClick={() => {
-                    if (download?.kind !== "ready") {
-                      return;
-                    }
-                    void saveMediaSource(
-                      download.source_ref,
-                      mediaSourceUrl(download.source_ref, download.mime_type ?? item.mimetype),
-                      item.filename,
-                      item.saveName,
-                      onSaveMediaFile
-                    );
-                  }}
-                  {...tooltipProps}
-                >
-                  <Download size={ICON_SIZE.control} />
-                </button>
-              )}
-            </Tooltip>
+          {timelineFooter && !showImageFallback ? (
+            <ViewerIconButton
+              label={t("timeline.downloadMedia", { filename: label })}
+              placement="above"
+              disabled={download?.kind !== "ready"}
+              onClick={() => {
+                if (download?.kind !== "ready") {
+                  return;
+                }
+                void saveMediaSource(
+                  download.source_ref,
+                  mediaSourceUrl(download.source_ref, download.mime_type ?? item.mimetype),
+                  item.filename,
+                  item.saveName,
+                  onSaveMediaFile
+                );
+              }}
+            >
+              <Download size={ICON_SIZE.control} />
+            </ViewerIconButton>
           ) : null}
           {hasActionMenu ? (
             <div className="media-viewer-menu-control" ref={actionMenuControlRef}>
-              <Tooltip label={t("timeline.messageActions")} placement="above" align="end">
-                {(tooltipProps) => (
-                  <button
-                    className="icon-button"
-                    type="button"
-                    aria-label={t("timeline.messageActions")}
-                    aria-expanded={isActionMenuOpen}
-                    aria-haspopup="menu"
-                    onClick={() => {
-                      setForwardMenuOpen(false);
-                      setActionMenuOpen((current) => !current);
-                    }}
-                    {...tooltipProps}
-                  >
-                    <MoreHorizontal size={ICON_SIZE.control} />
-                  </button>
-                )}
-              </Tooltip>
+              <ViewerIconButton
+                label={t("timeline.messageActions")}
+                placement="above"
+                align="end"
+                expanded={isActionMenuOpen}
+                hasPopup="menu"
+                onClick={() => {
+                  setForwardMenuOpen(false);
+                  setActionMenuOpen((current) => !current);
+                }}
+              >
+                <MoreHorizontal size={ICON_SIZE.control} />
+              </ViewerIconButton>
               {isActionMenuOpen && actions ? (
                 <div
                   className="media-viewer-menu"

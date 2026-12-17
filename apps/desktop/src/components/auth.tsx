@@ -9,6 +9,7 @@ import type {
   AuthFailureKind,
   DelegatedAuthMethod,
   DesktopSnapshot,
+  DisplayPlatform,
   LoginFlow,
   SessionState
 } from "../domain/types";
@@ -200,6 +201,9 @@ export function AuthScreen({
     currentAuth?.kind === "ready" ? currentAuth.delegated.registration_url : null;
   const passwordLoginAvailable =
     currentAuth?.kind !== "ready" || currentAuth.flows.some((flow) => flow.kind === "password");
+  const defaultDeviceName = defaultDeviceNameForPlatform(
+    snapshot.state.domain.locale_profile?.platform ?? "linux"
+  );
 
   return (
     <main className="auth-screen" data-testid="auth-screen">
@@ -323,6 +327,18 @@ export function AuthScreen({
                 </button>
               ) : null}
             </div>
+            <label className="auth-field">
+              <span>{t("auth.deviceName")}</span>
+              <ImeTextField
+                autoComplete="off"
+                name="deviceName"
+                placeholder={defaultDeviceName}
+                spellCheck={false}
+                value={deviceName}
+                syncKey="login-device-name"
+                onChange={(event) => onDeviceNameChange(event.target.value)}
+              />
+            </label>
             {oidcFlow ? (
               <div className="auth-sso">
                 <button
@@ -359,28 +375,15 @@ export function AuthScreen({
               </div>
             ) : null}
             {passwordLoginAvailable ? (
-              <>
-                <label className="auth-field">
-                  <span>{t("auth.password")}</span>
-                  <SecureImeTextField
-                    autoComplete="current-password"
-                    name="password"
-                    ref={passwordInputRef}
-                    onInput={(event) => onPasswordPresenceChange(event.currentTarget.value.length > 0)}
-                  />
-                </label>
-                <label className="auth-field">
-                  <span>{t("auth.deviceName")}</span>
-                  <ImeTextField
-                    autoComplete="off"
-                    name="deviceName"
-                    spellCheck={false}
-                    value={deviceName}
-                    syncKey="login-device-name"
-                    onChange={(event) => onDeviceNameChange(event.target.value)}
-                  />
-                </label>
-              </>
+              <label className="auth-field">
+                <span>{t("auth.password")}</span>
+                <SecureImeTextField
+                  autoComplete="current-password"
+                  name="password"
+                  ref={passwordInputRef}
+                  onInput={(event) => onPasswordPresenceChange(event.currentTarget.value.length > 0)}
+                />
+              </label>
             ) : (
               <p className="auth-field-help">{t("auth.passwordSignInUnavailable")}</p>
             )}
@@ -521,5 +524,16 @@ function recoveryMethodLabel(
       return t("auth.recoveryKey");
     case "securityPhrase":
       return t("auth.securityPhrase");
+  }
+}
+
+function defaultDeviceNameForPlatform(platform: DisplayPlatform): string {
+  switch (platform) {
+    case "macos":
+      return "Koushi on macOS";
+    case "windows":
+      return "Koushi on Windows";
+    case "linux":
+      return "Koushi on Linux";
   }
 }

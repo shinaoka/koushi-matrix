@@ -107,7 +107,8 @@ fn mime_type_for(path: &Path) -> String {
     if let Ok(file) = std::fs::File::open(path) {
         let _ = file.take(4096).read_to_end(&mut head);
     }
-    let (content_type, _uncertain) = gtk::gio::content_type_guess(Some(path), &head);
+    let (content_type, _uncertain) =
+        gtk::gio::content_type_guess(Some(path), Some(head.as_slice()));
     gtk::gio::content_type_get_mime_type(&content_type)
         .map(|mime| mime.to_string())
         .unwrap_or_else(|| "application/octet-stream".to_owned())

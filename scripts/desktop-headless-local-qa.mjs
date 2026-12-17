@@ -29,6 +29,7 @@ import {
 } from "./lib/local-homeserver-qa.mjs";
 import {
   coreRequiredScenarios,
+  headlessStageTimeoutMs,
   registeredScenarios,
   sdkSkippedScenarios
 } from "./lib/headless-qa-lanes.mjs";
@@ -39,7 +40,15 @@ import {
   assertRequiredTokens,
   requiredTokensForHeadlessScenario
 } from "./lib/qa-token-contract.mjs";
-import { QaRunFailure, writeValidatedQaOutputFiles } from "./lib/qa-output-artifacts.mjs";
+import {
+  QaRunFailure,
+  formatErrorClassLine,
+  formatStageTimingSummary,
+  parseStageTimings,
+  writeFailedQaCoordinate,
+  writeTimedOutQaCoordinate,
+  writeValidatedQaOutputFiles
+} from "./lib/qa-output-artifacts.mjs";
 import { assertSdkSubmoduleSynced } from "./lib/sdk-submodule-status.mjs";
 import {
   classifyAvatarReceiptReadback,
@@ -91,7 +100,8 @@ const checks = [
 
 const args = new Set(process.argv.slice(2));
 const serverOption = optionValue("--server") ?? "both";
-const timeoutMs = Number(optionValue("--timeout-ms") ?? "90000");
+const timeoutOverride = optionValue("--timeout-ms");
+const timeoutMs = headlessStageTimeoutMs("startup", timeoutOverride);
 const scenarioOption = optionValue("--scenario") ?? "all";
 const cargoProfileOption = optionValue("--cargo-profile") ?? "dev";
 const fixtureRunOption = optionValue("--fixture-run");
@@ -380,6 +390,23 @@ function runHeadlessQa({
         ])
     });
   } catch (error) {
+    if (error instanceof QaRunFailure) {
+      // #2336: record the closed-set error-class line for a failed SDK stage
+      // without writing unvalidated child output.
+      writeFileSync(
+        join(dirname(logPath), "sdk-stderr.log"),
+        `${formatErrorClassLine({
+          errorClass: error.reason === "timeout" ? "timeout" : undefined,
+          lane: "sdk",
+          stage: error.reason === "timeout" ? "timeout" : "sdk",
+          validate: (output) =>
+            assertQaOutputIsPrivate("headless SDK QA", output, [
+              ["passwordA", passwordA],
+              ["passwordB", passwordB]
+            ])
+        })}\n`
+      );
+    }
     throw qaRunFailure("headless SDK QA", serverKind, error);
   }
   appendQaOutput(logPath, result.stdout, result.stderr);
@@ -464,6 +491,7 @@ function runCoreHeadlessQa({
     env.KOUSHI_QA_STRESS_REPLAY_EXISTING = "1";
   }
 
+  const coreStartedAt = Date.now();
   const result = spawnSync(
     "cargo",
     [
@@ -482,9 +510,27 @@ function runCoreHeadlessQa({
       encoding: "utf8",
       env,
       maxBuffer: 10 * 1024 * 1024,
-      timeout: timeoutMs
+      timeout: headlessStageTimeoutMs("core", timeoutOverride)
     }
   );
+  const coreElapsedMs = Date.now() - coreStartedAt;
+  const timedOut = result.error?.code === "ETIMEDOUT";
+  const failed = !timedOut && result.status !== 0;
+  emitStageTimingSummary({
+    serverKind,
+    scenario,
+    stdout: result.stdout,
+    totalElapsedMs: coreElapsedMs,
+    timedOut,
+    failed,
+    validate: (output) =>
+      assertQaOutputIsPrivate("headless core QA", output, [
+        ["passwordA", passwordA],
+        ["passwordB", passwordB],
+        ["passwordC", passwordC]
+      ])
+  });
+  let failedCoordinate;
   try {
     writeValidatedQaOutputFiles({
       directory: dirname(logPath),
@@ -492,7 +538,7 @@ function runCoreHeadlessQa({
       stdout: result.stdout,
       stderr: result.stderr,
       status: result.status,
-      timedOut: result.error?.code === "ETIMEDOUT",
+      timedOut,
       validate: (output) =>
         assertQaOutputIsPrivate("headless core QA", output, [
           ["passwordA", passwordA],
@@ -502,15 +548,52 @@ function runCoreHeadlessQa({
     });
   } catch (error) {
     if (error instanceof QaRunFailure && error.reason === "timeout") {
-      // #1191: the outer runner deadline killed the scenario before it could
-      // report its own stage. Record a validated, identifier-free coordinate so
-      // the lane can tell a stalled scenario from the outer deadline.
-      appendFileSync(
-        join(dirname(logPath), `core-${qaLabel}-stderr.log`),
-        `Headless core QA failed: timeout ${scenario}: ${lastQaProgressToken(result.stdout)}\n`
-      );
+      // #1191 / #2336: the outer runner deadline killed the scenario before it
+      // could report its own stage. Record the closed-set error-class line and
+      // a validated, identifier-free coordinate naming the failing scenario so
+      // both the console and the nightly reporter show where the run hung.
+      failedCoordinate = writeTimedOutQaCoordinate({
+        directory: dirname(logPath),
+        label: `core-${qaLabel}`,
+        scenario,
+        lane: scenario === "all" ? "aggregate" : scenario,
+        stdout: result.stdout,
+        stderr: result.stderr,
+        validate: (output) =>
+          assertQaOutputIsPrivate("headless core QA", output, [
+            ["passwordA", passwordA],
+            ["passwordB", passwordB],
+            ["passwordC", passwordC]
+          ])
+      });
+    } else if (error instanceof QaRunFailure && error.reason === "failed") {
+      // #2274 / #2336: a non-zero exit used to leave no artifact, so the lane
+      // scraped no stage. Record only the allow-listed diagnostics, the
+      // closed-set error-class line, and the validated coordinate — never the
+      // raw child output — with the stage and progress checkpoint the run
+      // reached.
+      failedCoordinate =
+        writeFailedQaCoordinate({
+          directory: dirname(logPath),
+          label: `core-${qaLabel}`,
+          scenario,
+          lane: scenario === "all" ? "aggregate" : scenario,
+          stdout: result.stdout,
+          stderr: result.stderr,
+          validate: (output) =>
+            assertQaOutputIsPrivate("headless core QA", output, [
+              ["passwordA", passwordA],
+              ["passwordB", passwordB],
+              ["passwordC", passwordC]
+            ])
+        });
     }
-    throw qaRunFailure(`headless core QA (${qaLabel})`, serverKind, error);
+    throw qaRunFailure(
+      `headless core QA (${qaLabel})`,
+      serverKind,
+      error,
+      failedCoordinate
+    );
   }
   appendQaOutput(logPath, result.stdout, result.stderr);
   const requiredTokens = requiredTokensForHeadlessScenario(scenario);
@@ -520,17 +603,50 @@ function runCoreHeadlessQa({
   return result.stdout;
 }
 
-function qaRunFailure(label, serverKind, error) {
+function emitStageTimingSummary({
+  serverKind,
+  scenario,
+  stdout,
+  totalElapsedMs,
+  timedOut,
+  failed,
+  validate
+}) {
+  const summary = formatStageTimingSummary({
+    serverKind,
+    scenario,
+    timings: parseStageTimings(stdout),
+    totalElapsedMs,
+    timedOut,
+    failed,
+    validate
+  });
+  if (summary === undefined) return;
+  console.log(summary.consoleLine);
+  const stepSummaryPath = process.env.GITHUB_STEP_SUMMARY;
+  if (typeof stepSummaryPath === "string" && stepSummaryPath.trim() !== "") {
+    try {
+      appendFileSync(stepSummaryPath, `\n${summary.markdownSummary}`);
+    } catch {
+      // Step summary reporting is best-effort and must not mask the QA outcome.
+    }
+  }
+}
+
+function qaRunFailure(label, serverKind, error, coordinate) {
   if (!(error instanceof QaRunFailure)) {
     return error;
   }
+  // The coordinate is the validated, identifier-free stage line, so it is safe
+  // to show even though the raw child output is not.
+  const where = coordinate ? `; ${coordinate}` : "";
   if (error.reason === "timeout") {
     return new Error(
-      `${label} timed out for ${serverKind}; child output omitted because the failed run's output was not validated for private data`
+      `${label} timed out for ${serverKind}${where}; child output omitted because the failed run's output was not validated for private data`
     );
   }
   return new Error(
-    `${label} failed for ${serverKind} with status ${error.status ?? "unknown"}; child output omitted because the failed run's output was not validated for private data`
+    `${label} failed for ${serverKind} with status ${error.status ?? "unknown"}${where}; child output omitted because the failed run's output was not validated for private data`
   );
 }
 
@@ -546,16 +662,6 @@ function assertQaOutputIsPrivate(label, result, secrets) {
   assertNoMatrixIdentifiers(output, label);
   assertNoLocalPaths(output, label);
   assertNoRawSdkErrors(output, label);
-}
-
-/**
- * #1191: the last validated `<name>=ok` scenario token, so an outer-timeout
- * failure line carries a private-data-free progress coordinate.
- */
-function lastQaProgressToken(stdout) {
-  const matches = [...String(stdout ?? "").matchAll(/^([a-z0-9_]+)=ok\b/gm)];
-  const last = matches.at(-1)?.[1];
-  return last === undefined ? "progress=none" : `last=${last}=ok`;
 }
 
 function appendQaOutput(logPath, stdout, stderr) {
@@ -692,6 +798,7 @@ function printUsage() {
   console.log("  --server=synapse  Runs local Synapse in Docker.");
   console.log("  --core  Also run the headless-core-qa binary (Phase 2+ core runtime QA).");
   console.log("  --cargo-profile  Cargo profile for headless QA binaries: dev, ci, or release.");
+  console.log("  --timeout-ms  Override each stage's budget: default 90000 for startup/SDK, 240000 for Core (including cargo compilation).");
   console.log("  --fixture-run  Replay a saved local Synapse fixture by copying its data dir.");
   console.log(
     "  --e2ee-recipient-second-device  Require encrypted sends to decrypt on the recipient's second verified device."

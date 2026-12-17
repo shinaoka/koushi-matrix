@@ -11,14 +11,85 @@ use koushi_state::{AppAction, PinnedEvent, PinnedEventState};
 use std::collections::{BTreeSet, HashSet};
 
 pub(super) fn pinned_event_room_ids(
+    session: &MatrixClientSession,
     updates: &matrix_sdk_base::sync::RoomUpdates,
 ) -> BTreeSet<String> {
-    updates
+    let mut room_ids: BTreeSet<String> = updates
         .joined
         .iter()
         .filter(|(_, update)| state_contains_pinned_events(&update.state))
         .map(|(room_id, _)| room_id.to_string())
-        .collect()
+        .collect();
+    // #2514: an edit reaches the room as a timeline event, not as state, so the
+    // pinned projection must be rebuilt when a replacement targets a pinned
+    // message; otherwise the panel keeps the text from before the edit.
+    for (room_id, replaced_event_ids) in replaced_event_ids(updates) {
+        let Some(room) = matrix_sdk::ruma::RoomId::parse(&room_id)
+            .ok()
+            .and_then(|room_id| session.client().get_room(&room_id))
+        else {
+            continue;
+        };
+        let pinned_event_ids: BTreeSet<String> = room
+            .pinned_event_ids()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|event_id| event_id.to_string())
+            .collect();
+        if replaced_event_ids
+            .iter()
+            .any(|event_id| pinned_event_ids.contains(event_id))
+        {
+            room_ids.insert(room_id);
+        }
+    }
+    room_ids
+}
+
+#[derive(serde::Deserialize)]
+struct TimelineEventRelation {
+    content: EventContentRelation,
+}
+
+#[derive(serde::Deserialize)]
+struct EventContentRelation {
+    #[serde(rename = "m.relates_to")]
+    relates_to: Option<ReplacementRelation>,
+}
+
+#[derive(serde::Deserialize)]
+struct ReplacementRelation {
+    rel_type: Option<String>,
+    event_id: Option<String>,
+}
+
+pub(super) fn replaced_event_ids(
+    updates: &matrix_sdk_base::sync::RoomUpdates,
+) -> std::collections::BTreeMap<String, BTreeSet<String>> {
+    let mut replaced = std::collections::BTreeMap::new();
+    for (room_id, update) in &updates.joined {
+        for event in &update.timeline.events {
+            let Ok(parsed) =
+                serde_json::from_str::<TimelineEventRelation>(event.raw().json().get())
+            else {
+                continue;
+            };
+            let Some(relation) = parsed.content.relates_to else {
+                continue;
+            };
+            if relation.rel_type.as_deref() != Some("m.replace") {
+                continue;
+            }
+            let Some(target) = relation.event_id else {
+                continue;
+            };
+            replaced
+                .entry(room_id.to_string())
+                .or_insert_with(BTreeSet::new)
+                .insert(target);
+        }
+    }
+    replaced
 }
 
 async fn load_pinned_events_for_room(
@@ -60,12 +131,93 @@ async fn load_pinned_events(
             continue;
         };
         let pinned = match room.load_or_fetch_event(&parsed_event_id, None).await {
-            Ok(event) => pinned_event_from_raw(event_id.clone(), event.raw().json().get()),
+            Ok(event) => {
+                let edit = match latest_cached_edit(&room, &event).await {
+                    Some(edit) => Some(edit),
+                    None => latest_bundled_edit(&event),
+                };
+                pinned_event_from_raw(
+                    event_id.clone(),
+                    event.raw().json().get(),
+                    edit.as_ref().map(|edit| edit.raw().json().get()),
+                )
+            }
             Err(_) => pinned_event_unavailable(event_id),
         };
         projected.push(pinned);
     }
     projected
+}
+
+/// The edit that applies to a pinned message, from the local event cache.
+///
+/// #2514: the panel kept showing the text a pinned message had before it was
+/// edited. The fetched event carries its original content; the replacement
+/// reaches this device only as a related event, so the row has to fold it in
+/// the same way the thread root read does (#2205). An edit this device never
+/// received is not in the cache and cannot be picked up here.
+async fn latest_cached_edit(
+    room: &matrix_sdk::Room,
+    event: &matrix_sdk::deserialized_responses::TimelineEvent,
+) -> Option<matrix_sdk::deserialized_responses::TimelineEvent> {
+    let client = room.client();
+    let event_cache = client.event_cache()?;
+    let (room_cache, _drop_handles) = event_cache.room(room.room_id()).await.ok()?;
+    let event_id = event.event_id()?;
+    let relations = room_cache
+        .find_event_relations(
+            event_id,
+            Some(vec![
+                matrix_sdk::ruma::events::relation::RelationType::Replacement,
+            ]),
+        )
+        .await
+        .ok()?;
+    latest_usable_pinned_edit(event, &relations).cloned()
+}
+
+/// A replacement bundled by the homeserver in `unsigned.m.relations.m.replace`.
+///
+/// #2514: a fetched pinned event (or one fetched after a limited-sync gap) is
+/// not in the event cache, so its bundled replacement is the same edit the SDK
+/// timeline applies. It goes through the same validity and usable-body checks.
+fn latest_bundled_edit(
+    target: &matrix_sdk::deserialized_responses::TimelineEvent,
+) -> Option<matrix_sdk::deserialized_responses::TimelineEvent> {
+    use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::ruma::events::AnySyncTimelineEvent;
+    use matrix_sdk::ruma::serde::Raw;
+
+    let raw_unsigned: Raw<serde_json::Value> = target.raw().get_field("unsigned").ok()??;
+    let raw_relations: Raw<serde_json::Value> = raw_unsigned.get_field("m.relations").ok()??;
+    let raw_replace: Raw<AnySyncTimelineEvent> = raw_relations.get_field("m.replace").ok()??;
+    let bundled = TimelineEvent::from_plaintext(raw_replace);
+    latest_usable_pinned_edit(target, std::slice::from_ref(&bundled)).cloned()
+}
+
+/// The replacement a pinned row can display, ranked only among usable edits.
+fn latest_usable_pinned_edit<'a>(
+    target: &matrix_sdk::deserialized_responses::TimelineEvent,
+    relations: &'a [matrix_sdk::deserialized_responses::TimelineEvent],
+) -> Option<&'a matrix_sdk::deserialized_responses::TimelineEvent> {
+    crate::timeline::latest_valid_edit_matching(target, relations, |relation| {
+        replacement_body_from_raw(relation.raw().json().get()).is_some()
+    })
+}
+
+/// The text a pinned row can display from a replacement, if it carries one.
+///
+/// The SDK validator accepts a plaintext replacement without `m.new_content`
+/// (or with a non-string body), which would make the row fall back to the
+/// original text. The pinned selector filters on this before ranking.
+fn replacement_body_from_raw(edit_raw_json: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(edit_raw_json)
+        .ok()?
+        .get("content")?
+        .get("m.new_content")?
+        .get("body")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 fn pinned_event_unavailable(event_id: String) -> PinnedEvent {
@@ -81,7 +233,11 @@ fn pinned_event_unavailable(event_id: String) -> PinnedEvent {
     }
 }
 
-fn pinned_event_from_raw(event_id: String, raw_json: &str) -> PinnedEvent {
+fn pinned_event_from_raw(
+    event_id: String,
+    raw_json: &str,
+    edit_raw_json: Option<&str>,
+) -> PinnedEvent {
     let Ok(raw) = serde_json::from_str::<serde_json::Value>(raw_json) else {
         return pinned_event_unavailable(event_id);
     };
@@ -113,10 +269,22 @@ fn pinned_event_from_raw(event_id: String, raw_json: &str) -> PinnedEvent {
         .map(str::to_owned);
     let is_encrypted =
         raw.get("type").and_then(serde_json::Value::as_str) == Some("m.room.encrypted");
-    let body_preview = content
-        .get("body")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
+    let replacement_content = edit_raw_json
+        .and_then(|edit| serde_json::from_str::<serde_json::Value>(edit).ok())
+        .and_then(|edit| edit.get("content")?.get("m.new_content").cloned())
+        .filter(|content| {
+            content
+                .get("body")
+                .and_then(serde_json::Value::as_str)
+                .is_some()
+        });
+    let body_preview = if redacted {
+        None
+    } else {
+        crate::timeline::raw_content_spoiler_preview(
+            replacement_content.as_ref().unwrap_or(content),
+        )
+    };
     PinnedEvent {
         event_id,
         sender,
@@ -306,119 +474,4 @@ impl RoomActor {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::pinned_event_from_raw;
-
-    use koushi_protocol::command::RoomCommand;
-
-    use koushi_protocol::event::CoreEvent;
-
-    use koushi_protocol::failure::CoreFailure;
-
-    use crate::room::actor::make_request_id;
-    use crate::room::actor::{RoomActor, RoomMessage};
-
-    use koushi_state::PinnedEventState;
-
-    use tokio::sync::{broadcast, mpsc};
-
-    #[tokio::test]
-    async fn pin_event_without_session_emits_session_required() {
-        let (action_tx, _action_rx) = mpsc::channel(16);
-        let (event_tx, mut event_rx) = broadcast::channel(16);
-        let handle = RoomActor::spawn(
-            action_tx,
-            event_tx,
-            crate::SlidingSyncDiagnostics::default(),
-        );
-
-        let request_id = make_request_id(8);
-        handle
-            .send(RoomMessage::Command(RoomCommand::PinEvent {
-                request_id,
-                room_id: "!room:example.test".to_owned(),
-                event_id: "$event:example.test".to_owned(),
-            }))
-            .await;
-
-        let event = tokio::time::timeout(std::time::Duration::from_secs(5), event_rx.recv())
-            .await
-            .expect("timeout")
-            .expect("event");
-
-        match event {
-            CoreEvent::OperationFailed {
-                request_id: ev_id,
-                failure,
-            } => {
-                assert_eq!(ev_id, request_id);
-                assert_eq!(failure, CoreFailure::SessionRequired);
-            }
-            other => panic!("expected OperationFailed, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn unpin_event_without_session_emits_session_required() {
-        let (action_tx, _action_rx) = mpsc::channel(16);
-        let (event_tx, mut event_rx) = broadcast::channel(16);
-        let handle = RoomActor::spawn(
-            action_tx,
-            event_tx,
-            crate::SlidingSyncDiagnostics::default(),
-        );
-
-        let request_id = make_request_id(9);
-        handle
-            .send(RoomMessage::Command(RoomCommand::UnpinEvent {
-                request_id,
-                room_id: "!room:example.test".to_owned(),
-                event_id: "$event:example.test".to_owned(),
-            }))
-            .await;
-
-        let event = tokio::time::timeout(std::time::Duration::from_secs(5), event_rx.recv())
-            .await
-            .expect("timeout")
-            .expect("event");
-
-        match event {
-            CoreEvent::OperationFailed {
-                request_id: ev_id,
-                failure,
-            } => {
-                assert_eq!(ev_id, request_id);
-                assert_eq!(failure, CoreFailure::SessionRequired);
-            }
-            other => panic!("expected OperationFailed, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn pinned_raw_projection_preserves_event_order_metadata_and_thread_relation() {
-        let event = pinned_event_from_raw(
-            "$fallback:example.invalid".to_owned(),
-            r#"{
-                "event_id":"$reply:example.invalid",
-                "sender":"@bob:example.invalid",
-                "origin_server_ts":1800000000000,
-                "type":"m.room.message",
-                "content":{
-                    "msgtype":"m.text",
-                    "body":"Pinned reply",
-                    "m.relates_to":{"rel_type":"m.thread","event_id":"$root:example.invalid"}
-                }
-            }"#,
-        );
-
-        assert_eq!(event.event_id, "$reply:example.invalid");
-        assert_eq!(event.sender.as_deref(), Some("@bob:example.invalid"));
-        assert_eq!(event.timestamp_ms, Some(1_800_000_000_000));
-        assert_eq!(event.body_preview.as_deref(), Some("Pinned reply"));
-        assert_eq!(
-            event.thread_root_event_id.as_deref(),
-            Some("$root:example.invalid")
-        );
-        assert_eq!(event.state, PinnedEventState::Ready);
-    }
-}
+mod tests;

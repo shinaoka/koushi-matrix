@@ -20,9 +20,7 @@ use crate::read_state::{
     ReadStateEngine, ReadStateKey, ReadTarget, ReadWaiterId, ReadWaiterTerminal, ReadWakeResult,
     confirmed_boundary_accepts,
 };
-use koushi_protocol::event::{
-    CoreEvent, LiveSignalsEvent, TimelineBottomArrival, TimelineItem, TimelineReadStateSync,
-};
+use koushi_protocol::event::{CoreEvent, LiveSignalsEvent, TimelineItem, TimelineReadStateSync};
 use koushi_protocol::failure::{CoreFailure, ReadStateFailureKind, TimelineFailureKind};
 use koushi_protocol::ids::{RequestId, TimelineKey, TimelineKind};
 
@@ -123,9 +121,9 @@ enum ReadNetworkContext {
 }
 
 #[cfg(test)]
-struct SyntheticReadNetworkRequest {
+pub(super) struct SyntheticReadNetworkRequest {
     operation: ReadOperation,
-    response: oneshot::Sender<Result<(), ()>>,
+    pub(super) response: oneshot::Sender<Result<(), ()>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -274,6 +272,36 @@ pub(super) struct ReadWorkerSupervisor {
 }
 
 impl ReadWorkerSupervisor {
+    pub(super) fn has_cold_room_read_work(&self, key: &TimelineKey) -> bool {
+        let TimelineKind::Room { room_id } = &key.kind else {
+            return false;
+        };
+        if self
+            .local_read_correlations
+            .get(key)
+            .is_some_and(|correlation| correlation.admission_failure.is_some())
+        {
+            return true;
+        }
+        [
+            ReadStateKey::PublicUnthreaded {
+                room_id: room_id.clone(),
+            },
+            ReadStateKey::FullyReadAndPrivateUnthreaded {
+                room_id: room_id.clone(),
+            },
+        ]
+        .iter()
+        .any(|key| {
+            self.state.candidate_count(key) != 0
+                || self.state.active_operation(key).is_some()
+                || self.state.waiter_count(key) != 0
+                || self.queued.contains(key)
+                || self.reconciliation_pending.contains(key)
+                || self.scheduled_retries.contains_key(key)
+        })
+    }
+
     fn new(
         session_generation: u64,
         network: Option<ReadNetworkContext>,
@@ -360,7 +388,7 @@ impl ReadWorkerSupervisor {
     }
 
     #[cfg(test)]
-    fn synthetic(
+    pub(super) fn synthetic(
         requests: mpsc::UnboundedSender<SyntheticReadNetworkRequest>,
         timeout: Duration,
     ) -> Self {
@@ -740,6 +768,19 @@ impl ReadWorkerSupervisor {
             return;
         };
         for read_key in correlation.required_keys.keys() {
+            // Closing a thread pane must not cancel a receipt the room actor
+            // owns for the same Matrix thread key.
+            if matches!(read_key, ReadStateKey::ThreadRead { .. })
+                && self
+                    .state
+                    .desired_target(read_key)
+                    .and_then(ReadTarget::position)
+                    .is_some_and(|position| {
+                        (position.generation >> 64) != u128::from(correlation.actor_generation)
+                    })
+            {
+                continue;
+            }
             if let Some(active) = self.state.retire(read_key) {
                 self.cancel(active);
             }
@@ -1199,6 +1240,8 @@ impl TimelineManagerActor {
                 );
             }
         }
+        let was_reconciling = self.read_workers.reconciliation_pending(&read_key);
+        let candidates_before = self.read_workers.state.candidate_count(&read_key);
         let Some(event_id) = event_id else {
             self.read_workers.finish_reconciliation(&read_key);
             record_read_retry(
@@ -1207,7 +1250,11 @@ impl TimelineManagerActor {
                 self.read_workers.state.candidate_count(&read_key),
                 self.read_workers.state.waiter_count(&read_key),
             );
-            self.read_workers.invalidate_retry(&read_key);
+            // #1713: an unchanged checkpoint settles nothing; only the end of a
+            // restored reconciliation may cut the pending backoff short.
+            if was_reconciling {
+                self.read_workers.invalidate_retry(&read_key);
+            }
             self.wake_read_operation(&read_key).await;
             self.project_local_read_correlation(timeline_key).await;
             return;
@@ -1221,12 +1268,17 @@ impl TimelineManagerActor {
             &read_key,
             confirmed,
         );
-        if let Some(superseded) = confirmation.superseded_operation() {
+        let superseded_operation = confirmation.superseded_operation();
+        let mut made_progress = was_reconciling
+            || superseded_operation.is_some()
+            || !confirmation.settlements().is_empty();
+        if let Some(superseded) = superseded_operation {
             self.read_workers.cancel(superseded);
         }
         self.settle_read_waiters(confirmation.settlements().to_vec())
             .await;
         let remaining = self.read_workers.state.candidate_count(&read_key);
+        made_progress |= remaining != candidates_before;
         if remaining == 0 {
             self.read_workers.finish_reconciliation(&read_key);
             self.read_workers.reset_retry(&read_key);
@@ -1257,7 +1309,10 @@ impl TimelineManagerActor {
                 remaining,
                 self.read_workers.state.waiter_count(&read_key),
             );
-            self.read_workers.invalidate_retry(&read_key);
+            // #1713: repeated unchanged checkpoints keep the backoff gating.
+            if made_progress {
+                self.read_workers.invalidate_retry(&read_key);
+            }
             self.wake_read_operation(&read_key).await;
         }
         self.read_workers.publish_persistence();
@@ -1314,6 +1369,16 @@ impl TimelineManagerActor {
                                 return;
                             }
                         }
+                        ReadStateKey::ThreadRead { room_id, .. }
+                            if self.read_workers.state.waiter_count(operation.key()) == 0
+                                && self
+                                    .read_timeline_key_for_operation(&operation)
+                                    .is_none_or(|key| !self.timelines.contains_key(&key)) =>
+                        {
+                            // A room observation (or restored background write) has
+                            // no thread actor to acknowledge. The server accepted it.
+                            Box::pin(self.refresh_room_after_thread_read(room_id)).await;
+                        }
                         ReadStateKey::ThreadRead { .. }
                         | ReadStateKey::FullyReadAndPrivateUnthreaded { .. } => {
                             if self.spawn_read_actor_apply(operation.clone()) {
@@ -1362,20 +1427,21 @@ impl TimelineManagerActor {
         let Some(control_tx) = handle.control_tx.clone() else {
             return false;
         };
+        let cleanup = handle.cleanup_ingress().cloned();
         let event_id = operation.target().event_id().to_owned();
         self.read_workers.spawn_actor_apply(operation, async move {
             let (acknowledged, acknowledgement) = oneshot::channel();
-            if control_tx
-                .send(TimelineActorControl::ApplyReadSuccess {
-                    kind: apply_kind,
-                    event_id,
-                    acknowledged,
-                })
-                .await
-                .is_err()
-            {
+            let Ok(permit) = control_tx.reserve().await else {
                 return false;
+            };
+            if let Some(cleanup) = &cleanup {
+                cleanup.note_actor_activity();
             }
+            permit.send(TimelineActorControl::ApplyReadSuccess {
+                kind: apply_kind,
+                event_id,
+                acknowledged,
+            });
             acknowledgement.await.unwrap_or(false)
         });
         true
@@ -1427,6 +1493,25 @@ impl TimelineManagerActor {
             .state
             .complete(&read_key, operation.fence(), outcome);
         let disposition = completion.disposition();
+        if disposition == ReadCompletionDisposition::Succeeded
+            && let ReadStateKey::FullyReadAndPrivateUnthreaded { room_id } = &read_key
+        {
+            self.record_room_read_acknowledgement(
+                room_id.clone(),
+                operation.target().event_id().to_owned(),
+            );
+        }
+        if disposition == ReadCompletionDisposition::Succeeded
+            && let ReadStateKey::ThreadRead {
+                room_id,
+                root_event_id,
+            } = &read_key
+        {
+            self.thread_root_projection_service
+                .lock()
+                .expect("thread-root projection lock")
+                .acknowledge_thread_reply(room_id, root_event_id, operation.target().event_id());
+        }
         let mut room_list_boundary = None;
         if disposition == ReadCompletionDisposition::Succeeded
             && let Some(timeline_key) = self.read_timeline_key_for_operation(&operation)
@@ -1856,13 +1941,14 @@ impl TimelineManagerActor {
         {
             return;
         }
-        let previous_server_confirmed_read_event_id = self
+        let mut previous_server_confirmed_read_event_id = self
             .read_workers
             .local_read_correlations
             .get(&key)
             .filter(|correlation| correlation.actor_generation == actor_generation)
             .and_then(|correlation| correlation.server_confirmed_read_event_id.clone());
         let mut required_keys = std::collections::BTreeMap::new();
+        let mut thread_receipt_covered = false;
         match &key.kind {
             TimelineKind::Room { room_id } => {
                 if self.read_workers.send_read_receipts {
@@ -1884,13 +1970,21 @@ impl TimelineManagerActor {
                 room_id,
                 root_event_id,
             } if self.read_workers.send_read_receipts => {
-                required_keys.insert(
-                    ReadStateKey::ThreadRead {
-                        room_id: room_id.clone(),
-                        root_event_id: root_event_id.clone(),
-                    },
-                    target.clone(),
-                );
+                let read_key = ReadStateKey::ThreadRead {
+                    room_id: room_id.clone(),
+                    root_event_id: root_event_id.clone(),
+                };
+                if let Some((known, acknowledged)) =
+                    self.covered_thread_receipt(&key, &read_key, target.event_id())
+                {
+                    if acknowledged {
+                        previous_server_confirmed_read_event_id = Some(known.event_id().to_owned());
+                    }
+                    required_keys.insert(read_key, known);
+                    thread_receipt_covered = true;
+                } else {
+                    required_keys.insert(read_key, target.clone());
+                }
             }
             TimelineKind::Thread { .. } => {}
             TimelineKind::Focused { .. } => return,
@@ -1903,6 +1997,9 @@ impl TimelineManagerActor {
             .map(|(read_key, read_target)| (read_key.clone(), read_target.clone()))
             .collect::<Vec<_>>();
         for (read_key, read_target) in &required {
+            if thread_receipt_covered {
+                continue;
+            }
             let admission = self.read_workers.state.admit_background(
                 session_generation,
                 read_key.clone(),
@@ -1941,6 +2038,17 @@ impl TimelineManagerActor {
     ) {
         if self.read_workers.state.session_generation() != session_generation {
             return;
+        }
+        if self.read_workers.send_read_receipts != send_read_receipts {
+            // A room can observe a visible reply before its first main read
+            // correlation exists (for example while reading history).
+            for actor in self.timelines.values() {
+                let _ = actor
+                    .send_control(TimelineActorControl::ReadStatePolicyChanged {
+                        send_read_receipts,
+                    })
+                    .await;
+            }
         }
         self.read_workers.send_read_receipts = send_read_receipts;
         if !send_read_receipts {
@@ -1999,6 +2107,9 @@ impl TimelineManagerActor {
                     .get(key)
                     .map(|correlation| correlation.local_target.clone());
                 if let Some(target) = target {
+                    let covered = self.covered_thread_receipt(key, &toggle_key, target.event_id());
+                    let already_covered = covered.is_some();
+                    let (target, acknowledged) = covered.unwrap_or((target, false));
                     let mut should_admit = false;
                     if let Some(correlation) =
                         self.read_workers.local_read_correlations.get_mut(key)
@@ -2008,8 +2119,12 @@ impl TimelineManagerActor {
                             .insert(toggle_key.clone(), target.clone())
                             .is_none();
                         correlation.admission_failure = None;
+                        if acknowledged {
+                            correlation.server_confirmed_read_event_id =
+                                Some(target.event_id().to_owned());
+                        }
                     }
-                    if should_admit {
+                    if should_admit && !already_covered {
                         let admission = self.read_workers.state.admit_background(
                             session_generation,
                             toggle_key.clone(),
@@ -2033,13 +2148,6 @@ impl TimelineManagerActor {
                 correlation.admission_failure = None;
             }
             self.read_workers.publish_persistence();
-            if let Some(handle) = self.timelines.get(key) {
-                let _ = handle
-                    .send_control(TimelineActorControl::ReadStatePolicyChanged {
-                        send_read_receipts,
-                    })
-                    .await;
-            }
             self.project_local_read_correlation(key).await;
             if let Some(correlation) = self.read_workers.local_read_correlations.get(key) {
                 let required = correlation
@@ -2059,44 +2167,39 @@ impl TimelineManagerActor {
 /// The newest canonical item a settled viewport can claim the user
 /// read, together with its navigation index.
 ///
-/// A Room timeline hides thread replies behind their root row and reports the
-/// root row's *activity* event id as the visible identity, so the newest
-/// eligible canonical item beside the bottom row is usually a reply the room
-/// never renders. Advancing the unthreaded viewed boundary onto it marks replies
-/// read that the user never saw — and consumes the room's own unread badge with
-/// them. Only an event that is itself a displayed row may be read.
+/// A room receipt acknowledges visible main content: the latest displayed main
+/// conversation event must itself be in the reported viewport. Thread replies
+/// after it may extend below the viewport, so they cannot stall main read
+/// progress. A thread pane acknowledges its own latest visible event.
 fn viewed_boundary_target<'a>(
     kind: &TimelineKind,
     navigation_items: &'a [TimelineItem],
     display_items: &'a [TimelineItem],
     last_visible_event_id: &str,
-    _bottom_arrival: TimelineBottomArrival,
+    first_visible_event_id: Option<&str>,
 ) -> Option<(usize, &'a TimelineItem)> {
-    // The caller has already proved that the latest event is visible at a
-    // settled, gap-free bottom. How the viewport arrived there cannot make a
-    // visible thread reply unread.
     if matches!(kind, TimelineKind::Room { .. }) {
-        // A reordered root can expose a reply's activity identity. It proves
-        // the viewport reached this row, not that the hidden reply was read.
-        let last_row = display_items
+        let main = display_items
             .iter()
-            .rev()
-            .find(|item| is_attention_eligible_event(item))?;
-        let activity_id = last_row
-            .display_metadata
-            .as_ref()
-            .and_then(|metadata| metadata.activity_event_id.as_deref());
-        if timeline_item_event_id(last_row) != Some(last_visible_event_id)
-            && activity_id != Some(last_visible_event_id)
-        {
+            .rposition(|row| row.thread_root.is_none() && is_attention_eligible_event(row))?;
+        let row_index = |id: &str| {
+            display_items
+                .iter()
+                .position(|row| timeline_item_event_id(row) == Some(id))
+        };
+        let last = row_index(last_visible_event_id)?;
+        let first = match first_visible_event_id {
+            Some(id) => row_index(id)?,
+            None => last,
+        };
+        if !(first..=last).contains(&main) {
             return None;
         }
-        return navigation_items.iter().enumerate().rev().find(|(_, item)| {
-            is_attention_eligible_event(item)
+        let id = timeline_item_event_id(&display_items[main])?;
+        return navigation_items.iter().enumerate().rfind(|(_, item)| {
+            timeline_item_event_id(item) == Some(id)
                 && item.thread_root.is_none()
-                && display_items.iter().any(|displayed| {
-                    timeline_item_event_id(displayed) == timeline_item_event_id(item)
-                })
+                && is_attention_eligible_event(item)
         });
     }
     let (target_index, target_item) = navigation_items
@@ -2112,11 +2215,17 @@ fn viewed_boundary_target<'a>(
 
 impl TimelineActor {
     pub(super) fn observe_local_viewed_boundary(&mut self) -> Option<ReadTarget> {
-        if !matches!(
-            self.key.kind,
-            TimelineKind::Room { .. } | TimelineKind::Thread { .. }
-        ) || !self.viewport_observation.at_bottom
-        {
+        // A room's latest main event can sit above a viewport-filling tail of
+        // thread replies, so a room needs only a window that reaches the live
+        // end; a thread pane reads its own last event at the bottom.
+        let settled = match &self.key.kind {
+            TimelineKind::Room { .. } => self
+                .display_projection
+                .window_reaches_live_end(self.navigation_items.len()),
+            TimelineKind::Thread { .. } => self.viewport_observation.at_bottom,
+            _ => false,
+        };
+        if !settled {
             return None;
         }
         let last_visible_event_id = self.viewport_observation.last_visible_event_id.as_deref()?;
@@ -2125,7 +2234,7 @@ impl TimelineActor {
             &self.navigation_items,
             self.display_projection.display_items(),
             last_visible_event_id,
-            self.viewport_observation.bottom_arrival,
+            self.viewport_observation.first_visible_event_id.as_deref(),
         )?;
         let koushi_protocol::event::TimelineItemId::Event { event_id } = &target_item.id else {
             return None;
@@ -2144,14 +2253,15 @@ impl TimelineActor {
         let event_id = event_id.clone();
         if self.local_viewed_boundary.as_ref().is_some_and(|boundary| {
             boundary.event_id == event_id
-                || (boundary.position.generation == position.generation
-                    && boundary.position.rank >= position.rank)
+                || boundary.position.is_some_and(|previous| {
+                    previous.generation == position.generation && previous.rank >= position.rank
+                })
         }) {
             return None;
         }
         self.local_viewed_boundary = Some(crate::timeline::actor::LocalViewedBoundary {
             event_id: event_id.clone(),
-            position,
+            position: Some(position),
         });
         self.read_state_sync =
             if matches!(self.key.kind, TimelineKind::Thread { .. }) && !self.send_read_receipts {
@@ -2173,12 +2283,15 @@ impl TimelineActor {
             && let Some(position) = self.position_tx.borrow().evidence(&event_id)
             && self.local_viewed_boundary.as_ref().is_none_or(|boundary| {
                 boundary.event_id != event_id
-                    && (boundary.position.generation != position.generation
-                        || boundary.position.rank < position.rank)
+                    && boundary.position.is_none_or(|previous| {
+                        previous.generation != position.generation || previous.rank < position.rank
+                    })
             })
         {
-            self.local_viewed_boundary =
-                Some(crate::timeline::actor::LocalViewedBoundary { event_id, position });
+            self.local_viewed_boundary = Some(crate::timeline::actor::LocalViewedBoundary {
+                event_id,
+                position: Some(position),
+            });
         }
         if let Some(event_id) = server_confirmed_read_event_id {
             self.confirm_read_boundary(BoundaryWriter::Observed, &event_id);
@@ -2290,35 +2403,31 @@ impl TimelineActor {
         let Some(own_user_id) = self.own_user_id.as_deref() else {
             return;
         };
-        let Some(event_id) = self
+        if let Some(event_id) = self
             .timeline
             .latest_user_read_receipt_timeline_event_id(own_user_id)
             .await
             .map(|event_id| event_id.to_string())
-        else {
-            return;
-        };
-        if let Some(action) =
-            self.thread_attention
-                .acknowledge(&self.key, &self.navigation_items, event_id.clone())
+            && let Some(action) =
+                self.thread_attention
+                    .acknowledge(&self.key, &self.navigation_items, event_id)
         {
             let _ = self.emit_action_reliable(action).await;
         }
-        self.publish_authoritative_read_observation(
-            read_state_key_for_command(&self.key, ReadCommandKind::Receipt),
-            Some(event_id),
-        )
-        .await;
+        // Only a server-persisted public (`m.read`) receipt confirms
+        // `PublicUnthreaded` / `ThreadRead`. Private (`m.read.private`, sent by
+        // `SetFullyRead`) and local-only implicit receipts must never cancel or
+        // falsely converge an explicit public read-receipt send.
+        if let Some(public_event_id) = self.authoritative_public_receipt_event_id().await {
+            self.publish_authoritative_read_observation(
+                read_state_key_for_command(&self.key, ReadCommandKind::Receipt),
+                Some(public_event_id),
+            )
+            .await;
+        }
     }
     pub(super) async fn publish_authoritative_read_state(&self) {
-        let receipt_event_id = if let Some(own_user_id) = self.own_user_id.as_deref() {
-            self.timeline
-                .latest_user_read_receipt_timeline_event_id(own_user_id)
-                .await
-                .map(|event_id| event_id.to_string())
-        } else {
-            None
-        };
+        let receipt_event_id = self.authoritative_public_receipt_event_id().await;
         self.publish_authoritative_read_observation(
             read_state_key_for_command(&self.key, ReadCommandKind::Receipt),
             receipt_event_id,
@@ -2336,6 +2445,40 @@ impl TimelineActor {
             fully_read_event_id,
         )
         .await;
+    }
+    async fn authoritative_public_receipt_event_id(&self) -> Option<String> {
+        use matrix_sdk::ruma::events::receipt::ReceiptType;
+
+        let own_user_id = self.own_user_id.as_deref()?;
+        let room_id = matrix_sdk::ruma::RoomId::parse(self.key.room_id()).ok()?;
+        let room = self.session.client().get_room(&room_id)?;
+        match &self.key.kind {
+            TimelineKind::Room { .. } | TimelineKind::Focused { .. } => {
+                let unthreaded = room
+                    .load_user_receipt(ReceiptType::Read, &ReceiptThread::Unthreaded, own_user_id)
+                    .await
+                    .ok()
+                    .flatten();
+                let main = room
+                    .load_user_receipt(ReceiptType::Read, &ReceiptThread::Main, own_user_id)
+                    .await
+                    .ok()
+                    .flatten();
+                newest_public_receipt_event_id(&self.position_tx.borrow(), unthreaded, main)
+            }
+            TimelineKind::Thread { root_event_id, .. } => {
+                let root_event_id = matrix_sdk::ruma::EventId::parse(root_event_id).ok()?;
+                room.load_user_receipt(
+                    ReceiptType::Read,
+                    &ReceiptThread::Thread(root_event_id),
+                    own_user_id,
+                )
+                .await
+                .ok()
+                .flatten()
+                .map(|(event_id, _)| event_id.to_string())
+            }
+        }
     }
     async fn publish_authoritative_read_observation(
         &self,
@@ -2369,6 +2512,47 @@ impl TimelineActor {
     }
 }
 
+fn newest_public_receipt_event_id(
+    position_index: &TimelinePositionIndex,
+    unthreaded: Option<(
+        matrix_sdk::ruma::OwnedEventId,
+        matrix_sdk::ruma::events::receipt::Receipt,
+    )>,
+    main: Option<(
+        matrix_sdk::ruma::OwnedEventId,
+        matrix_sdk::ruma::events::receipt::Receipt,
+    )>,
+) -> Option<String> {
+    match (unthreaded, main) {
+        (None, None) => None,
+        (Some((event_id, _)), None) | (None, Some((event_id, _))) => Some(event_id.to_string()),
+        (Some((unthreaded_id, unthreaded_receipt)), Some((main_id, main_receipt))) => {
+            let unthreaded_str = unthreaded_id.as_str();
+            let main_str = main_id.as_str();
+            let chosen = match (
+                position_index.evidence(unthreaded_str),
+                position_index.evidence(main_str),
+            ) {
+                (Some(left), Some(right)) if left.generation == right.generation => {
+                    if right.rank > left.rank {
+                        main_str
+                    } else {
+                        unthreaded_str
+                    }
+                }
+                _ => {
+                    if main_receipt.ts > unthreaded_receipt.ts {
+                        main_str
+                    } else {
+                        unthreaded_str
+                    }
+                }
+            };
+            Some(chosen.to_owned())
+        }
+    }
+}
+
 pub(super) async fn run_typing_notifications(
     actor_tx: mpsc::Sender<TimelineActorMessage>,
     _guard: matrix_sdk::event_handler::EventHandlerDropGuard,
@@ -2399,3 +2583,7 @@ pub(super) async fn run_typing_notifications(
 mod issue_1110_tests;
 #[cfg(test)]
 mod tests;
+
+mod room_reply;
+#[cfg(test)]
+mod room_reply_tests;

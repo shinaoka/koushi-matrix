@@ -75,6 +75,7 @@ fn item(scheduled_id: &str, room_id: &str, send_at_ms: u64) -> ScheduledSendItem
         room_id: room_id.to_owned(),
         thread_root_event_id: None,
         body: format!("body {scheduled_id}"),
+        document: None,
         send_at_ms,
         handle: ScheduledSendHandle::Local,
         is_dispatching: false,
@@ -248,6 +249,7 @@ fn open_list_reflects_create_reschedule_cancel_and_dispatch_without_reopen() {
         AppAction::ScheduledSendRescheduled {
             scheduled_id: "sched-1".to_owned(),
             body: "rescheduled".to_owned(),
+            document: None,
             send_at_ms: 100,
             handle: ScheduledSendHandle::Server {
                 delay_id: "delay-1".to_owned(),
@@ -265,6 +267,7 @@ fn open_list_reflects_create_reschedule_cancel_and_dispatch_without_reopen() {
         &mut state,
         AppAction::ScheduledSendCancelled {
             scheduled_id: "sched-1".to_owned(),
+            delay_id: Some("delay-1".to_owned()),
         },
     );
     assert_eq!(listed_ids(&state), Vec::<String>::new());

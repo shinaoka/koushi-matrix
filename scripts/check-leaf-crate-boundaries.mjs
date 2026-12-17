@@ -12,6 +12,7 @@ export const testkitTargets = [
   "command_redaction.rs",
   "composer_draft_lifecycle.rs",
   "composer_draft_wire.rs",
+  "device_display_name.rs",
   "dm_space_ids.rs",
   "event_cache_lifecycle.rs",
   "event_redaction.rs",
@@ -59,13 +60,17 @@ export const testkitTargets = [
 
 export const coreLocalIntegrationTargets = [
   "emoji_picker_size.rs",
+  "gif_picker.rs",
   "link_preview.rs",
   "local_upload.rs",
   "media_save.rs",
   "native_artifact_boundary.rs",
+  "quick_reactions.rs",
   // Exercise the production runtime without the testkit's test-hooks feature.
   "runtime_stack.rs",
-  "sliding_sync_diagnostics.rs"
+  "sliding_sync_diagnostics.rs",
+  "staged_reclamation.rs",
+  "webview_memory_cache.rs"
 ].map((file) => `core/${file}`).concat(["core/main.rs"]);
 
 function read(root, relativePath) {

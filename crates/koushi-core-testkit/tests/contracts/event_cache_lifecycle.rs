@@ -52,7 +52,7 @@ enum PersistedCacheEvent {
 /// The event-cache store schema this reader queries. It follows the vendor's
 /// `event_cache_store` migrations, latest of which adds columns this contract
 /// does not read.
-const EVENT_CACHE_SCHEMA_VERSION: u8 = 20;
+const EVENT_CACHE_SCHEMA_VERSION: u8 = 21;
 
 // Read the persisted store directly instead of opening the SDK's store: the
 // opener checkpoints and migrates, and the contract must observe what shutdown
@@ -411,7 +411,9 @@ fn restored_row() -> TimelineItem {
         thread_root: None,
         thread_summary: None,
         media: None,
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,

@@ -1,4 +1,4 @@
-use crate::{ComposerDraftRevision, SubmissionId};
+use crate::{ComposerDocument, ComposerDraftRevision, SubmissionId};
 use crate::{
     effect::{AppEffect, UiEvent},
     state::{
@@ -422,6 +422,7 @@ pub(crate) fn handle_scheduled_send_rescheduled(
     state: &mut AppState,
     scheduled_id: String,
     body: String,
+    document: Option<ComposerDocument>,
     send_at_ms: u64,
     handle: crate::state::ScheduledSendHandle,
 ) -> Vec<AppEffect> {
@@ -429,9 +430,10 @@ pub(crate) fn handle_scheduled_send_rescheduled(
         return Vec::new();
     }
 
-    let Some(item) = state
-        .scheduled_sends
-        .reschedule(&scheduled_id, body, send_at_ms, handle)
+    let Some(item) =
+        state
+            .scheduled_sends
+            .reschedule(&scheduled_id, body, document, send_at_ms, handle)
     else {
         return Vec::new();
     };
@@ -443,7 +445,25 @@ pub(crate) fn handle_scheduled_send_rescheduled(
     Vec::new()
 }
 
-pub(crate) fn handle_scheduled_send_cancelled_or_dispatched(
+pub(crate) fn handle_scheduled_send_cancelled(
+    state: &mut AppState,
+    scheduled_id: String,
+    delay_id: Option<String>,
+) -> Vec<AppEffect> {
+    if !is_session_ready(state) {
+        return Vec::new();
+    }
+
+    let Some(item) = state
+        .scheduled_sends
+        .remove_cancelled(&scheduled_id, delay_id.as_deref())
+    else {
+        return Vec::new();
+    };
+    scheduled_send_room_changed(state, item.room_id)
+}
+
+pub(crate) fn handle_scheduled_send_dispatched(
     state: &mut AppState,
     scheduled_id: String,
 ) -> Vec<AppEffect> {
@@ -454,12 +474,7 @@ pub(crate) fn handle_scheduled_send_cancelled_or_dispatched(
     let Some(item) = state.scheduled_sends.remove(&scheduled_id) else {
         return Vec::new();
     };
-    let room_id = item.room_id;
-    if state.timeline.room_id.as_deref() == Some(room_id.as_str()) {
-        refresh_timeline_scheduled_sends(state);
-        return vec![AppEffect::EmitUiEvent(UiEvent::TimelineChanged { room_id })];
-    }
-    Vec::new()
+    scheduled_send_room_changed(state, item.room_id)
 }
 
 pub(crate) fn handle_scheduled_send_server_check_started(
@@ -513,6 +528,28 @@ pub(crate) fn handle_scheduled_send_server_delivered(
     let Some(item) = state
         .scheduled_sends
         .remove_delivered_server(&scheduled_id, &delay_id)
+    else {
+        return Vec::new();
+    };
+    scheduled_send_room_changed(state, item.room_id)
+}
+
+/// A delayed event cancelled from another device (#1975) retires its item
+/// without a delivery: the item is removed exactly as a delivered one is, but
+/// through its own action so the outcome stays "cancelled", not "delivered".
+pub(crate) fn handle_scheduled_send_server_cancelled_elsewhere(
+    state: &mut AppState,
+    scheduled_id: String,
+    delay_id: String,
+) -> Vec<AppEffect> {
+    if !is_session_ready(state) {
+        abandon_server_check(state, &scheduled_id, &delay_id);
+        return Vec::new();
+    }
+
+    let Some(item) = state
+        .scheduled_sends
+        .remove_cancelled_elsewhere_server(&scheduled_id, &delay_id)
     else {
         return Vec::new();
     };

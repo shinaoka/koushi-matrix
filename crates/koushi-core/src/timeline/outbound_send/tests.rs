@@ -63,8 +63,9 @@ use super::{
     apply_send_completion_observation_and_handoff,
     apply_send_completion_observation_loss_and_handoff, await_submission_admission,
     classify_send_queue_error, make_offline_reply_content, make_offline_thread_content,
-    media_upload_progress_identity, pending_send_item, reply_source_from_raw,
-    resolved_send_failures, run_global_send_completion_observer, send_retry_delay,
+    make_offline_thread_sticker_content, media_upload_progress_identity, pending_send_item,
+    reply_source_from_raw, resolved_send_failures, run_global_send_completion_observer,
+    send_retry_delay,
 };
 
 #[test]
@@ -87,6 +88,55 @@ fn offline_reply_keeps_its_relation_without_fetching_the_original_event() {
         if relation.event_id.as_str() == "$root:test"
             && !relation.is_falling_back
             && relation.in_reply_to.as_ref().is_some_and(|reply| reply.event_id.as_str() == "$reply-to:test"))
+    );
+}
+
+#[test]
+fn offline_thread_sticker_attaches_thread_relation_and_room_sticker_stays_plain() {
+    use matrix_sdk::ruma::events::room::message::Relation;
+
+    let mut room_sticker = koushi_sdk::build_sticker_event_content(
+        "Wave".to_owned(),
+        "mxc://example.invalid/wave",
+        None,
+    )
+    .expect("valid sticker");
+    make_offline_thread_sticker_content(&mut room_sticker, &room_key())
+        .expect("room sticker should succeed");
+    assert!(
+        room_sticker.relates_to.is_none(),
+        "room sticker must stay unthreaded"
+    );
+
+    let mut thread_sticker = koushi_sdk::build_sticker_event_content(
+        "Wave".to_owned(),
+        "mxc://example.invalid/wave",
+        None,
+    )
+    .expect("valid sticker");
+    make_offline_thread_sticker_content(&mut thread_sticker, &thread_key())
+        .expect("thread sticker should succeed");
+    assert!(
+        matches!(
+            thread_sticker.relates_to,
+            Some(Relation::Thread(ref relation))
+                if relation.event_id.as_str() == "$root:test"
+                    && relation.is_falling_back
+                    && relation.in_reply_to.as_ref().is_some_and(|reply| reply.event_id.as_str() == "$root:test")
+        ),
+        "thread sticker must carry m.thread relation to thread root"
+    );
+
+    let bad_thread_key = TimelineKey {
+        account_key: room_key().account_key,
+        kind: TimelineKind::Thread {
+            room_id: "!r:test".to_owned(),
+            root_event_id: "not-an-event-id".to_owned(),
+        },
+    };
+    assert_eq!(
+        make_offline_thread_sticker_content(&mut room_sticker, &bad_thread_key),
+        Err(TimelineFailureKind::Sdk)
     );
 }
 
@@ -701,7 +751,6 @@ async fn full_actor_mailbox_defers_pending_refresh_without_blocking_manager() {
     let key = room_key();
     let (tx, mut rx) = mpsc::channel(1);
     tx.try_send(TimelineActorMessage::DisplayPolicyChanged {
-        thread_root_order: koushi_state::TimelineThreadRootOrder::RootEvent,
         hide_redacted: false,
         show_room_and_member_changes: true,
     })
@@ -899,9 +948,15 @@ async fn duplicate_submission_routes_one_manager_enqueue_worker() {
         msg_tx,
         msg_rx,
         control_rx: None,
+        deferred_ingress: Default::default(),
+        installed_room_selection_claims: Default::default(),
         navigation_projection_rx: None,
         last_navigation_projection_generation: 0,
         applied_room_projection: None,
+        gap_repair_hold: None,
+        held_gap_repair_demand: None,
+        anchored_page_hold: Default::default(),
+        cold_rooms: Default::default(),
         terminal_ingress,
         terminal_rx,
         search_index_tx: None,
@@ -910,16 +965,17 @@ async fn duplicate_submission_routes_one_manager_enqueue_worker() {
         data_dir: None,
         link_preview_policy: LinkPreviewContext::default(),
         composer_formatting_options: ComposerFormattingOptions::default(),
+        image_packs: Arc::new(koushi_state::ImagePacksState::default()),
         account_work: AccountWorkScheduler::default(),
         thread_root_projection_service: Arc::new(
             Mutex::new(ThreadRootProjectionService::default()),
         ),
         thread_root_projection_fetches: ThreadRootProjectionFetchRegistry::default(),
-        thread_root_order: koushi_state::TimelineThreadRootOrder::LatestReply,
         hide_redacted: false,
         show_room_and_member_changes: true,
         timeline_actor_generations: Arc::new(TimelineActorGenerationGate::default()),
         live_tail_refreshes: LiveTailRefreshCoordinator::new(),
+        sync_deliveries: Default::default(),
         focused_builds: Default::default(),
         test_session_available: true,
     };
@@ -1383,9 +1439,15 @@ async fn shutdown_cleans_captured_room_keys_before_acknowledging() {
         msg_tx: msg_tx.clone(),
         msg_rx,
         control_rx: None,
+        deferred_ingress: Default::default(),
+        installed_room_selection_claims: Default::default(),
         navigation_projection_rx: None,
         last_navigation_projection_generation: 0,
         applied_room_projection: None,
+        gap_repair_hold: None,
+        held_gap_repair_demand: None,
+        anchored_page_hold: Default::default(),
+        cold_rooms: Default::default(),
         terminal_ingress,
         terminal_rx,
         search_index_tx: None,
@@ -1394,16 +1456,17 @@ async fn shutdown_cleans_captured_room_keys_before_acknowledging() {
         data_dir: None,
         link_preview_policy: LinkPreviewContext::default(),
         composer_formatting_options: ComposerFormattingOptions::default(),
+        image_packs: Arc::new(koushi_state::ImagePacksState::default()),
         account_work: AccountWorkScheduler::default(),
         thread_root_projection_service: Arc::new(
             Mutex::new(ThreadRootProjectionService::default()),
         ),
         thread_root_projection_fetches: ThreadRootProjectionFetchRegistry::default(),
-        thread_root_order: koushi_state::TimelineThreadRootOrder::LatestReply,
         hide_redacted: false,
         show_room_and_member_changes: true,
         timeline_actor_generations: generations.clone(),
         live_tail_refreshes: LiveTailRefreshCoordinator::new(),
+        sync_deliveries: Default::default(),
         focused_builds: Default::default(),
         test_session_available: true,
     };
@@ -1482,9 +1545,15 @@ async fn manager_enqueue_worker_waits_for_reducer_acceptance_delivery() {
         msg_tx,
         msg_rx,
         control_rx: None,
+        deferred_ingress: Default::default(),
+        installed_room_selection_claims: Default::default(),
         navigation_projection_rx: None,
         last_navigation_projection_generation: 0,
         applied_room_projection: None,
+        gap_repair_hold: None,
+        held_gap_repair_demand: None,
+        anchored_page_hold: Default::default(),
+        cold_rooms: Default::default(),
         terminal_ingress,
         terminal_rx,
         search_index_tx: None,
@@ -1493,16 +1562,17 @@ async fn manager_enqueue_worker_waits_for_reducer_acceptance_delivery() {
         data_dir: None,
         link_preview_policy: LinkPreviewContext::default(),
         composer_formatting_options: ComposerFormattingOptions::default(),
+        image_packs: Arc::new(koushi_state::ImagePacksState::default()),
         account_work: AccountWorkScheduler::default(),
         thread_root_projection_service: Arc::new(
             Mutex::new(ThreadRootProjectionService::default()),
         ),
         thread_root_projection_fetches: ThreadRootProjectionFetchRegistry::default(),
-        thread_root_order: koushi_state::TimelineThreadRootOrder::LatestReply,
         hide_redacted: false,
         show_room_and_member_changes: true,
         timeline_actor_generations: Arc::new(TimelineActorGenerationGate::default()),
         live_tail_refreshes: LiveTailRefreshCoordinator::new(),
+        sync_deliveries: Default::default(),
         focused_builds: Default::default(),
         test_session_available: true,
     };

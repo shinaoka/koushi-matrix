@@ -27,6 +27,17 @@ pub use contact_security::{
 };
 
 mod e2ee;
+mod image_packs;
+
+pub use image_packs::{
+    LEGACY_ROOM_EMOTES_STATE_TYPE, MAX_IMAGE_PACK_UPLOAD_BYTES, ROOM_IMAGE_PACK_STATE_TYPE,
+    USER_EMOTES_ACCOUNT_DATA_TYPE, add_image_to_pack, build_sticker_event_content,
+    create_image_pack, delete_image_pack, get_cached_room_image_packs, get_image_pack,
+    get_room_image_pack_for_key, get_room_image_packs, get_user_emotes_pack, import_image_pack,
+    parse_image_pack_json, parse_image_pack_value, remove_image_from_pack,
+    serialize_image_pack_json, set_room_image_pack, set_shortcode_in_pack, set_user_emotes_pack,
+    upload_image_pack_media, write_image_pack,
+};
 
 mod login_store;
 mod own_sessions;
@@ -43,6 +54,7 @@ mod room_operations;
 
 mod retention;
 mod room_projection;
+mod saved_messages;
 
 mod space_children;
 
@@ -55,13 +67,14 @@ mod timeline;
 mod sliding_sync_discovery;
 
 pub use auth::{
-    Homeserver, LOCAL_USER_ALIASES_ACCOUNT_DATA_TYPE, LoginDiscovery, LoginDiscoveryError,
-    MatrixLoginDiscovery, MatrixLoginFlow, MatrixLoginFlowKind, OidcAuthorization,
-    PasswordLoginError, PendingOidcLogin, discover_login_flows, finish_oidc_login,
-    login_with_password, login_with_password_blocking, login_with_password_with_new_device,
-    login_with_password_with_store, login_with_password_with_store_and_device, logout_blocking,
-    map_login_flows_to_desktop, parse_login_discovery, parse_login_discovery_http_response,
-    parse_matrix_login_flows, parse_well_known_client,
+    AccountManagementDestination, Homeserver, LOCAL_USER_ALIASES_ACCOUNT_DATA_TYPE, LoginDiscovery,
+    LoginDiscoveryError, MatrixLoginDiscovery, MatrixLoginFlow, MatrixLoginFlowKind,
+    OidcAuthorization, PasswordLoginError, PendingOidcLogin, discover_login_flows,
+    finish_oidc_login, login_with_password, login_with_password_blocking,
+    login_with_password_with_new_device, login_with_password_with_store,
+    login_with_password_with_store_and_device, logout_blocking, map_login_flows_to_desktop,
+    parse_login_discovery, parse_login_discovery_http_response, parse_matrix_login_flows,
+    parse_well_known_client, resolve_active_session_account_management_destination,
     resolve_active_session_account_management_url, resolve_homeserver, start_oidc_login,
     start_oidc_login_with_store,
 };
@@ -80,9 +93,9 @@ pub use client_session::{
 
 pub use e2ee::{
     AccountManagementCapabilities, AccountManagementError, CurrentDeviceTrustObservation,
-    CurrentDeviceTrustRecheckError, CurrentDeviceTrustStream, E2eeRecoveryError,
-    E2eeRecoveryStateStream, E2eeTrustError, E2eeTrustFailureKind, IdentityResetOutcome,
-    KeyBackupRestoreScope, KeyBackupRestoreSummary, MatrixCrossSigningStatus,
+    CurrentDeviceTrustRecheckError, CurrentDeviceTrustStream, DeviceSignOutError,
+    E2eeRecoveryError, E2eeRecoveryStateStream, E2eeTrustError, E2eeTrustFailureKind,
+    IdentityResetOutcome, KeyBackupRestoreScope, KeyBackupRestoreSummary, MatrixCrossSigningStatus,
     MatrixCurrentSessionInspection, MatrixCurrentSessionInspectionError,
     MatrixDeviceCleanupOutcome, MatrixDeviceNameOutcome, MatrixDuplicateKeyUploadObserver,
     MatrixIdentityResetAuthType, MatrixIdentityResetHandle, MatrixIncomingVerificationRequest,
@@ -107,12 +120,12 @@ pub use e2ee::{
     map_backup_state_to_desktop, map_cross_signing_status_to_desktop,
     map_identity_reset_auth_type_to_desktop, map_sdk_sas_emojis_to_desktop,
     mismatch_sas_verification, observe_duplicate_key_upload_errors,
-    observe_incoming_verification_requests, recover_e2ee, recover_e2ee_blocking,
-    reported_duplicate_one_time_key_upload, request_device_verification, request_late_decryption,
-    request_own_user_sas_verification, request_room_key_for_event, reset_identity,
-    restore_key_backup, room_key_receive_diagnostics, room_key_rotation_reason,
-    room_key_withheld_codes, room_key_withheld_stream, start_own_user_sas_verification,
-    start_sas_verification, write_recovery_key_material,
+    observe_incoming_verification_requests, other_sessions_sign_out_auth, recover_e2ee,
+    recover_e2ee_blocking, reported_duplicate_one_time_key_upload, request_device_verification,
+    request_late_decryption, request_own_user_sas_verification, request_room_key_for_event,
+    reset_identity, restore_key_backup, room_key_receive_diagnostics, room_key_rotation_reason,
+    room_key_withheld_codes, room_key_withheld_stream, set_device_display_name, sign_out_devices,
+    start_own_user_sas_verification, start_sas_verification, write_recovery_key_material,
 };
 
 pub use matrix_sdk_base::crypto::IncomingVerificationRequestProtectionCounters;
@@ -129,6 +142,11 @@ pub use e2ee::import_room_keys_from_file;
 
 #[cfg(not(target_family = "wasm"))]
 pub use e2ee::{MigratedRoomKeysSummary, import_migrated_room_keys};
+
+pub use saved_messages::{
+    SAVED_MESSAGES_ACCOUNT_DATA_TYPE, get_saved_messages, save_message, set_saved_messages,
+    unsave_message,
+};
 
 pub use profile::{
     MatrixIgnoredUserListError, MatrixIgnoredUserListFailureKind, MatrixLocalUserAliases,
@@ -176,15 +194,15 @@ pub use space_children::{
 pub use room_projection::{
     MatrixActiveMemberSnapshot, MatrixAllowTarget, MatrixAllowTargetKind,
     MatrixCachedDirectAccountData, MatrixConversationActivity, MatrixConversationActivitySource,
-    MatrixDirectTargetsByRoom, MatrixInvitePreview, MatrixRestrictedCompleteness,
-    MatrixRoomAccessFacts, MatrixRoomLatestEventSummary, MatrixRoomListError, MatrixRoomListRoom,
-    MatrixRoomListSnapshot, MatrixRoomListSpace, MatrixRoomMemberRoleOption,
-    MatrixRoomMemberSummary, MatrixRoomTagInfo, MatrixRoomTagKind, MatrixRoomTags,
-    MatrixSpaceMemberEntry, MatrixSpaceMemberRoleOption, MatrixSpaceMembersProjection,
-    MatrixUserProfile, SdkUnreadTraceLedger, cached_direct_account_data_targets_by_room,
-    direct_account_data_targets_by_room, matrix_invite_previews_from_rooms,
-    matrix_is_joined_verified_space, matrix_room_access_facts, matrix_room_is_dm,
-    matrix_room_join_rule_or_default, matrix_space_members_projection,
+    MatrixDirectTargetsByRoom, MatrixFormattedMentions, MatrixInvitePreview,
+    MatrixRestrictedCompleteness, MatrixRoomAccessFacts, MatrixRoomLatestEventSummary,
+    MatrixRoomListError, MatrixRoomListRoom, MatrixRoomListSnapshot, MatrixRoomListSpace,
+    MatrixRoomMemberRoleOption, MatrixRoomMemberSummary, MatrixRoomTagInfo, MatrixRoomTagKind,
+    MatrixRoomTags, MatrixSpaceMemberEntry, MatrixSpaceMemberRoleOption,
+    MatrixSpaceMembersProjection, MatrixUserProfile, SdkUnreadTraceLedger,
+    cached_direct_account_data_targets_by_room, direct_account_data_targets_by_room,
+    matrix_invite_previews_from_rooms, matrix_is_joined_verified_space, matrix_room_access_facts,
+    matrix_room_is_dm, matrix_room_join_rule_or_default, matrix_space_members_projection,
     room_attention_summary_from_counts, room_attention_summary_from_room, room_list_snapshot,
     room_list_snapshot_blocking, room_list_snapshot_from_sdk_rooms,
     room_list_snapshot_from_sdk_rooms_with_direct_targets,

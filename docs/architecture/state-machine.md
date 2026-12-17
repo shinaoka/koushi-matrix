@@ -1386,15 +1386,44 @@ presentation, ownership, or the waiter. Rust publishes every terminal or clear
 state before releasing its public waiter. The operation is transient and is not
 persisted with navigation preferences. A cancel from the pending banner
 (`CloseFocusedContext`) restores the selection the navigation displaced — the
-Space, the room, or a Space with no open room — and a prior Space that has since
-left the room list resolves to Home; the close completes only after that restore
-is published (#1848, #1850). A Space-without-a-room prior is
+Space, the room, or a Space with no open room — together with the prior
+`room_list.active_filter` and per-Space selection memory
+(`last_selection_by_space_id` / `last_room_by_space_id`), and a prior Space
+that has since left the room list resolves to Home; the close completes only
+after that restore is published (#1848, #1850). A Space-without-a-room prior is
 restored by one action that selects the Space and opens no room
-(`SelectSpaceWithoutRoom`), so the displaced navigation's room is never
-published half-restored. `SelectSpace` instead opens the Space's preferred
-optional room, and an unchanged Space keeps the room the navigation selected. A
-user Space or room selection supersedes the navigation and keeps the user's
-choice.
+(`SelectSpaceWithoutRoom`), batched with `RestorePriorNavigationSnapshot`, so
+neither the displaced navigation's room nor a switched filter or cancelled-room
+Space memory is ever published half-restored or persisted (when the room list
+is authoritative, restored memory is pruned against live Spaces and rooms).
+`SelectSpace` instead opens the Space's preferred optional room, and an
+unchanged Space keeps the room the navigation selected. A user Space or room
+selection supersedes the navigation and keeps the user's choice. A room-list
+filter chosen while the navigation is pending does not supersede it and
+survives cancel.
+
+While an event navigation is `Opening`, AppActor names its room in the retained
+navigation demand (`gap_repair_hold`), published when `NavigateToEvent` is
+accepted (so no later than the internal selection of that room) and cleared on
+the AppActor turn after the navigation settles or is superseded. Each hold that
+begins also bumps a retained generation (`last_gap_repair_hold`), so a manager
+that polls only after the hold cleared still learns that a navigation opened
+the room. If the navigation ended while the demand's `focused` is an anchored
+view of that room, TimelineManager keeps holding the room until that view's
+first backward page settles (a page that settled before the release counts),
+the view stops being the demanded focused timeline, or
+`EVENT_NAVIGATION_TIMEOUT` elapses, whichever is first. While a room is held
+its live timeline has no foreground gap demand: TimelineManager never begins
+one, from a selection or an actor replacement alike, and ends one already
+running (`EndGapRepairDemand`: a batch in flight completes, no further batch
+starts; a jump inside the open room selects nothing new). The parked demand
+resumes (`ResumeGapRepairDemand`, which always inspects gaps, since the
+live-tail snapshot settled while it was held queued no repair) once no hold
+covers the room, and only if the room is still the foreground. The focused
+build seeds from the room event cache around the target and the anchored
+view's first backward page reads the same cache, so live-room repair
+back-filling it before that page would decide the anchored view's first window
+(#1634).
 
 A reply quote's open-original activation is the same outer operation with source
 `ReplyQuote`. Rust projects the quote's canonical `matrix.to` permalink and a
@@ -1409,8 +1438,7 @@ When the internal room selection found the room already active
 (`AlreadyActive`) and the main pane shows that room's live timeline (no
 `main_timeline_anchor`), Core first asks the live `Room` timeline actor whether
 its current display window holds a row whose content event is the original
-(`item_occupies_display_row`, matched by `content_event_id`, so a moved thread
-root matches its root and never its latest-reply activity). A yes settles
+(`item_occupies_display_row`, matched by its own `content_event_id`). A yes settles
 `InPlace { generation, source, event_id }` with `Committed`: no network lookup,
 no focused build, no anchor, and the main pane stays live. Opening a focused
 context there would swap the pane away and, because that focused window starts
@@ -1599,8 +1627,15 @@ it in view while opening the pane; arrival method is not a substitute for
 viewport evidence. A reply outside the viewport, or behind a visible gap,
 remains unread.
 Room observations require the atomic fully-read/private-unthreaded key and, when
-receipt privacy permits, the room-wide public key. Resolving a displayed root's
-activity identity must not promote either receipt to an unseen thread reply.
+receipt privacy permits, the room-wide public key. Neither receipt targets a reply. Separately, a foreground
+Room viewport may report the exact replies whose body ends stayed visible for
+500 ms after scrolling settled. This does not require the room's live edge.
+The Room actor checks the window revision, actor and timeline generations,
+visible range and thread relation. Core admits a thread-scoped read only for
+a verified latest reply. The receipt targets the reported event, including
+when another reply arrives during dispatch. It respects the public receipt
+preference. Room display alone never sends this intent for another thread,
+an off-screen reply, or a reply from a discarded viewport.
 Hidden-edit notification repair uses the same SDK-local notification counter as
 the room list; server notification counters are not interchangeable with it.
 Thread observations require
@@ -1855,8 +1890,6 @@ stateDiagram-v2
   exception must not move ordering into React.
 - This is a deliberate divergence from Element Web's room list V3, which
   virtualizes without truncating and keeps only per-section expansion state.
-  The rationale is recorded in
-  `docs/plans/2026-10-12-issue1363-1366-sidebar-section-bound.md`.
 - The browser harness and browser-fake snapshots look their bounds up in
   `apps/desktop/src/test/sidebarSectionBounds.generated.json`, which a
   `koushi-state` test writes and asserts against the Rust projection. A shape the
@@ -2454,17 +2487,26 @@ tokens, paths, or raw errors.
   the active room losing its last child edge in the captured Space with no
   replacement room — close it explicitly. The renderer keeps no copy and the
   backing queue itself is still never serialized.
-- Each scheduled item carries its room plus an optional thread root. A room
-  item clears only the captured room draft; a thread item clears only the
-  captured `(room_id, root_event_id)` draft and open thread composer. Both the
-  local fallback and MSC4140 delayed-event paths build `m.thread` relation
-  content when that root is present, including after reschedule/restart.
+- Each scheduled item carries its room plus an optional thread root. It also
+  retains the typed `ComposerDocument` behind its display `body`; older items
+  without one fall back to plain `body`. Both the local fallback and MSC4140
+  delayed-event paths build content with the same composer-document builder as
+  an immediate send, so mentions and formatting survive scheduling, restart and
+  reschedule. A room item clears only the captured room draft; a thread item
+  clears only the captured `(room_id, root_event_id)` draft and open thread
+  composer. Both paths add `m.thread` relation content when that root is
+  present, including after reschedule/restart.
 - `ScheduledSendCreated` inserts a queued item and advances the matching
   composer's causal revision through the Rust draft store.
-  `ScheduledSendRescheduled` updates the message body, due timestamp, and handle;
-  `ScheduledSendCancelled` and `ScheduledSendDispatched` remove the item. Room
-  pruning, logout, lock, and account switch clear or retain the backing store by
-  joined-room account context.
+  `ScheduledSendRescheduled` updates the typed document and its message body,
+  due timestamp, and handle.
+  `ScheduledSendCancelled` carries the server `delay_id` it cancelled (or no
+  delay id for a local item) and removes the item only when that handle is still
+  the item's current handle; a cancellation result for a handle a reschedule has
+  since replaced is ignored, as is a local cancellation for a server handle.
+  `ScheduledSendDispatched` removes the item. Room pruning, logout, lock, and
+  account switch clear or retain the backing store by joined-room account
+  context.
 - Acceptance is not durability (#1159). A failed local store write dispatches
   `ScheduledSendPersistenceFailed`, which publishes exactly one coarse,
   identifier-free `scheduled_send_persistence_failed` error and never appends a
@@ -2480,22 +2522,45 @@ tokens, paths, or raw errors.
   only `ScheduledSendHandle::Local` items through the account actor with the
   captured room/thread target and deterministic transaction id. Server
   `ScheduledSendHandle::Server` items are never fired by the local timer.
-- #1973: the homeserver fires a `Server` item, so Core only confirms delivery.
-  A grace period after its due time, `AppActor` reduces
+- #2535: `ScheduledSendDispatchStarted` marks the local item dispatching before
+  the captured document leaves `AppActor`, and only that dispatch's own settle
+  action clears the flag. While it is set, `AppCommand::CancelScheduledSend` and
+  `AppCommand::RescheduleScheduledSend` are refused with `InvalidSendState` for
+  their own request and change nothing: the row still belongs to the send in
+  flight, so a cancel would report a removal that the started send contradicts,
+  and a replacement could lose or be retimed by the stale completion under the
+  shared `scheduled_id`. A `Server` item in flight is a delivery check instead
+  and keeps its own fence on the current `delay_id`.
+- #1973 / #2337: the homeserver fires a `Server` item, so Core only confirms
+  delivery. A grace period after its due time, `AppActor` reduces
   `ScheduledSendServerCheckStarted` and asks `AccountActor`, which reads the
-  user's MSC4140 delayed-event listing. When the listing no longer holds the
-  item's `delay_id` as scheduled, `ScheduledSendServerDelivered` removes the
-  item; while it does, or when the listing cannot be read,
-  `ScheduledSendServerCheckDeferred` moves its due time to the next check. All
-  three carry the `delay_id` they concern and do nothing once a reschedule has
-  replaced that handle. No message is sent by this check.
+  user's MSC4140 delayed-event listing and falls back to the per-delay lookup
+  (`GET /delayed_events/{delay_id}`) when the entry is absent or the bulk
+  listing fails. An item retires as `ScheduledSendServerDelivered` only with
+  timeline-confirmed delivery: either the bulk listing or per-delay lookup
+  reports it finalised as sent without an error and its `event_id` is visible
+  in the room/thread timeline, or the entry is absent from both endpoints and
+  the room/thread timeline shows a self-authored delivered event tagged with
+  the item's `unsigned.org.matrix.msc4140.delay_id`. An error-free finalised
+  cancellation retires as `ScheduledSendServerCancelledElsewhere`. While the
+  event is still scheduled, finalised with an error, not yet visible in the
+  timeline, or neither endpoint can be read, `ScheduledSendServerCheckDeferred`
+  moves its due time to the next check. All server-check and server-cancel
+  actions carry the `delay_id` they concern and do nothing once a reschedule has
+  replaced that handle. No message is sent by this check. The check's HTTP and
+  timeline lookups run in an `AccountActor`-owned task bounded by one total
+  timeout (and each timeline query by a send-plus-response timeout); its outcome
+  returns to the actor and is fenced by the originating session, so the account
+  loop stays free for unrelated messages and a timed-out check defers (#2491).
 - `AccountActor` owns MSC4140 side effects because it owns the SDK session.
   It detects `org.matrix.msc4140` through the SDK `/versions` unstable feature
   set, creates delayed message events through Ruma's
   `delayed_message_event::unstable` request, and cancel/reschedule operations
-  update the server handle before reducer state changes. If capability
-  detection or server create fails, the command falls back to a Local handle
-  without exposing raw SDK errors or private content.
+  update the server handle before reducer state changes. Cancel and reschedule
+  messages carry the originating session key and fail with `SessionRequired`
+  without issuing HTTP when it no longer matches the active session (#2487). If
+  capability detection or server create fails, the command falls back to a
+  Local handle without exposing raw SDK errors or private content.
 - Server MSC4140 delayed-event support is represented by the capability and
   handle boundary; GUI code must not call raw Matrix delayed-event APIs or run
   its own schedule timer.
@@ -2513,10 +2578,12 @@ stateDiagram-v2
     Queued --> Queued: ScheduledSendCreated [same or other joined room]
     Queued --> Queued: ScheduledSendRescheduled [known id]
     Queued --> Queued: ScheduledSendCapabilityChanged
-    Queued --> Empty: ScheduledSendCancelled [known id]
-    Queued --> Empty: ScheduledSendDispatched [known Local handle] / route SendText
+    Queued --> Queued: ScheduledSendCancelled [known id, stale handle] / ignore
+    Queued --> Empty: ScheduledSendCancelled [known id, matching handle]
+    Queued --> Empty: ScheduledSendDispatched [known Local handle]
     Queued --> Queued: ScheduledSendServerCheckStarted/Deferred [same Server handle]
     Queued --> Empty: ScheduledSendServerDelivered [same Server handle]
+    Queued --> Empty: ScheduledSendServerCancelledElsewhere [same Server handle]
     Queued --> Empty: RoomListUpdated [room pruned] / retain joined rooms
     Queued --> Empty: LogoutRequested/SessionCleared
     Empty --> Empty: ScheduledSendPersistenceFailed [Ready] / publish local-save failure
@@ -2533,7 +2600,10 @@ stateDiagram-v2
   `request_id`) is emitted so the GUI shows the localized notice on the owning
   composer — the main pane for scheduled-item edits (thread items included),
   the exact thread composer for initial thread scheduling. Unknown leading-slash
-  text is ordinary content and schedules normally (#450).
+  text is ordinary content and schedules normally (#450). These checks come
+  after the #2535 in-flight fence: a reservation that is already being sent is
+  refused with `InvalidSendState` before any replacement body is validated, so
+  the answer is about the send, not about the edit.
 
 - The thread pane is either closed, opening a root event, or open with a focused
   thread timeline. Every opening/open pane retains a Rust-owned
@@ -2718,13 +2788,12 @@ stateDiagram-v2
 - Root hydration failures are classified by Matrix error code. `NotFound` and
   `Forbidden` mean the server withholds the root from this account (for
   example a root sent before joining under joined-only history visibility);
-  they are terminal for the record and render an explicit not-visible
-  placeholder. Every other failure is transient: the record stays `Failed`
+  they are terminal for the record. Every other failure is transient: the record stays `Failed`
   without a retry loop, and the next newer accepted activity for the root
   returns it to `Pending` and rehydrates once.
 - A retained root body stays renderable during aggregate refresh and after an
-  aggregate failure. Pending/failed display placeholders apply only when no
-  root body has been accepted; operation status remains on the service record.
+  aggregate failure. Operation status remains on the service record while the room continues
+  to display the replies the account can read.
 - A hydrated root is the root's current content, not its first revision:
   hydration folds the newest valid `m.replace` from the cached relation events
   into the root's content, using the same selection `get_message` uses, keeps
@@ -2735,27 +2804,14 @@ stateDiagram-v2
 - Rust State mirrors only explicit Observed/Ready/Failed/Cleared/RoomCleared
   actions. It does not keep an active-window set, roll activity backward, or
   reject a terminal because the current window omitted a reply.
-- The current Room actor's `DisplayProjectionState` is the only placement owner.
-  It applies Rust `TimelineThreadRootOrder`, suppresses standalone replies,
-  projects one root block with stable content/activity identity, validates the
-  emitted display-relative diff, and removes it only after an explicit service
-  clear. The existing bounded latest-wins ingress carries per-root Updated or
-  Cleared wakes; a Clear is accepted only for the current generation and absent
-  service record, then emits one validated display removal. InitialItems uses the
-  same projected sequence as later ItemsUpdated.
-- A root with neither its root event nor its activity in the bounded window is
-  materialized only when its activity timestamp falls inside the window's
-  timed span, or past the window end only when the window reaches the live
-  end; otherwise it stays dormant until the window covers its activity. It is
-  ordered among timestamped rows only: untimed cursors (`TimelineStart`,
-  `ReadMarker`) never place a root before them (#1657). Membership follows the
-  activity, but placement follows `TimelineThreadRootOrder`: under `RootEvent`
-  any root whose own event is not a displayed slot is ordered and dated by the
-  root event's own timestamp, as a root with a visible slot is; only
-  `LatestReply` orders and dates it by its activity (#1692).
-- TypeScript applies Rust display items/diffs and may add renderer-local date
-  dividers, but it never prunes projection state, chooses a root/reply slot,
-  synthesizes a pending/failed root, or interprets empty/reset/replay as deletion.
+- The Room actor projects each visible event at its canonical SDK slot. A
+  reply carries its own content, timestamp and activity identity, and its thread
+  relation identifies the root for opening the Thread pane. A thread summary
+  updates an in-window root in place. Replies remain visible when the root is
+  outside the window, pending or unavailable. Hydration never inserts a
+  replacement row at the reply's position. InitialItems and subsequent display
+  diffs follow the same rule.
+
 - Room unsubscribe explicitly clears service, reducer mirror and emitted display
   storage before actor retirement; session teardown drops the complete manager
   owner and all retained workers.
@@ -3115,23 +3171,15 @@ that tolerance; the observation consumer treats the edges as +-1 row.
   `can_jump_to_bottom` from Rust-owned item order. Local echoes, synthetic
   rows, hidden rows, and the current user's own events do not create unread
   counts. Room navigation also excludes thread replies: their unread state belongs
-  to their Thread timeline. Canonical positions are retained, including hidden
+  to their Thread timeline. Canonical positions are retained, including thread
   replies, so an existing unthreaded read marker can still define the boundary.
   Room own-message divider advancement likewise excludes thread replies.
 - With no unread main-conversation event, the Room `read_marker_display_event_id`
   names a displayed row by its activity identity: the last row whose content is
-  at or before the boundary. A read thread root that latest-reply ordering moved
-  below the boundary row therefore stays above the "Read up to here" divider.
-  Rows changed only by reprojection re-derive navigation after `ItemsUpdated`.
+  at or before the boundary. Thread replies use their own activity identity.
 - `first_unread_event_id` stays the canonical first unread main-conversation
-  event; unread counts, position, and diagnostics use it. The "New messages"
-  divider instead renders at `first_unread_display_event_id`: in a Room, the
-  activity identity of the first displayed row, in display order, whose
-  content is an unread main-conversation event. An unread thread root shown at
-  its newest reply's position is keyed by that reply's id, and a root displaced
-  past other unread rows does not move the divider below them. The field is
-  set exactly when `first_unread_event_id` is, and falls back to it when no
-  displayed row qualifies.
+  event. The Room divider uses the corresponding displayed main event.
+  Thread-scoped unread counts and receipt dispatch keep their own scope.
 - `NavigationUpdated` is emitted only when the projection changes. Diff-driven
   updates are emitted after the corresponding `ItemsUpdated` event so the GUI
   has the referenced rows before it renders or scrolls to an anchor.
@@ -3237,11 +3285,8 @@ stateDiagram-v2
   row reaches the canonical start: Core carries the hidden timeline-start row
   only when a front insertion is boundary-adjacent, so the marker cannot sit
   above a trimmed prefix (#1443). Adjacency looks through hidden items that
-  occupy no display row: the older replies suppressed by the one-reply-per-root
-  rule (#873) and other #1110 non-row items. They are not a trimmed prefix, so
-  an insertion next to them takes the visibility of the nearest displayed or
-  trimmed row beyond them, and a cached page whose oldest event is a superseded
-  reply stays visible (#1692). The projection keeps, for each unrepresented
+  occupy no display row. A visible thread reply occupies its own canonical
+  slot and participates in the same bounded-window rules as a main message. The projection keeps, for each unrepresented
   run, how far such items reach from either end, so that transparency survives
   a batch boundary; such items buried between two trimmed rows are kept as
   trimmed, which can only hide, never show, a row. A `Set` reclassifies a
@@ -3478,7 +3523,14 @@ root fetched from outside the window, a hydrated sent reply), so it projects
   the projected row accumulator that only that stream advances. The request
   asks the task for one `paginate_backwards` page; a request while `Loading`
   coalesces into it and one at `ReachedStart` is absorbed. The page settles
-  `Idle` (more may exist), `ReachedStart`, or `Failed`; a browser that stops
+  `Idle` (more may exist), `ReachedStart`, or `Failed`. `ReachedStart` has a
+  settle guard (#2415): the SDK returns from `paginate_backwards` once the room
+  event cache stored the page, but the browser timeline applies it later, so
+  the task reports the start only after its rows show every cached event the
+  media filter admits, never before the last page's rows; it requests no
+  further page meanwhile. A 10 s settle bound
+  (`MEDIA_BROWSER_START_SETTLE_TIMEOUT`) that expires first fails the page
+  (`Failed`, retryable), never `ReachedStart`, which is terminal. A browser that stops
   (start failure or stream end) while `Loading` settles `Failed` and is
   dropped, so the next request starts a new one. Browser reports carry the
   browser serial and are ignored after it is replaced or dropped. While a
@@ -3705,6 +3757,31 @@ stateDiagram-v2
 - The local core `media` QA scenario is the Phase A proof:
   `send_media=ok media_caption=ok image_compress=ok upload_staging=ok
   media_gallery=ok recv_media=ok`. Its output must remain private-data-free.
+- **Markdown document version chains and diffs (#2097).** Rust owns both version
+  identity and diff computation; React never infers version chains from timeline
+  items and never computes or HTML-renders diffs. Within a single thread (the
+  thread root event plus every reply whose `thread_root` equals that root event
+  id; top-level room messages without a `thread_root` belong only to their own
+  root thread and never chain across separate top-level messages), two or more
+  visible, non-redacted committed events (`TimelineItemId::Event`,
+  `!is_redacted`, `!is_hidden`) carrying a Markdown file attachment
+  (`TimelineMediaKind::File` with MIME `text/markdown` / `text/x-markdown`, or
+  a `.md`/`.markdown` extension with a non-empty stem whose MIME type is not in
+  the #2119 non-text exclusion list — PDF, CSV, office documents, archives,
+  `image/*`, `audio/*`, `video/*` — mirroring the frontend rule and
+  intentionally permitting `application/octet-stream` or an absent MIME type)
+  whose `filename` is byte-for-byte identical (case-sensitive, with no path or
+  prefix stripping) form an ordered version chain in display order.
+  `DisplayProjectionState` annotates every item in a chain of length two or
+  more with `TimelineMedia.document_version = Some(MarkdownDocumentVersion {
+  version, previous_event_id })` (`1`-based `version`, `previous_event_id:
+  None` on `v1`, and the immediately preceding version's event id on `v2+`); a
+  lone Markdown attachment — including one edited in place, which retains its
+  single event id — carries `None`. Comparing two versions reads both managed
+  cache refs through the bounded UTF-8 reader (`MAX_TEXT_PREVIEW_BYTES`,
+  canonical cache confinement) and computes a grouped line-level
+  `MarkdownDocumentDiff` (with redacted `Debug`) in `koushi-core`, served by
+  `read_downloaded_media_markdown_diff`.
 
 ## Files View (Attachment Browser)
 
@@ -4129,13 +4206,32 @@ stateDiagram-v2
   not display raw sender ids except as explicit identity/debug/source data, and
   they must not synthesize the account-name fallback themselves.
 - When `ProfileChanged` follows a profile or local-alias transition, the core
-  runtime emits a keyless `TimelineEvent::DisplayLabelsUpdated` containing
-  Rust-resolved `user_id -> display_label` patches. Timeline stores may apply
-  those patches to already-loaded rows by matching raw identity fields
-  (`sender`, reply quote `sender`, thread `latest_sender`), but must not derive
-  the label values in React. `SetLocalUserAlias` includes its target user id in
-  that emission so clearing an alias also relabels rows for users that are not
-  present in the profile cache.
+  runtime emits `TimelineEvent::DisplayLabelsUpdated` containing Rust-resolved
+  `user_id -> display_label` patches. `SetLocalUserAlias` includes its target
+  user id in that emission so clearing an alias also relabels rows for users
+  that are not present in the profile cache. One sender can carry a different
+  genuine room name in each room (#2367), so `CoreConnection` records the raw
+  SDK sender-name hint of every timeline row it projects, per room and sender
+  (message sender, reply quote, thread latest sender, reaction senders), and
+  re-projects each patch entry into one room-scoped entry (`room_id`) per room
+  it has shown that sender in. Each scoped label comes from the same policy and
+  hint as the initial projection (`resolve_sender_label`: local alias, genuine
+  SDK hint, room member name, account-wide name, own profile, account-name
+  fallback); a sender shown in no recorded room keeps the unscoped entry.
+  Timeline stores apply a scoped entry only to that room's timelines (it wins
+  over an unscoped entry for the same user) and an unscoped entry to every
+  room, by matching raw identity fields (`sender`, reply quote `sender`, thread
+  `latest_sender`, reaction `sender_preview[].user_id`); they must not derive
+  the label values in React. A sender-name hint equal to the sender's own
+  Matrix ID (a pending send or local-echo summary) is not a name.
+- Activity Recent rows (#2367) keep each source's genuine upstream name hint
+  (resolver rows: none; canonical window rows: the SDK sender profile name;
+  latest-event rows: the summary's member name) and resolve the published
+  `sender_label` at publication through the same `resolve_sender_label` policy
+  for the row's room. A resolver copy inherits the canonical window's hint for
+  the same event, so releasing the window cannot regress the name. The open
+  Activity incremental gate treats a changed resolved label like a changed
+  avatar: it rebuilds only when an emitted row's label differs.
 - `LocalUserAliasUpdateRequested` is accepted only for a Ready session and only
   while `local_alias_update` is idle. It trims non-empty aliases, treats empty
   aliases as clear, records `Saving { request_id }`, and emits
@@ -4180,7 +4276,7 @@ stateDiagram-v2
   reconsidered as capacity becomes available, not lost or put in an unbounded
   queue. React owns neither a demand/ref-count registry nor retries for this
   migrated path. Other avatar surfaces retain their existing bridge under the
-  [user-approved delivery scope](../superpowers/specs/2026-09-09-issue839-avatar-demand-completion.md#current-delivery-scope-supersedes-the-original-migration-gates-below);
+  user-approved delivery scope;
   their full migration is not a completion claim or requirement of this batch.
   Core cancels
   a released waiter's active/queued fetch without a terminal event for that
@@ -4404,6 +4500,24 @@ stateDiagram-v2
   acknowledged; this is a QA delivery nudge, not React-owned or product
   polling logic.
 
+## Cold Room History Release
+
+Committed Room selection makes the previous Room eligible for cleanup. An
+ordinary actor mailbox fence precedes the Ready message on the same manager
+mailbox as earlier read observations. Delivery order does not turn an invalid
+position proof into a valid one. Manager read and mutation work, actor-bound
+commands still settling, a new admission serial, and a newer foreground
+selection can each prevent retirement. A previously blocked candidate is
+reconsidered after settlement.
+
+Ready captures the actor's confirmed and viewed event identities without
+retaining its position index. The manager preserves this evidence for re-entry
+and merges the SDK's initial marker using the new actor's position evidence.
+Retirement invalidates the old generation, discards its authoritative Activity
+window, releases its actor resource lease, and cancels and awaits its tasks.
+The SDK room subscription and persisted events remain available. The foreground
+Room, Thread actors, and Focused actors retain their respective lifetimes.
+
 ## Focused Context
 
 A focused context is the Rust-owned result-context timeline used when the
@@ -4446,7 +4560,8 @@ stateDiagram-v2
   navigation, else the open focused context). TimelineManager retires every
   other focused actor with the full unsubscribe bookkeeping (generation
   invalidation/quiescence, local-read correlation, retained send-completion
-  cleanup, actor lease); room/thread actors and session residency are untouched.
+  cleanup, actor lease); thread actors and session residency retain their own
+  lifetimes. The outgoing Room follows cold-history cleanup.
   AppActor admits a new desired focused key, together with the pending event
   navigation's projection request id for that key, before that key's
   `Subscribe` enters the mailbox, so coalesced Focused A → None → A or Focused A → Room B
@@ -5458,7 +5573,8 @@ stateDiagram-v2
   It never owns the authenticated session's account-management destination and
   does not carry access tokens, refresh tokens, or OAuth authorization artifacts.
 - `StartOidcLogin` carries the user's bounded `DelegatedAuthMethod` (`OAuth` or
-  `Sso`) and creates the selected delegated flow through the SDK: an
+  `Sso`) plus an optional chosen `device_display_name` (#2158) and creates the
+  selected delegated flow through the SDK: an
   authorization-code flow with PKCE, or the legacy SSO redirect. The internal
   Tauri waiter receives the full authorization event and opens its exact HTTP(S),
   userinfo-free URL with the native opener; the WebView event projection
@@ -5474,11 +5590,12 @@ stateDiagram-v2
   authorization state, so an expired URL is never replayed. `CancelOidcLogin`
   retires the pending attempt explicitly and idempotently, and a callback for a
   retired attempt is fenced to `AuthFailureKind::Cancelled`. Changing the typed
-  Matrix ID / homeserver retires the pending attempt the same way.
-  `CompleteOidcLogin` consumes the callback in `AccountActor`, persists the
-  session in the credential store, restores it into the encrypted per-account
-  SDK store, and then emits `LoginSucceeded`. Logout/change-homeserver retires
-  the pending flow with `BrowserCancellation` cleanup evidence.
+  Matrix ID, homeserver, or device name retires the pending attempt the same way.
+  `CompleteOidcLogin` consumes the callback in `AccountActor`, applies the
+  chosen device display name (or the platform default when none was chosen),
+  persists the session in the credential store, restores it into the encrypted
+  per-account SDK store, and then emits `LoginSucceeded`. Logout/change-homeserver
+  retires the pending flow with `BrowserCancellation` cleanup evidence.
 - `LoginDiscoveryFailed` stores only `AuthFailureKind`; raw discovery responses,
   homeserver error bodies, and SDK errors do not enter snapshots.
 - Login failure classification (#1268): the SDK boundary classifies a password /
@@ -5533,9 +5650,11 @@ stateDiagram-v2
 - Account Settings renders **Manage account & devices** only while available,
   in Account management and in the current Session action row above Other
   sessions. Both open the same server-owned destination in the system browser.
-  Koushi has no remote-device rename or sign-out state machine; the server
-  destination owns those operations. Current-device diagnostics/name repair and
-  explicit rejected-provisional-device cleanup remain local.
+  Koushi has no remote-device rename state machine. Signing out other sessions
+  belongs to the server destination whenever one is available; only a native
+  Matrix session without a destination signs them out in Koushi (see
+  **Sign out other sessions** below, #2304). Current-device diagnostics/name
+  repair and explicit rejected-provisional-device cleanup remain local.
 - Own-session check (#1505) is a read-only inventory, not a management surface.
   After promotion and proven sync connectivity, the AccountActor loads the
   encrypted per-account last-check time and arms one timer: due at once when the
@@ -5544,15 +5663,22 @@ stateDiagram-v2
   24-hour window stay suppressed. A due check reads the account's own devices
   through public SDK APIs, persists the check time, re-arms for 24 hours, and
   reduces `OwnSessionsChecked`; a failed check retries after 30 minutes without
-  persisting. Completions are accepted only for the current timer generation,
-  and logout, switch, or runtime stop retire the timer and task.
+  persisting. Trust-gate demotion stops the normal runtime children and retires
+  the check (timer, task, and cached other-session inventory); re-promotion
+  with proven sync connectivity re-arms it from the persisted last-check time.
+  A due notification while the session is not promoted retires the schedule
+  instead of leaving it unarmed, and a schedule whose timer and task are both
+  gone is re-armed on the next promotion or connectivity edge. Completions are
+  accepted only for the current timer generation, and logout, switch, or
+  runtime stop retire the timer, task, and cached inventory.
 - `OwnSessionsChecked` replaces `E2eeTrustState.devices` (display name, last
   seen, current flag, trust level) only while the session is `Ready`. It sets
   `unverified_own_sessions_alert` (total and non-current unverified counts) only
   when the current session is verified and at least one other session is not
   verified; otherwise it clears the alert. `UnverifiedOwnSessionsAlertDismissed`
   clears only the alert. The popup names the account and points to Settings →
-  Sessions and **Manage account & devices**; it never signs sessions out.
+  Sessions, and to **Manage account & devices** only while that destination is
+  available; it never signs sessions out itself.
 
 Shared UIA and local account operations:
 
@@ -5573,6 +5699,16 @@ stateDiagram-v2
 - UIA continuation state carries only a local `flow_id`, request id, operation
   enum, and coarse failure kind. Passwords, auth sessions, and identity-server
   secrets remain in the account actor or native adapter.
+- `AccountManagementRequested` is accepted only from `Idle`, `Succeeded`, or
+  `Failed` while the session is `Ready`; `Working` and `AwaitingUia` refuse
+  every new start. Runtime requires reducer acceptance for `ChangePassword`,
+  `DeactivateAccount`, `SignOutOtherSessions`, and
+  `SubmitAccountManagementUia`: a refused projection emits exactly one
+  correlated `OperationFailed` (`AccountOperationFailed` with `Unsupported`
+  in a `Ready` session, `SessionRequired` without one) and never reaches the
+  AccountActor. The actor also refuses a new start while a UIA continuation
+  is pending, and the GUI disables its account-management controls while
+  `Working` or `AwaitingUia`, keeping only the matching UIA form available.
 - `AccountManagementAuthSubmitted` is accepted only from `AwaitingUia` when both
   `request_id` and `flow_id` match the pending UIA state. It transitions back to
   `Working` with the original password-change or deactivation operation so the
@@ -5589,6 +5725,54 @@ stateDiagram-v2
   native Matrix (password/UIA) sessions, as in Element X. OAuth/MAS accounts
   deactivate through the server's account-management page, so the GUI hides
   its deactivation entry point.
+- Sign out other sessions (#2304) is the shared-UIA operation
+  `SignOutOtherSessions`. Koushi deliberately goes beyond Element X here (it
+  has no native device sign-out) for servers such as Tuwunel that offer no
+  account-management page, following Element Web's `/delete_devices` flow but
+  answering only the password stage.
+- Availability and auth capability are Rust-owned (#2304 / #2307). Destination
+  discovery settles as `Present`, `Absent`, or `Unresolved`; `Absent` requires
+  the authorization-server metadata request to report the endpoint unimplemented
+  and the well-known client document to be missing (404) or to name no
+  authentication service. Every failure, timeout, or unusable named service is
+  `Unresolved`. With the destination, the account actor reduces
+  `OtherSessionsSignOutAvailabilityResolved { info, auth }`, where `auth` is
+  `Some(OtherSessionsSignOutAuth::Password)` for `Absent` on a native Matrix
+  session with password capability (password login or legacy unknown native
+  session), `Some(OtherSessionsSignOutAuth::NoPassword)` for `Absent` on a
+  native Matrix session created without a password (SSO or token login), and
+  `None` otherwise (server destination present/unresolved or delegated OAuth).
+  The reducer accepts it only for the exact `Ready` session and stores it as
+  `AccountManagementCapabilities.sign_out_other_sessions` (`Unknown`,
+  `Enabled { auth }`, or `Disabled`); capability reloads keep it and session
+  teardown clears it. Settings → Sessions renders per-session **Sign out** and
+  **Sign out all unverified sessions** only while it is `Enabled`, collects a
+  password only when `auth` is `Password`, and explains that no password is
+  needed when `auth` is `NoPassword`. The popup and hint name Settings →
+  Sessions, the server destination, or another Matrix client according to the
+  same facts.
+- `AccountCommand::SignOutOtherSessions` carries Device IDs from the
+  Rust-projected list and the optional password collected by the confirmation
+  dialog; neither enters reducer state, and its `Debug` shows only the ID count.
+  Before any request the actor re-checks the settled auth capability for the
+  current session and rejects with `Failed`/`Unsupported` an empty list, the
+  active session's own Device ID, or any ID outside the last settled own-session
+  inventory, then deduplicates. It calls `/delete_devices` without auth. When
+  the session's settled capability is `NoPassword` (SSO/token-only), any
+  supplied password is dropped, `200 OK` succeeds directly, and any unexpected
+  UIA challenge ends in `Failed`/`Unsupported` without emitting `AwaitingUia`.
+  When the capability is `Password`, on a UIA challenge whose flows include
+  exactly `[m.login.password]` it retries once with the password and the
+  challenge session, as deactivation does; a challenge without that flow ends in
+  `Failed`/`Unsupported` without sending the password; a second challenge ends
+  in `Failed`/`Forbidden`. Without a password on a `Password`-capable session
+  the `AwaitingUia` path applies and the validated IDs stay in the actor's
+  pending UIA entry, which logout and account switch clear. Rate limiting maps
+  to `RateLimited` and transport failure to `Network`. The endpoint is one
+  request, so there is no partial success.
+- Success reduces `AccountManagementSucceeded` and makes the own-session check
+  due at once, aborting any in-flight check first, so the device list and alert
+  are replaced only by a fresh server inventory, never edited optimistically.
 
 Soft-logout re-authentication (MSC2697):
 
@@ -8112,3 +8296,419 @@ a push without a harness-side receipt may advance a cursor, is **undecided**. It
 waits for the four harness verifications (#2126, #2127, #2128, #2129), because a
 harness that cannot tell a plugin that the agent received an event constrains the
 rule. Decided in #2132. Until then, no code may assume a push advances a cursor.
+
+## Saved Messages (#60)
+
+Personal saved messages (bookmarks) are Rust-owned account state persisted in
+Matrix private global `account_data` under event type
+`app.koushi.saved_messages`. The persisted payload stores only
+`{ "items": [{ "room_id", "event_id", "ts" }] }` — Matrix room/event IDs and
+save timestamps in Unix epoch milliseconds. Message bodies, snippets, senders,
+room names, and any decrypted or plaintext-derived content never enter the
+event payload, `Debug` output, diagnostics, or QA tokens/artifacts.
+
+`AppState.saved_messages` (`SavedMessagesState`) tracks the authoritative
+bookmark list (`items`, keyed by `(room_id, event_id)` and canonically ordered
+newest save first — `ts` descending, then `room_id` ascending, then `event_id`
+ascending), the independent load lifecycle (`load: SavedMessagesLoadState`),
+and the mutation lifecycle (`operation: SavedMessagesOperationState`).
+
+### Load lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Loaded: SavedMessagesHydrated [Ready]
+    Idle --> Loaded: SavedMessageOperationSucceeded or SavedMessageOperationFailed(Some(items))
+    Idle --> Loading: SavedMessagesLoadRequested(request_id) [Ready]
+    Loaded --> Loaded: SavedMessagesHydrated [Ready]
+    Loaded --> Loaded: SavedMessageOperationSucceeded or SavedMessageOperationFailed(Some(items))
+    Loaded --> Loading: SavedMessagesLoadRequested(request_id) [Ready]
+    Failed --> Loaded: SavedMessagesHydrated [Ready]
+    Failed --> Loaded: SavedMessageOperationSucceeded or SavedMessageOperationFailed(Some(items))
+    Failed --> Loading: SavedMessagesLoadRequested(request_id) [Ready]
+    Loading --> Loading: SavedMessagesLoadRequested(newer_request_id) [Ready]
+    Loading --> Loading: SavedMessagesHydrated ignored while Loading
+    Loading --> Loading: SavedMessageOperationSucceeded or SavedMessageOperationFailed(Some(items)) preserves Loading
+    Loading --> Loading: stale SavedMessagesLoaded or SavedMessagesLoadFailed ignored
+    Loading --> Loaded: SavedMessagesLoaded(matching request_id) [Ready]
+    Loading --> Failed: SavedMessagesLoadFailed(matching request_id) [preserves last items]
+    Idle --> Idle: LogoutRequested / clear_session_views
+    Loading --> Idle: LogoutRequested / clear_session_views
+    Loaded --> Idle: LogoutRequested / clear_session_views
+    Failed --> Idle: LogoutRequested / clear_session_views
+```
+
+### Save / Unsave lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Working: SavedMessageSaveRequested or SavedMessageUnsaveRequested [Ready + valid IDs]
+    Idle --> Failed: SavedMessageSaveRequested or SavedMessageUnsaveRequested [Ready + invalid room_id/event_id]
+    Succeeded --> Working: SavedMessageSaveRequested or SavedMessageUnsaveRequested [Ready + valid IDs]
+    Succeeded --> Failed: SavedMessageSaveRequested or SavedMessageUnsaveRequested [Ready + invalid room_id/event_id]
+    Failed --> Working: SavedMessageSaveRequested or SavedMessageUnsaveRequested [Ready + valid IDs]
+    Failed --> Failed: SavedMessageSaveRequested or SavedMessageUnsaveRequested [Ready + invalid room_id/event_id]
+    Working --> Working: newer Save/Unsave request [Ready + valid IDs]
+    Working --> Failed: newer Save/Unsave request [Ready + invalid room_id/event_id]
+    Working --> Working: stale, duplicate, or wrong-operation Succeeded/Failed ignored (not pending)
+    Working --> Working: superseded pending Succeeded/Failed reconciles items, operation unchanged
+    Failed --> Failed: superseded pending Succeeded/Failed reconciles items, operation unchanged
+    Working --> Succeeded: SavedMessageOperationSucceeded(matching request_id + operation) [Ready]
+    Working --> Failed: SavedMessageOperationFailed(matching request_id + operation) [optional server reconcile]
+    Idle --> Idle: LogoutRequested / clear_session_views
+    Working --> Idle: LogoutRequested / clear_session_views
+    Succeeded --> Idle: LogoutRequested / clear_session_views
+    Failed --> Idle: LogoutRequested / clear_session_views
+```
+
+- **Session guard:** `SavedMessagesHydrated`, `SavedMessagesLoadRequested`,
+  `SavedMessagesLoaded`, `SavedMessageSaveRequested`,
+  `SavedMessageUnsaveRequested`, and `SavedMessageOperationSucceeded` require a
+  `Ready` session. `AccountCommand::SavedMessages` is gated on a `Ready`
+  session in `command_policy` and emits `CoreFailure::SessionRequired`
+  otherwise. Logout and `clear_session_views` reset `AppState.saved_messages`
+  to `SavedMessagesState::default()` and emit `UiEvent::SavedMessagesChanged`
+  if it was non-default.
+- **Session-start hydration:** `AccountActor` reads `app.koushi.saved_messages`
+  during session-start account hydration and dispatches
+  `AppAction::SavedMessagesHydrated`. Hydration is ignored while an explicit
+  `SavedMessagesLoadState::Loading` request is in flight so it cannot clobber
+  a fresher explicit `List` request.
+- **Input validation guard:** `room_id` must start with `!` (length > 1, no
+  whitespace/control chars) and `event_id` must start with `$` (length > 1, no
+  whitespace/control chars). Invalid inputs settle immediately in the reducer
+  to `SavedMessagesOperationState::Failed { failure_kind: InvalidRoomId | InvalidEventId }`
+  without mutating `items`, and `AppActor` emits
+  `CoreEvent::OperationFailed { failure: CoreFailure::SavedMessagesOperationFailed { kind } }`
+  without routing a network request.
+- **Timestamp validation guard:** A saved timestamp is a non-negative Unix
+  epoch-millisecond `ts` no greater than `MAX_SAVED_MESSAGE_TIMESTAMP_MS`
+  (8,640,000,000,000,000, the JavaScript `Date` maximum, so the React webview
+  can render it without `RangeError`). `parse_saved_messages_content` and
+  `normalize_saved_messages` drop entries with an out-of-range `ts`, keeping
+  good entries from mixed payloads, and a local save saturates its clock
+  timestamp to that maximum.
+- **No optimistic mutation & read-modify-write authority:** Valid `Save` /
+  `Unsave` requests enter `Working` without mutating `items`. `AccountActor`
+  fetches the latest `app.koushi.saved_messages` from the homeserver before
+  applying the change so out-of-band updates from other devices are preserved.
+- **Idempotent duplicate save:** Saving a `(room_id, event_id)` already present
+  in the authoritative account data performs no write, preserves the existing
+  entry and its original `ts`, and settles as `Succeeded` +
+  `AccountEvent::SavedMessagesUpdated`.
+- **Unsave of a non-saved item:** Unsaving a `(room_id, event_id)` absent from
+  the authoritative account data performs no write, reconciles local `items`
+  with the fresh server list, settles as
+  `Failed { failure_kind: SavedMessagesFailureKind::NotSaved }`, and emits
+  `CoreEvent::OperationFailed { failure: CoreFailure::SavedMessagesOperationFailed { kind: NotSaved } }`.
+- **Superseded mutations:** Every valid `Save` / `Unsave` request is recorded
+  in `pending_mutations` (`request_id` + `operation`) when it enters `Working`.
+  A newer request replaces `operation`, but the older request was already
+  routed and its write may land on the homeserver, so its completion still
+  settles: it is removed from `pending_mutations` and, when it carries a list
+  (`Succeeded`, or `Failed(Some(items))`), reconciles `items` (and `load` as
+  below) without touching the newer `operation`. A completion that carries a
+  list also drops every older pending request, so a late older completion
+  cannot regress `items` to an older snapshot. A failed `Save` whose read
+  succeeded but whose write failed carries the list it read
+  (`Failed(Some(items))`), like `Unsave`.
+- **Load state on mutation settlement:** A mutation completion that
+  reconciles `items` sets `load` to `Loaded` from `Idle`, `Loaded`, or
+  `Failed`, and leaves `Loading { request_id }` intact so an in-flight `List`
+  still settles.
+- **Stale/duplicate completions & load failures:** Load completions whose
+  `request_id` does not match the active `Loading` state are ignored, and
+  mutation completions that are neither the active `Working` request nor in
+  `pending_mutations` (same `request_id` and `operation`) are ignored. A failed
+  load preserves the last confirmed `items`. All settled lists pass through
+  `normalize_saved_messages`, which drops entries with an invalid room/event
+  ID, deduplicates by `(room_id, event_id)` keeping the highest `ts`, and
+  sorts newest save first with deterministic `(room_id, event_id)`
+  tie-breaking.
+- **Lenient payload parsing:** `koushi_sdk::get_saved_messages` parses
+  `items` entry by entry. An entry that is not an object, lacks a string
+  `room_id`/`event_id`, or lacks an unsigned integer `ts` is dropped instead of
+  failing the read, so one bad entry written by another client cannot fail
+  every `List` / `Save` / `Unsave` or skip session hydration. Content that is
+  not an object, or whose `items` is missing or not an array, reads as empty.
+  Unknown fields are ignored on read and never written back.
+
+## Image Packs And Stickers (#52)
+
+Custom emoji and sticker image packs follow MSC2545 (`im.ponies.user_emotes`
+in private global `account_data` for the account-level pack, and `m.image_pack`
+room state events keyed by `state_key` for per-room packs, with read-only
+fallback to legacy `im.ponies.room_emotes` room state events). Packs, images,
+shortcodes, thumbnails, and resolution precedence are Rust-owned in
+`AppState.image_packs` (`ImagePacksState`).
+
+### Load lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Loaded: ImagePacksHydrated [Ready]
+    Idle --> Loaded: ImagePackMutationSucceeded or ImagePackMutationFailed(Some(reconciled))
+    Idle --> Loading: ImagePacksLoadRequested(request_id) [Ready]
+    Loaded --> Loaded: ImagePacksHydrated [Ready]
+    Loaded --> Loaded: ImagePackMutationSucceeded or ImagePackMutationFailed(Some(reconciled))
+    Loaded --> Loading: ImagePacksLoadRequested(request_id) [Ready]
+    Failed --> Loaded: ImagePacksHydrated [Ready]
+    Failed --> Loaded: ImagePackMutationSucceeded or ImagePackMutationFailed(Some(reconciled))
+    Failed --> Loading: ImagePacksLoadRequested(request_id) [Ready]
+    Loading --> Loading: ImagePacksLoadRequested(newer_request_id) [Ready]
+    Loading --> Loading: ImagePacksHydrated ignored while Loading
+    Loading --> Loading: ImagePackMutationSucceeded or ImagePackMutationFailed(Some(reconciled)) preserves Loading
+    Loading --> Loading: stale ImagePacksLoaded or ImagePacksLoadFailed ignored
+    Loading --> Loaded: ImagePacksLoaded(matching request_id) [Ready]
+    Loading --> Failed: ImagePacksLoadFailed(matching request_id) [preserves last packs]
+    Idle --> Idle: LogoutRequested / clear_session_views
+    Loading --> Idle: LogoutRequested / clear_session_views
+    Loaded --> Idle: LogoutRequested / clear_session_views
+    Failed --> Idle: LogoutRequested / clear_session_views
+```
+
+### Pack mutation lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Working: ImagePackMutationRequested [Ready]
+    Succeeded --> Working: ImagePackMutationRequested [Ready]
+    Failed --> Working: ImagePackMutationRequested [Ready]
+    Working --> Working: newer ImagePackMutationRequested [Ready]
+    Working --> Working: stale, duplicate, or wrong-operation Succeeded/Failed ignored (not pending)
+    Working --> Working: superseded pending Succeeded/Failed reconciles scope, operation unchanged
+    Failed --> Failed: superseded pending Succeeded/Failed reconciles scope, operation unchanged
+    Working --> Succeeded: ImagePackMutationSucceeded(matching request_id + operation) [Ready]
+    Working --> Failed: ImagePackMutationFailed(matching request_id + operation) [optional server reconcile]
+    Idle --> Idle: LogoutRequested / clear_session_views
+    Working --> Idle: LogoutRequested / clear_session_views
+    Succeeded --> Idle: LogoutRequested / clear_session_views
+    Failed --> Idle: LogoutRequested / clear_session_views
+```
+
+- **Session guard:** `ImagePacksHydrated`, `ImagePacksLoadRequested`,
+  `ImagePacksLoaded`, `ImagePackRoomUpdated`, `ImagePackMutationRequested`,
+  `ImagePackMutationSucceeded`, `ImagePackThumbnailRequested`, and
+  `ImagePackThumbnailUpdated` require a `Ready` session.
+  `AccountCommand::ImagePacks` is gated on a `Ready` session in
+  `command_policy` and `TimelineCommand::SendSticker` requires both a `Ready`
+  session and send admission (`requires_send_admission`). Logout and
+  `clear_session_views` reset `AppState.image_packs` to
+  `ImagePacksState::default()` and emit `UiEvent::ImagePacksChanged` if
+  non-default.
+- **Validation & canonicalization:** Shortcodes are normalized by trimming and
+  stripping one optional leading/trailing `:` and must match `1..=64` ASCII
+  `[A-Za-z0-9_+-]` characters. Image URLs must be valid `mxc://server/media_id`
+  URIs. Room pack scopes require a valid room ID (`!` prefix, no whitespace or
+  control characters). Pack image maps are stored in deterministic `BTreeMap`
+  order by canonical shortcode; room packs per room are sorted by `state_key`
+  ascending.
+- **No optimistic mutation & superseded completions:** Pack mutations
+  (`CreatePack`, `DeletePack`, `AddImage`, `RemoveImage`, `SetShortcode`,
+  `ImportPack`, `ExportPack`) do not mutate `account_pack` or `room_packs` on
+  request; they enter `Working`, record `(request_id, operation)` in
+  `pending_mutations`, and reconcile only from the authoritative server read or
+  write returned by `AccountActor`. Superseded pending completions still
+  reconcile their scope without overwriting the newer `operation`, and drop
+  older pending entries for the same scope so late snapshots cannot regress
+  state.
+- **Lenient parsing:** Reading `im.ponies.user_emotes` or `m.image_pack`
+  parses `images` entry by entry, dropping malformed image entries (invalid
+  shortcode, missing/invalid `mxc://` URL, or non-object value) rather than
+  failing the whole read. An empty `{}` room state event represents a deleted
+  pack and is omitted from `room_packs`.
+- **Shortcode resolution precedence (MSC2545):** Resolving `:shortcode:` for
+  composer `formatted_body` (`<img data-mx-emoticon="" src="mxc://..."
+  alt=":shortcode:" title=":shortcode:" height="32">`) and for `m.reaction`
+  keys (resolving `:shortcode:` to the pack image's `mxc://...` URI) checks,
+  in order: (1) the active room's `m.image_pack` packs sorted by `state_key`
+  ascending, (2) the account-level `im.ponies.user_emotes` pack, and (3) other
+  loaded room packs sorted by `(room_id, state_key)` ascending. Only images
+  whose effective usage includes `emoticon` (image `usage`, falling back to
+  pack `usage`, falling back to `["emoticon"]`) resolve as custom emoji;
+  `:shortcode:` inside HTML tags, attributes, `<code>`, or `<pre>` is never
+  rewritten. Only images whose effective usage includes `sticker` are offered
+  in the sticker picker.
+- **Stickers (`m.sticker`):** `TimelineCommand::SendSticker` validates the
+  `mxc://` URL and non-empty body and sends a Matrix `m.sticker` event via
+  `Room::send`. Incoming and sent `m.sticker` timeline events project into
+  `TimelineItem` with `media: Some(TimelineMedia { kind: TimelineMediaKind::Sticker, ... })`
+  and `body: Some(sticker.body)`.
+- **Private-data-free boundary:** `ImagePacksState`, `ImagePack`,
+  `ImagePackImage`, `ImagePacksRequest`, `AccountEvent::ImagePackExported`, and
+  `TimelineCommand::SendSticker` redact `room_id`, `state_key`, `mxc://` URLs,
+  display names, attributions, shortcodes, bodies, raw JSON, and image bytes in
+  `Debug`, diagnostics, and QA tokens.
+
+## Polls (MSC3381, #50)
+
+MSC3381 polls (`org.matrix.msc3381.poll.start`, `org.matrix.msc3381.poll.response`,
+`org.matrix.msc3381.poll.end`, matching Element Web and Element X) are Rust-owned
+timeline item state (`TimelineItem.poll: Option<TimelinePoll>`). React renders
+the projected `TimelinePoll` DTO and dispatches typed `TimelineCommand`s; it
+never aggregates votes, accumulates a selection, computes winners, or decides
+creator permissions.
+
+### Poll Lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Open: org.matrix.msc3381.poll.start [1..=20 options]
+    Open --> Open: org.matrix.msc3381.poll.response [last-vote-wins per voter, dedupe]
+    Open --> Open: CastVote [valid option_ids <= max_selections -> PollVoteCast]
+    Open --> Open: CastVote [invalid input/target -> InvalidPollInput | InvalidPollTarget]
+    Open --> Open: EndPoll [non-creator -> Forbidden]
+    Open --> Ended: EndPoll [creator -> PollEnded] / org.matrix.msc3381.poll.end
+    Ended --> Ended: CastVote [rejected -> PollAlreadyEnded]
+    Ended --> Ended: EndPoll [rejected -> PollAlreadyEnded]
+    Ended --> Ended: late org.matrix.msc3381.poll.response [ts > ended_at_ms ignored]
+```
+
+- **Send admission:** `TimelineCommand::StartPoll`, `CastVote`,
+  `TogglePollOption`, and `EndPoll`
+  require `requires_send_admission` in `command_policy`, and execute through
+  the session-owned `MutationLane` serialized per target poll (or `"poll:start"`
+  for creation) with generation fencing and bounded deadlines.
+- **Start validation:** `validate_poll_start` requires a non-empty trimmed
+  question, between `POLL_MIN_OPTIONS` (2) and `POLL_MAX_OPTIONS` (20) non-empty
+  trimmed options, and `max_selections` in `1..=options.len()`. Invalid input
+  settles immediately with `TimelineFailureKind::InvalidPollInput` without
+  network traffic.
+- **Aggregation & projection:** `PollAggregate` and `project_poll_from_votes`
+  enforce last-vote-wins per voter, deduplicate repeated responses and repeated
+  option IDs, ignore unknown option IDs and responses after `ended_at_ms`, and
+  compute `own_vote_option_ids`, `is_winner` (only when `is_ended`), `can_vote`,
+  and creator-only `can_end`.
+- **Disclosed vs undisclosed privacy:** `Disclosed` polls expose live per-option
+  `vote_count` and `total_votes` (`results_visible = true`). `Undisclosed` polls
+  hide `vote_count` and `total_votes` (`None`, `results_visible = false`) while
+  open while retaining `own_vote_option_ids` / `voted_by_me`, and reveal counts
+  only once `is_ended = true`. Neither `TimelinePoll` nor `PollOptionProjection`
+  carries per-voter user IDs, and `Debug` implementations redact question text,
+  option text, option IDs, and event IDs.
+- **Rust-owned multi-select selection (#2519):** `PollBubble` keeps no
+  selection state; a click dispatches the clicked option only
+  (`cast_poll_vote { optionId }` → `TimelineCommand::TogglePollOption`). The
+  mutation lane keeps a per-timeline pending selection keyed by poll event id,
+  re-bases it on each fresh projection with
+  `TimelinePoll::carry_pending_selection_from` (a changed confirmed
+  `own_vote_option_ids` drops it), and derives the `CastVote` payload with
+  `TimelinePoll::reduce_selection(PollSelectionEvent::Toggle)`: single-select
+  sends the clicked option; multi-select toggles it in the pending (or
+  confirmed) selection, ignores a pick beyond `max_selections`, and sends
+  nothing for an empty selection, an unknown option, or an ended/non-votable
+  poll. A failed or rejected vote applies `PollSelectionEvent::VoteFailed`, so
+  the next click starts from the confirmed own vote, never from the
+  unconfirmed one. `validate_poll_vote` still validates the derived payload.
+  `TimelineCommand::CastVote` with an explicit option list remains for headless
+  callers. This supersedes the renderer-side accumulation recorded in
+  `docs/worklogs/2026-12-14-issue2483-2484-polls-gif.md` (#2483).
+- **Poll creator:** `PollCreatorDialog` offers `max_selections` from `1` through
+  the number of filled options (clamped when options change) and submits it in
+  `StartPoll`; `validate_poll_start` remains authoritative.
+
+## GIF Playback And Opt-In GIF Picker (#2202)
+
+Animated `image/gif` playback is local work; the GIF picker and remote GIF
+rendering are strictly **opt-in** (off by default, configured in App Settings).
+Rust owns settings (`SettingsValues.gif_picker`), API key storage in the OS
+credential store (`koushi-desktop:gif-provider-api-key:v1:<provider>`), the
+provider client behind a provider trait (`GifProvider`), remote GIF fetches,
+and timeline remote-GIF projection (`TimelineItem.remote_gifs`). React renders
+Rust DTOs and dispatches typed `AppCommand`s; it never holds the API key and
+never performs remote network fetches.
+
+### GIF Picker Key & Query Lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Saving: GifPickerApiKeyMutationRequested(Save)
+    Idle --> Clearing: GifPickerApiKeyMutationRequested(Clear)
+    Failed --> Saving: GifPickerApiKeyMutationRequested(Save)
+    Failed --> Clearing: GifPickerApiKeyMutationRequested(Clear)
+    Saving --> Idle: GifPickerApiKeyStatusUpdated(matching request_id, configured=true)
+    Clearing --> Idle: GifPickerApiKeyStatusUpdated(matching request_id, configured=false)
+    Saving --> Failed: GifPickerApiKeyMutationFailed(matching request_id, kind)
+    Clearing --> Failed: GifPickerApiKeyMutationFailed(matching request_id, kind)
+    Saving --> Saving: stale request_id ignored
+    Clearing --> Clearing: stale request_id ignored
+```
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Loading: GifPickerQueryRequested(request_id, offset=0) [gif_picker.enabled]
+    Ready --> Loading: GifPickerQueryRequested(request_id, offset=0) [gif_picker.enabled]
+    Failed --> Loading: GifPickerQueryRequested(request_id, offset=0) [gif_picker.enabled]
+    Loading --> Loading: newer GifPickerQueryRequested(request_id, offset=0) [gif_picker.enabled]
+    Ready --> LoadingMore: GifPickerQueryRequested(request_id, offset=next_offset) [query_kind matches, has_more]
+    LoadingMore --> LoadingMore: newer GifPickerQueryRequested(request_id, offset=next_offset)
+    LoadingMore --> Loading: fresh GifPickerQueryRequested(request_id, offset=0)
+    Loading --> Ready: GifPickerQuerySucceeded(matching request_id, fresh page)
+    Loading --> Failed: GifPickerQueryFailed(matching request_id, failure_kind)
+    LoadingMore --> Ready: GifPickerQuerySucceeded(matching request_id, next page)
+    LoadingMore --> Ready: GifPickerQueryFailed(matching request_id, failure_kind) [keep current page]
+    Loading --> Loading: stale request_id ignored
+    LoadingMore --> LoadingMore: stale request_id ignored
+    Loading --> Idle: gif_picker.enabled set to false / Reset
+    LoadingMore --> Idle: gif_picker.enabled set to false / Reset
+    Ready --> Idle: gif_picker.enabled set to false / Reset
+    Failed --> Idle: gif_picker.enabled set to false / Reset
+```
+
+- **Pagination and request fence:** `GifPickerQueryRequested` carries `offset`.
+  `offset = 0` is a fresh query that discards previous results and enters
+  `Loading`. A continuation is accepted only from `Ready` (or a newer
+  continuation already in `LoadingMore`) whose `query_kind` matches,
+  `has_more` is true, and `offset` equals `next_offset`; it enters
+  `LoadingMore` with the current results preserved, appends the next page on
+  success, and restores the current page with the same `next_offset` on
+  failure so the user can retry. A request id fences stale completions for both
+  `Loading` and `LoadingMore`. Mismatched query kind, offset, or a continuation
+  without `has_more` is ignored without changing state, and the runtime does not
+  issue the provider request. `GifPicker` sends Load more only with the query
+  that produced the displayed ready page and not while a changed query is
+  waiting for its debounce or fresh request, so editing the search input cannot
+  pair the new text with the old page offset.
+
+- **Opt-in default-off guard:** `SettingsValues.gif_picker.enabled` defaults to
+  `false`. While `false`, `GifPickerQueryRequested` and
+  `GifRemoteMediaRequested` fail immediately with
+  `GifPickerFailureKind::Disabled` without network activity,
+  `TimelineItem.remote_gifs` is always empty, and disabling `gif_picker.enabled`
+  resets `search` to `Idle` and clears `media_cache`.
+- **Provider trait & secret boundary:** `GifProvider` abstracts search,
+  trending, `rating` filtering (`g`, `pg`, `pg-13`, `r`), and media domain
+  allowlisting so a second provider can be added without changing React UI.
+  Currently only Giphy (`GifProviderKind::Giphy`) is implemented. The user's
+  API key is stored only in the OS credential store (or gated test/QA file
+  store), zeroized on drop (`GifProviderApiKey` / `AuthSecret`), never written
+  to `settings.json`, logs, diagnostics, `AppState`, or snapshots; `AppState`
+  exposes only `api_key_configured: bool`.
+- **No upload & provider-domain allowlist:** Picking a GIF previews it animated
+  in the composer before sending and sends a standard `m.room.message`
+  (`msgtype: "m.text"`) carrying the provider's HTTPS URL with no homeserver
+  media upload (so non-Koushi Matrix clients degrade gracefully to a link).
+  Koushi projects `TimelineItem.remote_gifs` and fetches remote GIF bytes ONLY
+  when `gif_picker.enabled` is `true` AND the URL host is in the active
+  provider's allowed media domains (`media.giphy.com`, `media[0-9]+.giphy.com`,
+  `i.giphy.com`; or the compile-time test/QA loopback override). Arbitrary URLs
+  from message content are never fetched or rendered inline.
+- **Playback, reduced-motion, and bounds:** Local `m.image` / `m.sticker`
+  `image/gif` uploads keep exact verbatim multi-frame bytes (`Original + Keep`)
+  with probed dimensions. `koushi-media` extracts a valid single-frame static
+  GIF for `prefers-reduced-motion: reduce`, offscreen/hidden pause, and
+  oversize fallback. Memory and scroll cost are explicitly bounded: remote GIF
+  cache max 128 entries / 8 MiB per entry / 24 MiB total; inline auto-animation
+  capped at 10 MiB and 2048×2048 px; offscreen or hidden-tab GIFs pause to
+  their static first frame.
+- **Private-data-free boundary:** `GifPickerState`, `GifSearchResult`,
+  `TimelineRemoteGif`, `AppCommand::SetGifProviderApiKey`,
+  `AppCommand::QueryGifPicker`, and `AppCommand::FetchRemoteGifMedia` redact
+  API keys, search queries, titles, and URLs in `Debug`, diagnostics, and QA
+  tokens.

@@ -1,0 +1,271 @@
+name: macOS memory regression harness
+
+# Observation-only macOS WKWebView memory regression and calibration workflow
+# (Refs #2503, #2506). Deliberately non-required on PRs so hosted-runner noise
+# never blocks merges before repeated-run calibration completes.
+#
+# Interactive UI workloads (timeline_scroll, room_switch, window_sidebar_resize,
+# media, threads, search, minimize_restore) and opt-in 8-24 hour mixed soak runs
+# exceed hosted-runner session/time limits and are documented as manual local
+# macOS recipes in docs/qa/macos-memory-regression.md.
+on:
+  schedule:
+    # Weekly observation-only smoke run on main.
+    - cron: "23 4 * * 0"
+  workflow_dispatch:
+    inputs:
+      lane:
+        description: "Execution lane: smoke (1 WKWebView run), calibration (3+ repeated runs), or synthetic-only"
+        required: false
+        default: "smoke"
+        type: choice
+        options:
+          - smoke
+          - calibration
+          - synthetic-only
+      workload:
+        description: "Unattended macOS workload to run"
+        required: false
+        default: "smoke"
+        type: choice
+        options:
+          - smoke
+          - idle
+      repeat_runs:
+        description: "Repeated runs for calibration lane (minimum 3 when lane=calibration)"
+        required: false
+        default: "1"
+        type: string
+      warmup_seconds:
+        description: "Warm-up duration in seconds before after_warmup checkpoint"
+        required: false
+        default: "15"
+        type: string
+      active_seconds:
+        description: "Observation window duration in seconds before on_completion checkpoint (pure idle for unattended smoke)"
+        required: false
+        default: "30"
+        type: string
+      idle_checkpoints:
+        description: "Comma-separated idle checkpoint offsets in seconds"
+        required: false
+        default: "10,60,300"
+        type: string
+      mode:
+        description: "Evaluation mode (observe never fails on provisional thresholds; gate requires calibrated thresholds_path)"
+        required: false
+        default: "observe"
+        type: choice
+        options:
+          - observe
+          - gate
+      thresholds_path:
+        description: "Repo-relative path to a calibrated threshold profile JSON (required only when mode=gate)"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: macos-memory-regression-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-verify:
+    name: macOS tools & synthetic trace verification
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run macOS memory sampler, regression & WebKit graphics attribution unit tests
+        run: |
+          node --test scripts/desktop-macos-memory-sampler.test.mjs scripts/desktop-macos-memory-regression.test.mjs scripts/desktop-macos-webkit-graphics.test.mjs
+      - name: Verify macOS sampling tool availability
+        run: |
+          node scripts/desktop-macos-memory-regression.mjs --check-tools --json
+      - name: Run deterministic synthetic trace verification suite
+        run: |
+          mkdir -p artifacts/macos-memory
+          node scripts/desktop-macos-memory-regression.mjs \
+            --verify-synthetic \
+            --out-json=artifacts/macos-memory/synthetic-verify.json \
+            --out-md=artifacts/macos-memory/synthetic-verify.md
+      - name: Publish synthetic verification summary
+        if: always()
+        run: |
+          if [ -f artifacts/macos-memory/synthetic-verify.md ]; then
+            cat artifacts/macos-memory/synthetic-verify.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload synthetic verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-memory-synthetic-verify-${{ github.run_id }}
+          path: artifacts/macos-memory/synthetic-verify.*
+          if-no-files-found: ignore
+          retention-days: 14
+
+  wkwebview-lane:
+    name: macOS real WKWebView memory measurement (${{ inputs.lane || 'smoke' }})
+    needs: synthetic-verify
+    if: ${{ (inputs.lane || 'smoke') != 'synthetic-only' }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target-macos-mem
+      CARGO_BUILD_JOBS: "8"
+      LANE: ${{ inputs.lane || 'smoke' }}
+      WORKLOAD: ${{ inputs.workload || 'smoke' }}
+      REPEAT_RUNS: ${{ inputs.repeat_runs || '1' }}
+      WARMUP_SECONDS: ${{ inputs.warmup_seconds || '15' }}
+      ACTIVE_SECONDS: ${{ inputs.active_seconds || '30' }}
+      IDLE_CHECKPOINTS: ${{ inputs.idle_checkpoints || '10,60,300' }}
+      EVAL_MODE: ${{ inputs.mode || 'observe' }}
+      THRESHOLDS_PATH: ${{ inputs.thresholds_path || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install Rust toolchain (1.96.0)
+        uses: dtolnay/rust-toolchain@1.96.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target-macos-mem
+          shared-key: koushi-macos-memory-regression-v1
+      - name: Build desktop frontend assets
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm run build
+      - name: Build unsigned debug macOS binary for vmmap/heap attachment
+        run: |
+          cargo build -p koushi-desktop --features tauri/custom-protocol --locked
+      - name: Run isolated macOS WKWebView measurement(s)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/macos-memory
+          binary="$CARGO_TARGET_DIR/debug/koushi-desktop"
+          test -x "$binary"
+          node_bin="$(command -v node)"
+          test -x "$node_bin"
+
+          runs="$REPEAT_RUNS"
+          if [ "$LANE" = "calibration" ] && [ "$runs" -lt 3 ]; then
+            runs=3
+          fi
+          if [ "$runs" -lt 1 ] || [ "$runs" -gt 5 ]; then
+            echo "repeat_runs must be between 1 and 5 on hosted runners (got $runs)" >&2
+            exit 1
+          fi
+
+          gate_args=()
+          if [ "$EVAL_MODE" = "gate" ]; then
+            if [ -z "$THRESHOLDS_PATH" ] || [ ! -f "$THRESHOLDS_PATH" ]; then
+              echo "mode=gate requires an existing calibrated thresholds_path" >&2
+              exit 1
+            fi
+            gate_args+=(--thresholds="$THRESHOLDS_PATH")
+          fi
+
+          for i in $(seq 1 "$runs"); do
+            sandbox_dir="$(mktemp -d "${RUNNER_TEMP}/koushi-mem-run-${i}-XXXXXX")"
+            app_pid=""
+            cleanup_run() {
+              if [ -n "$app_pid" ] && kill -0 "$app_pid" 2>/dev/null; then
+                kill -TERM "$app_pid" 2>/dev/null || true
+                sleep 2
+                kill -KILL "$app_pid" 2>/dev/null || true
+              fi
+              sudo chown -R "$(id -u):$(id -g)" artifacts/macos-memory 2>/dev/null || true
+              rm -rf "$sandbox_dir"
+            }
+            trap cleanup_run EXIT
+
+            # Launch as the normal desktop runner user (never under sudo) with an
+            # isolated disposable profile, no saved sessions, and no external servers.
+            env -i \
+              HOME="$HOME" \
+              USER="$USER" \
+              LOGNAME="${LOGNAME:-$USER}" \
+              SHELL="${SHELL:-/bin/zsh}" \
+              PATH="$PATH" \
+              TMPDIR="$TMPDIR" \
+              KOUSHI_DATA_DIR="$sandbox_dir" \
+              KOUSHI_RESTORE_SESSION=0 \
+              KOUSHI_SKIP_SAVED_SESSIONS=1 \
+              KOUSHI_SKIP_KEYCHAIN_PERSISTENCE=1 \
+              KOUSHI_QA_FILE_CREDENTIAL_STORE_DIR="$sandbox_dir/qa-credential-store" \
+              "$binary" >/dev/null 2>&1 &
+            app_pid=$!
+
+            # Allow the app and its WKWebView XPC helpers to initialize before warm-up starts.
+            sleep 10
+            if ! kill -0 "$app_pid" 2>/dev/null; then
+              echo "koushi-desktop exited before sampling started (run $i)" >&2
+              exit 1
+            fi
+
+            # Run the sampler under sudo so launchctl procinfo attributes PPID=1
+            # com.apple.WebKit.{WebContent,GPU,Networking} helpers accurately.
+            # Resolve node_bin explicitly because sudo resets PATH via secure_path,
+            # and forward GITHUB_SHA through env as a fallback alongside safe.directory.
+            sudo env GITHUB_SHA="${GITHUB_SHA:-}" "$node_bin" scripts/desktop-macos-memory-regression.mjs \
+              --run \
+              --workload="$WORKLOAD" \
+              --pid="$app_pid" \
+              --server=dummy \
+              --fixture="ci-macos-${WORKLOAD}-r${i}" \
+              --webkit-cache-clear=enabled \
+              --window-size=1280x820 \
+              --warmup-seconds="$WARMUP_SECONDS" \
+              --active-seconds="$ACTIVE_SECONDS" \
+              --idle-checkpoints="$IDLE_CHECKPOINTS" \
+              --interval-seconds=10 \
+              --mode="$EVAL_MODE" \
+              ${gate_args[@]+"${gate_args[@]}"} \
+              --out-trace-json="artifacts/macos-memory/run-${i}-trace.json" \
+              --out-json="artifacts/macos-memory/run-${i}-report.json" \
+              --out-md="artifacts/macos-memory/run-${i}-report.md"
+
+            cleanup_run
+            trap - EXIT
+          done
+
+          if [ "$LANE" = "calibration" ]; then
+            node scripts/desktop-macos-memory-regression.mjs \
+              --calibrate artifacts/macos-memory/run-*-trace.json \
+              --min-runs=3 \
+              --out-json=artifacts/macos-memory/calibrated-thresholds.json \
+              --out-md=artifacts/macos-memory/calibrated-thresholds.md
+          fi
+      - name: Ensure no koushi-desktop process survives
+        if: always()
+        run: |
+          pkill -TERM -x koushi-desktop 2>/dev/null || true
+      - name: Publish run summary
+        if: always()
+        run: |
+          for f in artifacts/macos-memory/*.md artifacts/macos-memory/*.md.partial; do
+            if [ -f "$f" ]; then
+              cat "$f" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+      - name: Upload private-data-free memory regression artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-memory-regression-${{ inputs.lane || 'smoke' }}-${{ github.run_id }}
+          path: artifacts/macos-memory/
+          if-no-files-found: ignore
+          retention-days: 14

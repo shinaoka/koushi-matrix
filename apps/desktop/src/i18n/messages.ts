@@ -60,6 +60,8 @@ export type MessageId =
   | "accountTabs.menuSignOutAndRemove"
   | "accountTabs.menuSignInAgain"
   | "accountTabs.menuRemoveTab"
+  | "accountTabs.deviceSummary"
+  | "accountTabs.deviceIdOnly"
 
   | "action.add"
   | "action.back"
@@ -192,6 +194,10 @@ export type MessageId =
   | "composer.mathMode"
   | "composer.mathModeOff"
   | "composer.mathModeOn"
+  | "composer.preview"
+  | "composer.previewEmpty"
+  | "composer.previewNotAvailable"
+  | "composer.previewFailed"
   | "composer.mention"
   | "composer.inlineMention"
   | "composer.mentionLoading"
@@ -375,6 +381,7 @@ export type MessageId =
   | "dialog.reportReasonTitle"
   | "dialog.submitCreateRoom"
   | "dialog.submitCreateSpace"
+  | "diagnostics.collecting"
   | "diagnostics.copied"
   | "diagnostics.copy"
   | "diagnostics.copyFailed"
@@ -901,8 +908,6 @@ export type MessageId =
   | "settings.languageKorean"
   | "settings.accountSwitcher"
   | "settings.current"
-  | "settings.threadRootLatestReply"
-  | "settings.threadRootLatestReplyDescription"
   | "settings.checkLocalEncryption"
   | "settings.credentialStore"
   | "settings.credentialStoreLinux"
@@ -913,6 +918,22 @@ export type MessageId =
   | "settings.emojiPickerSize"
   | "settings.emojiPickerSizeDefault"
   | "settings.emojiPickerSizeReset"
+  | "settings.quickReactions"
+  | "settings.quickReactionsDescription"
+  | "settings.quickReactionsStatusDefault"
+  | "settings.quickReactionsStatusCustom"
+  | "settings.quickReactionsReset"
+  | "settings.quickReactionsEmpty"
+  | "settings.quickReactionsAddInput"
+  | "settings.quickReactionsPlaceholder"
+  | "settings.quickReactionsAdd"
+  | "settings.quickReactionsPickEmoji"
+  | "settings.quickReactionsMoveUp"
+  | "settings.quickReactionsMoveDown"
+  | "settings.quickReactionsRemove"
+  | "settings.quickReactionsDuplicate"
+  | "settings.quickReactionsLimitReached"
+  | "settings.quickReactionsSaveFailed"
   | "settings.fontInter"
   | "settings.fontSystem"
   | "settings.general"
@@ -931,6 +952,8 @@ export type MessageId =
   | "settings.showRoomAndMemberChangesDescription"
   | "settings.closeToTray"
   | "settings.closeToTrayDescription"
+  | "settings.clearWebKitMemoryCache"
+  | "settings.clearWebKitMemoryCacheDescription"
   | "settings.autoUpdate"
   | "settings.autoUpdateDescription"
   | "settings.includePrereleases"
@@ -1353,6 +1376,23 @@ export type MessageId =
   | "ownSessions.none"
   | "ownSessions.notChecked"
   | "ownSessions.signOutHint"
+  | "ownSessions.explainInKoushi"
+  | "ownSessions.explainOtherClient"
+  | "ownSessions.signOutHintInKoushi"
+  | "ownSessions.signOutHintOtherClient"
+  | "ownSessions.signOut"
+  | "ownSessions.signOutUnverified"
+  | "ownSessions.signOutTitle"
+  | "ownSessions.signOutIntro"
+  | "ownSessions.signOutList"
+  | "ownSessions.signOutConsequence"
+  | "ownSessions.signOutPassword"
+  | "ownSessions.signOutNoPassword"
+  | "ownSessions.signOutAction"
+  | "ownSessions.signOutWorking"
+  | "ownSessions.signOutWrongPassword"
+  | "ownSessions.signOutUnsupported"
+  | "ownSessions.signOutRateLimited"
   | "settings.manageAccountHint"
   | "settings.changePassword"
   | "settings.changePasswordLabel"
@@ -1490,6 +1530,155 @@ export type MessageId =
   | "scheduled.localFallback"
   | "scheduled.localFallbackNotice"
   | "scheduled.panelEmpty"
+  | "savedMessages.title"
+  | "savedMessages.saveAction"
+  | "savedMessages.unsaveAction"
+  | "savedMessages.jumpToMessage"
+  | "savedMessages.refresh"
+  | "savedMessages.retry"
+  | "savedMessages.loading"
+  | "savedMessages.refreshing"
+  | "savedMessages.empty"
+  | "savedMessages.emptyHint"
+  | "savedMessages.savedAt"
+  | "savedMessages.saving"
+  | "savedMessages.unsaving"
+  | "savedMessages.loadFailed"
+  | "savedMessages.operationFailed"
+  | "savedMessages.errorNotSaved"
+  | "savedMessages.errorForbidden"
+  | "savedMessages.errorNetwork"
+  | "composer.sticker"
+  | "composer.stickerPicker"
+  | "composer.stickerSearch"
+  | "composer.stickerEmpty"
+  | "composer.stickerNoResults"
+  | "settings.gifPicker"
+  | "settings.gifPickerDescription"
+  | "settings.gifPickerEnabled"
+  | "settings.gifPickerEnabledHint"
+  | "settings.gifPickerProvider"
+  | "settings.gifPickerProviderGiphy"
+  | "settings.gifPickerRating"
+  | "settings.gifPickerRatingG"
+  | "settings.gifPickerRatingPg"
+  | "settings.gifPickerRatingPg13"
+  | "settings.gifPickerRatingR"
+  | "settings.gifPickerApiKey"
+  | "settings.gifPickerApiKeyHint"
+  | "settings.gifPickerApiKeySet"
+  | "settings.gifPickerApiKeyMissing"
+  | "settings.gifPickerApiKeySave"
+  | "settings.gifPickerApiKeyRemove"
+  | "settings.gifPickerApiKeySaving"
+  | "settings.gifPickerApiKeyClearing"
+  | "settings.gifPickerErrorInvalidSecret"
+  | "settings.gifPickerErrorStoreUnavailable"
+  | "composer.gifPicker"
+  | "composer.gifButton"
+  | "composer.gifSearch"
+  | "composer.gifTrending"
+  | "composer.gifLoading"
+  | "composer.gifNoResults"
+  | "composer.gifLoadMore"
+  | "composer.gifRetry"
+  | "composer.gifPoweredByGiphy"
+  | "composer.gifErrorMissingKey"
+  | "composer.gifErrorOpenSettings"
+  | "composer.gifErrorInvalidKey"
+  | "composer.gifErrorRateLimited"
+  | "composer.gifErrorOffline"
+  | "composer.gifErrorGeneric"
+  | "composer.gifSelect"
+  | "composer.gifPendingLabel"
+  | "composer.gifPendingRemove"
+  | "timeline.gifRemoteLabel"
+  | "timeline.gifRemoteLoading"
+  | "timeline.gifRemoteOpenLink"
+  | "timeline.gifPausedBadge"
+  | "upload.gifAnimationPreserved"
+  | "composer.stickerSend"
+  | "composer.customEmojiResolved"
+  | "emoji.customPacks"
+  | "emoji.customPackPersonal"
+  | "emoji.customPackRoom"
+  | "imagePacks.title"
+  | "imagePacks.description"
+  | "imagePacks.refresh"
+  | "imagePacks.loading"
+  | "imagePacks.scopeLabel"
+  | "imagePacks.scopeAccount"
+  | "imagePacks.scopeRoom"
+  | "imagePacks.roomSelectLabel"
+  | "imagePacks.stateKeyLabel"
+  | "imagePacks.stateKeyPlaceholder"
+  | "imagePacks.createTitle"
+  | "imagePacks.displayNameLabel"
+  | "imagePacks.displayNamePlaceholder"
+  | "imagePacks.usageEmoticon"
+  | "imagePacks.usageSticker"
+  | "imagePacks.createButton"
+  | "imagePacks.deletePack"
+  | "imagePacks.exportPack"
+  | "imagePacks.exportedTitle"
+  | "imagePacks.copyExported"
+  | "imagePacks.importTitle"
+  | "imagePacks.importJsonLabel"
+  | "imagePacks.importJsonPlaceholder"
+  | "imagePacks.importReplace"
+  | "imagePacks.importButton"
+  | "imagePacks.addImageTitle"
+  | "imagePacks.shortcodeLabel"
+  | "imagePacks.shortcodePlaceholder"
+  | "imagePacks.bodyLabel"
+  | "imagePacks.bodyPlaceholder"
+  | "imagePacks.imageFileLabel"
+  | "imagePacks.imageMxcLabel"
+  | "imagePacks.imageMxcPlaceholder"
+  | "imagePacks.addImageButton"
+  | "imagePacks.renameShortcodeLabel"
+  | "imagePacks.renameShortcodeButton"
+  | "imagePacks.removeImage"
+  | "imagePacks.empty"
+  | "imagePacks.packEmpty"
+  | "imagePacks.working"
+  | "imagePacks.saved"
+  | "imagePacks.loadFailed"
+  | "imagePacks.errorInvalidShortcode"
+  | "imagePacks.errorDuplicateShortcode"
+  | "imagePacks.errorInvalidMxc"
+  | "imagePacks.errorInvalidJson"
+  | "imagePacks.errorInvalidImage"
+  | "imagePacks.errorPackAlreadyExists"
+  | "imagePacks.errorNotFound"
+  | "imagePacks.errorForbidden"
+  | "imagePacks.errorNetwork"
+  | "imagePacks.errorGeneric"
+  | "composer.moreActions"
+  | "poll.createAction"
+  | "poll.dialogTitle"
+  | "poll.questionLabel"
+  | "poll.questionPlaceholder"
+  | "poll.kindLabel"
+  | "poll.kindDisclosed"
+  | "poll.kindUndisclosed"
+  | "poll.optionsLabel"
+  | "poll.maxSelectionsLabel"
+  | "poll.optionPlaceholder"
+  | "poll.addOption"
+  | "poll.removeOption"
+  | "poll.createSubmit"
+  | "poll.endAction"
+  | "poll.endedBadge"
+  | "poll.undisclosedBadge"
+  | "poll.undisclosedNotice"
+  | "poll.voteCountOne"
+  | "poll.voteCountMany"
+  | "poll.totalVotesOne"
+  | "poll.totalVotesMany"
+  | "poll.finalResultsWithVotesOne"
+  | "poll.finalResultsWithVotesMany"
+  | "poll.winnerLabel"
   | "scheduled.persistenceFailed"
   | "scheduled.save"
   | "scheduled.schedule"
@@ -1791,6 +1980,8 @@ export type MessageId =
   | "shortcut.formatItalics"
   | "shortcut.formatLink"
   | "shortcut.formatQuote"
+  | "shortcut.togglePreview"
+  | "shortcut.noteTogglePreviewAdapted"
   | "shortcut.goHome"
   | "shortcut.jumpToFirstMessage"
   | "shortcut.jumpToLatestMessage"
@@ -1868,7 +2059,6 @@ export type MessageId =
   | "timeline.notice.liveLocation"
   | "timeline.notice.call"
   | "timeline.editedMessage"
-  | "timeline.postedAt"
   | "timeline.latestReplyAt"
   | "timeline.timestampToday"
   | "timeline.timestampYesterday"
@@ -1888,8 +2078,6 @@ export type MessageId =
   | "timeline.loading"
   | "timeline.gapRepairing"
   | "timeline.gapRepairFailed"
-  | "timeline.threadRootLoading"
-  | "timeline.threadRootUnavailable"
   | "timeline.threadRootNotVisible"
   | "timeline.messagesTab"
   | "timeline.openingThread"
@@ -1899,10 +2087,12 @@ export type MessageId =
   | "timeline.presenceOffline"
   | "timeline.presenceOnline"
   | "timeline.addReaction"
+  | "timeline.quickReactions"
+  | "timeline.quickReactWith"
+  | "timeline.moreReactions"
   | "timeline.reactionSummary"
   | "timeline.reactionPicker"
   | "timeline.reactionOption"
-  | "timeline.reactionTooltip"
   | "timeline.reactionSenderOverflow"
   | "timeline.reactionSenderUnknown"
   | "timeline.reactionSenders"
@@ -2058,8 +2248,20 @@ export type MessageId =
   | "timeline.mediaTextPreviewFailed"
   | "timeline.mediaDocumentOpen"
   | "timeline.mediaDocumentContents"
+  | "timeline.mediaDocumentReply"
+  | "timeline.mediaDocumentReplyBlock"
+  | "timeline.mediaDocumentVersion"
+  | "timeline.mediaDocumentDiffWithPrevious"
+  | "timeline.mediaDocumentDiffRegion"
+  | "timeline.mediaDocumentDiffVersions"
+  | "timeline.mediaDocumentDiffStats"
+  | "timeline.mediaDocumentDiffLoading"
+  | "timeline.mediaDocumentDiffEmpty"
+  | "timeline.mediaDocumentDiffFailed"
   | "timeline.mediaPdfPreviewOpen"
   | "timeline.mediaPdfTooLarge"
+  | "timeline.mediaPlayerTooLarge"
+  | "timeline.mediaPlayerUnsupportedFormat"
   | "timeline.mediaPdfPreviewFailed"
   | "timeline.pdfViewerPage"
   | "timeline.pdfViewerPrevious"
@@ -2067,6 +2269,7 @@ export type MessageId =
   | "timeline.pdfViewerZoomIn"
   | "timeline.pdfViewerZoomOut"
   | "timeline.pdfViewerZoomLevel"
+  | "timeline.pdfViewerFitWidth"
   | "timeline.pdfViewerLoading"
   | "timeline.pdfViewerThumbnail"
   | "timeline.pdfContentPartial"
@@ -2084,6 +2287,8 @@ export type MessageId =
   | "timeline.threadNotificationCount"
   | "timeline.typingMany"
   | "timeline.typingOne"
+  | "timeline.threadReply"
+  | "timeline.replyToThreadAuthor"
   | "timeline.openThreadSummary"
   | "timeline.viewReplies"
   | "workspace.activity"
@@ -2474,6 +2679,8 @@ const en: Catalog = {
   "accountTabs.menuSignOutAndRemove": "Sign out and remove tab…",
   "accountTabs.menuSignInAgain": "Sign in again",
   "accountTabs.menuRemoveTab": "Remove tab",
+  "accountTabs.deviceSummary": "{name} ({deviceId})",
+  "accountTabs.deviceIdOnly": "Device {deviceId}",
 
   "action.add": "Add",
   "action.back": "Back",
@@ -2611,6 +2818,10 @@ const en: Catalog = {
   "composer.mathMode": "Math",
   "composer.mathModeOff": "Math formatting off",
   "composer.mathModeOn": "Math formatting on",
+  "composer.preview": "Preview",
+  "composer.previewEmpty": "Nothing to preview",
+  "composer.previewNotAvailable": "Commands are not previewed",
+  "composer.previewFailed": "The preview could not be shown",
   "composer.mention": "Mention",
   "composer.inlineMention": "Mention: {label}",
   "composer.mentionLoading": "Loading people…",
@@ -2797,6 +3008,7 @@ const en: Catalog = {
   "dialog.reportReasonTitle": "Report",
   "dialog.submitCreateRoom": "Submit create room",
   "dialog.submitCreateSpace": "Submit create space",
+  "diagnostics.collecting": "Collecting diagnostics…",
   "diagnostics.copied": "Diagnostics copied.",
   "diagnostics.copy": "Copy diagnostics",
   "diagnostics.copyFailed": "Could not copy diagnostics. Try again.",
@@ -3334,8 +3546,6 @@ const en: Catalog = {
   "settings.languageKorean": "한국어",
   "settings.accountSwitcher": "Account switcher",
   "settings.current": "Current",
-  "settings.threadRootLatestReply": "Place threaded conversations at their latest reply",
-  "settings.threadRootLatestReplyDescription": "Move each root message and its reply summary to the time of its latest reply",
   "settings.checkLocalEncryption": "Check local encryption",
   "settings.credentialStore": "Credential store",
   "settings.credentialStoreLinux": "Secret Service",
@@ -3346,6 +3556,22 @@ const en: Catalog = {
   "settings.emojiPickerSize": "Emoji picker size",
   "settings.emojiPickerSizeDefault": "Default",
   "settings.emojiPickerSizeReset": "Reset to default",
+  "settings.quickReactions": "Quick reactions",
+  "settings.quickReactionsDescription": "Reactions shown when clicking React on a message. Defaults to your frequently used emoji until customized.",
+  "settings.quickReactionsStatusDefault": "Using frequently used emoji",
+  "settings.quickReactionsStatusCustom": "Custom list",
+  "settings.quickReactionsReset": "Reset to default",
+  "settings.quickReactionsEmpty": "No quick reactions — only the full picker button will appear.",
+  "settings.quickReactionsAddInput": "Add quick reaction",
+  "settings.quickReactionsPlaceholder": "Emoji or custom text (e.g. LGTM)",
+  "settings.quickReactionsAdd": "Add",
+  "settings.quickReactionsPickEmoji": "Pick emoji",
+  "settings.quickReactionsMoveUp": "Move {reaction} up",
+  "settings.quickReactionsMoveDown": "Move {reaction} down",
+  "settings.quickReactionsRemove": "Remove {reaction}",
+  "settings.quickReactionsDuplicate": "Already in the quick-reaction list.",
+  "settings.quickReactionsLimitReached": "Up to {max} quick reactions are allowed.",
+  "settings.quickReactionsSaveFailed": "Could not save quick reactions.",
   "settings.fontInter": "Inter",
   "settings.fontSystem": "System",
   "settings.general": "General",
@@ -3366,6 +3592,9 @@ const en: Catalog = {
   "settings.closeToTray": "Close button minimises to tray",
   "settings.closeToTrayDescription":
     "Keep Koushi running in the tray when the window is closed. Quit from the tray menu to exit.",
+  "settings.clearWebKitMemoryCache": "Clear WebKit memory cache every 15 minutes",
+  "settings.clearWebKitMemoryCacheDescription":
+    "Clears WebKit's in-memory website cache every 15 minutes while Koushi is running. Keeps cookies, disk caches, website storage, sign-in sessions, and Matrix media.",
   "settings.autoUpdate": "Automatically check for updates",
   "settings.autoUpdateDescription":
     "Notify you when a newer Koushi release is available.",
@@ -3930,6 +4159,23 @@ const en: Catalog = {
   "ownSessions.none": "No other sessions are signed in to this account.",
   "ownSessions.notChecked": "Koushi has not checked this account's sessions yet.",
   "ownSessions.signOutHint": "Koushi checks this list at sign-in and at most once every 24 hours. To sign out a session, use Manage account & devices.",
+  "ownSessions.explainInKoushi": "If a session is yours, verify it from that session. If you don't recognize it, sign it out in Settings → Sessions.",
+  "ownSessions.explainOtherClient": "If a session is yours, verify it from that session. If you don't recognize it, sign it out from another Matrix client.",
+  "ownSessions.signOutHintInKoushi": "Koushi checks this list at sign-in, at most once every 24 hours, and right after you sign sessions out.",
+  "ownSessions.signOutHintOtherClient": "Koushi checks this list at sign-in and at most once every 24 hours. To sign out a session, use another Matrix client.",
+  "ownSessions.signOut": "Sign out",
+  "ownSessions.signOutUnverified": "Sign out all unverified sessions ({count})",
+  "ownSessions.signOutTitle": "Sign out sessions of {userId}?",
+  "ownSessions.signOutIntro": "These sessions will be signed out ({count}):",
+  "ownSessions.signOutList": "Sessions to sign out",
+  "ownSessions.signOutConsequence": "Anything still using these sessions, such as another device or an agent or script, will need to sign in again. This session stays signed in.",
+  "ownSessions.signOutPassword": "Enter your password to continue",
+  "ownSessions.signOutNoPassword": "No password is needed for this session.",
+  "ownSessions.signOutAction": "Sign out sessions",
+  "ownSessions.signOutWorking": "Signing out sessions…",
+  "ownSessions.signOutWrongPassword": "Incorrect password. No session was signed out.",
+  "ownSessions.signOutUnsupported": "These sessions can't be signed out here. The list may have changed, or the server needs a step Koushi can't complete. Reopen Sessions and try again, or use another Matrix client.",
+  "ownSessions.signOutRateLimited": "The server is limiting requests. Wait a moment and try again.",
   "settings.manageAccountHint": "Opens this server's account and device management page in your browser.",
   "settings.changePassword": "Change password",
   "settings.changePasswordLabel": "New password",
@@ -4067,6 +4313,155 @@ const en: Catalog = {
     "Local scheduled-send changes could not be saved; they may not survive restarting the app.",
   "scheduled.localFallbackNotice": "Local fallback: sends only while this app is running.",
   "scheduled.panelEmpty": "No scheduled messages",
+  "savedMessages.title": "Saved messages",
+  "savedMessages.saveAction": "Save message",
+  "savedMessages.unsaveAction": "Remove from saved",
+  "savedMessages.jumpToMessage": "Jump to message",
+  "savedMessages.refresh": "Refresh saved messages",
+  "savedMessages.retry": "Retry",
+  "savedMessages.loading": "Loading saved messages...",
+  "savedMessages.refreshing": "Refreshing saved messages...",
+  "savedMessages.empty": "No saved messages yet.",
+  "savedMessages.emptyHint": "Use the message actions menu to save a message for quick access later.",
+  "savedMessages.savedAt": "Saved {time}",
+  "savedMessages.saving": "Saving message...",
+  "savedMessages.unsaving": "Removing saved message...",
+  "savedMessages.loadFailed": "Could not load saved messages.",
+  "savedMessages.operationFailed": "Could not update saved messages.",
+  "savedMessages.errorNotSaved": "That message is no longer saved.",
+  "savedMessages.errorForbidden": "Your homeserver did not allow updating saved messages.",
+  "savedMessages.errorNetwork": "Network error while updating saved messages.",
+  "composer.sticker": "Send sticker",
+  "composer.stickerPicker": "Sticker picker",
+  "composer.stickerSearch": "Search stickers",
+  "composer.stickerEmpty": "No sticker packs yet. Create or import a pack in Settings.",
+  "composer.stickerNoResults": "No matching stickers found.",
+  "settings.gifPicker": "GIF picker",
+  "settings.gifPickerDescription": "Search and insert GIFs from an external provider using your own API key. Sending a GIF posts the provider's link without uploading the file to your homeserver.",
+  "settings.gifPickerEnabled": "Enable GIF picker",
+  "settings.gifPickerEnabledHint": "Off by default. Enabling allows Koushi to query the selected provider and render GIFs hosted on that provider's domain.",
+  "settings.gifPickerProvider": "Provider",
+  "settings.gifPickerProviderGiphy": "Giphy",
+  "settings.gifPickerRating": "Content rating",
+  "settings.gifPickerRatingG": "G (Everyone)",
+  "settings.gifPickerRatingPg": "PG",
+  "settings.gifPickerRatingPg13": "PG-13",
+  "settings.gifPickerRatingR": "R",
+  "settings.gifPickerApiKey": "Giphy API key",
+  "settings.gifPickerApiKeyHint": "Stored in your system credential store. Koushi never ships or logs a provider key.",
+  "settings.gifPickerApiKeySet": "Saved. Enter a new key to replace it.",
+  "settings.gifPickerApiKeyMissing": "Not set. Enter your own Giphy API key to search GIFs.",
+  "settings.gifPickerApiKeySave": "Save key",
+  "settings.gifPickerApiKeyRemove": "Remove key",
+  "settings.gifPickerApiKeySaving": "Saving key…",
+  "settings.gifPickerApiKeyClearing": "Removing key…",
+  "settings.gifPickerErrorInvalidSecret": "Enter a valid API key without control characters.",
+  "settings.gifPickerErrorStoreUnavailable": "Could not access the system credential store.",
+  "composer.gifPicker": "GIF picker",
+  "composer.gifButton": "Insert GIF",
+  "composer.gifSearch": "Search Giphy…",
+  "composer.gifTrending": "Trending",
+  "composer.gifLoading": "Loading GIFs…",
+  "composer.gifNoResults": "No GIFs found.",
+  "composer.gifLoadMore": "Load more",
+  "composer.gifRetry": "Retry",
+  "composer.gifPoweredByGiphy": "Powered by GIPHY",
+  "composer.gifErrorMissingKey": "Add your Giphy API key in App Settings to browse GIFs.",
+  "composer.gifErrorOpenSettings": "Open App Settings",
+  "composer.gifErrorInvalidKey": "Your Giphy API key was rejected. Check it in App Settings.",
+  "composer.gifErrorRateLimited": "Giphy rate limit reached. Try again shortly.",
+  "composer.gifErrorOffline": "Could not reach Giphy. Check your connection and try again.",
+  "composer.gifErrorGeneric": "Could not load GIFs right now.",
+  "composer.gifSelect": "Select GIF {title}",
+  "composer.gifPendingLabel": "GIF ready to send",
+  "composer.gifPendingRemove": "Remove GIF",
+  "timeline.gifRemoteLabel": "GIF",
+  "timeline.gifRemoteLoading": "Loading GIF…",
+  "timeline.gifRemoteOpenLink": "Open GIF link",
+  "timeline.gifPausedBadge": "GIF",
+  "upload.gifAnimationPreserved": "Animation preserved (original GIF)",
+  "composer.stickerSend": "Send sticker {name}",
+  "composer.customEmojiResolved": "Custom emoji in draft",
+  "emoji.customPacks": "Custom emoji",
+  "emoji.customPackPersonal": "Personal pack",
+  "emoji.customPackRoom": "Room pack",
+  "imagePacks.title": "Custom emoji & sticker packs",
+  "imagePacks.description": "Manage your personal pack (im.ponies.user_emotes) and room image packs (m.image_pack).",
+  "imagePacks.refresh": "Refresh packs",
+  "imagePacks.loading": "Loading image packs...",
+  "imagePacks.scopeLabel": "Pack scope",
+  "imagePacks.scopeAccount": "Personal account pack",
+  "imagePacks.scopeRoom": "Room pack",
+  "imagePacks.roomSelectLabel": "Room",
+  "imagePacks.stateKeyLabel": "Pack state key",
+  "imagePacks.stateKeyPlaceholder": "Optional state key (default empty)",
+  "imagePacks.createTitle": "Create pack",
+  "imagePacks.displayNameLabel": "Pack name",
+  "imagePacks.displayNamePlaceholder": "My stickers & emoji",
+  "imagePacks.usageEmoticon": "Emoji",
+  "imagePacks.usageSticker": "Sticker",
+  "imagePacks.createButton": "Create pack",
+  "imagePacks.deletePack": "Delete pack",
+  "imagePacks.exportPack": "Export JSON",
+  "imagePacks.exportedTitle": "Exported MSC2545 JSON",
+  "imagePacks.copyExported": "Copy JSON",
+  "imagePacks.importTitle": "Import MSC2545 JSON",
+  "imagePacks.importJsonLabel": "Pack JSON",
+  "imagePacks.importJsonPlaceholder": "{\"pack\":{\"display_name\":\"...\"},\"images\":{...}}",
+  "imagePacks.importReplace": "Replace existing pack entries",
+  "imagePacks.importButton": "Import pack",
+  "imagePacks.addImageTitle": "Add image",
+  "imagePacks.shortcodeLabel": "Shortcode",
+  "imagePacks.shortcodePlaceholder": "wave",
+  "imagePacks.bodyLabel": "Description",
+  "imagePacks.bodyPlaceholder": "Optional description",
+  "imagePacks.imageFileLabel": "Image file",
+  "imagePacks.imageMxcLabel": "Or MXC URI",
+  "imagePacks.imageMxcPlaceholder": "mxc://server/media-id",
+  "imagePacks.addImageButton": "Add image",
+  "imagePacks.renameShortcodeLabel": "New shortcode",
+  "imagePacks.renameShortcodeButton": "Rename",
+  "imagePacks.removeImage": "Remove image",
+  "imagePacks.empty": "No custom emoji or sticker packs configured yet.",
+  "imagePacks.packEmpty": "This pack has no images yet.",
+  "imagePacks.working": "Updating image pack...",
+  "imagePacks.saved": "Image pack updated.",
+  "imagePacks.loadFailed": "Could not load image packs.",
+  "imagePacks.errorInvalidShortcode": "Shortcode must be 1–64 characters without colons or whitespace.",
+  "imagePacks.errorDuplicateShortcode": "That shortcode already exists in this pack.",
+  "imagePacks.errorInvalidMxc": "Image URI must be a valid mxc:// URI.",
+  "imagePacks.errorInvalidJson": "Invalid MSC2545 pack JSON.",
+  "imagePacks.errorInvalidImage": "Unsupported or invalid image data.",
+  "imagePacks.errorPackAlreadyExists": "An image pack already exists for this scope.",
+  "imagePacks.errorNotFound": "Pack or image not found.",
+  "imagePacks.errorForbidden": "You do not have permission to edit this pack.",
+  "imagePacks.errorNetwork": "Network error while updating image pack.",
+  "imagePacks.errorGeneric": "Could not update image pack.",
+  "composer.moreActions": "More actions",
+  "poll.createAction": "Create poll",
+  "poll.dialogTitle": "Create poll",
+  "poll.questionLabel": "Question",
+  "poll.questionPlaceholder": "Ask a question",
+  "poll.kindLabel": "Poll type",
+  "poll.kindDisclosed": "Open poll (live results)",
+  "poll.kindUndisclosed": "Closed poll (results hidden until ended)",
+  "poll.optionsLabel": "Options",
+  "poll.maxSelectionsLabel": "Selections allowed",
+  "poll.optionPlaceholder": "Option {index}",
+  "poll.addOption": "Add option",
+  "poll.removeOption": "Remove option {index}",
+  "poll.createSubmit": "Create",
+  "poll.endAction": "End poll",
+  "poll.endedBadge": "Poll ended",
+  "poll.undisclosedBadge": "Hidden results",
+  "poll.undisclosedNotice": "Results will be shown after the poll ends.",
+  "poll.voteCountOne": "{count} vote",
+  "poll.voteCountMany": "{count} votes",
+  "poll.totalVotesOne": "{count} vote",
+  "poll.totalVotesMany": "{count} votes",
+  "poll.finalResultsWithVotesOne": "Final results · {count} vote",
+  "poll.finalResultsWithVotesMany": "Final results · {count} votes",
+  "poll.winnerLabel": "Leading choice",
   "scheduled.save": "Save scheduled send",
   "scheduled.schedule": "Schedule send",
   "scheduled.sendLater": "Send later",
@@ -4166,7 +4561,7 @@ const en: Catalog = {
   "gate.useRecoveryKey": "Use recovery key",
   "gate.tryDeviceVerificationAnyway": "Try device verification anyway",
   "gate.deviceVerificationWaiting": "Keep the already verified app or session open and accept the request there if you have not already.",
-  "gate.deviceVerificationTimeoutNextSteps": "No other session answered. Open an already verified app or session for this account, keep it open, and try again. If it still does not arrive, verify another way: with your recovery key or security phrase when offered, by restoring Secure Backup, or by importing a room-key export file in Account settings, Security & Privacy.",
+  "gate.deviceVerificationTimeoutNextSteps": "No other session answered. Open an already verified app or session for this account, keep it open, and try again. If it still does not arrive, verify another way: with your recovery key or security phrase when offered, by restoring Secure Backup, or by importing a room-key export file in Account settings, Encryption.",
   "gate.duplicateOneTimeKeyTitle": "This session cannot upload new encryption keys",
   "gate.duplicateOneTimeKeyCopy": "The server already holds a one-time key with the same identifier as one this session tried to upload, so a verification request another session sends to this one may never arrive. Sign in again on this device to start a new session, then restore Secure Backup to get your history back. Verifying with your recovery key still works.",
   "gate.match": "They match",
@@ -4371,6 +4766,8 @@ const en: Catalog = {
   "shortcut.formatItalics": "Italics",
   "shortcut.formatLink": "Insert link",
   "shortcut.formatQuote": "Quote",
+  "shortcut.togglePreview": "Switch between writing and preview",
+  "shortcut.noteTogglePreviewAdapted": "Element has no Markdown preview; the key follows GitHub's Write/Preview toggle.",
   "shortcut.goHome": "Go home",
   "shortcut.jumpToFirstMessage": "Jump to first message",
   "shortcut.jumpToLatestMessage": "Jump to latest message",
@@ -4448,7 +4845,6 @@ const en: Catalog = {
   "timeline.notice.roomNameRemoved": "removed the room name",
   "timeline.notice.roomNameChangedGeneric": "changed the room name",
   "timeline.editedMessage": "Edited",
-  "timeline.postedAt": "Posted",
   "timeline.latestReplyAt": "Latest reply",
   "timeline.timestampToday": "Today",
   "timeline.timestampYesterday": "Yesterday",
@@ -4468,8 +4864,6 @@ const en: Catalog = {
   "timeline.loading": "Loading",
   "timeline.gapRepairing": "Repairing missing messages…",
   "timeline.gapRepairFailed": "Some messages are still missing.",
-  "timeline.threadRootLoading": "Loading thread message…",
-  "timeline.threadRootUnavailable": "Thread message is unavailable.",
   "timeline.threadRootNotVisible":
     "The original thread message isn't visible to you. It may have been sent before you joined.",
   "timeline.messagesTab": "Messages",
@@ -4480,10 +4874,12 @@ const en: Catalog = {
   "timeline.presenceOffline": "Offline",
   "timeline.presenceOnline": "Online",
   "timeline.addReaction": "Add reaction",
+  "timeline.quickReactions": "Quick reactions",
+  "timeline.quickReactWith": "React with {reaction}",
+  "timeline.moreReactions": "More reactions",
   "timeline.reactionSummary": "Reaction {key}, count {count}",
   "timeline.reactionPicker": "Choose reaction",
   "timeline.reactionOption": "React with {emoji}",
-  "timeline.reactionTooltip": "{names} reacted with {key}",
   // #2111: the dialog that lists everyone who reacted with one key.
   "timeline.reactionSenders": "Reacted with {key}",
   "timeline.reactionSenderOverflow": "{count} more",
@@ -4643,8 +5039,20 @@ const en: Catalog = {
   "timeline.mediaTextPreviewFailed": "This file cannot be previewed as text.",
   "timeline.mediaDocumentOpen": "Open {filename} as a document",
   "timeline.mediaDocumentContents": "Contents",
+  "timeline.mediaDocumentReply": "Reply",
+  "timeline.mediaDocumentReplyBlock": "Reply quoting selected section",
+  "timeline.mediaDocumentVersion": "v{version}",
+  "timeline.mediaDocumentDiffWithPrevious": "Diff with v{version}",
+  "timeline.mediaDocumentDiffRegion": "Document diff",
+  "timeline.mediaDocumentDiffVersions": "Changes from v{previousVersion} to v{currentVersion}",
+  "timeline.mediaDocumentDiffStats": "{added} added, {removed} removed",
+  "timeline.mediaDocumentDiffLoading": "Loading diff…",
+  "timeline.mediaDocumentDiffEmpty": "No differences between these versions.",
+  "timeline.mediaDocumentDiffFailed": "Could not compare these versions.",
   "timeline.mediaPdfPreviewOpen": "Open {filename}",
   "timeline.mediaPdfTooLarge": "Too large to preview",
+  "timeline.mediaPlayerTooLarge": "Too large to play here. Save the file to open it.",
+  "timeline.mediaPlayerUnsupportedFormat": "This format cannot be played here. Save the file to open it.",
   "timeline.mediaPdfPreviewFailed": "This PDF cannot be previewed.",
   "timeline.pdfViewerPage": "Page {page} of {count}",
   "timeline.pdfViewerPrevious": "Previous page",
@@ -4652,6 +5060,7 @@ const en: Catalog = {
   "timeline.pdfViewerZoomIn": "Zoom in",
   "timeline.pdfViewerZoomOut": "Zoom out",
   "timeline.pdfViewerZoomLevel": "Zoom {percent}%",
+  "timeline.pdfViewerFitWidth": "Fit to width",
   "timeline.pdfViewerLoading": "Loading PDF…",
   "timeline.pdfViewerThumbnail": "First page of {filename}",
   "timeline.pdfContentPartial": "Some content could not be displayed.",
@@ -4669,6 +5078,8 @@ const en: Catalog = {
   "timeline.threadNotificationCount": "Thread unread · {count}",
   "timeline.typingMany": "{count} people are typing",
   "timeline.typingOne": "{user} is typing",
+  "timeline.threadReply": "Thread reply",
+  "timeline.replyToThreadAuthor": "Reply to {sender}’s post",
   "timeline.openThreadSummary": "Open thread, {summary}",
   "timeline.viewReplies": "View new replies · {count}",
   "workspace.activity": "Activity",
@@ -4954,6 +5365,8 @@ const ja: Catalog = {
   "accountTabs.menuSignOutAndRemove": "サインアウトしてタブを削除…",
   "accountTabs.menuSignInAgain": "再度サインイン",
   "accountTabs.menuRemoveTab": "タブを削除",
+  "accountTabs.deviceSummary": "{name}（{deviceId}）",
+  "accountTabs.deviceIdOnly": "デバイス {deviceId}",
 
   "action.add": "追加",
   "action.back": "戻る",
@@ -5087,6 +5500,10 @@ const ja: Catalog = {
   "composer.mathMode": "数式",
   "composer.mathModeOff": "数式モード: OFF",
   "composer.mathModeOn": "数式モード: ON",
+  "composer.preview": "プレビュー",
+  "composer.previewEmpty": "プレビューする内容がありません",
+  "composer.previewNotAvailable": "コマンドはプレビューできません",
+  "composer.previewFailed": "プレビューを表示できませんでした",
   "composer.mention": "メンション",
   "composer.inlineMention": "メンション: {label}",
   "composer.mentionLoading": "メンバーを読み込み中…",
@@ -5273,6 +5690,7 @@ const ja: Catalog = {
   "dialog.reportReasonTitle": "報告",
   "dialog.submitCreateRoom": "ルーム作成を実行",
   "dialog.submitCreateSpace": "スペース作成を実行",
+  "diagnostics.collecting": "診断情報を収集中…",
   "diagnostics.copied": "診断情報をコピーしました。",
   "diagnostics.copy": "診断情報をコピー",
   "diagnostics.copyFailed": "診断情報をコピーできませんでした。もう一度お試しください。",
@@ -5810,8 +6228,6 @@ const ja: Catalog = {
   "settings.languageKorean": "한국어",
   "settings.accountSwitcher": "アカウント切り替え",
   "settings.current": "現在",
-  "settings.threadRootLatestReply": "スレッドを最新の返信位置に表示する",
-  "settings.threadRootLatestReplyDescription": "ルートメッセージと返信サマリーを最新の返信時刻の位置へ移動します",
   "settings.checkLocalEncryption": "ローカル暗号化を確認",
   "settings.credentialStore": "資格情報ストア",
   "settings.credentialStoreLinux": "Linux Secret Service",
@@ -5822,6 +6238,22 @@ const ja: Catalog = {
   "settings.emojiPickerSize": "絵文字ピッカーのサイズ",
   "settings.emojiPickerSizeDefault": "既定",
   "settings.emojiPickerSizeReset": "既定に戻す",
+  "settings.quickReactions": "クイックリアクション",
+  "settings.quickReactionsDescription": "メッセージのリアクションをクリックしたときに表示されます。カスタマイズするまではよく使う絵文字が使われます。",
+  "settings.quickReactionsStatusDefault": "よく使う絵文字を使用中",
+  "settings.quickReactionsStatusCustom": "カスタムリスト",
+  "settings.quickReactionsReset": "既定に戻す",
+  "settings.quickReactionsEmpty": "クイックリアクションはありません。絵文字ピッカーボタンのみ表示されます。",
+  "settings.quickReactionsAddInput": "クイックリアクションを追加",
+  "settings.quickReactionsPlaceholder": "絵文字またはカスタムテキスト（例: LGTM）",
+  "settings.quickReactionsAdd": "追加",
+  "settings.quickReactionsPickEmoji": "絵文字を選択",
+  "settings.quickReactionsMoveUp": "{reaction}を上に移動",
+  "settings.quickReactionsMoveDown": "{reaction}を下に移動",
+  "settings.quickReactionsRemove": "{reaction}を削除",
+  "settings.quickReactionsDuplicate": "すでにクイックリアクションリストに含まれています。",
+  "settings.quickReactionsLimitReached": "クイックリアクションは最大{max}個まで登録できます。",
+  "settings.quickReactionsSaveFailed": "クイックリアクションを保存できませんでした。",
   "settings.fontSystem": "システム",
   "settings.general": "一般",
   "settings.homeserver": "ホームサーバー",
@@ -5841,6 +6273,9 @@ const ja: Catalog = {
   "settings.closeToTray": "閉じるボタンでトレイに最小化",
   "settings.closeToTrayDescription":
     "ウィンドウを閉じても Koushi をトレイで実行し続けます。終了するにはトレイメニューの終了を使います。",
+  "settings.clearWebKitMemoryCache": "WebKit のメモリキャッシュを 15 分ごとに消去",
+  "settings.clearWebKitMemoryCacheDescription":
+    "Koushi の実行中、WebKit のメモリ内ウェブサイトキャッシュを 15 分ごとに消去します。Cookie、ディスクキャッシュ、ウェブサイトストレージ、ログインセッション、Matrix メディアは保持されます。",
   "settings.autoUpdate": "アップデートを自動確認",
   "settings.autoUpdateDescription":
     "Koushiの新しいリリースを通知します。",
@@ -6395,6 +6830,23 @@ const ja: Catalog = {
   "ownSessions.none": "このアカウントにサインインしている他のセッションはありません。",
   "ownSessions.notChecked": "Koushi はまだこのアカウントのセッションを確認していません。",
   "ownSessions.signOutHint": "Koushi はこの一覧をサインイン時と、最大 24 時間に 1 回確認します。セッションをサインアウトするには「アカウントとデバイスを管理」を使ってください。",
+  "ownSessions.explainInKoushi": "自分のセッションであれば、そのセッションから検証してください。心当たりがない場合は「設定 → セッション」からサインアウトしてください。",
+  "ownSessions.explainOtherClient": "自分のセッションであれば、そのセッションから検証してください。心当たりがない場合は、別の Matrix クライアントからサインアウトしてください。",
+  "ownSessions.signOutHintInKoushi": "Koushi はこの一覧をサインイン時、最大 24 時間に 1 回、およびセッションをサインアウトした直後に確認します。",
+  "ownSessions.signOutHintOtherClient": "Koushi はこの一覧をサインイン時と、最大 24 時間に 1 回確認します。セッションをサインアウトするには、別の Matrix クライアントを使ってください。",
+  "ownSessions.signOut": "サインアウト",
+  "ownSessions.signOutUnverified": "未検証のセッションをすべてサインアウト（{count} 件）",
+  "ownSessions.signOutTitle": "{userId} のセッションをサインアウトしますか？",
+  "ownSessions.signOutIntro": "次のセッションをサインアウトします（{count} 件）:",
+  "ownSessions.signOutList": "サインアウトするセッション",
+  "ownSessions.signOutConsequence": "これらのセッションを使っている他の端末やエージェント、スクリプトは、再度サインインが必要になります。このセッションはサインインしたままです。",
+  "ownSessions.signOutPassword": "続行するにはパスワードを入力してください",
+  "ownSessions.signOutNoPassword": "このセッションではパスワードの入力は不要です。",
+  "ownSessions.signOutAction": "サインアウトする",
+  "ownSessions.signOutWorking": "セッションをサインアウトしています…",
+  "ownSessions.signOutWrongPassword": "パスワードが正しくありません。セッションはサインアウトされていません。",
+  "ownSessions.signOutUnsupported": "これらのセッションはここではサインアウトできません。一覧が変わったか、Koushi では完了できない手順をサーバーが求めています。「セッション」を開き直して再度お試しいただくか、別の Matrix クライアントを使ってください。",
+  "ownSessions.signOutRateLimited": "サーバーがリクエストを制限しています。しばらく待ってから再度お試しください。",
   "settings.manageAccountHint": "このサーバーのアカウントとデバイスの管理ページをブラウザで開きます。",
   "settings.changePassword": "パスワードを変更",
   "settings.changePasswordLabel": "新しいパスワード",
@@ -6533,6 +6985,155 @@ const ja: Catalog = {
   "scheduled.localFallback": "ローカルフォールバック",
   "scheduled.localFallbackNotice": "ローカルフォールバック：このアプリが起動中のときだけ送信されます。",
   "scheduled.panelEmpty": "予約メッセージはありません",
+  "savedMessages.title": "保存済みメッセージ",
+  "savedMessages.saveAction": "メッセージを保存",
+  "savedMessages.unsaveAction": "保存を解除",
+  "savedMessages.jumpToMessage": "メッセージへ移動",
+  "savedMessages.refresh": "保存済みメッセージを更新",
+  "savedMessages.retry": "再試行",
+  "savedMessages.loading": "保存済みメッセージを読み込み中...",
+  "savedMessages.refreshing": "保存済みメッセージを更新中...",
+  "savedMessages.empty": "保存されたメッセージはまだありません。",
+  "savedMessages.emptyHint": "メッセージ操作メニューからメッセージを保存すると、後からすぐに開けます。",
+  "savedMessages.savedAt": "{time} に保存",
+  "savedMessages.saving": "メッセージを保存中...",
+  "savedMessages.unsaving": "保存を解除中...",
+  "savedMessages.loadFailed": "保存済みメッセージを読み込めませんでした。",
+  "savedMessages.operationFailed": "保存済みメッセージを更新できませんでした。",
+  "savedMessages.errorNotSaved": "このメッセージはすでに保存されていません。",
+  "savedMessages.errorForbidden": "ホームサーバーで保存済みメッセージの更新が許可されませんでした。",
+  "savedMessages.errorNetwork": "保存済みメッセージの更新中にネットワークエラーが発生しました。",
+  "composer.sticker": "スタンプを送信",
+  "composer.stickerPicker": "スタンプピッカー",
+  "composer.stickerSearch": "スタンプを検索",
+  "composer.stickerEmpty": "スタンプパックがまだありません。設定から作成またはインポートできます。",
+  "composer.stickerNoResults": "一致するスタンプが見つかりません。",
+  "settings.gifPicker": "GIF ピッカー",
+  "settings.gifPickerDescription": "ご自身の API キーを使って外部プロバイダーから GIF を検索・挿入します。送信時はホームサーバーへアップロードせず、プロバイダーの URL を投稿します。",
+  "settings.gifPickerEnabled": "GIF ピッカーを有効にする",
+  "settings.gifPickerEnabledHint": "既定ではオフです。有効にすると、選択したプロバイダーへの検索と、そのプロバイダーのドメイン上の GIF のインライン表示を許可します。",
+  "settings.gifPickerProvider": "プロバイダー",
+  "settings.gifPickerProviderGiphy": "Giphy",
+  "settings.gifPickerRating": "コンテンツレーティング",
+  "settings.gifPickerRatingG": "G（全年齢）",
+  "settings.gifPickerRatingPg": "PG",
+  "settings.gifPickerRatingPg13": "PG-13",
+  "settings.gifPickerRatingR": "R",
+  "settings.gifPickerApiKey": "Giphy API キー",
+  "settings.gifPickerApiKeyHint": "OS の資格情報ストアに保存されます。Koushi がプロバイダーキーを同梱したりログに記録したりすることはありません。",
+  "settings.gifPickerApiKeySet": "保存済みです。新しいキーを入力すると置き換わります。",
+  "settings.gifPickerApiKeyMissing": "未設定です。GIF を検索するにはご自身の Giphy API キーを入力してください。",
+  "settings.gifPickerApiKeySave": "キーを保存",
+  "settings.gifPickerApiKeyRemove": "キーを削除",
+  "settings.gifPickerApiKeySaving": "キーを保存しています…",
+  "settings.gifPickerApiKeyClearing": "キーを削除しています…",
+  "settings.gifPickerErrorInvalidSecret": "制御文字を含まない有効な API キーを入力してください。",
+  "settings.gifPickerErrorStoreUnavailable": "システムの資格情報ストアにアクセスできませんでした。",
+  "composer.gifPicker": "GIF ピッカー",
+  "composer.gifButton": "GIF を挿入",
+  "composer.gifSearch": "Giphy を検索…",
+  "composer.gifTrending": "トレンド",
+  "composer.gifLoading": "GIF を読み込み中…",
+  "composer.gifNoResults": "GIF が見つかりませんでした。",
+  "composer.gifLoadMore": "さらに読み込む",
+  "composer.gifRetry": "再試行",
+  "composer.gifPoweredByGiphy": "Powered by GIPHY",
+  "composer.gifErrorMissingKey": "GIF を閲覧するにはアプリ設定で Giphy API キーを追加してください。",
+  "composer.gifErrorOpenSettings": "アプリ設定を開く",
+  "composer.gifErrorInvalidKey": "Giphy API キーが拒否されました。アプリ設定で確認してください。",
+  "composer.gifErrorRateLimited": "Giphy のレート制限に達しました。しばらくしてから再試行してください。",
+  "composer.gifErrorOffline": "Giphy に接続できませんでした。ネットワーク接続を確認して再試行してください。",
+  "composer.gifErrorGeneric": "現在 GIF を読み込めませんでした。",
+  "composer.gifSelect": "GIF「{title}」を選択",
+  "composer.gifPendingLabel": "送信準備完了の GIF",
+  "composer.gifPendingRemove": "GIF を取り消す",
+  "timeline.gifRemoteLabel": "GIF",
+  "timeline.gifRemoteLoading": "GIF を読み込み中…",
+  "timeline.gifRemoteOpenLink": "GIF のリンクを開く",
+  "timeline.gifPausedBadge": "GIF",
+  "upload.gifAnimationPreserved": "アニメーションを維持（元の GIF）",
+  "composer.stickerSend": "スタンプ {name} を送信",
+  "composer.customEmojiResolved": "下書き内のカスタム絵文字",
+  "emoji.customPacks": "カスタム絵文字",
+  "emoji.customPackPersonal": "個人パック",
+  "emoji.customPackRoom": "ルームパック",
+  "imagePacks.title": "カスタム絵文字・スタンプパック",
+  "imagePacks.description": "個人パック（im.ponies.user_emotes）とルーム画像パック（m.image_pack）を管理します。",
+  "imagePacks.refresh": "パックを更新",
+  "imagePacks.loading": "画像パックを読み込み中...",
+  "imagePacks.scopeLabel": "パックの保存先",
+  "imagePacks.scopeAccount": "個人アカウントパック",
+  "imagePacks.scopeRoom": "ルームパック",
+  "imagePacks.roomSelectLabel": "ルーム",
+  "imagePacks.stateKeyLabel": "ステートキー",
+  "imagePacks.stateKeyPlaceholder": "任意（既定は空）",
+  "imagePacks.createTitle": "パックを作成",
+  "imagePacks.displayNameLabel": "パック名",
+  "imagePacks.displayNamePlaceholder": "マイスタンプ・絵文字",
+  "imagePacks.usageEmoticon": "絵文字",
+  "imagePacks.usageSticker": "スタンプ",
+  "imagePacks.createButton": "パックを作成",
+  "imagePacks.deletePack": "パックを削除",
+  "imagePacks.exportPack": "JSONをエクスポート",
+  "imagePacks.exportedTitle": "エクスポートされたMSC2545 JSON",
+  "imagePacks.copyExported": "JSONをコピー",
+  "imagePacks.importTitle": "MSC2545 JSONをインポート",
+  "imagePacks.importJsonLabel": "パックJSON",
+  "imagePacks.importJsonPlaceholder": "例: {\"pack\":{\"display_name\":\"...\"},\"images\":{...}}",
+  "imagePacks.importReplace": "既存のパック内容を置き換える",
+  "imagePacks.importButton": "パックをインポート",
+  "imagePacks.addImageTitle": "画像を追加",
+  "imagePacks.shortcodeLabel": "ショートコード",
+  "imagePacks.shortcodePlaceholder": "例: wave",
+  "imagePacks.bodyLabel": "説明",
+  "imagePacks.bodyPlaceholder": "任意の説明",
+  "imagePacks.imageFileLabel": "画像ファイル",
+  "imagePacks.imageMxcLabel": "またはMXC URI",
+  "imagePacks.imageMxcPlaceholder": "例: mxc://server/media-id",
+  "imagePacks.addImageButton": "画像を追加",
+  "imagePacks.renameShortcodeLabel": "新しいショートコード",
+  "imagePacks.renameShortcodeButton": "変更",
+  "imagePacks.removeImage": "画像を削除",
+  "imagePacks.empty": "カスタム絵文字・スタンプパックはまだありません。",
+  "imagePacks.packEmpty": "このパックにはまだ画像がありません。",
+  "imagePacks.working": "画像パックを更新中...",
+  "imagePacks.saved": "画像パックを更新しました。",
+  "imagePacks.loadFailed": "画像パックを読み込めませんでした。",
+  "imagePacks.errorInvalidShortcode": "ショートコードはコロンや空白を含まない1〜64文字で指定してください。",
+  "imagePacks.errorDuplicateShortcode": "そのショートコードはこのパックに既に存在します。",
+  "imagePacks.errorInvalidMxc": "有効な mxc:// URI を指定してください。",
+  "imagePacks.errorInvalidJson": "MSC2545パックJSONの形式が正しくありません。",
+  "imagePacks.errorInvalidImage": "未対応または不正な画像データです。",
+  "imagePacks.errorPackAlreadyExists": "このスコープには既に画像パックが存在します。",
+  "imagePacks.errorNotFound": "パックまたは画像が見つかりません。",
+  "imagePacks.errorForbidden": "このパックを編集する権限がありません。",
+  "imagePacks.errorNetwork": "画像パックの更新中にネットワークエラーが発生しました。",
+  "imagePacks.errorGeneric": "画像パックを更新できませんでした。",
+  "composer.moreActions": "その他の操作",
+  "poll.createAction": "投票を作成",
+  "poll.dialogTitle": "投票を作成",
+  "poll.questionLabel": "質問",
+  "poll.questionPlaceholder": "質問を入力",
+  "poll.kindLabel": "投票の種類",
+  "poll.kindDisclosed": "公開投票（リアルタイム集計）",
+  "poll.kindUndisclosed": "非公開投票（終了後に結果を表示）",
+  "poll.optionsLabel": "選択肢",
+  "poll.maxSelectionsLabel": "選択できる数",
+  "poll.optionPlaceholder": "選択肢 {index}",
+  "poll.addOption": "選択肢を追加",
+  "poll.removeOption": "選択肢 {index} を削除",
+  "poll.createSubmit": "作成",
+  "poll.endAction": "投票を終了",
+  "poll.endedBadge": "投票終了",
+  "poll.undisclosedBadge": "結果非公開",
+  "poll.undisclosedNotice": "結果は投票終了後に表示されます。",
+  "poll.voteCountOne": "{count} 票",
+  "poll.voteCountMany": "{count} 票",
+  "poll.totalVotesOne": "合計 {count} 票",
+  "poll.totalVotesMany": "合計 {count} 票",
+  "poll.finalResultsWithVotesOne": "最終結果 · {count} 票",
+  "poll.finalResultsWithVotesMany": "最終結果 · {count} 票",
+  "poll.winnerLabel": "最多得票",
   "scheduled.persistenceFailed":
     "予約送信の変更をこの端末に保存できませんでした。アプリを再起動すると失われる可能性があります。",
   "scheduled.save": "予約送信を保存",
@@ -6633,7 +7234,7 @@ const ja: Catalog = {
   "gate.useRecoveryKey": "リカバリーキーを使う",
   "gate.tryDeviceVerificationAnyway": "それでもデバイス検証を試す",
   "gate.deviceVerificationWaiting": "既に検証済みのアプリまたはセッションを開いたまま、まだ承認していない場合はそちらで承認してください。",
-  "gate.deviceVerificationTimeoutNextSteps": "他のセッションが応答しませんでした。このアカウントで既に検証済みのアプリまたはセッションを開いたまま、もう一度お試しください。それでも届かない場合は別の方法で検証してください。表示されている場合はリカバリーキーまたはセキュリティフレーズ、Secure Backup の復元、またはアカウント設定の「セキュリティとプライバシー」でのルームキーのエクスポートファイルの取り込みです。",
+  "gate.deviceVerificationTimeoutNextSteps": "他のセッションが応答しませんでした。このアカウントで既に検証済みのアプリまたはセッションを開いたまま、もう一度お試しください。それでも届かない場合は別の方法で検証してください。表示されている場合はリカバリーキーまたはセキュリティフレーズ、Secure Backup の復元、またはアカウント設定の「暗号化」でのルームキーのエクスポートファイルの取り込みです。",
   "gate.duplicateOneTimeKeyTitle": "このセッションは新しい暗号化キーをアップロードできません",
   "gate.duplicateOneTimeKeyCopy": "このセッションがアップロードしようとしたワンタイムキーと同じ識別子のキーをサーバーが既に保持しているため、他のセッションがここへ検証リクエストを届けられない可能性があります。この端末でサインインし直して新しいセッションを作成し、Secure Backup を復元して履歴を戻してください。リカバリーキーでの検証はそのまま使えます。",
   "gate.match": "一致しています",
@@ -6836,6 +7437,8 @@ const ja: Catalog = {
   "shortcut.formatItalics": "斜体",
   "shortcut.formatLink": "リンクを挿入",
   "shortcut.formatQuote": "引用",
+  "shortcut.togglePreview": "編集とプレビューの切り替え",
+  "shortcut.noteTogglePreviewAdapted": "Elementには Markdown プレビューがないため、GitHub の Write/Preview 切り替えと同じキーにしています。",
   "shortcut.goHome": "ホームへ移動",
   "shortcut.jumpToFirstMessage": "最初のメッセージへ移動",
   "shortcut.jumpToLatestMessage": "最新メッセージへ移動",
@@ -6913,7 +7516,6 @@ const ja: Catalog = {
   "timeline.notice.roomNameRemoved": "ルーム名を削除しました",
   "timeline.notice.roomNameChangedGeneric": "ルーム名が変更されました",
   "timeline.editedMessage": "編集済み",
-  "timeline.postedAt": "投稿",
   "timeline.latestReplyAt": "最終返信",
   "timeline.timestampToday": "今日",
   "timeline.timestampYesterday": "昨日",
@@ -6933,8 +7535,6 @@ const ja: Catalog = {
   "timeline.loading": "読み込み中",
   "timeline.gapRepairing": "欠けているメッセージを修復中…",
   "timeline.gapRepairFailed": "一部のメッセージを取得できませんでした。",
-  "timeline.threadRootLoading": "スレッドのメッセージを読み込んでいます…",
-  "timeline.threadRootUnavailable": "スレッドのメッセージを利用できません。",
   "timeline.threadRootNotVisible":
     "スレッドの元のメッセージは表示できません。参加する前に送信された可能性があります。",
   "timeline.messagesTab": "メッセージ",
@@ -6945,10 +7545,12 @@ const ja: Catalog = {
   "timeline.presenceOffline": "オフライン",
   "timeline.presenceOnline": "オンライン",
   "timeline.addReaction": "リアクションを追加",
+  "timeline.quickReactions": "クイックリアクション",
+  "timeline.quickReactWith": "{reaction}でリアクション",
+  "timeline.moreReactions": "その他のリアクション",
   "timeline.reactionSummary": "リアクション {key}、{count} 件",
   "timeline.reactionPicker": "リアクションを選択",
   "timeline.reactionOption": "{emoji}でリアクション",
-  "timeline.reactionTooltip": "{names} が {key} でリアクションしました",
   "timeline.reactionSenders": "{key} でリアクションした人",
   "timeline.reactionSenderOverflow": "他 {count} 人",
   "timeline.reactionSenderUnknown": "{count} 人",
@@ -7103,8 +7705,20 @@ const ja: Catalog = {
   "timeline.mediaTextPreviewFailed": "このファイルはテキストとしてプレビューできません。",
   "timeline.mediaDocumentOpen": "{filename} をドキュメントとして開く",
   "timeline.mediaDocumentContents": "目次",
+  "timeline.mediaDocumentReply": "返信",
+  "timeline.mediaDocumentReplyBlock": "選択した箇所を引用して返信",
+  "timeline.mediaDocumentVersion": "v{version}",
+  "timeline.mediaDocumentDiffWithPrevious": "v{version} との差分",
+  "timeline.mediaDocumentDiffRegion": "ドキュメントの差分",
+  "timeline.mediaDocumentDiffVersions": "v{previousVersion} から v{currentVersion} への変更",
+  "timeline.mediaDocumentDiffStats": "{added} 行追加、{removed} 行削除",
+  "timeline.mediaDocumentDiffLoading": "差分を読み込み中…",
+  "timeline.mediaDocumentDiffEmpty": "これらのバージョン間に差分はありません。",
+  "timeline.mediaDocumentDiffFailed": "これらのバージョンを比較できませんでした。",
   "timeline.mediaPdfPreviewOpen": "{filename} を開く",
   "timeline.mediaPdfTooLarge": "プレビューするには大きすぎます",
+  "timeline.mediaPlayerTooLarge": "大きすぎるためここでは再生できません。保存して開いてください。",
+  "timeline.mediaPlayerUnsupportedFormat": "この形式はここでは再生できません。保存して開いてください。",
   "timeline.mediaPdfPreviewFailed": "この PDF はプレビューできません。",
   "timeline.pdfViewerPage": "{count} ページ中 {page} ページ",
   "timeline.pdfViewerPrevious": "前のページ",
@@ -7112,6 +7726,7 @@ const ja: Catalog = {
   "timeline.pdfViewerZoomIn": "拡大",
   "timeline.pdfViewerZoomOut": "縮小",
   "timeline.pdfViewerZoomLevel": "拡大率 {percent}%",
+  "timeline.pdfViewerFitWidth": "幅に合わせる",
   "timeline.pdfViewerLoading": "PDF を読み込み中…",
   "timeline.pdfViewerThumbnail": "{filename} の1ページ目",
   "timeline.pdfContentPartial": "一部の内容を表示できませんでした。",
@@ -7129,6 +7744,8 @@ const ja: Catalog = {
   "timeline.threadNotificationCount": "スレッドの未読 · {count}",
   "timeline.typingMany": "{count} 人が入力中",
   "timeline.typingOne": "{user} が入力中",
+  "timeline.threadReply": "スレッドへの返信",
+  "timeline.replyToThreadAuthor": "{sender}の投稿への返信",
   "timeline.openThreadSummary": "スレッドを開く、{summary}",
   "timeline.viewReplies": "新しい返信を見る · {count}",
   "workspace.activity": "アクティビティ",

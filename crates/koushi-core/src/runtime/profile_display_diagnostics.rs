@@ -14,6 +14,7 @@ struct ProfileResolutionDiagnosticCounts {
     payload_count: u64,
     global_cache_count: u64,
     local_homeserver_count: u64,
+    account_name_count: u64,
     unresolved_count: u64,
     cache_hit_count: u64,
     cache_miss_count: u64,
@@ -38,6 +39,7 @@ impl ProfileResolutionDiagnosticCounts {
             ProfileResolutionSource::Payload => self.payload_count += 1,
             ProfileResolutionSource::GlobalCache => self.global_cache_count += 1,
             ProfileResolutionSource::LocalHomeserver => self.local_homeserver_count += 1,
+            ProfileResolutionSource::AccountName => self.account_name_count += 1,
             ProfileResolutionSource::Unresolved => self.unresolved_count += 1,
         }
     }
@@ -71,6 +73,10 @@ impl ProfileResolutionDiagnosticCounts {
         .field(DiagnosticField::count(
             "local_homeserver_count",
             self.local_homeserver_count,
+        ))
+        .field(DiagnosticField::count(
+            "account_name_count",
+            self.account_name_count,
         ))
         .field(DiagnosticField::count(
             "unresolved_count",
@@ -181,6 +187,7 @@ fn observe_receipt_profile_resolution(
                 .then_some(receipt.original_display_label.as_str())
         });
     counts.observe(ProfileResolutionInput {
+        user_id: Some(receipt.user_id.as_str()),
         local_alias: state
             .profile
             .local_aliases
@@ -229,6 +236,7 @@ fn observe_space_member_profile_resolution(
         ),
     };
     counts.observe(ProfileResolutionInput {
+        user_id: Some(entry.user_id.as_str()),
         local_alias: state
             .profile
             .local_aliases

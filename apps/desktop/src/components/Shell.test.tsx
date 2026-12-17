@@ -143,6 +143,33 @@ describe("Rust-projected workspace shell", () => {
     expect(document.querySelector(".account-tab-unread")?.textContent).toBe("2");
     expect(document.querySelector(".account-tab-invite")?.textContent).toBe("1");
   });
+
+  it("includes each account tab's device display name and device id in its title (#2158)", () => {
+    render(<AccountTabStrip
+      tabs={[
+        {
+          id: "account-one", accountKey: "@alice:example.invalid", homeserver: "https://example.invalid",
+          displayName: "Alice", deviceId: "DEV1", deviceDisplayName: "swarm:host-a:alice",
+          avatarMxcUri: null, avatarSourceRef: null, status: "ready", unreadCount: 0
+        },
+        {
+          id: "account-two", accountKey: "@bot:example.invalid", homeserver: "https://example.invalid",
+          displayName: "Bot", deviceId: "DEV2", deviceDisplayName: null,
+          avatarMxcUri: null, avatarSourceRef: null, status: "ready", unreadCount: 0
+        }
+      ]}
+      selectedTabId="account-one"
+      onSelect={vi.fn()}
+      onAdd={vi.fn()}
+      onRemove={vi.fn()}
+    />);
+    expect(screen.getByRole("button", { name: /^Alice:/ }).getAttribute("title")).toBe(
+      "Alice · example.invalid · swarm:host-a:alice (DEV1)"
+    );
+    expect(screen.getByRole("button", { name: /^Bot:/ }).getAttribute("title")).toBe(
+      "Bot · example.invalid · Device DEV2"
+    );
+  });
   // #1246: the reorder drag must not put the bare room ID on the system text
   // pasteboard, where macOS turns it into a broken web location.
   it("carries the Space drag payload under an app-private type", () => {

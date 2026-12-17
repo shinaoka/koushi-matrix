@@ -112,6 +112,8 @@ mod scenario_anchored_history;
 mod scenario_avatars;
 #[path = "headless_core_qa/scenarios/cached_read_before_first_sync.rs"]
 mod scenario_cached_read_before_first_sync;
+#[path = "headless_core_qa/scenarios/gif_picker.rs"]
+mod scenario_gif_picker;
 #[path = "headless_core_qa/scenarios/hidden_state_acl.rs"]
 mod scenario_hidden_state_acl;
 #[path = "headless_core_qa/scenarios/history_export.rs"]
@@ -122,16 +124,22 @@ mod scenario_history_key_recovery_window;
 mod scenario_identity;
 #[path = "headless_core_qa/scenarios/idle_sync_gap_inspection.rs"]
 mod scenario_idle_sync_gap_inspection;
+#[path = "headless_core_qa/scenarios/image_packs.rs"]
+mod scenario_image_packs;
 #[path = "headless_core_qa/scenarios/mcp_message_actions.rs"]
 mod scenario_mcp_message_actions;
 #[path = "headless_core_qa/scenarios/media_gallery_history.rs"]
 mod scenario_media_gallery_history;
 #[path = "headless_core_qa/scenarios/notification_delivery.rs"]
 mod scenario_notification_delivery;
+#[path = "headless_core_qa/scenarios/polls.rs"]
+mod scenario_polls;
 #[path = "headless_core_qa/scenarios/read_state.rs"]
 mod scenario_read_state;
 #[path = "headless_core_qa/scenarios/rooms.rs"]
 mod scenario_rooms;
+#[path = "headless_core_qa/scenarios/saved_messages.rs"]
+mod scenario_saved_messages;
 #[path = "headless_core_qa/scenarios/scroll_back_cached_history.rs"]
 mod scenario_scroll_back_cached_history;
 #[path = "headless_core_qa/scenarios/search.rs"]

@@ -663,3 +663,79 @@ fn a_preview_needs_a_new_latest_event_from_another_user() {
         Some("1 unread")
     );
 }
+
+#[test]
+fn a_room_banner_resolves_local_alias_and_room_profile_without_raw_id() {
+    use koushi_state::UserProfile;
+
+    let mut state = preview_account();
+    state
+        .profile
+        .local_aliases
+        .insert("@alice:example.invalid".to_owned(), "Ally".to_owned());
+    state
+        .profile
+        .room_users
+        .entry("!room:example.invalid".to_owned())
+        .or_default()
+        .insert(
+            "@bob:example.invalid".to_owned(),
+            UserProfile {
+                user_id: "@bob:example.invalid".to_owned(),
+                display_name: Some("Room Bob".to_owned()),
+                display_label: "Room Bob".to_owned(),
+                original_display_label: "Room Bob".to_owned(),
+                mention_search_terms: Vec::new(),
+                avatar: None,
+            },
+        );
+
+    // Absent upstream sender_label falls back to local alias.
+    let mut absent_label = verified_event("ignored", "hello");
+    absent_label.sender_id = Some("@alice:example.invalid".to_owned());
+    absent_label.sender_label = None;
+    let payload = receive_banner(
+        &mut state.clone(),
+        "!room:example.invalid",
+        false,
+        0,
+        absent_label,
+    );
+    assert_eq!(payload.body, "Ally: hello");
+
+    // Local alias also takes precedence over an upstream display name.
+    let mut upstream_label = verified_event("Alice", "hello");
+    upstream_label.sender_id = Some("@alice:example.invalid".to_owned());
+    let payload = receive_banner(
+        &mut state.clone(),
+        "!room:example.invalid",
+        false,
+        0,
+        upstream_label,
+    );
+    assert_eq!(payload.body, "Ally: hello");
+
+    // Raw MXID in sender_label is not a display name; resolve room-scoped profile instead.
+    let mut raw_id_with_profile = verified_event("@bob:example.invalid", "hello");
+    raw_id_with_profile.sender_id = Some("@bob:example.invalid".to_owned());
+    let payload = receive_banner(
+        &mut state.clone(),
+        "!room:example.invalid",
+        false,
+        0,
+        raw_id_with_profile,
+    );
+    assert_eq!(payload.body, "Room Bob: hello");
+
+    // Raw MXID with no alias or profile never leaks the MXID into the banner.
+    let mut raw_id_unknown = verified_event("@carol:example.invalid", "hello");
+    raw_id_unknown.sender_id = Some("@carol:example.invalid".to_owned());
+    let payload = receive_banner(
+        &mut state,
+        "!room:example.invalid",
+        false,
+        0,
+        raw_id_unknown,
+    );
+    assert_eq!(payload.body, "hello");
+}

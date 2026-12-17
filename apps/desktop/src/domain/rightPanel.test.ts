@@ -240,6 +240,8 @@ function snapshotForPanelMode(
             typography: { font: "system", emoji: "system" },
             keyboard: { composer_send_shortcut: "enter" },
             composer: { math_mode: true, recent_emojis: [] },
+            quick_reactions: { reactions: null },
+            gif_picker: { enabled: false, provider: "giphy", rating: "pg" },
             notifications: {
               desktop_notifications: true,
               sound: true,
@@ -259,6 +261,7 @@ function snapshotForPanelMode(
               encrypted_url_previews_enabled: false
             },
             window: { close_to_tray: true },
+            webview: { clear_memory_cache_hourly: true },
             updates: { auto_check: true, include_prereleases: false },
             mcp: { enabled: true, allowed_senders: { added: [], removed: [] } },
             agent_accounts: { accounts: {} },
@@ -269,9 +272,6 @@ function snapshotForPanelMode(
                 target_long_edge: 2048,
                 quality_percent: 82
               }
-            },
-            timeline: {
-              thread_root_order: { kind: "rootEvent" }
             },
             search_crawler: {
               speed: "standard",
@@ -304,6 +304,10 @@ function snapshotForPanelMode(
           platform: "linux",
           font_asset: "systemFallback",
           emoji_asset: "systemFallback"
+        },
+        quick_reactions_profile: {
+          reactions: ["\u{1F44D}\uFE0F", "\u2705\uFE0F", "\u{1F602}", "\u2764\uFE0F", "\u{1F389}", "\u{1F440}"],
+          is_customized: false
         },
         profile: {
           own: { display_name: null, avatar: null },
@@ -343,10 +347,33 @@ function snapshotForPanelMode(
           pending_email: null,
           operation: { kind: "idle" }
         },
+        saved_messages: {
+          load: { kind: "idle" },
+          items: [],
+          operation: { kind: "idle" },
+          pending_mutations: []
+        },
+        image_packs: {
+          load: { kind: "idle" },
+          room_packs: {},
+          thumbnails: {},
+          operation: { kind: "idle" },
+          pending_mutations: [],
+          resolved: {
+            default: { emoticon_sections: [], sticker_sections: [], mxc_lookup: {} },
+            by_room: {}
+          }
+        },
+        gif_picker: {
+          api_key_configured: false,
+          key_mutation: { kind: "idle" },
+          search: { kind: "idle" },
+          media_cache: {}
+        },
         notification_delivery: { sinks: [], presets: [] },
         contact_security: { user_id: null, load: { kind: "idle" }, summary: null, verification_busy: false },
         sender_device_advisories: { rooms: {} },
-        account_management_capabilities: { change_password: { kind: "unknown" }, deactivate_account: { kind: "unknown" } },
+        account_management_capabilities: { change_password: { kind: "unknown" }, deactivate_account: { kind: "unknown" }, sign_out_other_sessions: { kind: "unknown" } },
         soft_logout_reauth: { kind: "idle" },
         qr_login: { kind: "idle" },
         directory: {

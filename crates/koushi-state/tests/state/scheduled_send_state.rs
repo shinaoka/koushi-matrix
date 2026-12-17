@@ -201,6 +201,7 @@ fn scheduled_item(id: &str, room_id: &str, send_at_ms: u64) -> ScheduledSendItem
         room_id: room_id.to_owned(),
         thread_root_event_id: None,
         body: "scheduled body".to_owned(),
+        document: None,
         send_at_ms,
         handle: ScheduledSendHandle::Local,
         is_dispatching: false,
@@ -274,6 +275,7 @@ fn scheduled_send_cancel_and_reschedule_update_store_and_projection() {
         AppAction::ScheduledSendRescheduled {
             scheduled_id: "sched-1".to_owned(),
             body: "edited scheduled body".to_owned(),
+            document: None,
             send_at_ms: 1_900_000_030_000,
             handle: ScheduledSendHandle::Server {
                 delay_id: "server-delay-id".to_owned(),
@@ -299,10 +301,54 @@ fn scheduled_send_cancel_and_reschedule_update_store_and_projection() {
         &mut state,
         AppAction::ScheduledSendCancelled {
             scheduled_id: "sched-1".to_owned(),
+            delay_id: Some("server-delay-id".to_owned()),
         },
     );
     assert!(state.timeline.scheduled_sends.is_empty());
     assert!(state.scheduled_sends.items.is_empty());
+}
+
+#[test]
+fn scheduled_send_reschedule_keeps_provided_document() {
+    let mut state = selected_room_state("room-a");
+    reduce(
+        &mut state,
+        AppAction::ScheduledSendCreated {
+            item: scheduled_item("sched-1", "room-a", 1_900_000_000_000),
+        },
+    );
+    let mention_doc = koushi_state::ComposerDocument::new(vec![
+        koushi_state::ComposerInline::Text {
+            text: "Rescheduled for ".to_owned(),
+        },
+        koushi_state::ComposerInline::Mention {
+            target: koushi_state::MentionTarget::User {
+                user_id: "@member1:example.invalid".to_owned(),
+                display_label: "Member One".to_owned(),
+            },
+            display_label: "Member One".to_owned(),
+        },
+    ]);
+
+    reduce(
+        &mut state,
+        AppAction::ScheduledSendRescheduled {
+            scheduled_id: "sched-1".to_owned(),
+            body: mention_doc.plain_body(),
+            document: Some(mention_doc.clone()),
+            send_at_ms: 1_900_000_060_000,
+            handle: ScheduledSendHandle::Local,
+        },
+    );
+
+    assert_eq!(
+        state.timeline.scheduled_sends[0].document,
+        Some(mention_doc.clone())
+    );
+    assert_eq!(
+        state.scheduled_sends.items["sched-1"].document,
+        Some(mention_doc)
+    );
 }
 
 #[test]
@@ -390,6 +436,18 @@ fn scheduled_send_debug_redacts_body_room_and_server_handle() {
         room_id: "!private-room:example.test".to_owned(),
         thread_root_event_id: None,
         body: "private future message".to_owned(),
+        document: Some(koushi_state::ComposerDocument::new(vec![
+            koushi_state::ComposerInline::Text {
+                text: "private future message ".to_owned(),
+            },
+            koushi_state::ComposerInline::Mention {
+                target: koushi_state::MentionTarget::User {
+                    user_id: "@private-mention:example.test".to_owned(),
+                    display_label: "Private Mention".to_owned(),
+                },
+                display_label: "Private Mention".to_owned(),
+            },
+        ])),
         send_at_ms: 1_900_000_000_000,
         handle: ScheduledSendHandle::Server {
             delay_id: "server-delay-secret".to_owned(),
@@ -402,6 +460,8 @@ fn scheduled_send_debug_redacts_body_room_and_server_handle() {
     assert!(debug.contains("sched-1"), "{debug}");
     assert!(!debug.contains("!private-room:example.test"), "{debug}");
     assert!(!debug.contains("private future message"), "{debug}");
+    assert!(!debug.contains("@private-mention:example.test"), "{debug}");
+    assert!(!debug.contains("Private Mention"), "{debug}");
     assert!(!debug.contains("server-delay-secret"), "{debug}");
 }
 
@@ -696,6 +756,101 @@ fn deferred_server_check_waits_until_the_recheck_time() {
     );
 }
 
+/// #2488: a cancel result is fenced by the delay_id it targeted. A reschedule
+/// replaces the server handle, so a late cancel result for the old handle must
+/// not remove the item while the new server event is still alive.
+#[test]
+fn cancel_result_for_a_replaced_server_handle_is_ignored() {
+    let mut state = selected_room_state("room-a");
+    reduce(
+        &mut state,
+        AppAction::ScheduledSendCreated {
+            item: server_item("sched-1", "room-a", 1_900_000_000_000, "delay-old"),
+        },
+    );
+    reduce(
+        &mut state,
+        AppAction::ScheduledSendRescheduled {
+            scheduled_id: "sched-1".to_owned(),
+            body: "rescheduled".to_owned(),
+            document: None,
+            send_at_ms: 1_900_000_060_000,
+            handle: ScheduledSendHandle::Server {
+                delay_id: "delay-new".to_owned(),
+            },
+        },
+    );
+
+    let effects = reduce(
+        &mut state,
+        AppAction::ScheduledSendCancelled {
+            scheduled_id: "sched-1".to_owned(),
+            delay_id: Some("delay-old".to_owned()),
+        },
+    );
+    assert!(
+        effects.is_empty(),
+        "a stale cancel result must not change the projection"
+    );
+    let item = &state.scheduled_sends.items["sched-1"];
+    assert_eq!(item.body, "rescheduled");
+    assert_eq!(item.send_at_ms, 1_900_000_060_000);
+    assert_eq!(
+        item.handle,
+        ScheduledSendHandle::Server {
+            delay_id: "delay-new".to_owned()
+        }
+    );
+    assert_eq!(state.timeline.scheduled_sends.len(), 1);
+
+    let effects = reduce(
+        &mut state,
+        AppAction::ScheduledSendCancelled {
+            scheduled_id: "sched-1".to_owned(),
+            delay_id: Some("delay-new".to_owned()),
+        },
+    );
+    assert!(state.scheduled_sends.items.is_empty());
+    assert!(state.timeline.scheduled_sends.is_empty());
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            koushi_state::AppEffect::EmitUiEvent(UiEvent::TimelineChanged { room_id })
+                if room_id == "room-a"
+        )),
+        "the matching cancel must refresh the room projection"
+    );
+}
+
+/// A local cancel only matches a local item; a cancel without a delay_id must
+/// not remove a server-handle item whose handle replaced the local one.
+#[test]
+fn local_cancel_does_not_remove_a_server_handle_item() {
+    let mut state = selected_room_state("room-a");
+    reduce(
+        &mut state,
+        AppAction::ScheduledSendCreated {
+            item: server_item("sched-1", "room-a", 1_900_000_000_000, "delay-1"),
+        },
+    );
+    assert!(
+        reduce(
+            &mut state,
+            AppAction::ScheduledSendCancelled {
+                scheduled_id: "sched-1".to_owned(),
+                delay_id: None,
+            },
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        state.scheduled_sends.items["sched-1"].handle,
+        ScheduledSendHandle::Server {
+            delay_id: "delay-1".to_owned()
+        }
+    );
+}
+
 #[test]
 fn server_check_result_for_a_replaced_handle_is_ignored() {
     // A reschedule cancels the old delayed event and creates a new one, so a
@@ -713,6 +868,7 @@ fn server_check_result_for_a_replaced_handle_is_ignored() {
         AppAction::ScheduledSendRescheduled {
             scheduled_id: "sched-1".to_owned(),
             body: "rescheduled".to_owned(),
+            document: None,
             send_at_ms: 1_900_000_060_000,
             handle: ScheduledSendHandle::Server {
                 delay_id: "delay-new".to_owned(),
@@ -821,4 +977,75 @@ fn server_check_actions_never_touch_local_items() {
         },
     );
     assert_eq!(state.scheduled_sends.items.len(), 1);
+}
+
+#[test]
+fn legacy_scheduled_send_item_json_deserializes_and_reschedule_handles_document() {
+    let legacy_json = r#"{
+        "scheduled_id": "sched-legacy",
+        "room_id": "!room:example.invalid",
+        "body": "legacy @member1:example.invalid",
+        "send_at_ms": 1900000000000,
+        "handle": { "kind": "local" }
+    }"#;
+    let legacy: ScheduledSendItem =
+        serde_json::from_str(legacy_json).expect("legacy item without document must deserialize");
+    assert_eq!(legacy.document, None);
+    assert_eq!(
+        legacy.composer_document(),
+        koushi_state::ComposerDocument::from_plain_text("legacy @member1:example.invalid")
+    );
+    let reserialized = serde_json::to_string(&legacy).expect("legacy item must reserialize");
+    let round_tripped: ScheduledSendItem =
+        serde_json::from_str(&reserialized).expect("reserialized legacy item must deserialize");
+    assert_eq!(round_tripped, legacy);
+
+    let mention_doc = koushi_state::ComposerDocument::new(vec![
+        koushi_state::ComposerInline::Text {
+            text: "Hi ".to_owned(),
+        },
+        koushi_state::ComposerInline::Mention {
+            target: koushi_state::MentionTarget::User {
+                user_id: "@member1:example.invalid".to_owned(),
+                display_label: "Member One".to_owned(),
+            },
+            display_label: "Member One".to_owned(),
+        },
+    ]);
+    let mut store = ScheduledSendStore::default();
+    store.insert(ScheduledSendItem {
+        scheduled_id: "sched-mention".to_owned(),
+        room_id: "!room:example.invalid".to_owned(),
+        thread_root_event_id: None,
+        body: mention_doc.plain_body(),
+        document: Some(mention_doc.clone()),
+        send_at_ms: 1_900_000_000_000,
+        handle: ScheduledSendHandle::Local,
+        is_dispatching: false,
+    });
+
+    // Moving only the send time preserves the mention document.
+    let same_body = store
+        .reschedule(
+            "sched-mention",
+            mention_doc.plain_body(),
+            None,
+            1_900_000_060_000,
+            ScheduledSendHandle::Local,
+        )
+        .expect("reschedule with same body");
+    assert_eq!(same_body.document, Some(mention_doc));
+
+    // Editing the body clears the stale mention document.
+    let edited_body = store
+        .reschedule(
+            "sched-mention",
+            "edited plain body".to_owned(),
+            None,
+            1_900_000_120_000,
+            ScheduledSendHandle::Local,
+        )
+        .expect("reschedule with edited body");
+    assert_eq!(edited_body.body, "edited plain body");
+    assert_eq!(edited_body.document, None);
 }

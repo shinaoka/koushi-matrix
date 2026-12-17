@@ -1761,7 +1761,9 @@ fn thread_root_projection_item_from_raw_with_context(
         thread_root: None,
         thread_summary,
         media: media.clone(),
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: link_ranges_for_message_projection(body.as_deref(), formatted.as_ref()),
         mentioned_user_ids: mentioned_user_ids_from_event_json(&raw),
         mentions_room: mentions_room_from_event_json(&raw),
@@ -1846,9 +1848,7 @@ fn thread_summary_from_loaded_root_raw(raw: &serde_json::Value) -> Option<Thread
         latest_sender_label: None,
         latest_body_preview: latest
             .and_then(|event| event.get("content"))
-            .and_then(|content| content.get("body"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned),
+            .and_then(crate::timeline::raw_content_spoiler_preview),
         latest_timestamp_ms: latest
             .and_then(|event| event.get("origin_server_ts"))
             .and_then(serde_json::Value::as_u64),
@@ -2277,6 +2277,8 @@ impl TimelineActor {
                     self.emit_navigation_if_changed();
                 }
             }
+            // #1634: a root hydrated off-window is tracked only after this commit.
+            self.refresh_thread_unread_counts(false).await;
         }
     }
 }

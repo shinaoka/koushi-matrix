@@ -967,6 +967,24 @@ fn search_index_message_edit_redacts_body_in_debug() {
     );
 }
 
+#[test]
+fn search_preview_hides_spoiler() {
+    let body = "🦀 Winner: hidden words.";
+    let html = "🦀 Winner: <span data-mx-spoiler>hidden words</span>.";
+    assert_eq!(
+        super::search_preview_body(Some(body.to_owned()), Some(html)).as_deref(),
+        Some("🦀 Winner: █████.")
+    );
+    assert_eq!(
+        super::search_preview_body(Some("Winner: ||hidden words||.".to_owned()), None).as_deref(),
+        Some("Winner: █████.")
+    );
+    assert_eq!(
+        super::search_preview_body(Some(body.to_owned()), Some("<b>ordinary formatting</b>")),
+        Some(body.to_owned())
+    );
+}
+
 // --- SearchResultItem in SearchEvent redacts snippets from Debug ---
 
 #[test]

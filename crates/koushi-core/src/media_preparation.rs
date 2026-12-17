@@ -4,7 +4,7 @@ use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel, reco
 use koushi_media::{
     ImageOutputFormat, ImageOutputRequest, ImagePreparationError, ImagePreparationPolicy,
     ImageResizeScale, PreparedImageFormat, PreparedImageVariant, detected_image_format_token,
-    heif_mime_type, prepare_decoded_image_output, prepare_image_output,
+    heif_mime_type, image_kind, prepare_decoded_image_output, prepare_image_output,
 };
 use koushi_state::{
     ComposerTarget, ImageUploadCompressionPolicy, MediaPreparationFailureKind,
@@ -750,16 +750,14 @@ impl MediaPreparationRegistry {
         input: StageUploadBytesInput,
         policy: ImageUploadCompressionPolicy,
     ) -> StagedUploadItem {
-        let detected_heif = heif_mime_type(&input.bytes);
-        let mut input = input;
-        if let Some(mime_type) = detected_heif {
-            input.mime_type = mime_type.to_owned();
-        }
+        // Retain the caller's exact input before selecting a preparation path so
+        // "Use original" keeps the attachment's own / content-detected MIME type
+        // rather than a probe type chosen only to route preparation.
         self.sources
             .insert((target.clone(), input.staged_id.clone()), input.clone());
         self.refresh_high_water();
         let byte_count = u64::try_from(input.bytes.len()).unwrap_or(u64::MAX);
-        if let Some(mime_type) = detected_heif {
+        if let Some(mime_type) = heif_mime_type(&input.bytes) {
             return self.prepare_heif_one(target, input, policy, mime_type);
         }
         let image_candidate = matches!(
@@ -862,7 +860,7 @@ impl MediaPreparationRegistry {
             resize: selected.resize,
             format_choice: selected.format,
             filename: input.filename.clone(),
-            mime_type: normalized_mime(&input.mime_type),
+            mime_type: original_mime_type(&input.mime_type, &input.bytes),
             byte_count,
             width: None,
             height: None,
@@ -1186,12 +1184,13 @@ fn staged_failure(
     byte_count: u64,
     failure_kind: MediaPreparationFailureKind,
 ) -> StagedUploadItem {
+    let mime_type = original_mime_type(&input.mime_type, &input.bytes);
     StagedUploadItem {
         staged_id: input.staged_id,
         room_id: target.room_id().to_owned(),
         position: input.position,
         filename: input.filename,
-        mime_type: normalized_mime(&input.mime_type),
+        mime_type,
         byte_count,
         kind: StagedUploadKind::File,
         caption: None,
@@ -1279,6 +1278,40 @@ fn descriptor_from_image_variant(
         metadata_stripped: variant.metadata_stripped,
         thumbnail_refreshed: variant.thumbnail_refreshed,
     }
+}
+
+/// MIME type for an untouched original upload or failed preparation item.
+///
+/// Unambiguous content signatures (`image_kind` and explicit HEIC codec brands)
+/// take precedence over missing, generic, or mislabeled image declarations. A
+/// generic `mif1` container match (`image/heif`) is only a fallback when the
+/// caller supplied no specific MIME type, so other MIAF-based formats keep
+/// their own declared type if HEIF preparation fails and the user chooses
+/// "Use original".
+fn original_mime_type(declared_mime: &str, bytes: &[u8]) -> String {
+    let declared = declared_mime.trim();
+    let is_missing_or_generic =
+        declared.is_empty() || declared.eq_ignore_ascii_case("application/octet-stream");
+    let is_image_declared = declared
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"));
+    if !is_missing_or_generic && !is_image_declared {
+        return declared.to_owned();
+    }
+    if let Some(kind) = image_kind(bytes) {
+        return kind.mime_type.to_owned();
+    }
+    let detected_heif = heif_mime_type(bytes);
+    if detected_heif == Some("image/heic") {
+        return "image/heic".to_owned();
+    }
+    if !is_missing_or_generic {
+        return declared.to_owned();
+    }
+    if let Some(mime_type) = detected_heif {
+        return mime_type.to_owned();
+    }
+    normalized_mime(declared_mime)
 }
 
 pub(crate) fn normalized_mime(mime_type: &str) -> String {

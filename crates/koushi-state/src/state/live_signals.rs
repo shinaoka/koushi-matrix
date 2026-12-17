@@ -3,8 +3,7 @@ use std::{collections::BTreeMap, fmt};
 use serde::{Deserialize, Serialize};
 
 use super::profile::{
-    AvatarImage, AvatarThumbnailState, ProfileState, UserProfile,
-    resolve_optional_user_display_name,
+    AvatarImage, AvatarThumbnailState, ProfileState, UserProfile, matrix_account_name,
 };
 
 #[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -287,21 +286,27 @@ impl LiveEventReceiptSummaryUpdate {
 }
 
 impl LiveRoomSignalUpdate {
+    /// Signals for a room whose profiles this caller does not hold.
     pub fn into_room_signals(self) -> RoomLiveSignals {
-        self.into_room_signals_with_profiles(&ProfileState::default(), None)
+        self.into_room_signals_with_room_profiles(&ProfileState::default(), "", None, None)
     }
 
     pub fn into_room_signals_with_profiles(
         self,
         profiles: &ProfileState,
+        room_id: &str,
         own_user_id: Option<&str>,
     ) -> RoomLiveSignals {
-        self.into_room_signals_with_room_profiles(profiles, None, own_user_id)
+        self.into_room_signals_with_room_profiles(profiles, room_id, None, own_user_id)
     }
 
+    /// `room_id` is the room these signals belong to: it is what the typing
+    /// labels are resolved in, so a typer the timeline names is named here too
+    /// (#2345).
     pub fn into_room_signals_with_room_profiles(
         self,
         profiles: &ProfileState,
+        room_id: &str,
         relevant_room_profiles: Option<&BTreeMap<String, UserProfile>>,
         own_user_id: Option<&str>,
     ) -> RoomLiveSignals {
@@ -324,12 +329,7 @@ impl LiveRoomSignalUpdate {
             .iter()
             .map(|user_id| LiveTypingUser {
                 user_id: user_id.clone(),
-                display_label: resolve_optional_user_display_name(
-                    profiles,
-                    user_id,
-                    None,
-                    own_user_id,
-                ),
+                display_label: resolve_live_typing_label(profiles, room_id, user_id, own_user_id),
             })
             .collect();
         RoomLiveSignals {
@@ -358,12 +358,17 @@ pub fn resolve_live_receipt_profile(
     let relevant_room_profile =
         relevant_room_profiles.and_then(|room_profiles| room_profiles.get(&receipt.user_id));
     let user_profile = profiles.users.get(&receipt.user_id);
+    let account_name = matrix_account_name(&receipt.user_id);
     let receipt_display_name = receipt
         .display_name
         .as_deref()
-        .filter(|label| label.trim() != "Unknown user");
+        .filter(|label| label.trim() != "Unknown user")
+        // An account-name label is the #2347 fallback, not an observation of a
+        // name: treat it as absent so a display name observed later still wins.
+        .filter(|label| Some(label.trim()) != account_name);
 
     super::profile::resolve_people_label(super::profile::ProfileResolutionInput {
+        user_id: Some(receipt.user_id.as_str()),
         local_alias: profiles
             .local_aliases
             .get(&receipt.user_id)
@@ -377,27 +382,40 @@ pub fn resolve_live_receipt_profile(
     })
 }
 
+/// The typing-line label of one typer in `room_id` (#2345): the room's member
+/// name, then the account name, as the timeline labels the same person.
+pub fn resolve_live_typing_label(
+    profiles: &ProfileState,
+    room_id: &str,
+    user_id: &str,
+    own_user_id: Option<&str>,
+) -> Option<String> {
+    super::profile::resolve_timeline_user_display_label_in_room(
+        profiles,
+        room_id,
+        user_id,
+        None,
+        own_user_id,
+    )
+}
+
 pub fn refresh_live_typing_user_display_projection(
     live_signals: &mut LiveSignalsState,
     profiles: &ProfileState,
     own_user_id: Option<&str>,
 ) -> bool {
     let mut changed = false;
-    for room in live_signals.rooms.values_mut() {
+    for (room_id, room) in live_signals.rooms.iter_mut() {
         for typing_user in &mut room.typing_users {
-            let display_label = resolve_optional_user_display_name(
-                profiles,
-                &typing_user.user_id,
-                None,
-                own_user_id,
-            );
+            let display_label =
+                resolve_live_typing_label(profiles, room_id, &typing_user.user_id, own_user_id);
             if typing_user.display_label != display_label {
                 typing_user.display_label = display_label;
                 changed = true;
             }
         }
     }
-    changed || refresh_live_receipt_display_projection(live_signals, profiles, own_user_id)
+    refresh_live_receipt_display_projection(live_signals, profiles, own_user_id) || changed
 }
 
 pub fn refresh_live_receipt_display_projection(
@@ -514,13 +532,18 @@ pub fn enrich_live_receipt(
     let relevant_room_profile =
         relevant_room_profiles.and_then(|room_profiles| room_profiles.get(&receipt.user_id));
     let user_profile = profiles.users.get(&receipt.user_id);
+    let account_name = matrix_account_name(&receipt.user_id);
 
     let receipt_display_name = receipt
         .display_name
         .clone()
-        .filter(|label| label.trim() != "Unknown user");
+        .filter(|label| label.trim() != "Unknown user")
+        // An account-name label is the #2347 fallback, not an observation of a
+        // name: treat it as absent so a display name observed later still wins.
+        .filter(|label| Some(label.trim()) != account_name);
     let receipt_original_display_label =
-        (!receipt.original_display_label.trim().eq("Unknown user"))
+        (!receipt.original_display_label.trim().eq("Unknown user")
+            && Some(receipt.original_display_label.trim()) != account_name)
             .then(|| receipt.original_display_label.clone());
     let original_source = receipt_original_display_label
         .as_deref()
@@ -549,6 +572,7 @@ pub fn enrich_live_receipt(
                 .filter(|value| !value.is_empty())
                 .map(ToOwned::to_owned)
         })
+        .or_else(|| account_name.map(ToOwned::to_owned))
         .unwrap_or_else(|| "Unknown user".to_owned());
     receipt.display_name = Some(display_label);
     receipt.original_display_label = original_display_label;

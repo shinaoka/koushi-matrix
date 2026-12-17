@@ -171,6 +171,9 @@ pub(super) fn build_observe_timeline_viewport_command(
     bottom_arrival: TimelineBottomArrival,
     thread_root_event_id: Option<String>,
     display_window_revision: Option<u64>,
+    settled_thread_reply_event_ids: Vec<String>,
+    settled_thread_reply_generation: Option<u64>,
+    settled_thread_reply_actor_generation: Option<u64>,
 ) -> CoreCommand {
     let key = match thread_root_event_id {
         Some(root_event_id) => TimelineKey {
@@ -186,6 +189,9 @@ pub(super) fn build_observe_timeline_viewport_command(
         request_id,
         key,
         observation: TimelineViewportObservation {
+            settled_thread_reply_event_ids,
+            settled_thread_reply_generation,
+            settled_thread_reply_actor_generation,
             first_visible_event_id,
             last_visible_event_id,
             visible_gap_ids,
@@ -247,11 +253,11 @@ pub(super) fn build_schedule_send_command(
     request_id: koushi_protocol::RequestId,
     expected_account: koushi_protocol::SessionKeyId,
     target: koushi_state::ComposerTarget,
-    body: String,
+    document: ComposerDocument,
     send_at_ms: u64,
     draft_revision: ComposerDraftRevision,
 ) -> Option<CoreCommand> {
-    if body.trim().is_empty() {
+    if document.plain_body().trim().is_empty() {
         return None;
     }
     let (room_id, thread_root_event_id) = match target {
@@ -266,7 +272,7 @@ pub(super) fn build_schedule_send_command(
         expected_account,
         room_id,
         thread_root_event_id,
-        body,
+        document,
         send_at_ms,
         draft_revision,
     }))
@@ -288,16 +294,16 @@ pub(super) fn build_cancel_scheduled_send_command(
 pub(super) fn build_reschedule_scheduled_send_command(
     request_id: koushi_protocol::RequestId,
     scheduled_id: String,
-    body: String,
+    document: koushi_state::ComposerDocument,
     send_at_ms: u64,
 ) -> Option<CoreCommand> {
-    if scheduled_id.trim().is_empty() || body.trim().is_empty() {
+    if scheduled_id.trim().is_empty() || document.plain_body().trim().is_empty() {
         return None;
     }
     Some(CoreCommand::App(AppCommand::RescheduleScheduledSend {
         request_id,
         scheduled_id,
-        body,
+        document,
         send_at_ms,
     }))
 }
@@ -588,6 +594,64 @@ pub(super) fn build_redact_reaction_command(
     }))
 }
 
+pub(super) fn build_start_poll_command(
+    request_id: koushi_protocol::RequestId,
+    account_key: AccountKey,
+    room_id: String,
+    question: String,
+    options: Vec<String>,
+    kind: koushi_state::PollKind,
+    max_selections: u8,
+) -> Option<CoreCommand> {
+    if room_id.trim().is_empty() || question.trim().is_empty() || options.len() < 2 {
+        return None;
+    }
+    Some(CoreCommand::Timeline(TimelineCommand::StartPoll {
+        request_id,
+        key: build_timeline_key(account_key, room_id),
+        question,
+        options,
+        kind,
+        max_selections,
+    }))
+}
+
+/// #2519: the renderer reports the clicked option only; Rust derives the
+/// `CastVote` payload from its pending selection (`TogglePollOption`).
+pub(super) fn build_cast_poll_vote_command(
+    request_id: koushi_protocol::RequestId,
+    account_key: AccountKey,
+    room_id: String,
+    poll_event_id: String,
+    option_id: String,
+) -> Option<CoreCommand> {
+    if room_id.trim().is_empty() || poll_event_id.trim().is_empty() || option_id.trim().is_empty() {
+        return None;
+    }
+    Some(CoreCommand::Timeline(TimelineCommand::TogglePollOption {
+        request_id,
+        key: build_timeline_key(account_key, room_id),
+        poll_event_id,
+        option_id,
+    }))
+}
+
+pub(super) fn build_end_poll_command(
+    request_id: koushi_protocol::RequestId,
+    account_key: AccountKey,
+    room_id: String,
+    poll_event_id: String,
+) -> Option<CoreCommand> {
+    if room_id.trim().is_empty() || poll_event_id.trim().is_empty() {
+        return None;
+    }
+    Some(CoreCommand::Timeline(TimelineCommand::EndPoll {
+        request_id,
+        key: build_timeline_key(account_key, room_id),
+        poll_event_id,
+    }))
+}
+
 pub(super) fn build_send_read_receipt_command(
     request_id: koushi_protocol::RequestId,
     account_key: AccountKey,
@@ -870,6 +934,49 @@ fn submission_failure_from_outcome_error(error: RequestOutcomeError) -> Submissi
     }
 }
 
+/// #2341 / #52: the composer draft as the timeline will draw it once sent.
+///
+/// A pure Core computation over the draft, this account's composer formatting
+/// settings, and the Rust-owned image packs (for custom-emoji shortcodes); the
+/// renderer draws the answer with the message renderer and never parses
+/// Markdown or resolves shortcodes itself.
+#[tauri::command]
+pub async fn render_composer_preview(
+    account_tab_id: Option<String>,
+    room_id: Option<String>,
+    document: koushi_state::ComposerDocument,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<koushi_protocol::event::ComposerPreview, String> {
+    let snapshot = account_connection(state.inner(), account_tab_id.as_deref())
+        .await?
+        .snapshot();
+    Ok(koushi_core::timeline::render_composer_preview_for_state(
+        document,
+        &snapshot,
+        room_id.as_deref(),
+    ))
+}
+
+/// #52: resolve custom-emoji shortcodes present in a composer draft using the
+/// Rust-owned image-pack precedence rules (room packs first, then account pack).
+#[tauri::command]
+pub async fn resolve_composer_shortcodes(
+    account_tab_id: Option<String>,
+    room_id: Option<String>,
+    text: String,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<Vec<koushi_state::ResolvedCustomEmoji>, String> {
+    let snapshot = account_connection(state.inner(), account_tab_id.as_deref())
+        .await?
+        .snapshot();
+    Ok(koushi_state::resolve_composer_text_custom_emojis(
+        &text,
+        snapshot.settings.values.composer.formatting_options(),
+        &snapshot.image_packs,
+        room_id.as_deref(),
+    ))
+}
+
 #[tauri::command]
 pub async fn resolve_composer_key_action(
     account_tab_id: Option<String>,
@@ -1107,7 +1214,7 @@ pub async fn schedule_send(
     lease_id: String,
     renderer_generation: String,
     target: koushi_state::ComposerTarget,
-    body: String,
+    document: koushi_state::ComposerDocument,
     send_at_ms: u64,
     draft_revision: koushi_state::ComposerDraftRevision,
     app: AppHandle,
@@ -1136,7 +1243,7 @@ pub async fn schedule_send(
         request_id,
         expected_account,
         target.clone(),
-        body,
+        document,
         send_at_ms,
         draft_revision,
     ) else {
@@ -1385,14 +1492,14 @@ pub async fn cancel_scheduled_send(
 pub async fn reschedule_scheduled_send(
     account_tab_id: Option<String>,
     scheduled_id: String,
-    body: String,
+    document: koushi_state::ComposerDocument,
     send_at_ms: u64,
     app: AppHandle,
     state: State<'_, CoreRuntimeState>,
 ) -> Result<FrontendCommandAdmission, String> {
     let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
     let Some(command) =
-        build_reschedule_scheduled_send_command(request_id, scheduled_id, body, send_at_ms)
+        build_reschedule_scheduled_send_command(request_id, scheduled_id, document, send_at_ms)
     else {
         return Err("scheduled send id and body must not be blank".to_owned());
     };
@@ -1539,6 +1646,40 @@ pub async fn save_downloaded_media(
     .map_err(|error| error.to_string())
 }
 
+/// #2509: hold a managed download for a consumer that reads it after an
+/// interaction the timeline cannot see — `Save` opens its destination dialog
+/// before it copies the file, and the row may leave the window (releasing the
+/// timeline's own pin) while the dialog is open. Returns a lease id, or `None`
+/// when the ref does not resolve to a cached file; the renderer releases it
+/// with `release_downloaded_media` when the save is done. Core bounds leases by
+/// age and count, so a release that never arrives cannot pin the cache.
+#[tauri::command]
+pub async fn hold_downloaded_media(
+    account_tab_id: Option<String>,
+    source_ref: String,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<Option<u64>, String> {
+    let tab_id = account_tab_id
+        .map(koushi_core::account_runtime_manager::AccountTabId::from_string)
+        .unwrap_or_else(|| state.runtime.selected_tab_id());
+    let Some(cache_root) = state.runtime.media_cache_dir_for_tab(&tab_id) else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        koushi_core::timeline::acquire_media_cache_lease(&cache_root, &source_ref)
+    })
+    .await
+    .map_err(|error| format!("media hold failed: {error}"))
+}
+
+/// #2509: release a lease from `hold_downloaded_media`. An unknown or already
+/// expired id is a no-op.
+#[tauri::command]
+pub async fn release_downloaded_media(lease_id: u64) -> Result<(), String> {
+    koushi_core::timeline::release_media_cache_lease(lease_id);
+    Ok(())
+}
+
 /// #2096: the bounded text of a downloaded attachment, for an inline preview.
 ///
 /// React names the opaque download ref; the adapter resolves it inside the
@@ -1581,7 +1722,7 @@ pub async fn read_downloaded_media_markdown(
     account_tab_id: Option<String>,
     source_ref: String,
     state: State<'_, CoreRuntimeState>,
-) -> Result<koushi_protocol::event::TimelineFormattedBody, String> {
+) -> Result<koushi_core::timeline::RenderedMarkdownDocument, String> {
     let tab_id = account_tab_id
         .map(koushi_core::account_runtime_manager::AccountTabId::from_string)
         .unwrap_or_else(|| state.runtime.selected_tab_id());
@@ -1599,6 +1740,37 @@ pub async fn read_downloaded_media_markdown(
     })
     .await
     .map_err(|error| format!("media markdown read failed: {error}"))?
+}
+
+/// #2097: line-level diff between two downloaded `.md` attachment versions.
+///
+/// Both refs are resolved inside the active account's managed media cache and
+/// bounded by `MAX_TEXT_PREVIEW_BYTES`; the diff itself is computed in Core.
+#[tauri::command]
+pub async fn read_downloaded_media_markdown_diff(
+    account_tab_id: Option<String>,
+    previous_source_ref: String,
+    current_source_ref: String,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<koushi_core::timeline::MarkdownDocumentDiff, String> {
+    let tab_id = account_tab_id
+        .map(koushi_core::account_runtime_manager::AccountTabId::from_string)
+        .unwrap_or_else(|| state.runtime.selected_tab_id());
+    let cache_root = state
+        .runtime
+        .media_cache_dir_for_tab(&tab_id)
+        .ok_or_else(|| "media cache is unavailable".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::media_download::read_managed_markdown_diff(
+            &[cache_root],
+            &previous_source_ref,
+            &current_source_ref,
+            crate::media_download::MAX_TEXT_PREVIEW_BYTES,
+        )
+        .map_err(|error| error.message().to_owned())
+    })
+    .await
+    .map_err(|error| format!("media markdown diff failed: {error}"))?
 }
 
 /// #2096 stage 2: the bytes of a downloaded PDF, for the in-app viewer.
@@ -1629,6 +1801,38 @@ pub async fn read_downloaded_media_pdf(
     })
     .await
     .map_err(|error| format!("media pdf read failed: {error}"))??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// #2315: the bytes of a downloaded audio/video file for the inline player.
+///
+/// Linux WebKitGTK cannot play `koushi-media://` in a media element, so the
+/// renderer builds a `blob:` URL from these bytes. Refused above
+/// `MAX_INLINE_PLAYER_BYTES` with the stable `media-player:too-large` error;
+/// an unknown ref is `media-player:not-found`.
+#[tauri::command]
+pub async fn read_downloaded_media_bytes(
+    account_tab_id: Option<String>,
+    source_ref: String,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<tauri::ipc::Response, String> {
+    let tab_id = account_tab_id
+        .map(koushi_core::account_runtime_manager::AccountTabId::from_string)
+        .unwrap_or_else(|| state.runtime.selected_tab_id());
+    let cache_root = state
+        .runtime
+        .media_cache_dir_for_tab(&tab_id)
+        .ok_or_else(|| "media cache is unavailable".to_owned())?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        crate::media_download::read_managed_media(
+            &[cache_root],
+            &source_ref,
+            crate::media_download::MAX_INLINE_PLAYER_BYTES,
+        )
+        .map_err(|error| error.message().to_owned())
+    })
+    .await
+    .map_err(|error| format!("media bytes read failed: {error}"))??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -1850,6 +2054,81 @@ pub async fn redact_message(
     Ok(admission)
 }
 
+pub(super) fn build_send_sticker_command(
+    request_id: koushi_protocol::RequestId,
+    account_key: AccountKey,
+    room_id: String,
+    thread_root_event_id: Option<String>,
+    body: String,
+    url: String,
+    info: Option<koushi_state::ImagePackImageInfo>,
+) -> Option<CoreCommand> {
+    if body.trim().is_empty() || url.trim().is_empty() {
+        return None;
+    }
+    let key = match thread_root_event_id {
+        Some(root_event_id) => TimelineKey {
+            account_key,
+            kind: TimelineKind::Thread {
+                room_id,
+                root_event_id,
+            },
+        },
+        None => build_timeline_key(account_key, room_id),
+    };
+    Some(CoreCommand::Timeline(TimelineCommand::SendSticker {
+        request_id,
+        key,
+        body,
+        url,
+        info,
+    }))
+}
+
+/// #52: send a Matrix `m.sticker` event to a room or thread timeline.
+#[tauri::command]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri command: each parameter is a named IPC argument of the renderer contract"
+)]
+pub async fn send_sticker(
+    account_tab_id: Option<String>,
+    room_id: String,
+    thread_root_event_id: Option<String>,
+    body: String,
+    url: String,
+    info: Option<koushi_state::ImagePackImageInfo>,
+    app: AppHandle,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    let account_key = account_key_from_snapshot(state.inner(), account_tab_id.as_deref()).await?;
+    let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
+    let trace_started = std::time::Instant::now();
+    trace_tauri_timeline_command("submit", "send_sticker", request_id);
+    let admission = submit_required_admission(
+        state.inner(),
+        build_send_sticker_command(
+            request_id,
+            account_key,
+            room_id,
+            thread_root_event_id,
+            body,
+            url,
+            info,
+        ),
+        "sticker body and url must not be blank",
+    )
+    .await?;
+    update_qa_window_title_from_state(&app, state.inner()).await;
+    trace_tauri_timeline_command_elapsed(
+        "done",
+        "send_sticker",
+        request_id,
+        trace_started.elapsed().as_millis(),
+    );
+    Ok(admission)
+}
+
 #[tauri::command]
 pub async fn send_reaction(
     account_tab_id: Option<String>,
@@ -1921,6 +2200,106 @@ pub async fn redact_reaction(
     trace_tauri_timeline_command_elapsed(
         "done",
         "redact_reaction",
+        request_id,
+        trace_started.elapsed().as_millis(),
+    );
+    Ok(admission)
+}
+
+#[tauri::command]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri command: each parameter is a named IPC argument of the renderer contract"
+)]
+pub async fn start_poll(
+    account_tab_id: Option<String>,
+    room_id: String,
+    question: String,
+    options: Vec<String>,
+    kind: koushi_state::PollKind,
+    max_selections: Option<u8>,
+    app: AppHandle,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    let account_key = account_key_from_snapshot(state.inner(), account_tab_id.as_deref()).await?;
+    let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
+    let trace_started = std::time::Instant::now();
+    trace_tauri_timeline_command("submit", "start_poll", request_id);
+    let admission = submit_required_admission(
+        state.inner(),
+        build_start_poll_command(
+            request_id,
+            account_key,
+            room_id,
+            question,
+            options,
+            kind,
+            max_selections.unwrap_or(1),
+        ),
+        "poll question and at least two options are required",
+    )
+    .await?;
+    update_qa_window_title_from_state(&app, state.inner()).await;
+    trace_tauri_timeline_command_elapsed(
+        "done",
+        "start_poll",
+        request_id,
+        trace_started.elapsed().as_millis(),
+    );
+    Ok(admission)
+}
+
+#[tauri::command]
+pub async fn cast_poll_vote(
+    account_tab_id: Option<String>,
+    room_id: String,
+    poll_event_id: String,
+    option_id: String,
+    app: AppHandle,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    let account_key = account_key_from_snapshot(state.inner(), account_tab_id.as_deref()).await?;
+    let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
+    let trace_started = std::time::Instant::now();
+    trace_tauri_timeline_command("submit", "cast_poll_vote", request_id);
+    let admission = submit_required_admission(
+        state.inner(),
+        build_cast_poll_vote_command(request_id, account_key, room_id, poll_event_id, option_id),
+        "poll target and vote option must not be blank",
+    )
+    .await?;
+    update_qa_window_title_from_state(&app, state.inner()).await;
+    trace_tauri_timeline_command_elapsed(
+        "done",
+        "cast_poll_vote",
+        request_id,
+        trace_started.elapsed().as_millis(),
+    );
+    Ok(admission)
+}
+
+#[tauri::command]
+pub async fn end_poll(
+    account_tab_id: Option<String>,
+    room_id: String,
+    poll_event_id: String,
+    app: AppHandle,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<FrontendCommandAdmission, String> {
+    let account_key = account_key_from_snapshot(state.inner(), account_tab_id.as_deref()).await?;
+    let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
+    let trace_started = std::time::Instant::now();
+    trace_tauri_timeline_command("submit", "end_poll", request_id);
+    let admission = submit_required_admission(
+        state.inner(),
+        build_end_poll_command(request_id, account_key, room_id, poll_event_id),
+        "poll target must not be blank",
+    )
+    .await?;
+    update_qa_window_title_from_state(&app, state.inner()).await;
+    trace_tauri_timeline_command_elapsed(
+        "done",
+        "end_poll",
         request_id,
         trace_started.elapsed().as_millis(),
     );
@@ -2534,6 +2913,8 @@ pub(super) fn build_submit_thread_composer_command(
     }))
 }
 
+#[cfg(test)]
+mod composer_preview_wire_tests;
 #[cfg(test)]
 mod composer_wire_tests;
 #[cfg(test)]

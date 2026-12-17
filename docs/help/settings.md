@@ -37,13 +37,13 @@ translated app.
 | Scope and category | Settings and actions |
 | --- | --- |
 | App Settings → Appearance (外観) | Language (English, 日本語, 简体中文, 繁體中文, or 한국어); theme; display density; UI font and emoji style. |
-| App Settings → Preferences (環境設定) | Code-block wrapping; hiding removed messages; showing room and member changes; close to tray where configurable; the saved emoji picker size with **Reset to default**; placement of threaded conversations at their latest reply. |
+| App Settings → Preferences (環境設定) | Code-block wrapping; hiding removed messages; showing room and member changes; close to tray where configurable; on macOS, clearing the WebKit in-memory website cache every 15 minutes (on by default); the saved emoji picker size with **Reset to default**; **Quick reactions** (reorder, remove, add emojis or custom text reactions, or **Reset to default** to follow frequently used emoji); **GIF picker** (opt-in, off by default: enable Giphy search and allowlisted remote GIF rendering, pick a content rating, and save or remove your own Giphy API key). |
 | App Settings → Keyboard (キーボード) | Send-message shortcut (Enter or the platform modifier+Enter); reference list of keyboard shortcuts and their availability. |
 | App Settings → Search history (検索履歴) | Shared background-work speed and pause/resume control. Search crawling and media prefetch use this budget across all accounts. **Off** pauses both. |
-| App Settings → AI assistants (AI アシスタント) | Switch that lets AI assistants on this computer connect; each assistant's five permissions (Read, Send, Attachments, Change messages, Write drafts) as separate per-account grants, with **Remove access**; **Register** buttons that run Claude Code's, Codex's, or pi's own registration command; **Create Claude Desktop extension** on macOS and Windows; registration text to copy for every client, including DeepSeek Harness and other MCP clients. See [Connect an AI assistant](ai-assistants.md). |
+| App Settings → AI assistants (AI アシスタント) | Switch that lets AI assistants on this computer connect; each assistant's five permissions (Read, Send, Attachments, Change messages, Write drafts) as separate per-account grants, with **Remove access**; **Agent accounts**, which marks an account as an agent account so it raises no notifications and adds nothing to the badge count, with an option to hide its tab while it is not selected; **Who an agent answers**, the sender allow-list for `wait_for_mentions`, which holds your signed-in accounts by default and can be narrowed or extended by Matrix user ID; **Register** buttons that run Claude Code's, Codex's, or pi's own registration command; **Create Claude Desktop extension** on macOS and Windows; registration text to copy for every client, including DeepSeek Harness and other MCP clients. See [Connect an AI assistant](ai-assistants.md). |
 | App Settings → Help & About (ヘルプと情報) | Public GitHub repository URL, copy button, and instructions for asking ChatGPT or another AI assistant. |
-| Account Settings → Account (アカウント) | Profile display name and avatar; account management page when provided by the server; change password when supported. **Deactivate account** sits in a separate **Danger zone** (危険な操作) block and is shown only for password-based accounts; accounts managed by an external provider use the account management page instead. |
-| Account Settings → Sessions (セッション) | Homeserver, user ID, device ID/name, verification, cross-signing, backup and local-store information; Sign out of the account named on the button. **Other sessions** lists the account's other sessions (name, ID, verification, last activity) from the last check, which runs at sign-in and at most once every 24 hours; open **Manage account & devices** beside the current session actions to manage them in your browser. The status shown is the last checked result; Koushi re-checks it automatically when the app or account starts and after a connection outage, and the refresh action checks again immediately. |
+| Account Settings → Account (アカウント) | Profile display name and avatar; account management page when provided by the server; change password when supported; **Custom emoji & sticker packs** (manage personal `im.ponies.user_emotes` and per-room `m.image_pack` packs: create, add image, rename shortcode, remove image, import/export MSC2545 JSON). **Deactivate account** sits in a separate **Danger zone** (危険な操作) block and is shown only for password-based accounts; accounts managed by an external provider use the account management page instead. |
+| Account Settings → Sessions (セッション) | Homeserver, user ID, device ID/name, verification, cross-signing, backup and local-store information; Sign out of the account named on the button. **Other sessions** lists the account's other sessions (name, ID, verification, last activity) from the last check, which runs at sign-in, at most once every 24 hours, and right after you sign sessions out in Koushi. Open **Manage account & devices** beside the current session actions when your server provides an account-management page; on a native Matrix account whose server has none, **Other sessions** offers **Sign out** per other session and **Sign out all unverified sessions** (with a password confirmation challenge, never targeting the current session). The status shown is the last checked result; Koushi re-checks it automatically when the app or account starts and after a connection outage, and the refresh action checks again immediately. |
 | Account Settings → Notifications (通知) | Three tabs, **OS notifications** first. **OS notifications** (OS通知): desktop notifications, **Show message content in notifications**, sound and badges. **Sent from this device** (この端末から送信): destinations Koushi sends to from this computer (email or WeChat). **Homeserver notifications** (ホームサーバー通知): account-wide notification rules and **Email notifications**, which apply to every device. See [OS notifications](#os-notifications), [Notifications from this device](#notifications-from-this-device), and [Email notifications](#email-notifications). |
 | Account Settings → Security & Privacy (セキュリティとプライバシー) | URL previews in unencrypted/encrypted rooms; sending read receipts and typing notifications. |
 | Account Settings → Encryption (暗号化) | Identity/session verification and trust; secure backup setup, passphrase changes, and replacing the recovery key; recovery; encrypted room-key import/export; local-encryption diagnostics and local-data reset. Actions appear according to the current encryption state. For the order to try when moving in from Element or Element X, see [Migrate from another app](security-and-recovery.md#migrate-from-another-app). |
@@ -156,6 +156,17 @@ This also works for password or SSO sign-ins on servers that advertise modern
 authentication metadata. Servers using the older client well-known account URL
 remain supported. If neither is available, use the server's own account portal;
 Koushi does not guess an address.
+
+When a server provides that page (including OAuth/MAS servers), signing out
+other sessions stays on **Manage account & devices**. On a native Matrix
+account whose server offers no account-management page, **Account Settings →
+Sessions** instead shows **Sign out** on each other session and **Sign out all
+unverified sessions** under **Other sessions**; Koushi asks for your account
+password to answer the server's confirmation (UIA) challenge, never offers to
+sign out the session you are currently using, and re-checks the session list
+afterward. If neither **Manage account & devices** nor those buttons appear — or
+if the server requires a confirmation step other than a password — sign other
+sessions out from another Matrix client.
 
 ## Deactivate your account
 
@@ -586,6 +597,16 @@ those, and Koushi does not probe a server to guess them. Choose **TLS from the
 first byte (usually port 465)** or **STARTTLS after connecting (usually port
 587)** exactly as the relay documents, and use a **From address** the relay is
 allowed to send as.
+
+## GIF picker
+
+Open **App Settings → Preferences → GIF picker** to turn on the opt-in GIF picker. It is **off by default**: while off, no GIF button appears in the composer, Koushi makes no requests to any GIF provider, and remote GIF URLs in messages stay plain links.
+
+To browse and search GIFs, supply your own **Giphy API key** and choose **Save key**. Koushi does not ship an API key and never writes your key into settings files, logs, or diagnostic exports; it stores the key only in your operating system's credential store and offers **Remove key** to delete it. You can also choose a **Content rating** (`G`, `PG`, `PG-13`, or `R`) for search and trending results. When more results are available, **Load more** appends the next page to the results already shown.
+
+Choosing a GIF in the composer shows a live preview before you send. Sending posts the provider's HTTPS link as a normal text message — Koushi does not upload provider GIFs to your homeserver, so other Matrix clients show a standard clickable link. When the GIF picker is enabled, Koushi fetches and renders remote GIFs inline only when the URL host belongs to the configured provider's media domain (never arbitrary third-party URLs).
+
+Animated `.gif` files uploaded as regular attachments (via the attach button, paste, or drag-and-drop) keep their animation and play inline in the timeline and media viewer regardless of whether the GIF picker is enabled. When your operating system's **Reduce motion** preference (`prefers-reduced-motion`) is turned on, animated GIFs display their first frame only; offscreen or very large inline GIFs also pause to bound memory and scroll cost.
 
 ## Ask for help
 

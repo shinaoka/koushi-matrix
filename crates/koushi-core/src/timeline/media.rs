@@ -32,6 +32,7 @@ use super::actor::{TimelineActor, TimelineActorMessage};
 use super::item_projection::{
     cache_sdk_item_media_source, media_request_for_download, sanitize_matrix_id_for_path,
 };
+use super::media_cache_budget;
 // END GENERATED SIBLING IMPORTS
 
 const MEDIA_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
@@ -69,12 +70,72 @@ impl std::fmt::Debug for PrivateMediaEntry {
     }
 }
 
+/// Consumer pins this actor holds on managed cache entries, by event id
+/// (#2509). One pin per handed-out path: a thumbnail and the file of one event
+/// are separate entries.
+#[derive(Default)]
+pub(super) struct MediaCachePins {
+    by_event: HashMap<String, Vec<media_cache_budget::MediaCachePin>>,
+}
+
+impl MediaCachePins {
+    /// Hold `pin` for `event_id`, replacing an older hold on the same path.
+    pub(super) fn hold(&mut self, event_id: &str, pin: media_cache_budget::MediaCachePin) {
+        let pins = self.by_event.entry(event_id.to_owned()).or_default();
+        pins.retain(|held| held.path() != pin.path());
+        pins.push(pin);
+    }
+
+    /// Release every hold of an event whose media metadata is gone.
+    pub(super) fn retain_events(&mut self, media_sources: &HashMap<String, PrivateMediaEntry>) {
+        self.by_event
+            .retain(|event_id, _| media_sources.contains_key(event_id));
+    }
+
+    /// Release every reply-quote hold whose quoted event no resident row
+    /// quotes anymore (#2509 review round 2): a quote preview is consumed by
+    /// the rows that reply to it, so its pin lives exactly as long as one of
+    /// them is in the window, and quote churn cannot grow the protected set.
+    pub(super) fn retain_quoted_by(&mut self, resident_items: &[TimelineItem]) {
+        let quoted = quoted_event_ids(resident_items);
+        self.by_event
+            .retain(|event_id, _| quoted.contains(event_id.as_str()));
+    }
+
+    pub(super) fn release_event(&mut self, event_id: &str) {
+        self.by_event.remove(event_id);
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_holding(&self, event_id: &str) -> bool {
+        self.by_event.contains_key(event_id)
+    }
+}
+
+/// The events the resident rows quote, by either the reply relation or the
+/// projected quote.
+fn quoted_event_ids(resident_items: &[TimelineItem]) -> HashSet<&str> {
+    resident_items
+        .iter()
+        .flat_map(|item| {
+            item.in_reply_to_event_id.as_deref().into_iter().chain(
+                item.reply_quote
+                    .as_ref()
+                    .map(|quote| quote.event_id.as_str()),
+            )
+        })
+        .collect()
+}
+
 pub(super) struct MediaDownloadReady {
     download_state: TimelineMediaDownloadState,
     /// Opaque cache handle for Core state/events; the local path stays private.
     source_ref: String,
     /// Managed cache file, kept actor-private for save/open callers.
     path: PathBuf,
+    /// Hold on `path` taken before the cache check: no budget pass evicts the
+    /// file while the consumer of this handoff keeps the pin (#2509).
+    pin: media_cache_budget::MediaCachePin,
     byte_count: u64,
     mimetype: Option<String>,
     width: Option<u64>,
@@ -82,7 +143,9 @@ pub(super) struct MediaDownloadReady {
 }
 
 pub(super) enum MediaDownloadOutcome {
-    Ready(MediaDownloadReady),
+    /// Boxed: the handoff (paths, metadata and its `MediaCachePin`) is far
+    /// larger than a failure kind, and outcomes travel through actor messages.
+    Ready(Box<MediaDownloadReady>),
     Failed(TimelineFailureKind),
 }
 
@@ -121,6 +184,9 @@ fn media_download_failure_token(kind: TimelineFailureKind) -> &'static str {
         TimelineFailureKind::InvalidDirection => "invalid_direction",
         TimelineFailureKind::InvalidReactionTarget => "invalid_reaction_target",
         TimelineFailureKind::InvalidReactionState => "invalid_reaction_state",
+        TimelineFailureKind::InvalidPollInput => "invalid_poll_input",
+        TimelineFailureKind::InvalidPollTarget => "invalid_poll_target",
+        TimelineFailureKind::PollAlreadyEnded => "poll_already_ended",
         TimelineFailureKind::InvalidSendTarget => "invalid_send_target",
         TimelineFailureKind::InvalidSendState => "invalid_send_state",
         TimelineFailureKind::SecureBackupRequired => "secure_backup_required",
@@ -411,6 +477,9 @@ async fn reply_quote_thumbnail_from_cached_file(
         &event_hash,
         &MediaDownloadSelection::File,
     )?;
+    // Pin before the existence check, so a pass either sees the hold or has
+    // already removed the file (then this is a miss).
+    let pin = media_cache_budget::MediaCachePin::acquire(&path);
     let metadata = tokio::fs::metadata(&path).await.ok()?;
     if !metadata.is_file() || metadata.len() == 0 {
         return None;
@@ -437,6 +506,7 @@ async fn reply_quote_thumbnail_from_cached_file(
         },
         source_ref,
         path,
+        pin,
         byte_count,
         mimetype,
         width: entry.width,
@@ -578,6 +648,13 @@ impl TimelineActor {
             return MediaDownloadOutcome::Failed(TimelineFailureKind::Sdk);
         };
         let dir = data_dir.join("media-downloads").join(&room_hash);
+        // #2509: the consumer's hold on the entry is taken before the cache
+        // check and travels with the handoff. A budget pass run by another
+        // download either sees this pin or has already removed the file, in
+        // which case the check below misses and the entry is re-downloaded; a
+        // handed-out entry — even one older than the residency window — is
+        // never evicted before its consumer is done.
+        let pin = media_cache_budget::MediaCachePin::acquire(&path);
         // A hit means this selection was requested before, so a thumbnail no
         // longer answers a `File` request (#1770). The `File` name is unchanged,
         // so existing caches keep hitting — including one a pre-fix thumbnail
@@ -593,8 +670,19 @@ impl TimelineActor {
                 Some(mimetype) => Some(mimetype),
                 None => sniff_image_mime(&path).await,
             };
+            media_cache_budget::record_cache_hit();
+            // #2509: a hit is also a budget touch. If an earlier burst left the
+            // cache above its target, the pass runs now (this entry is pinned)
+            // in a blocking job: the scan and eviction lock must not block a
+            // Tokio worker thread.
+            let touch_data_dir = data_dir.clone();
+            let touch_path = path.clone();
+            let _ = crate::executor::spawn_blocking(move || {
+                media_cache_budget::enforce_budget_on_touch(&touch_data_dir, &touch_path);
+            })
+            .await;
             trace_media_download_worker("cache_hit", &request, Some(byte_count), None, None);
-            return MediaDownloadOutcome::Ready(MediaDownloadReady {
+            return MediaDownloadOutcome::Ready(Box::new(MediaDownloadReady {
                 download_state: TimelineMediaDownloadState::Ready {
                     source_ref: source_ref.clone(),
                     width,
@@ -603,17 +691,25 @@ impl TimelineActor {
                 },
                 source_ref,
                 path,
+                pin,
                 byte_count,
                 mimetype,
                 width,
                 height,
-            });
+            }));
         }
 
+        media_cache_budget::record_cache_miss();
         trace_media_download_worker("sdk_fetch_started", &request, None, None, None);
+        // #2505: `download_media_for` already caches downloaded bytes on disk
+        // under `media-downloads/` (checked above). Passing `use_cache = true`
+        // caused the SDK to clone, msgpack-encode (`rmp_serde` realloc doubling),
+        // encrypt, and write a duplicate copy into the SQLite media store (~4x
+        // peak MALLOC_LARGE/MALLOC_REALLOC amplification for large attachments).
+        // Local URIs still resolve from the SDK store inside `get_media_content`.
         let bytes = match executor::timeout(
             MEDIA_DOWNLOAD_TIMEOUT,
-            session.client().media().get_media_content(&request, true),
+            session.client().media().get_media_content(&request, false),
         )
         .await
         {
@@ -654,7 +750,24 @@ impl TimelineActor {
             );
             return MediaDownloadOutcome::Failed(TimelineFailureKind::Sdk);
         }
-        if let Err(error) = tokio::fs::write(&path, &bytes).await {
+        let (declared_mimetype, width, height) =
+            media_download_selection_metadata(&entry, selection);
+        // Sniffed before the write: the buffer moves into the staging job
+        // instead of being copied, so it is not read afterwards (#2509).
+        let mimetype = match declared_mimetype {
+            Some(mimetype) => Some(mimetype),
+            None => koushi_media::image_kind(&bytes).map(|kind| kind.mime_type.to_owned()),
+        };
+        // #2509: the managed cache is a re-downloadable copy, so it is bounded
+        // by bytes here, at the layer that writes it. Publication and the
+        // budget pass run in one blocking job (a cancelled download cannot
+        // publish past the pass). The entry just written is never evicted by
+        // its own download; every other handed-out entry is protected by its
+        // consumer's `MediaCachePin` or lease, and the residency window covers
+        // refs whose holder core cannot see.
+        if let Err(error) =
+            media_cache_budget::write_cache_entry_and_enforce_budget(&data_dir, &path, bytes).await
+        {
             trace_media_download_file_write_failed(
                 &request,
                 byte_count,
@@ -667,14 +780,8 @@ impl TimelineActor {
             return MediaDownloadOutcome::Failed(TimelineFailureKind::Sdk);
         }
 
-        let (declared_mimetype, width, height) =
-            media_download_selection_metadata(&entry, selection);
-        let mimetype = match declared_mimetype {
-            Some(mimetype) => Some(mimetype),
-            None => koushi_media::image_kind(&bytes).map(|kind| kind.mime_type.to_owned()),
-        };
         trace_media_download_worker("completed", &request, Some(byte_count), None, None);
-        MediaDownloadOutcome::Ready(MediaDownloadReady {
+        MediaDownloadOutcome::Ready(Box::new(MediaDownloadReady {
             download_state: TimelineMediaDownloadState::Ready {
                 source_ref: source_ref.clone(),
                 width,
@@ -683,11 +790,12 @@ impl TimelineActor {
             },
             source_ref,
             path,
+            pin,
             byte_count,
             mimetype,
             width,
             height,
-        })
+        }))
     }
     /// #1769: the private source for a quoted original. A resident original
     /// uses `media_sources`; an off-window one uses the hydration ledger.
@@ -840,7 +948,7 @@ impl TimelineActor {
         }
         match outcome {
             MediaDownloadOutcome::Ready(ready) => {
-                self.emit_reply_quote_thumbnail_ready(request_id, &quoted_event_id, ready)
+                self.emit_reply_quote_thumbnail_ready(request_id, &quoted_event_id, *ready)
                     .await;
             }
             MediaDownloadOutcome::Failed(kind) => {
@@ -860,11 +968,12 @@ impl TimelineActor {
     }
 
     async fn emit_reply_quote_thumbnail_ready(
-        &self,
+        &mut self,
         request_id: RequestId,
         quoted_event_id: &str,
         ready: MediaDownloadReady,
     ) {
+        self.reply_quote_media_pins.hold(quoted_event_id, ready.pin);
         self.emit(CoreEvent::Timeline(TimelineEvent::MediaDownloadCompleted {
             request_id,
             key: self.key.clone(),
@@ -931,6 +1040,7 @@ impl TimelineActor {
                     width: ready.width,
                     height: ready.height,
                 }));
+                self.media_cache_pins.hold(&event_id, ready.pin);
                 self.emit_action_reliable(AppAction::MediaDownloadUpdated {
                     room_id: self.key.room_id().to_owned(),
                     event_id: event_id.clone(),
@@ -946,6 +1056,9 @@ impl TimelineActor {
         // reconciliation keeps in-flight entries, so completion releases the
         // metadata once nothing needs it anymore.
         release_removed_media_source(&mut self.media_sources, &self.navigation_items, &event_id);
+        if !self.media_sources.contains_key(&event_id) {
+            self.media_cache_pins.release_event(&event_id);
+        }
     }
     async fn emit_media_download_current_state(&self, request_id: RequestId, event_id: &str) {
         let total = self
@@ -1224,7 +1337,8 @@ fn managed_media_download_entry(
 }
 
 /// Download one media event into the account's managed cache, without a
-/// resident timeline (#1524). Returns the cache path of the written file.
+/// resident timeline (#1524). Returns the cache path of the written file and
+/// the caller's [`MediaCachePin`](media_cache_budget::MediaCachePin) on it.
 pub(super) async fn download_media_to_cache(
     session: Arc<MatrixClientSession>,
     data_dir: std::path::PathBuf,
@@ -1232,7 +1346,15 @@ pub(super) async fn download_media_to_cache(
     event_id: String,
     entry: PrivateMediaEntry,
     selection: &MediaDownloadSelection,
-) -> Result<(std::path::PathBuf, u64, Option<String>), TimelineFailureKind> {
+) -> Result<
+    (
+        std::path::PathBuf,
+        u64,
+        Option<String>,
+        media_cache_budget::MediaCachePin,
+    ),
+    TimelineFailureKind,
+> {
     let Some(request) = super::item_projection::media_request_for_download(&entry, selection)
     else {
         return Err(TimelineFailureKind::Sdk);
@@ -1248,7 +1370,9 @@ pub(super) async fn download_media_to_cache(
     )
     .await;
     match outcome {
-        MediaDownloadOutcome::Ready(ready) => Ok((ready.path, ready.byte_count, ready.mimetype)),
+        MediaDownloadOutcome::Ready(ready) => {
+            Ok((ready.path, ready.byte_count, ready.mimetype, ready.pin))
+        }
         MediaDownloadOutcome::Failed(kind) => Err(kind),
     }
 }
@@ -1350,6 +1474,7 @@ fn media_gallery_kind_from_timeline_kind(kind: TimelineMediaKind) -> GalleryTime
         TimelineMediaKind::File => GalleryTimelineMediaKind::File,
         TimelineMediaKind::Audio => GalleryTimelineMediaKind::Audio,
         TimelineMediaKind::Video => GalleryTimelineMediaKind::Video,
+        TimelineMediaKind::Sticker => GalleryTimelineMediaKind::Sticker,
     }
 }
 

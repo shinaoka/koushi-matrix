@@ -25,6 +25,9 @@ mod contact_security;
 mod contact_security_tests;
 mod direct_action_ledger;
 mod history_export;
+mod image_packs;
+#[cfg(test)]
+mod image_packs_tests;
 mod local_data_cleanup;
 mod own_sessions;
 mod profile;
@@ -33,6 +36,9 @@ mod profile_tests;
 mod recovery_backup;
 mod routing;
 mod runtime_children;
+mod saved_messages;
+#[cfg(test)]
+mod saved_messages_tests;
 mod scheduled_send;
 mod session_check;
 mod session_lifecycle;

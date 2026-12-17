@@ -44,6 +44,9 @@ pub(crate) fn handle_settings_loaded(
     if super::native_attention::apply_badge_setting(state) {
         effects.push(AppEffect::EmitUiEvent(UiEvent::NativeAttentionChanged));
     }
+    if super::gif_picker::reset_picker_runtime_when_disabled(state) {
+        effects.push(AppEffect::EmitUiEvent(UiEvent::GifPickerChanged));
+    }
     if let crate::state::ThreadsListState::Open { items, .. } = &mut state.threads_list {
         sort_threads_list_items(items, state.settings.values.thread_list_order);
         effects.push(AppEffect::EmitUiEvent(UiEvent::ThreadsListChanged));
@@ -69,6 +72,9 @@ pub(crate) fn handle_account_settings_loaded(
     ];
     if super::native_attention::apply_badge_setting(state) {
         effects.push(AppEffect::EmitUiEvent(UiEvent::NativeAttentionChanged));
+    }
+    if super::gif_picker::reset_picker_runtime_when_disabled(state) {
+        effects.push(AppEffect::EmitUiEvent(UiEvent::GifPickerChanged));
     }
     let crawler = state.settings.values.search_crawler.clone();
     let content_changed = previous_crawler.include_media_captions != crawler.include_media_captions
@@ -116,6 +122,9 @@ pub(crate) fn handle_app_settings_synchronized(
     ];
     if super::native_attention::apply_badge_setting(state) {
         effects.push(AppEffect::EmitUiEvent(UiEvent::NativeAttentionChanged));
+    }
+    if super::gif_picker::reset_picker_runtime_when_disabled(state) {
+        effects.push(AppEffect::EmitUiEvent(UiEvent::GifPickerChanged));
     }
     if state.settings.values.thread_list_order != previous_thread_order
         && let crate::state::ThreadsListState::Open { items, .. } = &mut state.threads_list
@@ -199,6 +208,9 @@ pub(crate) fn handle_settings_update_requested(
     ];
     if super::native_attention::apply_badge_setting(state) {
         effects.push(AppEffect::EmitUiEvent(UiEvent::NativeAttentionChanged));
+    }
+    if super::gif_picker::reset_picker_runtime_when_disabled(state) {
+        effects.push(AppEffect::EmitUiEvent(UiEvent::GifPickerChanged));
     }
 
     if state.settings.values.room_list_sort != prev_room_list_sort

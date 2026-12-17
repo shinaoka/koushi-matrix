@@ -23,6 +23,40 @@ use super::events;
 use super::grants::Need;
 use super::spaces;
 
+/// Context for one `tools/call` invocation, pairing connection-shared state
+/// with the caller's optional approval-wait deadline.
+#[derive(Clone, Copy)]
+struct CallContext<'a> {
+    shared: &'a Shared,
+    approval_deadline: Option<tokio::time::Instant>,
+}
+
+impl CallContext<'_> {
+    async fn authorize_permission(
+        &self,
+        client: &ClientIdentity,
+        account_id: &str,
+        need: Need,
+        context: ConsentContext,
+    ) -> Result<(), WireError> {
+        match self.approval_deadline {
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                self.shared
+                    .broker
+                    .authorize_within(client, account_id, need, context, remaining)
+                    .await
+            }
+            None => {
+                self.shared
+                    .broker
+                    .authorize(client, account_id, need, context)
+                    .await
+            }
+        }
+    }
+}
+
 /// One `tools/call` request.
 pub(crate) async fn dispatch_tool_call(
     shared: &Shared,
@@ -39,27 +73,38 @@ pub(crate) async fn dispatch_tool_call(
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
+    let approval_deadline = params
+        .get("approval_wait_ms")
+        .and_then(Value::as_u64)
+        .map(|ms| {
+            let wait = std::time::Duration::from_millis(ms).min(crate::consent::APPROVAL_WAIT);
+            tokio::time::Instant::now() + wait
+        });
+    let call = CallContext {
+        shared,
+        approval_deadline,
+    };
 
     let result = match name {
         "list_accounts" => list_accounts(shared, client),
-        "list_rooms" => list_rooms(shared, client, &arguments).await,
-        "list_spaces" => list_spaces(shared, client, &arguments).await,
-        "list_space_rooms" => list_space_rooms(shared, client, &arguments).await,
-        "search_messages" => search_messages(shared, client, &arguments).await,
-        "send_message" => send_message(shared, client, &arguments).await,
-        "wait_for_events" => wait_for_events(shared, client, &arguments).await,
-        "wait_for_mentions" => wait_for_mentions(shared, client, &arguments).await,
-        "read_recent_activity" => read_recent_activity(shared, client, &arguments).await,
-        "get_attachment" => get_attachment(shared, client, &arguments).await,
-        "read_room_messages" => read_room_messages(shared, client, &arguments).await,
-        "get_message" => get_message(shared, client, &arguments).await,
-        "react_to_message" => react_to_message(shared, client, &arguments).await,
-        "unreact_to_message" => unreact_to_message(shared, client, &arguments).await,
-        "edit_message" => edit_message(shared, client, &arguments).await,
-        "delete_message" => delete_message(shared, client, &arguments).await,
-        "send_thread_reply" => send_thread_reply(shared, client, &arguments).await,
-        "draft_message" => draft_message(shared, client, &arguments).await,
-        "get_draft" => get_draft(shared, client, &arguments).await,
+        "list_rooms" => list_rooms(&call, client, &arguments).await,
+        "list_spaces" => list_spaces(&call, client, &arguments).await,
+        "list_space_rooms" => list_space_rooms(&call, client, &arguments).await,
+        "search_messages" => search_messages(&call, client, &arguments).await,
+        "send_message" => send_message(&call, client, &arguments).await,
+        "wait_for_events" => wait_for_events(&call, client, &arguments).await,
+        "wait_for_mentions" => wait_for_mentions(&call, client, &arguments).await,
+        "read_recent_activity" => read_recent_activity(&call, client, &arguments).await,
+        "get_attachment" => get_attachment(&call, client, &arguments).await,
+        "read_room_messages" => read_room_messages(&call, client, &arguments).await,
+        "get_message" => get_message(&call, client, &arguments).await,
+        "react_to_message" => react_to_message(&call, client, &arguments).await,
+        "unreact_to_message" => unreact_to_message(&call, client, &arguments).await,
+        "edit_message" => edit_message(&call, client, &arguments).await,
+        "delete_message" => delete_message(&call, client, &arguments).await,
+        "send_thread_reply" => send_thread_reply(&call, client, &arguments).await,
+        "draft_message" => draft_message(&call, client, &arguments).await,
+        "get_draft" => get_draft(&call, client, &arguments).await,
         other => Err(WireError::new(
             ErrorCode::Unsupported,
             format!("unknown tool: {other}"),
@@ -124,11 +169,18 @@ fn list_accounts(shared: &Shared, client: &ClientIdentity) -> Result<Value, Wire
             let homeserver = session
                 .map(|info| info.homeserver.clone())
                 .or_else(|| account.homeserver.clone());
+            let device_id = session.map(|info| info.device_id.clone());
+            let device_display_name = snapshot
+                .current_session_status
+                .device_display_name()
+                .map(str::to_owned);
             listed.push(json!({
                 "account_id": account.id,
                 "user_id": user_id,
                 "homeserver": homeserver,
                 "display_name": session.map(display_name_from_user_id),
+                "device_id": device_id,
+                "device_display_name": device_display_name,
                 "status": status,
                 "consent": "granted",
                 "permissions": permissions,
@@ -148,16 +200,14 @@ fn list_accounts(shared: &Shared, client: &ClientIdentity) -> Result<Value, Wire
 /// Resolves the account, then checks or asks for `need`. An unknown account
 /// fails before any approval is shown.
 async fn authorize(
-    shared: &Shared,
+    call: &CallContext<'_>,
     client: &ClientIdentity,
     account_id: &str,
     need: Need,
     context: ConsentContext,
 ) -> Result<koushi_core::CoreConnection, WireError> {
-    let connection = account_connection(&shared.accounts, account_id)?;
-    shared
-        .broker
-        .authorize(client, account_id, need, context)
+    let connection = account_connection(&call.shared.accounts, account_id)?;
+    call.authorize_permission(client, account_id, need, context)
         .await?;
     // The account can be signed out or locked while the approval waited.
     ready_account_key(&connection.snapshot().session)?;
@@ -184,13 +234,13 @@ fn display_name_from_user_id(info: &SessionInfo) -> String {
 }
 
 async fn list_rooms(
-    shared: &Shared,
+    call: &CallContext<'_>,
     client: &ClientIdentity,
     arguments: &Value,
 ) -> Result<Value, WireError> {
     let account_id = required_account_id(arguments)?;
     let connection = authorize(
-        shared,
+        call,
         client,
         &account_id,
         Need::Read,
@@ -272,13 +322,13 @@ async fn list_rooms(
 }
 
 async fn list_spaces(
-    shared: &Shared,
+    call: &CallContext<'_>,
     client: &ClientIdentity,
     arguments: &Value,
 ) -> Result<Value, WireError> {
     let account_id = required_account_id(arguments)?;
     let connection = authorize(
-        shared,
+        call,
         client,
         &account_id,
         Need::Read,
@@ -291,13 +341,13 @@ async fn list_spaces(
 }
 
 async fn list_space_rooms(
-    shared: &Shared,
+    call: &CallContext<'_>,
     client: &ClientIdentity,
     arguments: &Value,
 ) -> Result<Value, WireError> {
     let account_id = required_account_id(arguments)?;
     let connection = authorize(
-        shared,
+        call,
         client,
         &account_id,
         Need::Read,
@@ -337,6 +387,24 @@ async fn list_space_rooms(
     })
 }
 
+fn search_room_ids(arguments: &Value) -> Result<Vec<String>, WireError> {
+    match arguments.get("room_ids") {
+        None => Ok(Vec::new()),
+        Some(Value::Array(rooms)) => rooms
+            .iter()
+            .map(|room| {
+                room.as_str().map(str::to_owned).ok_or_else(|| {
+                    WireError::new(ErrorCode::Unsupported, "room_ids must contain only strings")
+                })
+            })
+            .collect(),
+        Some(_) => Err(WireError::new(
+            ErrorCode::Unsupported,
+            "room_ids must be an array of strings",
+        )),
+    }
+}
+
 fn direct_search_failure(failure: koushi_core::search::DirectSearchFailure) -> WireError {
     use koushi_core::search::DirectSearchFailure as Failure;
     let (code, message) = match failure {
@@ -355,13 +423,13 @@ fn direct_search_failure(failure: koushi_core::search::DirectSearchFailure) -> W
 }
 
 async fn search_messages(
-    shared: &Shared,
+    call: &CallContext<'_>,
     client: &ClientIdentity,
     arguments: &Value,
 ) -> Result<Value, WireError> {
     let account_id = required_account_id(arguments)?;
     let connection = authorize(
-        shared,
+        call,
         client,
         &account_id,
         Need::Read,
@@ -387,17 +455,7 @@ async fn search_messages(
             .and_then(Value::as_u64)
             .unwrap_or(20)
             .clamp(1, 100) as usize;
-        let room_ids: Vec<String> = arguments
-            .get("room_ids")
-            .and_then(Value::as_array)
-            .map(|rooms| {
-                rooms
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let room_ids = search_room_ids(arguments)?;
 
         let room_names: std::collections::HashMap<String, String> = connection
             .snapshot()
@@ -444,13 +502,13 @@ async fn search_messages(
 /// Koushi reads it from the account session, so a room nobody opened still
 /// answers and the GUI's open room, scroll position, and pagination stay put.
 async fn read_room_messages(
-    shared: &Shared,
+    call: &CallContext<'_>,
     client: &ClientIdentity,
     arguments: &Value,
 ) -> Result<Value, WireError> {
     let account_id = required_account_id(arguments)?;
     let connection = authorize(
-        shared,
+        call,
         client,
         &account_id,
         Need::Read,
@@ -653,7 +711,7 @@ fn client_request_id(arguments: &Value) -> Result<&str, WireError> {
 
 /// Reads one message-like event by id for an out-of-band caller (#1628).
 async fn get_message(
-    shared: &Shared,
+    call: &CallContext<'_>,
     client: &ClientIdentity,
     arguments: &Value,
 ) -> Result<Value, WireError> {
@@ -661,7 +719,7 @@ async fn get_message(
     let room_id = required_argument(arguments, "room_id")?.to_owned();
     let event_id = required_argument(arguments, "event_id")?.to_owned();
     let connection = authorize(
-        shared,
+        call,
         client,
         &account_id,
         Need::Read,
@@ -727,19 +785,19 @@ async fn get_message(
 /// message kind, redacted, thread root) belongs to Core, which reads the target
 /// inside the operation immediately before it submits.
 async fn authorize_message_action(
-    shared: &Shared,
+    call: &CallContext<'_>,
     client: &ClientIdentity,
     account_id: &str,
     room_id: &str,
 ) -> Result<koushi_core::CoreConnection, WireError> {
     authorize(
-        shared,
+        call,
         client,
         account_id,
         Need::MessageActions,
         ConsentContext {
             room_label: joined_room_label(
-                &account_connection(&shared.accounts, account_id)?,
+                &account_connection(&call.shared.accounts, account_id)?,
                 room_id,
             ),
             message_preview: None,
@@ -750,7 +808,7 @@ async fn authorize_message_action(
 
 /// Adds this account's reaction with set semantics (#1628).
 async fn react_to_message(
-    shared: &Shared,
+    call: &CallContext<'_>,
     client: &ClientIdentity,
     arguments: &Value,
 ) -> Result<Value, WireError> {
@@ -758,7 +816,7 @@ async fn react_to_message(
     let room_id = required_argument(arguments, "room_id")?.to_owned();
     let event_id = required_argument(arguments, "event_id")?.to_owned();
     let key = reaction_key(arguments)?.to_owned();
-    let connection = authorize_message_action(shared, client, &account_id, &room_id).await?;
+    let connection = authorize_message_action(call, client, &account_id, &room_id).await?;
     match connection
         .direct_message_action(koushi_core::DirectMessageRequest::React {
             room_id,
@@ -781,7 +839,7 @@ async fn react_to_message(
 
 /// Removes every own reaction with `key` (#1628).
 async fn unreact_to_message(
-    shared: &Shared,
+    call: &CallContext<'_>,
     client: &ClientIdentity,
     arguments: &Value,
 ) -> Result<Value, WireError> {
@@ -789,7 +847,7 @@ async fn unreact_to_message(
     let room_id = required_argument(arguments, "room_id")?.to_owned();
     let event_id = required_argument(arguments, "event_id")?.to_owned();
     let key = reaction_key(arguments)?.to_owned();
-    let connection = authorize_message_action(shared, client, &account_id, &room_id).await?;
+    let connection = authorize_message_action(call, client, &account_id, &room_id).await?;
     match connection
         .direct_message_action(koushi_core::DirectMessageRequest::Unreact {
             room_id,
@@ -809,7 +867,7 @@ async fn unreact_to_message(
 
 /// Replaces this account's own message text (#1628).
 async fn edit_message(
-    shared: &Shared,
+    call: &CallContext<'_>,
     client: &ClientIdentity,
     arguments: &Value,
 ) -> Result<Value, WireError> {
@@ -820,7 +878,7 @@ async fn edit_message(
     let request_id = client_request_id(arguments)?.to_owned();
     // Core's retry ledger answers a repeated key; every call is authorized
     // first, so a repeat never answers after the grant or the session went away.
-    let connection = authorize_message_action(shared, client, &account_id, &room_id).await?;
+    let connection = authorize_message_action(call, client, &account_id, &room_id).await?;
     let formatting = connection
         .snapshot()
         .settings
@@ -857,14 +915,14 @@ async fn edit_message(
 
 /// Redacts this account's own message (#1628).
 async fn delete_message(
-    shared: &Shared,
+    call: &CallContext<'_>,
     client: &ClientIdentity,
     arguments: &Value,
 ) -> Result<Value, WireError> {
     let account_id = required_account_id(arguments)?;
     let room_id = required_argument(arguments, "room_id")?.to_owned();
     let event_id = required_argument(arguments, "event_id")?.to_owned();
-    let connection = authorize_message_action(shared, client, &account_id, &room_id).await?;
+    let connection = authorize_message_action(call, client, &account_id, &room_id).await?;
     match connection
         .direct_message_action(koushi_core::DirectMessageRequest::Delete { room_id, event_id })
         .await
@@ -890,7 +948,7 @@ async fn delete_message(
 /// root. `reply_to_event_id` must be in that same thread, and Core refuses the
 /// call before anything is sent when it is not.
 async fn send_thread_reply(
-    shared: &Shared,
+    call: &CallContext<'_>,
     client: &ClientIdentity,
     arguments: &Value,
 ) -> Result<Value, WireError> {
@@ -907,20 +965,18 @@ async fn send_thread_reply(
     // Core's retry ledger answers a repeated key at the submission below; every
     // call is authorized first, so a repeat never answers after the grant or
     // the session went away.
-    let connection = account_connection(&shared.accounts, &account_id)?;
+    let connection = account_connection(&call.shared.accounts, &account_id)?;
     let room_label = joined_room_label(&connection, &room_id);
-    shared
-        .broker
-        .authorize(
-            client,
-            &account_id,
-            Need::Send,
-            ConsentContext {
-                room_label,
-                message_preview: (!body.trim().is_empty()).then(|| body.clone()),
-            },
-        )
-        .await?;
+    call.authorize_permission(
+        client,
+        &account_id,
+        Need::Send,
+        ConsentContext {
+            room_label,
+            message_preview: (!body.trim().is_empty()).then(|| body.clone()),
+        },
+    )
+    .await?;
     ready_account_key(&connection.snapshot().session)?;
     // #2165: admission is local state, so it is checked before the thread
     // root is looked up on the server. Offline, that lookup fails first and
@@ -960,9 +1016,7 @@ async fn send_thread_reply(
         }
         // The grant is re-read immediately before the send, so a revocation
         // during the read is honored.
-        shared
-            .broker
-            .authorize(client, &account_id, Need::Send, ConsentContext::default())
+        call.authorize_permission(client, &account_id, Need::Send, ConsentContext::default())
             .await?;
         let snapshot = connection.snapshot();
         ready_account_key(&snapshot.session)?;
@@ -1025,7 +1079,7 @@ async fn send_thread_reply(
 /// draft an assistant staged there (`get_draft` status `assistant`). Every
 /// other case stays a `conflict` that changes nothing.
 async fn draft_message(
-    shared: &Shared,
+    call: &CallContext<'_>,
     client: &ClientIdentity,
     arguments: &Value,
 ) -> Result<Value, WireError> {
@@ -1073,19 +1127,17 @@ async fn draft_message(
 
     // As for a send, the approval previews the text, and the room only when
     // this account has joined it; whether it exists is decided after consent.
-    let connection = account_connection(&shared.accounts, &account_id)?;
-    shared
-        .broker
-        .authorize(
-            client,
-            &account_id,
-            Need::Draft,
-            ConsentContext {
-                room_label: joined_room_label(&connection, &room_id),
-                message_preview: Some(body.clone()),
-            },
-        )
-        .await?;
+    let connection = account_connection(&call.shared.accounts, &account_id)?;
+    call.authorize_permission(
+        client,
+        &account_id,
+        Need::Draft,
+        ConsentContext {
+            room_label: joined_room_label(&connection, &room_id),
+            message_preview: Some(body.clone()),
+        },
+    )
+    .await?;
     ready_account_key(&connection.snapshot().session)?;
     // #2164: while sending is not admitted the message box is read-only, so a
     // staged draft could be neither edited, sent nor cleared. Admission is
@@ -1135,9 +1187,7 @@ async fn draft_message(
                 ));
             }
             // A revocation during the read is honored before the write.
-            shared
-                .broker
-                .authorize(client, &account_id, Need::Draft, ConsentContext::default())
+            call.authorize_permission(client, &account_id, Need::Draft, ConsentContext::default())
                 .await?;
             koushi_state::ComposerTarget::Thread {
                 room_id: room_id.clone(),
@@ -1175,9 +1225,7 @@ async fn draft_message(
             }
         }
         // A revocation during the read is honored before the write.
-        shared
-            .broker
-            .authorize(client, &account_id, Need::Draft, ConsentContext::default())
+        call.authorize_permission(client, &account_id, Need::Draft, ConsentContext::default())
             .await?;
     }
 
@@ -1207,7 +1255,7 @@ async fn draft_message(
 /// `ComposerDraftStore` projection the GUI shows, writes nothing, and reports
 /// no identity: only the status and the text.
 async fn get_draft(
-    shared: &Shared,
+    call: &CallContext<'_>,
     client: &ClientIdentity,
     arguments: &Value,
 ) -> Result<Value, WireError> {
@@ -1218,22 +1266,20 @@ async fn get_draft(
         .and_then(Value::as_str)
         .filter(|id| !id.trim().is_empty())
         .map(str::to_owned);
-    let connection = account_connection(&shared.accounts, &account_id)?;
+    let connection = account_connection(&call.shared.accounts, &account_id)?;
     // Composer text is the user's own words, so reading it needs the grant that
     // lets an assistant write one. The approval names the room only: it never
     // shows a draft the user did not send.
-    shared
-        .broker
-        .authorize(
-            client,
-            &account_id,
-            Need::Draft,
-            ConsentContext {
-                room_label: joined_room_label(&connection, &room_id),
-                message_preview: None,
-            },
-        )
-        .await?;
+    call.authorize_permission(
+        client,
+        &account_id,
+        Need::Draft,
+        ConsentContext {
+            room_label: joined_room_label(&connection, &room_id),
+            message_preview: None,
+        },
+    )
+    .await?;
     let snapshot = connection.snapshot();
     ready_account_key(&snapshot.session)?;
     if joined_room_label(&connection, &room_id).is_none() {
@@ -1318,7 +1364,7 @@ fn room_messages_failure(failure: koushi_core::RoomMessagesFailure) -> WireError
 }
 
 async fn send_message(
-    shared: &Shared,
+    call: &CallContext<'_>,
     client: &ClientIdentity,
     arguments: &Value,
 ) -> Result<Value, WireError> {
@@ -1366,20 +1412,18 @@ async fn send_message(
     // The approval shows the message as context, and the room only when it is
     // one this account has joined. Whether the room exists is decided after
     // consent, so an unapproved client cannot probe membership.
-    let mut connection = account_connection(&shared.accounts, &account_id)?;
+    let mut connection = account_connection(&call.shared.accounts, &account_id)?;
     let room_label = joined_room_label(&connection, &room_id);
-    shared
-        .broker
-        .authorize(
-            client,
-            &account_id,
-            Need::Send,
-            ConsentContext {
-                room_label: room_label.clone(),
-                message_preview: (!body.trim().is_empty()).then(|| body.clone()),
-            },
-        )
-        .await?;
+    call.authorize_permission(
+        client,
+        &account_id,
+        Need::Send,
+        ConsentContext {
+            room_label: room_label.clone(),
+            message_preview: (!body.trim().is_empty()).then(|| body.clone()),
+        },
+    )
+    .await?;
     // Before the attachments permission can be asked: the account is checked
     // again after the approval wait, so a signed-out or locked account never
     // raises a second dialog.
@@ -1392,18 +1436,16 @@ async fn send_message(
         // Sending local files is file access: it also needs the attachments
         // permission, asked separately like every other permission.
         if !attachments.is_empty() {
-            shared
-                .broker
-                .authorize(
-                    client,
-                    &account_id,
-                    Need::Attachments,
-                    ConsentContext {
-                        room_label,
-                        message_preview: None,
-                    },
-                )
-                .await?;
+            call.authorize_permission(
+                client,
+                &account_id,
+                Need::Attachments,
+                ConsentContext {
+                    room_label,
+                    message_preview: None,
+                },
+            )
+            .await?;
         }
         let snapshot = connection.snapshot();
         // The account can be signed out or locked while the approval waited.
@@ -1661,14 +1703,14 @@ async fn wait_send_completed(
 const WAIT_CALL_BUDGET_SECS: u64 = 60;
 
 async fn read_recent_activity(
-    shared: &Shared,
+    call: &CallContext<'_>,
     client: &ClientIdentity,
     arguments: &Value,
 ) -> Result<Value, WireError> {
     let query = crate::recent_activity::Query::parse(arguments)?;
     let account_id = required_account_id(arguments)?;
     let connection = authorize(
-        shared,
+        call,
         client,
         &account_id,
         Need::Read,
@@ -1684,9 +1726,10 @@ async fn read_recent_activity(
             .read_recent_activity()
             .await
             .map_err(|_| WireError::new(ErrorCode::AccountUnavailable, "account is not ready"))?;
-        let current = account_connection(&shared.accounts, &account_id)?;
+        let current = account_connection(&call.shared.accounts, &account_id)?;
         if !connection.shares_runtime_with(&current)
-            || !shared
+            || !call
+                .shared
                 .broker
                 .store()
                 .allows(&client.name, &account_id, Need::Read)
@@ -1724,7 +1767,7 @@ async fn read_recent_activity(
             })
             .map(|room| room.room_id.clone())
             .collect();
-        shared.activity_pages.read(
+        call.shared.activity_pages.read(
             &client.name,
             &account_id,
             query,
@@ -1741,14 +1784,14 @@ async fn read_recent_activity(
 }
 
 async fn wait_for_events(
-    shared: &Shared,
+    call: &CallContext<'_>,
     client: &ClientIdentity,
     arguments: &Value,
 ) -> Result<Value, WireError> {
     let started = tokio::time::Instant::now();
     let account_id = required_account_id(arguments)?;
     authorize(
-        shared,
+        call,
         client,
         &account_id,
         Need::Read,
@@ -1763,10 +1806,19 @@ async fn wait_for_events(
         .unwrap_or(25)
         .min(remaining);
 
-    let waited = events::wait_for_events(&shared.log, &account_id, cursor, timeout_s).await?;
-    // The account can be signed out or locked while the wait ran: a quiet feed
-    // of an account that is no longer usable is not an empty result (#1580).
-    account_connection(&shared.accounts, &account_id)?;
+    let waited = events::wait_for_events(&call.shared.log, &account_id, cursor, timeout_s).await?;
+    // The account can be signed out or locked while the wait ran, and the
+    // read grant can be revoked: a quiet feed of an account that is no longer
+    // usable is not an empty result (#1580, #2486).
+    account_connection(&call.shared.accounts, &account_id)?;
+    authorize(
+        call,
+        client,
+        &account_id,
+        Need::Read,
+        ConsentContext::default(),
+    )
+    .await?;
     Ok(waited)
 }
 
@@ -1774,21 +1826,22 @@ async fn wait_for_events(
 /// its allow-list live in the core; this only authorizes, long-polls and maps a
 /// rejected cursor to `resync_required`.
 async fn wait_for_mentions(
-    shared: &Shared,
+    call: &CallContext<'_>,
     client: &ClientIdentity,
     arguments: &Value,
 ) -> Result<Value, WireError> {
     let started = tokio::time::Instant::now();
     let account_id = required_account_id(arguments)?;
     authorize(
-        shared,
+        call,
         client,
         &account_id,
         Need::Read,
         ConsentContext::default(),
     )
     .await?;
-    let feed = shared
+    let feed = call
+        .shared
         .accounts
         .mention_feed(&account_id)
         .ok_or_else(|| WireError::new(ErrorCode::AccountUnavailable, "account is not ready"))?;
@@ -1839,9 +1892,9 @@ async fn wait_for_mentions(
     })?;
     // The wait can last a minute: the account can be signed out or locked, the
     // grant revoked, or the feed fail to save while it ran.
-    account_connection(&shared.accounts, &account_id)?;
+    account_connection(&call.shared.accounts, &account_id)?;
     authorize(
-        shared,
+        call,
         client,
         &account_id,
         Need::Read,
@@ -1874,7 +1927,7 @@ async fn wait_for_mentions(
 /// returns its absolute path. Koushi chooses the destination; the caller never
 /// does.
 async fn get_attachment(
-    shared: &Shared,
+    call: &CallContext<'_>,
     client: &ClientIdentity,
     arguments: &Value,
 ) -> Result<Value, WireError> {
@@ -1896,20 +1949,18 @@ async fn get_attachment(
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let connection = account_connection(&shared.accounts, &account_id)?;
+    let connection = account_connection(&call.shared.accounts, &account_id)?;
     let room_label = joined_room_label(&connection, &room_id);
-    shared
-        .broker
-        .authorize(
-            client,
-            &account_id,
-            Need::Attachments,
-            ConsentContext {
-                room_label,
-                message_preview: None,
-            },
-        )
-        .await?;
+    call.authorize_permission(
+        client,
+        &account_id,
+        Need::Attachments,
+        ConsentContext {
+            room_label,
+            message_preview: None,
+        },
+    )
+    .await?;
     let operation = connection.begin_navigation_operation(
         koushi_diagnostics::NavigationCause::DirectAttachment,
         koushi_diagnostics::NavigationOrigin::Mcp,
@@ -1919,7 +1970,7 @@ async fn get_attachment(
             .fetch_attachment(room_id.clone(), event_id.clone(), thumbnail)
             .await
             .map_err(attachment_failure)?;
-        ensure_cache_containment(&shared.accounts, &account_id, &attachment.path)?;
+        ensure_cache_containment(&call.shared.accounts, &account_id, &attachment.path)?;
         // The account can be signed out or locked while the download ran.
         ready_account_key(&connection.snapshot().session)?;
         Ok(json!({
@@ -2071,6 +2122,31 @@ mod tests {
             main_timeline.message.contains("send_message"),
             "an event outside any thread belongs on the main timeline path: {}",
             main_timeline.message
+        );
+    }
+
+    /// #2485: a malformed `room_ids` filter must not collapse to an empty
+    /// vector, which Core interprets as `AllRooms`.
+    #[test]
+    fn malformed_search_room_filters_are_refused_instead_of_matching_every_room() {
+        for arguments in [
+            json!({"room_ids": [123]}),
+            json!({"room_ids": ["!room:example.invalid", 123]}),
+            json!({"room_ids": "!room:example.invalid"}),
+            json!({"room_ids": null}),
+        ] {
+            let error = search_room_ids(&arguments).expect_err("malformed room_ids");
+            assert_eq!(error.code, ErrorCode::Unsupported, "{arguments}");
+            assert!(!error.message.is_empty(), "{arguments}");
+        }
+        assert_eq!(
+            search_room_ids(&json!({})).expect("no filter"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            search_room_ids(&json!({"room_ids": ["!a:example.invalid", "!b:example.invalid"]}))
+                .expect("valid filter"),
+            vec!["!a:example.invalid", "!b:example.invalid"]
         );
     }
 }

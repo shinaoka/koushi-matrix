@@ -1043,8 +1043,9 @@ pub(crate) fn handle_room_pinned_events_updated(
     let own_user_id = session_user_id(state);
     for event in &mut pinned {
         event.sender_label = event.sender.as_deref().and_then(|sender| {
-            crate::state::resolve_optional_user_display_name(
+            crate::state::resolve_timeline_user_display_label_in_room(
                 &state.profile,
+                &room_id,
                 sender,
                 event.sender_label.as_deref(),
                 own_user_id,

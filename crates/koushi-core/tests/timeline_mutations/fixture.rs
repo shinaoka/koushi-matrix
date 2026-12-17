@@ -156,7 +156,7 @@ impl Fixture {
             .await
             .generation;
         let mutation_timeline = timeline.clone();
-        let handle = TimelineActor::spawn(
+        let handle = TimelineActor::spawn_unclaimed(
             key.clone(),
             timeline,
             session,
@@ -170,7 +170,6 @@ impl Fixture {
             LinkPreviewContext::default(),
             manager.account_work.clone(),
             manager.thread_root_projection_service.clone(),
-            manager.thread_root_order,
             false,
             true,
             manager.timeline_actor_generations.clone(),
@@ -180,12 +179,14 @@ impl Fixture {
             manager.terminal_ingress.clone(),
             manager.msg_tx.clone(),
             None,
+            Default::default(),
         )
         .await;
-        let sent_event_txns = match handle.enqueue_context.as_ref().unwrap() {
-            crate::timeline::outbound_send::TimelineSendEnqueueContext::Matrix(context) => {
-                context.sent_event_txns.clone()
-            }
+        let (sent_event_txns, poll_selections) = match handle.enqueue_context.as_ref().unwrap() {
+            crate::timeline::outbound_send::TimelineSendEnqueueContext::Matrix(context) => (
+                context.sent_event_txns.clone(),
+                context.poll_selections.clone(),
+            ),
             _ => unreachable!(),
         };
         let context = crate::timeline::mutation::MutationContext {
@@ -195,6 +196,7 @@ impl Fixture {
             gate: manager.timeline_actor_generations.clone(),
             account_work: manager.account_work.clone(),
             sent_event_txns,
+            poll_selections,
         };
         let actor = handle.tx.clone();
         let actor_abort = handle

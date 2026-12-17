@@ -15,9 +15,55 @@ test("Synapse runtime identity avoids upstream chown for non-root POSIX users", 
   assert.deepEqual(fixture.synapseRuntimeIdentity({ uid: 0, gid: 23456 }), [
     "--user", "0:23456", "-e", "UID=0", "-e", "GID=23456"
   ]);
+  assert.deepEqual(fixture.synapseRuntimeIdentity({ uid: 1000, gid: 1000, rootless: true }), [
+    "--user", "0:0", "-e", "UID=0", "-e", "GID=0"
+  ]);
+  assert.deepEqual(fixture.synapseRuntimeIdentity({ uid: null, gid: null, rootless: true }), [
+    "--user", "0:0", "-e", "UID=0", "-e", "GID=0"
+  ]);
   assert.deepEqual(fixture.synapseRuntimeIdentity({ uid: null, gid: null }), [
     "--user", "991:991"
   ]);
+});
+
+test("rootless Docker security option detection distinguishes rootless and rootful daemons", () => {
+  assert.equal(
+    fixture.isRootlessDockerSecurityOptions(
+      '["name=seccomp,profile=builtin","name=rootless","name=cgroupns"]\n'
+    ),
+    true
+  );
+  assert.equal(
+    fixture.isRootlessDockerSecurityOptions(
+      '["name=seccomp,profile=builtin","name=rootless,driver=slirp4netns"]\n'
+    ),
+    true
+  );
+  assert.equal(
+    fixture.isRootlessDockerSecurityOptions(
+      "[name=seccomp,profile=builtin name=rootless name=cgroupns]\n"
+    ),
+    true
+  );
+  assert.equal(
+    fixture.isRootlessDockerSecurityOptions(
+      '["name=apparmor","name=seccomp,profile=builtin","name=cgroupns"]\n'
+    ),
+    false
+  );
+  assert.equal(
+    fixture.isRootlessDockerSecurityOptions('["name=rootless_other"]\n'),
+    false
+  );
+  assert.equal(
+    fixture.isRootlessDockerSecurityOptions('["name=seccomp,profile=rootless"]\n'),
+    false
+  );
+  assert.equal(fixture.isRootlessDockerSecurityOptions("null\n"), false);
+  assert.equal(fixture.isRootlessDockerSecurityOptions("[]\n"), false);
+  assert.equal(fixture.isRootlessDockerSecurityOptions(""), false);
+  assert.equal(fixture.isRootlessDockerSecurityOptions(undefined), false);
+  assert.equal(fixture.isRootlessDockerSecurityOptions("not-json"), false);
 });
 
 test("Synapse launcher passes invoking identity to the actual Docker runner", async () => {
@@ -26,7 +72,7 @@ test("Synapse launcher passes invoking identity to the actual Docker runner", as
   try {
     const capture = join(directory, "argv.json");
     const docker = join(directory, "docker");
-    writeFileSync(docker, `#!${process.execPath}\nimport { writeFileSync } from 'node:fs';\nif (process.argv[2] === 'run') writeFileSync(${JSON.stringify(capture)}, JSON.stringify(process.argv.slice(2)));\n`);
+    writeFileSync(docker, `#!${process.execPath}\nimport { writeFileSync } from 'node:fs';\nif (process.argv[2] === 'info' && process.argv.includes('{{json .SecurityOptions}}')) process.stdout.write('["name=apparmor","name=seccomp,profile=builtin"]\\n');\nif (process.argv[2] === 'run') writeFileSync(${JSON.stringify(capture)}, JSON.stringify(process.argv.slice(2)));\n`);
     chmodSync(docker, 0o700);
     process.env.PATH = `${directory}:${previousPath}`;
     const child = fixture.startHomeserver("synapse", join(directory, "config"), join(directory, "log"), {
@@ -42,6 +88,70 @@ test("Synapse launcher passes invoking identity to the actual Docker runner", as
     assert.equal(argv.some((argument) => /^UID=/.test(argument)), uid === 0);
   } finally {
     process.env.PATH = previousPath;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("Synapse launcher runs as container root and forwards daemon selectors under rootless Docker", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-synapse-rootless-launch-"));
+  const previousPath = process.env.PATH;
+  const savedDockerEnv = {
+    DOCKER_HOST: process.env.DOCKER_HOST,
+    DOCKER_CONTEXT: process.env.DOCKER_CONTEXT,
+    DOCKER_CONFIG: process.env.DOCKER_CONFIG
+  };
+  try {
+    const capture = join(directory, "capture.json");
+    const infoEnvCapture = join(directory, "info-env.json");
+    const docker = join(directory, "docker");
+    writeFileSync(
+      docker,
+      `#!${process.execPath}
+import { writeFileSync } from 'node:fs';
+const dockerEnv = {
+  DOCKER_HOST: process.env.DOCKER_HOST ?? null,
+  DOCKER_CONTEXT: process.env.DOCKER_CONTEXT ?? null,
+  DOCKER_CONFIG: process.env.DOCKER_CONFIG ?? null
+};
+if (process.argv[2] === 'info' && process.argv.includes('{{json .SecurityOptions}}')) {
+  writeFileSync(${JSON.stringify(infoEnvCapture)}, JSON.stringify(dockerEnv));
+  process.stdout.write('["name=seccomp,profile=builtin","name=rootless","name=cgroupns"]\\n');
+}
+if (process.argv[2] === 'run') {
+  writeFileSync(${JSON.stringify(capture)}, JSON.stringify({ argv: process.argv.slice(2), dockerEnv }));
+}
+`
+    );
+    chmodSync(docker, 0o700);
+    process.env.PATH = `${directory}:${previousPath}`;
+    process.env.DOCKER_HOST = "unix:///synthetic/rootless/docker.sock";
+    process.env.DOCKER_CONTEXT = "synthetic-rootless";
+    process.env.DOCKER_CONFIG = join(directory, "docker-config");
+    const child = fixture.startHomeserver("synapse", join(directory, "config"), join(directory, "log"), {
+      serverName: "ownership.localhost", port: 18008, dataDir: join(directory, "data")
+    });
+    const [status] = await once(child, "exit");
+    assert.equal(status, 0);
+    const expectedDockerEnv = {
+      DOCKER_HOST: "unix:///synthetic/rootless/docker.sock",
+      DOCKER_CONTEXT: "synthetic-rootless",
+      DOCKER_CONFIG: join(directory, "docker-config")
+    };
+    assert.deepEqual(JSON.parse(readFileSync(infoEnvCapture, "utf8")), expectedDockerEnv);
+    const { argv, dockerEnv } = JSON.parse(readFileSync(capture, "utf8"));
+    assert.deepEqual(dockerEnv, expectedDockerEnv);
+    assert.equal(argv[argv.indexOf("--user") + 1], "0:0");
+    assert.ok(argv.includes("UID=0"));
+    assert.ok(argv.includes("GID=0"));
+  } finally {
+    process.env.PATH = previousPath;
+    for (const [key, value] of Object.entries(savedDockerEnv)) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
     rmSync(directory, { recursive: true, force: true });
   }
 });

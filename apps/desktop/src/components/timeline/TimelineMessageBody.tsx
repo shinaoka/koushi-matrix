@@ -1,4 +1,13 @@
-import { Fragment, createElement, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  createElement,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode
+} from "react";
 import { Copy } from "lucide-react";
 import katex from "katex";
 
@@ -9,6 +18,7 @@ import { parseMatrixPermalink, type MatrixPermalinkTarget } from "../../domain/m
 import type { TimelineItem, TimelineLinkRange } from "../../domain/coreEvents";
 import type { TextRange, UserProfile } from "../../domain/types";
 import type { TimelineRowActionHandlers } from "./TimelineItemRow";
+import { CustomEmojiImage } from "../CustomEmojiImage";
 
 type TimelineMentionToken =
   | { token: string; userId: string }
@@ -443,6 +453,7 @@ const FORMATTED_TAGS = new Set([
   "h5",
   "h6",
   "i",
+  "img",
   "li",
   "ol",
   "p",
@@ -453,7 +464,7 @@ const FORMATTED_TAGS = new Set([
   "ul"
 ]);
 
-const VOID_FORMATTED_TAGS = new Set(["br"]);
+const VOID_FORMATTED_TAGS = new Set(["br", "img"]);
 
 /**
  * #1123: only the plain-text renderer draws the room pill. Mention markup inside
@@ -842,10 +853,110 @@ function renderFormattedNode(
   );
 }
 
-type SpoilerRevealState = {
+export type SpoilerRevealState = {
   revealed: ReadonlySet<string>;
   reveal: (spoilerKey: string) => void;
 };
+
+/** Which spoilers of one rendered body the reader has revealed. */
+export function useSpoilerReveal(): SpoilerRevealState {
+  const [revealed, setRevealed] = useState<ReadonlySet<string>>(() => new Set());
+  const reveal = useCallback((spoilerKey: string) => {
+    setRevealed((current) => {
+      if (current.has(spoilerKey)) return current;
+      const next = new Set(current);
+      next.add(spoilerKey);
+      return next;
+    });
+  }, []);
+  return useMemo(() => ({ revealed, reveal }), [revealed, reveal]);
+}
+
+/**
+ * The body-rendering facts a message carries, whether it is a timeline item or
+ * a composer draft previewed as the message it will become (#2341).
+ */
+export type MessageBodyFacts = Pick<
+  TimelineItem,
+  | "formatted"
+  | "link_ranges"
+  | "spoiler_spans"
+  | "message_kind"
+  | "mentioned_user_ids"
+  | "mentions_room"
+>;
+
+/** Attributes of the element that holds a message body. */
+export function messageBodyAttributes(facts: MessageBodyFacts, codeBlockWrap: boolean) {
+  const kind = facts.message_kind ?? "text";
+  return {
+    className: [
+      "message-body",
+      facts.formatted ? "message-formatted-body" : null,
+      kind === "emote" ? "message-emote" : null,
+      kind === "notice" ? "message-notice" : null
+    ]
+      .filter(Boolean)
+      .join(" "),
+    dir: "auto" as const,
+    "data-code-block-wrap": facts.formatted && codeBlockWrap ? ("true" as const) : undefined
+  };
+}
+
+/** The `* sender` lead of an emote; without a known sender, the bare marker. */
+export function renderEmotePrefix(senderLabel: string | null): ReactNode {
+  return (
+    <span className="message-emote-prefix" dir="auto">
+      {"* "}
+      {senderLabel !== null ? <span className="message-emote-sender">{senderLabel}</span> : null}
+    </span>
+  );
+}
+
+/**
+ * A message's body: the formatted HTML when it has one, the plain text
+ * otherwise. #874/#1123: the message's own `m.mentions` decides which text may
+ * render as a pill, the user ids it named and whether it flagged the room.
+ */
+export function renderMessageBody(
+  facts: MessageBodyFacts,
+  plainText: string,
+  options: {
+    codeBlockWrap: boolean;
+    onCopyText: TimelineRowActionHandlers["onCopyText"];
+    spoilerState: SpoilerRevealState;
+    highlightRanges?: TextRange[];
+    profileUsers?: Record<string, UserProfile>;
+    onOpenMatrixTarget?: OpenMatrixTargetHandler;
+  }
+): ReactNode {
+  const mentions = {
+    userIds: new Set(facts.mentioned_user_ids ?? []),
+    room: facts.mentions_room === true
+  };
+  const highlightRanges = options.highlightRanges ?? [];
+  return facts.formatted
+    ? renderFormattedBody(
+        facts.formatted,
+        facts.link_ranges ?? [],
+        options.codeBlockWrap,
+        options.onCopyText,
+        highlightRanges,
+        options.spoilerState,
+        options.onOpenMatrixTarget,
+        mentions
+      )
+    : renderPlainTextBody(
+        plainText,
+        facts.link_ranges ?? [],
+        facts.spoiler_spans,
+        highlightRanges,
+        options.profileUsers ?? {},
+        options.spoilerState,
+        options.onOpenMatrixTarget,
+        mentions
+      );
+}
 
 function renderSpoiler(
   key: string,
@@ -893,11 +1004,13 @@ function MessageMathFormula({
   latex,
   renderedHtml,
   displayMode,
+  dataMdBlock,
   children
 }: {
   latex: string | undefined;
   renderedHtml: string | null;
   displayMode: boolean;
+  dataMdBlock?: string;
   children: ReactNode;
 }): ReactNode {
   const elementRef = useRef<HTMLElement | null>(null);
@@ -914,7 +1027,9 @@ function MessageMathFormula({
     if (!element || !pane) {
       return;
     }
+    let cancelled = false;
     const measure = () => {
+      if (cancelled) return;
       const rendered = element.querySelector<HTMLElement>(".katex");
       const available = pane.clientWidth;
       if (!rendered || available <= 0) {
@@ -925,18 +1040,23 @@ function MessageMathFormula({
     };
     measure();
     void document.fonts?.ready.then(measure).catch(() => undefined);
-    if (typeof ResizeObserver === "undefined") {
-      return;
-    }
-    const observer = new ResizeObserver(measure);
-    observer.observe(pane);
-    return () => observer.disconnect();
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(pane);
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+    };
   }, [displayMode, renderedHtml]);
 
   const className = `message-math${displayMode ? " is-block" : ""}${overwide ? " is-overwide" : ""}`;
   if (!renderedHtml) {
     return (
-      <Tag className={className} ref={(node) => { elementRef.current = node; }}>
+      <Tag
+        className={className}
+        data-md-block={dataMdBlock}
+        ref={(node) => { elementRef.current = node; }}
+      >
         {children}
       </Tag>
     );
@@ -948,6 +1068,7 @@ function MessageMathFormula({
         elementRef.current = node;
       }}
       data-mx-maths={latex}
+      data-md-block={dataMdBlock}
       dangerouslySetInnerHTML={{ __html: renderedHtml }}
     />
   );
@@ -957,12 +1078,19 @@ function renderMathFormula(
   key: string,
   latex: string | undefined,
   children: ReactNode,
-  displayMode: boolean
+  displayMode: boolean,
+  dataMdBlock?: string
 ): ReactNode {
   const source = latex?.trim() ?? "";
   if (!source || source.length > MAX_MATH_SOURCE_LENGTH) {
     return (
-      <MessageMathFormula key={key} latex={latex} renderedHtml={null} displayMode={displayMode}>
+      <MessageMathFormula
+        key={key}
+        latex={latex}
+        renderedHtml={null}
+        displayMode={displayMode}
+        dataMdBlock={dataMdBlock}
+      >
         {children}
       </MessageMathFormula>
     );
@@ -975,13 +1103,25 @@ function renderMathFormula(
     });
   } catch {
     return (
-      <MessageMathFormula key={key} latex={latex} renderedHtml={null} displayMode={displayMode}>
+      <MessageMathFormula
+        key={key}
+        latex={latex}
+        renderedHtml={null}
+        displayMode={displayMode}
+        dataMdBlock={dataMdBlock}
+      >
         {children}
       </MessageMathFormula>
     );
   }
   return (
-    <MessageMathFormula key={key} latex={source} renderedHtml={html} displayMode={displayMode}>
+    <MessageMathFormula
+      key={key}
+      latex={source}
+      renderedHtml={html}
+      displayMode={displayMode}
+      dataMdBlock={dataMdBlock}
+    >
       {children}
     </MessageMathFormula>
   );
@@ -1128,6 +1268,29 @@ const formattedTagRenderers: Record<string, FormattedTagRenderer> = {
     _onCopyText: TimelineRowActionHandlers["onCopyText"]
   ) {
     return <em key={key}>{children}</em>;
+  },
+  img(
+    node: Extract<FormattedNode, { kind: "element" }>,
+    key: string
+  ) {
+    // MSC2545 (#52): only Matrix custom emoji `<img data-mx-emoticon src="mxc://...">`
+    // is rendered inline; arbitrary <img> tags stay omitted.
+    const src = node.attrs.src?.trim() ?? "";
+    if (node.attrs["data-mx-emoticon"] === undefined || !src.startsWith("mxc://")) {
+      return null;
+    }
+    const alt = node.attrs.alt?.trim() || node.attrs.title?.trim() || ":emoji:";
+    const title = node.attrs.title?.trim() || alt;
+    return (
+      <CustomEmojiImage
+        key={key}
+        mxcUri={src}
+        alt={alt}
+        title={title}
+        className="custom-emoji-inline"
+        dataMxEmoticon
+      />
+    );
   },
   h1(
     _node: Extract<FormattedNode, { kind: "element" }>,
@@ -1471,22 +1634,178 @@ const MESSAGE_DIALECT: FormattedDialect = {
 
 const DOCUMENT_TABLE_TAGS = ["table", "thead", "tbody", "tr", "th", "td"] as const;
 const DOCUMENT_HEADING_TAGS = ["h1", "h2", "h3", "h4", "h5", "h6"] as const;
+const DOCUMENT_LEAF_BLOCK_TAGS = new Set<string>([
+  ...DOCUMENT_HEADING_TAGS,
+  "p",
+  "pre",
+  "th",
+  "td"
+]);
+const DOCUMENT_INNER_BLOCK_TAGS = new Set<string>([
+  ...DOCUMENT_HEADING_TAGS,
+  "p",
+  "pre",
+  "blockquote",
+  "table"
+]);
+
+function hasDocumentBlockDescendant(
+  children: FormattedNode[],
+  ignoreNestedLists: boolean
+): boolean {
+  for (const child of children) {
+    if (child.kind !== "element") {
+      continue;
+    }
+    if (ignoreNestedLists && (child.tagName === "ul" || child.tagName === "ol")) {
+      continue;
+    }
+    if (
+      DOCUMENT_INNER_BLOCK_TAGS.has(child.tagName) ||
+      (!ignoreNestedLists && (child.tagName === "ul" || child.tagName === "ol")) ||
+      (child.tagName === "div" && child.attrs["data-mx-maths"] !== undefined)
+    ) {
+      return true;
+    }
+    if (hasDocumentBlockDescendant(child.children, ignoreNestedLists)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Assign `data-md-block` indices in the same pre-order Core's
+ * `extract_markdown_document_blocks` uses (#2097), without touching the
+ * message rendering path or the card preview.
+ */
+function annotateDocumentQuotableBlocks(nodes: FormattedNode[]): FormattedNode[] {
+  let nextIndex = 0;
+  const visit = (list: FormattedNode[]): FormattedNode[] =>
+    list.map((node) => {
+      if (node.kind !== "element") {
+        return node;
+      }
+      if (DOCUMENT_LEAF_BLOCK_TAGS.has(node.tagName)) {
+        const index = String(nextIndex++);
+        return { ...node, attrs: { ...node.attrs, "data-md-block": index } };
+      }
+      if (node.tagName === "div" && node.attrs["data-mx-maths"] !== undefined) {
+        const index = String(nextIndex++);
+        return { ...node, attrs: { ...node.attrs, "data-md-block": index } };
+      }
+      if (node.tagName === "li") {
+        if (!hasDocumentBlockDescendant(node.children, true)) {
+          const index = String(nextIndex++);
+          const children = node.children.map((child) =>
+            child.kind === "element" && (child.tagName === "ul" || child.tagName === "ol")
+              ? { ...child, children: visit(child.children) }
+              : child
+          );
+          return { ...node, attrs: { ...node.attrs, "data-md-block": index }, children };
+        }
+        return { ...node, children: visit(node.children) };
+      }
+      if (node.tagName === "blockquote") {
+        if (!hasDocumentBlockDescendant(node.children, false)) {
+          const index = String(nextIndex++);
+          return { ...node, attrs: { ...node.attrs, "data-md-block": index } };
+        }
+        return { ...node, children: visit(node.children) };
+      }
+      return { ...node, children: visit(node.children) };
+    });
+  return visit(nodes);
+}
 
 const documentTagRenderers: Record<string, FormattedTagRenderer> = {
   ...formattedTagRenderers,
   ...Object.fromEntries(
     DOCUMENT_TABLE_TAGS.map((tag): [string, FormattedTagRenderer] => [
       tag,
-      (_node, key, children) => createElement(tag, { key }, children)
+      (node, key, children) =>
+        createElement(
+          tag,
+          { key, "data-md-block": node.attrs["data-md-block"] || undefined },
+          children
+        )
     ])
   ),
   ...Object.fromEntries(
     DOCUMENT_HEADING_TAGS.map((tag): [string, FormattedTagRenderer] => [
       tag,
       (node, key, children) =>
-        createElement(tag, { key, id: node.attrs.id || undefined }, children)
+        createElement(
+          tag,
+          {
+            key,
+            id: node.attrs.id || undefined,
+            "data-md-block": node.attrs["data-md-block"] || undefined
+          },
+          children
+        )
     ])
-  )
+  ),
+  p(node, key, children) {
+    return (
+      <p key={key} data-md-block={node.attrs["data-md-block"] || undefined}>
+        {children}
+      </p>
+    );
+  },
+  li(node, key, children) {
+    return (
+      <li key={key} data-md-block={node.attrs["data-md-block"] || undefined}>
+        {children}
+      </li>
+    );
+  },
+  blockquote(node, key, children) {
+    return (
+      <blockquote key={key} data-md-block={node.attrs["data-md-block"] || undefined}>
+        {children}
+      </blockquote>
+    );
+  },
+  div(node, key, children) {
+    const math = node.attrs["data-mx-maths"];
+    const blockId = node.attrs["data-md-block"] || undefined;
+    if (math !== undefined) {
+      return renderMathFormula(key, math, children, true, blockId);
+    }
+    return <div key={key}>{children}</div>;
+  },
+  pre(node, key, _children, formatted, codeBlockWrap, codeBlockIndexRef, onCopyText) {
+    const codeBlock = formatted.code_blocks[codeBlockIndexRef.current];
+    codeBlockIndexRef.current += 1;
+    const blockId = node.attrs["data-md-block"] || undefined;
+    if (!codeBlock) {
+      return <pre key={key} data-md-block={blockId} />;
+    }
+    const languageClass = codeBlock.language ? `language-${codeBlock.language}` : null;
+    return (
+      <div key={key} className="message-code-block">
+        <div className="message-code-block-actions">
+          <button
+            className="message-code-block-copy"
+            type="button"
+            aria-label={t("timeline.copyCode")}
+            onClick={() => onCopyText(codeBlock.body)}
+          >
+            <Copy size={13} aria-hidden="true" />
+            <span>{t("timeline.copyCode")}</span>
+          </button>
+        </div>
+        <pre
+          className="message-code-block-pre"
+          data-code-block-wrap={codeBlockWrap ? "true" : "false"}
+          data-md-block={blockId}
+        >
+          <code className={languageClass || undefined}>{codeBlock.body}</code>
+        </pre>
+      </div>
+    );
+  }
 };
 
 const DOCUMENT_DIALECT: FormattedDialect = {
@@ -1510,17 +1829,22 @@ export function parseMarkdownDocument(
  * DTO. `maxBlocks` keeps only the first top-level blocks; that cut happens
  * after the parse, so the card relies on `overflow: hidden` for its height.
  * `flattenLinks` draws links as their text (the card is itself the click target).
+ * `markQuotableBlocks` adds `data-md-block` markers for right-panel selection
+ * quoting while leaving card previews and the message path unchanged.
  * No link projection, mention or highlight state: a document is not a message.
  */
 export function renderMarkdownDocument(
   nodes: ParsedMarkdownDocument,
   formatted: NonNullable<TimelineItem["formatted"]>,
   onCopyText: TimelineRowActionHandlers["onCopyText"],
-  options: { maxBlocks?: number; flattenLinks?: boolean } = {}
+  options: { maxBlocks?: number; flattenLinks?: boolean; markQuotableBlocks?: boolean } = {}
 ): ReactNode {
   let visible = nodes;
   if (options.maxBlocks !== undefined) {
     visible = visible.slice(0, options.maxBlocks);
+  }
+  if (options.markQuotableBlocks) {
+    visible = annotateDocumentQuotableBlocks(visible);
   }
   const dialect = options.flattenLinks
     ? {

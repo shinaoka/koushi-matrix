@@ -1252,8 +1252,7 @@ The vendored fork's upstream base moved from `6602de58e` (upstream `main`,
 in the snapshot above survives. Eight files conflicted and were resolved to keep
 the Koushi contract (search, event-cache gap repair/live tail, validated edit
 selection, receipt counting, secret-storage helpers); the full list and each
-resolution are in the merge commit message and in
-[the worklog](../../docs/worklogs/2026-10-10-issue1188-sdk-0191.md).
+resolution are in the merge commit message.
 
 One upstream change did not preserve a Koushi requirement, so this adds a new
 topic to the stack:
@@ -1821,3 +1820,155 @@ forces a 429 `M_LIMIT_EXCEEDED` with `retry_after_ms` and asserts one login
 request and a typed `PasswordLoginError::Auth` detail. Upstreaming intent:
 propose the setter as-is; it is a one-method API addition with no behavior
 change for existing callers.
+
+## 2026-12-09 — Search reads on live messages and catch-up
+
+The SDK live indexer can commit a message before Koushi's history crawler
+acknowledges the same root. The search fork now writes canonical root
+replacements directly with Tantivy's primary and deletion terms. A bounded
+per-room record of recent root fingerprints lets a replay acknowledge an
+identical document after verifying an opaque commit nonce under the writer
+lock. Child edits and mixed operations retain their existing reconciliation
+path. This change preserves the encrypted index format and existing stores.
+
+In a single-room encrypted 2–4-gram index seeded with 32,768 synthetic
+documents, a standalone SDK probe submitted four arrivals twice each to
+reproduce the write pattern. It required four commits instead of eight. On copies of the same index the writes decrypted
+277,095,885 bytes, down from 1,108,125,149. The maximum tracked capacity
+of live decrypted component buffers fell from 186,390,528 to 93,192,192
+bytes. Read traffic for queries was excluded.
+
+The Core regression exercises a real catch-up page after the SDK has already
+made its new event searchable. The SDK tests cover ordered changes to a root
+and invalidation by a second writer. The optimization can be proposed upstream
+at the room-index layer independently of Koushi's crawler. [SDK PR 41](https://github.com/shinaoka/matrix-rust-sdk-work/pull/41)
+
+## 2026-12-13 — Encrypted search merge memory
+
+The room writer now uses one Tantivy indexing worker per writer with the
+existing 50,000,000-byte budget. Multiple workers can flush multiple segments
+from one batch, which adds work under the two-segment merge policy. This
+does not serialize different rooms or disable background merges. After MAC
+verification, encrypted reads also allocate the exact CTR plaintext length
+instead of growing a vector through EOF. The file format is unchanged.
+
+A macOS standalone probe linked the CI-profile search SDK and copied the
+same encrypted, single-segment 10,000-event room for each run. It submitted
+1,000 synthetic RoomIndexOperation::Add entries through bulk_execute with 2–4-grams.
+The table shows two runs per variant. The probe sampled process footprint
+and the number of .store files every 10 ms through the write and merge wait,
+excluding the subsequent query. It sampled live decrypted capacity every 2 ms.
+
+| Variant | Peak footprint (MiB) | Peak live capacity (MiB) | Max .store files |
+| --- | --- | --- | --- |
+| Original | 60.94 / 62.69 | 25.50 / 25.75 | 8 |
+| Exact allocation | 65.30 / 61.44 | 22.19 / 22.12 | 8 |
+| Exact allocation and one worker | 43.78 / 42.56 | 21.78 / 21.78 | 3 |
+
+All runs ended with one .store file, zero tracked live bytes and 11 expected
+search hits spanning both batches. File counts include transient outputs.
+The allocation change alone did not reliably lower physical footprint.
+These samples cover a single isolated SDK process. Larger initial imports
+may trade indexing parallelism for fewer merges.
+
+### Scaling to one million events
+
+The follow-up used an optimized macOS SDK probe with one encrypted room,
+2–4-grams, sequential unique IDs and mixed Japanese, English and synthetic
+hex strings. Each operation started a fresh process. The figures below are
+single-run per-process lifetime peak physical footprints from proc_pid_rusage
+and sampled live decrypted capacities (2 ms). Queries ran separately.
+Some probes ran concurrently. Timings and peak values depend on the host,
+text distribution, batch size and segment layout.
+
+For explicit compaction, the probe opened a copy of the room and asked
+Tantivy to merge all searchable segment IDs, without inserting new events.
+
+| Events | Input segments | Peak footprint (MiB) | Peak decrypted (MiB) |
+| ---: | ---: | ---: | ---: |
+| 100,000 | 2 | 92.70 | 83.52 |
+| 501,000 | 4 | 358.88 | 338.20 |
+| 1,000,000 | 4 | 666.66 | 629.94 |
+
+Each merge left one segment and zero tracked live decrypted bytes.
+A marker every 1,000 events produced 100, 501 and 1,000 hits respectively.
+During initial loading via Add in 100,000-event increments after the first
+100,000, the highest observed write peak was 850.52 MiB at 600,000 events,
+when all segments coalesced. The last write to one million peaked at 760.80 MiB.
+
+The earlier small probe used Add, which opens an index reader in bulk_execute.
+Ordinary message roots use Edit with both IDs equal to the root. The second
+probe submitted 1,000 fresh IDs via this path at each checkpoint.
+
+| Existing events | Peak footprint (MiB) | Peak decrypted (MiB) | Automatic merge |
+| ---: | ---: | ---: | --- |
+| 10,000 | 37.88 | 11.79 | 10,000 + 1,000 |
+| 100,000 | 107.16 | 58.47 | 13,298 + 1,000 |
+| 1,000,000 | 494.45 | 346.23 | None |
+| 1,001,000 | 590.20 | 346.23 | 1,000 + 1,000 |
+
+On a compacted one-million-event snapshot, inserting 1,000 unique roots
+without a merge peaked at 586.06 MiB. Omitting the pre-add remove in a
+disposable control build reduced this to 24.05 MiB. Both returned 1,001
+marker hits. The removal is required for replacement and replay semantics.
+Any fast path needs proof of absence or an equivalent deduplication mechanism.
+
+### Proving fresh IDs before appending
+
+Under the Tantivy writer lock, check primary and original event IDs against
+the two STRING dictionaries in each segment's Terms component. A negative
+lookup across all segments permits skipping the replacement delete once.
+A repeated root in the batch, retry, dictionary error or existing term falls
+back to replacement. A pure Add batch can also bypass its reader when all
+IDs are distinct, self-rooted and absent. Mixed operations retain the normal
+reader path. No persistent cache, migration or new index format is needed.
+
+A second optimized SDK probe built one million synthetic events in ten
+100,000-event batches. It cloned the same four-segment snapshot and a
+compacted version for each comparison. Both versions included the earlier
+single-worker and exact-size changes. Each row is a single macOS process
+peak in MiB. Queries ran in fresh processes. No merge occurred in these writes.
+
+| Operation | Existing segments | Before | After |
+| --- | ---: | ---: | ---: |
+| execute, one canonical message | 1 | 570.50 | 13.64 |
+| bulk_execute, 1,000 canonical messages | 1 | 586.20 | 26.78 |
+| bulk_execute, 1,000 canonical messages | 4 | 541.30 | 24.63 |
+| bulk_execute, 1,000 Add operations | 1 | 587.72 | 25.42 |
+| bulk_execute, 1,000 Add operations | 4 | 649.49 | 26.45 |
+
+The single write decrypted 4,204,711 bytes, down from 590,303,688.
+After reopening and replaying the 1,000 canonical messages, the index
+retained 1,001,000 live documents. Replacing the first marker twice across
+reopens yielded exactly 1,000 original markers and one updated marker.
+Replay and replacement still peaked at 468.52 and up to 600.52 MiB respectively.
+Merges and searches can still open full segments.
+
+[SDK PR 43](https://github.com/shinaoka/matrix-rust-sdk-work/pull/43)
+
+### Reading authenticated ranges for edits and replay
+
+[SDK PR 44](https://github.com/shinaoka/matrix-rust-sdk-work/pull/44)
+opens encrypted postings and positions of at least 1 MiB as range readers.
+The existing ciphertext MAC is verified in full. In-memory SHA-256 hashes
+cover 4 KiB blocks from that same pass. Later reads check the copied blocks
+before decrypting the requested bytes. No migration is needed.
+
+Optimized SDK probes used fresh processes on cloned encrypted macOS room
+snapshots. One million synthetic events produced four segments. Replay and
+edit runs started after adding another 1,000 events. The table reports single
+runs of peak physical footprint in MiB, excluding subsequent search checks.
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| Replay the most recent 1,000 roots after reopening | 547.31 | 37.78 |
+| Edit the first message after replay | 612.24 | 30.58 |
+| Merge all four original segments | 666.50 | 67.58 |
+
+Replay took 2.65 s before and 2.23 s after. Decryption fell from 635.45 to
+31.64 MiB. The full merge took 25.03 s before and 32.58 s after and still
+decrypted about 630 MiB cumulatively. Its sampled RSS reached 668 MiB with
+the change, since the complete encrypted mapping is still scanned.
+Reopening after edit returned 1,001,000 live documents, 1,000 original
+markers and one updated marker. The separate full merge preserved 1,000
+markers. These figures describe the SDK process, not total desktop memory.

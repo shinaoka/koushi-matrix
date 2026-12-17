@@ -139,6 +139,7 @@ fn projected_native_attention_from_rooms(
         live_room_id,
         preview_room_id,
         true,
+        Some(&state.profile),
     );
     if !state.settings.values.notifications.badges {
         projection.state.summary.badge_count = 0;
@@ -210,6 +211,7 @@ fn published_room_still_holds_attention(state: &AppState, room_id: &str) -> bool
         Some(room_id),
         None,
         true,
+        Some(&state.profile),
     )
     .state
     .summary

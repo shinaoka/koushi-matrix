@@ -517,6 +517,16 @@ fn outer_navigation_commands_supersede_event_navigation_immediately() {
             ),
             false,
         ),
+        (
+            "select room list filter",
+            koushi_protocol::command::CoreCommand::App(
+                koushi_protocol::command::AppCommand::SelectRoomListFilter {
+                    request_id: request_id(37),
+                    filter: koushi_state::RoomListFilter::Unread,
+                },
+            ),
+            false,
+        ),
     ];
 
     for (name, command, expected) in cases {

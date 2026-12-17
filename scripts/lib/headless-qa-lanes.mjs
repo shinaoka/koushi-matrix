@@ -51,6 +51,7 @@ export const NIGHTLY_SCENARIOS = Object.freeze([
   "cached_read_before_first_sync",
   "hidden_state_acl",
   "search_crawler_catchup",
+  "thread_room_read",
   "thread_late_joiner",
   "thread_receipt_fresh_session",
   "account_notifications",
@@ -58,7 +59,11 @@ export const NIGHTLY_SCENARIOS = Object.freeze([
   "idle_sync_gap_inspection",
   "scroll_back_cached_history",
   "notification_delivery",
-  "mcp_message_actions"
+  "mcp_message_actions",
+  "saved_messages",
+  "image_packs",
+  "polls",
+  "gif_picker"
 ]);
 
 // Registered scenarios deliberately in no automated lane, with the reason.
@@ -95,6 +100,17 @@ export const SERVER_EXCLUDED_SCENARIOS = Object.freeze({
 });
 
 export const SCENARIO_TIMEOUT_MS = 600000;
+
+// The nightly aggregate lane (`--scenario=all`) runs every `COVERED_BY_ALL`
+// stage in one invocation; give it explicit outer headroom above a single
+// focused scenario while per-stage timeouts inside `headless-core-qa` still
+// catch any stalled stage deterministically by name.
+export const AGGREGATE_TIMEOUT_MS = 1200000;
+
+export function headlessStageTimeoutMs(stage, override) {
+  // Core's reply lane exceeds 90 s on slower ci-profile hosts (#2426).
+  return Number(override ?? (stage === "core" ? 240000 : 90000));
+}
 
 const scenarioArm = /^\s*"([a-z0-9_]+)"\s*=>\s*Ok\(Self::([A-Za-z0-9]+)\)/;
 const coverageArm = /^\s*Self::([A-Za-z0-9]+)\s*=>\s*QaCoverage::([A-Za-z0-9]+)\s*,/;

@@ -10,6 +10,7 @@
 //! References: overview.md "Async rule 4" — timeline items never in AppState.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use koushi_protocol::{
     CoreCommandAdmission, RoomLiveSignalMetadata, ScopedReceiptSummaryChanges, StateDelta,
@@ -24,16 +25,16 @@ use koushi_state::{
     LiveSignalsState, LocalEncryptionState, LocalUserAliasUpdateState, LocaleDisplayProfile,
     MentionCandidatesState, NativeAttentionCapabilities, NativeAttentionState, NavigationState,
     OwnProfile, PresenceKind, ProfileState, ProfileUpdateState, ProvisionalPhase, QrLoginState,
-    RoomInteractionState, RoomListProjection, RoomLiveSignals, RoomManagementState,
-    RoomNotificationSettings, RoomPreferencesState, RoomSummary, ScheduledSendsListState,
-    SearchCrawlerLastActive, SearchCrawlerRoomState, SearchCrawlerState, SearchMatchField,
-    SearchMatchKind, SearchResult, SearchScope, SearchState, SecureBackupGateState,
-    SessionLockReason, SessionState, SettingsState, SidebarModel, SoftLogoutReauthState,
-    SpaceChildrenState, SpaceMembersState, SpaceSummary, StagedUploadItem, SyncState,
-    ThreadAttentionState, ThreadPaneState, ThreadsListState, TimelinePaneState,
+    QuickReactionsProfile, RoomInteractionState, RoomListProjection, RoomLiveSignals,
+    RoomManagementState, RoomNotificationSettings, RoomPreferencesState, RoomSummary,
+    ScheduledSendsListState, SearchCrawlerLastActive, SearchCrawlerRoomState, SearchCrawlerState,
+    SearchMatchField, SearchMatchKind, SearchResult, SearchScope, SearchState,
+    SecureBackupGateState, SessionLockReason, SessionState, SettingsState, SidebarModel,
+    SoftLogoutReauthState, SpaceChildrenState, SpaceMembersState, SpaceSummary, StagedUploadItem,
+    SyncState, ThreadAttentionState, ThreadPaneState, ThreadsListState, TimelinePaneState,
     TypographyDisplayProfile, UserProfile, VerificationGateRejectReason, VerificationGateState,
     VerificationMethod, native_attention_capabilities_for_platform, resolve_locale_display_profile,
-    resolve_typography_display_profile,
+    resolve_quick_reactions_profile, resolve_typography_display_profile,
 };
 use serde::{Deserialize, Serialize};
 
@@ -290,6 +291,12 @@ pub struct FrontendDomainStateChangedSlices {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_notifications: Option<koushi_state::AccountNotificationsState>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_messages: Option<koushi_state::SavedMessagesState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_packs: Option<FrontendImagePacksState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gif_picker: Option<koushi_state::GifPickerState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub contact_security: Option<koushi_state::ContactSecurityState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sender_device_advisories: Option<koushi_state::SenderDeviceAdvisoriesState>,
@@ -307,6 +314,8 @@ pub struct FrontendDomainStateChangedSlices {
     pub locale_profile: Option<LocaleDisplayProfile>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub typography_profile: Option<TypographyDisplayProfile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quick_reactions_profile: Option<QuickReactionsProfile>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<ProfileState>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -415,6 +424,9 @@ impl FrontendDomainStateChangedSlices {
             && self.account_management.is_none()
             && self.account_management_capabilities.is_none()
             && self.account_notifications.is_none()
+            && self.saved_messages.is_none()
+            && self.image_packs.is_none()
+            && self.gif_picker.is_none()
             && self.contact_security.is_none()
             && self.sender_device_advisories.is_none()
             && self.soft_logout_reauth.is_none()
@@ -424,6 +436,7 @@ impl FrontendDomainStateChangedSlices {
             && self.room_preferences.is_none()
             && self.locale_profile.is_none()
             && self.typography_profile.is_none()
+            && self.quick_reactions_profile.is_none()
             && self.profile.is_none()
             && self.profile_own.is_none()
             && self.profile_users_by_id.is_none()
@@ -535,6 +548,9 @@ impl From<StateDelta> for FrontendDesktopSnapshotDelta {
         domain.account_management = changed.account_management;
         domain.account_management_capabilities = changed.account_management_capabilities;
         domain.account_notifications = changed.account_notifications;
+        domain.saved_messages = changed.saved_messages;
+        domain.image_packs = changed.image_packs.map(FrontendImagePacksState::from);
+        domain.gif_picker = changed.gif_picker;
         domain.contact_security = changed.contact_security;
         domain.sender_device_advisories = changed.sender_device_advisories;
         domain.soft_logout_reauth = changed.soft_logout_reauth;
@@ -548,6 +564,8 @@ impl From<StateDelta> for FrontendDesktopSnapshotDelta {
                 &settings.values.typography,
                 platform,
             ));
+            domain.quick_reactions_profile =
+                Some(resolve_quick_reactions_profile(&settings.values));
             domain.settings = Some(settings);
         }
         domain.link_preview_settings = changed.link_preview_settings;
@@ -668,6 +686,12 @@ pub struct FrontendDomainState {
     pub account_management: AccountManagementState,
     pub account_management_capabilities: AccountManagementCapabilities,
     pub account_notifications: koushi_state::AccountNotificationsState,
+    /// Personal saved messages / bookmarks (#60).
+    pub saved_messages: koushi_state::SavedMessagesState,
+    /// Custom emoji and sticker image packs (`im.ponies.user_emotes` / `m.image_pack`, #52).
+    pub image_packs: FrontendImagePacksState,
+    /// Opt-in GIF picker runtime state and cached remote GIF refs (#2202).
+    pub gif_picker: koushi_state::GifPickerState,
     /// Security details of the contact whose User info is open (#1024).
     pub contact_security: koushi_state::ContactSecurityState,
     /// Senders with devices they never confirmed, per open room (#1494).
@@ -679,6 +703,7 @@ pub struct FrontendDomainState {
     pub room_preferences: RoomPreferencesState,
     pub locale_profile: LocaleDisplayProfile,
     pub typography_profile: TypographyDisplayProfile,
+    pub quick_reactions_profile: QuickReactionsProfile,
     pub profile: ProfileState,
     pub space_children: SpaceChildrenState,
     pub space_members: SpaceMembersState,
@@ -733,6 +758,7 @@ fn frontend_app_state_for_platform(state: AppState, platform: DisplayPlatform) -
     let locale_profile = resolve_locale_display_profile(&state.settings.values.locale, platform);
     let typography_profile =
         resolve_typography_display_profile(&state.settings.values.typography, platform);
+    let quick_reactions_profile = resolve_quick_reactions_profile(&state.settings.values);
     let conversation_access = state.conversation_access();
     let mut native_attention = state.native_attention;
     if native_attention.summary.capabilities == NativeAttentionCapabilities::default() {
@@ -755,6 +781,9 @@ fn frontend_app_state_for_platform(state: AppState, platform: DisplayPlatform) -
             account_management: state.account_management,
             account_management_capabilities: state.account_management_capabilities,
             account_notifications: state.account_notifications,
+            saved_messages: state.saved_messages,
+            image_packs: FrontendImagePacksState::from(state.image_packs),
+            gif_picker: state.gif_picker,
             contact_security: state.contact_security,
             sender_device_advisories: state.sender_device_advisories,
             soft_logout_reauth: state.soft_logout_reauth,
@@ -764,6 +793,7 @@ fn frontend_app_state_for_platform(state: AppState, platform: DisplayPlatform) -
             room_preferences: state.room_preferences,
             locale_profile,
             typography_profile,
+            quick_reactions_profile,
             profile: state.profile,
             space_children: state.space_children,
             space_members: state.space_members,
@@ -814,7 +844,12 @@ fn frontend_app_state_for_platform(state: AppState, platform: DisplayPlatform) -
 /// admission the shell renders (#1748). Version 14 replaces
 /// `section_bounds.*.expanded_by_active_room` with `pinned_row_index`, so a fold
 /// lands even while the open conversation sits past the bound (#1939).
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 14;
+/// Version 15 adds `domain.saved_messages`, the Rust-owned personal saved
+/// messages slice (#60). Version 16 adds `domain.image_packs`, the Rust-owned
+/// custom emoji and sticker image-packs slice (#52). Version 17 adds
+/// `domain.gif_picker` and `settings.values.gif_picker` for the opt-in GIF
+/// picker and provider-allowlisted remote GIF rendering (#2202).
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 17;
 
 pub(crate) fn frontend_display_platform() -> DisplayPlatform {
     #[cfg(target_os = "macos")]
@@ -1275,6 +1310,53 @@ impl From<SearchMatchKind> for FrontendSearchMatchKind {
     fn from(kind: SearchMatchKind) -> Self {
         match kind {
             SearchMatchKind::Exact => Self::Exact,
+        }
+    }
+}
+
+/// Frontend projection of `koushi_state::ImagePacksState` carrying the
+/// Rust-resolved picker sections (`effective_image_usage`) and `mxc://` lookup
+/// maps so React never re-implements MSC2545 defaults or precedence (#52).
+#[derive(Clone, Serialize)]
+pub struct FrontendImagePacksState {
+    pub load: koushi_state::ImagePacksLoadState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_pack: Option<koushi_state::ImagePack>,
+    pub room_packs: BTreeMap<String, Vec<koushi_state::ImagePack>>,
+    pub thumbnails: BTreeMap<String, koushi_state::AvatarThumbnailState>,
+    pub operation: koushi_state::ImagePacksOperationState,
+    pub pending_mutations: Vec<koushi_state::ImagePacksPendingMutation>,
+    pub resolved: koushi_state::ImagePacksResolvedView,
+}
+
+impl fmt::Debug for FrontendImagePacksState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let room_pack_count: usize = self.room_packs.values().map(Vec::len).sum();
+        formatter
+            .debug_struct("FrontendImagePacksState")
+            .field("load", &self.load)
+            .field("has_account_pack", &self.account_pack.is_some())
+            .field("room_count", &self.room_packs.len())
+            .field("room_pack_count", &room_pack_count)
+            .field("thumbnail_count", &self.thumbnails.len())
+            .field("operation", &self.operation)
+            .field("pending_mutation_count", &self.pending_mutations.len())
+            .field("resolved", &self.resolved)
+            .finish()
+    }
+}
+
+impl From<koushi_state::ImagePacksState> for FrontendImagePacksState {
+    fn from(state: koushi_state::ImagePacksState) -> Self {
+        let resolved = koushi_state::resolve_image_packs_view(&state);
+        Self {
+            load: state.load,
+            account_pack: state.account_pack,
+            room_packs: state.room_packs,
+            thumbnails: state.thumbnails,
+            operation: state.operation,
+            pending_mutations: state.pending_mutations,
+            resolved,
         }
     }
 }

@@ -57,6 +57,7 @@ fn scheduled_sends_list_forwarded_delta_covers_open_closed_and_omission() {
         room_id: "!room:example.invalid".to_owned(),
         thread_root_event_id: Some("$thread-root:example.invalid".to_owned()),
         body: "synthetic scheduled body".to_owned(),
+        document: None,
         send_at_ms: 1_900_000_000_000,
         handle: ScheduledSendHandle::Server {
             delay_id: "delay-1".to_owned(),
@@ -265,17 +266,17 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
             AccountEvent, ActivityEvent, CjkTextPolicyEvent, E2eeTrustEvent,
             EventCacheFailureReasonClass, EventCacheSubscribeStatus, IntentNoOpReason,
             IntentOutcome, LinkPreview, LinkPreviewImage, LinkPreviewState, LiveSignalsEvent,
-            LocalEncryptionEvent, NativeAttentionEvent, PaginationDirection, PaginationState,
-            ReactionGroup, RoomEvent, RoomKeyRequestStage, RoomKeyRequestStateDto,
-            RoomKeyRequestWithheldCode, SearchEvent, SyncEvent, ThreadSummaryDto, ThreadsListEvent,
-            TimelineCodeBlock, TimelineDisplayKind, TimelineDisplayLabelUpdate,
-            TimelineDisplayMetadata, TimelineEvent, TimelineFormattedBody, TimelineGapId,
-            TimelineGapPosition, TimelineItem, TimelineItemId, TimelineMedia, TimelineMediaKind,
-            TimelineMediaSource, TimelineMediaThumbnail, TimelineMegolmSessionReason,
-            TimelineMessageActions, TimelineMessageKind, TimelineMessageSource,
-            TimelineNavigationSnapshot, TimelinePendingSendTransaction, TimelineResyncReason,
-            TimelineSendFailureReason, TimelineSendState, TimelineSpoilerSpan,
-            TimelineUnreadPosition,
+            LocalEncryptionEvent, MarkdownDocumentVersion, NativeAttentionEvent,
+            PaginationDirection, PaginationState, ReactionGroup, RoomEvent, RoomKeyRequestStage,
+            RoomKeyRequestStateDto, RoomKeyRequestWithheldCode, SearchEvent, SyncEvent,
+            ThreadSummaryDto, ThreadsListEvent, TimelineCodeBlock, TimelineDisplayKind,
+            TimelineDisplayLabelUpdate, TimelineDisplayMetadata, TimelineEvent,
+            TimelineFormattedBody, TimelineGapId, TimelineGapPosition, TimelineItem,
+            TimelineItemId, TimelineMedia, TimelineMediaKind, TimelineMediaSource,
+            TimelineMediaThumbnail, TimelineMegolmSessionReason, TimelineMessageActions,
+            TimelineMessageKind, TimelineMessageSource, TimelineNavigationSnapshot,
+            TimelinePendingSendTransaction, TimelineResyncReason, TimelineSendFailureReason,
+            TimelineSendState, TimelineSpoilerSpan, TimelineUnreadPosition,
         },
         failure::{CoreFailure, TimelineFailureKind},
         ids::{RequestId, RuntimeConnectionId, TimelineBatchId, TimelineGeneration},
@@ -346,7 +347,9 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
             latest_timestamp_ms: Some(124),
         }),
         media: None,
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: vec!["@mentioned:example.test".to_owned()],
         mentions_room: false,
@@ -390,11 +393,11 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
         send_state: None,
         unable_to_decrypt: None,
         display_metadata: Some(TimelineDisplayMetadata {
-            row_id: "thread-root:$e1".to_owned(),
+            row_id: "$e1".to_owned(),
             kind: TimelineDisplayKind::ThreadRoot,
             content_event_id: Some("$e1".to_owned()),
-            activity_event_id: Some("$thread-reply:example.test".to_owned()),
-            display_timestamp_ms: Some(124),
+            activity_event_id: Some("$e1".to_owned()),
+            display_timestamp_ms: Some(123),
             group_count: 1,
             group_position: 0,
             group_id: None,
@@ -442,8 +445,11 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
                 width: Some(1),
                 height: Some(1),
             }),
+            document_version: None,
         }),
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,
@@ -468,6 +474,61 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
         unable_to_decrypt: None,
         display_metadata: None,
     };
+    let versioned_markdown_item = TimelineItem {
+        request_state: None,
+        id: TimelineItemId::Event {
+            event_id: "$md2".to_owned(),
+        },
+        sender: Some("@u:example.test".to_owned()),
+        sender_label: None,
+        sender_avatar: None,
+        body: Some("plan.md".to_owned()),
+        notice_i18n: None,
+        notice_category: None,
+        message_kind: Default::default(),
+        spoiler_spans: Vec::new(),
+        timestamp_ms: Some(457),
+        in_reply_to_event_id: Some("$md1".to_owned()),
+        formatted: None,
+        reply_quote: None,
+        thread_root: Some("$md1".to_owned()),
+        thread_summary: None,
+        media: Some(TimelineMedia {
+            kind: TimelineMediaKind::File,
+            filename: "plan.md".to_owned(),
+            source: TimelineMediaSource {
+                mxc_uri: "mxc://example.test/plan-v2".to_owned(),
+                encrypted: false,
+                encryption_version: None,
+            },
+            mimetype: Some("text/markdown".to_owned()),
+            size: Some(128),
+            width: None,
+            height: None,
+            thumbnail: None,
+            document_version: Some(MarkdownDocumentVersion {
+                version: 2,
+                previous_event_id: Some("$md1".to_owned()),
+            }),
+        }),
+        poll: None,
+        link_previews: None,
+        remote_gifs: Vec::new(),
+        link_ranges: Vec::new(),
+        mentioned_user_ids: Vec::new(),
+        mentions_room: false,
+        reactions: Vec::new(),
+        can_react: true,
+        is_redacted: false,
+        is_hidden: false,
+        can_redact: true,
+        is_edited: false,
+        can_edit: false,
+        actions: TimelineMessageActions::default(),
+        send_state: None,
+        unable_to_decrypt: None,
+        display_metadata: None,
+    };
     let send_state_item = TimelineItem {
         request_state: None,
         id: TimelineItemId::Transaction {
@@ -488,7 +549,9 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
         thread_root: None,
         thread_summary: None,
         media: None,
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,
@@ -550,7 +613,9 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
         thread_root: None,
         thread_summary: None,
         media: None,
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,
@@ -595,6 +660,7 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
         thread_root: None,
         thread_summary: None,
         media: None,
+        poll: None,
         link_previews: Some(vec![LinkPreview {
             url: "https://example.invalid/page".to_owned(),
             title: Some("Example Page".to_owned()),
@@ -616,6 +682,11 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
             }),
             state: LinkPreviewState::Ready,
         }]),
+        remote_gifs: vec![koushi_protocol::event::TimelineRemoteGif {
+            url: "https://media.giphy.com/media/fixture123/giphy.gif".to_owned(),
+            provider: koushi_state::GifProviderKind::Giphy,
+            standalone: false,
+        }],
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,
@@ -750,11 +821,11 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
                 "mentioned_user_ids": ["@mentioned:example.test"],
                 "mentions_room": false,
                 "display_metadata": {
-                    "row_id": "thread-root:$e1",
+                    "row_id": "$e1",
                     "kind": { "kind": "threadRoot" },
                     "content_event_id": "$e1",
-                    "activity_event_id": "$thread-reply:example.test",
-                    "display_timestamp_ms": 124
+                    "activity_event_id": "$e1",
+                    "display_timestamp_ms": 123
             },
                 "actions": {
                     "can_copy": true,
@@ -821,7 +892,7 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
         key: key.clone(),
         actor_generation: 2,
         generation: TimelineGeneration(2),
-        items: vec![media_item],
+        items: vec![media_item, versioned_markdown_item],
     }))
     .expect("serialize media initial items");
     assert_eq!(
@@ -849,6 +920,13 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
                     "width": 1,
                     "height": 1
             }
+        })
+    );
+    assert_eq!(
+        media_initial["event"]["InitialItems"]["items"][1]["media"]["document_version"],
+        json!({
+            "version": 2,
+            "previous_event_id": "$md1"
         })
     );
 
@@ -1126,6 +1204,7 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
         serialize_core_event(&CoreEvent::Timeline(TimelineEvent::DisplayLabelsUpdated {
             labels: vec![TimelineDisplayLabelUpdate {
                 user_id: "@u:example.test".to_owned(),
+                room_id: None,
                 display_label: "User Alias".to_owned(),
             }],
         }))
@@ -1147,6 +1226,114 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
         display_policy_updated["event"]["DisplayPolicyUpdated"]["hide_redacted"],
         json!(true)
     );
+
+    let poll_item = TimelineItem {
+        id: TimelineItemId::Event {
+            event_id: "$poll-start:example.test".to_owned(),
+        },
+        sender: Some("@u:example.test".to_owned()),
+        sender_label: Some("User".to_owned()),
+        sender_avatar: None,
+        body: Some("Synthetic poll question?".to_owned()),
+        notice_i18n: None,
+        notice_category: None,
+        message_kind: TimelineMessageKind::Text,
+        spoiler_spans: Vec::new(),
+        timestamp_ms: Some(1_760_000_000_000),
+        in_reply_to_event_id: None,
+        formatted: None,
+        reply_quote: None,
+        thread_root: None,
+        thread_summary: None,
+        media: None,
+        poll: Some(koushi_state::TimelinePoll {
+            question: "Synthetic poll question?".to_owned(),
+            kind: koushi_state::PollKind::Disclosed,
+            max_selections: 1,
+            options: vec![
+                koushi_state::PollOptionProjection {
+                    id: "opt-a".to_owned(),
+                    text: "Option A".to_owned(),
+                    vote_count: Some(2),
+                    voted_by_me: true,
+                    is_winner: false,
+                },
+                koushi_state::PollOptionProjection {
+                    id: "opt-b".to_owned(),
+                    text: "Option B".to_owned(),
+                    vote_count: Some(1),
+                    voted_by_me: false,
+                    is_winner: false,
+                },
+            ],
+            own_vote_option_ids: vec!["opt-a".to_owned()],
+            pending_option_ids: None,
+            total_votes: Some(3),
+            results_visible: true,
+            is_ended: false,
+            ended_at_ms: None,
+            has_been_edited: false,
+            can_vote: true,
+            can_end: true,
+        }),
+        link_previews: None,
+        remote_gifs: Vec::new(),
+        link_ranges: Vec::new(),
+        mentioned_user_ids: Vec::new(),
+        mentions_room: false,
+        reactions: Vec::new(),
+        can_react: true,
+        is_redacted: false,
+        is_hidden: false,
+        can_redact: true,
+        is_edited: false,
+        can_edit: false,
+        unable_to_decrypt: None,
+        request_state: None,
+        actions: TimelineMessageActions::default(),
+        send_state: None,
+        display_metadata: None,
+    };
+    let timeline_initial_poll =
+        serialize_core_event(&CoreEvent::Timeline(TimelineEvent::InitialItems {
+            request_id: Some(request_id),
+            cause_request_id: Some(request_id),
+            key: key.clone(),
+            actor_generation: 1,
+            generation: TimelineGeneration(1),
+            items: vec![poll_item],
+        }))
+        .expect("serialize poll initial items");
+    let timeline_poll_started =
+        serialize_core_event(&CoreEvent::Timeline(TimelineEvent::PollStarted {
+            request_id,
+            key: key.clone(),
+            event_id: "$poll-start:example.test".to_owned(),
+        }))
+        .expect("serialize poll started");
+    let timeline_poll_vote_cast =
+        serialize_core_event(&CoreEvent::Timeline(TimelineEvent::PollVoteCast {
+            request_id,
+            key: key.clone(),
+            poll_event_id: "$poll-start:example.test".to_owned(),
+            event_id: "$poll-vote:example.test".to_owned(),
+        }))
+        .expect("serialize poll vote cast");
+    let timeline_poll_ended =
+        serialize_core_event(&CoreEvent::Timeline(TimelineEvent::PollEnded {
+            request_id,
+            key: key.clone(),
+            poll_event_id: "$poll-start:example.test".to_owned(),
+            event_id: "$poll-end:example.test".to_owned(),
+        }))
+        .expect("serialize poll ended");
+    let operation_failed_poll_already_ended = serialize_core_event(&CoreEvent::OperationFailed {
+        request_id,
+        failure: CoreFailure::TimelineOperationFailed {
+            kind: TimelineFailureKind::PollAlreadyEnded,
+        },
+    })
+    .expect("serialize poll already ended failure");
 
     // Account events are externally tagged under the Account envelope
     let listed = serialize_core_event(&CoreEvent::Account(AccountEvent::SavedSessionsListed {
@@ -1189,6 +1376,63 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
     assert!(forwarded_oidc.get("authorization_url").is_none());
     assert!(forwarded_oidc.get("state").is_none());
 
+    let account_saved_messages_updated =
+        serialize_core_event(&CoreEvent::Account(AccountEvent::SavedMessagesUpdated {
+            request_id,
+            account_key: AccountKey("@u:example.test".to_owned()),
+            items: vec![koushi_state::SavedMessageItem {
+                room_id: "!room:example.invalid".to_owned(),
+                event_id: "$saved-1:example.invalid".to_owned(),
+                ts: 1_760_000_000_000,
+            }],
+        }))
+        .expect("serialize saved messages updated event");
+    assert_eq!(account_saved_messages_updated["kind"], json!("Account"));
+    assert_eq!(
+        account_saved_messages_updated["event"]["SavedMessagesUpdated"]["items"][0]["event_id"],
+        json!("$saved-1:example.invalid")
+    );
+
+    let account_image_packs_updated =
+        serialize_core_event(&CoreEvent::Account(AccountEvent::ImagePacksUpdated {
+            request_id,
+            account_key: AccountKey("@u:example.test".to_owned()),
+            account_pack: Some(koushi_state::ImagePack {
+                scope: koushi_state::ImagePackScope::Account,
+                pack: koushi_state::ImagePackInfo {
+                    display_name: Some("Fixture Pack".to_owned()),
+                    avatar_url: None,
+                    attribution: None,
+                    usage: vec![koushi_state::ImagePackUsage::Emoticon],
+                },
+                images: std::collections::BTreeMap::from([(
+                    "wave".to_owned(),
+                    koushi_state::ImagePackImage {
+                        url: "mxc://example.invalid/wave".to_owned(),
+                        body: Some("Wave".to_owned()),
+                        info: None,
+                        usage: vec![
+                            koushi_state::ImagePackUsage::Emoticon,
+                            koushi_state::ImagePackUsage::Sticker,
+                        ],
+                    },
+                )]),
+            }),
+            room_packs: std::collections::BTreeMap::new(),
+        }))
+        .expect("serialize image packs updated event");
+    assert_eq!(account_image_packs_updated["kind"], json!("Account"));
+
+    let account_image_pack_exported =
+        serialize_core_event(&CoreEvent::Account(AccountEvent::ImagePackExported {
+            request_id,
+            account_key: AccountKey("@u:example.test".to_owned()),
+            scope: koushi_state::ImagePackScope::Account,
+            json: "{\"images\":{},\"pack\":{}}".to_owned(),
+        }))
+        .expect("serialize image pack exported event");
+    assert_eq!(account_image_pack_exported["kind"], json!("Account"));
+
     // OperationFailed: unit failures are strings
     let failed = serialize_core_event(&CoreEvent::OperationFailed {
         request_id,
@@ -1197,6 +1441,38 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
     .expect("serialize");
     assert_eq!(failed["kind"], json!("OperationFailed"));
     assert_eq!(failed["failure"], json!("SessionNotFound"));
+
+    let operation_failed_saved_messages = serialize_core_event(&CoreEvent::OperationFailed {
+        request_id,
+        failure: CoreFailure::SavedMessagesOperationFailed {
+            kind: koushi_state::SavedMessagesFailureKind::NotSaved,
+        },
+    })
+    .expect("serialize saved messages failure event");
+    assert_eq!(
+        operation_failed_saved_messages["kind"],
+        json!("OperationFailed")
+    );
+    assert_eq!(
+        operation_failed_saved_messages["failure"],
+        json!({ "SavedMessagesOperationFailed": { "kind": "notSaved" } })
+    );
+
+    let operation_failed_image_packs = serialize_core_event(&CoreEvent::OperationFailed {
+        request_id,
+        failure: CoreFailure::ImagePacksOperationFailed {
+            kind: koushi_state::ImagePacksFailureKind::InvalidShortcode,
+        },
+    })
+    .expect("serialize image packs failure event");
+    assert_eq!(
+        operation_failed_image_packs["kind"],
+        json!("OperationFailed")
+    );
+    assert_eq!(
+        operation_failed_image_packs["failure"],
+        json!({ "ImagePacksOperationFailed": { "kind": "invalidShortcode" } })
+    );
 
     let history_keys_requested =
         serialize_core_event(&CoreEvent::Room(RoomEvent::HistoryKeysRequested {
@@ -1790,12 +2066,18 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
             "accountProfileUpdated": profile_updated,
             "accountOidcAuthorizationCreated": account_oidc_authorization_created,
             "accountReportCompleted": account_report_completed,
+            "accountSavedMessagesUpdated": account_saved_messages_updated,
+            "accountImagePacksUpdated": account_image_packs_updated,
+            "accountImagePackExported": account_image_pack_exported,
             "accountSavedSessionsListed": listed,
             "e2eeTrustVerificationProgress": e2ee_trust,
             "localEncryptionHealthChanged": local_encryption,
             "localEncryptionEventCacheStatus": local_encryption_event_cache_failed,
             "liveSignalsPresenceSet": live_presence,
             "nativeAttentionSummaryUpdated": native_attention,
+            "operationFailedPollAlreadyEnded": operation_failed_poll_already_ended,
+            "operationFailedSavedMessages": operation_failed_saved_messages,
+            "operationFailedImagePacks": operation_failed_image_packs,
             "operationFailedSessionNotFound": failed,
             "searchAttachmentsFailed": search_attachments_failed,
             "searchAttachmentsResults": search_attachments_results,
@@ -1827,6 +2109,10 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
             "timelineDisplayLabelsUpdated": display_labels_updated,
             "timelineDisplayPolicyUpdated": display_policy_updated,
             "timelineInitialItems": initial,
+            "timelineInitialPoll": timeline_initial_poll,
+            "timelinePollStarted": timeline_poll_started,
+            "timelinePollVoteCast": timeline_poll_vote_cast,
+            "timelinePollEnded": timeline_poll_ended,
             "timelineItemsUpdated": updated,
             "timelineLinkPreviewInitialItems": link_preview_initial,
             "timelineMediaDownloadCompleted": media_download_completed,
@@ -1946,6 +2232,9 @@ fn core_event_contract_artifact_key_set_does_not_shrink() {
         "accountProfileUpdated",
         "accountOidcAuthorizationCreated",
         "accountReportCompleted",
+        "accountSavedMessagesUpdated",
+        "accountImagePacksUpdated",
+        "accountImagePackExported",
         "accountSavedSessionsListed",
         "activityMarkedRead",
         "activityOpened",
@@ -1960,6 +2249,9 @@ fn core_event_contract_artifact_key_set_does_not_shrink() {
         "localEncryptionHealthChanged",
         "localEncryptionEventCacheStatus",
         "nativeAttentionSummaryUpdated",
+        "operationFailedPollAlreadyEnded",
+        "operationFailedSavedMessages",
+        "operationFailedImagePacks",
         "operationFailedSessionNotFound",
         "roomDirectMessageMissing",
         "roomDirectMessageStarted",
@@ -1992,6 +2284,7 @@ fn core_event_contract_artifact_key_set_does_not_shrink() {
         "timelineDisplayLabelsUpdated",
         "timelineDisplayPolicyUpdated",
         "timelineInitialItems",
+        "timelineInitialPoll",
         "timelineItemsUpdated",
         "timelineLinkPreviewInitialItems",
         "timelineMediaDownloadCompleted",
@@ -2006,6 +2299,9 @@ fn core_event_contract_artifact_key_set_does_not_shrink() {
         "timelineGapPositionsUpdated",
         "timelineGapRepairReleased",
         "timelinePaginationEndReached",
+        "timelinePollEnded",
+        "timelinePollStarted",
+        "timelinePollVoteCast",
         "timelineReplyQuoteInitialItems",
         "timelineResyncRequired",
         "timelineSendStateInitialItems",

@@ -61,8 +61,7 @@ fn thread_refresh_keeps_loaded_root_visible_while_pending_and_after_failure() {
                 .display_data_for_room(&activity.room_id)
                 .pop()
                 .unwrap();
-            let rendered =
-                root_display_item(&root, &item, activity.activity_event_id.clone(), Some(100));
+            let rendered = root_display_item(&root, &item);
             assert_eq!(rendered.body, item.body);
             assert_eq!(
                 rendered.display_metadata.unwrap().kind,
@@ -92,7 +91,7 @@ fn thread_refresh_keeps_loaded_root_visible_while_pending_and_after_failure() {
             .display_data_for_room(&activity.room_id)
             .pop()
             .unwrap();
-        let rendered = root_display_item(&root, &item, root.activity_event_id.clone(), Some(200));
+        let rendered = root_display_item(&root, &item);
         assert_eq!(rendered.body, item.body);
         assert_eq!(rendered.thread_summary.unwrap().reply_count, 2);
         assert_eq!(
@@ -107,19 +106,15 @@ fn thread_refresh_without_loaded_root_still_reports_loading_and_failure() {
     let activity = activity();
     let mut service = ThreadRootProjectionService::default();
     service.observe(activity.clone());
-    let root = service
-        .display_data_for_room(&activity.room_id)
-        .pop()
-        .unwrap();
-    assert!(root.pending);
-    assert!(root.item.is_none());
-    service
+    assert!(service.has_pending_attempt(&activity));
+    assert!(
+        service
+            .root_item(&activity.room_id, &activity.root_event_id)
+            .is_none()
+    );
+    let failed = service
         .mark_failed(&activity, OperationFailureKind::Sdk)
         .unwrap();
-    let root = service
-        .display_data_for_room(&activity.room_id)
-        .pop()
-        .unwrap();
-    assert!(!root.pending);
-    assert_eq!(root.failure_kind, Some(OperationFailureKind::Sdk));
+    assert!(!failed.is_pending());
+    assert_eq!(failed.failure_kind(), Some(OperationFailureKind::Sdk));
 }

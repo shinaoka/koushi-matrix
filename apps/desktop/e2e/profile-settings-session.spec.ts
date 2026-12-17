@@ -752,6 +752,11 @@ test("keyboard settings update composer send shortcut through Rust-owned command
 test("typography profile applies bundled font and emoji tokens from Rust snapshot", async ({
   page
 }) => {
+  // Raise Chromium's 250-entry Resource Timing buffer cap so fonts loaded after
+  // Vite's unbundled dev-server ESM graph are never dropped from resource entries.
+  await page.addInitScript(() => {
+    performance.setResourceTimingBufferSize(4096);
+  });
   await gotoReadyShell(page);
 
   await page.evaluate(() => {
@@ -917,6 +922,7 @@ test("bundled emoji font paints picker cells and reaction keys in the form it ca
   const row = page.locator('[data-event-id="$emoji-font:example.invalid"]');
   await row.hover();
   await row.getByRole("button", { name: t("timeline.addReaction") }).click();
+  await page.getByRole("button", { name: t("timeline.moreReactions") }).click();
   const picker = page.getByRole("dialog", { name: t("composer.emoji") });
   await picker.getByRole("searchbox").fill("thumbs up");
   const cell = picker.locator('.emoji-picker-item[title="thumbs up"]');

@@ -379,6 +379,25 @@ pub async fn ensure_device_display_name(
     session: &MatrixClientSession,
     display_name: &str,
 ) -> MatrixDeviceNameOutcome {
+    sync_device_display_name(session, display_name, false).await
+}
+
+/// Apply a user-chosen device display name right after sign-in (#2158).
+/// Unlike [`ensure_device_display_name`], this updates the device even when
+/// the server assigned a default name during login, and skips the rename
+/// request only when the server already reports the exact chosen name.
+pub async fn set_device_display_name(
+    session: &MatrixClientSession,
+    display_name: &str,
+) -> MatrixDeviceNameOutcome {
+    sync_device_display_name(session, display_name, true).await
+}
+
+async fn sync_device_display_name(
+    session: &MatrixClientSession,
+    display_name: &str,
+    overwrite_existing: bool,
+) -> MatrixDeviceNameOutcome {
     let response = match session.client().devices().await {
         Ok(response) => response,
         Err(_) => return MatrixDeviceNameOutcome::InspectionFailed,
@@ -390,11 +409,15 @@ pub async fn ensure_device_display_name(
     else {
         return MatrixDeviceNameOutcome::CurrentDeviceMissing;
     };
-    if current_device
-        .display_name
-        .as_deref()
-        .is_some_and(|name| !name.trim().is_empty())
-    {
+    let already_satisfied = if overwrite_existing {
+        current_device.display_name.as_deref().map(str::trim) == Some(display_name.trim())
+    } else {
+        current_device
+            .display_name
+            .as_deref()
+            .is_some_and(|name| !name.trim().is_empty())
+    };
+    if already_satisfied {
         return MatrixDeviceNameOutcome::Present;
     }
 
@@ -2285,6 +2308,121 @@ pub async fn account_management_capabilities(
     AccountManagementCapabilities {
         change_password,
         deactivate_account,
+    }
+}
+
+/// #2304: why signing out other devices did not complete.
+#[derive(thiserror::Error)]
+pub enum DeviceSignOutError {
+    /// The server asked for interactive authentication. `password_stage` is
+    /// true only when one offered flow is exactly the password stage, the only
+    /// stage Koushi answers.
+    #[error("interactive authentication required")]
+    UiaaChallenge {
+        session: Option<String>,
+        password_stage: bool,
+    },
+    #[error("rate limited")]
+    RateLimited,
+    #[error("network failure")]
+    Network,
+    #[error("Matrix SDK device sign-out failed")]
+    Sdk,
+}
+
+impl fmt::Debug for DeviceSignOutError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UiaaChallenge {
+                session,
+                password_stage,
+            } => formatter
+                .debug_struct("UiaaChallenge")
+                .field("session", &session.as_ref().map(|_| "SessionId(..)"))
+                .field("password_stage", password_stage)
+                .finish(),
+            Self::RateLimited => formatter.write_str("RateLimited"),
+            Self::Network => formatter.write_str("Network"),
+            Self::Sdk => formatter.write_str("Sdk"),
+        }
+    }
+}
+
+/// #2304: sign out (delete) other devices of the active account through the
+/// Matrix `/delete_devices` endpoint, answering a UIA challenge with the
+/// supplied password. The caller owns target validation. The endpoint is one
+/// request, so there is no partial success; unknown IDs are ignored by the
+/// server.
+pub async fn sign_out_devices(
+    session: &MatrixClientSession,
+    device_ids: &[String],
+    auth: Option<&IdentityResetAuthRequest>,
+    uiaa_session: Option<&str>,
+) -> Result<(), DeviceSignOutError> {
+    use matrix_sdk::ruma::api::{client::uiaa::AuthType, error::ErrorKind};
+
+    let device_ids: Vec<matrix_sdk::ruma::OwnedDeviceId> = device_ids
+        .iter()
+        .map(|id| matrix_sdk::ruma::OwnedDeviceId::from(id.as_str()))
+        .collect();
+    let auth_data = account_management_auth_data(session, auth, uiaa_session);
+    match session
+        .client()
+        .delete_devices(&device_ids, auth_data)
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            if let Some(uiaa) = error.as_uiaa_response() {
+                let password_stage = uiaa
+                    .flows
+                    .iter()
+                    .any(|flow| flow.stages.as_slice() == [AuthType::Password]);
+                return Err(DeviceSignOutError::UiaaChallenge {
+                    session: uiaa.session.clone(),
+                    password_stage,
+                });
+            }
+            match error.client_api_error_kind() {
+                Some(ErrorKind::LimitExceeded(_)) => Err(DeviceSignOutError::RateLimited),
+                _ if matches!(error, matrix_sdk::HttpError::Reqwest(_)) => {
+                    Err(DeviceSignOutError::Network)
+                }
+                _ => Err(DeviceSignOutError::Sdk),
+            }
+        }
+    }
+}
+
+/// #2304 / #2307: how Koushi can authenticate `/delete_devices` for the active
+/// session when the server offers no account-management destination.
+///
+/// - `Some(Password)`: native Matrix session logged in with a password (or a
+///   legacy persisted Matrix session whose login method was not recorded).
+/// - `Some(NoPassword)`: native Matrix session created without a password (SSO
+///   or token login); goes straight to `/delete_devices` without asking for a
+///   password.
+/// - `None`: delegated OAuth/MAS session or unauthenticated client; Koushi does
+///   not sign out other devices in-app.
+pub fn other_sessions_sign_out_auth(
+    session: &MatrixClientSession,
+) -> Option<koushi_state::OtherSessionsSignOutAuth> {
+    if !matches!(
+        session.client().auth_api(),
+        Some(matrix_sdk::AuthApi::Matrix(_))
+    ) {
+        return None;
+    }
+    match session.info.authentication_method {
+        koushi_state::SessionAuthenticationMethod::Password
+        | koushi_state::SessionAuthenticationMethod::Unknown => {
+            Some(koushi_state::OtherSessionsSignOutAuth::Password)
+        }
+        koushi_state::SessionAuthenticationMethod::Sso
+        | koushi_state::SessionAuthenticationMethod::Token => {
+            Some(koushi_state::OtherSessionsSignOutAuth::NoPassword)
+        }
+        koushi_state::SessionAuthenticationMethod::OAuth => None,
     }
 }
 

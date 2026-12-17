@@ -1,5 +1,6 @@
 use super::event_wait::{
-    find_timeline_item_with_body, projection_timeline_item, subscribe_timeline_for_qa,
+    QaEventDeadline, find_timeline_item_with_body, projection_timeline_item,
+    subscribe_timeline_for_qa,
 };
 use super::registry::EVENT_TIMEOUT;
 use super::{
@@ -299,8 +300,10 @@ async fn wait_for_display_policy_update(
 ) -> Result<(), String> {
     let _ = key;
     let timeout = Duration::from_secs(10);
+    let deadline = QaEventDeadline::after(timeout);
     loop {
-        let event = tokio::time::timeout(timeout, conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for display policy update"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
@@ -621,8 +624,10 @@ async fn wait_for_search_result(
     expected_event_id: &str,
     label: &str,
 ) -> Result<bool, String> {
+    let deadline = QaEventDeadline::after(Duration::from_secs(10));
     loop {
-        let event = tokio::time::timeout(Duration::from_secs(10), conn.recv_event())
+        let event = deadline
+            .recv(conn)
             .await
             .map_err(|_| format!("{label}: timed out waiting for SearchEvent::Results"))?
             .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;

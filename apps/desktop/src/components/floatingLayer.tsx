@@ -246,6 +246,13 @@ export interface FloatingPlacementOptions {
   enabled?: boolean;
   anchorRef?: RefObject<Element | null>;
   /**
+   * Optional explicit viewport anchor rectangle (for example, pointer
+   * coordinates where a quick-reaction bar was triggered). When provided, it
+   * overrides `anchorRef`'s bounding rectangle while keeping `anchorRef` for
+   * boundary resolution.
+   */
+  anchorRect?: FloatingRect | null;
+  /**
    * `contentRef` measures the panel element, or null (the default). Sizing from
    * the panel's own layout is what a content-sized menu needs: its rows decide
    * its height, so the height cannot be a caller constant. The measurement
@@ -286,6 +293,7 @@ export function useFloatingPlacement(
   const {
     enabled = true,
     anchorRef,
+    anchorRect,
     contentRef,
     resolveBoundaryElement,
     placement,
@@ -297,8 +305,25 @@ export function useFloatingPlacement(
   } = options;
   const [resolved, setResolved] = useState<FloatingPlacementResult | null>(null);
 
+  const anchorRectTop = anchorRect?.top ?? null;
+  const anchorRectRight = anchorRect?.right ?? null;
+  const anchorRectBottom = anchorRect?.bottom ?? null;
+  const anchorRectLeft = anchorRect?.left ?? null;
+
   const measure = useCallback(() => {
     const anchorElement = anchorRef?.current ?? null;
+    const explicitAnchor: FloatingRect | null =
+      anchorRectTop !== null &&
+      anchorRectRight !== null &&
+      anchorRectBottom !== null &&
+      anchorRectLeft !== null
+        ? {
+            top: anchorRectTop,
+            right: anchorRectRight,
+            bottom: anchorRectBottom,
+            left: anchorRectLeft,
+          }
+        : null;
     const boundaryElement =
       anchorElement && resolveBoundaryElement
         ? resolveBoundaryElement(anchorElement)
@@ -317,7 +342,7 @@ export function useFloatingPlacement(
     const next = resolveFloatingPlacement({
       safeTop: nativeTitlebarSafeTop(),
       align,
-      anchor: viewportRectOf(anchorElement),
+      anchor: explicitAnchor ?? viewportRectOf(anchorElement),
       blockSize: contentSize ? contentSize.bottom - contentSize.top : blockSize ?? 0,
       boundary: viewportRectOf(boundaryElement),
       comfortableBlockSize,
@@ -331,6 +356,10 @@ export function useFloatingPlacement(
     setResolved((current) => (placementsEqual(current, next) ? current : next));
   }, [
     align,
+    anchorRectBottom,
+    anchorRectLeft,
+    anchorRectRight,
+    anchorRectTop,
     anchorRef,
     blockSize,
     comfortableBlockSize,

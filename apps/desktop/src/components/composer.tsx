@@ -7,24 +7,31 @@ import {
   type RefObject,
   memo,
   useCallback,
+  useContext,
   useEffect,
+  useLayoutEffect,
   useId,
+  useMemo,
   useRef,
   useState
 } from "react";
 import {
   AtSign,
+  BarChart3,
   Bold,
   Bot,
   Clock3,
   Code2,
+  Eye,
   Italic,
   Link2,
   List,
   Paperclip,
+  Plus,
   Send,
   Sigma,
   Smile,
+  Sticker,
   TextQuote,
   X
 } from "lucide-react";
@@ -34,10 +41,17 @@ import type {
   AssistantDraftMarker,
   ComposerDocument,
   ComposerSurface,
+  GifSearchResult,
   ResolveComposerKeyAction,
+  ResolvedCustomEmoji,
   TimelineMediaDownloadState
 } from "../domain/types";
-import type { ReplyQuote } from "../domain/coreEvents";
+import { useAppStore } from "../domain/appStore";
+import {
+  renderableThumbnailSourceUrl,
+  renderableThumbnailStillSourceUrl
+} from "../backend/linkMediaRuntime";
+import type { ComposerReplyQuote } from "../domain/composerReplyQuote";
 import {
   ReplyQuoteThumbnail,
   replyQuoteBody
@@ -47,11 +61,23 @@ import {
   IS_MAC_PLATFORM,
   applyMacEmacsAction,
   composerKeyEventFromDom,
+  isComposerCommandModifier,
   macEmacsActionFromEvent,
   shouldLetNativeImeHandleComposerKeyEvent,
   shouldResolveComposerKeyEvent
 } from "../domain/composerKeyEvents";
 import { LazyEmojiPicker } from "./LazyEmojiPicker";
+import { PollCreatorDialog, type StartPollPayload } from "./PollCreatorDialog";
+import {
+  CustomEmojiImage,
+  collectCustomPackSections,
+  useImagePacksRuntime,
+  type StickerSelection
+} from "./CustomEmojiImage";
+import { StickerPicker } from "./StickerPicker";
+import { AnimatedGifImage } from "./AnimatedGifImage";
+import { GifPicker } from "./GifPicker";
+import { useGifPickerRuntime } from "./GifPickerRuntimeContext";
 import {
   ImeInlineMentionEditor,
   type ImeInlineMentionEditorHandle,
@@ -77,9 +103,21 @@ import {
   type NativeFileDropEvent
 } from "../backend/nativeFileDropRuntime";
 import { EntityAvatar } from "./Shell";
+import { onMenuKeyDown } from "./ContextMenuSurface";
 import { useOutsidePressDismissal } from "./popupDismissal";
 import { Tooltip } from "./Tooltip";
 import { useStableEvent } from "./useStableEvent";
+import {
+  ComposerPreviewPane,
+  ComposerPreviewRendererContext,
+  isComposerPreviewToggleKey
+} from "./ComposerPreviewPane";
+import {
+  type OpenMatrixTargetHandler,
+  renderMessageBody,
+  useSpoilerReveal,
+  writeClipboardText
+} from "./timeline/TimelineMessageBody";
 import {
   attachmentPasteNeedsNativeImageRead,
   attachmentTransferHasFiles,
@@ -122,6 +160,30 @@ function inlineFormatFromKey(key: string): InlineFormat | null {
   }
 }
 
+function ComposerReplyBody({
+  quote,
+  text,
+  codeBlockWrap,
+  onOpenMatrixTarget
+}: {
+  quote: ComposerReplyQuote;
+  text: string;
+  codeBlockWrap: boolean;
+  onOpenMatrixTarget?: OpenMatrixTargetHandler;
+}) {
+  const spoilerState = useSpoilerReveal();
+  return (
+    <div className="composer-reply-quote-body" dir="auto">
+      {renderMessageBody(quote, text, {
+        codeBlockWrap,
+        onCopyText: (value) => void writeClipboardText(value).catch(() => undefined),
+        spoilerState,
+        onOpenMatrixTarget
+      })}
+    </div>
+  );
+}
+
 export const Composer = memo(function Composer({
   surface = "main",
   editorOnly = false,
@@ -132,6 +194,7 @@ export const Composer = memo(function Composer({
   stagedUploadsReady = false,
   isSending,
   mathModeEnabled = true,
+  codeBlockWrap = true,
   recentEmojis = [],
   mentionCandidates = [],
   mentionCandidatesLoading = false,
@@ -140,6 +203,7 @@ export const Composer = memo(function Composer({
   ariaLabel = t("composer.messageComposer"),
   document,
   placeholder,
+  roomId,
   roomName,
   onCancel,
   onCancelReply,
@@ -150,7 +214,9 @@ export const Composer = memo(function Composer({
   onMathModeChange = () => undefined,
   onRecentEmojisChange = () => undefined,
   onMentionQueryChange = () => undefined,
+  onOpenMatrixTarget,
   onScheduleSend,
+  onStartPoll,
   onSend,
   onSendStagedUploads,
   onTabToSend,
@@ -172,6 +238,8 @@ export const Composer = memo(function Composer({
   stagedUploadsReady?: boolean;
   isSending: boolean;
   mathModeEnabled?: boolean;
+  /** #2475: mirrors the timeline's `display.code_block_wrap` setting in Preview. */
+  codeBlockWrap?: boolean;
   recentEmojis?: string[];
   mentionCandidates?: MentionCandidate[];
   mentionCandidatesLoading?: boolean;
@@ -180,17 +248,22 @@ export const Composer = memo(function Composer({
   ariaLabel?: string;
   document: ComposerDocument;
   placeholder?: string;
+  /** Room whose image packs and own display name apply to Composer Preview (#2474). */
+  roomId?: string | null;
   roomName: string;
   onCancel?: () => void;
   onCancelReply: () => void;
-  replyQuote?: ReplyQuote | null;
+  replyQuote?: ComposerReplyQuote | null;
   replyQuoteThumbnail?: TimelineMediaDownloadState;
   onAttachFiles?: (files: File[]) => void | Promise<void>;
   onDocumentChange: (document: ComposerDocument) => void;
   onMathModeChange?: (enabled: boolean) => void | Promise<void>;
   onRecentEmojisChange?: (emojis: string[]) => void | Promise<void>;
   onMentionQueryChange?: (query: string | null) => void;
+  /** #2476: routes `matrix.to` permalinks in Composer Preview through the timeline's in-app handler. */
+  onOpenMatrixTarget?: OpenMatrixTargetHandler;
   onScheduleSend?: (sendAtMs: number, document: ComposerDocument) => void | Promise<void>;
+  onStartPoll?: (payload: StartPollPayload) => Promise<void>;
   onSend: (document: ComposerDocument) => void | Promise<void>;
   /** Focuses an owning Send button for an unmodified forward Tab. */
   onTabToSend?: () => void;
@@ -228,13 +301,106 @@ export const Composer = memo(function Composer({
   // #1557: re-render this memoised composer when the catalog locale changes.
   useActiveLocaleKey();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const plusMenuRef = useRef<HTMLSpanElement>(null);
+  const plusMenuTriggerRef = useRef<HTMLButtonElement>(null);
+  const plusMenuListRef = useRef<HTMLDivElement>(null);
   const emojiButtonRef = useRef<HTMLButtonElement>(null);
   const sendButtonRef = useRef<HTMLButtonElement>(null);
   const macKillRingRef = useRef<string>("");
   const onMentionQueryChangeRef = useRef(onMentionQueryChange);
   onMentionQueryChangeRef.current = onMentionQueryChange;
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [pollCreatorOpen, setPollCreatorOpen] = useState(false);
+  const closePollCreator = useCallback(() => {
+    setPollCreatorOpen(false);
+  }, []);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
+  const [gifPickerOpen, setGifPickerOpen] = useState(false);
+  const [pendingGif, setPendingGif] = useState<GifSearchResult | null>(null);
+  const stickerButtonRef = useRef<HTMLButtonElement>(null);
+  const gifButtonRef = useRef<HTMLButtonElement>(null);
+  const imagePacks = useAppStore((state) => state.snapshot?.state.domain.image_packs);
+  const gifPickerEnabled = useAppStore(
+    (state) => state.snapshot?.state.domain.settings.values.gif_picker.enabled ?? false
+  );
+  const gifMediaCache = useAppStore(
+    (state) => state.snapshot?.state.domain.gif_picker?.media_cache
+  );
+  const gifPickerRuntime = useGifPickerRuntime();
+  const activeRoomId = useAppStore(
+    (state) => state.snapshot?.state.ui.navigation.active_room_id ?? null
+  );
+  const activeThreadRootId = useAppStore((state) =>
+    state.snapshot?.state.ui.thread.kind === "open"
+      ? state.snapshot.state.ui.thread.root_event_id
+      : null
+  );
+  const imagePacksRuntime = useImagePacksRuntime();
+  const customEmojiPacks = useMemo(
+    () => collectCustomPackSections(imagePacks, "emoticon", activeRoomId),
+    [activeRoomId, imagePacks]
+  );
+  const stickerPacks = useMemo(
+    () => collectCustomPackSections(imagePacks, "sticker", activeRoomId),
+    [activeRoomId, imagePacks]
+  );
+  const toggleStickerPicker = useCallback(() => {
+    setEmojiPickerOpen(false);
+    setGifPickerOpen(false);
+    setStickerPickerOpen((open) => !open);
+  }, []);
+  const closeStickerPicker = useCallback(() => {
+    setStickerPickerOpen(false);
+  }, []);
+  const toggleGifPicker = useCallback(() => {
+    setEmojiPickerOpen(false);
+    setStickerPickerOpen(false);
+    setGifPickerOpen((open) => !open);
+  }, []);
+  const closeGifPicker = useCallback(() => {
+    setGifPickerOpen(false);
+  }, []);
+  const [resolvedCustomEmojis, setResolvedCustomEmojis] = useState<ResolvedCustomEmoji[]>([]);
+  const uniqueResolvedCustomEmojis = useMemo(() => {
+    if (resolvedCustomEmojis.length <= 1) {
+      return resolvedCustomEmojis;
+    }
+    const seen = new Set<string>();
+    const deduped: ResolvedCustomEmoji[] = [];
+    for (const entry of resolvedCustomEmojis) {
+      const key = `${entry.shortcode}:${entry.url}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        deduped.push(entry);
+      }
+    }
+    return deduped;
+  }, [resolvedCustomEmojis]);
+  const shortcodeResolveSeqRef = useRef(0);
+  useOutsidePressDismissal({
+    open: plusMenuOpen,
+    kind: "composer-plus-menu",
+    contentRef: plusMenuRef,
+    onDismiss: () => setPlusMenuOpen(false)
+  });
+  useEffect(() => {
+    if (!plusMenuOpen) return;
+    plusMenuListRef.current
+      ?.querySelector<HTMLElement>('[role^="menuitem"]')
+      ?.focus();
+    function onKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape" && !event.isComposing) {
+        event.preventDefault();
+        event.stopPropagation();
+        setPlusMenuOpen(false);
+        plusMenuTriggerRef.current?.focus();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [plusMenuOpen]);
   // #498: capture the editor selection when the emoji picker opens so the
   // picker's own focus (search input, grid) never loses the caret/selection
   // the emoji must be inserted at.
@@ -245,16 +411,33 @@ export const Composer = memo(function Composer({
     if (!emojiPickerOpen) {
       emojiInsertionSelectionRef.current = selectionRange();
     }
+    setStickerPickerOpen(false);
+    setGifPickerOpen(false);
     setEmojiPickerOpen((open) => !open);
   }, [emojiPickerOpen]);
   const closeEmojiPicker = useCallback(() => {
     setEmojiPickerOpen(false);
   }, []);
   // #1941: the read-only lock takes the write path away, so an already-open
-  // picker must not keep offering emojis it can no longer insert.
+  // picker, menu, or poll creator dialog must not stay open when read-only.
   useEffect(() => {
-    if (!canEdit) closeEmojiPicker();
-  }, [canEdit, closeEmojiPicker]);
+    if (!canEdit) {
+      closeEmojiPicker();
+      closeStickerPicker();
+      closeGifPicker();
+      setPlusMenuOpen(false);
+      setPollCreatorOpen(false);
+    }
+  }, [canEdit, closeEmojiPicker, closeGifPicker, closeStickerPicker]);
+  useEffect(() => {
+    if (!gifPickerEnabled) {
+      closeGifPicker();
+      setPendingGif(null);
+    }
+  }, [gifPickerEnabled, closeGifPicker]);
+  useEffect(() => {
+    setPendingGif(null);
+  }, [draftKey]);
   const [scheduleValue, setScheduleValue] = useState(() => defaultScheduleDateTimeValue());
   const [localDocument, setLocalDocument] = useState(document);
   const previousDocumentRef = useRef(document);
@@ -266,6 +449,21 @@ export const Composer = memo(function Composer({
   const [activeMentionIndex, setActiveMentionIndex] = useState(0);
   const [dismissedMentionKey, setDismissedMentionKey] = useState<string | null>(null);
   const [fileDragActive, setFileDragActive] = useState(false);
+  // #2341: the host supplies Core's renderer; without one there is no Preview.
+  const renderPreview = useContext(ComposerPreviewRendererContext) ?? undefined;
+  // #2341: presentation only. The editor stays mounted (hidden) while the
+  // preview shows, so the DOM-owned draft, its selection and IME state survive.
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const previewAvailable = renderPreview !== undefined && !editorOnly;
+  const previewing = previewOpen && previewAvailable;
+  const canInsert = canEdit && !previewing;
+  // #2341: the preview hides the editor, so the picker has nowhere to insert.
+  useEffect(() => {
+    if (previewing) {
+      closeEmojiPicker();
+      closeGifPicker();
+    }
+  }, [previewing, closeEmojiPicker, closeGifPicker]);
   // A surface that hosts the editor (the upload staging dialog) owns the
   // decision of when its editor takes focus, so it can hand in its own handle
   // instead of the composer keeping the only reference.
@@ -276,6 +474,42 @@ export const Composer = memo(function Composer({
   const mountedRef = useRef(true);
   const sectionRef = useRef<HTMLElement>(null);
   const draftKeyRef = useRef(draftKey);
+  const draftEpochRef = useRef(0);
+  const pendingAnimationFramesRef = useRef<Set<number>>(new Set());
+  const scheduleAnimationFrame = useCallback((callback: FrameRequestCallback) => {
+    const frame = requestAnimationFrame((time) => {
+      pendingAnimationFramesRef.current.delete(frame);
+      callback(time);
+    });
+    pendingAnimationFramesRef.current.add(frame);
+    return frame;
+  }, []);
+  const cancelScheduledAnimationFrame = useCallback((frame: number) => {
+    if (pendingAnimationFramesRef.current.delete(frame)) {
+      cancelAnimationFrame(frame);
+    }
+  }, []);
+  const scheduleEditorFocus = useCallback(
+    (selection?: DocumentSelection) => {
+      const scheduledDraftEpoch = draftEpochRef.current;
+      scheduleAnimationFrame(() => {
+        if (draftEpochRef.current !== scheduledDraftEpoch) return;
+        const handle = editorRef.current;
+        if (!handle) return;
+        handle.focus();
+        if (selection) handle.setSelection(selection);
+      });
+    },
+    [editorRef, scheduleAnimationFrame]
+  );
+  // A draft change owns the next frame, not whichever room the focus frame
+  // was scheduled from. Drop every pending editor-focus frame before paint.
+  useLayoutEffect(() => {
+    for (const frame of pendingAnimationFramesRef.current) {
+      cancelAnimationFrame(frame);
+    }
+    pendingAnimationFramesRef.current.clear();
+  }, [draftKey]);
   // Read by the reply-focus frame, which runs after the commit it was scheduled in.
   const localDocumentRef = useRef(localDocument);
   localDocumentRef.current = localDocument;
@@ -283,14 +517,40 @@ export const Composer = memo(function Composer({
   if (localDraftKey !== draftKey) {
     const end = documentLength(document);
     draftKeyRef.current = draftKey;
+    draftEpochRef.current += 1;
     setLocalDraftKey(draftKey);
     setLocalDocument(document);
     setDocumentSelection({ start: end, end });
     documentEpochRef.current += 1;
     // A different draft must never reuse a selection captured for the old one.
     emojiInsertionSelectionRef.current = null;
+    // #2341: another room's draft opens for writing, not in a preview.
+    setPreviewOpen(false);
   }
   const localValue = plainBodyFromDocument(localDocument);
+  useEffect(() => {
+    const resolver = imagePacksRuntime.resolveComposerShortcodes;
+    if (!resolver || !localValue.includes(":")) {
+      setResolvedCustomEmojis((current) => (current.length === 0 ? current : []));
+      return;
+    }
+    const seq = ++shortcodeResolveSeqRef.current;
+    let cancelled = false;
+    void resolver(localValue, activeRoomId)
+      .then((resolved) => {
+        if (!cancelled && shortcodeResolveSeqRef.current === seq) {
+          setResolvedCustomEmojis(resolved);
+        }
+      })
+      .catch(() => {
+        if (!cancelled && shortcodeResolveSeqRef.current === seq) {
+          setResolvedCustomEmojis([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRoomId, imagePacks, imagePacksRuntime.resolveComposerShortcodes, localValue]);
   const mentionQueryText = localDocument.inlines
     .map((inline) => (inline.kind === "text" ? inline.text : "\uFFFC"))
     .join("");
@@ -306,8 +566,8 @@ export const Composer = memo(function Composer({
       : mentionCandidates;
   const autocompleteOpen =
     // #1941: a draft saved with an unfinished `@query` must not offer mention
-    // rows the locked composer cannot insert.
-    canEdit &&
+    // rows the locked composer cannot insert. #2341: nor while previewing.
+    canInsert &&
     activeMention !== null &&
     activeMentionKey !== dismissedMentionKey &&
     (activeMentionSuggestions.length > 0 || mentionCandidatesLoading);
@@ -318,7 +578,8 @@ export const Composer = memo(function Composer({
     autocompleteOpen && activeMentionOption
       ? `${autocompleteListboxId}-option-${Math.min(activeMentionIndex, activeMentionSuggestions.length - 1)}`
       : undefined;
-  const sendEnabled = canEdit && !isSending && localValue.trim().length > 0;
+  const sendEnabled =
+    canEdit && !isSending && (localValue.trim().length > 0 || pendingGif !== null);
   // #1904: editor-only surfaces cannot carry attachments, so none of them may
   // draw the drop target or swallow a drop/paste it cannot act on. A composer
   // without an attach handler is attachment-free in the same way.
@@ -334,6 +595,16 @@ export const Composer = memo(function Composer({
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(
+    () => () => {
+      for (const frame of pendingAnimationFramesRef.current) {
+        cancelAnimationFrame(frame);
+      }
+      pendingAnimationFramesRef.current.clear();
+    },
+    []
+  );
 
   useEffect(() => {
     const previousDocument = previousDocumentRef.current;
@@ -363,7 +634,9 @@ export const Composer = memo(function Composer({
     if (editorRef.current?.isComposing()) return;
     // `document` here is the draft prop, so the DOM document is explicit.
     if (sectionRef.current?.contains(window.document.activeElement)) return;
-    requestAnimationFrame(() => {
+    const scheduledDraftEpoch = draftEpochRef.current;
+    const frame = scheduleAnimationFrame(() => {
+      if (draftEpochRef.current !== scheduledDraftEpoch) return;
       const handle = editorRef.current;
       if (!handle) return;
       const end = documentLength(localDocumentRef.current);
@@ -373,7 +646,15 @@ export const Composer = memo(function Composer({
       // the mention popup, so it has to move with it.
       setDocumentSelection({ start: end, end });
     });
-  }, [replyTargetId, draftKey, assistantDraftRevision, editorRef]);
+    return () => cancelScheduledAnimationFrame(frame);
+  }, [
+    replyTargetId,
+    draftKey,
+    assistantDraftRevision,
+    editorRef,
+    scheduleAnimationFrame,
+    cancelScheduledAnimationFrame
+  ]);
 
   useEffect(() => {
     setActiveMentionIndex(0);
@@ -431,9 +712,7 @@ export const Composer = memo(function Composer({
     );
     const cursor = start + cursorOffset;
     commitEditorMutation({ document: nextDocument, selection: { start: cursor, end: cursor } });
-    requestAnimationFrame(() => {
-      editorRef.current?.focus();
-    });
+    scheduleEditorFocus();
   }
 
   function closeAutocompleteForCurrentQuery() {
@@ -456,6 +735,12 @@ export const Composer = memo(function Composer({
 
   function keepComposerFocus(event: MouseEvent<HTMLButtonElement>) {
     event.preventDefault();
+  }
+
+  /** #2341: back to the same draft, with the caret where it was. */
+  function closePreview() {
+    setPreviewOpen(false);
+    scheduleEditorFocus(documentSelection);
   }
 
   function appendSubmitDiagnostic(stage: string, details: string) {
@@ -485,12 +770,32 @@ export const Composer = memo(function Composer({
       appendSubmitDiagnostic("blocked", `trigger=${trigger} reason=already_sending`);
       return;
     }
-    if (!intentValue.trim()) {
+    if (!intentValue.trim() && pendingGif === null) {
       appendSubmitDiagnostic("blocked", `trigger=${trigger} reason=empty_body`);
       return;
     }
+    let documentToSend = intentDocument;
+    if (pendingGif !== null) {
+      if (intentValue.trim().length === 0) {
+        documentToSend = {
+          version: 2,
+          inlines: [{ kind: "text", text: pendingGif.media_url }]
+        };
+      } else {
+        const endOffset = documentLength(intentDocument);
+        documentToSend = pasteDocumentText(
+          intentDocument,
+          endOffset,
+          endOffset,
+          `\n${pendingGif.media_url}`
+        ).document;
+      }
+      setPendingGif(null);
+    }
     appendSubmitDiagnostic("handoff", `trigger=${trigger} target=text`);
-    void Promise.resolve(onSend(intentDocument)).then(
+    // #2341: as on GitHub, sending returns the composer to writing.
+    setPreviewOpen(false);
+    void Promise.resolve(onSend(documentToSend)).then(
       () => appendSubmitDiagnostic("callback_settled", `trigger=${trigger} outcome=resolved`),
       () => appendSubmitDiagnostic("callback_settled", `trigger=${trigger} outcome=rejected`)
     );
@@ -571,9 +876,6 @@ export const Composer = memo(function Composer({
     const { start, end } = captured ?? selectionRange();
     emojiInsertionSelectionRef.current = null;
     replaceTextRange(start, end, emoji);
-    requestAnimationFrame(() => {
-      editorRef.current?.focus();
-    });
   }
 
   function acceptMention(candidate: MentionCandidate) {
@@ -607,9 +909,7 @@ export const Composer = memo(function Composer({
     ).document;
     const cursor = activeMention.start + 2;
     commitEditorMutation({ document: nextDocument, selection: { start: cursor, end: cursor } });
-    requestAnimationFrame(() => {
-      editorRef.current?.focus();
-    });
+    scheduleEditorFocus();
   }
 
   async function onAttachFileChange(event: ChangeEvent<HTMLInputElement>) {
@@ -728,11 +1028,19 @@ export const Composer = memo(function Composer({
     ) {
       return;
     }
+    // #2341: a scheduled send leaves the preview the way a send does.
+    setPreviewOpen(false);
     await onScheduleSend?.(sendAtMs, localDocument);
     setScheduleOpen(false);
   }
 
   function onComposerKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    // #2341: from the draft to its preview; the preview handles the way back.
+    if (previewAvailable && isComposerPreviewToggleKey(event)) {
+      event.preventDefault();
+      setPreviewOpen(true);
+      return;
+    }
     if (IS_MAC_PLATFORM && !event.nativeEvent.isComposing) {
       const emacsAction = macEmacsActionFromEvent(event);
       if (emacsAction !== null) {
@@ -776,16 +1084,10 @@ export const Composer = memo(function Composer({
         return;
       }
     }
-    // #1949: the toolbar's Bold and Italic. Ctrl is AppKit's text-editing modifier
-    // on macOS (see `shortcutIdForKeyboardEvent`), so the format modifier is Cmd
-    // there and Ctrl elsewhere; a composition owns the keyboard and the lock owns
-    // the write path, so neither reaches the document.
-    if (
-      canEdit &&
-      !event.nativeEvent.isComposing &&
-      !event.altKey &&
-      (IS_MAC_PLATFORM ? event.metaKey && !event.ctrlKey : event.ctrlKey)
-    ) {
+    // #1949: the toolbar's Bold and Italic, on the composer's command modifier;
+    // a composition owns the keyboard and the lock owns the write path, so
+    // neither reaches the document.
+    if (canEdit && !event.nativeEvent.isComposing && isComposerCommandModifier(event)) {
       // #2005: Element binds Quote to Cmd/Ctrl+Shift+>.
       if (event.shiftKey && event.key === ">") {
         event.preventDefault();
@@ -930,7 +1232,7 @@ export const Composer = memo(function Composer({
             aria-label={t("composer.emoji")}
             aria-expanded={emojiPickerOpen}
             aria-haspopup="dialog"
-            disabled={!canEdit}
+            disabled={!canInsert}
             onClick={toggleEmojiPicker}
             {...tooltipProps}
           >
@@ -942,6 +1244,7 @@ export const Composer = memo(function Composer({
         <LazyEmojiPicker
           anchorRef={emojiButtonRef}
           recentEmojis={recentEmojis}
+          customEmojiPacks={customEmojiPacks}
           onRecentEmojisChange={(emojis) => void onRecentEmojisChange(emojis)}
           onSelect={insertEmoji}
           onClose={closeEmojiPicker}
@@ -949,6 +1252,105 @@ export const Composer = memo(function Composer({
       ) : null}
     </span>
   );
+
+  const handleSelectSticker = useCallback(
+    (sticker: StickerSelection) => {
+      if (!activeRoomId || !imagePacksRuntime.sendSticker) {
+        return;
+      }
+      const threadRoot = surface === "thread" ? activeThreadRootId : null;
+      void imagePacksRuntime.sendSticker(activeRoomId, sticker, threadRoot);
+    },
+    [activeRoomId, activeThreadRootId, imagePacksRuntime, surface]
+  );
+
+  const stickerControl =
+    !editorOnly && imagePacksRuntime.sendSticker && activeRoomId ? (
+      <span className="composer-sticker-control">
+        <Tooltip label={t("composer.sticker")} placement="above">
+          {(tooltipProps) => (
+            <button
+              ref={stickerButtonRef}
+              className="icon-button"
+              type="button"
+              aria-label={t("composer.sticker")}
+              aria-expanded={stickerPickerOpen}
+              aria-haspopup="dialog"
+              disabled={!canEdit || isSending}
+              onClick={toggleStickerPicker}
+              {...tooltipProps}
+            >
+              <Sticker size={ICON_SIZE.control} />
+            </button>
+          )}
+        </Tooltip>
+        {stickerPickerOpen ? (
+          <StickerPicker
+            anchorRef={stickerButtonRef}
+            packs={stickerPacks}
+            onSelectSticker={handleSelectSticker}
+            onClose={closeStickerPicker}
+          />
+        ) : null}
+      </span>
+    ) : null;
+
+  const handleSelectGif = useCallback(
+    (gif: GifSearchResult) => {
+      setPendingGif(gif);
+      void gifPickerRuntime.fetchRemoteGifMedia(gif.media_url);
+      scheduleEditorFocus();
+    },
+    [gifPickerRuntime, scheduleEditorFocus]
+  );
+
+  const gifControl =
+    !editorOnly && gifPickerEnabled ? (
+      <span className="composer-gif-control">
+        <Tooltip label={t("composer.gifButton")} placement="above">
+          {(tooltipProps) => (
+            <button
+              ref={gifButtonRef}
+              className="icon-button composer-gif-button"
+              type="button"
+              aria-label={t("composer.gifButton")}
+              aria-expanded={gifPickerOpen}
+              aria-haspopup="dialog"
+              data-testid="composer-gif-button"
+              disabled={!canInsert || isSending}
+              onClick={toggleGifPicker}
+              {...tooltipProps}
+            >
+              <span className="composer-gif-badge" aria-hidden="true">
+                {t("timeline.gifRemoteLabel")}
+              </span>
+            </button>
+          )}
+        </Tooltip>
+        {gifPickerOpen ? (
+          <GifPicker
+            anchorRef={gifButtonRef}
+            onQueryGifPicker={gifPickerRuntime.queryGifPicker}
+            onFetchRemoteGifMedia={gifPickerRuntime.fetchRemoteGifMedia}
+            onSelectGif={handleSelectGif}
+            onOpenSettings={gifPickerRuntime.openGifSettings}
+            onClose={closeGifPicker}
+          />
+        ) : null}
+      </span>
+    ) : null;
+
+  const pendingGifMediaEntry = pendingGif
+    ? gifMediaCache?.[pendingGif.media_url] ?? gifMediaCache?.[pendingGif.preview_url]
+    : undefined;
+  const pendingGifSrc =
+    pendingGifMediaEntry?.kind === "ready"
+      ? renderableThumbnailSourceUrl(pendingGifMediaEntry.source_ref)
+      : null;
+  const pendingGifStillSrc =
+    pendingGifMediaEntry?.kind === "ready"
+      ? renderableThumbnailStillSourceUrl(pendingGifMediaEntry.source_ref)
+      : null;
 
   // The count is part of the clock's accessible name as well as its badge: the
   // badge itself is presentation-only, so assistive technology still learns how
@@ -991,7 +1393,7 @@ export const Composer = memo(function Composer({
             className="icon-button"
             type="button"
             aria-label={t("composer.mention")}
-            disabled={!canEdit}
+            disabled={!canInsert}
             onMouseDown={keepComposerFocus}
             onClick={insertMentionTrigger}
             {...tooltipProps}
@@ -1022,6 +1424,62 @@ export const Composer = memo(function Composer({
             </button>
           )}
         </Tooltip>
+      ) : null}
+      {stickerControl}
+      {gifControl}
+      {onStartPoll ? (
+        <span ref={plusMenuRef} className="composer-plus-anchor">
+          <Tooltip label={t("composer.moreActions")} placement="above">
+            {(tooltipProps) => (
+              <button
+                ref={plusMenuTriggerRef}
+                className="icon-button composer-plus-button"
+                type="button"
+                aria-label={t("composer.moreActions")}
+                aria-haspopup="menu"
+                aria-expanded={plusMenuOpen}
+                disabled={!canEdit}
+                data-testid="composer-plus-button"
+                onClick={() => setPlusMenuOpen((open) => !open)}
+                {...tooltipProps}
+              >
+                <Plus size={ICON_SIZE.control} />
+              </button>
+            )}
+          </Tooltip>
+          {plusMenuOpen ? (
+            <div
+              ref={plusMenuListRef}
+              className="composer-plus-menu"
+              role="menu"
+              aria-label={t("composer.moreActions")}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setPlusMenuOpen(false);
+                  plusMenuTriggerRef.current?.focus();
+                  return;
+                }
+                onMenuKeyDown(event, event.currentTarget);
+              }}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                className="composer-plus-menu-item"
+                data-testid="composer-create-poll-item"
+                onClick={() => {
+                  setPlusMenuOpen(false);
+                  setPollCreatorOpen(true);
+                }}
+              >
+                <BarChart3 size={ICON_SIZE.compact} aria-hidden="true" />
+                <span>{t("poll.createAction")}</span>
+              </button>
+            </div>
+          ) : null}
+        </span>
       ) : null}
     </div>
   );
@@ -1112,10 +1570,14 @@ export const Composer = memo(function Composer({
                 <span className="composer-reply-quote-sender" dir="auto">
                   {peopleFacingLabel(replyQuote.sender_label)}
                 </span>
-                {replyQuoteText !== null ? (
-                  <span className="composer-reply-quote-body" dir="auto">
-                    {replyQuoteText}
-                  </span>
+                {replyQuote.formatted || replyQuoteText !== null ? (
+                  <ComposerReplyBody
+                    key={replyQuote.event_id}
+                    quote={replyQuote}
+                    text={replyQuoteText ?? ""}
+                    codeBlockWrap={codeBlockWrap}
+                    onOpenMatrixTarget={onOpenMatrixTarget}
+                  />
                 ) : null}
               </div>
               <ReplyQuoteThumbnail
@@ -1149,7 +1611,7 @@ export const Composer = memo(function Composer({
               className="icon-button"
               type="button"
               aria-label={t("composer.bold")}
-              disabled={!canEdit}
+              disabled={!canInsert}
               onMouseDown={keepComposerFocus}
               onClick={() => applyInlineFormat("bold")}
               {...tooltipProps}
@@ -1164,7 +1626,7 @@ export const Composer = memo(function Composer({
               className="icon-button"
               type="button"
               aria-label={t("composer.italic")}
-              disabled={!canEdit}
+              disabled={!canInsert}
               onMouseDown={keepComposerFocus}
               onClick={() => applyInlineFormat("italic")}
               {...tooltipProps}
@@ -1179,7 +1641,7 @@ export const Composer = memo(function Composer({
               className="icon-button"
               type="button"
               aria-label={t("composer.link")}
-              disabled={!canEdit}
+              disabled={!canInsert}
               onMouseDown={keepComposerFocus}
               onClick={applyLinkMarkdown}
               {...tooltipProps}
@@ -1194,7 +1656,7 @@ export const Composer = memo(function Composer({
               className="icon-button"
               type="button"
               aria-label={t("composer.list")}
-              disabled={!canEdit}
+              disabled={!canInsert}
               onMouseDown={keepComposerFocus}
               onClick={() => applyBlockPrefix("- ", isListLine)}
               {...tooltipProps}
@@ -1209,7 +1671,7 @@ export const Composer = memo(function Composer({
               className="icon-button"
               type="button"
               aria-label={t("composer.quote")}
-              disabled={!canEdit}
+              disabled={!canInsert}
               onMouseDown={keepComposerFocus}
               onClick={() => applyBlockPrefix("> ", isQuoteLine)}
               {...tooltipProps}
@@ -1224,7 +1686,7 @@ export const Composer = memo(function Composer({
               className="icon-button"
               type="button"
               aria-label={t("composer.code")}
-              disabled={!canEdit}
+              disabled={!canInsert}
               onMouseDown={keepComposerFocus}
               onClick={() => applyInlineMarkdown("`", "`", "code")}
               {...tooltipProps}
@@ -1280,6 +1742,19 @@ export const Composer = memo(function Composer({
             </button>
           )}
         </Tooltip>
+        {previewAvailable ? (
+          <button
+            className="composer-preview-toggle"
+            type="button"
+            aria-pressed={previewing}
+            aria-keyshortcuts={IS_MAC_PLATFORM ? "Meta+Shift+P" : "Control+Shift+P"}
+            onMouseDown={keepComposerFocus}
+            onClick={() => (previewing ? closePreview() : setPreviewOpen(true))}
+          >
+            <Eye size={ICON_SIZE.input} aria-hidden="true" />
+            <span>{t("composer.preview")}</span>
+          </button>
+        ) : null}
       </div>
       <MentionAutocomplete
         open={autocompleteOpen}
@@ -1293,8 +1768,64 @@ export const Composer = memo(function Composer({
         onAccept={acceptMention}
         onMouseDown={keepComposerFocus}
       />
+      {previewing && renderPreview ? (
+        <ComposerPreviewPane
+          document={localDocument}
+          roomId={roomId}
+          renderKey={mathModeEnabled ? "math" : "plain"}
+          renderPreview={renderPreview}
+          codeBlockWrap={codeBlockWrap}
+          onOpenMatrixTarget={onOpenMatrixTarget}
+          onExit={closePreview}
+        />
+      ) : null}
+      {pendingGif && !editorOnly ? (
+        <div
+          className="composer-pending-gif"
+          role="region"
+          aria-label={t("composer.gifPendingLabel")}
+          data-testid="composer-pending-gif"
+        >
+          <div className="composer-pending-gif-media">
+            {pendingGifSrc ? (
+              <AnimatedGifImage
+                className="composer-pending-gif-image"
+                src={pendingGifSrc}
+                stillSrc={pendingGifStillSrc}
+                alt={pendingGif.title || t("composer.gifPendingLabel")}
+                width={pendingGif.preview_width || undefined}
+                height={pendingGif.preview_height || undefined}
+                byteSize={
+                  pendingGifMediaEntry?.kind === "ready"
+                    ? pendingGifMediaEntry.byte_count
+                    : null
+                }
+              />
+            ) : (
+              <span className="composer-pending-gif-loading">
+                {t("timeline.gifRemoteLoading")}
+              </span>
+            )}
+          </div>
+          <div className="composer-pending-gif-meta">
+            <span className="composer-pending-gif-title">
+              {pendingGif.title || t("composer.gifPendingLabel")}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="icon-button composer-pending-gif-remove"
+            aria-label={t("composer.gifPendingRemove")}
+            data-testid="composer-pending-gif-remove"
+            onClick={() => setPendingGif(null)}
+          >
+            <X size={ICON_SIZE.compact} aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
       <ImeInlineMentionEditor
         ref={editorRef}
+        hidden={previewing}
         aria-label={ariaLabel}
         className="composer-inline-editor"
         data-placeholder={placeholder ?? t("composer.placeholder", { roomName })}
@@ -1331,6 +1862,29 @@ export const Composer = memo(function Composer({
           }
         }}
       />
+      {uniqueResolvedCustomEmojis.length > 0 && !previewing ? (
+        <div
+          className="composer-resolved-emojis"
+          role="status"
+          aria-label={t("composer.customEmojiResolved")}
+        >
+          {uniqueResolvedCustomEmojis.map((entry) => (
+            <span
+              key={`${entry.shortcode}:${entry.url}`}
+              className="composer-resolved-emoji-chip"
+              data-resolved-shortcode={entry.shortcode}
+            >
+              <CustomEmojiImage
+                mxcUri={entry.url}
+                alt={`:${entry.shortcode}:`}
+                title={entry.body}
+                className="composer-resolved-emoji-img"
+              />
+              <span className="composer-resolved-emoji-code">:{entry.shortcode}:</span>
+            </span>
+          ))}
+        </div>
+      ) : null}
       {!editorOnly ? <div className="composer-footer">
         {preferSendFirst ? (
           <>
@@ -1373,6 +1927,14 @@ export const Composer = memo(function Composer({
             </button>
           </div>
         </ImeSafeForm>
+      ) : null}
+      {onStartPoll ? (
+        <PollCreatorDialog
+          open={pollCreatorOpen}
+          returnFocusRef={plusMenuTriggerRef}
+          onClose={closePollCreator}
+          onSubmit={onStartPoll}
+        />
       ) : null}
     </section>
   );
@@ -1535,13 +2097,16 @@ const ThreadComposer = memo(function ThreadComposer({
   onMathModeChange,
   onRecentEmojisChange,
   onMentionQueryChange,
+  onOpenMatrixTarget,
   onScheduleSend,
   onSend,
   onSendStagedUploads,
   onDiagnosticLogEntry,
   sendingAccount = null,
   assistantDraft = null,
-  onDismissAssistantDraft
+  onDismissAssistantDraft,
+  codeBlockWrap = true,
+  roomId
 }: {
   canEdit: boolean;
   /** #1643: the open thread composer's Rust-owned reply mode. */
@@ -1552,22 +2117,25 @@ const ThreadComposer = memo(function ThreadComposer({
   stagedUploadsReady?: boolean;
   isSending: boolean;
   mathModeEnabled?: boolean;
+  codeBlockWrap?: boolean;
   recentEmojis?: string[];
   mentionCandidates?: MentionCandidate[];
   mentionCandidatesLoading?: boolean;
   notice?: string | null;
   /** Core-owned local scheduled-send save failure (#1159); see the main composer. */
   scheduledSendPersistenceFailed?: boolean;
+  roomId?: string | null;
   roomName?: string;
   resolveComposerKeyAction: ResolveComposerKeyAction;
   onAttachFiles?: (files: File[]) => void | Promise<void>;
   onCancelReply?: () => void;
-  replyQuote?: ReplyQuote | null;
+  replyQuote?: ComposerReplyQuote | null;
   replyQuoteThumbnail?: TimelineMediaDownloadState;
   onDocumentChange: (document: ComposerDocument) => void;
   onMathModeChange?: (enabled: boolean) => void | Promise<void>;
   onRecentEmojisChange?: (emojis: string[]) => void | Promise<void>;
   onMentionQueryChange?: (query: string | null) => void;
+  onOpenMatrixTarget?: OpenMatrixTargetHandler;
   onScheduleSend?: (sendAtMs: number, document: ComposerDocument) => void | Promise<void>;
   onSend: (document: ComposerDocument) => void | Promise<void>;
   onSendStagedUploads?: () => void;
@@ -1588,6 +2156,7 @@ const ThreadComposer = memo(function ThreadComposer({
       stagedUploadsReady={stagedUploadsReady}
       isSending={isSending}
       mathModeEnabled={mathModeEnabled}
+      codeBlockWrap={codeBlockWrap}
       recentEmojis={recentEmojis}
       onMathModeChange={onMathModeChange}
       onRecentEmojisChange={onRecentEmojisChange}
@@ -1600,6 +2169,7 @@ const ThreadComposer = memo(function ThreadComposer({
       ariaLabel={t("timeline.threadComposer")}
       document={document}
       placeholder={t("timeline.threadPlaceholder")}
+      roomId={roomId}
       roomName={roomName}
       onAttachFiles={onAttachFiles}
       onCancelReply={onCancelReply}
@@ -1607,6 +2177,7 @@ const ThreadComposer = memo(function ThreadComposer({
       replyQuoteThumbnail={replyQuoteThumbnail}
       onDocumentChange={onDocumentChange}
       onMentionQueryChange={onMentionQueryChange}
+      onOpenMatrixTarget={onOpenMatrixTarget}
       onScheduleSend={onScheduleSend}
       onSend={onSend}
       onSendStagedUploads={onSendStagedUploads}

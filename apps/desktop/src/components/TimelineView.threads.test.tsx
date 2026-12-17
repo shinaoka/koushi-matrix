@@ -8,18 +8,15 @@ import {
   focusedTimelineKey,
   roomTimelineKey,
   threadTimelineKey,
-  timelineItemDomId,
   type CoreEventPayload,
-  type TimelineGapId,
-  type TimelineItem
+  type TimelineGapId
 } from "../domain/coreEvents";
 import { setActiveLocaleProfile } from "../i18n/messages";
 import {
   KEY,
   baseTransport,
   message,
-  mockTimelineRects,
-  navigationSnapshot
+  mockTimelineRects
 } from "./timelineViewTestSupport";
 import {
   applyTimelineEvent,
@@ -30,7 +27,6 @@ import { TimelineStoreContext } from "./timelineStoreContext";
 import { TimelineView, clearTimelineViewportSessionMemoryForTests } from "./TimelineView";
 import type { TimelineContinuityState } from "../domain/types";
 import { resetTimelineTransportStats } from "../domain/timelineTransportStats";
-import type { TimelineScrollDiagnostics } from "../domain/timelineScrollDiagnostics";
 
 afterEach(() => {
   cleanup();
@@ -103,34 +99,6 @@ function mockPresentationOrderRects(
     } as DOMRect;
   });
 }
-
-/**
- * Wraps a root item with the Rust-owned threadRoot display metadata the
- * renderer now consumes: a stable `thread-root:<event-id>` row identity plus
- * content/activity identities and the display timestamp. The accompanying
- * standalone reply row is suppressed upstream, so fixtures must not include
- * it either.
- */
-function threadRootDisplayItem(
-  item: TimelineItem,
-  options: { activityEventId: string; displayTimestampMs?: number | null }
-): TimelineItem {
-  const contentEventId = "Event" in item.id ? item.id.Event.event_id : null;
-  return {
-    ...item,
-    display_metadata: {
-      row_id:
-        contentEventId === null
-          ? timelineItemDomId(item.id)
-          : `thread-root:${contentEventId}`,
-      kind: { kind: "threadRoot" },
-      content_event_id: contentEventId,
-      activity_event_id: options.activityEventId,
-      display_timestamp_ms: options.displayTimestampMs ?? null
-    }
-  };
-}
-
 
 describe("TimelineView", () => {
 
@@ -340,236 +308,16 @@ describe("TimelineView", () => {
   );
 
 
-  it("preserves gap identity when the same thread root crosses it in latestReply mode", async () => {
-    let emit: (payload: CoreEventPayload) => void = () => undefined;
-    const observeViewport = vi.fn().mockResolvedValue(undefined);
-    const fullRangeGapId = {
-      topology_revision: "14695981039346656037",
-      ordinal: 0
-    };
-    const rootAtOrigin = threadRootDisplayItem(
-      {
-        ...message("$thread-root:example.invalid", "Thread root"),
-        thread_summary: {
-          reply_count: 1,
-          latest_event_id: "$thread-reply:example.invalid",
-          latest_sender: "@bob:example.invalid",
-          latest_sender_label: "Bob",
-          latest_body_preview: "Latest reply",
-          latest_timestamp_ms: 1_800_000_010_000
-        }
-      },
-      { activityEventId: "$thread-root:example.invalid" }
-    );
-    const rootAtActivity = threadRootDisplayItem(rootAtOrigin, {
-      activityEventId: "$thread-reply:example.invalid",
-      displayTimestampMs: 1_800_000_010_000
-    });
-    const beforeItem = message("$before:example.invalid", "Before");
-    const betweenItem = message("$between:example.invalid", "Between");
-    const afterItem = message("$after:example.invalid", "After");
-    const scrollContainerRef: { current: HTMLElement | null } = { current: null };
-    // #1890 item 5: the visible range is the committed height model's, so this
-    // layout is the one the model can state: rows stack in order, `before` fills
-    // the screen above the reader and the root, the row after it and the gap
-    // share the visible band. Frames are keyed by their row id, which is what the
-    // measurement pass reads.
-    const gapRowId = "syn:timeline-gap-3-14695981039346656037-0";
-    const rectSpy = mockTimelineRects(
-      {
-        "$before:example.invalid": { top: 0, height: 600 },
-        "thread-root:$thread-root:example.invalid": { top: 600, height: 40 },
-        "$thread-root:example.invalid": { top: 600, height: 40 },
-        "$between:example.invalid": { top: 640, height: 40 },
-        [gapRowId]: { top: 680, height: 40 },
-        "$thread-reply:example.invalid": { top: 680, height: 40 },
-        "$after:example.invalid": { top: 720, height: 40 }
-      },
-      { top: 0, height: 120 },
-      scrollContainerRef
-    );
-    const transport = baseTransport({
-      observeViewport,
-      listenCoreEvents(nextListener) {
-        emit = nextListener;
-        return () => undefined;
-      }
-    });
-
-    try {
-      const view = () => (
-        <TimelineView
-          timelineKey={KEY}
-          roomId="!room:example.invalid"
-          transport={transport}
-          onReply={vi.fn()}
-          continuity={{
-            kind: "repairing",
-            generation: 3,
-            gap_count: 1,
-            batches_processed: 0,
-            minimum_batch_id: null
-          }}
-        />
-      );
-      render(view());
-
-      const timeline = await screen.findByTestId("timeline-view");
-      scrollContainerRef.current = timeline;
-      Object.defineProperty(timeline, "clientHeight", { value: 120, configurable: true });
-      Object.defineProperty(timeline, "scrollHeight", { value: 2_000, configurable: true });
-      Object.defineProperty(timeline, "scrollTop", {
-        value: 600,
-        writable: true,
-        configurable: true
-      });
-
-      act(() => {
-        emit({
-          kind: "Timeline",
-          event: {
-            InitialItems: {
-              request_id: null,
-              key: KEY,
-              generation: 1,
-              items: [beforeItem, rootAtOrigin, betweenItem, afterItem]
-            }
-          }
-        });
-        emit({
-          kind: "Timeline",
-          event: {
-            GapPositionsUpdated: {
-              key: KEY,
-              actor_generation: 0,
-              generation: 3,
-              positions: [
-                {
-                  id: fullRangeGapId,
-                  before_item_index: 3
-                }
-              ]
-            }
-          }
-        });
-      });
-
-      timeline.scrollTop = 600;
-      fireEvent.wheel(timeline, { deltaY: 1 });
-      fireEvent.scroll(timeline);
-
-      await waitFor(() => {
-        // The first row on screen is the root, reported under its activity
-        // identity; the gap that crossed it is in the same band.
-        expect(observeViewport).toHaveBeenCalledWith(
-          "!room:example.invalid",
-          "$thread-root:example.invalid",
-          "$between:example.invalid",
-          [fullRangeGapId],
-          false,
-          // #872: the observation reports how the viewport arrived.
-          "user",
-          null
-        );
-      });
-      const gap = screen.getByTestId("timeline-gap-row");
-      const root = screen.getByText("Thread root").closest<HTMLElement>("article");
-      expect(root).not.toBeNull();
-      expect(root?.dataset["rowId"]).toBe("thread-root:$thread-root:example.invalid");
-      expect(root?.dataset["contentEventId"]).toBe("$thread-root:example.invalid");
-      expect(root?.dataset["activityEventId"]).toBe("$thread-root:example.invalid");
-      expect(root!.compareDocumentPosition(gap) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-      expect(gap.dataset["gapTopologyRevision"]).toBe(fullRangeGapId.topology_revision);
-      expect(gap.dataset["gapOrdinal"]).toBe(String(fullRangeGapId.ordinal));
-
-      observeViewport.mockClear();
-      act(() => {
-        emit({
-          kind: "Timeline",
-          event: {
-            ItemsUpdated: {
-              key: KEY,
-              generation: 1,
-              batch_id: 1,
-              diffs: [
-                {
-                  Reset: {
-                    items: [beforeItem, betweenItem, rootAtActivity, afterItem]
-                  }
-                }
-              ]
-            }
-          }
-        });
-        // The same gap moves one display slot later: the root row now occupies
-        // the activity slot after it, so the renderer keeps the identical gap
-        // placeholder (same generation) while the root crosses it.
-        emit({
-          kind: "Timeline",
-          event: {
-            GapPositionsUpdated: {
-              key: KEY,
-              actor_generation: 0,
-              generation: 3,
-              positions: [{ id: fullRangeGapId, before_item_index: 2 }]
-            }
-          }
-        });
-      });
-      timeline.scrollTop = 640;
-      fireEvent.scroll(timeline);
-
-      await waitFor(() => {
-        const movedRoot = screen.getByText("Thread root").closest<HTMLElement>("article");
-        expect(movedRoot).toBe(root);
-        expect(gap.compareDocumentPosition(movedRoot!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(
-          0
-        );
-        expect(movedRoot?.dataset["activityEventId"]).toBe("$thread-reply:example.invalid");
-      });
-      expect(screen.getByTestId("timeline-gap-row")).toBe(gap);
-      await waitFor(() => {
-        expect(observeViewport).toHaveBeenCalledWith(
-          "!room:example.invalid",
-          "$thread-reply:example.invalid",
-          "$after:example.invalid",
-          [fullRangeGapId],
-          // The band ends on the live row, so the viewport reports the bottom.
-          true,
-          // #872: the observation reports how the viewport arrived.
-          "user",
-          null
-        );
-      });
-    } finally {
-      rectSpy.mockRestore();
-    }
-  });
-
-
   it("covers selected-room persisted gap recovery through live history and room switch", async () => {
     const observeViewport = vi.fn().mockResolvedValue(undefined);
     const gapId = { topology_revision: "14695981039346656037", ordinal: 0 };
     const otherRoomId = "!other-room:example.invalid";
     const otherKey = roomTimelineKey("@alice:example.invalid", otherRoomId);
-    const rootAtOrigin = threadRootDisplayItem(
-      {
-        ...message("$persisted-thread-root:example.invalid", "Persisted thread root"),
-        thread_summary: {
-          reply_count: 1,
-          latest_event_id: "$persisted-thread-reply:example.invalid",
-          latest_sender: "@bob:example.invalid",
-          latest_sender_label: "Bob",
-          latest_body_preview: "Latest persisted reply",
-          latest_timestamp_ms: 1_800_000_010_000
-        }
-      },
-      { activityEventId: "$persisted-thread-root:example.invalid" }
-    );
-    const rootAtActivity = threadRootDisplayItem(rootAtOrigin, {
-      activityEventId: "$persisted-thread-reply:example.invalid",
-      displayTimestampMs: 1_800_000_010_000
-    });
+    const root = message("$persisted-thread-root:example.invalid", "Persisted thread root");
+    const reply = {
+      ...message("$persisted-thread-reply:example.invalid", "Persisted thread reply"),
+      thread_root: "$persisted-thread-root:example.invalid"
+    };
     const beforeItem = message("$persisted-before:example.invalid", "Before persisted gap");
     const betweenItem = message(
       "$persisted-between:example.invalid",
@@ -585,7 +333,6 @@ describe("TimelineView", () => {
     const rectSpy = mockTimelineRects(
       {
         "$persisted-before:example.invalid": { top: 0, height: 380 },
-        "thread-root:$persisted-thread-root:example.invalid": { top: 380, height: 40 },
         "$persisted-thread-root:example.invalid": { top: 380, height: 40 },
         "$persisted-between:example.invalid": { top: 420, height: 40 },
         [persistedGapRowId]: { top: 460, height: 40 },
@@ -610,7 +357,7 @@ describe("TimelineView", () => {
         key: KEY,
         actor_generation: 0,
         generation: 1,
-        items: [beforeItem, rootAtOrigin, betweenItem]
+        items: [beforeItem, root, betweenItem]
       }
     });
     store = applyTimelineEvent(store, {
@@ -685,17 +432,16 @@ describe("TimelineView", () => {
         );
       });
       const gap = screen.getByTestId("timeline-gap-row");
-      const root = screen.getByText("Persisted thread root").closest<HTMLElement>("article");
-      expect(root).not.toBeNull();
-      expect(root!.compareDocumentPosition(gap) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+      const rootRow = screen.getByText("Persisted thread root").closest<HTMLElement>("article");
+      expect(rootRow).not.toBeNull();
+      expect(rootRow!.compareDocumentPosition(gap) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
       expect(oldRoomGapObservations()).toHaveLength(1);
       fireEvent.scroll(timeline);
       await act(async () => Promise.resolve());
       expect(oldRoomGapObservations()).toHaveLength(1);
 
-      // The relocated projection is a fresh Rust display reset: the root row
-      // moves to the activity slot (same stable row identity) and the gap's
-      // display index follows it, still on the same gap generation.
+      // A refreshed history window starts later. The same gap precedes a real
+      // reply whose original post is now outside the window.
       store = applyTimelineEvent(store, {
         ItemsUpdated: {
           key: KEY,
@@ -704,7 +450,7 @@ describe("TimelineView", () => {
           diffs: [
             {
               Reset: {
-                items: [beforeItem, betweenItem, rootAtActivity]
+                items: [beforeItem, betweenItem, reply]
               }
             }
           ]
@@ -720,17 +466,11 @@ describe("TimelineView", () => {
       });
       rerender(view(KEY, "!room:example.invalid", repairing));
       await waitFor(() => {
-        const movedRoot = screen
-          .getByText("Persisted thread root")
-          .closest<HTMLElement>("article");
-        expect(movedRoot).toBe(root);
+        const replyRow = screen.getByText("Persisted thread reply").closest<HTMLElement>("article")!;
+        expect(screen.queryByText("Persisted thread root")).toBeNull();
         expect(screen.getByTestId("timeline-gap-row")).toBe(gap);
-        expect(gap.compareDocumentPosition(movedRoot!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(
-          0
-        );
-        expect(movedRoot?.dataset["activityEventId"]).toBe(
-          "$persisted-thread-reply:example.invalid"
-        );
+        expect(gap.compareDocumentPosition(replyRow) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+        expect(replyRow.dataset["activityEventId"]).toBe("$persisted-thread-reply:example.invalid");
       });
 
       store = applyTimelineEvent(store, {
@@ -812,8 +552,7 @@ describe("TimelineView", () => {
       await act(async () => {
         await Promise.resolve();
       });
-      // Park the band on the relocated root: the rows above it end exactly at the
-      // band's top edge, so the root is the first row on screen.
+      // Park the band on the reply. The earlier rows end at its top edge.
       timeline.scrollTop = 420;
       fireEvent.scroll(timeline);
       await waitFor(() => {
@@ -1316,24 +1055,11 @@ describe("TimelineView", () => {
     const suspended = new Promise<never>(() => undefined);
     const scrollContainerRef: { current: HTMLElement | null } = { current: null };
     const rectMock = mockPresentationOrderRects(scrollContainerRef);
-    const rootAtOrigin = threadRootDisplayItem(
-      {
-        ...message("$thread-root:example.invalid", "Thread root"),
-        thread_summary: {
-          reply_count: 1,
-          latest_event_id: "$latest-thread-reply:example.invalid",
-          latest_sender: "@bob:example.invalid",
-          latest_sender_label: "Bob",
-          latest_body_preview: "Latest reply",
-          latest_timestamp_ms: 1_800_000_001_000
-        }
-      },
-      { activityEventId: "$thread-root:example.invalid" }
-    );
-    const rootAtActivity = threadRootDisplayItem(rootAtOrigin, {
-      activityEventId: "$latest-thread-reply:example.invalid",
-      displayTimestampMs: 1_800_000_001_000
-    });
+    const root = message("$thread-root:example.invalid", "Thread root");
+    const reply = {
+      ...message("$latest-thread-reply:example.invalid", "Thread reply"),
+      thread_root: "$thread-root:example.invalid"
+    };
     const beforeItem = message("$before:example.invalid", "Before");
     const betweenItem = message("$between:example.invalid", "Between");
     const afterItem = message("$after:example.invalid", "After");
@@ -1394,7 +1120,7 @@ describe("TimelineView", () => {
             request_id: null,
             key: KEY,
             generation: 1,
-            items: [beforeItem, rootAtOrigin, betweenItem, afterItem]
+            items: [beforeItem, root, betweenItem, afterItem]
           }
         }
       });
@@ -1416,8 +1142,7 @@ describe("TimelineView", () => {
       frames.delete(frameId);
     });
 
-    // B commits (the Rust display Reset relocates the root to its activity
-    // slot) and queues its free-scroll correction. C starts afterwards, but
+    // B commits the refreshed window and queues its scroll correction. C starts afterwards, but
     // suspends before it can commit; B remains the visible projection.
     act(() => {
       emit({
@@ -1430,7 +1155,7 @@ describe("TimelineView", () => {
             diffs: [
               {
                 Reset: {
-                  items: [beforeItem, betweenItem, rootAtActivity, afterItem]
+                  items: [beforeItem, betweenItem, reply, afterItem]
                 }
               }
             ]
@@ -1440,7 +1165,7 @@ describe("TimelineView", () => {
     });
     expect(
       document
-        .querySelector('[data-content-event-id="$thread-root:example.invalid"]')
+        .querySelector('[data-content-event-id="$latest-thread-reply:example.invalid"]')
         ?.getAttribute("data-activity-event-id")
     ).toBe("$latest-thread-reply:example.invalid");
     act(() => {
@@ -1450,7 +1175,7 @@ describe("TimelineView", () => {
     });
     expect(
       document
-        .querySelector('[data-content-event-id="$thread-root:example.invalid"]')
+        .querySelector('[data-content-event-id="$latest-thread-reply:example.invalid"]')
         ?.getAttribute("data-activity-event-id")
     ).toBe("$latest-thread-reply:example.invalid");
 
@@ -1472,24 +1197,11 @@ describe("TimelineView", () => {
     const onScrollDiagnosticsChange = vi.fn();
     const scrollContainerRef: { current: HTMLElement | null } = { current: null };
     const rectMock = mockPresentationOrderRects(scrollContainerRef);
-    const rootAtOrigin = threadRootDisplayItem(
-      {
-        ...message("$thread-root:example.invalid", "Thread root"),
-        thread_summary: {
-          reply_count: 1,
-          latest_event_id: "$latest-thread-reply:example.invalid",
-          latest_sender: "@bob:example.invalid",
-          latest_sender_label: "Bob",
-          latest_body_preview: "Latest reply",
-          latest_timestamp_ms: 1_800_000_001_000
-        }
-      },
-      { activityEventId: "$thread-root:example.invalid" }
-    );
-    const rootAtActivity = threadRootDisplayItem(rootAtOrigin, {
-      activityEventId: "$latest-thread-reply:example.invalid",
-      displayTimestampMs: 1_800_000_001_000
-    });
+    const root = message("$thread-root:example.invalid", "Thread root");
+    const reply = {
+      ...message("$latest-thread-reply:example.invalid", "Thread reply"),
+      thread_root: "$thread-root:example.invalid"
+    };
     const beforeItem = message("$before:example.invalid", "Before");
     const betweenItem = message("$between:example.invalid", "Between");
     const afterItem = message("$after:example.invalid", "After");
@@ -1518,7 +1230,7 @@ describe("TimelineView", () => {
             request_id: null,
             key: KEY,
             generation: 1,
-            items: [beforeItem, rootAtOrigin, betweenItem, afterItem]
+            items: [beforeItem, root, betweenItem, afterItem]
           }
         }
       });
@@ -1548,8 +1260,7 @@ describe("TimelineView", () => {
     vi.spyOn(window, "cancelAnimationFrame").mockImplementation((frameId) => {
       frames.delete(frameId);
     });
-    // The Rust display Reset relocates the root to its activity slot and
-    // queues the projection's free-scroll correction.
+    // The refreshed window drops a row above the reader and queues a scroll correction.
     act(() => {
       emit({
         kind: "Timeline",
@@ -1561,7 +1272,7 @@ describe("TimelineView", () => {
             diffs: [
               {
                 Reset: {
-                  items: [beforeItem, betweenItem, rootAtActivity, afterItem]
+                  items: [beforeItem, betweenItem, reply, afterItem]
                 }
               }
             ]
@@ -1598,24 +1309,11 @@ describe("TimelineView", () => {
     const onScrollDiagnosticsChange = vi.fn();
     const scrollContainerRef: { current: HTMLElement | null } = { current: null };
     const rectMock = mockPresentationOrderRects(scrollContainerRef);
-    const rootAtOrigin = threadRootDisplayItem(
-      {
-        ...message("$thread-root:example.invalid", "Thread root"),
-        thread_summary: {
-          reply_count: 1,
-          latest_event_id: "$latest-thread-reply:example.invalid",
-          latest_sender: "@bob:example.invalid",
-          latest_sender_label: "Bob",
-          latest_body_preview: "Latest reply",
-          latest_timestamp_ms: 1_800_000_001_000
-        }
-      },
-      { activityEventId: "$thread-root:example.invalid" }
-    );
-    const rootAtActivity = threadRootDisplayItem(rootAtOrigin, {
-      activityEventId: "$latest-thread-reply:example.invalid",
-      displayTimestampMs: 1_800_000_001_000
-    });
+    const root = message("$thread-root:example.invalid", "Thread root");
+    const reply = {
+      ...message("$latest-thread-reply:example.invalid", "Thread reply"),
+      thread_root: "$thread-root:example.invalid"
+    };
     const beforeItem = message("$before:example.invalid", "Before");
     const betweenItem = message("$between:example.invalid", "Between");
     const afterItem = message("$after:example.invalid", "After");
@@ -1647,7 +1345,7 @@ describe("TimelineView", () => {
             request_id: null,
             key: KEY,
             generation: 1,
-            items: [beforeItem, rootAtOrigin, betweenItem, afterItem]
+            items: [beforeItem, root, betweenItem, afterItem]
           }
         }
       });
@@ -1677,8 +1375,7 @@ describe("TimelineView", () => {
     vi.spyOn(window, "cancelAnimationFrame").mockImplementation((frameId) => {
       frames.delete(frameId);
     });
-    // The Rust display Reset relocates the root to its activity slot and
-    // queues the projection's free-scroll correction.
+    // The refreshed window drops a row above the reader and queues a scroll correction.
     act(() => {
       emit({
         kind: "Timeline",
@@ -1690,7 +1387,7 @@ describe("TimelineView", () => {
             diffs: [
               {
                 Reset: {
-                  items: [beforeItem, betweenItem, rootAtActivity, afterItem]
+                  items: [beforeItem, betweenItem, reply, afterItem]
                 }
               }
             ]
@@ -1721,483 +1418,7 @@ describe("TimelineView", () => {
   });
 
 
-  it("renders an unread latest-reply marker before the root block that represents it", async () => {
-    let emit: (payload: CoreEventPayload) => void = () => undefined;
-    const rootAtActivity = threadRootDisplayItem(
-      {
-        ...message("$thread-root:example.invalid", "Thread root"),
-        thread_summary: {
-          reply_count: 1,
-          latest_event_id: "$latest-thread-reply:example.invalid",
-          latest_sender: "@bob:example.invalid",
-          latest_sender_label: "Bob",
-          latest_body_preview: "Latest reply",
-          latest_timestamp_ms: 1_800_000_001_000
-        }
-      },
-      {
-        activityEventId: "$latest-thread-reply:example.invalid",
-        displayTimestampMs: 1_800_000_001_000
-      }
-    );
-    const transport = baseTransport({
-      listenCoreEvents(nextListener) {
-        emit = nextListener;
-        return () => undefined;
-      }
-    });
-
-    render(
-      <TimelineView
-        timelineKey={KEY}
-        roomId="!room:example.invalid"
-        transport={transport}
-        onReply={vi.fn()}
-      />
-    );
-
-    act(() => {
-      emit({
-        kind: "Timeline",
-        event: {
-          InitialItems: {
-            request_id: null,
-            key: KEY,
-            generation: 1,
-            items: [message("$before:example.invalid", "Before"), rootAtActivity]
-          }
-        }
-      });
-      emit({
-        kind: "Timeline",
-        event: {
-          NavigationUpdated: {
-            key: KEY,
-            snapshot: navigationSnapshot({
-              first_unread_event_id: "$thread-root:example.invalid",
-              first_unread_display_event_id: "$latest-thread-reply:example.invalid",
-              unread_event_count: 1,
-              unread_position: "insideViewport"
-            })
-          }
-        }
-      });
-    });
-
-    const marker = await screen.findByRole("separator", { name: "Unread messages" });
-    const rootRow = marker.nextElementSibling;
-    expect(rootRow?.getAttribute("data-content-event-id")).toBe("$thread-root:example.invalid");
-    expect(rootRow?.getAttribute("data-activity-event-id")).toBe(
-      "$latest-thread-reply:example.invalid"
-    );
-  });
-
-
-  it("renders an unread marker before a moved root by its latest activity identity", async () => {
-    let emit: (payload: CoreEventPayload) => void = () => undefined;
-    const rootAtActivity = threadRootDisplayItem(
-      {
-        ...message("$thread-root:example.invalid", "Thread root"),
-        thread_summary: {
-          reply_count: 1,
-          latest_event_id: "$latest-thread-reply:example.invalid",
-          latest_sender: "@bob:example.invalid",
-          latest_sender_label: "Bob",
-          latest_body_preview: "Latest reply",
-          latest_timestamp_ms: 1_800_000_001_000
-        }
-      },
-      {
-        activityEventId: "$latest-thread-reply:example.invalid",
-        displayTimestampMs: 1_800_000_001_000
-      }
-    );
-    const transport = baseTransport({
-      listenCoreEvents(nextListener) {
-        emit = nextListener;
-        return () => undefined;
-      }
-    });
-
-    render(
-      <TimelineView
-        timelineKey={KEY}
-        roomId="!room:example.invalid"
-        transport={transport}
-        onReply={vi.fn()}
-      />
-    );
-
-    act(() => {
-      emit({
-        kind: "Timeline",
-        event: {
-          InitialItems: {
-            request_id: null,
-            key: KEY,
-            generation: 1,
-            items: [message("$before:example.invalid", "Before"), rootAtActivity]
-          }
-        }
-      });
-      emit({
-        kind: "Timeline",
-        event: {
-          NavigationUpdated: {
-            key: KEY,
-            snapshot: navigationSnapshot({
-              first_unread_event_id: "$thread-root:example.invalid",
-              first_unread_display_event_id: "$latest-thread-reply:example.invalid",
-              unread_event_count: 1,
-              unread_position: "belowViewport"
-            })
-          }
-        }
-      });
-    });
-
-    const marker = await screen.findByRole("separator", { name: "Unread messages" });
-    const rootRow = marker.nextElementSibling;
-    expect(rootRow?.getAttribute("data-content-event-id")).toBe("$thread-root:example.invalid");
-    expect(rootRow?.getAttribute("data-activity-event-id")).toBe(
-      "$latest-thread-reply:example.invalid"
-    );
-  });
-
-
-  it("keeps live edge pinned when a summary Set relocates its root block", async () => {
-    let emit: (payload: CoreEventPayload) => void = () => undefined;
-    const oldRootAtActivity = threadRootDisplayItem(
-      {
-        ...message("$thread-root:example.invalid", "Thread root"),
-        thread_summary: {
-          reply_count: 1,
-          latest_event_id: "$older-thread-reply:example.invalid",
-          latest_sender: "@bob:example.invalid",
-          latest_sender_label: "Bob",
-          latest_body_preview: "Older reply",
-          latest_timestamp_ms: 1_800_000_001_000
-        }
-      },
-      {
-        activityEventId: "$older-thread-reply:example.invalid",
-        displayTimestampMs: 1_800_000_001_000
-      }
-    );
-    const newRootAtActivity = threadRootDisplayItem(
-      {
-        ...oldRootAtActivity,
-        thread_summary: {
-          ...oldRootAtActivity.thread_summary!,
-          latest_event_id: "$newer-thread-reply:example.invalid",
-          latest_body_preview: "Newer reply",
-          latest_timestamp_ms: 1_800_000_003_000
-        }
-      },
-      {
-        activityEventId: "$newer-thread-reply:example.invalid",
-        displayTimestampMs: 1_800_000_003_000
-      }
-    );
-    const transport = baseTransport({
-      listenCoreEvents(nextListener) {
-        emit = nextListener;
-        return () => undefined;
-      }
-    });
-    const renderView = () => (
-      <TimelineView
-        timelineKey={KEY}
-        roomId="!room:example.invalid"
-        transport={transport}
-        onReply={vi.fn()}
-      />
-    );
-    render(renderView());
-    const timeline = screen.getByTestId("timeline-view");
-    Object.defineProperty(timeline, "clientHeight", { value: 200, configurable: true });
-    Object.defineProperty(timeline, "scrollHeight", { value: 1_200, configurable: true });
-    Object.defineProperty(timeline, "scrollTop", {
-      value: 0,
-      writable: true,
-      configurable: true
-    });
-
-    act(() => {
-      emit({
-        kind: "Timeline",
-        event: {
-          InitialItems: {
-            request_id: null,
-            key: KEY,
-            generation: 1,
-            items: [oldRootAtActivity, message("$between:example.invalid", "Between")]
-          }
-        }
-      });
-    });
-
-    await screen.findByText("Thread root");
-    timeline.scrollTop = 1_000;
-
-    act(() => {
-      // The relocated Rust display projection moves the root block to the
-      // newer activity slot (stable row identity) while the live edge stays
-      // pinned; the summary change itself rides the moved row's metadata.
-      emit({
-        kind: "Timeline",
-        event: {
-          ItemsUpdated: {
-            key: KEY,
-            generation: 1,
-            batch_id: 1,
-            diffs: [
-              { Remove: { index: 0 } },
-              { Insert: { index: 1, item: newRootAtActivity } }
-            ]
-          }
-        }
-      });
-    });
-
-    await waitFor(() => {
-      expect(timeline.scrollTop).toBe(1_000);
-    });
-  });
-
-
-  it("settles a relocated-root projection in its commit, before a virtual-window turnover", async () => {
-    let emit: (payload: CoreEventPayload) => void = () => undefined;
-    const onScrollDiagnosticsChange = vi.fn();
-    const rowHeight = 72;
-    const normalCount = 620;
-    const rootAtActivity = threadRootDisplayItem(
-      {
-        ...message("$thread-root:example.invalid", "Thread root"),
-        thread_summary: {
-          reply_count: 1,
-          latest_event_id: "$older-thread-reply:example.invalid",
-          latest_sender: "@bob:example.invalid",
-          latest_sender_label: "Bob",
-          latest_body_preview: "Older reply",
-          latest_timestamp_ms: 1_800_000_001_000
-        }
-      },
-      {
-        activityEventId: "$older-thread-reply:example.invalid",
-        displayTimestampMs: 1_800_000_001_000
-      }
-    );
-    const updatedRootAtNewerActivity = threadRootDisplayItem(
-      {
-        ...rootAtActivity,
-        thread_summary: {
-          ...rootAtActivity.thread_summary!,
-          latest_event_id: "$newer-thread-reply:example.invalid",
-          latest_body_preview: "Newer reply",
-          latest_timestamp_ms: 1_800_000_003_000
-        }
-      },
-      {
-        activityEventId: "$newer-thread-reply:example.invalid",
-        displayTimestampMs: 1_800_000_003_000
-      }
-    );
-    const normals = Array.from({ length: normalCount }, (_, index) =>
-      message(`$normal${index}:example.invalid`, `Normal ${index}`)
-    );
-    const scrollContainerRef: { current: HTMLElement | null } = { current: null };
-    let rootMovedToNewReply = false;
-    const rectMock = vi
-      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
-      .mockImplementation(function (this: HTMLElement) {
-        const timeline = scrollContainerRef.current;
-        if (this.getAttribute("data-testid") === "timeline-view") {
-          return {
-            x: 0,
-            y: 0,
-            top: 0,
-            left: 0,
-            right: 0,
-            width: 0,
-            height: 200,
-            bottom: 200,
-            toJSON: () => ({})
-          } as DOMRect;
-        }
-        const row = this.matches(".timeline-item-frame")
-          ? this
-          : this.closest<HTMLElement>(".timeline-item-frame");
-        const rowId =
-          row?.dataset["frameItemId"] ??
-          row?.querySelector<HTMLElement>("[data-item-id]")?.dataset["itemId"] ??
-          "";
-        let rowIndex = -1;
-        if (rowId.startsWith("date-divider:")) {
-          rowIndex = 0;
-        } else if (rowId === "thread-root:$thread-root:example.invalid") {
-          rowIndex = rootMovedToNewReply ? normalCount + 1 : 1;
-        } else {
-          const match = /^\$normal(\d+):example\.invalid$/.exec(rowId);
-          if (match) {
-            rowIndex = Number(match[1]) + (rootMovedToNewReply ? 1 : 2);
-          }
-        }
-        const top =
-          rowIndex >= 0 ? rowIndex * rowHeight - (timeline?.scrollTop ?? 0) : 0;
-        return {
-          x: 0,
-          y: top,
-          top,
-          left: 0,
-          right: 0,
-          width: 0,
-          height: rowIndex >= 0 ? rowHeight : 0,
-          bottom: top + (rowIndex >= 0 ? rowHeight : 0),
-          toJSON: () => ({})
-        } as DOMRect;
-      });
-    const transport = baseTransport({
-      listenCoreEvents(nextListener) {
-        emit = nextListener;
-        return () => undefined;
-      }
-    });
-    const renderView = () => (
-      <TimelineView
-        timelineKey={KEY}
-        roomId="!room:example.invalid"
-        transport={transport}
-        onReply={vi.fn()}
-        onScrollDiagnosticsChange={onScrollDiagnosticsChange}
-      />
-    );
-    render(renderView());
-    const timeline = screen.getByTestId("timeline-view");
-    scrollContainerRef.current = timeline;
-    Object.defineProperty(timeline, "clientHeight", { value: 200, configurable: true });
-    Object.defineProperty(timeline, "scrollHeight", { value: 50_000, configurable: true });
-    Object.defineProperty(timeline, "scrollTop", {
-      value: 0,
-      writable: true,
-      configurable: true
-    });
-
-    act(() => {
-      emit({
-        kind: "Timeline",
-        event: {
-          InitialItems: {
-            request_id: null,
-            key: KEY,
-            generation: 1,
-            items: [rootAtActivity, ...normals]
-          }
-        }
-      });
-    });
-
-    expect(timeline.getAttribute("data-virtualized")).toBe("true");
-
-    // The previous presentation puts Normal 300 after a date divider and the
-    // root block. Its first-visible offset is +10px.
-    const latestScrollDiagnostics = () =>
-      onScrollDiagnosticsChange.mock.lastCall?.[0] as TimelineScrollDiagnostics | undefined;
-    const measurementFlushesBeforeScroll = latestScrollDiagnostics()?.measurementFlushes ?? 0;
-    timeline.scrollTop = 302 * rowHeight - 10;
-    fireEvent.wheel(timeline, { deltaY: -1 });
-    fireEvent.scroll(timeline);
-    await act(async () => Promise.resolve());
-    await waitFor(() => {
-      expect(
-        document.querySelector('[data-content-event-id="$normal300:example.invalid"]')
-      ).not.toBeNull();
-    });
-    // The scenario starts from a settled viewport: the rows mounted by the
-    // scroll above are committed to the height model by the real-timer idle
-    // flush. Wait for that flush explicitly instead of depending on how much
-    // wall time elapsed before fake timers take over; otherwise the projection
-    // transaction is still waiting for measurement and no frame may write.
-    await waitFor(() => {
-      const diagnostics = latestScrollDiagnostics();
-      expect({
-        flushedAfterScroll: (diagnostics?.measurementFlushes ?? 0) > measurementFlushesBeforeScroll,
-        pendingMeasuredRows: diagnostics?.pendingMeasuredRows
-      }).toEqual({ flushedAfterScroll: true, pendingMeasuredRows: 0 });
-    });
-    vi.useFakeTimers();
-    const frames = new Map<number, FrameRequestCallback>();
-    let nextFrameId = 0;
-    let executedFrameCount = 0;
-    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
-      nextFrameId += 1;
-      frames.set(nextFrameId, callback);
-      return nextFrameId;
-    });
-    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((frameId) => {
-      frames.delete(frameId);
-    });
-    act(() => {
-      // The relocated Rust display projection moves the root row to the newest
-      // activity slot (stable row identity) while the summary update rides the
-      // moved row's metadata.
-      emit({
-        kind: "Timeline",
-        event: {
-          ItemsUpdated: {
-            key: KEY,
-            generation: 1,
-            batch_id: 1,
-            diffs: [
-              { Remove: { index: 0 } },
-              { Insert: { index: normalCount + 1, item: updatedRootAtNewerActivity } }
-            ]
-          }
-        }
-      });
-      // The mocked layout follows the DOM this batch commits, as a browser's
-      // does: React renders it when this act() scope ends.
-      rootMovedToNewReply = true;
-    });
-    const transactionFrameScheduled = frames.size > 0;
-    const writeAfterCommit = timeline.scrollTop;
-
-    // #278: the compensation lands in the commit that moved the reader, not in
-    // the coalesced frame. A virtual-window turnover before that frame then
-    // finds nothing left to correct; the frame must not write again.
-    document
-      .querySelector('[data-content-event-id="$normal300:example.invalid"]')
-      ?.closest(".timeline-item-frame")
-      ?.remove();
-    act(() => {
-      const queued = [...frames.values()];
-      frames.clear();
-      for (const callback of queued) {
-        executedFrameCount += 1;
-        callback(0);
-      }
-    });
-
-    expect({
-      writeAfterCommit,
-      transactionFrameScheduled,
-      executedFrameCount: executedFrameCount > 0,
-      projectionWriteRecorded: onScrollDiagnosticsChange.mock.calls.some(
-        ([diagnostics]) => diagnostics.scrollWrites.projectionCompensation > 0
-      ),
-      scrollTop: timeline.scrollTop
-    }).toEqual({
-      writeAfterCommit: 301 * rowHeight - 10,
-      transactionFrameScheduled: true,
-      executedFrameCount: true,
-      projectionWriteRecorded: true,
-      scrollTop: 301 * rowHeight - 10
-    });
-    rectMock.mockRestore();
-  });
-
-
-  it("does not reorder Thread timeline rows when latest placement is enabled", async () => {
+  it("keeps thread pane rows in their delivered order", async () => {
     const threadKey = threadTimelineKey(
       "@alice:example.invalid",
       "!room:example.invalid",
@@ -2228,6 +1449,7 @@ describe("TimelineView", () => {
 
     render(
       <TimelineView
+        presentationContext="thread"
         timelineKey={threadKey}
         roomId="!room:example.invalid"
         transport={transport}
@@ -2257,107 +1479,6 @@ describe("TimelineView", () => {
     ).toEqual(["$thread-root:example.invalid", "$latest-thread-reply:example.invalid"]);
   });
 
-
-  it("explains a withheld thread root and opens its thread from the placeholder", async () => {
-    let emit: (payload: CoreEventPayload) => void = () => undefined;
-    const onOpenThread = vi.fn();
-    const transport = baseTransport({
-      listenCoreEvents(nextListener) {
-        emit = nextListener;
-        return () => undefined;
-      }
-    });
-    const placeholder = (
-      state: "pending" | "withheld" | "network",
-      rootEventId: string
-    ): TimelineItem => ({
-      ...message(`$reply-${rootEventId}`, ""),
-      id: { Synthetic: { synthetic_id: `thread-root-slot:${rootEventId}` } },
-      body: null,
-      thread_summary: {
-        reply_count: 1,
-        latest_event_id: `$reply-${rootEventId}`,
-        latest_sender: null,
-        latest_sender_label: null,
-        latest_body_preview: null,
-        latest_timestamp_ms: null
-      },
-      display_metadata: {
-        row_id: `thread-root:${rootEventId}`,
-        kind:
-          state === "pending"
-            ? { kind: "threadRootPending" }
-            : {
-                kind: "threadRootFailed",
-                failure_kind: state === "withheld" ? "notFound" : "network"
-              },
-        content_event_id: rootEventId,
-        activity_event_id: `$reply-${rootEventId}`,
-        display_timestamp_ms: null
-      }
-    });
-
-    setActiveLocaleProfile("ja", "none");
-    render(
-      <TimelineView
-        timelineKey={KEY}
-        roomId="!room:example.invalid"
-        transport={transport}
-        onReply={vi.fn()}
-        onOpenThread={onOpenThread}
-      />
-    );
-    act(() => {
-      emit({
-        kind: "Timeline",
-        event: {
-          InitialItems: {
-            request_id: null,
-            key: KEY,
-            generation: 1,
-            items: [
-              placeholder("pending", "$pending-root:example.invalid"),
-              placeholder("withheld", "$withheld-root:example.invalid"),
-              placeholder("network", "$network-root:example.invalid")
-            ]
-          }
-        }
-      });
-    });
-
-    const rowFor = (rootEventId: string) =>
-      document.querySelector<HTMLElement>(`article[data-content-event-id="${rootEventId}"]`)!;
-    await waitFor(() => expect(rowFor("$withheld-root:example.invalid")).not.toBeNull());
-    const statusText = (rootEventId: string) =>
-      within(rowFor(rootEventId)).getByRole("status").textContent;
-    expect(statusText("$pending-root:example.invalid")).toBe(
-      "スレッドのメッセージを読み込んでいます…"
-    );
-    expect(statusText("$withheld-root:example.invalid")).toBe(
-      "スレッドの元のメッセージは表示できません。参加する前に送信された可能性があります。"
-    );
-    expect(statusText("$network-root:example.invalid")).toBe(
-      "スレッドのメッセージを利用できません。"
-    );
-    for (const rootEventId of [
-      "$pending-root:example.invalid",
-      "$withheld-root:example.invalid",
-      "$network-root:example.invalid"
-    ]) {
-      // Status and chip share the message content column, so the avatar
-      // column stays empty instead of squeezing the text.
-      expect(rowFor(rootEventId).querySelector(":scope > .message-main [role=status]")).not.toBeNull();
-    }
-
-    const chip = within(rowFor("$withheld-root:example.invalid")).getByRole("button");
-    expect(chip.textContent).toBe("返信 1 件");
-    fireEvent.click(chip);
-    expect(onOpenThread).toHaveBeenCalledWith(
-      "!room:example.invalid",
-      "$withheld-root:example.invalid",
-      "existingThread"
-    );
-  });
 
   it("formats Japanese thread summary count once in visible and accessible text", async () => {
     setActiveLocaleProfile("ja", "none");
@@ -2551,130 +1672,5 @@ describe("TimelineView", () => {
     expect(within(row!).getByRole("button", { name: /Open thread/ })).toBeTruthy();
   });
 
-
-  it("keeps SDK unread badges with their root when roots reorder", async () => {
-    let emit: (payload: CoreEventPayload) => void = () => undefined;
-    const rootAAtOrigin = threadRootDisplayItem(
-      {
-        ...message("$thread-root-a:example.invalid", "Thread root A"),
-        timestamp_ms: 1_800_000_000_100,
-        thread_summary: {
-          reply_count: 1,
-          unread_count: 3,
-          latest_event_id: "$thread-reply-a:example.invalid",
-          latest_sender: "@bob:example.invalid",
-          latest_sender_label: "Bob",
-          latest_body_preview: "Reply A",
-          latest_timestamp_ms: 1_800_000_002_100
-        }
-      },
-      {
-        activityEventId: "$thread-root-a:example.invalid",
-        displayTimestampMs: 1_800_000_000_100
-      }
-    );
-    const rootAAtActivity = threadRootDisplayItem(rootAAtOrigin, {
-      activityEventId: "$thread-reply-a:example.invalid",
-      displayTimestampMs: 1_800_000_002_100
-    });
-    const rootBAtOrigin = threadRootDisplayItem(
-      {
-        ...message("$thread-root-b:example.invalid", "Thread root B"),
-        timestamp_ms: 1_800_000_001_100,
-        thread_summary: {
-          reply_count: 1,
-          latest_event_id: "$thread-reply-b:example.invalid",
-          latest_sender: "@carol:example.invalid",
-          latest_sender_label: "Carol",
-          latest_body_preview: "Reply B",
-          latest_timestamp_ms: 1_800_000_003_100
-        }
-      },
-      {
-        activityEventId: "$thread-root-b:example.invalid",
-        displayTimestampMs: 1_800_000_001_100
-      }
-    );
-    const rootBAtActivity = threadRootDisplayItem(rootBAtOrigin, {
-      activityEventId: "$thread-reply-b:example.invalid",
-      displayTimestampMs: 1_800_000_003_100
-    });
-    const transport = baseTransport({
-      listenCoreEvents(nextListener) {
-        emit = nextListener;
-        return () => undefined;
-      }
-    });
-    const view = () => (
-      <TimelineView
-        timelineKey={KEY}
-        roomId="!room:example.invalid"
-        transport={transport}
-        onReply={vi.fn()}
-        threadAttention={{
-          rootEventId: "$thread-root-a:example.invalid",
-          notificationCount: 3,
-          highlightCount: 0,
-          liveEventMarkerCount: 0
-        }}
-      />
-    );
-
-    render(view());
-    act(() => {
-      emit({
-        kind: "Timeline",
-        event: {
-          InitialItems: {
-            request_id: null,
-            key: KEY,
-            generation: 1,
-            items: [rootAAtOrigin, rootBAtOrigin]
-          }
-        }
-      });
-    });
-
-    const badge = await screen.findByRole("button", { name: /Thread unread · 3/ });
-    const rootRow = badge.closest<HTMLElement>("article");
-    expect(rootRow?.getAttribute("data-event-id")).toBe("$thread-root-a:example.invalid");
-    const rootOrder = Array.from(document.querySelectorAll("article[data-event-id]")).map((row) =>
-      row.getAttribute("data-event-id")
-    );
-
-    act(() => {
-      // The incoming Rust display reset reorders the roots; the renderer must
-      // keep every row (and its badge) by stable row identity and render the
-      // exact incoming order with its activity metadata.
-      emit({
-        kind: "Timeline",
-        event: {
-          ItemsUpdated: {
-            key: KEY,
-            generation: 1,
-            batch_id: 1,
-            diffs: [{ Reset: { items: [rootBAtActivity, rootAAtActivity] } }]
-          }
-        }
-      });
-    });
-    await waitFor(() => {
-      const movedBadge = screen.getByRole("button", { name: /Thread unread · 3/ });
-      expect(movedBadge.closest<HTMLElement>("article")).toBe(rootRow);
-      expect(
-        movedBadge.closest<HTMLElement>("article")?.getAttribute("data-content-event-id")
-      ).toBe("$thread-root-a:example.invalid");
-      expect(
-        Array.from(document.querySelectorAll("article[data-event-id]")).map((row) =>
-          row.getAttribute("data-event-id")
-        )
-      ).toEqual(["$thread-reply-b:example.invalid", "$thread-reply-a:example.invalid"]);
-      expect(
-        Array.from(document.querySelectorAll("article[data-event-id]")).map((row) =>
-          row.getAttribute("data-event-id")
-        )
-      ).not.toEqual(rootOrder);
-    });
-  });
 
 });

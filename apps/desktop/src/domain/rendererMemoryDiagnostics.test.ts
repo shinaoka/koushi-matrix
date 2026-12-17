@@ -38,13 +38,15 @@ test("samples image and canvas reference sizes without exporting content or doub
 
 test("accounts live object URLs until their existing owner revokes them", () => {
   vi.spyOn(URL, "createObjectURL").mockReturnValueOnce("blob:fixture-one").mockReturnValueOnce("blob:fixture-two");
-  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
   const before = collectRendererMemoryDiagnostics();
   const first = createTrackedObjectURL(new Blob([new Uint8Array(100)]));
   const second = createTrackedObjectURL(new Blob([new Uint8Array(250)]));
   expect(collectRendererMemoryDiagnostics().objectUrlBlobBytes - before.objectUrlBlobBytes).toBe(350);
   revokeTrackedObjectURL(first);
   revokeTrackedObjectURL(first);
+  expect(revoke).toHaveBeenCalledTimes(1);
+  expect(revoke).toHaveBeenCalledWith("blob:fixture-one");
   expect(collectRendererMemoryDiagnostics().objectUrlBlobBytes - before.objectUrlBlobBytes).toBe(250);
   revokeTrackedObjectURL(second);
   expect(collectRendererMemoryDiagnostics().objectUrls).toBe(before.objectUrls);

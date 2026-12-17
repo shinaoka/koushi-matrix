@@ -278,3 +278,25 @@ pub enum CurrentSessionStatusState {
         consecutive_failures: u32,
     },
 }
+
+impl CurrentSessionStatusState {
+    pub fn details(&self) -> Option<&CurrentSessionStatusDetails> {
+        match self {
+            Self::Ready { details, .. } => Some(details),
+            Self::Checking {
+                last_known_details, ..
+            }
+            | Self::Failed {
+                last_known_details, ..
+            } => last_known_details.as_ref(),
+            Self::Idle => None,
+        }
+    }
+
+    pub fn device_display_name(&self) -> Option<&str> {
+        self.details()
+            .and_then(|details| details.device_display_name.as_deref())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+    }
+}

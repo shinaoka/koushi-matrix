@@ -78,6 +78,8 @@ describe("TauriIpcMock command responses", () => {
       "room_preferences",
       "locale_profile",
       "typography_profile",
+      "quick_reactions_profile",
+      "gif_picker",
       "profile",
       "space_members",
       "sync",

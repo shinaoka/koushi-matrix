@@ -138,27 +138,8 @@ function setup(
   };
 }
 
-/** A latest-reply root is placed at its reply's activity position. */
-function latestReplyRoot(index: number): TimelineItem {
-  const contentEventId = `$root${index}`;
-  const activityEventId = `$item${index}`;
-  return {
-    ...message(contentEventId, "Synthetic thread root"),
-    thread_summary: {
-      reply_count: 1,
-      latest_event_id: activityEventId,
-      latest_sender: "@bob:example.invalid",
-      latest_body_preview: "Synthetic reply",
-      latest_timestamp_ms: 1_800_000_000_000
-    },
-    display_metadata: {
-      row_id: activityEventId,
-      kind: { kind: "threadRoot" },
-      content_event_id: contentEventId,
-      activity_event_id: activityEventId,
-      display_timestamp_ms: 1_800_000_000_000
-    }
-  };
+function roomThreadReply(index: number): TimelineItem {
+  return { ...message(`$item${index}`, "Synthetic reply"), thread_root: "$root" };
 }
 
 describe("TimelineView unified viewport transaction", () => {
@@ -388,8 +369,8 @@ describe("TimelineView unified viewport transaction", () => {
     expect(fixture.writes.length).toBeGreaterThan(0);
   });
 
-  it("compensates a hidden-history prepend when every visible row is a latest-reply thread root", () => {
-    const fixture = setup(120, false, latestReplyRoot);
+  it("compensates a hidden-history prepend when all visible rows are thread replies", () => {
+    const fixture = setup(120, false, roomThreadReply);
     expect(fixture.anchor.id).toBeTruthy();
     // The deferred projection keeps the old rows mounted; their geometry must
     // stay untouched until the release commits the prepend.

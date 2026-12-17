@@ -83,22 +83,47 @@ Tokens live in `apps/desktop/src/styles.css` as CSS custom properties on
 | `--mention` / `--danger` | mention dot / destructive | `#E5484D` | `#F2575C` |
 | `--success` | presence online / success | `#1A9E6C` | `#34B988` |
 | `--warning` | warning | `#C98A1B` | `#E0A53A` |
-| `--avatar-1` | avatar blue | `#2D6FEF` | `#5C8DF6` |
-| `--avatar-2` | avatar teal | `#0C7D72` | `#35B1A2` |
-| `--avatar-3` | avatar violet | `#7C5CD6` | `#A08AEC` |
-| `--avatar-4` | avatar magenta | `#B34482` | `#D678AD` |
-| `--avatar-5` | avatar coral | `#B34D28` | `#D97E57` |
-| `--avatar-6` | avatar green | `#2F7D50` | `#58B183` |
-| `--avatar-7` | avatar amber | `#96690F` | `#D0A13C` |
-| `--avatar-8` | avatar slate | `#64748B` | `#8B9BB4` |
-| `--avatar-contrast` | fallback avatar text | `#FFFFFF` | `#101214` |
+| `--avatar-1` | avatar blue tint | `#E5EEFF` | `#0B2350` |
+| `--avatar-1-text` | avatar blue initial | `#1F4FBF` | `#8DB3FF` |
+| `--avatar-2` | avatar teal tint | `#D9F3EE` | `#00302B` |
+| `--avatar-2-text` | avatar teal initial | `#0A6158` | `#4FC7B6` |
+| `--avatar-3` | avatar violet tint | `#F1EFFF` | `#22006A` |
+| `--avatar-3-text` | avatar violet initial | `#5D26CD` | `#AD9CFE` |
+| `--avatar-4` | avatar magenta tint | `#FFECF0` | `#450018` |
+| `--avatar-4-text` | avatar magenta initial | `#9F0850` | `#FE84A2` |
+| `--avatar-5` | avatar coral tint | `#FFEFE4` | `#470000` |
+| `--avatar-5-text` | avatar coral initial | `#9B2200` | `#F6913D` |
+| `--avatar-6` | avatar green tint | `#E0F8D9` | `#002600` |
+| `--avatar-6-text` | avatar green initial | `#005F00` | `#56C02C` |
+| `--avatar-7` | avatar amber tint | `#FBF0D6` | `#3A2800` |
+| `--avatar-7-text` | avatar amber initial | `#7A5200` | `#E0B45A` |
+| `--avatar-8` | avatar slate tint | `#E3E7ED` | `#262C36` |
+| `--avatar-8-text` | avatar slate initial | `#46505E` | `#A7B2C2` |
+| `--avatar-contrast` | fallback avatar initial | `#46505E` | `#A7B2C2` |
+| `--mention-pill-bg` | `@` mention pill fill | `#D4E4FE` | `#22365C` |
+| `--mention-pill-text` | `@` mention pill ink | `#1741A6` | `#A6C4FF` |
+| `--room-mention-pill-bg` | `@room` pill fill | `#FDF1DA` | `#362810` |
+| `--room-mention-pill-text` | `@room` pill ink | `#7A4F00` | `#EBB85E` |
 
 Non-color tokens (theme-independent):
 - Radii: `--r-sm 6px`, `--r-md 8px`, `--r-lg 12px`, `--r-pill 999px`.
 - Spacing scale (px): 4 / 8 / 12 / 16 / 20 / 24.
 - Elevation (dialogs/menus): light `0 12px 40px rgb(15 27 45 / 18%)`,
   dark `0 12px 40px rgb(0 0 0 / 50%)`.
-- Type: Inter (bundled later); sizes 11/12/13.5/16/20; weights 400/650/750/800.
+- Floating bubbles (`--bubble-shadow` on `--surface-raised`, `--r-md`): light
+  `0 6px 20px rgb(15 27 45 / 12%), 0 1px 3px rgb(15 27 45 / 6%)`, dark
+  `0 10px 28px rgb(0 0 0 / 48%), 0 0 0 1px rgb(255 255 255 / 6%)`.
+- Type: Inter, bundled and the default UI font (System stays selectable).
+  Sizes `--font-size-2xs` … `--font-size-2xl`: 11 / 12 / 13 for chrome
+  (badges, metadata, secondary UI), 16 / 18 / 20 / 24 from body text up (about
+  1.125–1.2 per step). Weights `--font-weight-regular` / `-medium` /
+  `-semibold` / `-bold`: 400 / 500 / 600 / 700, the four bundled Inter faces.
+  Reading text is regular, names and labels semibold, titles bold; nothing is
+  heavier than bold. Chrome avatars pair with their adjacent label size via
+  `--avatar-label-ratio` (`1.62`, rounded to `2px`), so room rows (`12 / 13 / 16`
+  by density -> `20 / 22 / 26` avatars) and the room header (`20` -> `32`, `18` -> `30`
+  narrow) scale together. `styles.contract.test.ts` rejects literal sizes,
+  weights, or out-of-range avatar-to-label ratios outside the exempt rules.
 
 ## 3. Theming mechanism
 
@@ -181,13 +206,18 @@ Search results / Settings as modes (Rust-owned `thread` + right-panel mode).
   `--r-md`. Focus: 2px `--brand` outline offset 2px.
 - **Inputs / search**: `--surface`, 1px `--line`, focus border `--brand`;
   placeholder `--text-faint`; logical padding.
-- **Room-list item**: hash-colored avatar (28) · name (`650`) + optional preview/time
+- **Room-list item**: hash-colored avatar (`--room-avatar-size`, `22` default / `20` compact / `26` comfortable derived from `--room-font-size`) · name (`600`) + optional preview/time
   (`--text-muted`) · trailing badge/dot. States: default / hover / selected /
   muted (low-priority = `--text-muted`, no count, mention still shows).
-- **Message row**: hash-colored avatar (36) · sender (`800`) + time (`--text-muted`) · body
+- **Message row**: hash-colored avatar (32) · sender (`600`) + time (`--text-muted`) · body
   (`--text`); hover reveals action bar (reply/react/edit/redact/more) and
-  `--surface-hover`; reactions = pill chips (`--brand-weak`, count); edited tag
-  muted; pending/failed send states use `--text-muted` / `--danger`.
+  `--surface-hover`; `@` mention pills share one proportional `0.92em` / `1.2`
+  lozenge across timeline, quotes, threads, and composer (`--mention-pill-bg` +
+  `--mention-pill-text`, `@room` in warm amber `--room-mention-pill-*`);
+  reactions = pill chips (`--surface` at rest, `--mention-pill-*` when reacted,
+  distinct hover); thread summary chip (`--surface` + speech-bubble unread
+  badge); edited tag muted (`1px` `--line`, `--surface`); pending/failed send
+  states use `--text-muted` / `--danger`.
 - **Composer**: card (`--surface`, 1px `--line`, `--r-lg`); formatting toolbar
   (B/I/link/list/code); textarea (placeholder = `Message {roomName}` via i18n);
   attach/mention/emoji; primary Send. Reply banner above input shows target +
@@ -205,8 +235,11 @@ Search results / Settings as modes (Rust-owned `thread` + right-panel mode).
 
 - Icons: `lucide-react` (already used). No Element icons. Stroke 1.75, 18–20px,
   `currentColor`.
-- Font: Inter (bundle locally in a later font/emoji track — Issue #1 Track 3);
-  system fallback today. Tabular numerals for counts/timestamps.
+- Font: Inter, bundled (`@fontsource/inter`, weights 400–700) and the default
+  `typography.font` on every platform, as in Element; System remains a
+  setting. On Linux `system-ui` is whatever face the distribution or user
+  installed, often with only regular and bold, so it cannot show the weight
+  steps. Tabular numerals for counts/timestamps.
 - App identity is blue + the `#`/home glyph; no Element logo/brand.
 
 ## 8. Accessibility

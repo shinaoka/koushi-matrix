@@ -73,6 +73,10 @@ export interface AccountTabSummary {
   accountKey: string | null;
   homeserver: string | null;
   displayName: string | null;
+  /** Matrix device ID of this account's session when signed in (#2158). */
+  deviceId?: string | null;
+  /** Device display name reported by the session check when available (#2158). */
+  deviceDisplayName?: string | null;
   /** The account's own avatar media resource, independent of its thumbnail (#2059). */
   avatarMxcUri: string | null;
   avatarSourceRef: string | null;
@@ -113,8 +117,14 @@ export type ComposerDraftAccountOwner = SavedSessionInfo;
  * Version 14 replaces `section_bounds.*.expanded_by_active_room` with
  * `pinned_row_index`, so a fold lands even while the open conversation sits past
  * the bound (#1939).
+ * Version 15 adds `domain.saved_messages`, the Rust-owned personal saved
+ * messages slice (#60).
+ * Version 16 adds `domain.image_packs`, the Rust-owned custom emoji and
+ * sticker image-packs slice (#52).
+ * Version 17 adds `domain.gif_picker` and `settings.values.gif_picker` for
+ * the opt-in GIF picker and provider-allowlisted remote GIF rendering (#2202).
  */
-export const SNAPSHOT_SCHEMA_VERSION = 14;
+export const SNAPSHOT_SCHEMA_VERSION = 17;
 
 /**
  * Snapshot state. #87 Phase 4 sectioned this into domain (Matrix/product, Rust-owned,
@@ -145,6 +155,12 @@ export interface AppDomainState {
   account_management: AccountManagementState;
   account_management_capabilities: AccountManagementCapabilities;
   account_notifications: AccountNotificationsState;
+  /** Personal saved messages / bookmarks (#60). */
+  saved_messages: SavedMessagesState;
+  /** Custom emoji and sticker image packs (`im.ponies.user_emotes` / `m.image_pack`, #52). */
+  image_packs: ImagePacksState;
+  /** Opt-in GIF picker runtime state and cached remote GIF refs (#2202). */
+  gif_picker: GifPickerState;
   /**
    * #1427: the account-scoped runtime half of this device's own notification delivery. The
    * settings half is `settings.values.delivery`; a sink's credential is never here, only
@@ -160,6 +176,7 @@ export interface AppDomainState {
   room_preferences: RoomPreferencesState;
   locale_profile: LocaleDisplayProfile;
   typography_profile: TypographyDisplayProfile;
+  quick_reactions_profile: QuickReactionsProfile;
   profile: ProfileState;
   space_members: SpaceMembersState;
   space_children: SpaceChildrenState;
@@ -225,16 +242,18 @@ export interface SettingsValues {
   typography: TypographySettings;
   keyboard: KeyboardSettings;
   composer: ComposerSettings;
+  quick_reactions: QuickReactionsSettings;
+  gif_picker: GifPickerSettings;
   notifications: NotificationSettings;
   delivery: NotificationDeliverySettings;
   display: DisplaySettings;
   window: WindowSettings;
+  webview: WebViewSettings;
   updates: UpdatesSettings;
   mcp: McpSettings;
   /** Accounts the owner marked as agent accounts, by user id (#2110). */
   agent_accounts: AgentAccounts;
   media: MediaSettings;
-  timeline: TimelineSettings;
   sidebar: SidebarSettings;
   search_crawler: SearchCrawlerSettings;
   thread_list_order: ThreadListOrder;
@@ -249,10 +268,13 @@ export interface SettingsPatch {
   typography?: TypographySettings;
   keyboard?: KeyboardSettings;
   composer?: ComposerSettings;
+  quick_reactions?: QuickReactionsSettings;
+  gif_picker?: GifPickerSettings;
   notifications?: NotificationSettings;
   delivery?: NotificationDeliverySettings;
   display?: DisplaySettings;
   window?: WindowSettings;
+  webview?: WebViewSettings;
   updates?: UpdatesSettings;
   /** The bridge switch only; the allow-list is edited through `mcp_allowed_senders`. */
   mcp?: Pick<McpSettings, "enabled">;
@@ -260,7 +282,6 @@ export interface SettingsPatch {
   /** Marks (a role) or unmarks (`null`) one account as an agent account; app scope. */
   agent_account?: AgentAccountPatch;
   media?: MediaSettings;
-  timeline?: TimelineSettings;
   sidebar?: SidebarSettings;
   sidebar_section?: SidebarSectionPatch;
   search_crawler?: SearchCrawlerSettings;
@@ -270,9 +291,6 @@ export interface SettingsPatch {
 
 // Rust ThreadListOrder is #[serde(tag = "kind", rename_all = "camelCase")].
 export type ThreadListOrder = { kind: "latestReply" } | { kind: "rootChronology" };
-
-// Rust TimelineThreadRootOrder is #[serde(tag = "kind", rename_all = "camelCase")].
-export type TimelineThreadRootOrder = { kind: "rootEvent" } | { kind: "latestReply" };
 
 // Rust RoomListSort is #[serde(tag = "kind", rename_all = "camelCase")].
 export type RoomListSort =
@@ -343,6 +361,15 @@ export type ComposerSendShortcut = "enter" | "modEnter";
 export interface ComposerSettings {
   math_mode: boolean;
   recent_emojis: string[];
+}
+
+export interface QuickReactionsSettings {
+  reactions: string[] | null;
+}
+
+export interface QuickReactionsProfile {
+  reactions: string[];
+  is_customized: boolean;
 }
 
 export type SidebarCategory = "rooms" | "people";
@@ -570,6 +597,10 @@ export interface WindowSettings {
   close_to_tray: boolean;
 }
 
+export interface WebViewSettings {
+  clear_memory_cache_hourly: boolean;
+}
+
 export interface UpdatesSettings {
   auto_check: boolean;
   include_prereleases: boolean;
@@ -699,10 +730,6 @@ export type DesktopUpdateState =
 
 export interface MediaSettings {
   image_upload_compression_policy: ImageUploadCompressionPolicy;
-}
-
-export interface TimelineSettings {
-  thread_root_order: TimelineThreadRootOrder;
 }
 
 export type ImageUploadCompressionMode = "always" | "ask" | "never";
@@ -933,11 +960,21 @@ export type AccountManagementState =
 
 export type AccountManagementOperation =
   | "changePassword"
-  | "deactivateAccount";
+  | "deactivateAccount"
+  | "signOutOtherSessions";
+
+export type OtherSessionsSignOutAuth = "password" | "noPassword";
+
+export type OtherSessionsSignOutCapability =
+  | { kind: "unknown" }
+  | { kind: "enabled"; auth: OtherSessionsSignOutAuth }
+  | { kind: "disabled" };
 
 export interface AccountManagementCapabilities {
   change_password: CapabilityState;
   deactivate_account: CapabilityState;
+  /** #2304 / #2307: Rust-resolved; enabled only without a server destination, carrying the session's auth capability. */
+  sign_out_other_sessions: OtherSessionsSignOutCapability;
 }
 
 // Mirrors koushi_state::state::account_notifications (#981).
@@ -1065,6 +1102,292 @@ export interface AccountNotificationsState {
   snapshot: AccountNotificationsSnapshot | null;
   pending_email: PendingNotificationEmail | null;
   operation: AccountNotificationsOperationState;
+}
+
+// Mirrors koushi_state::state::saved_messages (#60). Personal bookmarks stored
+// in private global account_data (`app.koushi.saved_messages`).
+export interface SavedMessageItem {
+  room_id: string;
+  event_id: string;
+  /** Unix epoch milliseconds when this item was saved. */
+  ts: number;
+}
+
+export type SavedMessagesFailureKind =
+  | "sessionRequired"
+  | "invalidRoomId"
+  | "invalidEventId"
+  | "notSaved"
+  | "forbidden"
+  | "network"
+  | "server"
+  | "sdk";
+
+export type SavedMessagesLoadState =
+  | { kind: "idle" }
+  | { kind: "loading"; request_id: number }
+  | { kind: "loaded" }
+  | { kind: "failed"; request_id: number; failure_kind: SavedMessagesFailureKind };
+
+export type SavedMessagesOperation = "save" | "unsave";
+
+export type SavedMessagesOperationState =
+  | { kind: "idle" }
+  | { kind: "working"; request_id: number; operation: SavedMessagesOperation }
+  | { kind: "succeeded"; request_id: number; operation: SavedMessagesOperation }
+  | {
+      kind: "failed";
+      request_id: number;
+      operation: SavedMessagesOperation;
+      failure_kind: SavedMessagesFailureKind;
+    };
+
+export interface SavedMessagesPendingMutation {
+  request_id: number;
+  operation: SavedMessagesOperation;
+}
+
+export interface SavedMessagesState {
+  load: SavedMessagesLoadState;
+  items: SavedMessageItem[];
+  operation: SavedMessagesOperationState;
+  pending_mutations: SavedMessagesPendingMutation[];
+}
+
+// Mirrors koushi_state::state::image_packs (#52). Account-level
+// `im.ponies.user_emotes` and per-room `m.image_pack` state packs.
+export type ImagePackUsage = "emoticon" | "sticker";
+
+export type ImagePackScope =
+  | { kind: "account" }
+  | { kind: "room"; room_id: string; state_key: string };
+
+export interface ImagePackInfo {
+  display_name?: string;
+  avatar_url?: string;
+  attribution?: string;
+  usage?: ImagePackUsage[];
+}
+
+export interface ImagePackImageInfo {
+  mimetype?: string;
+  w?: number;
+  h?: number;
+  size?: number;
+}
+
+export interface ImagePackImage {
+  url: string;
+  body?: string;
+  info?: ImagePackImageInfo;
+  usage?: ImagePackUsage[];
+}
+
+export interface ImagePack {
+  scope: ImagePackScope;
+  pack: ImagePackInfo;
+  images: Record<string, ImagePackImage>;
+}
+
+export interface ResolvedCustomEmoji {
+  shortcode: string;
+  url: string;
+  body: string;
+  info?: ImagePackImageInfo;
+  pack_scope: ImagePackScope;
+}
+
+export type ImagePackImageSource =
+  | {
+      kind: "mxc";
+      url: string;
+      info?: ImagePackImageInfo;
+    }
+  | {
+      kind: "upload";
+      filename: string;
+      mime_type: string;
+      bytes: number[];
+      width?: number;
+      height?: number;
+    };
+
+export type ImagePacksFailureKind =
+  | "sessionRequired"
+  | "invalidRoomId"
+  | "invalidShortcode"
+  | "invalidMxcUri"
+  | "invalidImportJson"
+  | "packNotFound"
+  | "packAlreadyExists"
+  | "imageNotFound"
+  | "shortcodeAlreadyExists"
+  | "invalidImage"
+  | "forbidden"
+  | "network"
+  | "server"
+  | "sdk";
+
+export type ImagePacksLoadState =
+  | { kind: "idle" }
+  | { kind: "loading"; request_id: number }
+  | { kind: "loaded" }
+  | { kind: "failed"; request_id: number; failure_kind: ImagePacksFailureKind };
+
+export type ImagePacksOperation =
+  | "createPack"
+  | "deletePack"
+  | "addImage"
+  | "removeImage"
+  | "setShortcode"
+  | "importPack"
+  | "exportPack";
+
+export type ImagePacksOperationState =
+  | { kind: "idle" }
+  | { kind: "working"; request_id: number; operation: ImagePacksOperation }
+  | { kind: "succeeded"; request_id: number; operation: ImagePacksOperation }
+  | {
+      kind: "failed";
+      request_id: number;
+      operation: ImagePacksOperation;
+      failure_kind: ImagePacksFailureKind;
+    };
+
+export interface ImagePacksPendingMutation {
+  request_id: number;
+  operation: ImagePacksOperation;
+}
+
+export interface ResolvedImagePackEntry {
+  shortcode: string;
+  body: string;
+  url: string;
+  info?: ImagePackImageInfo;
+  effective_usage: ImagePackUsage[];
+}
+
+export interface ResolvedImagePackSection {
+  id: string;
+  scope: ImagePackScope;
+  display_name?: string;
+  items: ResolvedImagePackEntry[];
+}
+
+export interface ResolvedMxcEmoji {
+  shortcode: string;
+  body: string;
+}
+
+export interface ResolvedRoomImagePacks {
+  emoticon_sections: ResolvedImagePackSection[];
+  sticker_sections: ResolvedImagePackSection[];
+  mxc_lookup: Record<string, ResolvedMxcEmoji>;
+}
+
+// Mirrors koushi_state::state::gif_picker (#2202).
+export type GifProviderKind = "giphy";
+
+export type GifContentRating = "g" | "pg" | "pg13" | "r";
+
+export interface GifPickerSettings {
+  enabled: boolean;
+  provider: GifProviderKind;
+  rating: GifContentRating;
+}
+
+export type GifQueryKind = "trending" | "search";
+
+export type GifPickerFailureKind =
+  | "disabled"
+  | "missing_api_key"
+  | "invalid_api_key"
+  | "rate_limited"
+  | "offline_or_unreachable"
+  | "timeout"
+  | "provider_error"
+  | "invalid_response"
+  | "disallowed_host"
+  | "too_large"
+  | "invalid_media"
+  | "store_unavailable"
+  | "invalid_secret";
+
+export type GifPickerKeyMutation =
+  | { kind: "idle" }
+  | { kind: "saving"; request_id: number }
+  | { kind: "clearing"; request_id: number }
+  | { kind: "failed"; failure_kind: GifPickerFailureKind };
+
+export interface GifSearchResult {
+  id: string;
+  title: string;
+  media_url: string;
+  preview_url: string;
+  width: number;
+  height: number;
+  preview_width: number;
+  preview_height: number;
+}
+
+export type GifPickerSearchState =
+  | { kind: "idle" }
+  | { kind: "loading"; request_id: number; query_kind: GifQueryKind }
+  | {
+      kind: "loading_more";
+      request_id: number;
+      query_kind: GifQueryKind;
+      results: GifSearchResult[];
+      has_more: boolean;
+      next_offset: number;
+      requested_offset: number;
+    }
+  | {
+      kind: "ready";
+      request_id: number;
+      query_kind: GifQueryKind;
+      results: GifSearchResult[];
+      has_more: boolean;
+      next_offset: number;
+    }
+  | {
+      kind: "failed";
+      request_id: number;
+      query_kind: GifQueryKind;
+      failure_kind: GifPickerFailureKind;
+    };
+
+export type GifRemoteMediaState =
+  | { kind: "pending" }
+  | {
+      kind: "ready";
+      source_ref: string;
+      width: number | null;
+      height: number | null;
+      byte_count: number;
+    }
+  | { kind: "failed"; failure_kind: GifPickerFailureKind };
+
+export interface GifPickerState {
+  api_key_configured: boolean;
+  key_mutation: GifPickerKeyMutation;
+  search: GifPickerSearchState;
+  media_cache: Record<string, GifRemoteMediaState>;
+}
+
+export interface ImagePacksResolvedView {
+  default: ResolvedRoomImagePacks;
+  by_room: Record<string, ResolvedRoomImagePacks>;
+}
+
+export interface ImagePacksState {
+  load: ImagePacksLoadState;
+  account_pack?: ImagePack | null;
+  room_packs: Record<string, ImagePack[]>;
+  thumbnails: Record<string, AvatarThumbnailState>;
+  operation: ImagePacksOperationState;
+  pending_mutations: ImagePacksPendingMutation[];
+  resolved: ImagePacksResolvedView;
 }
 
 // Mirrors koushi_state::state::sender_device_advisories (#1494): per open room,
@@ -2594,6 +2917,8 @@ export interface ScheduledSendItem {
   room_id: string;
   thread_root_event_id?: string | null;
   body: string;
+  /** Typed draft behind `body`; absent on reservations persisted by older builds. */
+  document?: ComposerDocument | null;
   send_at_ms: number;
   handle: ScheduledSendHandle;
 }
@@ -2685,7 +3010,7 @@ export interface StageUploadBytesRequestItem {
   bytes: number[];
 }
 
-export type TimelineMediaKind = "Image" | "File" | "Audio" | "Video";
+export type TimelineMediaKind = "Image" | "Sticker" | "File" | "Audio" | "Video";
 
 export interface TimelineMediaGallerySource {
   mxc_uri: string;

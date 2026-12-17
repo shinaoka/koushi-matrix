@@ -720,6 +720,7 @@ pub enum TimelineMediaKind {
     File,
     Audio,
     Video,
+    Sticker,
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -840,10 +841,22 @@ pub struct ScheduledSendItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_root_event_id: Option<String>,
     pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<crate::ComposerDocument>,
     pub send_at_ms: u64,
     pub handle: ScheduledSendHandle,
     #[serde(skip)]
     pub is_dispatching: bool,
+}
+
+impl ScheduledSendItem {
+    /// Returns the composer document to deliver, falling back to plain text for
+    /// legacy persisted items written before `#2473`.
+    pub fn composer_document(&self) -> crate::ComposerDocument {
+        self.document
+            .clone()
+            .unwrap_or_else(|| crate::ComposerDocument::from_plain_text(self.body.clone()))
+    }
 }
 
 impl fmt::Debug for ScheduledSendItem {
@@ -857,6 +870,7 @@ impl fmt::Debug for ScheduledSendItem {
                 &self.thread_root_event_id.as_ref().map(|_| "EventId(..)"),
             )
             .field("body", &"MessageBody(..)")
+            .field("document", &self.document)
             .field("send_at_ms", &"Timestamp(..)")
             .field("handle", &self.handle)
             .finish()
@@ -933,15 +947,45 @@ impl ScheduledSendStore {
         self.items.remove(scheduled_id)
     }
 
+    /// Retire a cancelled item only when the cancellation targets its current
+    /// handle: `Some(delay_id)` matches the server handle that was cancelled,
+    /// `None` matches a local item. A result for a handle a reschedule has
+    /// since replaced is ignored.
+    pub fn remove_cancelled(
+        &mut self,
+        scheduled_id: &str,
+        delay_id: Option<&str>,
+    ) -> Option<ScheduledSendItem> {
+        match delay_id {
+            Some(delay_id) => {
+                self.server_item_mut(scheduled_id, delay_id)?;
+            }
+            None => {
+                let item = self.items.get(scheduled_id)?;
+                if !matches!(item.handle, ScheduledSendHandle::Local) {
+                    return None;
+                }
+            }
+        }
+        self.items.remove(scheduled_id)
+    }
+
     pub fn reschedule(
         &mut self,
         scheduled_id: &str,
         body: String,
+        document: Option<ComposerDocument>,
         send_at_ms: u64,
         handle: ScheduledSendHandle,
     ) -> Option<ScheduledSendItem> {
         let item = self.items.get_mut(scheduled_id)?;
+        if item.body != body {
+            item.document = None;
+        }
         item.body = body;
+        if let Some(document) = document {
+            item.document = Some(document);
+        }
         item.send_at_ms = send_at_ms;
         item.handle = handle;
         item.is_dispatching = false;
@@ -1042,6 +1086,17 @@ impl ScheduledSendStore {
     /// The server no longer holds `delay_id` as scheduled: retire the item. A
     /// result for a handle that a reschedule has since replaced is ignored.
     pub fn remove_delivered_server(
+        &mut self,
+        scheduled_id: &str,
+        delay_id: &str,
+    ) -> Option<ScheduledSendItem> {
+        self.server_item_mut(scheduled_id, delay_id)?;
+        self.items.remove(scheduled_id)
+    }
+
+    /// The server finalised `delay_id` as cancelled from another device: retire
+    /// the item. A result for a replaced handle is ignored.
+    pub fn remove_cancelled_elsewhere_server(
         &mut self,
         scheduled_id: &str,
         delay_id: &str,

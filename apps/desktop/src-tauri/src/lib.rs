@@ -20,6 +20,8 @@ mod relaunch;
 mod spell_checking;
 mod tray;
 mod viewport_sync;
+#[cfg(target_os = "macos")]
+mod webkit_memory_cache;
 mod window_state;
 
 use std::{
@@ -75,6 +77,8 @@ const QA_LOGIN_PIPE_ENV: &str = "KOUSHI_QA_LOGIN_PIPE";
 const QA_CONTROL_PIPE_ENV: &str = "KOUSHI_QA_CONTROL_PIPE";
 #[cfg(any(debug_assertions, test))]
 const SKIP_KEYCHAIN_PERSISTENCE_ENV: &str = "KOUSHI_SKIP_KEYCHAIN_PERSISTENCE";
+#[cfg(any(debug_assertions, test))]
+const QA_DISABLE_SINGLE_INSTANCE_ENV: &str = "KOUSHI_QA_DISABLE_SINGLE_INSTANCE";
 
 /// Transport-adapter state.
 ///
@@ -263,6 +267,8 @@ pub(crate) struct AccountTabSummary {
     pub account_key: Option<String>,
     pub homeserver: Option<String>,
     pub display_name: Option<String>,
+    pub device_id: Option<String>,
+    pub device_display_name: Option<String>,
     /// The account's own avatar media resource, independent of whether a
     /// thumbnail has been fetched yet (#2059).
     pub avatar_mxc_uri: Option<String>,
@@ -582,11 +588,18 @@ fn account_tabs_snapshot_from_states(
                     });
             let attention = koushi_state::account_attention_summary_for_state(&state);
             let agent_role = state.agent_role();
+            let device_id = session_info_for_account(&state.session).map(|info| info.device_id);
+            let device_display_name = state
+                .current_session_status
+                .device_display_name()
+                .map(str::to_owned);
             AccountTabSummary {
                 id: tab.id.as_str().to_owned(),
                 account_key: tab.account_key.map(|key| key.0),
                 homeserver: tab.homeserver,
                 display_name: state.profile.own.display_name,
+                device_id,
+                device_display_name,
                 avatar_mxc_uri,
                 avatar_source_ref,
                 status,
@@ -646,6 +659,23 @@ fn keychain_persistence_disabled_from_env_value(value: Option<&str>) -> bool {
 fn keychain_persistence_disabled_from_env() -> bool {
     keychain_persistence_disabled_from_env_value(
         std::env::var(SKIP_KEYCHAIN_PERSISTENCE_ENV).ok().as_deref(),
+    )
+}
+
+#[cfg(any(debug_assertions, test))]
+fn single_instance_disabled_from_env_value(value: Option<&str>) -> bool {
+    matches!(
+        value.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("1" | "true" | "yes")
+    )
+}
+
+#[cfg(any(debug_assertions, test))]
+fn single_instance_disabled_from_env() -> bool {
+    single_instance_disabled_from_env_value(
+        std::env::var(QA_DISABLE_SINGLE_INSTANCE_ENV)
+            .ok()
+            .as_deref(),
     )
 }
 
@@ -710,7 +740,11 @@ pub(crate) fn app_data_dir() -> Result<PathBuf, String> {
 fn renderable_thumbnail_protocol_response(
     request: tauri::http::Request<Vec<u8>>,
 ) -> tauri::http::Response<Vec<u8>> {
-    let source_ref = request.uri().path().strip_prefix('/').unwrap_or_default();
+    let raw_ref = request.uri().path().strip_prefix('/').unwrap_or_default();
+    let (is_gif_still, source_ref) = match raw_ref.strip_prefix("gif-still/") {
+        Some(inner) => (true, inner),
+        None => (false, raw_ref),
+    };
     let Some(content) = lookup_renderable_thumbnail(source_ref) else {
         return tauri::http::Response::builder()
             .status(tauri::http::StatusCode::NOT_FOUND)
@@ -719,21 +753,35 @@ fn renderable_thumbnail_protocol_response(
             .body(Vec::new())
             .expect("thumbnail 404 response");
     };
-
-    tauri::http::Response::builder()
-        .status(tauri::http::StatusCode::OK)
-        .header(
-            tauri::http::header::CONTENT_TYPE,
+    let (mime_type, body) = if is_gif_still {
+        let Some(first_frame) = koushi_core::gif_provider::extract_gif_first_frame(&content.bytes)
+        else {
+            return tauri::http::Response::builder()
+                .status(tauri::http::StatusCode::UNSUPPORTED_MEDIA_TYPE)
+                .header(tauri::http::header::CACHE_CONTROL, "no-store")
+                .header("X-Content-Type-Options", "nosniff")
+                .body(Vec::new())
+                .expect("thumbnail 415 response");
+        };
+        ("image/gif", first_frame)
+    } else {
+        (
             content
                 .mime_type
                 .as_deref()
                 .unwrap_or("application/octet-stream"),
+            content.bytes,
         )
-        // Decrypted avatar/link-preview bytes stay out of the WebView HTTP
-        // cache; the residual re-decode cost is measured and accepted (#1450).
+    };
+
+    tauri::http::Response::builder()
+        .status(tauri::http::StatusCode::OK)
+        .header(tauri::http::header::CONTENT_TYPE, mime_type)
+        // Decrypted avatar/link-preview/remote-GIF bytes stay out of the WebView
+        // HTTP cache; the residual re-decode cost is measured and accepted (#1450).
         .header(tauri::http::header::CACHE_CONTROL, "no-store")
         .header("X-Content-Type-Options", "nosniff")
-        .body(content.bytes)
+        .body(body)
         .expect("thumbnail response")
 }
 
@@ -1260,6 +1308,8 @@ fn begin_graceful_shutdown(app: tauri::AppHandle) {
             .field(DiagnosticField::token("action", "graceful_shutdown")),
     );
     tauri::async_runtime::spawn(async move {
+        #[cfg(target_os = "macos")]
+        webkit_memory_cache::shutdown(&app).await;
         let core_state = app.state::<CoreRuntimeState>();
         finish_application_shutdown(
             &core_state.quit_stage,
@@ -1475,20 +1525,32 @@ pub fn run() {
 
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            // The deep-link plugin consumes configured callback URLs and emits
-            // them through `on_open_url`; keep this callback side-effect-free so
-            // it never logs authorization callback query strings.
-            koushi_diagnostics::record(
-                DiagnosticEvent::new(
-                    DiagnosticLevel::Info,
-                    "desktop.lifecycle",
-                    "reopen_requested",
-                )
-                .field(DiagnosticField::token("action", "show_main_window")),
-            );
-            ensure_main_window_visible_for_handle(app);
-        }));
+        let single_instance_enabled = {
+            #[cfg(any(debug_assertions, test))]
+            {
+                !single_instance_disabled_from_env()
+            }
+            #[cfg(not(any(debug_assertions, test)))]
+            {
+                true
+            }
+        };
+        if single_instance_enabled {
+            builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+                // The deep-link plugin consumes configured callback URLs and emits
+                // them through `on_open_url`; keep this callback side-effect-free so
+                // it never logs authorization callback query strings.
+                koushi_diagnostics::record(
+                    DiagnosticEvent::new(
+                        DiagnosticLevel::Info,
+                        "desktop.lifecycle",
+                        "reopen_requested",
+                    )
+                    .field(DiagnosticField::token("action", "show_main_window")),
+                );
+                ensure_main_window_visible_for_handle(app);
+            }));
+        }
     }
 
     #[cfg(any(target_os = "macos", windows))]
@@ -1569,6 +1631,15 @@ pub fn run() {
             app.manage(app_updates::DesktopUpdateManager::new());
             app.manage(commands::dropped_files::DroppedFileLedger::default());
             app_updates::spawn_auto_update_loop(app.handle().clone(), update_settings);
+            #[cfg(target_os = "macos")]
+            {
+                let webkit_cache_settings = runtime.subscribe_app_settings_updates();
+                app.manage(webkit_memory_cache::WebKitMemoryCacheManager::new());
+                webkit_memory_cache::spawn_periodic_clear_loop(
+                    app.handle().clone(),
+                    webkit_cache_settings,
+                );
+            }
             install_oidc_deep_link_handler(app)?;
 
             let app_handle = app.handle().clone();
@@ -1721,7 +1792,10 @@ pub fn run() {
                                 .close_to_tray
                         })
                         .unwrap_or(false);
-                    let action = close_requested_action(tray::tray_is_available(), close_to_tray);
+                    // Read once: on Linux it asks the session bus, and the
+                    // decision and its diagnostic must agree.
+                    let tray_available = tray::tray_is_available();
+                    let action = close_requested_action(tray_available, close_to_tray);
                     koushi_diagnostics::record(
                         DiagnosticEvent::new(
                             DiagnosticLevel::Info,
@@ -1730,10 +1804,7 @@ pub fn run() {
                         )
                         .field(DiagnosticField::token("action", action.diagnostic_token()))
                         .field(DiagnosticField::boolean("close_to_tray", close_to_tray))
-                        .field(DiagnosticField::boolean(
-                            "tray_available",
-                            tray::tray_is_available(),
-                        )),
+                        .field(DiagnosticField::boolean("tray_available", tray_available)),
                     );
                     if matches!(action, CloseRequestedAction::HideToTray) {
                         // Persist geometry exactly as a real close would, then
@@ -1826,6 +1897,11 @@ pub fn run() {
             commands::settings::clear_notification_delivery_secret,
             commands::settings::preview_notification_delivery,
             commands::settings::test_notification_delivery,
+            commands::settings::set_gif_provider_api_key,
+            commands::settings::clear_gif_provider_api_key,
+            commands::settings::query_gif_picker,
+            commands::settings::fetch_remote_gif_media,
+            commands::settings::reset_gif_picker_search,
             commands::session_access_token::current_session_access_token,
             desktop_menu::set_native_editor_history_availability,
             desktop_menu::native_menu_label_keys,
@@ -1847,6 +1923,7 @@ pub fn run() {
             commands::account::load_account_management_capabilities,
             commands::account::change_password,
             commands::account::deactivate_account,
+            commands::account::sign_out_other_sessions,
             commands::account::submit_account_management_uia,
             commands::account::load_account_notifications,
             commands::account::load_contact_security,
@@ -1863,6 +1940,19 @@ pub fn run() {
             commands::account::disable_email_notifications,
             commands::account::add_notification_keyword,
             commands::account::remove_notification_keyword,
+            commands::account::list_saved_messages,
+            commands::account::save_message,
+            commands::account::unsave_message,
+            commands::account::list_image_packs,
+            commands::account::load_room_image_packs,
+            commands::account::create_image_pack,
+            commands::account::delete_image_pack,
+            commands::account::add_image_pack_image,
+            commands::account::remove_image_pack_image,
+            commands::account::set_image_pack_shortcode,
+            commands::account::import_image_pack,
+            commands::account::export_image_pack,
+            commands::account::download_image_pack_thumbnail,
             commands::local_encryption::probe_local_encryption_health,
             commands::local_encryption::reset_local_data,
             commands::e2ee::bootstrap_cross_signing,
@@ -1896,6 +1986,8 @@ pub fn run() {
             commands::e2ee::submit_identity_reset_password,
             commands::e2ee::submit_identity_reset_oauth,
             commands::timeline::resolve_composer_key_action,
+            commands::timeline::render_composer_preview,
+            commands::timeline::resolve_composer_shortcodes,
             commands::timeline::begin_composer_draft_renderer_generation,
             commands::timeline::acquire_composer_draft_lease,
             commands::timeline::release_composer_draft_lease,
@@ -1942,9 +2034,13 @@ pub fn run() {
             commands::timeline::paginate_media_gallery,
             commands::timeline::default_media_save_path,
             commands::timeline::save_downloaded_media,
+            commands::timeline::hold_downloaded_media,
+            commands::timeline::release_downloaded_media,
             commands::timeline::read_downloaded_media_text,
             commands::timeline::read_downloaded_media_markdown,
+            commands::timeline::read_downloaded_media_markdown_diff,
             commands::timeline::read_downloaded_media_pdf,
+            commands::timeline::read_downloaded_media_bytes,
             commands::timeline::load_message_source,
             commands::timeline::request_room_key,
             commands::room::request_history_keys,
@@ -2050,6 +2146,10 @@ pub fn run() {
             commands::timeline::set_thread_composer_draft,
             commands::timeline::send_reaction,
             commands::timeline::redact_reaction,
+            commands::timeline::send_sticker,
+            commands::timeline::start_poll,
+            commands::timeline::cast_poll_vote,
+            commands::timeline::end_poll,
             commands::timeline::send_reply,
             commands::timeline::send_thread_reply,
         ])

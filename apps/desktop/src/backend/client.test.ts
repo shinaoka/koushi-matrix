@@ -165,6 +165,25 @@ describe("TauriDesktopApi", () => {
     expect(invoke).toHaveBeenNthCalledWith(3, "close_scheduled_sends_list");
   });
 
+  test("invokes saved-messages Tauri commands with typed arguments (#60)", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+
+    const api = new TauriDesktopApi();
+    await api.listSavedMessages();
+    await api.saveMessage("!room:example.invalid", "$event-1:example.invalid");
+    await api.unsaveMessage("!room:example.invalid", "$event-1:example.invalid");
+
+    expect(invoke).toHaveBeenNthCalledWith(1, "list_saved_messages");
+    expect(invoke).toHaveBeenNthCalledWith(2, "save_message", {
+      roomId: "!room:example.invalid",
+      eventId: "$event-1:example.invalid"
+    });
+    expect(invoke).toHaveBeenNthCalledWith(3, "unsave_message", {
+      roomId: "!room:example.invalid",
+      eventId: "$event-1:example.invalid"
+    });
+  });
+
   test("discovers login methods through typed Tauri command", async () => {
     vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
 
@@ -204,6 +223,24 @@ describe("TauriDesktopApi", () => {
     expect(invoke).toHaveBeenCalledWith("complete_oidc_login", {
       homeserver: "https://example.test",
       callbackUrl: "koushi-desktop://auth/callback?code=synthetic"
+    });
+  });
+
+  test("forwards trimmed chosen device display name on OIDC sign-in and omits blanks", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+
+    const api = new TauriDesktopApi();
+    await api.startOidcLogin("https://example.test", "oauth", "  swarm:host-a:bot  ");
+    await api.startOidcLogin("https://example.test", "oauth", "   ");
+
+    expect(invoke).toHaveBeenNthCalledWith(1, "start_oidc_login", {
+      homeserver: "https://example.test",
+      method: "oauth",
+      deviceDisplayName: "swarm:host-a:bot"
+    });
+    expect(invoke).toHaveBeenNthCalledWith(2, "start_oidc_login", {
+      homeserver: "https://example.test",
+      method: "oauth"
     });
   });
 
@@ -536,11 +573,28 @@ describe("TauriDesktopApi", () => {
       document,
       parseComposerDraftRevision("1")
     );
+    await api.scheduleSend(
+      account,
+      "lease",
+      "renderer",
+      { kind: "main", room_id: "!room:example.invalid" },
+      document,
+      1_900_000_000_000,
+      parseComposerDraftRevision("1")
+    );
     await api.editMessage("!room:example.invalid", "$event", document);
 
     expect(invoke).toHaveBeenCalledWith(
       "send_text",
       expect.objectContaining({ document })
+    );
+    expect(invoke).toHaveBeenCalledWith(
+      "schedule_send",
+      expect.objectContaining({
+        target: { kind: "main", room_id: "!room:example.invalid" },
+        document,
+        sendAtMs: 1_900_000_000_000
+      })
     );
     expect(invoke).toHaveBeenCalledWith("edit_message", {
       roomId: "!room:example.invalid",
@@ -677,6 +731,38 @@ describe("TauriDesktopApi", () => {
       eventId: "$event:example.invalid",
       reactionKey: "👍",
       reactionEventId: "$reaction:example.invalid"
+    });
+  });
+
+  test("passes poll actions to Rust-owned timeline commands (#50)", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+
+    const api = new TauriDesktopApi();
+    await api.startPoll(
+      "!room:example.invalid",
+      "Favorite tea?",
+      ["Sencha", "Hojicha"],
+      "undisclosed",
+      1
+    );
+    await api.castPollVote("!room:example.invalid", "$poll:example.invalid", "opt-1");
+    await api.endPoll("!room:example.invalid", "$poll:example.invalid");
+
+    expect(invoke).toHaveBeenCalledWith("start_poll", {
+      roomId: "!room:example.invalid",
+      question: "Favorite tea?",
+      options: ["Sencha", "Hojicha"],
+      kind: "undisclosed",
+      maxSelections: 1
+    });
+    expect(invoke).toHaveBeenCalledWith("cast_poll_vote", {
+      roomId: "!room:example.invalid",
+      pollEventId: "$poll:example.invalid",
+      optionId: "opt-1"
+    });
+    expect(invoke).toHaveBeenCalledWith("end_poll", {
+      roomId: "!room:example.invalid",
+      pollEventId: "$poll:example.invalid"
     });
   });
 

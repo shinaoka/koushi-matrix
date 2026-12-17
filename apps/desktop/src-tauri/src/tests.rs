@@ -153,6 +153,16 @@ fn qa_control_pipe_env_uses_path_only() {
     assert_eq!(qa_control_pipe_path_from_env_value(None), None);
 }
 
+#[test]
+fn qa_disable_single_instance_env_is_explicit_opt_in() {
+    assert!(super::single_instance_disabled_from_env_value(Some("1")));
+    assert!(super::single_instance_disabled_from_env_value(Some(
+        " true "
+    )));
+    assert!(!super::single_instance_disabled_from_env_value(Some("0")));
+    assert!(!super::single_instance_disabled_from_env_value(None));
+}
+
 /// Release builds must NEVER read the QA control pipe env var. The pipe is a
 /// debug/test-only logout-cleanup surface, so its const, helpers, and reader
 /// spawn must all sit behind the same `#[cfg(any(debug_assertions, test))]`
@@ -740,6 +750,41 @@ fn account_tab_snapshot_carries_the_own_avatar_before_its_thumbnail_is_ready() {
     assert_eq!(json[2]["avatarSourceRef"], serde_json::Value::Null);
 }
 
+#[test]
+fn account_tab_snapshot_projects_device_id_and_display_name() {
+    use koushi_core::account_runtime_manager::{AccountTabDescriptor, AccountTabId};
+    use koushi_protocol::AccountKey;
+
+    let descriptor = AccountTabDescriptor {
+        id: AccountTabId::from_string("account:@agent:example.invalid".to_owned()),
+        account_key: Some(AccountKey("@agent:example.invalid".to_owned())),
+        homeserver: Some("https://example.invalid".to_owned()),
+    };
+    let mut agent = ready_app_state();
+    agent.current_session_status = koushi_state::CurrentSessionStatusState::Ready {
+        request_id: 1,
+        details: koushi_state::CurrentSessionStatusDetails::new(
+            Some("swarm:host-a:agent".to_owned()),
+            "TAB".to_owned(),
+            koushi_state::SessionAuthenticationMethod::Password,
+            koushi_state::CurrentSessionSyncState::Running,
+            koushi_state::CurrentDeviceTrustState::Verified,
+            true,
+            koushi_state::OwnIdentityVerification::Verified,
+            koushi_state::CurrentSessionBackupState::Ready,
+            100,
+        ),
+    };
+
+    let snapshot = super::account_tabs_snapshot_from_states(
+        "account:@agent:example.invalid".to_owned(),
+        [(descriptor, agent)],
+    );
+    let json = serde_json::to_value(&snapshot.tabs[0]).expect("serialize AccountTabSummary");
+    assert_eq!(json["deviceId"], "TAB");
+    assert_eq!(json["deviceDisplayName"], "swarm:host-a:agent");
+}
+
 #[tokio::test]
 async fn selected_connection_waits_for_restore_before_caching_initial_runtime() {
     let data_dir = tempfile::tempdir().expect("data directory");
@@ -1033,5 +1078,24 @@ async fn application_shutdown_releases_cached_account_connections() {
             .window_lifecycle_connection
             .window_settings()
             .close_to_tray
+    );
+}
+
+#[test]
+fn webkit_memory_cache_clear_is_compiled_for_macos_only() {
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(
+            super::webkit_memory_cache::CLEAR_INTERVAL,
+            std::time::Duration::from_secs(15 * 60)
+        );
+        assert_eq!(
+            super::webkit_memory_cache::WK_WEBSITE_DATA_TYPE_MEMORY_CACHE,
+            "WKWebsiteDataTypeMemoryCache"
+        );
+    }
+    assert_eq!(
+        cfg!(target_os = "macos"),
+        super::dto::frontend_display_platform() == koushi_state::DisplayPlatform::Macos
     );
 }

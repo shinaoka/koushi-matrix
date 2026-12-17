@@ -433,3 +433,25 @@ fn every_app_command_room_id_is_redacted_in_debug() {
         }
     }
 }
+
+#[test]
+fn settings_patch_field_names_emits_webview_for_webview_patch() {
+    let empty_patch = SettingsPatch::default();
+    assert!(settings_patch_field_names(&empty_patch).is_empty());
+
+    let webview_patch = SettingsPatch {
+        webview: Some(koushi_state::WebViewSettings {
+            clear_memory_cache_hourly: false,
+        }),
+        ..SettingsPatch::default()
+    };
+    assert_eq!(settings_patch_field_names(&webview_patch), vec!["webview"]);
+
+    let command = AppCommand::UpdateSettings {
+        request_id: fake_rid(98),
+        patch: webview_patch,
+    };
+    let debug = format!("{command:?}");
+    assert!(debug.contains("UpdateSettings"), "{debug}");
+    assert!(debug.contains("\"webview\""), "{debug}");
+}

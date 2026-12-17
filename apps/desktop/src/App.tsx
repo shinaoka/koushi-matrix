@@ -132,13 +132,30 @@ import {
 } from "./domain/timelineStore";
 import { TimelineStoreContext } from "./components/timelineStoreContext";
 import {
+  MarkdownDocumentDiffOpenerContext,
   MarkdownDocumentOpenerContext,
-  type MarkdownDocument
+  type MarkdownDocument,
+  type MarkdownDocumentDiffRequest,
+  type MarkdownDocumentSource
 } from "./components/timeline/MarkdownDocumentContext";
+import { mergeDocumentQuoteIntoDraft } from "./components/timeline/markdownDocumentQuote";
+import type { MarkdownDocumentBlockDto } from "./backend/linkMediaPort";
+import {
+  ComposerPreviewRendererContext,
+  type RenderComposerPreview
+} from "./components/ComposerPreviewPane";
+import {
+  ImagePacksRuntimeContext,
+  type ImagePacksRuntimeContextValue
+} from "./components/CustomEmojiImage";
+import {
+  GifPickerRuntimeContext,
+  type GifPickerRuntimeContextValue
+} from "./components/GifPickerRuntimeContext";
 import { writeClipboardText } from "./components/timeline/TimelineMessageBody";
 import { SenderDeviceAdvisoryDialog } from "./components/timeline/SenderDeviceAdvisoryDialog";
 import { StartDirectMessageDialog } from "./components/StartDirectMessageDialog";
-import { webSearchUrl } from "./domain/externalLinks";
+import { toExternalHttpUrl, webSearchUrl } from "./domain/externalLinks";
 import {
   type ContextMenuActionId,
   type ContextMenuItem
@@ -341,7 +358,7 @@ import type { NotificationDeliveryActions } from "./components/user-settings/Not
 import type { ContactSecurityActions } from "./components/ContactSecurityDetails";
 import type { HistoryExportControls } from "./components/HistoryExportDialog";
 import { historyExportLabels } from "./domain/historyExportLabels";
-import { UnverifiedOwnSessionsDialog } from "./components/ownSessions";
+import { UnverifiedOwnSessionsDialog, ownSessionsSignOutRoute } from "./components/ownSessions";
 import type { SettingsCategoryId } from "./domain/settingsNavigation";
 import type {
   SpaceInviteAvailabilityReason,
@@ -440,7 +457,8 @@ const ROOM_BOUND_RIGHT_PANEL_MODES = new Set<RightPanelMode>([
   "people",
   "profile",
   "roomInfo",
-  "document"
+  "document",
+  "documentDiff"
 ]);
 
 const DEFAULT_CREATE_ROOM_OPTIONS: CreateRoomDialogOptions = {
@@ -878,10 +896,17 @@ function AppContent({ onShowHelp }: { onShowHelp: () => void }) {
   const [pendingNotificationActivation, setPendingNotificationActivation] =
     useState<DesktopNotificationActivation | null>(null);
   const [settingsScope, setSettingsScope] = useState<"account" | "app" | null>(null);
+  const [appSettingsInitialCategory, setAppSettingsInitialCategory] = useState<
+    "appearance" | "preferences"
+  >("appearance");
   const [accountScopedContentReady, setAccountScopedContentReady] = useState(false);
   const selectedSnapshot = useAppStore(selectSnapshot);
   const openDiagnosticsRef = useRef<() => void>(() => undefined);
   const appSettingsUpdateRef = useRef<(patch: SettingsPatch) => Promise<void>>(async () => undefined);
+  const gifPickerCommandRunnerRef = useRef<
+    (<T extends CommandReceipt>(operation: Promise<T>) => Promise<T>) | null
+  >(null);
+  const requestedRemoteGifUrlsRef = useRef<Map<string, Promise<void>>>(new Map());
   const beforeAccountSwitchRef = useRef<() => Promise<boolean>>(async () => true);
   const registerOpenDiagnostics = useCallback((handler: (() => void) | null) => {
     openDiagnosticsRef.current = handler ?? (() => undefined);
@@ -889,6 +914,79 @@ function AppContent({ onShowHelp }: { onShowHelp: () => void }) {
   const registerAppSettingsUpdater = useCallback((handler: ((patch: SettingsPatch) => Promise<void>) | null) => {
     appSettingsUpdateRef.current = handler ?? (async () => undefined);
   }, []);
+  const registerGifPickerCommandRunner = useCallback(
+    (handler: (<T extends CommandReceipt>(operation: Promise<T>) => Promise<T>) | null) => {
+      gifPickerCommandRunnerRef.current = handler;
+    },
+    []
+  );
+  const gifPickerRuntime = useMemo<GifPickerRuntimeContextValue>(
+    () => ({
+      async setGifProviderApiKey(provider, apiKey) {
+        const op = desktopApi.setGifProviderApiKey(provider, apiKey);
+        if (gifPickerCommandRunnerRef.current) {
+          await gifPickerCommandRunnerRef.current(op);
+        } else {
+          await op;
+        }
+      },
+      async clearGifProviderApiKey(provider) {
+        const op = desktopApi.clearGifProviderApiKey(provider);
+        if (gifPickerCommandRunnerRef.current) {
+          await gifPickerCommandRunnerRef.current(op);
+        } else {
+          await op;
+        }
+      },
+      async queryGifPicker(kind, query, offset, limit) {
+        const op = desktopApi.queryGifPicker(kind, query, offset, limit);
+        if (gifPickerCommandRunnerRef.current) {
+          await gifPickerCommandRunnerRef.current(op);
+        } else {
+          await op;
+        }
+      },
+      async fetchRemoteGifMedia(url) {
+        if (!url.startsWith("https://") || requestedRemoteGifUrlsRef.current.has(url)) {
+          return;
+        }
+        const existing =
+          useAppStore.getState().snapshot?.state.domain.gif_picker?.media_cache?.[url];
+        if (
+          existing &&
+          (existing.kind === "ready" || existing.kind === "pending" || existing.kind === "failed")
+        ) {
+          return;
+        }
+        const op = desktopApi.fetchRemoteGifMedia(url);
+        const request = (
+          gifPickerCommandRunnerRef.current ? gifPickerCommandRunnerRef.current(op) : op
+        )
+          .then(() => undefined)
+          .catch(() => undefined);
+        requestedRemoteGifUrlsRef.current.set(url, request);
+        void request.finally(() => {
+          if (requestedRemoteGifUrlsRef.current.get(url) === request) {
+            requestedRemoteGifUrlsRef.current.delete(url);
+          }
+        });
+        await request;
+      },
+      async resetGifPickerSearch() {
+        const op = desktopApi.resetGifPickerSearch();
+        if (gifPickerCommandRunnerRef.current) {
+          await gifPickerCommandRunnerRef.current(op);
+        } else {
+          await op;
+        }
+      },
+      openGifSettings() {
+        setAppSettingsInitialCategory("preferences");
+        setSettingsScope("app");
+      }
+    }),
+    []
+  );
   const registerBeforeAccountSwitch = useCallback((handler: (() => Promise<boolean>) | null) => {
     beforeAccountSwitchRef.current = handler ?? (async () => true);
   }, []);
@@ -1118,6 +1216,7 @@ function AppContent({ onShowHelp }: { onShowHelp: () => void }) {
 
   const selectedTabId = accountTabs?.selectedTabId ?? null;
   return (
+    <GifPickerRuntimeContext.Provider value={gifPickerRuntime}>
     <PersistentAccountShell
       accountTabs={accountTabs}
       selectedAccountTabId={selectedTabId}
@@ -1127,7 +1226,10 @@ function AppContent({ onShowHelp }: { onShowHelp: () => void }) {
       onAddAccountTab={addAccountTab}
       onRemoveSignedOutAccountTab={removeSignedOutAccountTab}
       onAccountTabAction={handleAccountTabAction}
-      onOpenAppSettings={() => setSettingsScope("app")}
+      onOpenAppSettings={() => {
+        setAppSettingsInitialCategory("appearance");
+        setSettingsScope("app");
+      }}
       onOpenDiagnostics={() => openDiagnosticsRef.current()}
     >
       <>
@@ -1151,11 +1253,13 @@ function AppContent({ onShowHelp }: { onShowHelp: () => void }) {
           onShowHelp={onShowHelp}
           onRegisterOpenDiagnostics={registerOpenDiagnostics}
           onRegisterAppSettingsUpdater={registerAppSettingsUpdater}
+          onRegisterGifPickerCommandRunner={registerGifPickerCommandRunner}
           onAccountScopedContentReadyChange={setAccountScopedContentReady}
         /> : null}
         {settingsScope === "app" && selectedSnapshot ? (
           <AppSettingsDialog
             snapshot={selectedSnapshot}
+            initialCategory={appSettingsInitialCategory}
             accountTabs={accountTabs?.tabs ?? []}
             onSettingsScopeChange={(scope) => setSettingsScope(scope)}
             onOpenAccountSettings={(tabId) => {
@@ -1170,6 +1274,7 @@ function AppContent({ onShowHelp }: { onShowHelp: () => void }) {
         <McpApprovalDialog accountTabs={accountTabs?.tabs ?? []} />
       </>
     </PersistentAccountShell>
+    </GifPickerRuntimeContext.Provider>
   );
 }
 
@@ -1189,6 +1294,7 @@ function AccountContent({
   onShowHelp,
   onRegisterOpenDiagnostics,
   onRegisterAppSettingsUpdater,
+  onRegisterGifPickerCommandRunner,
   onAccountScopedContentReadyChange
 }: {
   accountTabId: string | null;
@@ -1207,6 +1313,9 @@ function AccountContent({
   onRegisterOpenDiagnostics: (handler: (() => void) | null) => void;
   onRegisterAppSettingsUpdater: (
     handler: ((patch: SettingsPatch) => Promise<void>) | null
+  ) => void;
+  onRegisterGifPickerCommandRunner: (
+    handler: (<T extends CommandReceipt>(operation: Promise<T>) => Promise<T>) | null
   ) => void;
   onAccountScopedContentReadyChange: (ready: boolean) => void;
 }) {
@@ -1348,6 +1457,15 @@ function AccountContent({
   const [spaceLeaveInFlight, setSpaceLeaveInFlight] = useState(false);
   const mainComposerOverlayRef = useRef<ComposerDraftOverlay | null>(null);
   const threadComposerOverlayRef = useRef<ComposerDraftOverlay | null>(null);
+  const windowResizeDragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(
+    () => () => {
+      windowResizeDragCleanupRef.current?.();
+      windowResizeDragCleanupRef.current = null;
+    },
+    []
+  );
+
   const drainComposerForAccountSwitchRef = useRef<() => Promise<boolean>>(async () => true);
   const openedNotificationActivationRef = useRef<DesktopNotificationActivation | null>(null);
   // The composer documents below are derived from these refs during render, so
@@ -1508,6 +1626,17 @@ function AccountContent({
   // #2097: the Markdown attachment the right panel shows. Renderer-only view
   // state: the rendered body is Core's DTO and nothing here reaches Rust.
   const [markdownDocument, setMarkdownDocument] = useState<MarkdownDocument | null>(null);
+  const [markdownDocumentDiff, setMarkdownDocumentDiff] =
+    useState<MarkdownDocumentDiffRequest | null>(null);
+  const [pendingDocumentQuote, setPendingDocumentQuote] = useState<{
+    roomId: string;
+    rootEventId: string;
+    replyToEventId: string;
+    quoteText: string;
+    navigationEpoch: number;
+    rightPanelEpoch: number;
+  } | null>(null);
+  const [, setComposerPrefillEpoch] = useState(0);
   const rightPanelModeRef = useRef<RightPanelMode>(rightPanelMode);
   rightPanelModeRef.current = rightPanelMode;
   // Renderer-only right-panel transition intent. Every explicit mode change,
@@ -1533,6 +1662,9 @@ function AccountContent({
       nextMode !== "scheduledMessages"
     ) {
       settleCommandInBackground(api.closeScheduledSendsList());
+    }
+    if (nextMode !== "thread") {
+      setPendingDocumentQuote(null);
     }
     rightPanelModeRef.current = nextMode;
     setRightPanelModeState(nextMode);
@@ -1711,12 +1843,10 @@ function AccountContent({
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [secureBackupInspectionRetrying, setSecureBackupInspectionRetrying] = useState(false);
   const secureBackupInspectionRetryInFlightRef = useRef(false);
-  const [runtimeDiagnosticSnapshot, setRuntimeDiagnosticSnapshot] =
-    useState<DiagnosticLogSnapshot>({ entries: [], droppedEntries: 0 });
-  // Sampled once per accepted diagnostics-open request so the export reports the
-  // renderer context at the moment it was requested, not a per-render resample.
-  const [rendererContextDiagnostics, setRendererContextDiagnostics] =
-    useState<RendererContextDiagnostics | null>(null);
+  const [diagnosticSample, setDiagnosticSample] = useState<{
+    runtime: DiagnosticLogSnapshot;
+    renderer: RendererContextDiagnostics;
+  } | null>(null);
   // #2086: regaining the window is the moment a user expects the notice to be
   // gone. While Rust still reports a retryable blocking failure, ask it to
   // re-check — at most once per 15 seconds, and never more often than Rust's own
@@ -2106,6 +2236,12 @@ function AccountContent({
       },
       async unpinEvent(roomId: string, eventId: string) {
         await settleCommand(api.unpinEvent(roomId, eventId));
+      },
+      async saveMessage(roomId: string, eventId: string) {
+        await settleCommand(api.saveMessage(roomId, eventId));
+      },
+      async unsaveMessage(roomId: string, eventId: string) {
+        await settleCommand(api.unsaveMessage(roomId, eventId));
       },
       async openAtTimestamp(roomId: string, timestampMs: number) {
         await settleCommand(api.openTimelineAtTimestamp(roomId, timestampMs));
@@ -2684,11 +2820,13 @@ function AccountContent({
     const updateSettings = (patch: SettingsPatch) => appSettingsUpdateRef.current(patch);
     onRegisterOpenDiagnostics(openDiagnostics);
     onRegisterAppSettingsUpdater(updateSettings);
+    onRegisterGifPickerCommandRunner(settleCommand);
     return () => {
       onRegisterOpenDiagnostics(null);
       onRegisterAppSettingsUpdater(null);
+      onRegisterGifPickerCommandRunner(null);
     };
-  }, [onRegisterAppSettingsUpdater, onRegisterOpenDiagnostics]);
+  }, [onRegisterAppSettingsUpdater, onRegisterGifPickerCommandRunner, onRegisterOpenDiagnostics, settleCommand]);
 
   useEffect(() => {
     return () => {
@@ -2959,25 +3097,6 @@ function AccountContent({
   }, []);
 
   useEffect(() => {
-    // A file dropped outside a Composer otherwise triggers the WebView's
-    // default navigation to that file, replacing the whole desktop window.
-    // Composer drop handlers still ingest the file; this guard only cancels
-    // the browser default for file-bearing transfers.
-    function preventUnhandledFileDropNavigation(event: globalThis.DragEvent) {
-      if (event.dataTransfer && attachmentTransferHasFiles(event.dataTransfer)) {
-        event.preventDefault();
-      }
-    }
-
-    window.addEventListener("dragover", preventUnhandledFileDropNavigation, true);
-    window.addEventListener("drop", preventUnhandledFileDropNavigation, true);
-    return () => {
-      window.removeEventListener("dragover", preventUnhandledFileDropNavigation, true);
-      window.removeEventListener("drop", preventUnhandledFileDropNavigation, true);
-    };
-  }, []);
-
-  useEffect(() => {
     if (!isTauriRuntime()) {
       return;
     }
@@ -3167,6 +3286,15 @@ function AccountContent({
         (accountTabId !== null && payload.account_tab_id && payload.account_tab_id !== accountTabId)
       ) {
         return;
+      }
+      if (
+        payload.kind === "Account" &&
+        typeof payload.event === "object" &&
+        payload.event !== null &&
+        "ImagePackExported" in payload.event
+      ) {
+        const exported = payload.event.ImagePackExported;
+        setExportedImagePack({ scope: exported.scope, json: exported.json });
       }
       eventBatcher.enqueue(payload);
     });
@@ -3494,11 +3622,16 @@ function AccountContent({
     setIsBusy(true);
     setLoginTransportError(null);
     try {
-      const activeHomeserver =
+      const lockedSession =
         snapshot?.state.domain.session.kind === "locked"
-          ? snapshot.state.domain.session.homeserver
-          : loginServer;
-      const launch = await api.startOidcLogin(activeHomeserver, method);
+          ? snapshot.state.domain.session
+          : null;
+      const activeHomeserver = lockedSession ? lockedSession.homeserver : loginServer;
+      const launch = await api.startOidcLogin(
+        activeHomeserver,
+        method,
+        lockedSession ? undefined : loginDeviceName
+      );
       await applyCommandReceipt(launch.settlement);
       setBrowserAttemptPending(true);
       if (launch.outcome === "invalid_authorization_url") {
@@ -3530,6 +3663,13 @@ function AccountContent({
 
   function changeLoginServerOverride(value: string | null) {
     setLoginServerOverride(value);
+    if (browserAttemptPending) {
+      cancelBrowserAttempt();
+    }
+  }
+
+  function changeLoginDeviceName(value: string) {
+    setLoginDeviceName(value);
     if (browserAttemptPending) {
       cancelBrowserAttempt();
     }
@@ -3704,6 +3844,10 @@ function AccountContent({
     await settleCommand(api.changePassword(newPassword));
   }
 
+  async function signOutOtherSessions(deviceIds: string[], password?: string) {
+    await settleCommand(api.signOutOtherSessions(deviceIds, password));
+  }
+
   async function deactivateAccount(eraseData: boolean, password: string) {
     await settleCommand(api.deactivateAccount(eraseData, password));
   }
@@ -3734,14 +3878,12 @@ function AccountContent({
 
   async function openDiagnostics() {
     const requestGeneration = ++diagnosticsOpenIntentEpochRef.current;
+    setDiagnosticSample(null);
+    setDiagnosticsOpen(true);
     const rendererContext = qaRendererContextDiagnostics(timelineStore);
+    let runtime: DiagnosticLogSnapshot;
     try {
-      const nextSnapshot = await api.getDiagnosticSnapshot();
-      if (requestGeneration !== diagnosticsOpenIntentEpochRef.current) {
-        return;
-      }
-      setRuntimeDiagnosticSnapshot(nextSnapshot);
-      setRendererContextDiagnostics(rendererContext);
+      runtime = await api.getDiagnosticSnapshot();
     } catch {
       if (requestGeneration !== diagnosticsOpenIntentEpochRef.current) {
         return;
@@ -3751,19 +3893,27 @@ function AccountContent({
         source: "diagnostics.fetch",
         message: "kind=unavailable"
       });
-      setRendererContextDiagnostics(rendererContext);
+      runtime = { entries: [], droppedEntries: 0 };
     }
-    setDiagnosticsOpen(true);
+    if (requestGeneration === diagnosticsOpenIntentEpochRef.current) {
+      setDiagnosticSample({ runtime, renderer: rendererContext });
+    }
+  }
+
+  function closeDiagnostics() {
+    ++diagnosticsOpenIntentEpochRef.current;
+    setDiagnosticsOpen(false);
+    setDiagnosticSample(null);
   }
 
   // The adapter owns the native save dialog. The report is built here and is
   // private-data-free by construction; the adapter writes it verbatim.
   async function saveDiagnosticsReport(): Promise<boolean> {
-    if (!isTauriRuntime() || !snapshot) {
+    if (!isTauriRuntime() || !snapshot || !diagnosticSample) {
       return false;
     }
     const saved = await api.saveDiagnosticsReport(
-      diagnosticReportFor(snapshot, runtimeDiagnosticSnapshot),
+      diagnosticReportFor(snapshot, diagnosticSample),
       t("diagnostics.title")
     );
     return saved !== null;
@@ -4008,6 +4158,124 @@ function AccountContent({
     keyEvent,
     options
   ) => api.resolveComposerKeyAction(surface, keyEvent, options);
+  // #2341 / #52 / #2474: one identity per API, so an open preview is not
+  // re-requested on every render; prefers the composer's own room id (so a
+  // thread composer resolves its room's image packs and own display name) and
+  // falls back to the active room id.
+  const renderComposerPreview = useCallback<RenderComposerPreview>(
+    (draft, roomId) =>
+      api.renderComposerPreview(
+        draft,
+        roomId ?? snapshotRef.current?.state.ui.navigation.active_room_id ?? null
+      ),
+    [api]
+  );
+
+  // #52: Rust-owned image-packs runtime context (thumbnails, shortcode preview,
+  // m.sticker send, and pack CRUD/import-export for Settings).
+  const [exportedImagePack, setExportedImagePack] = useState<{
+    scope: import("./domain/types").ImagePackScope;
+    json: string;
+  } | null>(null);
+  const requestedImagePackThumbnailsRef = useRef<Map<string, Promise<void>>>(new Map());
+  const loadedRoomImagePacksRef = useRef<Set<string>>(new Set());
+
+  const imagePacksSessionKind = snapshot?.state.domain.session.kind;
+  const activeNavRoomId = snapshot?.state.ui.navigation.active_room_id ?? null;
+  const imagePacksLoadKind = snapshot?.state.domain.image_packs?.load.kind;
+
+  useEffect(() => {
+    if (imagePacksSessionKind !== "ready") {
+      requestedImagePackThumbnailsRef.current.clear();
+      loadedRoomImagePacksRef.current.clear();
+      setExportedImagePack(null);
+      return;
+    }
+    if (!activeNavRoomId || loadedRoomImagePacksRef.current.has(activeNavRoomId)) {
+      return;
+    }
+    loadedRoomImagePacksRef.current.add(activeNavRoomId);
+    // LoadRoomPacks has no synchronous admission action; results arrive on the
+    // state-update stream. Avoid settleCommand here so room open does not pay
+    // an extra snapshot reconciliation commit.
+    void api.loadRoomImagePacks(activeNavRoomId).catch(() => {
+      loadedRoomImagePacksRef.current.delete(activeNavRoomId);
+    });
+  }, [activeNavRoomId, api, imagePacksSessionKind]);
+
+  useEffect(() => {
+    if (
+      imagePacksSessionKind !== "ready" ||
+      settingsScope !== "account" ||
+      imagePacksLoadKind !== "idle"
+    ) {
+      return;
+    }
+    void settleCommand(api.listImagePacks(null)).catch(() => undefined);
+  }, [api, imagePacksLoadKind, imagePacksSessionKind, settingsScope]);
+
+  const imagePacksRuntime = useMemo<ImagePacksRuntimeContextValue>(
+    () => ({
+      requestThumbnail(mxcUri) {
+        if (!mxcUri.startsWith("mxc://") || requestedImagePackThumbnailsRef.current.has(mxcUri)) {
+          return;
+        }
+        const existing = snapshotRef.current?.state.domain.image_packs?.thumbnails?.[mxcUri];
+        if (
+          existing &&
+          (existing.kind === "ready" || existing.kind === "loading" || existing.kind === "failed")
+        ) {
+          return;
+        }
+        const request = settleCommand(api.downloadImagePackThumbnail(mxcUri))
+          .then(() => undefined)
+          .catch(() => undefined);
+        requestedImagePackThumbnailsRef.current.set(mxcUri, request);
+        void request.finally(() => {
+          if (requestedImagePackThumbnailsRef.current.get(mxcUri) === request) {
+            requestedImagePackThumbnailsRef.current.delete(mxcUri);
+          }
+        });
+      },
+      resolveComposerShortcodes(text, roomId) {
+        return api.resolveComposerShortcodes(text, roomId ?? null);
+      },
+      async sendSticker(roomId, sticker, threadRootEventId) {
+        await settleCommand(
+          api.sendSticker(roomId, sticker.body, sticker.url, sticker.info ?? null, threadRootEventId ?? null)
+        );
+      },
+      exportedPack: exportedImagePack,
+      async listImagePacks(roomId) {
+        await settleCommand(api.listImagePacks(roomId ?? null));
+      },
+      async loadRoomImagePacks(roomId) {
+        await settleCommand(api.loadRoomImagePacks(roomId));
+      },
+      async createImagePack(scope, displayName, attribution, usage) {
+        await settleCommand(api.createImagePack(scope, displayName, attribution, usage));
+      },
+      async deleteImagePack(scope) {
+        await settleCommand(api.deleteImagePack(scope));
+      },
+      async addImagePackImage(scope, shortcode, body, usage, source) {
+        await settleCommand(api.addImagePackImage(scope, shortcode, body, usage, source));
+      },
+      async removeImagePackImage(scope, shortcode) {
+        await settleCommand(api.removeImagePackImage(scope, shortcode));
+      },
+      async setImagePackShortcode(scope, oldShortcode, newShortcode) {
+        await settleCommand(api.setImagePackShortcode(scope, oldShortcode, newShortcode));
+      },
+      async importImagePack(scope, json, replace) {
+        await settleCommand(api.importImagePack(scope, json, replace));
+      },
+      async exportImagePack(scope) {
+        await settleCommand(api.exportImagePack(scope));
+      }
+    }),
+    [api, exportedImagePack]
+  );
 
   function setHomeSelection(selection: HomeSelection) {
     settleCommandInBackground(
@@ -5575,9 +5843,29 @@ function AccountContent({
     }
   }, [snapshot]);
 
+  async function startPoll(payload: import("./components/PollCreatorDialog").StartPollPayload) {
+    const roomId = snapshot?.state.ui.timeline.room_id;
+    if (!roomId) {
+      return;
+    }
+    try {
+      const admission = await api.startPoll(
+        roomId,
+        payload.question,
+        payload.options,
+        payload.kind,
+        payload.maxSelections
+      );
+      await applyCommandReceipt(admission);
+    } catch {
+      // Command failures are surfaced through the Rust-owned error/event path.
+    }
+  }
+
   async function scheduleSend(sendAtMs: number, documentOverride?: ComposerDocument) {
     const roomId = snapshot?.state.ui.timeline.room_id;
-    const body = plainBodyFromDocument(documentOverride ?? composerDocument);
+    const document = documentOverride ?? composerDocument;
+    const body = plainBodyFromDocument(document);
     const account = readyComposerDraftAccountOwner(snapshot);
     const accountOwner = account ? composerDraftAccountOwnerKey(account) : null;
     if (!roomId || !account || !accountOwner || !body.trim() || stagedUploads.length > 0) {
@@ -5598,7 +5886,7 @@ function AccountContent({
         admitted.lease.leaseId,
         admitted.lease.rendererGeneration,
         target,
-        body,
+        document,
         sendAtMs,
         draftRevision
       );
@@ -5630,9 +5918,13 @@ function AccountContent({
     }
   }
 
-  async function rescheduleScheduledSend(scheduledId: string, body: string, sendAtMs: number) {
+  async function rescheduleScheduledSend(
+    scheduledId: string,
+    document: ComposerDocument,
+    sendAtMs: number
+  ) {
     try {
-      await settleCommand(api.rescheduleScheduledSend(scheduledId, body, sendAtMs));
+      await settleCommand(api.rescheduleScheduledSend(scheduledId, document, sendAtMs));
     } catch {
       // Command failures are surfaced through the Rust-owned error/event path.
     }
@@ -6029,6 +6321,28 @@ function AccountContent({
     if (!roomId) return;
     await closeFocusedContextIfHiddenBy("pinned");
     setRightPanelMode("pinned");
+  }
+
+  async function toggleSavedMessagesPanel() {
+    if (rightPanelModeRef.current === "savedMessages") {
+      setRightPanelMode("closed");
+      return;
+    }
+    await closeFocusedContextIfHiddenBy("savedMessages");
+    setRightPanelMode("savedMessages");
+    await settleCommand(api.listSavedMessages());
+  }
+
+  async function refreshSavedMessages() {
+    await settleCommand(api.listSavedMessages());
+  }
+
+  async function unsaveSavedMessage(roomId: string, eventId: string) {
+    await settleCommand(api.unsaveMessage(roomId, eventId));
+  }
+
+  async function openSavedMessageEvent(roomId: string, eventId: string) {
+    await settleCommand(api.openActivityEvent(roomId, eventId));
   }
 
   async function openReplyQuoteEvent(roomId: string, eventId: string) {
@@ -6592,7 +6906,7 @@ function AccountContent({
         admitted.lease.leaseId,
         admitted.lease.rendererGeneration,
         target,
-        body,
+        document,
         sendAtMs,
         draftRevision
       );
@@ -6725,6 +7039,209 @@ function AccountContent({
     (document: MarkdownDocument) => showMarkdownDocumentRef.current(document),
     []
   );
+  const showMarkdownDocumentDiffRef = useRef<(request: MarkdownDocumentDiffRequest) => void>(
+    () => undefined
+  );
+  showMarkdownDocumentDiffRef.current = (request) => {
+    setMarkdownDocumentDiff(request);
+    runInBackground(setRightPanelModeClosingFocusedContext("documentDiff"));
+  };
+  const openMarkdownDocumentDiff = useCallback(
+    (request: MarkdownDocumentDiffRequest) => showMarkdownDocumentDiffRef.current(request),
+    []
+  );
+
+  // #2097: fall back to a plain rich reply in the main room composer when a
+  // room's version or homeserver cannot open a thread for the file's message.
+  async function applyMainComposerQuoteFallback(
+    roomId: string,
+    eventId: string,
+    quoteText: string,
+    expectedNavigationEpoch: number,
+    expectedRightPanelEpoch: number
+  ) {
+    const currentSnapshot = getAppStoreSnapshot();
+    if (
+      roomNavigationIntentEpochRef.current !== expectedNavigationEpoch ||
+      rightPanelIntentEpochRef.current !== expectedRightPanelEpoch ||
+      currentSnapshot?.state.ui.navigation.active_room_id !== roomId
+    ) {
+      return;
+    }
+    const account = readyComposerDraftAccountOwner(currentSnapshot);
+    let existing: ComposerDocument | undefined;
+    if (account) {
+      const scope = composerDraftScope(account, { kind: "main", room_id: roomId });
+      const overlay = mainComposerOverlayRef.current;
+      if (overlay && composerDraftScopesEqual(scope, overlay.scope)) {
+        existing = overlay.document;
+      } else if (currentSnapshot?.state.ui.timeline.room_id === roomId) {
+        existing = currentSnapshot.state.ui.timeline.composer.document;
+      }
+    }
+    const nextText = mergeDocumentQuoteIntoDraft(
+      existing ? plainBodyFromDocument(existing) : "",
+      quoteText
+    );
+    const nextDocument = documentFromText(nextText);
+    if (account) {
+      const scope = composerDraftScope(account, { kind: "main", room_id: roomId });
+      const lease = composerDraftLifecycleRegistryRef.current!.snapshot(scope);
+      const revision = lease?.leaseId
+        ? composerDraftLifecycleRegistryRef.current!.nextDraft(scope)
+        : null;
+      mainComposerOverlayRef.current = { scope, document: nextDocument, revision };
+      composerDraftLifecycleRegistryRef.current!.setActiveOverlay(scope, nextDocument, revision);
+      if (revision) queueComposerDraftPersist(scope, nextDocument, revision);
+    }
+    setComposerPrefillEpoch((epoch) => epoch + 1);
+    setPrimaryView("timeline");
+    await setComposerReplyTarget(roomId, eventId);
+  }
+
+  // #2097: selecting a rendered block in the document panel opens the thread
+  // on the file's message (or its enclosing thread if the file itself lives in
+  // one) and prefills a rich reply through Koushi's existing reply-composition
+  // path (`m.relates_to` -> `m.thread` + `m.in_reply_to`, with the quoted block
+  // as a Markdown blockquote; Koushi follows Matrix v1.13 / Element X and does
+  // not emit raw `<mx-reply>` HTML, which `remove_reply_fallback()` strips).
+  // If the room's version has no threads (thread open fails), this falls back
+  // to a plain rich reply on the file's message in the main room composer.
+  async function replyToMarkdownDocumentBlock(
+    source: MarkdownDocumentSource,
+    _block: MarkdownDocumentBlockDto,
+    formattedQuote: string
+  ) {
+    const rootEventId = source.threadRootEventId ?? source.eventId;
+    const intent: ThreadOpenIntent =
+      source.threadRootEventId || source.hasThread ? "existingThread" : "newThreadDraft";
+    setPendingDocumentQuote(null);
+    if (
+      getAppStoreSnapshot()?.state.ui.navigation.active_room_id !== source.roomId &&
+      !(await selectRoom(source.roomId))
+    ) {
+      return;
+    }
+    const navigationEpoch = roomNavigationIntentEpochRef.current;
+    const rightPanelEpochBeforeOpen = rightPanelIntentEpochRef.current;
+    const opened = await openThreadInRoom(source.roomId, rootEventId, intent);
+    const rightPanelEpochAfterOpen = rightPanelIntentEpochRef.current;
+    if (
+      roomNavigationIntentEpochRef.current !== navigationEpoch ||
+      getAppStoreSnapshot()?.state.ui.navigation.active_room_id !== source.roomId ||
+      (opened
+        ? rightPanelModeRef.current !== "thread"
+        : rightPanelEpochAfterOpen !== rightPanelEpochBeforeOpen)
+    ) {
+      return;
+    }
+    const currentThread = getAppStoreSnapshot()?.state.ui.thread;
+    const currentThreadFailedForTarget =
+      currentThread?.kind === "failed" &&
+      currentThread.room_id === source.roomId &&
+      currentThread.root_event_id === rootEventId;
+    if (!opened || currentThreadFailedForTarget) {
+      if (currentThreadFailedForTarget) {
+        await closeThread();
+      }
+      await applyMainComposerQuoteFallback(
+        source.roomId,
+        source.eventId,
+        formattedQuote,
+        navigationEpoch,
+        currentThreadFailedForTarget
+          ? rightPanelEpochAfterOpen + 1
+          : rightPanelEpochBeforeOpen
+      );
+      return;
+    }
+    setPendingDocumentQuote({
+      roomId: source.roomId,
+      rootEventId,
+      replyToEventId: source.eventId,
+      quoteText: formattedQuote,
+      navigationEpoch,
+      rightPanelEpoch: rightPanelEpochAfterOpen
+    });
+  }
+
+  useEffect(() => {
+    if (!pendingDocumentQuote) {
+      return;
+    }
+    if (
+      roomNavigationIntentEpochRef.current !== pendingDocumentQuote.navigationEpoch ||
+      rightPanelIntentEpochRef.current !== pendingDocumentQuote.rightPanelEpoch ||
+      rightPanelMode !== "thread"
+    ) {
+      setPendingDocumentQuote(null);
+      return;
+    }
+    const thread = snapshot?.state.ui.thread;
+    if (!thread) {
+      return;
+    }
+    if (
+      thread.kind === "open" &&
+      thread.room_id === pendingDocumentQuote.roomId &&
+      thread.root_event_id === pendingDocumentQuote.rootEventId
+    ) {
+      const pending = pendingDocumentQuote;
+      setPendingDocumentQuote(null);
+      const existing = capturedComposerDocument({
+        kind: "thread",
+        room_id: pending.roomId,
+        root_event_id: pending.rootEventId
+      });
+      const nextText = mergeDocumentQuoteIntoDraft(
+        existing ? plainBodyFromDocument(existing) : "",
+        pending.quoteText
+      );
+      updateThreadComposerDraft(
+        pending.roomId,
+        pending.rootEventId,
+        documentFromText(nextText)
+      );
+      setComposerPrefillEpoch((epoch) => epoch + 1);
+      runInBackground(
+        setThreadComposerReplyTarget(
+          pending.roomId,
+          pending.rootEventId,
+          pending.replyToEventId
+        )
+      );
+      return;
+    }
+    if (
+      thread.kind === "failed" &&
+      thread.room_id === pendingDocumentQuote.roomId &&
+      thread.root_event_id === pendingDocumentQuote.rootEventId
+    ) {
+      // #2097: async thread-open failure (e.g. room version without threads)
+      // falls back to a plain rich reply in the main room composer.
+      const pending = pendingDocumentQuote;
+      setPendingDocumentQuote(null);
+      runInBackground(
+        closeThread().then(() =>
+          applyMainComposerQuoteFallback(
+            pending.roomId,
+            pending.replyToEventId,
+            pending.quoteText,
+            pending.navigationEpoch,
+            pending.rightPanelEpoch + 1
+          )
+        )
+      );
+      return;
+    }
+    if (
+      thread.kind === "closed" ||
+      thread.room_id !== pendingDocumentQuote.roomId ||
+      thread.root_event_id !== pendingDocumentQuote.rootEventId
+    ) {
+      setPendingDocumentQuote(null);
+    }
+  }, [pendingDocumentQuote, rightPanelMode, snapshot?.state.ui.thread]);
 
   function spaceMemberRequestStillCurrent(
     requestId: number,
@@ -7213,6 +7730,10 @@ function AccountContent({
           runInBackground(setComposerReplyTarget(target.message.room_id, target.message.event_id));
           return;
         case "openThread":
+          if (target.onOpenThread) {
+            target.onOpenThread();
+            return;
+          }
           runInBackground(
             openThread(
               target.message.room_id,
@@ -7484,8 +8005,8 @@ function AccountContent({
         />
         {diagnosticsOpen ? (
           <DiagnosticDialog
-            report={diagnosticReportFor(snapshot, runtimeDiagnosticSnapshot)}
-            onClose={() => setDiagnosticsOpen(false)}
+            report={diagnosticSample ? diagnosticReportFor(snapshot, diagnosticSample) : null}
+            onClose={closeDiagnostics}
             onSaveReport={isTauriRuntime() ? saveDiagnosticsReport : undefined}
           />
         ) : null}
@@ -7524,7 +8045,7 @@ function AccountContent({
             : undefined
         }
         onDiscoverLoginMethods={() => runInBackground(discoverLoginMethods())}
-        onDeviceNameChange={setLoginDeviceName}
+        onDeviceNameChange={changeLoginDeviceName}
         onMatrixIdChange={changeLoginUsername}
         onPasswordPresenceChange={setLoginPasswordFilled}
         onServerOverrideChange={changeLoginServerOverride}
@@ -7669,7 +8190,7 @@ function AccountContent({
 
   function diagnosticReportFor(
     appSnapshot: DesktopSnapshot,
-    runtimeSnapshot: DiagnosticLogSnapshot
+    { runtime: runtimeSnapshot, renderer }: NonNullable<typeof diagnosticSample>
   ): string {
     const localDiagnosticSnapshot = diagnosticLogBuffer.snapshot();
     return diagnosticReport({
@@ -7687,50 +8208,57 @@ function AccountContent({
       slidingSyncDiagnostics: runtimeSnapshot.slidingSync,
       navigationDiagnostics: runtimeSnapshot.navigation,
       securityDiagnostics: qaSecurityDiagnostics(),
-      rendererContextDiagnostics: rendererContextDiagnostics ?? undefined
+      rendererContextDiagnostics: renderer
     });
   }
 
-  function beginSidebarResize(event: PointerEvent<HTMLButtonElement>) {
+  function beginWindowResize(
+    event: PointerEvent<HTMLButtonElement>,
+    onMove: (moveEvent: globalThis.PointerEvent) => void
+  ) {
     event.preventDefault();
-    const startX = event.clientX;
-    const startWidth = fittedShellWidths.sidebarWidth;
-
-    function onPointerMove(moveEvent: globalThis.PointerEvent) {
-      setSidebarWidth(clampSidebarWidth(startWidth + moveEvent.clientX - startX));
-    }
-
-    function onPointerUp() {
+    windowResizeDragCleanupRef.current?.();
+    const cleanup = () => {
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
+      if (windowResizeDragCleanupRef.current === cleanup) {
+        windowResizeDragCleanupRef.current = null;
+      }
+    };
+    function onPointerMove(moveEvent: globalThis.PointerEvent) {
+      onMove(moveEvent);
     }
-
+    function onPointerUp() {
+      cleanup();
+    }
+    windowResizeDragCleanupRef.current = cleanup;
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp, { once: true });
   }
 
+  function beginSidebarResize(event: PointerEvent<HTMLButtonElement>) {
+    const startX = event.clientX;
+    const startWidth = fittedShellWidths.sidebarWidth;
+    beginWindowResize(event, (moveEvent) => {
+      setSidebarWidth(clampSidebarWidth(startWidth + moveEvent.clientX - startX));
+    });
+  }
+
   function beginRightPanelResize(event: PointerEvent<HTMLButtonElement>) {
-    event.preventDefault();
     const startX = event.clientX;
     const startWidth = fittedShellWidths.rightPanelWidth;
-
-    function onPointerMove(moveEvent: globalThis.PointerEvent) {
-      setRightPanelWidth(clampRightPanelWidth(startWidth - (moveEvent.clientX - startX)));
-    }
-
-    function onPointerUp() {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-    }
-
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", onPointerUp, { once: true });
+    beginWindowResize(event, (moveEvent) => {
+      setRightPanelWidth(clampRightPanelWidth(startWidth - moveEvent.clientX + startX));
+    });
   }
 
   return (
     <ActiveLocaleContext.Provider value={localeContextKey}>
     <TimelineStoreContext.Provider value={timelineStoreContextValue}>
     <MarkdownDocumentOpenerContext.Provider value={openMarkdownDocument}>
+    <MarkdownDocumentDiffOpenerContext.Provider value={openMarkdownDocumentDiff}>
+    <ComposerPreviewRendererContext.Provider value={renderComposerPreview}>
+    <ImagePacksRuntimeContext.Provider value={imagePacksRuntime}>
       <div
         className="desktop"
         data-density={displayDensity}
@@ -7799,8 +8327,12 @@ function AccountContent({
         <WorkspaceRail
           snapshot={snapshot}
           accountTab={accountTabs?.tabs.find((tab) => tab.id === accountTabId) ?? null}
+          savedMessagesOpen={effectiveRightPanelMode === "savedMessages"}
           onCreateSpace={() => openCreateDialog("space")}
           onOpenContextMenu={openContextMenu}
+          onOpenSavedMessages={() => {
+            runInBackground(toggleSavedMessagesPanel());
+          }}
           onOpenUserSettings={() => {
             openAccountSettings();
           }}
@@ -8062,12 +8594,13 @@ function AccountContent({
             onReply={(roomId, eventId) => {
               runInBackground(setComposerReplyTarget(roomId, eventId));
             }}
-            onRescheduleScheduledSend={(scheduledId, body, sendAtMs) => {
-              runInBackground(rescheduleScheduledSend(scheduledId, body, sendAtMs));
+            onRescheduleScheduledSend={(scheduledId, document, sendAtMs) => {
+              runInBackground(rescheduleScheduledSend(scheduledId, document, sendAtMs));
             }}
-            onScheduleSend={(sendAtMs, body) => {
-              runInBackground(scheduleSend(sendAtMs, body));
+            onScheduleSend={(sendAtMs, document) => {
+              runInBackground(scheduleSend(sendAtMs, document));
             }}
+            onStartPoll={startPoll}
             onSendText={sendText}
             onOpenContextMenu={openContextMenu}
             onRedactMessage={redactMessage}
@@ -8152,10 +8685,16 @@ function AccountContent({
           isRecoveryBusy={isBusy}
           mode={effectiveRightPanelMode}
           markdownDocument={markdownDocument}
+          markdownDocumentDiff={markdownDocumentDiff}
+          onReplyToMarkdownDocumentBlock={(source, block, formattedQuote) => {
+            runInBackground(replyToMarkdownDocumentBlock(source, block, formattedQuote));
+          }}
           threadsListScope={openThreadsListScope}
           peoplePanelScope={peoplePanelScope}
           selectedProfileUserId={selectedProfileUserId}
-          onOpenMatrixTarget={openMatrixTarget}
+          onOpenMatrixTarget={(target) => {
+            runInBackground(openMatrixTarget(target));
+          }}
           recoverySecretFilled={recoverySecretFilled}
           recoverySecretInputRef={recoverySecretRef}
           snapshot={snapshot}
@@ -8186,6 +8725,15 @@ function AccountContent({
           }}
           onUnpinPinnedEvent={(roomId, eventId) => {
             runInBackground(unpinPinnedEvent(roomId, eventId));
+          }}
+          onRefreshSavedMessages={() => {
+            runInBackground(refreshSavedMessages());
+          }}
+          onOpenSavedMessage={(roomId, eventId) => {
+            runInBackground(openSavedMessageEvent(roomId, eventId));
+          }}
+          onUnsaveMessage={(roomId, eventId) => {
+            runInBackground(unsaveSavedMessage(roomId, eventId));
           }}
           onOpenContextMenu={openContextMenu}
           onOpenSpaceMembers={
@@ -8241,8 +8789,8 @@ function AccountContent({
           onCancelScheduledSend={(scheduledId) => {
             runInBackground(cancelScheduledSend(scheduledId));
           }}
-          onRescheduleScheduledSend={(scheduledId, body, sendAtMs) => {
-            runInBackground(rescheduleScheduledSend(scheduledId, body, sendAtMs));
+          onRescheduleScheduledSend={(scheduledId, document, sendAtMs) => {
+            runInBackground(rescheduleScheduledSend(scheduledId, document, sendAtMs));
           }}
           onOpenRecovery={() => {
             runInBackground(setRightPanelModeClosingFocusedContext("recovery"));
@@ -8453,6 +9001,9 @@ function AccountContent({
           }}
           onChangePassword={(newPassword) => {
             runInBackground(changePassword(newPassword));
+          }}
+          onSignOutOtherSessions={(deviceIds, password) => {
+            runInBackground(signOutOtherSessions(deviceIds, password));
           }}
           onDeactivateAccount={(eraseData, password) => {
             runInBackground(deactivateAccount(eraseData, password));
@@ -8778,6 +9329,10 @@ function AccountContent({
             homeserver={session.homeserver}
             alert={alert}
             devices={trust.devices}
+            signOutRoute={ownSessionsSignOutRoute(
+              toExternalHttpUrl(snapshot.state.domain.account_management_url) !== null,
+              snapshot.state.domain.account_management_capabilities.sign_out_other_sessions.kind
+            )}
             onLater={dismiss}
             onReview={() => {
               dismiss();
@@ -8803,14 +9358,17 @@ function AccountContent({
           />
         );
       })() : null}
-      {diagnosticsOpen ? (() => {
-        return <DiagnosticDialog
-          report={diagnosticReportFor(snapshot, runtimeDiagnosticSnapshot)}
-          onClose={() => setDiagnosticsOpen(false)}
+      {diagnosticsOpen ? (
+        <DiagnosticDialog
+          report={diagnosticSample ? diagnosticReportFor(snapshot, diagnosticSample) : null}
+          onClose={closeDiagnostics}
           onSaveReport={isTauriRuntime() ? saveDiagnosticsReport : undefined}
-        />;
-      })() : null}
+        />
+      ) : null}
       </div>
+    </ImagePacksRuntimeContext.Provider>
+    </ComposerPreviewRendererContext.Provider>
+    </MarkdownDocumentDiffOpenerContext.Provider>
     </MarkdownDocumentOpenerContext.Provider>
     </TimelineStoreContext.Provider>
     </ActiveLocaleContext.Provider>

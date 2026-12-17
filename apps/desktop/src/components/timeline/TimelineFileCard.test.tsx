@@ -1,18 +1,22 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const readDownloadedText = vi.fn<(sourceRef: string) => Promise<string>>();
 const readDownloadedMarkdown = vi.fn<
   (sourceRef: string) => Promise<TimelineFormattedBodyDto>
 >();
+// #2315: the inline player plays a blob: URL built from IPC bytes.
+const readDownloadedMediaBytes = vi.fn(async (_sourceRef: string) => new Uint8Array([1, 2, 3]));
 vi.mock("../../backend/linkMediaRuntime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../backend/linkMediaRuntime")>()),
+  readDownloadedMediaBytes: (sourceRef: string) => readDownloadedMediaBytes(sourceRef),
   readDownloadedText: (sourceRef: string) => readDownloadedText(sourceRef),
   readDownloadedMarkdown: (sourceRef: string) => readDownloadedMarkdown(sourceRef)
 }));
 
+import { mediaSourceUrl } from "../../backend/linkMediaRuntime";
 import { TimelineMediaAttachment } from "./TimelineMedia";
 import { fileTypeCategory } from "./fileTypeCategory";
 import { MarkdownDocumentOpenerContext } from "./MarkdownDocumentContext";
@@ -21,6 +25,11 @@ import type { MediaTransferProgress } from "../../domain/coreEvents";
 import type { TimelineMediaDownloadState } from "../../domain/types";
 import type { TimelineFormattedBodyDto } from "../../backend/linkMediaPort";
 import { t } from "../../i18n/messages";
+
+beforeEach(() => {
+  Object.defineProperty(URL, "createObjectURL", { configurable: true, value: () => "blob:koushi/test-player" });
+  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: () => undefined });
+});
 
 afterEach(() => {
   cleanup();
@@ -65,7 +74,7 @@ function videoMedia(filename = "clip.mp4"): NonNullable<TimelineItem["media"]> {
 }
 
 function readyDownload(
-  mimeType: string
+  mimeType: string | null
 ): Extract<TimelineMediaDownloadState, { kind: "ready" }> {
   return {
     kind: "ready",
@@ -324,7 +333,7 @@ describe("timeline file card previews (#2096)", () => {
     expect(card.querySelector(".message-media-text-preview")).toBeNull();
   });
 
-  it("plays a downloaded audio file inline instead of saving it", () => {
+  it("plays a downloaded audio file inline instead of saving it", async () => {
     const onDownload = vi.fn();
     const card = renderCard({
       media: audioMedia(),
@@ -333,12 +342,14 @@ describe("timeline file card previews (#2096)", () => {
     });
 
 
-    const audio = card.querySelector("audio");
-    expect(audio).not.toBeNull();
+    const audio = await waitFor(() => {
+      const found = card.querySelector("audio");
+      expect(found).not.toBeNull();
+      return found;
+    });
     expect(audio?.getAttribute("controls")).not.toBeNull();
-    expect(audio?.getAttribute("src")).toBe(
-      "koushi-media://localhost/download/mp3/1234567890123456/6543210987654321"
-    );
+    expect(audio?.getAttribute("src")).toBe("blob:koushi/test-player");
+    expect(readDownloadedMediaBytes).toHaveBeenCalledWith("download/1234567890123456/6543210987654321");
     expect(audio?.getAttribute("aria-label")).toBe(
       t("timeline.mediaAudioPlayer", { filename: "clip.mp3" })
     );
@@ -349,13 +360,15 @@ describe("timeline file card previews (#2096)", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("plays a downloaded video file inline", () => {
+  it("plays a downloaded video file inline", async () => {
     const card = renderCard({ media: videoMedia(), downloadState: readyDownload("video/mp4") });
 
-    const video = card.querySelector("video");
-    expect(video?.getAttribute("src")).toBe(
-      "koushi-media://localhost/download/mp4/1234567890123456/6543210987654321"
-    );
+    const video = await waitFor(() => {
+      const found = card.querySelector("video");
+      expect(found).not.toBeNull();
+      return found;
+    });
+    expect(video?.getAttribute("src")).toBe("blob:koushi/test-player");
     expect(video?.getAttribute("aria-label")).toBe(
       t("timeline.mediaVideoPlayer", { filename: "clip.mp4" })
     );
@@ -384,6 +397,101 @@ describe("timeline file card previews (#2096)", () => {
     expect(
       screen.getByRole("button", { name: t("timeline.downloadMedia", { filename: "clip.wma" }) })
     ).not.toBeNull();
+  });
+
+  // #2316: every video/audio type that fileTypeCategory routes to a media card
+  // must either produce a koushi-media player URL or take the #709 save-intent
+  // path on the first click instead of spending that click on a silent fetch.
+  it("either serves an inline player URL or saves on first click for every video/audio type (#2316)", async () => {
+    const downloadRef = "download/1234567890123456/6543210987654321";
+    const urlFor = (token: string) => `koushi-media://localhost/download/${token}/1234567890123456/6543210987654321`;
+    const cases: ReadonlyArray<{
+      filename: string;
+      mimetype: string | null;
+      kind: "Audio" | "Video";
+      category: "audio" | "video";
+      inlineUrl: string;
+    }> = [
+      { filename: "clip.mp3", mimetype: "audio/mpeg", kind: "Audio", category: "audio", inlineUrl: urlFor("mp3") },
+      { filename: "clip.m4a", mimetype: "audio/mp4", kind: "Audio", category: "audio", inlineUrl: urlFor("m4a") },
+      { filename: "clip.m4a", mimetype: "audio/x-m4a", kind: "Audio", category: "audio", inlineUrl: urlFor("m4a") },
+      { filename: "clip.aac", mimetype: "audio/aac", kind: "Audio", category: "audio", inlineUrl: urlFor("aac") },
+      { filename: "clip.wav", mimetype: "audio/wav", kind: "Audio", category: "audio", inlineUrl: urlFor("wav") },
+      { filename: "clip.wav", mimetype: "audio/x-wav", kind: "Audio", category: "audio", inlineUrl: urlFor("wav") },
+      { filename: "clip.wav", mimetype: "audio/vnd.wave", kind: "Audio", category: "audio", inlineUrl: urlFor("wav") },
+      { filename: "clip.wav", mimetype: "audio/wave", kind: "Audio", category: "audio", inlineUrl: urlFor("wav") },
+      { filename: "clip.wav", mimetype: "audio/x-pn-wav", kind: "Audio", category: "audio", inlineUrl: urlFor("wav") },
+      { filename: "clip.flac", mimetype: "audio/flac", kind: "Audio", category: "audio", inlineUrl: urlFor("flac") },
+      { filename: "clip.ogg", mimetype: "audio/ogg", kind: "Audio", category: "audio", inlineUrl: urlFor("ogg") },
+      { filename: "clip.opus", mimetype: "audio/opus", kind: "Audio", category: "audio", inlineUrl: urlFor("opus") },
+      { filename: "clip.wma", mimetype: "audio/x-ms-wma", kind: "Audio", category: "audio", inlineUrl: "" },
+      { filename: "clip.mp4", mimetype: "video/mp4", kind: "Video", category: "video", inlineUrl: urlFor("mp4") },
+      { filename: "clip.m4v", mimetype: "video/x-m4v", kind: "Video", category: "video", inlineUrl: urlFor("m4v") },
+      { filename: "clip.webm", mimetype: "video/webm", kind: "Video", category: "video", inlineUrl: urlFor("webm") },
+      { filename: "clip.mov", mimetype: "video/quicktime", kind: "Video", category: "video", inlineUrl: urlFor("mov") },
+      { filename: "clip.mkv", mimetype: "video/x-matroska", kind: "Video", category: "video", inlineUrl: "" },
+      { filename: "clip.avi", mimetype: "video/x-msvideo", kind: "Video", category: "video", inlineUrl: "" },
+      { filename: "clip.mp4", mimetype: null, kind: "Video", category: "video", inlineUrl: "" }
+    ];
+
+    for (const entry of cases) {
+      expect(fileTypeCategory(entry.filename, entry.mimetype, entry.kind)).toBe(entry.category);
+      const url = mediaSourceUrl(downloadRef, entry.mimetype);
+      expect(url).toBe(entry.inlineUrl);
+
+      const media: NonNullable<TimelineItem["media"]> = {
+        ...textMedia(4096, entry.filename),
+        kind: entry.kind,
+        mimetype: entry.mimetype
+      };
+      const onDownload = vi.fn();
+      const onSaveMediaFile = vi.fn(async () => undefined);
+      const rendered = render(
+        <TimelineMediaAttachment
+          media={media}
+          progress={null}
+          downloadState={undefined}
+          canDownload
+          onDownload={onDownload}
+          onOpenMediaViewer={vi.fn()}
+          onSaveMediaFile={onSaveMediaFile}
+          saveName={null}
+          viewerEntry={viewerEntry}
+        />
+      );
+      const tile = screen.getByRole("button", {
+        name: t("timeline.downloadMedia", { filename: entry.filename })
+      });
+      fireEvent.click(tile);
+      expect(onDownload).toHaveBeenCalledTimes(1);
+
+      rendered.rerender(
+        <TimelineMediaAttachment
+          media={media}
+          progress={null}
+          downloadState={readyDownload(entry.mimetype)}
+          canDownload
+          onDownload={onDownload}
+          onOpenMediaViewer={vi.fn()}
+          onSaveMediaFile={onSaveMediaFile}
+          saveName={null}
+          viewerEntry={viewerEntry}
+        />
+      );
+      const card = rendered.container.querySelector<HTMLElement>(".message-media");
+      if (entry.inlineUrl !== "") {
+        expect(onSaveMediaFile).not.toHaveBeenCalled();
+        await waitFor(() =>
+          expect(card?.querySelector(entry.category)?.getAttribute("src")).toBe("blob:koushi/test-player")
+        );
+      } else {
+        expect(onSaveMediaFile).toHaveBeenCalledTimes(1);
+        expect(onSaveMediaFile).toHaveBeenCalledWith(downloadRef, entry.filename, null);
+        expect(card?.querySelector("audio, video")).toBeNull();
+        expect(card?.getAttribute("data-actionable")).toBe("true");
+      }
+      rendered.unmount();
+    }
   });
 });
 

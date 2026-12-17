@@ -33,7 +33,9 @@ fn private_item() -> TimelineItem {
         thread_root: Some(PRIVATE_THREAD_ROOT.to_owned()),
         thread_summary: None,
         media: None,
+        poll: None,
         link_previews: None,
+        remote_gifs: Vec::new(),
         link_ranges: Vec::new(),
         mentioned_user_ids: Vec::new(),
         mentions_room: false,
@@ -233,6 +235,9 @@ fn thread_summary_dto_debug_redacts_latest_event_sender_and_preview() {
 #[test]
 fn timeline_viewport_observation_debug_redacts_visible_event_ids() {
     let observation = TimelineViewportObservation {
+        settled_thread_reply_event_ids: vec!["$private-visible-reply".into()],
+        settled_thread_reply_generation: None,
+        settled_thread_reply_actor_generation: None,
         display_window_revision: Some(7),
         first_visible_event_id: Some(PRIVATE_EVENT_ID.to_owned()),
         last_visible_event_id: Some(PRIVATE_REACTION_EVENT_ID.to_owned()),
@@ -244,6 +249,8 @@ fn timeline_viewport_observation_debug_redacts_visible_event_ids() {
     let debug = format!("{observation:?}");
     assert!(debug.contains("at_bottom: true"), "{debug}");
     assert!(debug.contains("visible_gap_count: 0"), "{debug}");
+    assert!(debug.contains("settled_thread_reply_count: 1"), "{debug}");
+    assert!(!debug.contains("$private-visible-reply"), "{debug}");
     assert!(
         debug.contains(r#"first_visible_event_id: Some("EventId(..)")"#),
         "{debug}"
@@ -276,4 +283,52 @@ fn unable_to_decrypt_debug_redacts_the_session_id() {
     assert!(debug.contains("SessionId(..)"), "{debug}");
     assert!(debug.contains("can_request_keys: true"), "{debug}");
     assert!(!debug.contains("PRIVATE-MEGOLM-SESSION"), "{debug}");
+}
+
+/// #2341 / #2474: the TypeScript mirror in `coreEvents.ts` reads exactly these keys.
+fn private_composer_preview() -> ComposerPreview {
+    ComposerPreview::Message {
+        body: Some("private body".to_owned()),
+        message_kind: TimelineMessageKind::Emote,
+        sender_label: Some("Private Sender".to_owned()),
+        spoiler_spans: Vec::new(),
+        formatted: Some(TimelineFormattedBody {
+            html: "<em>private body</em>".to_owned(),
+            plain_text: "private body".to_owned(),
+            code_blocks: Vec::new(),
+        }),
+        link_ranges: Vec::new(),
+        mentioned_user_ids: vec![PRIVATE_SENDER.to_owned()],
+        mentions_room: true,
+    }
+}
+
+#[test]
+fn composer_preview_wire_shape_matches_the_renderer_mirror() {
+    let message = serde_json::to_value(private_composer_preview()).expect("serialize");
+    assert_eq!(message["kind"], "message");
+    assert_eq!(message["message_kind"], "emote");
+    assert_eq!(message["sender_label"], "Private Sender");
+    assert_eq!(message["formatted"]["html"], "<em>private body</em>");
+    assert_eq!(message["mentioned_user_ids"][0], PRIVATE_SENDER);
+    assert_eq!(message["mentions_room"], true);
+    for key in ["body", "spoiler_spans", "link_ranges"] {
+        assert!(message.get(key).is_some(), "{key}");
+    }
+    assert_eq!(
+        serde_json::to_value(ComposerPreview::Empty).expect("serialize"),
+        serde_json::json!({ "kind": "empty" })
+    );
+    assert_eq!(
+        serde_json::to_value(ComposerPreview::NotPreviewable).expect("serialize"),
+        serde_json::json!({ "kind": "notPreviewable" })
+    );
+}
+
+#[test]
+fn composer_preview_debug_redacts_the_draft() {
+    let debug = format!("{:?}", private_composer_preview());
+    assert!(!debug.contains("private body"), "{debug}");
+    assert!(!debug.contains("Private Sender"), "{debug}");
+    assert!(!debug.contains(PRIVATE_SENDER), "{debug}");
 }

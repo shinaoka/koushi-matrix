@@ -10,11 +10,15 @@ use koushi_state::UserProfile;
 use koushi_state::{
     AppAction, AttachmentKind, AvatarImage, AvatarThumbnailState, ComposerDocument,
     ComposerFormattingOptions, ComposerInline, LiveEventReceiptSummaryUpdate, LiveEventReceipts,
-    LiveReadReceipt, MentionIntent, MentionTarget, ReceiptScope, ReplyQuote, ReplyQuoteCodeBlock,
-    ReplyQuoteFormattedBody, ReplyQuoteMedia, ReplyQuoteMediaKind, ReplyQuoteState,
+    LiveReadReceipt, MentionIntent, MentionTarget, PollKind, PollOptionSpec,
+    ProfileResolutionInput, ReceiptScope, ReplyQuote, ReplyQuoteCodeBlock, ReplyQuoteFormattedBody,
+    ReplyQuoteMedia, ReplyQuoteMediaKind, ReplyQuoteState, TimelinePoll, project_poll_from_votes,
+    resolve_people_label,
 };
 
-use matrix_sdk::attachment::{AttachmentInfo, BaseFileInfo, BaseImageInfo, Thumbnail};
+use matrix_sdk::attachment::{
+    AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo, Thumbnail,
+};
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
 use matrix_sdk::room::edit::EditedContent;
 use matrix_sdk::room::reply::{EnforceThread, Reply};
@@ -200,6 +204,9 @@ impl TimelineActor {
         {
             return;
         }
+        // #2284: a changed ignore list changes whose receipts are drawn, even
+        // when no row's own visibility moves.
+        let ignore_list_changed = self.ignored_user_ids != ignored_user_ids;
         self.ignored_user_ids = ignored_user_ids;
         let hide_redacted = self.hide_redacted;
         let show_room_and_member_changes = self.show_room_and_member_changes;
@@ -223,6 +230,9 @@ impl TimelineActor {
         if core_diffs.is_empty() {
             drop(activity_commit_lease);
             drop(activity_permit);
+            if ignore_list_changed {
+                self.republish_row_receipts().await;
+            }
             return;
         }
 
@@ -247,8 +257,141 @@ impl TimelineActor {
             }
             self.publish_sender_device_window();
             self.emit_navigation_if_changed();
+            // #2267: the pass re-keyed every hidden row's readers, so the row
+            // they now belong to must publish them. Nothing else republishes on
+            // a projection change: without this the readers stay under the row
+            // that just stopped being drawn, and the row that started being
+            // drawn shows them only until the next unrelated receipt change.
+            if !self.republish_row_receipts().await {
+                drop(activity_commit_lease);
+                return;
+            }
         }
         drop(activity_commit_lease);
+    }
+
+    /// #2267: republish every resident receipt under the row the committed
+    /// display projection now draws. Returns false when the publication was
+    /// refused by the generation gate.
+    async fn republish_row_receipts(&self) -> bool {
+        let Some(room_id) = timeline_room_id(&self.key) else {
+            return true;
+        };
+        let resident = self.receipt_endpoints.all_receipts();
+        if resident.is_empty() {
+            return true;
+        }
+        // The pass moves readers off the rows it hid, so the publication names
+        // every row in the window and every resident endpoint: the reducer drops
+        // those ids from the scope and takes the re-keyed set instead.
+        let mut scoped_event_ids = self
+            .display_projection
+            .display_items()
+            .iter()
+            .filter_map(|item| item.display_metadata.as_ref()?.content_event_id.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        scoped_event_ids.extend(resident.iter().map(|entry| entry.event_id.clone()));
+        emit_receipt_observation_actions(
+            &self.session,
+            &self.action_tx,
+            &self.timeline_actor_generations,
+            &self.key,
+            self.actor_generation,
+            &room_id,
+            &self.ignored_user_ids,
+            receipts_by_row(&self.display_projection, &self.receipt_endpoints, resident),
+            ReceiptObservationTarget::Live {
+                scope: receipt_scope_for_timeline_kind(&self.key.kind),
+                scoped_event_ids: scoped_event_ids.into_iter().collect(),
+            },
+        )
+        .await
+    }
+
+    /// #2267: republish the rows a live diff batch just hid or drew again.
+    ///
+    /// `row_sources` names the event ids that visibility change moved readers
+    /// off or onto (see `relay::receipt_row_rekeys_for_visibility_change`).
+    /// The endpoint batch alone can publish nothing here: a redaction, or a row
+    /// that arrives already hidden, changes a row's visibility without changing
+    /// any receipt endpoint, so without this the readers stay keyed to the row
+    /// that stopped being drawn until an unrelated receipt moves them.
+    /// Bounded to those rows, unlike [`Self::republish_row_receipts`]: the
+    /// reducer drops the named ids from the scope and takes the re-keyed set
+    /// the committed projection derives for them.
+    pub(super) async fn republish_row_receipts_for(&self, row_sources: &[String]) -> bool {
+        let Some(room_id) = timeline_room_id(&self.key) else {
+            return true;
+        };
+        let mut row_event_ids = std::collections::BTreeSet::new();
+        let mut scoped_event_ids = std::collections::BTreeSet::new();
+        for event_id in row_sources {
+            // The event's own key is retired too: while its row was drawn, its
+            // readers were published under it.
+            scoped_event_ids.insert(event_id.clone());
+            row_event_ids.insert(self.display_projection.receipt_row(event_id).to_owned());
+        }
+        for row_event_id in &row_event_ids {
+            scoped_event_ids.insert(row_event_id.clone());
+            scoped_event_ids.extend(self.display_projection.receipt_row_sources(row_event_id));
+        }
+        let resident = scoped_event_ids
+            .iter()
+            .filter_map(|event_id| {
+                let readers = self.receipt_endpoints.readers(event_id)?;
+                (readers.total(None) > 0).then(|| {
+                    live_event_receipts_from_readers(
+                        event_id.clone(),
+                        readers.window(0, usize::MAX, None),
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        emit_receipt_observation_actions(
+            &self.session,
+            &self.action_tx,
+            &self.timeline_actor_generations,
+            &self.key,
+            self.actor_generation,
+            &room_id,
+            &self.ignored_user_ids,
+            receipts_by_row(&self.display_projection, &self.receipt_endpoints, resident),
+            ReceiptObservationTarget::Live {
+                scope: receipt_scope_for_timeline_kind(&self.key.kind),
+                scoped_event_ids: scoped_event_ids.into_iter().collect(),
+            },
+        )
+        .await
+    }
+
+    /// #2286: republish the members whose `m.room.member` profile content
+    /// changed in a live diff batch.
+    ///
+    /// The profile notice row is published from the batch, but a receipt reader
+    /// label resolves the room profile row ahead of the label captured when the
+    /// receipt was observed, and nothing refreshed those rows for a rename. A
+    /// reader list opened afterwards therefore kept the old name until the next
+    /// receipt or a timeline rebuild. Reading the changed members back from the
+    /// local store publishes exactly the members this batch touched. A lookup
+    /// failure publishes nothing: the next receipt observation reads the same
+    /// store and retries the labels.
+    pub(super) async fn republish_changed_member_profiles(&self, user_ids: Vec<String>) -> bool {
+        if user_ids.is_empty() {
+            return true;
+        }
+        let Ok(profiles) = self
+            .session
+            .room_member_profiles_no_sync(self.key.room_id(), &user_ids)
+            .await
+        else {
+            return true;
+        };
+        for action in room_profile_republication_actions(self.key.room_id(), profiles) {
+            if !self.emit_action_reliable(action).await {
+                return false;
+            }
+        }
+        true
     }
     fn emit_timeline_item_set(&mut self, index: usize) -> bool {
         let core_diffs = vec![TimelineDiff::Set {
@@ -508,19 +651,22 @@ impl TimelineActor {
         unencrypted_global_enabled: bool,
         encrypted_global_enabled: bool,
         room_enabled: Option<bool>,
+        gif_picker: koushi_state::GifPickerSettings,
     ) {
         self.link_preview_policy.apply_policy_delta(
             unencrypted_global_enabled,
             encrypted_global_enabled,
             room_enabled,
+            gif_picker,
         );
         let context = self.link_preview_policy.for_room(self.key.room_id());
 
         let mut core_diffs = Vec::new();
         for (index, item) in self.navigation_items.iter_mut().enumerate() {
-            let old = item.link_previews.clone();
+            let old_previews = item.link_previews.clone();
+            let old_remote_gifs = item.remote_gifs.clone();
             apply_link_previews_to_item(item, self.key.room_id(), &context, &self.session).await;
-            if item.link_previews != old {
+            if item.link_previews != old_previews || item.remote_gifs != old_remote_gifs {
                 core_diffs.push(TimelineDiff::Set {
                     index,
                     item: item.clone(),
@@ -722,6 +868,7 @@ impl TimelineActor {
             koushi_protocol::event::TimelineMediaKind::Video => AttachmentKind::Video,
             koushi_protocol::event::TimelineMediaKind::Audio => AttachmentKind::Audio,
             koushi_protocol::event::TimelineMediaKind::File => AttachmentKind::File,
+            koushi_protocol::event::TimelineMediaKind::Sticker => AttachmentKind::Sticker,
         };
 
         let msgtype = match media.kind {
@@ -729,6 +876,7 @@ impl TimelineActor {
             koushi_protocol::event::TimelineMediaKind::Video => "m.video",
             koushi_protocol::event::TimelineMediaKind::Audio => "m.audio",
             koushi_protocol::event::TimelineMediaKind::File => "m.file",
+            koushi_protocol::event::TimelineMediaKind::Sticker => "m.sticker",
         };
 
         let thread_root = event_item.content().thread_root().map(|id| id.to_string());
@@ -803,6 +951,33 @@ impl TimelineActor {
         self.navigation_items.iter().any(
             |item| matches!(&item.id, TimelineItemId::Event { event_id: id } if id == event_id),
         )
+    }
+
+    pub(super) async fn shows_delayed_event(&self, delay_id: &str) -> bool {
+        let Some(own_user_id) = self.own_user_id.as_deref() else {
+            return false;
+        };
+        let items = self.timeline.items().await;
+        let display_items = self.display_projection.display_items();
+        items.iter().rev().any(|item| {
+            let TimelineItemKind::Event(event_item) = item.kind() else {
+                return false;
+            };
+            if event_item.sender() != own_user_id {
+                return false;
+            }
+            let Some(event_id) = event_item.event_id() else {
+                return false;
+            };
+            let Some(original_json) = original_json_for_event_item(event_item) else {
+                return false;
+            };
+            crate::scheduled_send::delay_id_from_original_json(&original_json) == Some(delay_id)
+                && super::display_projection::display_items_show_event(
+                    display_items,
+                    event_id.as_str(),
+                )
+        })
     }
     pub(super) async fn project_message_source_for_event(
         &self,
@@ -953,6 +1128,26 @@ pub(super) async fn apply_link_previews_to_item(
     context: &LinkPreviewContext,
     session: &Arc<MatrixClientSession>,
 ) {
+    // #2202: remote GIF projection is governed by the opt-in gif_picker setting
+    // and the configured provider's domain allowlist, independent of link
+    // previews, and applies to both settled events and local echoes.
+    if !item.is_redacted && item.media.is_none() && item.poll.is_none() {
+        if context.gif_picker.enabled {
+            let provider = crate::gif_provider::shared_gif_provider(context.gif_picker.provider);
+            item.remote_gifs = item
+                .body
+                .as_deref()
+                .map(|body| {
+                    crate::gif_provider::extract_allowed_remote_gifs(body, true, provider.as_ref())
+                })
+                .unwrap_or_default();
+        } else {
+            item.remote_gifs.clear();
+        }
+    } else {
+        item.remote_gifs.clear();
+    }
+
     let TimelineItemId::Event { event_id } = &item.id else {
         return;
     };
@@ -982,7 +1177,17 @@ pub(super) async fn apply_link_previews_to_item(
         event_id,
         is_encrypted,
         context,
-    );
+    )
+    .map(|previews| {
+        if item.remote_gifs.is_empty() {
+            previews
+        } else {
+            previews
+                .into_iter()
+                .filter(|preview| !item.remote_gifs.iter().any(|gif| gif.url == preview.url))
+                .collect()
+        }
+    });
 }
 
 fn reset_loading_link_previews_to_pending(item: &mut TimelineItem) -> bool {
@@ -1000,12 +1205,23 @@ fn reset_loading_link_previews_to_pending(item: &mut TimelineItem) -> bool {
 }
 
 pub(super) fn eligible_activity_preview(item: &TimelineItem) -> Option<String> {
+    if let Some(source) = item
+        .formatted
+        .as_ref()
+        .map(|body| body.plain_text.as_str())
+        .or(item.body.as_deref())
+        && let Some(masked) = mask_spoiler_spans(source, &item.spoiler_spans)
+    {
+        return collapsed_preview(&masked, REPLY_QUOTE_PREVIEW_MAX_CHARS);
+    }
     if let Some(formatted) = item.formatted.as_ref()
         && !item.mentioned_user_ids.is_empty()
     {
-        let marked = mention_marked_text(&formatted.plain_text, &formatted.html, |user_id| {
-            item.mentioned_user_ids.iter().any(|id| id == user_id)
-        });
+        let marked = mention_marked_text(
+            &formatted.plain_text,
+            &formatted.html,
+            &item.mentioned_user_ids,
+        );
         return collapsed_preview(&marked, REPLY_QUOTE_PREVIEW_MAX_CHARS);
     }
     let source = item
@@ -1025,80 +1241,43 @@ pub(crate) fn mention_marked_message_preview(
     body: &str,
     mentions: Option<&matrix_sdk::ruma::events::Mentions>,
 ) -> String {
-    let Some(user_ids) = mentions
-        .map(|mentions| &mentions.user_ids)
-        .filter(|user_ids| !user_ids.is_empty())
-    else {
-        return body.to_owned();
-    };
-    let formatted = match msgtype {
-        MessageType::Text(content) => content.formatted.as_ref(),
-        MessageType::Notice(content) => content.formatted.as_ref(),
-        MessageType::Emote(content) => content.formatted.as_ref(),
-        _ => None,
+    let projection = message_projection_from_msgtype(msgtype, body);
+    if let Some(source) = projection
+        .formatted
+        .as_ref()
+        .map(|body| body.plain_text.as_str())
+        .or(projection.body.as_deref())
+        && let Some(masked) = mask_spoiler_spans(source, &projection.spoiler_spans)
+    {
+        return masked;
     }
-    .and_then(project_formatted_body);
-    let Some(formatted) = formatted else {
-        return body.to_owned();
-    };
-    mention_marked_text(body, &formatted.formatted.html, |user_id| {
-        user_ids.iter().any(|id| id.as_str() == user_id)
-    })
+    let facts = koushi_sdk::MatrixFormattedMentions::from_message(msgtype, mentions);
+    message_preview_from_mention_facts(body, facts.as_ref())
 }
 
-/// Inserts `@` before each label of a mention anchor in `html` that `text`
-/// spells without one, matching labels in document order.
-fn mention_marked_text(text: &str, html: &str, is_mentioned: impl Fn(&str) -> bool) -> String {
-    let html = Html::parse(html);
-    let mut labels = Vec::new();
-    collect_mention_labels_from_nodes(html.children(), &is_mentioned, &mut labels);
-    let mut marked = String::with_capacity(text.len() + labels.len());
-    let mut remaining = text;
-    for label in labels {
-        let Some(offset) = remaining.find(&label) else {
-            continue;
-        };
-        marked.push_str(&remaining[..offset]);
-        if !marked.ends_with('@') {
-            marked.push('@');
-        }
-        marked.push_str(&label);
-        remaining = &remaining[offset + label.len()..];
-    }
-    marked.push_str(remaining);
-    marked
+pub(crate) fn message_preview_from_mention_facts(
+    body: &str,
+    facts: Option<&koushi_sdk::MatrixFormattedMentions>,
+) -> String {
+    let Some(facts) = facts else {
+        return body.to_owned();
+    };
+    let html = super::html_sanitize::sanitize_matrix_html(&facts.html, &[]);
+    mention_marked_text(body, &html, &facts.user_ids)
 }
 
-fn collect_mention_labels_from_nodes(
-    nodes: impl Iterator<Item = matrix_sdk::ruma::html::NodeRef>,
-    is_mentioned: &impl Fn(&str) -> bool,
-    out: &mut Vec<String>,
-) {
-    for node in nodes {
-        let Some(element) = node.as_element() else {
-            continue;
-        };
-        let href =
-            element.attrs.borrow().iter().find_map(|attr| {
-                (attr.name.local.as_ref() == "href").then(|| attr.value.to_string())
-            });
-        let is_user_mention = href
-            .as_deref()
-            .and_then(matrix_to_mention_target)
-            .is_some_and(|target| {
-                matches!(target, MentionTarget::User { user_id, .. } if is_mentioned(&user_id))
-            });
-        if is_user_mention {
-            let mut label = String::new();
-            collect_plain_text_from_nodes(node.children(), &mut label);
-            let label = label.strip_prefix('@').unwrap_or(&label);
-            if !label.is_empty() {
-                out.push(label.to_owned());
-            }
-        } else {
-            collect_mention_labels_from_nodes(node.children(), is_mentioned, out);
-        }
-    }
+fn mention_marked_text(body: &str, html: &str, user_ids: &[String]) -> String {
+    let mentions = MentionIntent {
+        targets: user_ids
+            .iter()
+            .map(|id| MentionTarget::User {
+                user_id: id.clone(),
+                display_label: String::new(),
+            })
+            .collect(),
+    };
+    composer_document_from_formatted_mentions(body, html, &mentions, false)
+        .map_or_else(|| body.to_owned(), |document| document.plain_body())
 }
 
 pub(super) fn is_attention_eligible_event(item: &TimelineItem) -> bool {
@@ -1159,7 +1338,7 @@ pub(super) fn has_user_visible_content(item: &TimelineItem) -> bool {
         item.body.as_deref(),
         item.media.as_ref(),
         item.formatted.as_ref(),
-    )
+    ) || item.poll.is_some()
 }
 
 pub(super) fn timeline_content_is_renderable(
@@ -1336,39 +1515,103 @@ fn composer_document_from_event_json(raw: &serde_json::Value) -> Option<Composer
     let body = content.get("body")?.as_str()?;
     let mentions = mention_intent_from_event_json(raw).unwrap_or_default();
     let formatted_body = content.get("formatted_body")?.as_str()?;
+    composer_document_from_formatted_mentions(body, formatted_body, &mentions, true)
+}
+
+fn composer_document_from_formatted_mentions(
+    body: &str,
+    formatted_body: &str,
+    mentions: &MentionIntent,
+    include_rooms: bool,
+) -> Option<ComposerDocument> {
     let html = Html::parse(formatted_body);
     let mut parsed = Vec::new();
-    collect_composer_inlines_from_nodes(html.children(), &mentions, &mut parsed);
+    collect_composer_inlines_from_nodes(html.children(), mentions, &mut parsed);
     let mut inlines = Vec::new();
-    let mut remaining = body;
+    let mut copied = 0;
+    let mut cursor = 0;
+    let links = markdown_link_targets(body);
     for inline in parsed {
-        let ComposerInline::Mention {
-            target,
-            display_label,
-        } = inline
-        else {
-            continue;
+        let label = match &inline {
+            ComposerInline::Text { text } => text,
+            ComposerInline::Mention {
+                target,
+                display_label,
+            } if include_rooms || matches!(target, MentionTarget::User { .. }) => {
+                let range = mention_source_range(body, cursor, &links, target, display_label)?;
+                inlines.push(ComposerInline::Text {
+                    text: body[copied..range.start].to_owned(),
+                });
+                inlines.push(inline);
+                copied = range.end;
+                cursor = copied;
+                continue;
+            }
+            ComposerInline::Mention { display_label, .. } => display_label,
         };
-        let needle = format!("@{display_label}");
-        let offset = remaining.find(&needle)?;
-        if offset > 0 {
-            inlines.push(ComposerInline::Text {
-                text: remaining[..offset].to_owned(),
-            });
+        // Advance over ordinary HTML text too. Identically spelled text before
+        // the anchor must remain editable text, including any Markdown markup.
+        if let Some(offset) = body[cursor..].find(label) {
+            cursor += offset + label.len();
         }
-        inlines.push(ComposerInline::Mention {
-            target,
-            display_label,
-        });
-        remaining = &remaining[offset + needle.len()..];
     }
-    if !remaining.is_empty() {
-        inlines.push(ComposerInline::Text {
-            text: remaining.to_owned(),
-        });
+    if inlines.is_empty() {
+        return None;
     }
-    let document = ComposerDocument::new(inlines);
-    (!document.mention_intent().targets.is_empty()).then_some(document)
+    inlines.push(ComposerInline::Text {
+        text: body[copied..].to_owned(),
+    });
+    Some(ComposerDocument::new(inlines))
+}
+
+type SourceLink = (std::ops::Range<usize>, Option<String>);
+
+fn markdown_link_targets(body: &str) -> Vec<SourceLink> {
+    use pulldown_cmark::{Event, Parser, Tag};
+    if !body.contains("](") {
+        return Vec::new();
+    }
+    Parser::new(body)
+        .into_offset_iter()
+        .filter_map(|(event, range)| match event {
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                Some((range, matrix_mention_identifier(&dest_url)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn mention_source_range(
+    body: &str,
+    mut start: usize,
+    links: &[SourceLink],
+    target: &MentionTarget,
+    label: &str,
+) -> Option<std::ops::Range<usize>> {
+    let identifier = match target {
+        MentionTarget::User { user_id, .. } => Some(user_id.as_str()),
+        MentionTarget::Room { room_id, .. } => Some(room_id.as_str()),
+        MentionTarget::RoomMention { .. } => None,
+    };
+    let plain_range = |start: usize, end: usize| {
+        let text = &body[start..end];
+        let offset = text.find(label)?;
+        let marked_start = text[..offset].strip_suffix('@').map_or(offset, str::len);
+        Some(start + marked_start..start + offset + label.len())
+    };
+    for (range, link) in &links[links.partition_point(|(range, _)| range.end <= start)..] {
+        if start <= range.start {
+            if let Some(plain) = plain_range(start, range.start) {
+                return Some(plain);
+            }
+            if identifier.is_some() && identifier == link.as_deref() {
+                return Some(range.clone());
+            }
+        }
+        start = range.end;
+    }
+    plain_range(start, body.len())
 }
 
 fn collect_composer_inlines_from_nodes(
@@ -1395,12 +1638,18 @@ fn collect_composer_inlines_from_nodes(
             .any(|attr| attr.name.local.as_ref() == "data-mx-mention");
         drop(attrs);
 
+        let identifier = href.as_deref().and_then(matrix_mention_identifier);
+        if identifier.is_none() && !room_mention {
+            collect_composer_inlines_from_nodes(node.children(), mentions, out);
+            continue;
+        }
         let mut label = String::new();
         collect_plain_text_from_nodes(node.children(), &mut label);
         let display_label = label.strip_prefix('@').unwrap_or(&label).to_owned();
-        if let Some(target) = href
-            .as_deref()
-            .and_then(matrix_to_mention_target)
+        if display_label.trim().is_empty() {
+            continue;
+        }
+        if let Some(target) = identifier
             .and_then(|target| allowed_editable_mention_target(target, mentions, &display_label))
         {
             out.push(ComposerInline::Mention {
@@ -1420,74 +1669,35 @@ fn collect_composer_inlines_from_nodes(
     }
 }
 
-fn matrix_to_mention_target(href: &str) -> Option<MentionTarget> {
-    let url = url::Url::parse(href).ok()?;
-    if url.scheme() != "https" || url.host_str()? != "matrix.to" {
-        return None;
-    }
-    let encoded = url.fragment()?.strip_prefix('/')?.split('?').next()?;
-    let identifier = percent_decode_matrix_identifier(encoded)?;
-    if identifier.starts_with('@') {
-        Some(MentionTarget::User {
-            user_id: identifier,
-            display_label: String::new(),
-        })
-    } else if identifier.starts_with('!') || identifier.starts_with('#') {
-        Some(MentionTarget::Room {
-            room_id: identifier,
-            display_label: String::new(),
-        })
-    } else {
-        None
+fn matrix_mention_identifier(href: &str) -> Option<String> {
+    use matrix_sdk::ruma::{MatrixToUri, matrix_uri::MatrixId};
+    match MatrixToUri::parse(href).ok()?.id() {
+        MatrixId::User(id) => Some(id.to_string()),
+        MatrixId::Room(id) => Some(id.to_string()),
+        MatrixId::RoomAlias(id) => Some(id.to_string()),
+        _ => None,
     }
 }
 
 fn allowed_editable_mention_target(
-    target: MentionTarget,
+    id: String,
     mentions: &MentionIntent,
     display_label: &str,
 ) -> Option<MentionTarget> {
-    match target {
-        MentionTarget::User { user_id, .. } => mentions
+    if id.starts_with('@') {
+        mentions
             .targets
             .iter()
-            .any(|target| matches!(target, MentionTarget::User { user_id: existing, .. } if existing == &user_id))
+            .any(|target| matches!(target, MentionTarget::User { user_id, .. } if user_id == &id))
             .then(|| MentionTarget::User {
-                user_id,
+                user_id: id,
                 display_label: display_label.to_owned(),
-            }),
-        MentionTarget::Room { room_id, .. } => Some(MentionTarget::Room {
-            room_id,
+            })
+    } else {
+        Some(MentionTarget::Room {
+            room_id: id,
             display_label: display_label.to_owned(),
-        }),
-        MentionTarget::RoomMention { .. } => None,
-    }
-}
-
-fn percent_decode_matrix_identifier(value: &str) -> Option<String> {
-    let bytes = value.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' {
-            let high = hex_value(*bytes.get(index + 1)?)?;
-            let low = hex_value(*bytes.get(index + 2)?)?;
-            decoded.push((high << 4) | low);
-            index += 3;
-        } else {
-            decoded.push(bytes[index]);
-            index += 1;
-        }
-    }
-    String::from_utf8(decoded).ok()
-}
-
-fn hex_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
+        })
     }
 }
 
@@ -1600,13 +1810,16 @@ fn profile_actions(profiles: Vec<MatrixUserProfile>) -> Vec<UserProfile> {
     profiles
         .into_iter()
         .map(|profile| {
-            let display_label = profile
-                .display_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|label| !label.is_empty())
-                .unwrap_or("Unknown user")
-                .to_owned();
+            let display_label = resolve_people_label(ProfileResolutionInput {
+                user_id: Some(profile.user_id.as_str()),
+                local_alias: None,
+                relevant_room_label: None,
+                space_room_label: None,
+                payload_label: profile.display_name.as_deref(),
+                cached_label: None,
+                local_homeserver_label: None,
+            })
+            .label;
             UserProfile {
                 user_id: profile.user_id,
                 display_name: profile.display_name,
@@ -1641,6 +1854,19 @@ fn profile_actions_to_actions(
     (actions, has_profiles)
 }
 
+/// #2286: the action pair a receipt observation publishes for the members it
+/// looked up, for callers that observed a member's `m.room.member` content
+/// change instead of a receipt.
+///
+/// The room-scoped rows come first, because a receipt label resolves the room
+/// profile ahead of the label captured when the receipt was observed.
+pub(super) fn room_profile_republication_actions(
+    room_id: &str,
+    profiles: Vec<MatrixUserProfile>,
+) -> Vec<AppAction> {
+    profile_actions_to_actions(room_id, profiles).0
+}
+
 fn build_receipt_observation_actions(
     room_id: &str,
     scope: ReceiptScope,
@@ -1662,13 +1888,16 @@ fn build_receipt_observation_actions(
 fn compact_live_receipt_summaries(
     receipts_by_event: Vec<LiveEventReceipts>,
     own_user_id: Option<&str>,
+    ignored_user_ids: &BTreeSet<String>,
 ) -> Vec<LiveEventReceiptSummaryUpdate> {
     receipts_by_event
         .into_iter()
         .map(|entry| {
             let mut by_user = BTreeMap::new();
             for receipt in entry.receipts {
-                if own_user_id.is_some_and(|own| own == receipt.user_id) {
+                if own_user_id.is_some_and(|own| own == receipt.user_id)
+                    || ignored_user_ids.contains(&receipt.user_id)
+                {
                     continue;
                 }
                 by_user
@@ -1729,7 +1958,7 @@ pub(super) fn build_live_receipt_observation_actions(
         room_id,
         ReceiptScope::Main,
         Vec::new(),
-        compact_live_receipt_summaries(receipts_by_event, None),
+        compact_live_receipt_summaries(receipts_by_event, None, &BTreeSet::new()),
         profiles,
     )
 }
@@ -1748,6 +1977,7 @@ pub(super) async fn live_receipt_observation_actions_from_sdk_receipts(
             scope: ReceiptScope::Main,
             scoped_event_ids: Vec::new(),
         },
+        &BTreeSet::new(),
     )
     .await
 }
@@ -1757,6 +1987,7 @@ async fn receipt_observation_actions_from_sdk_receipts(
     room_id: &str,
     receipts_by_event: Vec<LiveEventReceipts>,
     target: ReceiptObservationTarget,
+    ignored_user_ids: &BTreeSet<String>,
 ) -> Vec<AppAction> {
     match target {
         ReceiptObservationTarget::Live {
@@ -1767,6 +1998,7 @@ async fn receipt_observation_actions_from_sdk_receipts(
             let summaries = compact_live_receipt_summaries(
                 receipts_by_event,
                 own_user_id.as_ref().map(|user_id| user_id.as_str()),
+                ignored_user_ids,
             );
             let lookup_user_ids = summaries
                 .iter()
@@ -1791,6 +2023,15 @@ async fn receipt_observation_actions_from_sdk_receipts(
             scope,
             scoped_event_ids,
         } => {
+            // #2284: the authoritative reconcile never carries an ignored reader.
+            let mut receipts_by_event = receipts_by_event;
+            if !ignored_user_ids.is_empty() {
+                for entry in &mut receipts_by_event {
+                    entry
+                        .receipts
+                        .retain(|receipt| !ignored_user_ids.contains(&receipt.user_id));
+                }
+            }
             let user_ids = receipts_by_event
                 .iter()
                 .flat_map(|entry| entry.receipts.iter())
@@ -1869,12 +2110,18 @@ pub(super) async fn emit_receipt_observation_actions(
     key: &TimelineKey,
     actor_generation: u64,
     room_id: &str,
+    ignored_user_ids: &BTreeSet<String>,
     receipts_by_event: Vec<LiveEventReceipts>,
     target: ReceiptObservationTarget,
 ) -> bool {
-    let actions =
-        receipt_observation_actions_from_sdk_receipts(session, room_id, receipts_by_event, target)
-            .await;
+    let actions = receipt_observation_actions_from_sdk_receipts(
+        session,
+        room_id,
+        receipts_by_event,
+        target,
+        ignored_user_ids,
+    )
+    .await;
     send_generation_fenced(
         action_tx,
         timeline_actor_generations,
@@ -1885,6 +2132,7 @@ pub(super) async fn emit_receipt_observation_actions(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn emit_live_receipt_observation_actions(
     session: &MatrixClientSession,
     action_tx: &mpsc::Sender<Vec<AppAction>>,
@@ -1892,6 +2140,7 @@ pub(super) async fn emit_live_receipt_observation_actions(
     key: &TimelineKey,
     actor_generation: u64,
     room_id: &str,
+    ignored_user_ids: &BTreeSet<String>,
     receipts_by_event: Vec<LiveEventReceipts>,
 ) -> bool {
     emit_receipt_observation_actions(
@@ -1901,6 +2150,7 @@ pub(super) async fn emit_live_receipt_observation_actions(
         key,
         actor_generation,
         room_id,
+        ignored_user_ids,
         receipts_by_event,
         ReceiptObservationTarget::Live {
             scope: receipt_scope_for_timeline_kind(&key.kind),
@@ -1961,15 +2211,8 @@ pub(super) fn live_event_receipts_from_endpoint_changes(
 
 /// #1783: Publish each receipt entry under the row that represents it.
 ///
-/// A moved thread root row publishes the readers of its own event and of the
-/// hidden reply it stands for under that root's id, and the reducer replaces a
-/// row's summary wholesale. Every entry is therefore widened to its row's whole
-/// reader set from the endpoint mirror before re-keying, so an update of one
-/// endpoint never drops readers the row already shows. Call this after the
-/// display projection that decides the rows is committed: a receipt observed
-/// before the row stands for its reply stays under the reply's own id until
-/// that endpoint changes again, because nothing republishes on a projection
-/// change.
+/// Rebuild the visible row's full reader set when one of its policy-hidden
+/// endpoints changes. Apply after the display projection has committed.
 pub(super) fn receipts_by_row(
     display_projection: &super::display_projection::DisplayProjectionState,
     endpoints: &super::receipt_endpoints::ReceiptEndpointMirror,
@@ -1977,20 +2220,18 @@ pub(super) fn receipts_by_row(
 ) -> Vec<LiveEventReceipts> {
     let mut carried = receipts_by_event
         .iter()
-        .map(|entry| entry.event_id.as_str())
+        .map(|entry| entry.event_id.clone())
         .collect::<HashSet<_>>();
-    let partners = receipts_by_event
+    let mut row_event_ids = receipts_by_event
         .iter()
-        .filter_map(|entry| {
-            let (row_event_id, activity_event_id) = display_projection.receipt_row(&entry.event_id);
-            if entry.event_id == row_event_id {
-                activity_event_id
-            } else {
-                Some(row_event_id)
-            }
-        })
-        .filter(|event_id| carried.insert(event_id))
-        .map(str::to_owned)
+        .map(|entry| display_projection.receipt_row(&entry.event_id).to_owned())
+        .collect::<Vec<_>>();
+    row_event_ids.sort();
+    row_event_ids.dedup();
+    let partners = row_event_ids
+        .iter()
+        .flat_map(|row_event_id| display_projection.receipt_row_sources(row_event_id))
+        .filter(|event_id| carried.insert(event_id.clone()))
         .collect::<Vec<_>>();
     let mut receipts_by_event = receipts_by_event;
     for partner in partners {
@@ -2131,6 +2372,53 @@ pub(super) fn is_pinnable_content(content: &TimelineItemContent) -> bool {
     )
 }
 
+pub(super) fn poll_from_sdk(
+    poll_state: &matrix_sdk_ui::timeline::PollState,
+    creator: &matrix_sdk::ruma::UserId,
+    own_user_id: Option<&matrix_sdk::ruma::UserId>,
+    has_event_id: bool,
+    is_redacted: bool,
+) -> TimelinePoll {
+    let result = poll_state.results();
+    let kind = match result.kind {
+        matrix_sdk::ruma::events::poll::start::PollKind::Undisclosed => PollKind::Undisclosed,
+        _ => PollKind::Disclosed,
+    };
+    let options = result
+        .answers
+        .into_iter()
+        .map(|answer| PollOptionSpec {
+            id: answer.id,
+            text: answer.text,
+        })
+        .collect();
+    let votes: BTreeMap<String, Vec<String>> = result
+        .votes
+        .into_iter()
+        .map(|(answer_id, voters)| {
+            (
+                answer_id,
+                voters.into_iter().map(|user| user.to_string()).collect(),
+            )
+        })
+        .collect();
+    let max_selections = u8::try_from(result.max_selections).unwrap_or(u8::MAX);
+    let ended_at_ms = result.end_time.map(|ts| ts.0.into());
+    project_poll_from_votes(
+        result.question,
+        kind,
+        max_selections,
+        options,
+        &votes,
+        Some(creator.as_str()),
+        own_user_id.map(matrix_sdk::ruma::UserId::as_str),
+        ended_at_ms,
+        result.has_been_edited,
+        has_event_id,
+        is_redacted,
+    )
+}
+
 pub(super) fn sdk_item_to_timeline_item_with_send_states(
     key: &TimelineKey,
     item: &Arc<SdkTimelineItem>,
@@ -2193,9 +2481,19 @@ pub(super) fn sdk_item_to_timeline_item_with_send_states(
             let formatted = message_projection
                 .as_ref()
                 .and_then(|projection| projection.formatted.clone());
-            let has_renderable_content =
-                timeline_content_is_renderable(body.as_deref(), media.as_ref(), formatted.as_ref());
             let is_redacted = content.is_redacted();
+            let poll = content.as_poll().map(|poll_state| {
+                poll_from_sdk(
+                    poll_state,
+                    event_item.sender(),
+                    own_user_id,
+                    event_item.event_id().is_some(),
+                    is_redacted,
+                )
+            });
+            let has_renderable_content =
+                timeline_content_is_renderable(body.as_deref(), media.as_ref(), formatted.as_ref())
+                    || poll.is_some();
             let can_hold_reactions = content.as_msglike().is_some();
             let can_react = timeline_item_can_react(
                 event_item.event_id().is_some(),
@@ -2248,7 +2546,10 @@ pub(super) fn sdk_item_to_timeline_item_with_send_states(
             let is_edited = content
                 .as_message()
                 .map(|message| message.is_edited())
-                .unwrap_or(false);
+                .unwrap_or(false)
+                || content
+                    .as_poll()
+                    .is_some_and(|poll_state| poll_state.is_edit());
             // #1846: a row stores only the SDK's own report. What the user sees
             // is derived from it and the actor's send table at projection time
             // (`SendStateAuthority`), never stored here.
@@ -2319,7 +2620,9 @@ pub(super) fn sdk_item_to_timeline_item_with_send_states(
                 thread_root,
                 thread_summary,
                 media,
+                poll,
                 link_previews: None,
+                remote_gifs: Vec::new(),
                 link_ranges,
                 mentioned_user_ids,
                 mentions_room,
@@ -2362,7 +2665,9 @@ pub(super) fn sdk_item_to_timeline_item_with_send_states(
                 thread_root: None,
                 thread_summary: None,
                 media: None,
+                poll: None,
                 link_previews: None,
+                remote_gifs: Vec::new(),
                 link_ranges: Vec::new(),
                 mentioned_user_ids: Vec::new(),
                 mentions_room: false,
@@ -2582,7 +2887,7 @@ pub(super) fn reply_quote_from_timeline_item_with_media(
                 .or_else(|| item.media.as_ref().map(|media| media.filename.as_str())),
         };
         (
-            source.and_then(|source| collapsed_preview(source, REPLY_QUOTE_PREVIEW_MAX_CHARS)),
+            reply_quote_body_preview(source, item.formatted.as_ref(), &item.spoiler_spans),
             item.formatted
                 .as_ref()
                 .map(reply_quote_formatted_body_from_timeline),
@@ -2737,6 +3042,7 @@ fn reply_quote_media_from_timeline_media(media: &TimelineMedia) -> ReplyQuoteMed
         TimelineMediaKind::Video => ReplyQuoteMediaKind::Video,
         TimelineMediaKind::File => ReplyQuoteMediaKind::File,
         TimelineMediaKind::Audio => ReplyQuoteMediaKind::Audio,
+        TimelineMediaKind::Sticker => ReplyQuoteMediaKind::Sticker,
     };
     ReplyQuoteMedia {
         kind,
@@ -2801,8 +3107,24 @@ fn reply_quote_preview_from_message_projection(
                 .as_ref()
                 .map(|media| media.filename.as_str())
         }),
-    }?;
-    collapsed_preview(source, REPLY_QUOTE_PREVIEW_MAX_CHARS)
+    };
+    reply_quote_body_preview(
+        source,
+        projection.formatted.as_ref(),
+        &projection.spoiler_spans,
+    )
+}
+
+fn reply_quote_body_preview(
+    source: Option<&str>,
+    formatted: Option<&koushi_protocol::event::TimelineFormattedBody>,
+    spoiler_spans: &[TimelineSpoilerSpan],
+) -> Option<String> {
+    let masked = formatted
+        .map(|body| body.plain_text.as_str())
+        .or(source)
+        .and_then(|text| mask_spoiler_spans(text, spoiler_spans));
+    collapsed_preview(masked.as_deref().or(source)?, REPLY_QUOTE_PREVIEW_MAX_CHARS)
 }
 
 /// #2041: which class of state change a notice row reports, when the
@@ -2871,17 +3193,16 @@ fn message_projection_from_timeline_content(content: &TimelineItemContent) -> Me
         }
         TimelineItemContent::MsgLike(_) => {
             if let Some(sticker) = content.as_sticker() {
-                sticker_projection_from_body(&sticker.content().body)
+                sticker_projection_from_content(sticker.content())
             } else if content.is_unable_to_decrypt() {
                 localized_notice_projection(
                     TimelineNoticeI18nKey::UnableToDecrypt,
                     "Unable to decrypt message",
                 )
-            } else if content.is_poll() {
-                localized_notice_projection(
-                    TimelineNoticeI18nKey::Poll,
-                    "Poll (viewing and voting are not available yet)",
-                )
+            } else if let Some(poll_state) = content.as_poll() {
+                let mut projection = non_user_content_projection(&poll_state.results().question);
+                projection.message_kind = TimelineMessageKind::Text;
+                projection
             } else if content.as_live_location_state().is_some() {
                 localized_notice_projection(
                     TimelineNoticeI18nKey::LiveLocation,
@@ -3022,6 +3343,55 @@ pub(super) fn sticker_projection_from_body(body: &str) -> MessageProjection {
         message_kind: TimelineMessageKind::Text,
         spoiler_spans: Vec::new(),
         media: None,
+        formatted: None,
+    }
+}
+
+pub(super) fn sticker_projection_from_content(
+    content: &matrix_sdk::ruma::events::sticker::StickerEventContent,
+) -> MessageProjection {
+    use matrix_sdk::ruma::events::sticker::StickerMediaSource;
+
+    let body = content.body.trim();
+    let source = match &content.source {
+        StickerMediaSource::Plain(uri) => Some(TimelineMediaSource {
+            mxc_uri: uri.to_string(),
+            encrypted: false,
+            encryption_version: None,
+        }),
+        StickerMediaSource::Encrypted(file) => Some(TimelineMediaSource {
+            mxc_uri: file.url.to_string(),
+            encrypted: true,
+            encryption_version: Some(file.info.version().to_owned()),
+        }),
+        _ => None,
+    };
+    let info = &content.info;
+    let media = source.map(|source| TimelineMedia {
+        kind: TimelineMediaKind::Sticker,
+        filename: if body.is_empty() {
+            "sticker".to_owned()
+        } else {
+            body.to_owned()
+        },
+        source,
+        mimetype: info.mimetype.clone(),
+        size: uint_to_u64(info.size.as_ref()),
+        width: uint_to_u64(info.width.as_ref()),
+        height: uint_to_u64(info.height.as_ref()),
+        thumbnail: timeline_media_thumbnail_from_sdk(
+            info.thumbnail_source.as_ref(),
+            info.thumbnail_info.as_deref(),
+        ),
+        document_version: None,
+    });
+    MessageProjection {
+        body: (!body.is_empty()).then(|| body.to_owned()),
+        notice_i18n: None,
+        body_is_user_content: true,
+        message_kind: TimelineMessageKind::Text,
+        spoiler_spans: Vec::new(),
+        media,
         formatted: None,
     }
 }
@@ -3453,6 +3823,77 @@ fn collect_plain_text_from_nodes(
     }
 }
 
+/// What a one-line preview shows in place of a spoiler span (#2515).
+///
+/// Previews are plain strings rendered on several surfaces (Pinned, Threads,
+/// search, Activity, room list), so the mask is a language-neutral fixed-width
+/// block, the text form of the room's black box: it needs no catalog entry and
+/// does not reveal the hidden text's length.
+pub(crate) const SPOILER_PREVIEW_MASK: &str = "\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}";
+
+/// One-line preview of a message body, with every spoiler span masked.
+///
+/// `body` is the sender's plain body and `formatted_body` is its optional HTML
+/// rendering. Both go through the timeline's own message projection so a plain
+/// `||spoiler||` message is masked exactly like an HTML one; `None` means the
+/// message has no spoiler and the caller should keep its normal preview path.
+pub(crate) fn spoiler_masked_preview(body: &str, formatted_body: Option<&str>) -> Option<String> {
+    let formatted = formatted_body.map(FormattedBody::html);
+    let projection = message_projection_from_body_and_formatted(
+        Some(body),
+        formatted.as_ref(),
+        TimelineMessageKind::Text,
+        None,
+    );
+    let source = projection
+        .formatted
+        .as_ref()
+        .map(|formatted| formatted.plain_text.as_str())
+        .or(projection.body.as_deref())?;
+    mask_spoiler_spans(source, &projection.spoiler_spans)
+}
+
+/// One-line preview of a raw event `content` object, with spoiler spans masked.
+///
+/// Used by JSON-only projections that never build a full timeline item (pinned
+/// rows and hydrated thread roots). `None` when the content carries no body.
+pub(crate) fn raw_content_spoiler_preview(content: &serde_json::Value) -> Option<String> {
+    let body = content.get("body").and_then(serde_json::Value::as_str)?;
+    let formatted_body = (content.get("format").and_then(serde_json::Value::as_str)
+        == Some("org.matrix.custom.html"))
+    .then(|| {
+        content
+            .get("formatted_body")
+            .and_then(serde_json::Value::as_str)
+    })
+    .flatten();
+    spoiler_masked_preview(body, formatted_body).or_else(|| Some(body.to_owned()))
+}
+
+fn mask_spoiler_spans(text: &str, spans: &[TimelineSpoilerSpan]) -> Option<String> {
+    let mut spans = spans.iter().peekable();
+    spans.peek()?;
+    let mut preview = String::new();
+    let mut offset = 0;
+    let mut hidden = false;
+    for ch in text.chars() {
+        while spans.peek().is_some_and(|span| span.end_utf16 <= offset) {
+            spans.next();
+        }
+        let conceal = spans.peek().is_some_and(|span| span.start_utf16 <= offset);
+        if conceal {
+            if !hidden {
+                preview.push_str(SPOILER_PREVIEW_MASK);
+            }
+        } else {
+            preview.push(ch);
+        }
+        hidden = conceal;
+        offset += ch.len_utf16();
+    }
+    Some(preview)
+}
+
 fn spoiler_spans_from_html(html: &Html) -> Vec<TimelineSpoilerSpan> {
     let mut spans = Vec::new();
     let mut offset_utf16 = 0;
@@ -3558,6 +3999,7 @@ fn timeline_media_from_audio(
         width: None,
         height: None,
         thumbnail: None,
+        document_version: None,
     }
 }
 
@@ -3579,6 +4021,7 @@ fn timeline_media_from_image(
                 info.thumbnail_info.as_deref(),
             )
         }),
+        document_version: None,
     }
 }
 
@@ -3600,6 +4043,7 @@ fn timeline_media_from_file(
                 info.thumbnail_info.as_deref(),
             )
         }),
+        document_version: None,
     }
 }
 
@@ -3621,6 +4065,7 @@ fn timeline_media_from_video(
                 info.thumbnail_info.as_deref(),
             )
         }),
+        document_version: None,
     }
 }
 
@@ -4017,6 +4462,15 @@ pub(super) fn cache_sdk_item_media_source(
     }
 }
 
+fn normalized_mime_top_level_type(mime_type: &str) -> Option<&str> {
+    let essence = mime_type.split(';').next()?.trim();
+    let (top_level, subtype) = essence.split_once('/')?;
+    if top_level.is_empty() || subtype.is_empty() || subtype.contains('/') {
+        return None;
+    }
+    Some(top_level)
+}
+
 pub(super) fn attachment_info_for_upload(request: &UploadMediaRequest) -> AttachmentInfo {
     let size = u64::try_from(request.bytes.len())
         .ok()
@@ -4029,7 +4483,24 @@ pub(super) fn attachment_info_for_upload(request: &UploadMediaRequest) -> Attach
             size,
             ..Default::default()
         }),
-        UploadMediaKind::File => AttachmentInfo::File(BaseFileInfo { size }),
+        UploadMediaKind::File => match normalized_mime_top_level_type(&request.mime_type) {
+            // #2360: `matrix-sdk` selects `m.audio` / `m.video` from the MIME
+            // top-level type (`audio/*` / `video/*`) and drops `size` if
+            // `AttachmentInfo` is `File` instead of the matching variant.
+            Some(kind) if kind.eq_ignore_ascii_case("audio") => {
+                AttachmentInfo::Audio(BaseAudioInfo {
+                    size,
+                    ..Default::default()
+                })
+            }
+            Some(kind) if kind.eq_ignore_ascii_case("video") => {
+                AttachmentInfo::Video(BaseVideoInfo {
+                    size,
+                    ..Default::default()
+                })
+            }
+            _ => AttachmentInfo::File(BaseFileInfo { size }),
+        },
     }
 }
 
@@ -4715,3 +5186,6 @@ mod profile_notice_tests;
 
 #[cfg(test)]
 mod pin_action_tests;
+
+#[cfg(test)]
+mod attachment_info_tests;

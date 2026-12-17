@@ -88,39 +88,72 @@ Claude Code and OpenCode have equivalent discovery entry points under
   and the DMG script fails if either is missing. A future Windows `--signed-input` flow must sign
   `koushi-mcp.exe` and `koushi.exe` as well as `koushi-desktop.exe`; the `--bundle-only` stage
   requires both executables staged by the build stage.
-- The Linux x64 AppImage, deb, and RPM packages are unsigned; users verify
+- The Linux x64 AppImage, deb, RPM, and pacman packages are unsigned; users verify
   the adjacent SHA-256 files. Credentials use the freedesktop Secret Service
   (GNOME Keyring / KWallet) via the `koushi-desktop` service.
 - High or critical npm vulnerabilities stop the release.
 - Never expose GitHub Environment secrets or copy signing material into the
   repository, logs, release notes, or artifacts.
 
-The protected `release-macos` Environment also owns the updater trust material:
+### Shared Tauri updater signing key (macOS and Windows)
 
-- `KOUSHI_UPDATER_PUBLIC_KEY` is an Environment variable embedded into the
-  macOS binary for signature verification;
-- `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` are
-  Environment secrets used only while producing the updater archive.
+macOS and Windows **share the same existing Tauri updater signing keypair**
+(#1335). Do not create a per-OS updater keypair, and do not rotate or replace
+this key without a separately approved migration plan that preserves update
+compatibility for already-installed macOS and Windows clients.
 
-Generate this keypair offline with the Tauri signer. Never commit or print the
-private key or password. A normal local build without the public key keeps the
-macOS update adapter in `unsupported`. Windows no-key builds retain public
-Release notifications without download/install capability.
+- **Single build-time pubkey path:** `apps/desktop/src-tauri/tauri.conf.json`
+  and platform overrides carry no hardcoded `plugins.updater.pubkey`. Both
+  `scripts/desktop-build-dmg.mjs` and `scripts/desktop-build-windows.mjs` inject
+  `KOUSHI_UPDATER_PUBLIC_KEY` through the single shared helper
+  `scripts/desktop-updater-config.mjs`, which matches the compile-time
+  `option_env!("KOUSHI_UPDATER_PUBLIC_KEY")` read by the Rust updater plugin.
+- **Protected GitHub Environments (least privilege):**
+  - `release-macos` (required maintainer review, release-branch restrictions)
+    owns Apple Developer ID / notarization secrets plus the updater variable
+    `KOUSHI_UPDATER_PUBLIC_KEY` and secrets `TAURI_SIGNING_PRIVATE_KEY` and
+    `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+  - `release-windows` (required maintainer review, release-branch restrictions,
+    isolating Apple credentials from Windows runners) holds the same updater
+    keypair under the exact same names: `KOUSHI_UPDATER_PUBLIC_KEY` (variable),
+    `TAURI_SIGNING_PRIVATE_KEY` (secret), and
+    `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (secret), loaded from the existing
+    offline backup — never extracted or copied from another GitHub Environment.
+- **Fail-closed preflight and cross-platform guard:** Record the SHA-256 hex
+  fingerprint of the trimmed shared public key once in the repository variable
+  `KOUSHI_UPDATER_PUBLIC_KEY_SHA256` (or commit it in
+  `apps/desktop/src-tauri/updater-pubkey.sha256`). Both `build-macos`
+  (`--macos-signing`) and `build-windows` (`--windows-updater`) fail closed if
+  the public key is missing, hardcoded/duplicated, or differs from the expected
+  fingerprint, or if `TAURI_SIGNING_PRIVATE_KEY` or
+  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` is absent. Before creating a draft
+  Release, `publish-release` also verifies that `build-macos` and
+  `build-windows` produced identical public-key fingerprints.
+- **Backup, ownership, and revocation:** Project maintainers listed in
+  [code-signing-policy.md](../security/code-signing-policy.md#roles) hold the
+  offline encrypted backup of the updater keypair. Never commit, log, or print
+  the private key or password. If compromise is suspected, halt releases
+  immediately under the [incident response
+  policy](../security/code-signing-policy.md#incident-response), never silently
+  replace published artifacts, and execute an approved key-migration plan.
+- **Local no-key builds:** Normal local builds without signing material keep the
+  macOS update adapter in `unsupported` and keep Windows builds in
+  notification-only mode (public Release notifications without download/install
+  capability).
+- **Distinct from Windows Authenticode (#1332):** Tauri updater signing
+  (minisign) verifies update payloads and is separate from Windows Authenticode
+  code signing. `Koushi-windows-x64-unsigned.exe` remains Authenticode-unsigned
+  pending SignPath approval. The Windows release job runs
+  `build:windows -- --updater` and requires both the NSIS `.exe` and matching
+  `.exe.sig` (Tauri 2 uses the installer directly, not a legacy ZIP). Both
+  `latest.json` and `latest-beta.json` contain `darwin-aarch64` and
+  `windows-x86_64`; the moving beta Release carries both platform assets.
 
-Before enabling this workflow, create a protected `release-windows` Environment
-with required maintainer review and release-branch restrictions. Configure
-`KOUSHI_UPDATER_PUBLIC_KEY` as a variable and `TAURI_SIGNING_PRIVATE_KEY` plus
-`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` as secrets from the existing offline
-updater keypair. Do not extract keys from another GitHub Environment. The
-Windows build uses `build:windows -- --updater`, rejects missing trust material,
-and requires the NSIS `.exe` and matching `.exe.sig`. Tauri 2 uses the installer
-directly, not a legacy ZIP. Updater signing is distinct from Authenticode:
-`Koushi-windows-x64-unsigned.exe` remains code-unsigned pending SignPath approval.
-Both `latest.json` and `latest-beta.json` contain `darwin-aarch64` and
-`windows-x86_64`; the moving beta Release carries both platform assets.
-
-Distribution packagers who repackage the Linux artifacts (for example an AUR
-package built from the `.deb`) install the empty marker file
+The pacman package (`Koushi-linux-x64-pacman.tar.gz` with its generated
+`Koushi-linux-x64.PKGBUILD` and `.SRCINFO`) ships this marker itself, from
+`apps/desktop/src-tauri/packaging/package-managed`. Distribution packagers who
+repackage the other Linux artifacts (for example an AUR package built from the
+`.deb`) install the empty marker file
 `/usr/share/koushi-desktop/package-managed`. With the marker present the update
 adapter reports `unsupported` with reason `package_managed`, selects no install
 backend, makes no update request, and never spawns `pkexec`, `sudo`, `dpkg`, or
@@ -188,7 +221,9 @@ The workflow:
 5. verifies both apps' signatures, notarization tickets, stapling, and
    Gatekeeper trust;
 6. builds the unsigned Windows x64 NSIS trial installer;
-7. builds the unsigned Linux x64 AppImage, deb, and RPM packages;
+7. builds the unsigned Linux x64 AppImage, deb, RPM, and pacman packages; the
+   pacman archive ships with the `PKGBUILD` and `.SRCINFO` generated for it,
+   which download the archive from the release tag and pin its sha512;
 8. creates SHA-256 files for every installer and updater archive;
 9. creates `latest.json` from the verified archive signature;
 10. creates `latest-beta.json` and updates the moving `latest-beta` Release
@@ -236,6 +271,9 @@ file:
 - `Koushi-linux-x64.AppImage`
 - `Koushi-linux-x64.deb`
 - `Koushi-linux-x64.rpm`
+- `Koushi-linux-x64-pacman.tar.gz`
+- `Koushi-linux-x64.PKGBUILD`
+- `Koushi-linux-x64.SRCINFO`
 
 Stable download links:
 

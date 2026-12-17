@@ -28,6 +28,54 @@ pub(super) async fn login_gated_actor() -> (AccountActorHandle, mpsc::Receiver<V
     login_gated_actor_at(spawn_quarantine_password_server()).await
 }
 
+/// A session logged in through legacy Matrix SSO (no password in the session).
+pub(super) async fn sso_login_gated_actor() -> (AccountActorHandle, mpsc::Receiver<Vec<AppAction>>)
+{
+    let homeserver = spawn_quarantine_password_server();
+    let cred_dir = tempdir().expect("tempdir").keep();
+    let data_dir = tempdir().expect("tempdir").keep();
+    let (handle, mut action_rx, _event_rx) = spawn_actor_with_dirs(&cred_dir, &data_dir);
+    handle
+        .send(AccountMessage::DisableSecureBackupObserver)
+        .await;
+    let updates = futures_util::stream::pending();
+    handle
+        .send(AccountMessage::ConfigureTrustObservation {
+            observation: koushi_sdk::CurrentDeviceTrustObservation {
+                current: koushi_state::CurrentDeviceTrustState::Unknown,
+                updates: Box::pin(updates),
+            },
+        })
+        .await;
+    handle
+        .send(AccountMessage::Command(AccountCommand::StartOidcLogin {
+            request_id: test_request_id(),
+            homeserver,
+            method: koushi_state::DelegatedAuthMethod::Sso,
+            device_display_name: None,
+        }))
+        .await;
+    handle
+        .send(AccountMessage::Command(AccountCommand::CompleteOidcLogin {
+            request_id: RequestId {
+                connection_id: koushi_protocol::ids::RuntimeConnectionId(1),
+                sequence: 2,
+            },
+            callback_url:
+                "com.github.shinaoka.koushi-matrix:/auth/callback?loginToken=fixture-sso-token"
+                    .to_owned(),
+            platform: koushi_state::DisplayPlatform::Linux,
+        }))
+        .await;
+    while !matches!(
+        recv_account_action_with_sliding_sync_effects(&handle, &mut action_rx)
+            .await
+            .as_slice(),
+        [AppAction::LoginSucceeded { .. }]
+    ) {}
+    (handle, action_rx)
+}
+
 pub(super) async fn login_gated_actor_at(
     homeserver: String,
 ) -> (AccountActorHandle, mpsc::Receiver<Vec<AppAction>>) {
@@ -274,6 +322,26 @@ pub(super) async fn recv_probe_with_sliding_sync_effects(
     }
 }
 
+/// #2304: every `/delete_devices` request body seen by the fixture servers of
+/// this test process. Tests use unique Device IDs and inspect only their own.
+pub(super) static DELETE_DEVICES_BODIES: std::sync::Mutex<Vec<serde_json::Value>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The recorded `/delete_devices` bodies that name `device_id`.
+pub(super) fn delete_devices_bodies_naming(device_id: &str) -> Vec<serde_json::Value> {
+    DELETE_DEVICES_BODIES
+        .lock()
+        .expect("delete_devices log")
+        .iter()
+        .filter(|body| {
+            body["devices"]
+                .as_array()
+                .is_some_and(|devices| devices.iter().any(|id| id == device_id))
+        })
+        .cloned()
+        .collect()
+}
+
 pub(super) fn spawn_quarantine_password_server() -> String {
     spawn_named_quarantine_password_server("@fixture-user:example.invalid", "FIXTUREDEVICE")
 }
@@ -383,18 +451,43 @@ pub(super) fn spawn_named_quarantine_password_server_with_controls(
             {
                 continue;
             }
-            if text.starts_with("POST /_matrix/client/") && text.contains("/account/deactivate") {
+            if text.starts_with("POST /_matrix/client/")
+                && (text.contains("/account/deactivate") || text.contains("/delete_devices"))
+            {
                 // UIA fixture: unauthenticated → challenge; password
                 // "synthetic-password" → success; any other password → challenge.
                 let request_body = text
                     .split_once("\r\n\r\n")
                     .and_then(|(_, body)| serde_json::from_str::<serde_json::Value>(body).ok())
                     .unwrap_or_default();
-                let accepted = request_body["auth"]["type"] == "m.login.password"
-                    && request_body["auth"]["password"] == "synthetic-password"
-                    && request_body["auth"]["session"] == "fixture-uia-session";
+                if text.contains("/delete_devices") {
+                    DELETE_DEVICES_BODIES
+                        .lock()
+                        .expect("delete_devices log")
+                        .push(request_body.clone());
+                }
+                // A target named SSOONLY models a server whose challenge
+                // offers no password-only flow. A target named DIRECT models a
+                // server that accepts `/delete_devices` without UIA (e.g. an
+                // SSO/token-only session).
+                let sso_only = text.contains("/delete_devices") && text.contains("SSOONLY");
+                let direct_no_uia = text.contains("/delete_devices") && text.contains("DIRECT");
+                let accepted = direct_no_uia
+                    || (!sso_only
+                        && request_body["auth"]["type"] == "m.login.password"
+                        && request_body["auth"]["password"] == "synthetic-password"
+                        && request_body["auth"]["session"] == "fixture-uia-session");
                 let (status, body) = if accepted {
-                    ("200 OK", r#"{"id_server_unbind_result":"no-support"}"#)
+                    if text.contains("/delete_devices") {
+                        ("200 OK", "{}")
+                    } else {
+                        ("200 OK", r#"{"id_server_unbind_result":"no-support"}"#)
+                    }
+                } else if sso_only {
+                    (
+                        "401 Unauthorized",
+                        r#"{"session":"fixture-uia-session","flows":[{"stages":["m.login.sso"]}],"params":{}}"#,
+                    )
                 } else {
                     (
                         "401 Unauthorized",
@@ -646,6 +739,42 @@ pub(super) fn spawn_actor_with_dirs_and_registry(
         event_tx,
         LinkPreviewContext::default(),
         composer_draft_leases,
+    );
+    (handle, action_rx, event_rx)
+}
+
+/// Like [`spawn_actor_with_dirs`], with a caller-owned native artifact port.
+pub(crate) fn spawn_actor_with_native_artifacts(
+    cred_dir: &std::path::Path,
+    data_dir: &std::path::Path,
+    native_artifacts: Arc<dyn crate::native_artifact::NativeArtifactPort>,
+) -> (
+    AccountActorHandle,
+    mpsc::Receiver<Vec<AppAction>>,
+    broadcast::Receiver<CoreEvent>,
+) {
+    let store = StoreActor::with_backend(
+        CredentialStoreBackend::FileDir(koushi_store::FileCredentialStore::new(cred_dir)),
+        data_dir,
+    );
+    let (action_tx, action_rx) = mpsc::channel(16);
+    let (event_tx, event_rx) = broadcast::channel(16);
+    let (_snapshot_tx, snapshot_rx) =
+        tokio::sync::watch::channel(koushi_protocol::state_update::VersionedAppStateSnapshot {
+            generation: 0,
+            state: koushi_state::AppState::default(),
+        });
+    let handle = AccountActor::spawn_with_diagnostics_and_native_artifacts(
+        store,
+        action_tx,
+        event_tx,
+        LinkPreviewContext::default(),
+        Arc::new(ComposerDraftLeaseRegistry::new()),
+        true,
+        crate::SlidingSyncDiagnostics::default(),
+        native_artifacts,
+        crate::account_work::AccountWorkScheduler::default(),
+        snapshot_rx,
     );
     (handle, action_rx, event_rx)
 }

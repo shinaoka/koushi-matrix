@@ -1,9 +1,10 @@
 # Matrix Desktop Architecture Overview
 
 Status: normative. This is the long-term blueprint for the whole application.
-Dated specs and plans under `docs/superpowers/` are implementation guides
-toward this document and must not contradict it. Amend this document first
-when a design change is needed, then update or supersede the affected specs.
+Dated specs and plans are implementation guides toward this document and must
+not contradict it; once their work lands they are deleted and git history keeps
+them. Amend this document first when a design change is needed, then update or
+supersede the affected specs.
 
 Last amended: 2026-11-01.
 
@@ -672,8 +673,8 @@ Each account remains an in-process actor system in `koushi-core`:
   their full feature implementation remains deferred. Tombstones retain a
   replacement-room link rather than being silently discarded.
   Room live timelines use
-  `TimelineFocus::Live { hide_threaded_events: true }` so threaded replies
-  are hidden from the main room timeline. Expanded threads use
+  `TimelineFocus::Live { hide_threaded_events: false }` so each reply remains
+  visible at its own canonical room position. Expanded threads use
   `TimelineKind::Thread`. On the sliding-sync backend, timeline admission
   submits its room ID to the manager-owned session residency coordinator, which
   reconciles the one live `RoomListService` through the standard Element
@@ -743,13 +744,10 @@ Each account remains an in-process actor system in `koushi-core`:
   changes neither the sender image identity nor the visible-demand boundary, and
   it only reuses a thumbnail: which sender image a row carries is decided in Core
   by the [timeline sender avatar rule](../agents/state-ownership.md#activity).
-  All-surface unification is deferred by the user's narrowed scope; see the
-  [avatar demand contract](../superpowers/specs/2026-09-09-issue839-avatar-demand-completion.md).
+  All-surface unification is deferred by the user's narrowed scope.
   The old room-wide full-reader map is removed from the
   production path rather than retained as a fallback or embedded TimelineItem
   cache.
-  See the [receipt vertical](../superpowers/specs/2026-09-06-receipt-reader-vertical.md)
-  and its linked lifecycle/surface contracts for ownership, reset and focus rules.
 - Room-scoped mention demand enters `RoomActor` through
   `RoomCommand::QueryMentionCandidates`. The actor publishes reducer actions,
   `AppState.mention_candidates` flows through the versioned state-delta
@@ -784,7 +782,13 @@ Each account remains an in-process actor system in `koushi-core`:
   store does not hold; those `/messages` requests
   are account-wide backpressured: `TimelineActor` pagination and
   `SearchActor` crawler pages share one gate per account, and user-visible
-  timeline pagination has priority over background crawler work.
+  timeline pagination has priority over background crawler work. One narrow
+  exception (#2323): initial history for the committed, empty main-room
+  selection of the shown account has its own foreground slot (at most one
+  across accounts), so it never serializes behind an offscreen repair batch
+  holding the shared slot; while it is queued or running, the next background
+  batch is deferred, and a batch already running finishes and publishes. Same-room
+  ordering stays with the SDK's per-room pagination lock.
 - `StoreActor` — credential store access, store/search keys, per-account
   paths, cleanup, debug/test secret injection policy. All account runtimes use
   the manager's shared credential-store handle. The credential backend
@@ -923,7 +927,7 @@ failure retains the session and keyed persistence for retry. A separately
 confirmed local-only escape is allowed only from that failed state and must say
 that the remote device may remain. Raw Device IDs, UIAA sessions, tokens,
 passwords, and SDK errors stay inside Rust. Remote account/device management is
-not a Koushi surface: after promotion, an AccountActor-owned task resolves one
+delegated to the server wherever the server offers it: after promotion, an AccountActor-owned task resolves one
 optional destination for the exact active session. OAuth uses public SDK server
 metadata plus its devices-list account action; non-OAuth sessions use the active
 homeserver's well-known client metadata. Only HTTP(S) destinations cross into
@@ -931,8 +935,12 @@ AppState, and replacement, authentication lock, trust quarantine, logout, or
 switch invalidates them. The one read-only exception is the own-session check:
 at most once every 24 hours per account (and at the first sign-in), the
 AccountActor reads the account's own session list so Settings can show other
-sessions and a popup can warn about unverified ones; signing them out stays
-with the server destination.
+sessions and a popup can warn about unverified ones. Signing them out stays
+with the server destination; only an eligible Matrix session whose server offers
+no destination signs other sessions out in Koushi, routing from the session's
+auth capability (the shared password UIA operation when password-capable, or a
+direct `/delete_devices` call with no password prompt for SSO/token-only
+sessions), never the current session (#2304 / #2307).
 Login discovery never owns this active-session capability. Ambiguous legacy
 `M_UNKNOWN_TOKEN` and generic `M_NOT_FOUND` errors are not
 proof of target-device absence and therefore remain retryable. Starting a new
@@ -1119,19 +1127,18 @@ The current Room `TimelineActor` applies those records through its existing
 `DisplayProjectionState`. The manager's bounded latest-wins projection ingress
 carries generation-fenced Updated or Cleared wakes; an accepted clear rebuilds
 and emits the exact display removal instead of relying on a WebView cache scan.
-Rust chooses root-event versus latest-reply placement, suppresses standalone
-thread replies, assigns stable content/activity display identity, and emits
-validated display-relative InitialItems/diffs. Rust State
-mirrors explicit observed/ready/failed/cleared actions only; it does not prune
-from bounded-window absence. TypeScript caches and renders the Rust projection
-and retains DOM measurement, virtualization, date-divider presentation, scroll
-anchoring and layout settlement; it never infers projection death or thread
-placement from frontend timeline contents.
+Rust preserves canonical SDK order and emits a row for each visible root and
+reply, including replies whose root is outside the display window or withheld
+by history visibility. Each row carries its own event identity for content and
+activity. The reply's thread relation opens the existing Thread pane. Root
+summary updates refresh the canonical root in place. TypeScript renders the
+validated display-relative InitialItems/diffs and owns DOM measurement,
+virtualization, date-divider presentation and scroll anchoring.
 
 Editable documents and mention metadata use the latest SDK event revision's
 effective message content (`content.m.new_content` for replacements). Original
 event JSON remains the source for source/crypto diagnostics. This applies also
-to canonical thread roots and their relocated display projections; re-editing
+to canonical thread roots and replies; re-editing
 must preserve the last accepted edit.
 
 Opening an `ExistingThread` or `PinnedReply` whose first SDK Thread snapshot is
@@ -1462,9 +1469,12 @@ relay that model, not fight it.
    unsubscribe command. Unsubscribing (or account shutdown) drops the SDK
    timeline handle, which cancels its presentation/background tasks, but it
    does not cancel an already accepted send or discard its manager-owned
-   terminal correlation. Room switching policy
-   (drop immediately vs. keep-warm) is decided by the UI through these
-   commands; the runtime never leaks timeline state in an unbounded map.
+   terminal correlation. After committed selection of another Room, the Rust
+   manager retires the previous Room's history when accepted timeline and
+   read work has settled. The room's Sliding Sync subscription and persisted
+   SDK history retain their account-session lifetime. Reselecting a retired
+   Room builds a fresh generation from the SDK cache. See the
+   [retirement rules](state-machine.md#cold-room-history-release).
 8. **Sends use the account-owned SDK room send queue.** Local echo, offline
    persistence, strict FIFO retry, retry-after-reconnect, and remote-echo
    matching come from the SDK send queue. Core resolves the explicit account
@@ -1616,7 +1626,17 @@ recorded so it can be resolved truthfully into
 `NativeAttentionCapabilities.tray`. Tray creation is best-effort: a desktop
 environment without a status-notifier host is a NORMAL outcome, the adapter
 records the failure as a diagnostic, reports the capability as unavailable, and
-the app must still run as an ordinary windowed application. The tray carries no
+the app must still run as an ordinary windowed application. The Linux tray uses
+the StatusNotifierItem protocol, served by the adapter itself through ksni
+rather than by Tauri's tray, which builds
+even when no host can display it, so on Linux the tray is available only while
+the session's StatusNotifierWatcher reports a registered host
+(`IsStatusNotifierHostRegistered`); the adapter asks at startup and again at
+every close request. A primary click on the tray icon shows the `main` window;
+the menu opens on the secondary click. On Wayland the window comes to the front
+only with the XDG activation token the host sends with the click or menu item;
+Tauri 2.13's tray drops it, which is why Linux serves its own tray and hands
+the token to GDK before showing the window. The tray carries no
 Matrix data — only a static tooltip and two commands, Show and Quit — so it is
 not an attention rendering surface and must not display room labels, counts, or
 message content. Its Show and Quit labels are catalog message ids that ride the
@@ -1630,7 +1650,7 @@ performs. macOS keeps the hide unconditional, per platform convention, because
 the application stays alive in the Dock with no window. On Linux and Windows the
 behavior is gated by the Rust-owned persisted setting
 `SettingsValues.window.close_to_tray` (default `true`) and additionally requires
-that the tray icon was created: hiding the only window with no tray and no dock
+that the tray icon is available: hiding the only window with no tray and no dock
 presence would leave the process unreachable, so when the setting is off or the
 tray is unavailable the close proceeds and destroys the window. React must not
 own this decision; it may only render the setting toggle and dispatch a settings
@@ -2201,9 +2221,9 @@ continuing to apply later diffs as if the stream were complete.
 
 ## Timeline Viewport And Scrollback
 
-Replacement proposal: [Timeline viewport redesign](../superpowers/specs/2026-09-05-timeline-viewport-redesign.md)
-records the single-list-engine target, upstream comparison, removal map and
-large-room acceptance gates following the #837/#844 recurrence. The current
+Replacement proposal: the Timeline viewport redesign (2026-09-05) records the
+single-list-engine target, upstream comparison, removal map and large-room
+acceptance gates following the #837/#844 recurrence. The current
 normative implementation contract below remains in force until the proposal's
 feasibility gate selects an engine and this section is amended before production
 replacement. The proposal does not establish a fixed recurrence or a supported
@@ -2897,8 +2917,7 @@ Invariants:
 
 ## Security Model
 
-Historical-key recovery follows the guarded, Rust-owned contract in
-[the historical recovery design](../superpowers/specs/2026-10-17-history-key-recovery-design.md).
+Historical-key recovery follows a guarded, Rust-owned contract.
 Invitation bundles remain eligible for 30 days after acceptance on this
 client. Explicit recovery never shares sessions that lack the SDK's
 shared_history permission, bypasses current membership or owner-cross-signed
@@ -3287,9 +3306,6 @@ a lagged SDK subscriber, Core bounds the internal relay settlement wait and
 exposes a retryable repair failure instead of leaving the timeline permanently
 `Repairing`.
 
-See
-`docs/superpowers/specs/2026-07-03-room-timeline-cache-repair-design.md`.
-
 ## QA Model
 
 QA is layered; GUI automation is the last and weakest layer, never the
@@ -3345,9 +3361,7 @@ not a source of truth.
 ## Phase 10+ Product Surface Roadmap
 
 The headless core runtime is complete through Phase 9 cleanup. Product UI work
-continues in
-`docs/superpowers/plans/2026-06-13-roadmap-phases-10-18.md`
-and keeps the same QA hierarchy.
+keeps the same QA hierarchy.
 
 - **Phase 10:** harden the headless browser harness and IPC mock so the real
   app shell can be mounted under fake `CoreEvent` and snapshot streams.

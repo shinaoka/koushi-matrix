@@ -21,6 +21,7 @@
  */
 
 import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 
@@ -35,6 +36,7 @@ import type {
 import { roomTimelineKey } from "../domain/coreEvents";
 import type { DesktopNotificationActivation } from "../domain/desktopNotification";
 import { applyDeltaToState, useAppStore } from "../domain/appStore";
+import { probeAvifDecodeSupport } from "../backend/imageDecodeSupport";
 import {
   SNAPSHOT_SCHEMA_VERSION,
   type ActivityTab,
@@ -129,6 +131,9 @@ interface AppHarnessControl {
   /** Test-only: report `consumedDraft: true` for the next prepared send (#1204). */
   setPreparedSendConsumesDraft(value: boolean): void;
   setSnapshot(snapshot: DesktopSnapshot): void;
+  /** Mount or unmount the synthetic shell for resource lifecycle cycles. */
+  mountApp(): void;
+  unmountApp(): void;
   pushCoreEvent(event: CoreEventPayload): Promise<void>;
   pushDesktopMenu(action: string): Promise<void>;
   pushNotificationActivation(activation: DesktopNotificationActivation): Promise<void>;
@@ -301,6 +306,7 @@ function readySnapshot(
           room_preferences: { rooms: {} },
           locale_profile: defaultLocaleDisplayProfile(),
           typography_profile: defaultTypographyDisplayProfile(),
+          quick_reactions_profile: defaultQuickReactionsProfile(),
           profile: { own: { display_name: "Harness User", avatar: null }, users: {}, room_users: {}, local_aliases: {}, local_alias_update: { kind: "idle" }, ignored_user_ids: [], ignored_user_update: { kind: "idle" }, update: { kind: "idle" } },
           space_children: {
             selected_space_id: null,
@@ -331,10 +337,33 @@ function readySnapshot(
             pending_email: null,
             operation: { kind: "idle" }
           },
+          saved_messages: {
+            load: { kind: "idle" },
+            items: [],
+            operation: { kind: "idle" },
+            pending_mutations: []
+          },
+          image_packs: {
+            load: { kind: "idle" },
+            room_packs: {},
+            thumbnails: {},
+            operation: { kind: "idle" },
+            pending_mutations: [],
+            resolved: {
+              default: { emoticon_sections: [], sticker_sections: [], mxc_lookup: {} },
+              by_room: {}
+            }
+          },
+          gif_picker: {
+            api_key_configured: false,
+            key_mutation: { kind: "idle" },
+            search: { kind: "idle" },
+            media_cache: {}
+          },
           notification_delivery: { sinks: [], presets: defaultNotificationDeliveryPresets() },
           contact_security: { user_id: null, load: { kind: "idle" }, summary: null, verification_busy: false },
           sender_device_advisories: { rooms: {} },
-          account_management_capabilities: { change_password: { kind: "unknown" }, deactivate_account: { kind: "unknown" } },
+          account_management_capabilities: { change_password: { kind: "unknown" }, deactivate_account: { kind: "unknown" }, sign_out_other_sessions: { kind: "unknown" } },
           soft_logout_reauth: { kind: "idle" }, qr_login: { kind: "idle" },
           directory: {
         query: { kind: "closed" },
@@ -386,6 +415,8 @@ function defaultSettingsState(): DesktopSnapshot["state"]["domain"]["settings"] 
       typography: { font: "system", emoji: "system" },
       keyboard: { composer_send_shortcut: "enter" },
       composer: { math_mode: true, recent_emojis: [] },
+      quick_reactions: { reactions: null },
+      gif_picker: { enabled: false, provider: "giphy", rating: "pg" },
       notifications: {
         desktop_notifications: true,
         sound: true,
@@ -405,6 +436,7 @@ function defaultSettingsState(): DesktopSnapshot["state"]["domain"]["settings"] 
         encrypted_url_previews_enabled: false
       },
       window: { close_to_tray: true },
+      webview: { clear_memory_cache_hourly: true },
           updates: { auto_check: true, include_prereleases: false },
           mcp: { enabled: true, allowed_senders: { added: [], removed: [] } },
           agent_accounts: { accounts: {} },
@@ -415,12 +447,6 @@ function defaultSettingsState(): DesktopSnapshot["state"]["domain"]["settings"] 
           target_long_edge: 2048,
           quality_percent: 82
         }
-      },
-      timeline: {
-        // Deliberately NOT the product default (latestReply since #366):
-        // the thread-placement specs exercise the rootEvent -> latestReply
-        // opt-in transition from this seeded user choice.
-        thread_root_order: { kind: "rootEvent" }
       },
       search_crawler: {
         speed: "standard",
@@ -564,10 +590,13 @@ function applySettingsPatch(
     typography: patch.typography ?? values.typography,
     keyboard: patch.keyboard ?? values.keyboard,
     composer: patch.composer ?? values.composer,
+    quick_reactions: patch.quick_reactions ?? values.quick_reactions,
+    gif_picker: patch.gif_picker ?? values.gif_picker,
     notifications: patch.notifications ?? values.notifications,
     delivery: patch.delivery ?? values.delivery,
     display: patch.display ?? values.display,
     window: patch.window ?? values.window,
+    webview: patch.webview ?? values.webview,
     updates: patch.updates ?? values.updates,
     // `mcp` in a patch carries only the switch; the allow-list has its own field (#2110).
     mcp: {
@@ -577,7 +606,6 @@ function applySettingsPatch(
     },
     agent_accounts: applyAgentAccountPatch(values.agent_accounts, patch.agent_account),
     media: patch.media ?? values.media,
-    timeline: patch.timeline ?? values.timeline,
     search_crawler: patch.search_crawler ?? values.search_crawler,
     thread_list_order: patch.thread_list_order ?? values.thread_list_order,
     room_list_sort: patch.room_list_sort ?? values.room_list_sort,
@@ -630,6 +658,46 @@ function defaultNotificationDeliveryPresets(): DesktopSnapshot["state"]["domain"
 
 function defaultTypographyDisplayProfile(): DesktopSnapshot["state"]["domain"]["typography_profile"] {
   return resolveTypographyDisplayProfile({ font: "system", emoji: "system" });
+}
+
+const DEFAULT_QUICK_REACTIONS = [
+  "\u{1F44D}\uFE0F",
+  "\u2705\uFE0F",
+  "\u{1F602}",
+  "\u2764\uFE0F",
+  "\u{1F389}",
+  "\u{1F440}"
+];
+
+function defaultQuickReactionsProfile(): DesktopSnapshot["state"]["domain"]["quick_reactions_profile"] {
+  return {
+    reactions: [...DEFAULT_QUICK_REACTIONS],
+    is_customized: false
+  };
+}
+
+function resolveQuickReactionsProfile(
+  values: DesktopSnapshot["state"]["domain"]["settings"]["values"]
+): DesktopSnapshot["state"]["domain"]["quick_reactions_profile"] {
+  if (values.quick_reactions.reactions !== null) {
+    return {
+      reactions: [...values.quick_reactions.reactions],
+      is_customized: true
+    };
+  }
+  const reactions: string[] = [];
+  for (const emoji of values.composer.recent_emojis) {
+    if (reactions.length === DEFAULT_QUICK_REACTIONS.length) break;
+    if (!reactions.includes(emoji)) reactions.push(emoji);
+  }
+  const stripVs = (value: string) => value.replace(/[\uFE0E\uFE0F]/g, "");
+  for (const fallback of DEFAULT_QUICK_REACTIONS) {
+    if (reactions.length === DEFAULT_QUICK_REACTIONS.length) break;
+    if (!reactions.some((existing) => stripVs(existing) === stripVs(fallback))) {
+      reactions.push(fallback);
+    }
+  }
+  return { reactions, is_customized: false };
 }
 
 function resolveTypographyDisplayProfile(
@@ -2096,7 +2164,15 @@ mock.setCommandResponse("update_settings", ({ patch }: { patch: SettingsPatch })
           )
         },
         locale_profile: resolveLocaleDisplayProfile(values.locale),
-        typography_profile: resolveTypographyDisplayProfile(values.typography)
+        typography_profile: resolveTypographyDisplayProfile(values.typography),
+        quick_reactions_profile: resolveQuickReactionsProfile(values),
+        gif_picker: values.gif_picker.enabled
+          ? currentSnapshot.state.domain.gif_picker
+          : {
+              ...currentSnapshot.state.domain.gif_picker,
+              search: { kind: "idle" },
+              media_cache: {}
+            }
       }
     }
   });
@@ -2357,7 +2433,8 @@ mock.setCommandResponse("load_account_management_capabilities", () =>
       domain: {
         ...currentSnapshot.state.domain,
       account_management_capabilities: {
-        change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" }
+        change_password: { kind: "enabled" }, deactivate_account: { kind: "enabled" },
+        sign_out_other_sessions: { kind: "unknown" }
       }
       },
     }
@@ -3047,6 +3124,27 @@ mock.setCommandResponse(
       }
     )
 );
+// #2341: a fixed shape, not Core's Markdown rendering (that is pinned in Rust):
+// the draft's plain text, unformatted, so specs can drive the Preview surface.
+mock.setCommandResponse(
+  "render_composer_preview",
+  ({ document }: { document: Parameters<typeof plainBodyFromDocument>[0] }) => {
+    const body = plainBodyFromDocument(document);
+    return body.trim()
+      ? {
+          kind: "message",
+          body,
+          message_kind: "text",
+          sender_label: null,
+          spoiler_spans: [],
+          formatted: null,
+          link_ranges: [],
+          mentioned_user_ids: [],
+          mentions_room: false
+        }
+      : { kind: "empty" };
+  }
+);
 mock.setCommandResponse("create_room", () => setCurrentSnapshot(afterCreateRoomSnapshot()));
 mock.setCommandResponse("create_space", () => setCurrentSnapshot(afterCreateSpaceSnapshot()));
 mock.setCommandResponse("accept_invite", () => currentSnapshot);
@@ -3645,6 +3743,9 @@ mock.setCommandResponse("close_focused_context", () => {
   return setCurrentSnapshot(next);
 });
 mock.setCommandResponse("send_reaction", () => currentSnapshot);
+mock.setCommandResponse("start_poll", () => currentSnapshot);
+mock.setCommandResponse("cast_poll_vote", () => currentSnapshot);
+mock.setCommandResponse("end_poll", () => currentSnapshot);
 mock.setCommandResponse("redact_reaction", () => currentSnapshot);
 mock.setCommandResponse("edit_message", () => currentSnapshot);
 mock.setCommandResponse("redact_message", () => currentSnapshot);
@@ -3955,6 +4056,167 @@ mock.setCommandResponse("moderate_room_member", () => currentSnapshot);
 mock.setCommandResponse("update_room_member_role", () => currentSnapshot);
 mock.setCommandResponse("pin_event", () => currentSnapshot);
 mock.setCommandResponse("unpin_event", () => currentSnapshot);
+mock.setCommandResponse("list_saved_messages", () => currentSnapshot);
+mock.setCommandResponse("save_message", () => currentSnapshot);
+mock.setCommandResponse("unsave_message", () => currentSnapshot);
+mock.setCommandResponse("list_image_packs", () => currentSnapshot);
+mock.setCommandResponse("load_room_image_packs", () => currentSnapshot);
+mock.setCommandResponse("create_image_pack", () => currentSnapshot);
+mock.setCommandResponse("delete_image_pack", () => currentSnapshot);
+mock.setCommandResponse("add_image_pack_image", () => currentSnapshot);
+mock.setCommandResponse("remove_image_pack_image", () => currentSnapshot);
+mock.setCommandResponse("set_image_pack_shortcode", () => currentSnapshot);
+mock.setCommandResponse("import_image_pack", () => currentSnapshot);
+mock.setCommandResponse("export_image_pack", () => currentSnapshot);
+mock.setCommandResponse("download_image_pack_thumbnail", () => currentSnapshot);
+mock.setCommandResponse("resolve_composer_shortcodes", () => []);
+mock.setCommandResponse("send_sticker", () => currentSnapshot);
+let harnessGifRequestSeq = 1;
+const HARNESS_GIF_CATALOG = [
+  {
+    id: "harness-gif-1",
+    title: "Synthetic Celebration",
+    preview_url: "https://media.giphy.com/media/harness1/200w.gif",
+    media_url: "https://media.giphy.com/media/harness1/giphy.gif",
+    width: 320,
+    height: 240,
+    preview_width: 200,
+    preview_height: 150
+  },
+  {
+    id: "harness-gif-2",
+    title: "Synthetic Wave",
+    preview_url: "https://media.giphy.com/media/harness2/200w.gif",
+    media_url: "https://media.giphy.com/media/harness2/giphy.gif",
+    width: 280,
+    height: 200,
+    preview_width: 200,
+    preview_height: 142
+  }
+];
+const HARNESS_ANIMATED_GIF_DATA_URL =
+  "data:image/gif;base64,R0lGODlhAgACAIAHAP8AAAD/ACH5BAkKAAEALAAAAAACAAIAAgIElI+pBwA7";
+mock.setCommandResponse("set_gif_provider_api_key", ({ apiKey }: { apiKey: string }) => {
+  const valid = apiKey.trim().length > 0;
+  return setCurrentSnapshot({
+    ...currentSnapshot,
+    state: {
+      ...currentSnapshot.state,
+      domain: {
+        ...currentSnapshot.state.domain,
+        gif_picker: {
+          ...currentSnapshot.state.domain.gif_picker,
+          api_key_configured: valid ? true : currentSnapshot.state.domain.gif_picker.api_key_configured,
+          key_mutation: valid ? { kind: "idle" } : { kind: "failed", failure_kind: "invalid_secret" }
+        }
+      }
+    }
+  });
+});
+mock.setCommandResponse("clear_gif_provider_api_key", () =>
+  setCurrentSnapshot({
+    ...currentSnapshot,
+    state: {
+      ...currentSnapshot.state,
+      domain: {
+        ...currentSnapshot.state.domain,
+        gif_picker: {
+          ...currentSnapshot.state.domain.gif_picker,
+          api_key_configured: false,
+          key_mutation: { kind: "idle" },
+          search: { kind: "idle" }
+        }
+      }
+    }
+  })
+);
+mock.setCommandResponse(
+  "query_gif_picker",
+  ({ kind, query }: { kind: "trending" | "search"; query: string }) => {
+    const reqId = harnessGifRequestSeq++;
+    const gp = currentSnapshot.state.domain.gif_picker;
+    const enabled = currentSnapshot.state.domain.settings.values.gif_picker.enabled;
+    let search: DesktopSnapshot["state"]["domain"]["gif_picker"]["search"];
+    if (!enabled) {
+      search = { kind: "failed", request_id: reqId, query_kind: kind, failure_kind: "disabled" };
+    } else if (!gp.api_key_configured) {
+      search = { kind: "failed", request_id: reqId, query_kind: kind, failure_kind: "missing_api_key" };
+    } else if (query.trim().toLowerCase() === "__offline__") {
+      search = { kind: "failed", request_id: reqId, query_kind: kind, failure_kind: "offline_or_unreachable" };
+    } else {
+      const term = query.trim().toLowerCase();
+      const filtered =
+        kind === "search" && term
+          ? HARNESS_GIF_CATALOG.filter((item) => item.title.toLowerCase().includes(term))
+          : HARNESS_GIF_CATALOG;
+      search = {
+        kind: "ready",
+        request_id: reqId,
+        query_kind: kind,
+        results: filtered,
+        has_more: false,
+        next_offset: filtered.length
+      };
+    }
+    return setCurrentSnapshot({
+      ...currentSnapshot,
+      state: {
+        ...currentSnapshot.state,
+        domain: {
+          ...currentSnapshot.state.domain,
+          gif_picker: {
+            ...gp,
+            search
+          }
+        }
+      }
+    });
+  }
+);
+mock.setCommandResponse("fetch_remote_gif_media", ({ url }: { url: string }) => {
+  const gp = currentSnapshot.state.domain.gif_picker;
+  const enabled = currentSnapshot.state.domain.settings.values.gif_picker.enabled;
+  const nextEntry: DesktopSnapshot["state"]["domain"]["gif_picker"]["media_cache"][string] = !enabled
+    ? { kind: "failed", failure_kind: "disabled" }
+    : {
+        kind: "ready",
+        source_ref: HARNESS_ANIMATED_GIF_DATA_URL,
+        width: 320,
+        height: 240,
+        byte_count: 1024
+      };
+  return setCurrentSnapshot({
+    ...currentSnapshot,
+    state: {
+      ...currentSnapshot.state,
+      domain: {
+        ...currentSnapshot.state.domain,
+        gif_picker: {
+          ...gp,
+          media_cache: {
+            ...gp.media_cache,
+            [url]: nextEntry
+          }
+        }
+      }
+    }
+  });
+});
+mock.setCommandResponse("reset_gif_picker_search", () =>
+  setCurrentSnapshot({
+    ...currentSnapshot,
+    state: {
+      ...currentSnapshot.state,
+      domain: {
+        ...currentSnapshot.state.domain,
+        gif_picker: {
+          ...currentSnapshot.state.domain.gif_picker,
+          search: { kind: "idle" }
+        }
+      }
+    }
+  })
+);
 mock.setCommandResponse("stage_upload_bytes", ({ target, items }: {
   target: ComposerTarget;
   items: StageUploadBytesRequestItem[];
@@ -4387,6 +4649,9 @@ const bootSettlement = new Promise<void>((resolve) => {
   resolveBootSettlement = resolve;
 });
 
+let appRoot: ReturnType<typeof createRoot> | null = null;
+let AppComponent: typeof import("../App").App | null = null;
+
 const harnessControl: AppHarnessControl = {
   invocations: () => mock.recordedInvocations(),
   invocationsOf: (command) =>
@@ -4418,6 +4683,15 @@ const harnessControl: AppHarnessControl = {
   setSnapshot: (snapshot) => {
     setCurrentSnapshot(snapshot);
     mock.setCommandResponse("get_snapshot", () => currentSnapshot);
+  },
+  mountApp: () => {
+    const Component = AppComponent;
+    if (!Component || !appRoot) throw new Error("app harness has not booted");
+    flushSync(() => appRoot!.render(<Component />));
+  },
+  unmountApp: () => {
+    if (!appRoot) return;
+    flushSync(() => appRoot!.render(null));
   },
   pushDesktopMenu: (action) => emit("koushi-desktop://menu", action),
   pushNotificationActivation: (activation) =>
@@ -4479,13 +4753,16 @@ const harnessControl: AppHarnessControl = {
 async function boot() {
   try {
     document.body.style.visibility = "hidden";
+    void probeAvifDecodeSupport();
     const { App } = await import("../App");
 
   const root = document.getElementById("root");
   if (!root) {
     throw new Error("appHarness root element missing");
   }
-  createRoot(root).render(<App />);
+  AppComponent = App;
+  appRoot = createRoot(root);
+  flushSync(() => appRoot!.render(<App />));
 
   // After the App mounts and TimelineView subscribes to koushi-desktop://event,
   // push one InitialItems batch carrying a single event-backed row so the
