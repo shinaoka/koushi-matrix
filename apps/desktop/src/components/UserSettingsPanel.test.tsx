@@ -17,6 +17,9 @@ import type {
   SecureBackupGateState
 } from "../domain/types";
 import { setActiveLocaleProfile, t } from "../i18n/messages";
+import {
+  withRejectingClipboard
+} from "../test/clipboardRejection";
 
 describe("UserSettingsPanel", () => {
   // Mirrors the Rust default for the required `SettingsValues.delivery` field. Declared
@@ -662,6 +665,38 @@ describe("UserSettingsPanel", () => {
     expect(onRestartSync).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: t("gate.secureBackupRetry") }));
     expect(onRetryRuntimeAlert).toHaveBeenCalledWith("secureBackup");
+  });
+
+  // #2537: the device ID copy must not turn a denied clipboard into an unhandled
+  // rejection.
+  test("handles clipboard rejection when copying the device ID (#2537)", async () => {
+    const { calls, rejections } = await withRejectingClipboard(() => {
+      render(
+        <UserSettingsPanel
+          initialCategory="sessions"
+          currentSession={{
+            homeserver: "https://matrix.org",
+            user_id: "@demo-user:example.invalid",
+            device_id: "FAKEDEVICE"
+          }}
+          currentSessionStatus={{ status: "idle" }}
+          e2eeTrust={idleE2eeTrust}
+          localEncryption={{ kind: "healthy" }}
+          platform="linux"
+          accountManagement={idleAccountManagement}
+          accountManagementCapabilities={idleAccountManagementCapabilities}
+          profile={profile}
+          settings={settings}
+          {...handlers}
+        />
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: t("sessionStatus.copyDeviceId") }));
+    });
+
+    expect(calls).toEqual(["FAKEDEVICE"]);
+    expect(rejections).toEqual([]);
+    expect(screen.getByRole("button", { name: t("sessionStatus.copyDeviceId") })).toBeTruthy();
   });
 
   test("dispatches the manage-account open action from the account section", () => {

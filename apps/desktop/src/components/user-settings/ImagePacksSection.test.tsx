@@ -4,6 +4,10 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 import type { ImagePacksState } from "../../domain/types";
 import { ImagePacksSection } from "./ImagePacksSection";
+import { t } from "../../i18n/messages";
+import {
+  withRejectingClipboard
+} from "../../test/clipboardRejection";
 
 afterEach(cleanup);
 
@@ -243,5 +247,34 @@ describe("ImagePacksSection (#52)", () => {
     fireEvent.change(fileInput, { target: { files: [hugeFile] } });
     expect(screen.getByRole("alert").textContent).toBe("Unsupported or invalid image data.");
     expect(onAddImage).not.toHaveBeenCalled();
+  });
+
+  // #2537: a denied clipboard must not become an unhandled rejection.
+  test("handles clipboard rejection when copying the exported pack (#2537)", async () => {
+    const json = '{"pack":{"display_name":"My Pack"},"images":{}}';
+    const { calls, rejections } = await withRejectingClipboard(() => {
+      render(
+        <ImagePacksSection
+          imagePacks={populatedState()}
+          rooms={[]}
+          exportedPack={{ scope: { kind: "account" }, json }}
+          onRefresh={vi.fn()}
+          onLoadRoomPacks={vi.fn()}
+          onCreatePack={vi.fn()}
+          onDeletePack={vi.fn()}
+          onAddImage={vi.fn()}
+          onRemoveImage={vi.fn()}
+          onSetShortcode={vi.fn()}
+          onImportPack={vi.fn()}
+          onExportPack={vi.fn()}
+        />
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: t("imagePacks.copyExported") }));
+    });
+
+    expect(calls).toEqual([json]);
+    expect(rejections).toEqual([]);
+    expect(screen.getByRole("button", { name: t("imagePacks.copyExported") })).toBeTruthy();
   });
 });
