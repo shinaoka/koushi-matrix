@@ -958,6 +958,14 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
     await openViewerWithPendingHold(4);
     await viewer.getByRole("button", { name: "Close media viewer" }).click();
     await expect(viewer).toBeHidden();
+    // Closing the viewer returns focus to its opener in the reply row, which
+    // can scroll that row back into view; put it below the viewport again so
+    // the hold below really completes with the row out of view.
+    await scrollRowBelowViewport(page, REPLY_SECOND_ID);
+    expect(
+      await rowViewport(page, REPLY_SECOND_ID),
+      "the reply is out of view when the hold completes after the close"
+    ).toMatchObject({ inViewport: false });
     await page.evaluate(
       (lease) => window.__harness.resolveDeferredCommand("hold_downloaded_media", 0, lease),
       LATE_AFTER_CLOSE_LEASE_ID
