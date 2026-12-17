@@ -1,7 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import {
-  HARNESS_ROOM_KEY,
   gotoReadyShell,
   seedTimelineItems
 } from "./support/basicOperations";
@@ -50,8 +49,12 @@ const OFFSCREEN_REPLY_IDS = [
 ] as const;
 /** Row indices (oldest first) of the distinct offscreen quotes. */
 const OFFSCREEN_REPLY_INDEX = [40, 42, 44] as const;
-/** The second reply sits a few filler rows above the first, which is the newest row. */
-const REPLY_SECOND_INDEX = TOTAL_ROWS - 6;
+/**
+ * The second reply sits directly above the first, which is the newest row. At
+ * the measured 1280x800 window the second reply starts partially visible (its
+ * top is clipped) and stays visible after the first one leaves the viewport.
+ */
+const REPLY_SECOND_INDEX = TOTAL_ROWS - 2;
 const REPLY_FIRST_INDEX = TOTAL_ROWS - 1;
 
 const THUMBNAIL_URL = "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=";
@@ -286,7 +289,7 @@ async function rememberRowInstances(page: Page, eventIds: readonly string[]): Pr
   );
 }
 
-async function survivingRowInstances(page: Page): Promise<number> {
+async function survivingRowInstances(page: Page): Promise<string[]> {
   const session = await page.context().newCDPSession(page);
   try {
     // Twice: the first pass can only finalize what the second then collects.
@@ -295,11 +298,15 @@ async function survivingRowInstances(page: Page): Promise<number> {
   } finally {
     await session.detach();
   }
+  // Element names only (tag and class), never text: the evidence stays synthetic.
   return page.evaluate(
     (key) =>
-      ((window as unknown as Record<string, WeakRef<Element>[]>)[key] ?? []).filter(
-        (ref) => ref.deref() !== undefined
-      ).length,
+      ((window as unknown as Record<string, WeakRef<Element>[]>)[key] ?? []).flatMap((ref) => {
+        const element = ref.deref();
+        if (!element) return [];
+        const className = typeof element.className === "string" ? element.className : "";
+        return [`${element.tagName.toLowerCase()}${className ? `.${className.split(/\s+/).join(".")}` : ""}`];
+      }),
     LIFETIME_REFS
   );
 }
@@ -500,9 +507,12 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
     expect
       .soft(inHistory.animationFrames, "transition 3: scheduled frames")
       .toBeLessThanOrEqual(baseline.animationFrames);
-    expect
-      .soft(await survivingRowInstances(page), "transition 3: element refs of the removed rows")
-      .toBe(0);
+    const survivors = await survivingRowInstances(page);
+    console.log(
+      `lifetime_2545 transition=3 surviving_row_elements=${survivors.length}` +
+        ` sample=${JSON.stringify(survivors.slice(0, 8))}`
+    );
+    expect.soft(survivors, "transition 3: element refs of the removed rows").toEqual([]);
 
     // ---------------------------------------------------------------------
     // Transition 4: close the viewer. Its access is released, including the
@@ -529,6 +539,12 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
     await expect
       .poll(async () => (await invocationArgs(page, "release_downloaded_media")).map((a) => a.leaseId))
       .toContain(SAVE_LEASE_ID);
+
+    // Diagnostic only: whether the row instances outlive the viewer, too.
+    const survivorsAfterClose = await survivingRowInstances(page);
+    console.log(
+      `lifetime_2545 transition=4 surviving_row_elements=${survivorsAfterClose.length}`
+    );
 
     // An earlier completion for the shared quote lands while no row consumes it.
     await publishMediaStates(page, { [SHARED_QUOTED_ID]: STALE_THUMBNAIL_URL }, {});
