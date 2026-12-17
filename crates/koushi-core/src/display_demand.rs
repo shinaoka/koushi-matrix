@@ -1913,6 +1913,10 @@ impl DisplayDemandLedger {
 
     /// Eviction under cache pressure: reclaim every entry no live grant or
     /// handle pins. Returns the reclaimed keys.
+    ///
+    /// The post-write disk-budget pass calls this, so the ledger's cache
+    /// index (thumbnail and original-derived entries alike) never keeps
+    /// unpinned entries over the session's history.
     pub fn evict_unpinned(&mut self) -> Vec<WorkKey> {
         let reclaim: Vec<WorkKey> = self
             .cache

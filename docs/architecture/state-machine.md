@@ -3519,8 +3519,12 @@ root fetched from outside the window, a hydrated sent reply), so it projects
   govern this path as well, including while the interim
   `RequestReplyQuoteThumbnail` command remains the demand owner (migration
   table there): it is requested only for a quoting slot in the visible slot
-  set, it is released when that slot leaves, and it is satisfied only by the
-  approved preview rendition, never by a cached original.
+  set, it is released when that slot leaves (the `reply_quote_thumbnails`
+  entry is dropped when the quoted event's last quote grant goes, so it never
+  becomes a history key), and it uses the 480x360 preview rendition whenever
+  one exists; the original is used only through the quote's original-derived
+  rendition (Media source rule 1), never by reusing the cached original `File`
+  kept for a viewer or save.
 - **Room media browser (#1969).** The room's main `TimelineActor` owns the
   gallery's `MediaGalleryPagination` (`Idle`, `Loading`, `ReachedStart`,
   `Failed`), published with every `MediaGalleryUpdated` and mirrored by the
@@ -3816,7 +3820,16 @@ nothing behind it is, so a cache hit is pinned only in its turn and is looked
 up then (an entry evicted while its work waited is a miss). Closing a handle,
 including at logout, tells the executor to release the original acquired on
 its behalf or to cancel a pending acquisition, and an original of another
-version than the one authorized is released on arrival. The typed operation below adds wire DTOs; the change that
+version than the one authorized is released on arrival. Core selects the
+rendition per entry from the projection's media facts (`select_rendition`,
+Media source rule 1), including the original-derived inline and quote
+renditions; a thumbnail that fails or exceeds
+`DISPLAY_PREVIEW_ENTRY_MAX_BYTES` moves its consumers to the original-derived
+rendition (`RenditionFallback`) instead of settling the slot. When the last
+consumer of a quote rendition goes, the ledger reports `QuoteReleased`, on
+which the runtime drops that quoted event's `reply_quote_thumbnails` entry.
+The ledger's version-specific cache index is reaped by `evict_unpinned` in the
+post-write disk-budget pass (Media source rule 4). The typed operation below adds wire DTOs; the change that
 introduces them updates every
 [wire mirror](../agents/state-ownership.md#snapshot-and-wire-contract-mirrors)
 and exercises the real adapter serialization path.
@@ -3943,7 +3956,7 @@ separate path is allowed, a wider demand range or an unaccounted task is not.
 | Slot kind | Demand owner until migrated | Required change before #2545 closes |
 | --- | --- | --- |
 | Inline image, video, animated image, file preview | Visible media slot through the existing `DownloadMedia` path | Request only while the slot is in `Pending` (a file-preview text read or PDF job starts once Bounds admit it, which may be after entry but never after the slot leaves `Pending`); release on every exit edge. |
-| Reply-quote thumbnail | Visible quoting slot through `RequestReplyQuoteThumbnail` | Derive from the visible slot set, not the projection; add the release that the command lacks today; satisfy it only from the preview rendition, never from a cached original `File`. |
+| Reply-quote thumbnail | Visible quoting slot through `RequestReplyQuoteThumbnail` | Derive from the visible slot set, not the projection; add the release that the command lacks today and drop the quoted event's `reply_quote_thumbnails` entry with its last grant; use the 480x360 preview rendition whenever one exists and otherwise the quote's original-derived rendition (Media source rule 1), never the cached original `File` kept for a viewer or save. |
 | Row avatar (sender avatar, row receipt-avatar stack) | Visible media slot through the existing avatar bridge (`onRequestAvatarThumbnail` and its returned cleanup) | Request on entry and run the cleanup on exit; no prefetch. |
 | Link-preview image | Visible media slot; the image settles through `AvatarThumbnailState` and the renderable thumbnail cache | Load requests use the visible range instead of `TIMELINE_LINK_PREVIEW_OVERSCAN_ITEMS` (8 rows of overscan); the image is attached and released like any slot. Fetching preview metadata for an overscan row is allowed; fetching its image is not. |
 
@@ -4110,10 +4123,22 @@ Media source and cache invalidation:
 
 1. Core state and command routing separate the **automatic preview** from the
    **original** before file pins are shortened, on the replace-demand
-   operation and on every interim path of the migration table. A cached
-   original does not silently become an inline image: inline display uses an
-   approved bounded rendition or a placeholder with an explicit open. The
-   original kept for save is never overwritten.
+   operation and on every interim path of the migration table. Core selects
+   the rendition; the original is not used when a thumbnail rendition exists.
+   An inline image of a plaintext source uses the server
+   `Thumbnail { 800, 600 }`, except PNG and lossless WebP, which stay
+   original so text screenshots are not degraded; an encrypted image uses its
+   `thumbnail_file` when that file's long edge is at least 800 px, and the
+   original otherwise. Animated images (GIF, animated WebP, APNG) and
+   stickers use the original, and so does an image whose thumbnail fails or
+   exceeds `DISPLAY_PREVIEW_ENTRY_MAX_BYTES`: the slot's consumers move to the
+   original-derived rendition and the slot stays pending rather than
+   becoming a placeholder. A reply quote uses the 480x360 thumbnail (an
+   encrypted `thumbnail_file` of at least 480 px long edge) with the same
+   original fallback; a lossless still image is quoted through the
+   thumbnail. The original-derived inline and quote renditions are their own
+   rendition-scoped cache entries: the original kept for a viewer or save is
+   never reused for them and never overwritten.
 2. Stale `Ready` references are withdrawn or revalidated across every
    projection, including download and quote state. Access is preserved across
    handoff (Core demand rule 2) and during active range reads.
@@ -4145,7 +4170,10 @@ Media source and cache invalidation:
    before the on-disk format changes.
 4. The current post-write disk budget, with its age and lease exceptions, and
    its expiring platform leases are not a per-row memory budget and not a cap:
-   they bound only unpinned retained disk entries, after the fact. File holds
+   they bound only unpinned retained disk entries, after the fact. The same
+   pass reaps the ledger's version-specific cache index through
+   `evict_unpinned`, so index entries no grant or handle pins do not
+   accumulate over history. File holds
    protect disk access only; neither measures JS or graphics memory. Pinned
    display bytes have their own cap in Bounds.
 
@@ -4170,8 +4198,8 @@ Bounds:
    | `TIMELINE_DEMAND_SET_ENTRIES_MAX` | 256 | Entries per replacement set; one in flight and one pending per view | The renderer caps its demanded set; a larger set is rejected and the view's accepted set becomes empty (Core demand rule 3). A newer set overwrites the pending one. |
    | `DISPLAY_TASKS_ACTIVE_MAX` | 6 | Running display tasks per account (not cancelled, not settled) | No new task starts; its demand stays deferred. |
    | `DISPLAY_TASKS_UNSETTLED_MAX` | 16 | Started and not yet settled display tasks per account, active and retiring together; this is the retiring cap | No new task starts; its demand stays deferred. Cancellation never waits. |
-   | `DISPLAY_PREVIEW_ENTRY_MAX_BYTES` | 4 MiB | One automatic preview rendition (disk entry, or in-memory read of it) | A larger result is refused: its slot settles to `Empty` with the capacity placeholder and an explicit open. |
-   | `DISPLAY_PINNED_BYTES_MAX` | 256 MiB | Disk bytes per account pinned by live display grants and by reservations of active tasks | No new task starts and no cache hit is pinned; its demand stays deferred. |
+   | `DISPLAY_PREVIEW_ENTRY_MAX_BYTES` | 4 MiB | One generated thumbnail or bounded preview rendition (disk entry, or in-memory read of it); original-derived inline and quote renditions are not capped by it | A larger generated result is refused (`TooLarge`): an inline image or quote falls back to its original-derived rendition (Media source rule 1); any other slot settles to `Empty` with the capacity placeholder and an explicit open. |
+   | `DISPLAY_PINNED_BYTES_MAX` | 256 MiB | Disk bytes per account pinned by live display grants and by reservations of active tasks (an original-derived task reserves the declared `info.size`, 4 MiB when unknown) | No new task starts and no cache hit is pinned; its demand stays deferred. A single entry larger than the cap is admitted only when nothing else is pinned. |
    | `PDF_THUMBNAIL_JOB_RESERVED_BYTES` | 16 MiB | Renderer payload reserved by one PDF thumbnail job, charged when the job starts (before it loads the document) and held through cancellation until it settles: the PDF source (at most the existing auto-thumbnail source cap `PDF_AUTO_THUMBNAIL_MAX_BYTES`, 8 MiB) plus the thumbnail canvas backing store, whose size the job caps to the remainder | A larger PDF is not loaded automatically: its slot settles to `Empty` with the capacity placeholder and an explicit open. The next queued job does not start while a reservation is held. |
    | `TIMELINE_DEMAND_VIEW_EXPIRY` | 60 s | Missing renewal before Core expires a view | The view is retired as on close. |
 
@@ -4190,17 +4218,24 @@ Bounds:
    Byte accounting, kept separately:
 
    - *Pinned disk bytes*: a started task reserves
-     `DISPLAY_PREVIEW_ENTRY_MAX_BYTES` against `DISPLAY_PINNED_BYTES_MAX`
-     until it publishes (then its actual size is held while a grant pins the
-     entry) or settles (then the reservation is returned). A cache hit pins its
-     entry's actual size. An entry pinned by several grants counts once.
+     `DISPLAY_PREVIEW_ENTRY_MAX_BYTES` (a generated rendition) or the
+     original's declared `info.size` (an original-derived rendition; 4 MiB
+     when unknown) against `DISPLAY_PINNED_BYTES_MAX` until it publishes
+     (then its actual size is held while a grant pins the entry) or settles
+     (then the reservation is returned). A cache hit pins its entry's actual
+     size. An entry pinned by several grants counts once. A reservation or hit
+     that does not fit stays deferred, except that one entry larger than the
+     cap is admitted when nothing else is pinned.
    - *Unpinned retained disk bytes*: governed only by the existing post-write
      disk budget (Media source rule 4), which is a target, not a cap; this
      contract claims no cap for them and does not count them as live
      resources.
    - *Core in-memory preview bytes*: a read that materializes preview bytes
-     in Core memory is a display task, so these bytes are at most
-     `DISPLAY_TASKS_UNSETTLED_MAX` × `DISPLAY_PREVIEW_ENTRY_MAX_BYTES`.
+     in Core memory is a display task, so generated renditions hold at most
+     `DISPLAY_TASKS_UNSETTLED_MAX` × `DISPLAY_PREVIEW_ENTRY_MAX_BYTES`. An
+     original-derived rendition is not materialized whole in Core memory; it
+     is written to its staging file, and its bytes are bounded by its pinned
+     reservation.
    - *Renderer payload bytes* (data URLs, Blob URLs, renderable thumbnail
      cache): the renderable thumbnail caps (256 entries, 8 MiB avatars, 32 MiB
      link-preview images, 16 MiB image-pack images, each with its per-entry

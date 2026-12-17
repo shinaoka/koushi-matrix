@@ -2478,3 +2478,491 @@ fn an_explicit_open_of_an_invalidated_version_never_starts_the_old_original() {
     assert!(h.ledger.close_handle(replacement));
     assert!(h.ledger.close_handle(fresh_save));
 }
+
+// ----- inline rendition (owner decision point 2) ---------------------------
+
+fn facts(shape: MediaShape) -> MediaFacts {
+    MediaFacts {
+        shape,
+        ..MediaFacts::default()
+    }
+}
+
+fn encrypted(thumbnail_file_long_edge: Option<u32>) -> MediaFacts {
+    MediaFacts {
+        encrypted: true,
+        thumbnail_file_long_edge,
+        ..MediaFacts::default()
+    }
+}
+
+fn with_size(facts: MediaFacts, declared_size: Option<u64>) -> MediaFacts {
+    MediaFacts {
+        declared_size,
+        ..facts
+    }
+}
+
+fn keyed(entry: &DemandEntry, rendition: Rendition) -> WorkKey {
+    WorkKey {
+        source: entry.source.clone(),
+        rendition,
+    }
+}
+
+fn fallbacks(effects: &[DemandEffect]) -> Vec<(WorkKey, WorkKey, SettledReason)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            DemandEffect::RenditionFallback { from, to, reason } => {
+                Some((from.clone(), to.clone(), *reason))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn inline_and_quote_renditions_follow_the_media_facts() {
+    let sticker = MediaFacts {
+        sticker: true,
+        ..MediaFacts::default()
+    };
+    let cases = [
+        // (facts, inline, quote)
+        (
+            MediaFacts::default(),
+            Rendition::InlineThumbnail,
+            Rendition::QuoteThumbnail,
+        ),
+        // PNG and lossless WebP stay original inline; the small quote box
+        // takes the thumbnail.
+        (
+            facts(MediaShape::LosslessStill),
+            Rendition::InlineOriginal,
+            Rendition::QuoteThumbnail,
+        ),
+        (
+            facts(MediaShape::Animated),
+            Rendition::InlineOriginal,
+            Rendition::QuoteOriginal,
+        ),
+        (sticker, Rendition::InlineOriginal, Rendition::QuoteOriginal),
+        // Encrypted: `thumbnail_file` when its long edge reaches 800 (inline)
+        // or 480 (quote), else the original.
+        (
+            encrypted(Some(800)),
+            Rendition::InlineThumbnail,
+            Rendition::QuoteThumbnail,
+        ),
+        (
+            encrypted(Some(799)),
+            Rendition::InlineOriginal,
+            Rendition::QuoteThumbnail,
+        ),
+        (
+            encrypted(Some(480)),
+            Rendition::InlineOriginal,
+            Rendition::QuoteThumbnail,
+        ),
+        (
+            encrypted(Some(479)),
+            Rendition::InlineOriginal,
+            Rendition::QuoteOriginal,
+        ),
+        (
+            encrypted(None),
+            Rendition::InlineOriginal,
+            Rendition::QuoteOriginal,
+        ),
+        // Not an image (video poster): never an original-derived rendition.
+        (
+            facts(MediaShape::Other),
+            Rendition::InlineThumbnail,
+            Rendition::QuoteThumbnail,
+        ),
+        (
+            MediaFacts {
+                encrypted: true,
+                ..facts(MediaShape::Other)
+            },
+            Rendition::InlineThumbnail,
+            Rendition::QuoteThumbnail,
+        ),
+    ];
+    for (facts, inline, quote) in cases {
+        assert_eq!(
+            select_rendition(DisplayPurpose::InlineMedia, &facts),
+            inline,
+            "{facts:?}"
+        );
+        assert_eq!(
+            select_rendition(DisplayPurpose::QuoteThumbnail, &facts),
+            quote,
+            "{facts:?}"
+        );
+    }
+    assert_eq!(
+        Rendition::InlineThumbnail.original_fallback(),
+        Some(Rendition::InlineOriginal)
+    );
+    assert_eq!(
+        Rendition::QuoteThumbnail.original_fallback(),
+        Some(Rendition::QuoteOriginal)
+    );
+    for rendition in [
+        Rendition::Thumbnail,
+        Rendition::BoundedPreview,
+        Rendition::InlineOriginal,
+        Rendition::QuoteOriginal,
+    ] {
+        assert_eq!(rendition.original_fallback(), None);
+    }
+}
+
+#[test]
+fn an_original_inline_reserves_its_declared_size_and_settles_to_the_real_size() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let png = inline("png", 1);
+    h.projection.facts.insert(
+        png.source.event_id.clone(),
+        with_size(facts(MediaShape::LosslessStill), Some(10 * MIB)),
+    );
+    h.replace(view, vec![png.clone()]).unwrap();
+    let starts = started(&h.ledger.take_effects());
+    let original = keyed(&png, Rendition::InlineOriginal);
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].1, original);
+    assert_eq!(h.counts().pinned_bytes, 10 * MIB);
+    // Larger than `DISPLAY_PREVIEW_ENTRY_MAX_BYTES`: not `TooLarge`, the real
+    // size replaces the reservation.
+    assert!(h.ledger.complete_task(starts[0].0, published(6 * MIB, 7)));
+    let effects = h.ledger.take_effects();
+    assert!(effects.contains(&DemandEffect::ReadyPublished {
+        work: original.clone(),
+        from_cache: false,
+    }));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, DemandEffect::WorkSettled { .. }))
+    );
+    assert!(h.ledger.is_ready(&original));
+    assert_eq!(h.counts().pinned_bytes, 6 * MIB);
+    assert_eq!(h.ledger.cache_digest(&original), Some(7));
+}
+
+#[test]
+fn an_original_of_unknown_size_reserves_4_mib() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let gif = inline("gif", 1);
+    h.projection
+        .facts
+        .insert(gif.source.event_id.clone(), facts(MediaShape::Animated));
+    h.replace(view, vec![gif.clone()]).unwrap();
+    let starts = started(&h.ledger.take_effects());
+    assert_eq!(starts[0].1, keyed(&gif, Rendition::InlineOriginal));
+    assert_eq!(h.counts().pinned_bytes, 4 * MIB);
+}
+
+#[test]
+fn an_original_that_does_not_fit_is_deferred_until_headroom_frees() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let a = inline("a", 1);
+    let b = inline("b", 2);
+    for (entry, size) in [(&a, 200 * MIB), (&b, 100 * MIB)] {
+        h.projection.facts.insert(
+            entry.source.event_id.clone(),
+            with_size(facts(MediaShape::Animated), Some(size)),
+        );
+    }
+    h.replace(view, vec![a.clone(), b.clone()]).unwrap();
+    let starts = started(&h.ledger.take_effects());
+    assert_eq!(starts.len(), 1, "200 + 100 MiB exceeds the 256 MiB cap");
+    assert!(h.ledger.is_deferred(&keyed(&b, Rendition::InlineOriginal)));
+    assert_eq!(h.counts().pinned_bytes, 200 * MIB);
+    // Settled to its real size, `a` leaves room for `b`'s reservation.
+    h.ledger.complete_task(starts[0].0, published(150 * MIB, 1));
+    let starts = started(&h.ledger.take_effects());
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].1, keyed(&b, Rendition::InlineOriginal));
+    assert_eq!(h.counts().pinned_bytes, 250 * MIB);
+}
+
+#[test]
+fn a_single_original_larger_than_the_cap_goes_in_only_when_nothing_else_is_pinned() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let small = inline("small", 1);
+    let huge = inline("huge", 2);
+    h.projection.facts.insert(
+        huge.source.event_id.clone(),
+        with_size(facts(MediaShape::Animated), Some(300 * MIB)),
+    );
+    // Behind a pinned thumbnail, the oversized original waits.
+    h.replace(view, vec![small.clone(), huge.clone()]).unwrap();
+    let starts = started(&h.ledger.take_effects());
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].1, work(&small));
+    h.ledger.complete_task(starts[0].0, published(MIB, 1));
+    assert!(started(&h.ledger.take_effects()).is_empty());
+    assert!(
+        h.ledger
+            .is_deferred(&keyed(&huge, Rendition::InlineOriginal))
+    );
+    // With nothing else pinned it goes in alone, over the cap.
+    h.replace(view, vec![huge.clone()]).unwrap();
+    let starts = started(&h.ledger.take_effects());
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].1, keyed(&huge, Rendition::InlineOriginal));
+    assert_eq!(h.counts().pinned_bytes, 300 * MIB);
+    // Nothing else starts while it is pinned.
+    let other = inline("other", 3);
+    h.replace(view, vec![huge.clone(), other.clone()]).unwrap();
+    assert!(started(&h.ledger.take_effects()).is_empty());
+    assert!(h.ledger.is_deferred(&work(&other)));
+}
+
+#[test]
+fn a_failed_inline_thumbnail_falls_back_to_the_original() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let photo = inline("photo", 1);
+    h.projection.facts.insert(
+        photo.source.event_id.clone(),
+        with_size(MediaFacts::default(), Some(2 * MIB)),
+    );
+    h.replace(view, vec![photo.clone()]).unwrap();
+    let starts = started(&h.ledger.take_effects());
+    let thumbnail = keyed(&photo, Rendition::InlineThumbnail);
+    let original = keyed(&photo, Rendition::InlineOriginal);
+    assert_eq!(starts[0].1, thumbnail);
+    assert!(h.ledger.complete_task(starts[0].0, TaskOutcome::Failed));
+    let effects = h.ledger.take_effects();
+    assert_eq!(
+        fallbacks(&effects),
+        vec![(thumbnail.clone(), original.clone(), SettledReason::Failed)]
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, DemandEffect::WorkSettled { .. }))
+    );
+    let starts = started(&effects);
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].1, original);
+    assert_eq!(h.counts().pinned_bytes, 2 * MIB, "declared size reserved");
+    h.ledger.complete_task(starts[0].0, published(2 * MIB, 3));
+    assert!(h.ledger.is_ready(&original));
+    // A new revision naming the same slot keeps the grant on the original:
+    // no thumbnail retry, no new task.
+    h.replace(view, vec![photo.clone()]).unwrap();
+    assert!(started(&h.ledger.take_effects()).is_empty());
+    assert!(h.ledger.is_ready(&original));
+    // Another consumer of the same version joins the original.
+    let again = inline("again", 2);
+    let again = DemandEntry {
+        source: photo.source.clone(),
+        ..again
+    };
+    h.replace(view, vec![photo.clone(), again]).unwrap();
+    assert!(started(&h.ledger.take_effects()).is_empty());
+    assert_eq!(h.ledger.consumers_of(&original), 2);
+    assert_eq!(h.ledger.consumers_of(&thumbnail), 0);
+}
+
+#[test]
+fn a_too_large_generated_thumbnail_falls_back_to_the_original() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let photo = inline("photo", 1);
+    h.replace(view, vec![photo.clone()]).unwrap();
+    let job = started(&h.ledger.take_effects())[0].0;
+    h.ledger
+        .complete_task(job, published(DISPLAY_PREVIEW_ENTRY_MAX_BYTES + 1, 1));
+    let effects = h.ledger.take_effects();
+    let original = keyed(&photo, Rendition::InlineOriginal);
+    assert!(effects.contains(&DemandEffect::DiscardStaging { job }));
+    assert_eq!(
+        fallbacks(&effects),
+        vec![(work(&photo), original.clone(), SettledReason::TooLarge)]
+    );
+    assert_eq!(h.ledger.cache_digest(&work(&photo)), None);
+    let starts = started(&effects);
+    assert_eq!(starts[0].1, original);
+    // The original itself is never `TooLarge`.
+    h.ledger.complete_task(
+        starts[0].0,
+        published(DISPLAY_PREVIEW_ENTRY_MAX_BYTES + 1, 2),
+    );
+    assert!(h.ledger.is_ready(&original));
+}
+
+#[test]
+fn a_failed_original_settles_failed_without_another_fallback() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let gif = inline("gif", 1);
+    h.projection
+        .facts
+        .insert(gif.source.event_id.clone(), facts(MediaShape::Animated));
+    h.replace(view, vec![gif.clone()]).unwrap();
+    let job = started(&h.ledger.take_effects())[0].0;
+    h.ledger.complete_task(job, TaskOutcome::Failed);
+    let effects = h.ledger.take_effects();
+    assert!(fallbacks(&effects).is_empty());
+    assert!(effects.contains(&DemandEffect::WorkSettled {
+        work: keyed(&gif, Rendition::InlineOriginal),
+        reason: SettledReason::Failed,
+    }));
+}
+
+#[test]
+fn a_quote_thumbnail_falls_back_to_the_original_at_480x360() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let q = quote("$reply", 1, "$quoted");
+    h.replace(view, vec![q.clone()]).unwrap();
+    let starts = started(&h.ledger.take_effects());
+    assert_eq!(starts[0].1, keyed(&q, Rendition::QuoteThumbnail));
+    h.ledger.complete_task(starts[0].0, TaskOutcome::Failed);
+    let effects = h.ledger.take_effects();
+    assert_eq!(
+        fallbacks(&effects),
+        vec![(
+            keyed(&q, Rendition::QuoteThumbnail),
+            keyed(&q, Rendition::QuoteOriginal),
+            SettledReason::Failed
+        )]
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, DemandEffect::QuoteReleased { .. })),
+        "a fallback keeps the quote's consumers"
+    );
+    assert_eq!(started(&effects)[0].1, keyed(&q, Rendition::QuoteOriginal));
+}
+
+#[test]
+fn an_interim_inline_consumer_selects_and_falls_back_like_replace_demand() {
+    let mut h = Harness::new();
+    let source = SourceVersion::new("$interim", 1);
+    let id = h
+        .ledger
+        .request_interim(
+            source.clone(),
+            DisplayPurpose::InlineMedia,
+            &facts(MediaShape::LosslessStill),
+        )
+        .unwrap();
+    let starts = started(&h.ledger.take_effects());
+    assert_eq!(starts[0].1.rendition, Rendition::InlineOriginal);
+    h.ledger.complete_task(starts[0].0, published(MIB, 1));
+    assert!(h.ledger.release_interim(id));
+    let still = SourceVersion::new("$still", 1);
+    h.ledger
+        .request_interim(
+            still.clone(),
+            DisplayPurpose::InlineMedia,
+            &MediaFacts::default(),
+        )
+        .unwrap();
+    let job = started(&h.ledger.take_effects())[0].0;
+    h.ledger.complete_task(job, TaskOutcome::Failed);
+    let starts = started(&h.ledger.take_effects());
+    assert_eq!(
+        starts[0].1,
+        WorkKey {
+            source: still,
+            rendition: Rendition::InlineOriginal,
+        }
+    );
+}
+
+// ----- shared caches (owner decision point 5) ------------------------------
+
+#[test]
+fn quote_state_is_dropped_when_its_last_grant_goes() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let q1 = quote("$r1", 1, "$quoted");
+    let q2 = quote("$r2", 2, "$quoted");
+    h.replace(view, vec![q1.clone(), q2.clone()]).unwrap();
+    h.settle();
+    h.replace(view, vec![q2.clone()]).unwrap();
+    assert!(
+        !h.settle()
+            .iter()
+            .any(|effect| matches!(effect, DemandEffect::QuoteReleased { .. }))
+    );
+    h.replace(view, vec![]).unwrap();
+    let effects = h.settle();
+    assert_eq!(
+        effects
+            .iter()
+            .filter(|effect| matches!(effect, DemandEffect::QuoteReleased { .. }))
+            .collect::<Vec<_>>(),
+        vec![&DemandEffect::QuoteReleased {
+            source: q1.source.clone()
+        }]
+    );
+    // An inline release is not a quote release.
+    h.replace(view, vec![inline("row", 3)]).unwrap();
+    h.settle();
+    h.replace(view, vec![]).unwrap();
+    assert!(
+        !h.settle()
+            .iter()
+            .any(|effect| matches!(effect, DemandEffect::QuoteReleased { .. }))
+    );
+    // View close is a last-grant exit too.
+    h.replace(view, vec![q1.clone()]).unwrap();
+    h.settle();
+    h.ledger.close_view(view);
+    assert!(
+        h.settle()
+            .contains(&DemandEffect::QuoteReleased { source: q1.source })
+    );
+}
+
+#[test]
+fn evict_unpinned_reaps_the_cache_index_left_by_scrolling() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let png = |row: &str, attachment| {
+        let entry = inline(row, attachment);
+        (entry.clone(), keyed(&entry, Rendition::InlineOriginal))
+    };
+    // Scroll past 20 rows, thumbnails and original-derived entries alike.
+    let mut keys = Vec::new();
+    for index in 0..20u64 {
+        let row = format!("r{index}");
+        let entry = inline(&row, index);
+        if index % 2 == 0 {
+            h.projection.facts.insert(
+                entry.source.event_id.clone(),
+                facts(MediaShape::LosslessStill),
+            );
+            keys.push(png(&row, index).1);
+        } else {
+            keys.push(work(&entry));
+        }
+        h.replace(view, vec![entry]).unwrap();
+        h.settle();
+    }
+    assert_eq!(h.counts().cache_entries, 20);
+    // The last row is still visible; everything else is unpinned history.
+    let reclaimed = h.ledger.evict_unpinned();
+    assert_eq!(reclaimed.len(), 19);
+    assert!(!reclaimed.contains(&keys[19]));
+    assert_eq!(h.counts().cache_entries, 1);
+    assert!(h.ledger.cache_digest(&keys[19]).is_some());
+    h.replace(view, vec![]).unwrap();
+    h.settle();
+    assert_eq!(h.ledger.evict_unpinned(), vec![keys[19].clone()]);
+    assert_eq!(h.counts().cache_entries, 0);
+}
