@@ -4051,7 +4051,12 @@ Core demand contract:
    access scope by source version and rendition, with separate consumers
    tracked for the same image. Unchanged slots keep their grant; a removed then
    re-added slot gets a fresh grant. Stale generations and older revisions are
-   rejected. Replaying an identical revision is idempotent; a conflicting
+   rejected. Replaying an identical revision is idempotent and its
+   acknowledgement describes the installed set: an entry refused at
+   installation (or revoked since) is reported with that refusal even if it
+   validates now, and a grant that no longer validates is revoked in the same
+   step before its refusal is reported, so the acknowledgement never names a
+   set Core did not install; a conflicting
    payload for an accepted revision fails without changing the accepted set. A
    set with more than `TIMELINE_DEMAND_SET_ENTRIES_MAX` entries is rejected with
    a typed `DemandSetTooLarge` error and is never truncated by Core; in the same
@@ -4111,8 +4116,11 @@ Media source and cache invalidation:
    serialized against invalidation. A stale writer may discard only its own
    staging files. Old references are retired before new reads are allowed;
    already authorized readers survive an edit, and the retired entry is
-   reclaimed after its last hold. Eviction never reclaims an entry that a live
-   grant or handle pins. Redaction, loss of authorization and logout take
+   reclaimed after its last hold. A version invalidated in the session is
+   never admitted again (a new consumer of it settles `Invalidated` with no
+   writer), so a retired entry is never replaced while a holder reads it and
+   the last holder keeps byte identity until it releases. Eviction never
+   reclaims an entry that a live grant or handle pins. Redaction, loss of authorization and logout take
    precedence over reuse. An unverifiable version is a miss. Legacy ref
    handling, resolver validation and eviction are written into this section
    before the on-disk format changes.
@@ -4205,11 +4213,18 @@ Bounds:
    (ties by view instance), taking one entry per view per pass; within a view,
    the entry order of its latest accepted revision; interim consumers form one
    further queue in request order, taking its turn after the views in each
-   pass. A pass continues across admissions: when a place frees, the next
-   start comes from the queue after the one served last (wrapping to the
-   newest view), so a view never takes a second entry before every other
-   queue with deferred work had its turn. The order is deterministic so tests
-   can assert it. Acknowledgement
+   pass. A pass continues across admissions: Core records which queues had
+   their turn in the current pass, and when a place frees the next start
+   comes from the first queue, in the current order, that has not had its
+   turn; the pass ends (and the next starts at the newest view) once no
+   queue that has not had its turn has deferred work. A revision that moves a
+   view therefore neither gives it a second turn nor costs it the one it is
+   owed, and a view never takes a second entry before every other queue with
+   deferred work had its turn. In its turn a queue takes its first deferred
+   entry not already taken by an earlier turn, so work shared with an earlier
+   queue never costs a queue its turn and the order is the same whether
+   places free one at a time or several at once. The order is deterministic
+   so tests can assert it. Acknowledgement
    never waits for capacity.
 
    Each shared cache has a fixed bound; the bound, not scroll history, decides

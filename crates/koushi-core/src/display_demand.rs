@@ -1189,7 +1189,10 @@ impl DisplayDemandLedger {
                 self.served.clear();
                 current_pass = pass;
             }
-            let hit = self.cache.get(&work).map(|entry| (entry.bytes, entry.retired));
+            let hit = self
+                .cache
+                .get(&work)
+                .map(|entry| (entry.bytes, entry.retired));
             if let Some((bytes, retired)) = hit {
                 if retired {
                     // A retired entry belongs to an invalidated version that

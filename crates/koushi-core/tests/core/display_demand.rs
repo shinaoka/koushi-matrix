@@ -1861,3 +1861,332 @@ fn an_uncached_waiter_with_idle_places_waits_for_a_full_reservation_of_headroom(
         vec![next.source.event_id.clone()]
     );
 }
+
+// ----- audit round 2 --------------------------------------------------------
+
+/// The shared-head case: views A=[X,Y] (newest), B=[X,Z], interim [I].
+/// Returns the admission order with all six places free at once, or one
+/// place at a time.
+fn shared_head_order(all_at_once: bool) -> Vec<String> {
+    let mut h = Harness::new();
+    let busy = h.open(1, 9, "!busy:example.invalid");
+    let mut fillers = Vec::new();
+    if all_at_once {
+        h.replace(
+            busy,
+            (0..6)
+                .map(|row| inline(&format!("$busy{row}"), 100 + row))
+                .collect(),
+        )
+        .unwrap();
+    } else {
+        for n in 0..6 {
+            h.ledger
+                .request_interim(
+                    SourceVersion::new(format!("$fill{n}"), 1),
+                    DisplayPurpose::Avatar,
+                )
+                .unwrap();
+        }
+    }
+    fillers.extend(started(&h.ledger.take_effects()));
+    assert_eq!(fillers.len(), 6);
+
+    let a = h.open(1, 0, "!a:example.invalid");
+    let b = h.open(1, 1, "!b:example.invalid");
+    h.ledger
+        .request_interim(SourceVersion::new("$i", 1), DisplayPurpose::InlineMedia)
+        .unwrap();
+    let x = |row: &str, attachment| entry(row, attachment, "$x", DisplayPurpose::InlineMedia);
+    h.replace(b, vec![x("$b-x", 1), inline("$z", 2)]).unwrap();
+    h.replace(a, vec![x("$a-x", 3), inline("$y", 4)]).unwrap();
+    assert!(h.ledger.take_effects().is_empty());
+
+    let mut order = Vec::new();
+    if all_at_once {
+        // Closing the busy view retires all six tasks in one step.
+        assert!(h.ledger.close_view(busy));
+        order.extend(admitted(&h.ledger.take_effects()));
+    } else {
+        for (job, _) in &fillers[..4] {
+            h.ledger.complete_task(*job, published(10, 0));
+            order.extend(admitted(&h.ledger.take_effects()));
+        }
+    }
+    order
+}
+
+/// Audit round 2, finding 1: work shared with an earlier queue never costs a
+/// queue its turn, and the order does not depend on how many places free at
+/// once.
+#[test]
+fn shared_heads_give_the_same_order_whether_places_free_together_or_one_by_one() {
+    let expected = vec!["$x", "$media-$z", "$i", "$media-$y"];
+    assert_eq!(shared_head_order(true), expected);
+    assert_eq!(shared_head_order(false), expected);
+}
+
+/// Six interim fillers occupy every place; returns their jobs.
+fn occupy_every_place(h: &mut Harness) -> Vec<JobId> {
+    for n in 0..6 {
+        h.ledger
+            .request_interim(
+                SourceVersion::new(format!("$fill{n}"), 1),
+                DisplayPurpose::Avatar,
+            )
+            .unwrap();
+    }
+    let jobs: Vec<JobId> = started(&h.ledger.take_effects())
+        .into_iter()
+        .map(|(job, _)| job)
+        .collect();
+    assert_eq!(jobs.len(), 6);
+    jobs
+}
+
+/// Audit round 2, finding 1: a view that already had its turn and then
+/// moves to the front (a new revision) does not take a second turn before
+/// the views still waiting in the pass.
+#[test]
+fn a_reorder_after_a_view_had_its_turn_does_not_give_it_a_second_turn() {
+    let mut h = Harness::new();
+    let fillers = occupy_every_place(&mut h);
+    let va = h.open(1, 0, "!a:example.invalid");
+    let vb = h.open(1, 1, "!b:example.invalid");
+    let vc = h.open(1, 2, "!c:example.invalid");
+    let (a1, a2) = (inline("$a1", 1), inline("$a2", 2));
+    let (b1, b2) = (inline("$b1", 3), inline("$b2", 4));
+    let (c1, c2) = (inline("$c1", 5), inline("$c2", 6));
+    h.replace(va, vec![a1, a2]).unwrap();
+    h.replace(vb, vec![b1.clone(), b2.clone()]).unwrap();
+    h.replace(vc, vec![c1, c2]).unwrap();
+
+    let mut order = Vec::new();
+    let mut free = fillers.into_iter();
+    let mut free_one = |h: &mut Harness, order: &mut Vec<String>| {
+        h.ledger
+            .complete_task(free.next().unwrap(), published(10, 0));
+        order.extend(admitted(&h.ledger.take_effects()));
+    };
+    free_one(&mut h, &mut order); // vc (newest)
+    free_one(&mut h, &mut order); // vb
+    // vb, which already had its turn in this pass, reorders its set and
+    // moves to the front, ahead of vc and of va, which still waits.
+    h.replace(vb, vec![b2, b1]).unwrap();
+    assert!(h.ledger.take_effects().is_empty());
+    for _ in 0..4 {
+        free_one(&mut h, &mut order);
+    }
+    assert_eq!(
+        order,
+        vec![
+            "$media-$c1",
+            "$media-$b1",
+            "$media-$a1",
+            "$media-$b2",
+            "$media-$c2",
+            "$media-$a2",
+        ],
+        "va keeps its turn in the ongoing pass; the next pass follows the new order"
+    );
+}
+
+/// Audit round 2, finding 1: a view that has not had its turn and moves
+/// ahead of the view served last keeps its turn in the ongoing pass, in the
+/// new order.
+#[test]
+fn a_view_moving_ahead_of_the_last_served_keeps_its_turn_in_the_pass() {
+    let mut h = Harness::new();
+    let fillers = occupy_every_place(&mut h);
+    let va = h.open(1, 0, "!a:example.invalid");
+    let vb = h.open(1, 1, "!b:example.invalid");
+    let vc = h.open(1, 2, "!c:example.invalid");
+    let (a1, a2) = (inline("$a1", 1), inline("$a2", 2));
+    h.replace(va, vec![a1.clone(), a2.clone()]).unwrap();
+    h.replace(vb, vec![inline("$b1", 3), inline("$b2", 4)])
+        .unwrap();
+    h.replace(vc, vec![inline("$c1", 5), inline("$c2", 6)])
+        .unwrap();
+    let late = h
+        .ledger
+        .request_interim(SourceVersion::new("$i1", 1), DisplayPurpose::Avatar)
+        .unwrap();
+
+    let mut order = Vec::new();
+    let mut free = fillers.into_iter();
+    let mut free_one = |h: &mut Harness, order: &mut Vec<String>| {
+        h.ledger
+            .complete_task(free.next().unwrap(), published(10, 0));
+        order.extend(admitted(&h.ledger.take_effects()));
+    };
+    free_one(&mut h, &mut order); // vc (newest)
+    // va moves to the front with a new revision; it has not had its turn.
+    h.replace(va, vec![a2, a1]).unwrap();
+    assert!(h.ledger.take_effects().is_empty());
+    for _ in 0..5 {
+        free_one(&mut h, &mut order);
+    }
+    assert_eq!(
+        order,
+        vec![
+            "$media-$c1",
+            "$media-$a2",
+            "$media-$b1",
+            "$i1",
+            "$media-$a1",
+            "$media-$c2",
+        ],
+        "the rest of the pass follows the new order, interim last"
+    );
+    assert!(h.ledger.release_interim(late));
+}
+
+/// Audit round 2, finding 2: a version invalidated while a handle pins its
+/// retired entry is never admitted again, so the entry is never replaced and
+/// the holder keeps its bytes until it releases them.
+#[test]
+fn an_invalidated_version_held_by_a_handle_is_never_readmitted_or_overwritten() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let slot = inline("$img", 1);
+    h.replace(view, vec![slot.clone()]).unwrap();
+    let job = started(&h.ledger.take_effects())[0].0;
+    assert!(h.ledger.complete_task(job, published(100, 0xA11CE)));
+    h.ledger.take_effects();
+    let (handle, pinned) = handle_of(h.ledger.open_from_row(
+        view,
+        &slot.slot,
+        slot.attachment,
+        &slot.source,
+        &h.projection,
+    ));
+    assert!(pinned);
+    h.ledger
+        .invalidate_source(&slot.source.event_id, Invalidation::Edited);
+    h.replace(view, vec![]).unwrap();
+    h.ledger.take_effects();
+    assert_eq!(h.counts().retired_cache_entries, 1);
+    assert_eq!(h.ledger.handle_preview_digest(handle), Some(0xA11CE));
+
+    // An interim path names the invalidated version: settled, no writer.
+    let interim = h
+        .ledger
+        .request_interim(slot.source.clone(), DisplayPurpose::InlineMedia)
+        .unwrap();
+    let effects = h.ledger.take_effects();
+    assert!(started(&effects).is_empty(), "{effects:?}");
+    assert!(effects.contains(&DemandEffect::WorkSettled {
+        work: work(&slot),
+        reason: SettledReason::Invalidated,
+    }));
+    // So does a grant whose validator has not caught up yet.
+    h.replace(
+        view,
+        vec![DemandEntry {
+            attachment: AttachmentId(2),
+            ..slot.clone()
+        }],
+    )
+    .unwrap();
+    assert!(started(&h.ledger.take_effects()).is_empty());
+    assert_eq!(h.ledger.cache_digest(&work(&slot)), None);
+    assert_eq!(
+        h.ledger.handle_preview_digest(handle),
+        Some(0xA11CE),
+        "the last holder keeps byte identity"
+    );
+    assert_eq!(h.evict_count(), 0, "eviction never reclaims the held entry");
+
+    // The last hold goes: the retired entry is reclaimed, never re-admitted.
+    assert!(h.ledger.close_handle(handle));
+    assert!(
+        h.ledger
+            .take_effects()
+            .contains(&DemandEffect::ReclaimEntry { work: work(&slot) })
+    );
+    assert!(h.ledger.release_interim(interim));
+    let again = h
+        .ledger
+        .request_interim(slot.source.clone(), DisplayPurpose::InlineMedia)
+        .unwrap();
+    assert!(started(&h.ledger.take_effects()).is_empty());
+    assert_eq!(h.counts().cache_entries, 0);
+    assert!(h.ledger.release_interim(again));
+}
+
+/// Audit round 2, finding 3: an identical replay reports the installed set.
+/// A grant that no longer validates is revoked in the same step before the
+/// refusal is reported; an entry refused at installation stays refused even
+/// if it validates now.
+#[test]
+fn an_identical_replay_reports_and_applies_the_installed_outcome() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let ready = inline("$ready", 1);
+    let refused = inline("$refused", 2);
+    h.projection
+        .redacted
+        .insert(refused.source.event_id.clone());
+    h.replace(view, vec![ready.clone(), refused.clone()])
+        .unwrap();
+    h.settle();
+    assert_eq!(
+        h.ledger.granted(view),
+        vec![(ready.slot.clone(), ready.attachment)]
+    );
+
+    // The projection changes; the renderer replays the same revision.
+    h.projection.redacted.clear();
+    h.projection.redacted.insert(ready.source.event_id.clone());
+    let replay = |h: &mut Harness| {
+        h.ledger
+            .replace_demand(
+                view,
+                1,
+                1,
+                h.revision,
+                vec![ready.clone(), refused.clone()],
+                &h.projection,
+                T0,
+            )
+            .unwrap()
+    };
+    let ack = replay(&mut h);
+    assert!(ack.replayed);
+    let expected = vec![
+        (
+            ready.slot.clone(),
+            EntryRefusal::Invalid(SourceValidity::Redacted),
+        ),
+        (
+            refused.slot.clone(),
+            EntryRefusal::Invalid(SourceValidity::Redacted),
+        ),
+    ];
+    assert_eq!(ack.refused, expected);
+    let effects = h.ledger.take_effects();
+    assert!(effects.contains(&DemandEffect::WithdrawReady { work: work(&ready) }));
+    assert!(effects.contains(&DemandEffect::GrantRevoked {
+        view,
+        slot: ready.slot.clone(),
+    }));
+    assert!(started(&effects).is_empty(), "a replay never grants");
+    assert_eq!(h.counts().live_grants, 0);
+    // The open no longer takes the live-grant path.
+    assert_eq!(
+        h.ledger.open_from_row(
+            view,
+            &ready.slot,
+            ready.attachment,
+            &ready.source,
+            &h.projection
+        ),
+        OpenOutcome::Unavailable(SourceValidity::Redacted)
+    );
+    // Replaying again, with the projection valid again, still describes the
+    // installed set.
+    h.projection.redacted.clear();
+    assert_eq!(replay(&mut h).refused, expected);
+    assert!(h.ledger.take_effects().is_empty());
+    assert_eq!(h.counts().live_grants, 0);
+}
