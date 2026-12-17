@@ -491,7 +491,8 @@ are specified in overview [SDK Event Cache Lifecycle](../architecture/overview.m
    [state machine](../architecture/state-machine.md#display-media-demand-and-release-2545).
    Media demand comes only from visible rows (measured range intersected with
    mounted rows of the same committed revision); an overscan mount, a jump's
-   placement slice, a hidden pane or missing layout grants none. Slots are
+   placement slice, a hidden pane or missing layout grants none, and no
+   quote or reply thumbnail is requested for a row outside it. Slots are
    keyed by stable row and slot identity, never list offset, and every
    continuous visibility interval gets a fresh attachment ID, so a late
    completion attaches nothing. A row's exit releases only its own consumers;

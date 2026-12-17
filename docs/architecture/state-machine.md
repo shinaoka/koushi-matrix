@@ -3813,6 +3813,24 @@ stateDiagram-v2
 `Placeholder` keeps the slot's committed size and holds no source, URL, read,
 decoder or player. Every edge out of `Attached` runs the release below.
 
+Ownership by resource kind. A *consumer* is one owner below; a resource lives
+while it has at least one consumer or sits in a bounded cache, and a cache entry
+never counts as a consumer.
+
+| Resource | Owner | Acquired | Released or transferred |
+| --- | --- | --- | --- |
+| Image or animated-image source on an inline `<img>`/`<video>` (asset URL from a Core ref, data URL, or Blob URL) and the browser decode behind it | The visible media slot | On entry to `Attached` with the slot's attachment ID | On every edge out of `Attached`: the element's source is detached in the same React cleanup, so no mounted element of an overscan row references media. Decoded pixels and graphics buffers belong to WebKit; the contract governs only attachment, and reclamation timing is measured separately in #2531. |
+| Blob URL | The component that called `createTrackedObjectURL`, for the lifetime of its own consumer (slot, receipt reader popover, viewer download) | On creation | Revoked exactly once by that creator when its consumer ends. A Blob URL is never handed to another owner; a new consumer creates its own URL or reads through Core. |
+| Reply-quote thumbnail (Core download state keyed by the quoted event) | One consumer per visible quoting slot, plus the composer while its reply quote is staged | Visible quoting slot enters `Attached`, or the composer stages the quote | Each consumer releases independently; Core keeps the shared download while any grant remains and withdraws it when the last grant goes. A resident, mounted-but-not-visible or unmounted quoting row is not a consumer and issues no request. |
+| Inline file preview (text read, PDF surface, PDF thumbnail job) | The visible media slot | On entry to `Attached`; PDF thumbnail jobs still run through the serial `pdfThumbnailQueue` | Exit aborts the read or marks the job cancelled; a queued job for a released slot never starts and a running one releases its document, worker and canvas when it settles. |
+| Avatar, link-preview image, receipt image in a row | The visible media slot of that row | As for any slot | As for any slot; a shared image loses only the departing consumer. |
+| Original for viewer, player, gallery or save | The viewer or explicit consumer's own Core handle | Before the row's grant ends: handoff is pending until Core acquires the handle or reports unavailability | Released on selection change, close, completion, failure or cancellation; a late acquisition is released on arrival. An accepted save is its own consumer and may outlive the viewer. |
+
+Ownership transfers only from a row slot to a viewer or explicit consumer, and
+only by the explicit consumer acquiring its own handle; the row's grant is never
+moved. The row then releases on its own schedule without affecting the other
+consumer.
+
 Renderer rules:
 
 1. Derive the complete visible slot set from committed rows whenever the
@@ -3902,6 +3920,62 @@ Media source and cache invalidation:
 4. The current post-write disk budget, with its age and lease exceptions, and
    its expiring platform leases are not a per-row memory budget, and file holds
    protect disk access only; neither measures JS or graphics memory.
+
+Bounds:
+
+1. No display media is requested for a quote, reply or row that is not
+   visible. Thumbnail and preview requests come only from the visible slot set,
+   never from iterating the resident projection or the mounted slice.
+2. Every renderer-side structure that survives a scroll is either bounded by
+   current owners (it shrinks when they leave) or capped by a fixed entry count.
+   The row-height cache keeps its existing cap of
+   `TIMELINE_ROW_HEIGHT_CACHE_MAX_ENTRIES` (4,096) entries and stores numbers
+   and compact freshness facts, not item objects. Request, diagnostic and
+   bookkeeping sets are owner-bound; none accumulates event IDs over history.
+3. Core keeps at most one in-flight and one pending replacement per view, and
+   its queued and retiring display work is capped by a finite concurrency limit.
+   Each shared cache has a fixed bound; the bound, not scroll history, decides
+   its size after the scroll settles. PDF thumbnail jobs stay serial.
+4. Without a separate bounded prefetch budget, the number of attached media
+   slots never exceeds the number of visible slots.
+
+Observable invariants. Stages 3 to 5 of #2545 prove these at each settled
+checkpoint (after the committed revision, Core acknowledgement and pending
+completions have settled), using the measured-viewport reproduction from #2548
+and the e2e cleanup and retention specs:
+
+1. **Visible-only demand.** The set of requested and attached media slots
+   equals the visible slot set. Quotes outside the visible range have no
+   thumbnail request; two visible replies quoting the same image cause one
+   shared request with two consumers.
+2. **Release on viewport exit.** A slot that leaves the viewport while its row
+   stays mounted has no attached source within the same settled checkpoint, its
+   placeholder keeps the committed size, and the release happens whether or not
+   the mounted range changed.
+3. **Shared release.** When the last visible consumer of a shared image leaves,
+   Core holds no grant for it. An open viewer still has its own handle, and
+   closing the viewer releases it, including a late acquisition; an accepted
+   save started from the viewer still completes.
+4. **Instance teardown.** Rows that leave overscan leave no DOM nodes, element
+   refs, observers, listeners, timers, animation frames or scheduled callbacks
+   for those instances, verified before global teardown.
+5. **No stale reattachment.** After exit and re-entry, including before
+   acknowledgement, a completion for an earlier attachment ID attaches nothing;
+   the returning row issues a fresh demand, and a validated cache hit may
+   satisfy it.
+6. **Scroll independence.** Scrolling through 100, 1,000 or 10,000 distinct
+   synthetic rows and returning to the same viewport leaves the counts of live
+   grants, jobs, DOM targets, Blob URLs and bytes, players, scheduled work,
+   pinned file bytes and cache bytes equal to those of the current consumers
+   plus the fixed cache bounds, independent of the distance scrolled. Resident
+   DTOs are counted separately from mounted and visible rows.
+7. **No global step.** None of the above needs a room change, WebView reset,
+   forced garbage collection or purge.
+8. **Unchanged behavior.** Anchoring, pagination, focus, input, IME and
+   drafts behave as before.
+
+WebKit's reclamation of decoded pixels and graphics buffers is outside these
+invariants; #2531 measures it.
 
 ## Files View (Attachment Browser)
 
