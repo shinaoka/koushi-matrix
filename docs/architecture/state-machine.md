@@ -3783,6 +3783,126 @@ stateDiagram-v2
   `MarkdownDocumentDiff` (with redacted `Debug`) in `koushi-core`, served by
   `read_downloaded_media_markdown_diff`.
 
+### Display media demand and release (#2545)
+
+Status: written contract, not yet implemented (see overview
+[Timeline Resource Lifetime](overview.md#timeline-resource-lifetime-2545) for
+terminology, the owner table and defaults). Implementation order follows #2545:
+headless reproduction, Rust state and task transitions proved headlessly, then
+typed IPC and React. The typed operation below adds wire DTOs; the change that
+introduces them updates every
+[wire mirror](../agents/state-ownership.md#snapshot-and-wire-contract-mirrors)
+and exercises the real adapter serialization path.
+
+A visible media slot is one display use of media by one row: inline image or
+video, animated image, inline player, PDF surface, quoted thumbnail, avatar,
+link preview or receipt image. Its identity is the stable row identity plus a
+slot name within the row, never a list offset.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Placeholder: row mounted, slot not visible
+    Placeholder --> Attached: enters visible (fresh attachment ID)
+    Attached --> Attached: unchanged slot, same attachment ID
+    Attached --> Placeholder: leaves visible, still mounted
+    Attached --> Placeholder: source replaced under same event ID
+    Placeholder --> [*]: row evicted, replaced or unmounted
+    Attached --> [*]: row evicted, replaced or unmounted
+```
+
+`Placeholder` keeps the slot's committed size and holds no source, URL, read,
+decoder or player. Every edge out of `Attached` runs the release below.
+
+Renderer rules:
+
+1. Derive the complete visible slot set from committed rows whenever the
+   committed range, content revision, pane visibility or timeline generation
+   changes. Recompute when the visible boundaries change even if the mounted
+   range is unchanged. Reuse existing scoped demand paths where available.
+2. Assign a fresh attachment ID at the start of each continuous interval of
+   visibility, before any coalescing, and keep it while the slot stays
+   visible and unchanged. Replacing media under the same event ID ends the
+   interval. Sets are compared including attachment IDs, so `A → empty → A`
+   yields a different attachment for the final `A`.
+3. React owns the DOM attachment. On release it first invalidates the outgoing
+   callbacks locally, then cleans up: pause players, detach sources, revoke
+   owned Blob URLs exactly once (never a URL it does not own), destroy PDF
+   jobs, release listeners and abort cancellable reads.
+4. A late completion (success or failure) whose attachment ID is no longer
+   current releases its result and attaches nothing. This holds after rapid
+   exit and re-entry of the same row and after remount into a new instance.
+   Cache hits are allowed on re-entry after validation.
+5. The row-height cache stores heights, width and compact freshness facts
+   within its existing cap; it does not retain item objects for measurement.
+   Diagnostic and request sets are removed or bounded to current owners; no
+   all-history set survives a scroll. Product semantics are unchanged.
+6. Geometry, read receipts and scroll stabilization never wait for, or react
+   to, resource delivery.
+
+Core demand contract:
+
+1. Timeline presentation uses a typed **replace demand** operation scoped to
+   the account session, renderer connection, exact `TimelineKey`, actor and
+   timeline generations and a Core-issued view instance. Each complete set
+   carries an increasing revision and, per entry, slot, attachment ID, source
+   revision and display purpose. Core selects the rendition and validates
+   membership and source against its own projection. It never receives scroll
+   coordinates, DOM nodes, raw bytes or private paths. Tauri transports the
+   operation and makes no admission or retry decision.
+2. A viewer, player or save uses a separate Core handle scoped to the account
+   and the authorized operation. Handoff from a row stays pending until Core
+   atomically acquires that handle or reports unavailability; a bare reference
+   never crosses an unpinned gap. The existing viewer file hold already follows
+   this shape and keeps releasing late acquisitions.
+3. Core serializes replacements per view and applies additions and removals
+   atomically. Compatible requests are deduplicated within one account and
+   access scope by source version and rendition, with separate consumers
+   tracked for the same image. Unchanged slots keep their grant; a removed then
+   re-added slot gets a fresh grant. Stale generations and older revisions are
+   rejected. Replaying an identical revision is idempotent; a conflicting
+   payload for an accepted revision fails without changing the accepted set.
+4. When the last grant for a piece of work goes, Core withdraws its ready
+   reference, drops queued work, cancels and awaits owned tasks and releases
+   display-only holds. Every completion is fenced by source version, job and
+   live grant; stale outputs are dropped without restoring state.
+   Non-cancellable operations are retained until settled under a finite
+   concurrency limit. Retry, failure and deduplication stay in Rust. Losing
+   visibility never becomes a failed user download.
+5. At most one replacement is in flight and one latest set is pending per view.
+   Acknowledgement means Core installed the set; a lost acknowledgement permits
+   replaying the same revision. Closing a view permanently retires its token
+   and supersedes pending updates; a late close cannot clear a replacement view
+   or an accepted save. On renderer reload, window destruction or terminal
+   transport failure the host reports connection loss to Core. Core expires a
+   view whose renewal is missing, which also covers a lost close, and retires
+   views on generation change and logout. After expiry or reconnection the
+   renderer opens a fresh view and sends a full set.
+
+Media source and cache invalidation:
+
+1. Core state and command routing separate the **automatic preview** from the
+   **original** before file pins are shortened. A cached original does not
+   silently become an inline image: inline display uses an approved bounded
+   rendition or a placeholder with an explicit open. The original kept for
+   save is never overwritten.
+2. Stale `Ready` references are withdrawn or revalidated across every
+   projection, including download and quote state. Access is preserved across
+   handoff and during active range reads.
+3. Bytes are protected as well as completion events. Cache entries are
+   immutable and version-specific, reached through opaque handles or equivalent
+   synchronization. Hits, staging, publication and deletion are scoped by
+   account, source version and rendition, and validation and publication are
+   serialized against invalidation. A stale writer may discard only its own
+   staging files. Old references are retired before new reads are allowed;
+   already authorized readers survive an edit, and the retired entry is
+   reclaimed after its last hold. Redaction, loss of authorization and logout
+   take precedence over reuse. An unverifiable version is a miss. Legacy ref
+   handling, resolver validation and eviction are written into this section
+   before the on-disk format changes.
+4. The current post-write disk budget, with its age and lease exceptions, and
+   its expiring platform leases are not a per-row memory budget, and file holds
+   protect disk access only; neither measures JS or graphics memory.
+
 ## Files View (Attachment Browser)
 
 The files view is a Rust-owned attachment browser. `AppState.files_view` is the

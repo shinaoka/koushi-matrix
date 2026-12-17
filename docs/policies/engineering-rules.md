@@ -485,6 +485,21 @@ are specified in overview [SDK Event Cache Lifecycle](../architecture/overview.m
    `crates/koushi-core-testkit/tests/stack_budget.rs`, which drives the
    attachment send over a 512 KiB worker stack. Test and QA harness code is
    outside the gate and does not set the production budget.
+15. Timeline display resources follow the owner table in overview
+   [Timeline Resource Lifetime](../architecture/overview.md#timeline-resource-lifetime-2545)
+   and the release rules in the
+   [state machine](../architecture/state-machine.md#display-media-demand-and-release-2545).
+   Media demand comes only from visible rows (measured range intersected with
+   mounted rows of the same committed revision); an overscan mount, a jump's
+   placement slice, a hidden pane or missing layout grants none. Slots are
+   keyed by stable row and slot identity, never list offset, and every
+   continuous visibility interval gets a fresh attachment ID, so a late
+   completion attaches nothing. A row's exit releases only its own consumers;
+   a viewer, player or save holds its own access. Do not keep a decoder warm
+   through an overscan mount or hidden element, and add no prefetch without a
+   separate bounded byte and concurrency budget and evidence. Height and
+   diagnostic caches hold compact facts within their caps, never item objects
+   or all-history sets.
 
 ## GUI Automation
 
