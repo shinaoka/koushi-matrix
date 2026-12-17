@@ -3946,8 +3946,8 @@ Renderer rules:
    which the slot is visible and demanded, before any coalescing, and keep it
    while the slot stays visible, demanded and unchanged. Replacing media under
    the same event ID, leaving the visible range, or dropping out of the
-   demanded set ends the interval. Sets are compared including attachment IDs, so `A → empty → A`
-   yields a different attachment for the final `A`.
+   demanded set ends the interval. Sets are compared including attachment
+   IDs, so `A → empty → A` yields a different attachment for the final `A`.
 3. React owns the DOM attachment. On release it first invalidates the outgoing
    callbacks locally, then cleans up: pause players, detach sources, revoke
    owned Blob URLs exactly once (never a URL it does not own), remove queued
@@ -4160,7 +4160,7 @@ Bounds:
    | --- | --- | --- | --- | --- |
    | Replace-demand entries | `DISPLAY_TASKS_ACTIVE_MAX` | Installed sets only: at most `TIMELINE_DEMAND_VIEWS_MAX` × `TIMELINE_DEMAND_SET_ENTRIES_MAX` per connection; Core keeps no queue entry without an installed grant | `DISPLAY_TASKS_UNSETTLED_MAX` | Pinned, Core in-memory |
    | Interim `DownloadMedia`, `RequestReplyQuoteThumbnail`, avatar bridge, link-preview image | Same shared counters | One entry per live interim consumer (visible slots), removed on release | Same shared counter | Pinned, Core in-memory, renderer payload |
-   | Renderer text preview read | At most one *unsettled* read (running, or aborted but not yet settled) per file-preview slot, and at most `TIMELINE_DEMAND_SET_ENTRIES_MAX` unsettled reads per view, so at most `TIMELINE_DEMAND_VIEWS_MAX` × `TIMELINE_DEMAND_SET_ENTRIES_MAX` per connection | A `Pending` slot whose read cannot start under either limit waits in `Pending` with no read; it starts when the slot's previous read settles or a per-view place frees, and is dropped if the slot leaves `Pending` first | Aborted at the exit edge but counted against both limits until its IPC promise settles; the settled result is discarded unless its attachment ID is current | Each unsettled read reserves `MAX_TEXT_PREVIEW_BYTES` (256 KiB, enforced by the bounded UTF-8 reader) of renderer payload from start until settlement; once attached, the text is the slot's one per-entry-capped payload |
+   | Renderer text preview read | At most one *unsettled* read (running, or aborted but not yet settled) per file-preview slot, keyed by the slot identity (`TimelineKey`, event ID, slot) and not by row instance or view instance, so a remount or a reopened view does not open a second place; at most `TIMELINE_DEMAND_SET_ENTRIES_MAX` unsettled reads per view; and at most `TIMELINE_DEMAND_VIEWS_MAX` × `TIMELINE_DEMAND_SET_ENTRIES_MAX` unsettled reads per renderer connection, a counter that also includes reads started by retired views and unmounted rows until they settle | A `Pending` slot whose read cannot start under any of these limits waits in `Pending` with no read; it starts when the slot's previous read settles or a per-view or per-connection place frees, and is dropped if the slot leaves `Pending` first | Aborted at the exit edge (including view retirement and unmount) but counted against every limit it was admitted under until its IPC promise settles; the settled result is discarded unless its attachment ID is current | Each unsettled read reserves `MAX_TEXT_PREVIEW_BYTES` (256 KiB, enforced by the bounded UTF-8 reader) of renderer payload from start until settlement; once attached, the text is the slot's one per-entry-capped payload |
    | Renderer PDF thumbnail job | 1 (serial queue) | One per demanded PDF slot; removed on exit | At most 1 (the cancelled running job; the next starts only after it settles) | Renderer payload |
    | Viewer, player, save handle | One handle per open viewer or player selection plus one per accepted save; not a display task, so outside the display counters | None in this contract | Late acquisition released on arrival | Own pins, outside `DISPLAY_PINNED_BYTES_MAX`; this contract claims no cap on them beyond that handle count |
 
@@ -4227,6 +4227,13 @@ and the e2e cleanup and retention specs:
    - late success and late failure after exit; cancellation; duplicate and
      reordered replacements; exit and re-entry before acknowledgement
      (`A → empty → A`); remount into a new instance;
+   - a capped replacement that pushes a still-visible `Attached` slot out of
+     the demanded set (detached, ID invalidated, `Empty`, then `Pending` under
+     a fresh ID when room returns); an oversize rejection with more visible
+     slots than the cap (only the capped set returns to `Pending`); rapid
+     exit and re-entry of a file-preview slot whose aborted text read has not
+     settled (no second read for the slot, unsettled reads and their
+     reserved bytes within the Bounds limits);
    - source replacement while visible and while hidden; redaction; no stale
      `Ready` reference in any projection; a fresh demand after eviction; the
      original unchanged by preview handling;
