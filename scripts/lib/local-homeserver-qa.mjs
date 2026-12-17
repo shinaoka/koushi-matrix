@@ -252,7 +252,11 @@ function startSynapseHomeserver(
     }
   );
   if (build.status !== 0) {
-    throw new Error("local Synapse Docker image build failed");
+    // Docker's stderr is never echoed (it can carry local paths); report only
+    // an allow-listed failure kind so CI shows why the build failed.
+    const kind = dockerBuildFailureKind(`${build.stderr ?? ""}\n${build.stdout ?? ""}`, build.error);
+    const exit = build.signal ? `signal=${build.signal}` : `exit=${build.status}`;
+    throw new Error(`local Synapse Docker image build failed (kind=${kind}, ${exit})`);
   }
 
   const containerName = `koushi-synapse-local-qa-${process.pid}-${Date.now()}`;
@@ -340,6 +344,37 @@ export function synapseRuntimeIdentity({
   // setting UID for non-root would make /start.py attempt chown and gosu.
   if (uid === 0) identity.push("-e", "UID=0", "-e", `GID=${gid}`);
   return identity;
+}
+
+/** Allow-listed `docker build` failure kinds, matched in order against its output. */
+const DOCKER_BUILD_FAILURE_KINDS = [
+  ["daemon_unavailable", /cannot connect to the docker daemon|permission denied while trying to connect|is the docker daemon running/i],
+  ["buildx_missing", /buildx (?:component|plugin) is missing|buildkit is enabled but the buildx/i],
+  ["registry_rate_limited", /toomanyrequests|too many requests|pull rate limit|rate limit exceeded/i],
+  ["registry_auth", /unauthorized|authentication required|access denied|denied: |error getting credentials|credential helper|docker-credential-/i],
+  ["manifest_unknown", /manifest unknown|manifest for .* not found|not found: manifest|no matching manifest/i],
+  ["registry_network", /dial tcp|i\/o timeout|tls handshake|no such host|connection refused|connection reset|context deadline exceeded|temporary failure in name resolution|net\/http|eof$|server misbehaving|503 service unavailable|502 bad gateway|500 internal server error/im],
+  ["disk_full", /no space left on device/i],
+  ["dockerfile_step", /executor failed running|process ".*" did not complete successfully|failed to solve/i]
+];
+
+/**
+ * Classifies a failed `docker build` without exposing its output.
+ *
+ * @param {string} output Combined stderr/stdout of the build.
+ * @param {Error | undefined} [spawnError] spawnSync error, if the process did not run.
+ * @returns {string} One allow-listed failure-kind token.
+ */
+export function dockerBuildFailureKind(output, spawnError) {
+  if (spawnError) {
+    return "spawn_failed";
+  }
+  for (const [kind, pattern] of DOCKER_BUILD_FAILURE_KINDS) {
+    if (pattern.test(output)) {
+      return kind;
+    }
+  }
+  return "unknown";
 }
 
 /** @returns {string} Dockerfile for the pinned local Synapse QA image. */
