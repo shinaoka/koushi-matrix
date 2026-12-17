@@ -226,6 +226,7 @@ export function TimelineMediaAttachment({
     | { kind: "loading" }
     | { kind: "ready"; thumbnail: string; degraded: boolean }
     | { kind: "tooManyPages" }
+    | { kind: "overBudget" }
     | { kind: "failed" }
     | null
   >(null);
@@ -361,10 +362,16 @@ export function TimelineMediaAttachment({
         let opened: { destroy(): Promise<void> } | null = null;
         try {
           const [bytes, renderer] = await Promise.all([readPdfBytes(), import("./pdfRenderer")]);
-          // #2545: the job's reservation covers at most the source cap; a file
-          // larger than its declared size is not parsed automatically.
-          if (bytes.byteLength > PDF_AUTO_THUMBNAIL_MAX_BYTES) {
-            throw new renderer.PdfThumbnailOverBudget();
+          // #2545: measured before `openPdf`, which may transfer the buffer to
+          // the pdf.js worker and detach it. A read above the source cap (a
+          // file larger than its declared size) is never parsed automatically:
+          // the card keeps its capacity placeholder and opens on click.
+          const sourceBytes = bytes.byteLength;
+          if (renderer.pdfThumbnailCanvasPixelBudget(sourceBytes) === null) {
+            if (!cancelled) {
+              setPdfPreview({ kind: "overBudget" });
+            }
+            return;
           }
           const document = await renderer.openPdf(bytes);
           opened = document;
@@ -378,7 +385,7 @@ export function TimelineMediaAttachment({
           const { dataUrl, degraded } = await renderer.renderPdfThumbnail(
             document,
             320,
-            bytes.byteLength
+            sourceBytes
           );
           if (!cancelled) {
             setPdfPreview({ kind: "ready", thumbnail: dataUrl, degraded });
@@ -442,7 +449,11 @@ export function TimelineMediaAttachment({
     if (launchMode === "play") {
       done();
     } else if (launchMode === "pdf") {
-      if (!pdfPreviewAllowed || pdfPreview?.kind === "ready") {
+      if (
+        !pdfPreviewAllowed ||
+        pdfPreview?.kind === "ready" ||
+        pdfPreview?.kind === "overBudget"
+      ) {
         done();
         setPdfDialogOpen(true);
       } else if (pdfPreview?.kind === "failed" || pdfPreview?.kind === "tooManyPages") {
@@ -852,6 +863,8 @@ export function TimelineMediaAttachment({
         )
     : null;
   const pdfReady = pdfPreviewAllowed && pdfPreview?.kind === "ready";
+  // #2545: the capacity outcome of a read above the automatic source cap.
+  const pdfOverBudget = pdfPreviewAllowed && pdfPreview?.kind === "overBudget";
   const pdfLoading = pdfPreviewAllowed && (pdfPreview === null || pdfPreview.kind === "loading");
   const backgroundAction: (() => void) | null = playsInline
     ? null
@@ -862,7 +875,7 @@ export function TimelineMediaAttachment({
           ? null
           : onDownload
     : pdfPreviewAllowed
-      ? pdfReady
+      ? pdfReady || pdfOverBudget
         ? () => setPdfDialogOpen(true)
         : pdfLoading
           ? null
@@ -1059,7 +1072,9 @@ export function TimelineMediaAttachment({
         {pdfReady && pdfPreview?.kind === "ready" && pdfPreview.degraded ? (
           <p className="message-media-preview-note">{t("timeline.pdfContentPartial")}</p>
         ) : null}
-        {pdfOverSize || (pdfPreviewAllowed && pdfPreview?.kind === "tooManyPages") ? (
+        {pdfOverSize ||
+        pdfOverBudget ||
+        (pdfPreviewAllowed && pdfPreview?.kind === "tooManyPages") ? (
           <p className="message-media-preview-note" title={t("timeline.mediaPdfTooLarge")}>
             {t("timeline.mediaPdfTooLarge")}
           </p>
@@ -1119,7 +1134,8 @@ export function TimelineMediaAttachment({
           <span style={{ width: `${uploadProgressPercentValue}%` }} />
         </div>
       ) : null}
-      {pdfDialogOpen && (pdfReady || (pdfViewerOnly && readyDownload !== null)) ? (
+      {pdfDialogOpen &&
+      (pdfReady || pdfOverBudget || (pdfViewerOnly && readyDownload !== null)) ? (
         <MediaPdfViewerDialog
           filename={media.filename}
           readPdf={readPdfBytes}
