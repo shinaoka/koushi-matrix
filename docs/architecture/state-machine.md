@@ -3939,8 +3939,15 @@ Renderer rules:
 7. A view open refused with the typed capacity error leaves that pane with
    empty demand (every visible slot shows the capacity placeholder); the
    renderer retires one of its own views and retries the open. A replacement
-   rejected as oversized (Core demand rule 3) is a renderer defect: the
-   renderer sends its capped demanded set as the next revision.
+   rejected as oversized (Core demand rule 3) is a renderer defect. Because
+   Core has then installed the empty set for the view, the renderer treats
+   every slot of that view as released by Core: it runs the local detach of
+   rule 3 on each attached slot, moves every visible slot back to `Pending`
+   under a fresh attachment ID (so completions for the old IDs are stale),
+   and sends its capped demanded set as the next revision. View expiry,
+   connection loss and generation change are handled the same way, with a
+   fresh view (Core demand rule 5) in place of the next revision. A slot is
+   therefore never left `Attached` without a live Core grant.
 
 Core demand contract:
 
@@ -3962,7 +3969,7 @@ Core demand contract:
    the local detach. Core processes it in channel order:
    - If the slot's grant is still live when the open is processed, Core in the
      same serialized step takes the handle's own pin on the displayed preview
-     entry (so the viewer can show it) and starts or joins the original's
+     entry, if one is published (so the viewer can show it) and starts or joins the original's
      acquisition under the handle. The row grant keeps the preview's bytes
      accessible up to that step because the replacement that would remove it
      is processed after the open; once the handle holds its own pin the row
@@ -4121,9 +4128,9 @@ Bounds:
    | --- | --- | --- | --- | --- |
    | Replace-demand entries | `DISPLAY_TASKS_ACTIVE_MAX` | Installed sets only: at most `TIMELINE_DEMAND_VIEWS_MAX` × `TIMELINE_DEMAND_SET_ENTRIES_MAX` per connection; Core keeps no queue entry without an installed grant | `DISPLAY_TASKS_UNSETTLED_MAX` | Pinned, Core in-memory |
    | Interim `DownloadMedia`, `RequestReplyQuoteThumbnail`, avatar bridge, link-preview image | Same shared counters | One entry per live interim consumer (visible slots), removed on release | Same shared counter | Pinned, Core in-memory, renderer payload |
-   | Renderer text preview read | One per attached slot | None | Aborted on exit | Renderer payload |
+   | Renderer text preview read | One per demanded file-preview slot (it starts on entering `Pending`), so at most `TIMELINE_DEMAND_SET_ENTRIES_MAX` per view | None | Aborted at the exit edge | Renderer payload |
    | Renderer PDF thumbnail job | 1 (serial queue) | One per demanded PDF slot; removed on exit | At most 1 (the cancelled running job; the next starts only after it settles) | Renderer payload |
-   | Viewer, player, save handle | Own handle, outside display accounting | — | Late acquisition released on arrival | Own pins, outside `DISPLAY_PINNED_BYTES_MAX` |
+   | Viewer, player, save handle | One handle per open viewer or player selection plus one per accepted save; not a display task, so outside the display counters | None in this contract | Late acquisition released on arrival | Own pins, outside `DISPLAY_PINNED_BYTES_MAX`; this contract claims no cap on them beyond that handle count |
 
    Account-wide order. When a task place or pinned-byte headroom frees, Core
    starts the next deferred entry in one account-wide order: views in
@@ -4218,7 +4225,9 @@ and the e2e cleanup and retention specs:
     account-wide order as tasks settle. It also includes a steady viewport
     with more than `TIMELINE_DEMAND_SET_ENTRIES_MAX` visible slots, where
     departed slots hold no grant or pin after the next checkpoint, including
-    after an injected oversized set.
+    after an injected oversized set, after which no slot of that view stays
+    attached without a live grant and the capped set restores demand
+    (renderer rule 7).
 
 WebKit's reclamation of decoded pixels and graphics buffers is outside these
 invariants; #2531 measures it.
