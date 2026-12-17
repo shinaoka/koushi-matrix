@@ -3902,13 +3902,24 @@ Core demand contract:
    re-added slot gets a fresh grant. Stale generations and older revisions are
    rejected. Replaying an identical revision is idempotent; a conflicting
    payload for an accepted revision fails without changing the accepted set.
-4. When the last grant for a piece of work goes, Core withdraws its ready
-   reference, drops queued work, cancels and awaits owned tasks and releases
-   display-only holds. Every completion is fenced by source version, job and
-   live grant; stale outputs are dropped without restoring state.
-   Non-cancellable operations are retained until settled under a finite
-   concurrency limit. Retry, failure and deduplication stay in Rust. Losing
-   visibility never becomes a failed user download.
+4. Release has two steps that never wait for each other. **Local detach**
+   happens in the renderer at the slot's exit edge (renderer rule 3) and does
+   not wait for Core. **Core release** happens when Core accepts the
+   replacement that omits the slot: in that same serialized step it removes the
+   grant, and when the last grant for a piece of work goes it withdraws the
+   ready reference, drops queued work, signals cancellation of owned tasks and
+   releases display-only holds. The step does not await cancellation; the
+   cancelled task moves to retiring work (Bounds) and the step returns, so a
+   slow task cannot delay the next replacement, its acknowledgement or a view's
+   retirement. While it settles, the retiring task is fenced: its completion
+   carries the job identity and source version, and Core applies it only if a
+   live grant still names that job. Otherwise the output is dropped, its
+   staging files and holds are released, and no state, cache entry or ready
+   reference is restored. A re-added slot gets a new job rather than reviving
+   the retiring one; a validated cache entry written before the release may
+   still satisfy it. Non-cancellable operations retire the same way under
+   their cap. Retry, failure and deduplication stay in Rust. Losing visibility
+   never becomes a failed user download.
 5. At most one replacement is in flight and one latest set is pending per view.
    Acknowledgement means Core installed the set; a lost acknowledgement permits
    replaying the same revision. Closing a view permanently retires its token
