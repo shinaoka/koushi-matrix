@@ -23,13 +23,75 @@ import { layoutBudgetItem } from "./support/roomSwitch";
  * Expected failure: the current implementation requests quote thumbnails for
  * the whole resident projection, keeps a row's thumbnail attached while the row
  * sits in overscan, and reattaches a thumbnail state that landed while no row
- * consumed it. The test is marked `test.fail` until #2545 lands the lifetime
- * redesign; `KOUSHI_2545_UNSKIP=1` runs it as an ordinary test so the failing
- * assertions are printed. Each transition uses soft assertions so one run
- * reports every transition that does not hold yet, not only the first.
+ * consumed it. Every #2545 assertion is a named claim; preconditions are
+ * ordinary assertions. By default the test requires that exactly the claims in
+ * `FAILING_ON_CURRENT_MAIN` fail (TODO(#2545)) and every other assertion holds,
+ * so an unrelated failure is never absorbed and a claim that starts to hold
+ * turns the job red until stage 2 removes it from the list.
+ * `KOUSHI_2545_UNSKIP=1` instead requires every claim to hold and prints the
+ * ones that do not. One run reports every claim, not only the first failure.
  */
 
 const UNSKIP = process.env.KOUSHI_2545_UNSKIP === "1";
+
+/** TODO(#2545): the claims the current implementation fails, in check order. */
+const FAILING_ON_CURRENT_MAIN = [
+  "setup: no thumbnail request for quotes outside the mounted range",
+  "transition 1: the row that left the viewport released its thumbnail image",
+  "transition 2: the first reply no longer holds the thumbnail",
+  "transition 2: the second reply no longer holds the thumbnail",
+  "transition 3: no element of the removed rows survives GC",
+  "transition 5: the first reply does not reattach a completion from before it was mounted",
+  "transition 5: the second reply does not reattach a completion from before it was mounted",
+  "transition 5: the returning rows issue a fresh demand to validate the thumbnail"
+] as const;
+
+/**
+ * Records named #2545 claims. Only an assertion error is recorded as a claim
+ * failure; anything else (a crash, a closed page) is rethrown.
+ */
+class Claims {
+  private readonly outcomes: { id: string; error: string | null }[] = [];
+
+  async check(id: string, assertion: () => void | Promise<void>): Promise<void> {
+    if (this.outcomes.some((outcome) => outcome.id === id)) {
+      throw new Error(`duplicate #2545 claim: ${id}`);
+    }
+    try {
+      await assertion();
+      this.outcomes.push({ id, error: null });
+    } catch (error) {
+      if ((error as { matcherResult?: unknown }).matcherResult === undefined) throw error;
+      const message = String((error as Error).message)
+        // eslint-disable-next-line no-control-regex
+        .replace(/\u001b\[[0-9;]*m/g, "")
+        .split("\n")
+        .filter((line) => line.trim() !== "")
+        .slice(0, 4)
+        .join(" | ");
+      this.outcomes.push({ id, error: message });
+    }
+  }
+
+  verify(): void {
+    for (const outcome of this.outcomes) {
+      console.log(
+        `lifetime_2545 claim ${outcome.error === null ? "holds" : "fails"}: ${outcome.id}` +
+          (outcome.error === null ? "" : ` -- ${outcome.error}`)
+      );
+    }
+    const failing = this.outcomes.filter((outcome) => outcome.error !== null);
+    if (UNSKIP) {
+      expect(failing, "#2545 claims that do not hold").toEqual([]);
+      return;
+    }
+    expect(
+      failing.map((outcome) => outcome.id),
+      "TODO(#2545): exactly these claims fail on the current implementation; " +
+        "remove a claim from FAILING_ON_CURRENT_MAIN once it holds"
+    ).toEqual([...FAILING_ON_CURRENT_MAIN]);
+  }
+}
 
 const VIEWPORT = { width: 1280, height: 800 } as const;
 const TOTAL_ROWS = 300;
@@ -50,9 +112,11 @@ const OFFSCREEN_REPLY_IDS = [
 /** Row indices (oldest first) of the distinct offscreen quotes. */
 const OFFSCREEN_REPLY_INDEX = [40, 42, 44] as const;
 /**
- * The second reply sits directly above the first, which is the newest row. At
- * the measured 1280x800 window the second reply starts partially visible (its
- * top is clipped) and stays visible after the first one leaves the viewport.
+ * The second reply sits directly above the first, which is the newest row; a
+ * tall filler sits above both. At the measured 1280x800 window both replies
+ * start on screen, and the second stays visible after the first one leaves
+ * the viewport. The tall filler spans the top edge of the overscan both
+ * before and after that scroll, so the mounted range does not change.
  */
 const REPLY_SECOND_INDEX = TOTAL_ROWS - 2;
 const REPLY_FIRST_INDEX = TOTAL_ROWS - 1;
@@ -64,6 +128,23 @@ const STALE_THUMBNAIL_URL =
 const ORIGINAL_SOURCE_REF = "download/lifetime-shared-original";
 const VIEWER_LEASE_ID = 2545;
 const SAVE_LEASE_ID = 2546;
+const LATE_VIEWER_LEASE_ID = 2547;
+/** The filler directly above the replies is tall enough to hold the overscan edge. */
+const TALL_FILLER_INDEX = TOTAL_ROWS - 3;
+const TALL_FILLER_LINES = 160;
+
+/**
+ * Modules that own the shell (the timeline viewport, scrolling and the app
+ * harness), not a row. Animation frames they schedule are not row work.
+ */
+const SHELL_FRAME_OWNERS = [
+  /^src\/components\/TimelineView\.tsx$/,
+  /^src\/components\/timeline\/TimelineViewport[A-Za-z]*\.ts$/,
+  /^src\/components\/composer\.tsx$/,
+  /^src\/components\/WorkspaceRailEdge\.tsx$/,
+  /^src\/app\//,
+  /^src\/test\//
+];
 
 const LIFETIME_REFS = "__lifetime2545Refs";
 
@@ -111,6 +192,17 @@ function timelineItems(): unknown[] {
     }
     if (index === REPLY_FIRST_INDEX) {
       return replyItem(REPLY_FIRST_ID, index, SHARED_QUOTED_ID, "Harness Alice");
+    }
+    if (index === TALL_FILLER_INDEX) {
+      return {
+        ...(layoutBudgetItem(`$lifetime-filler-${index}:example.invalid`, index) as Record<
+          string,
+          unknown
+        >),
+        body: Array.from({ length: TALL_FILLER_LINES }, (_, line) => `Tall filler line ${line}`).join(
+          "\n"
+        )
+      };
     }
     return layoutBudgetItem(`$lifetime-filler-${index}:example.invalid`, index);
   });
@@ -318,7 +410,7 @@ function expectNoMoreThan(
   fields: readonly (keyof ResourceSnapshot)[]
 ): void {
   for (const field of fields) {
-    expect.soft(current[field], `${label}: ${field}`).toBeLessThanOrEqual(baseline[field]);
+    expect(current[field], `${label}: ${field}`).toBeLessThanOrEqual(baseline[field]);
   }
 }
 
@@ -335,11 +427,7 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
     browserName
   }) => {
     test.skip(browserName !== "chromium", "the GC probe uses the Chromium DevTools protocol");
-    test.fail(
-      !UNSKIP,
-      "TODO(#2545): the timeline keeps quote work for resident and overscan rows; " +
-        "run with KOUSHI_2545_UNSKIP=1 to see the failing assertions"
-    );
+    const claims = new Claims();
 
     await page.evaluate(() => window.__harness.clearInvocations());
     await seedTimelineItems(page, timelineItems());
@@ -365,18 +453,16 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
       .toBeGreaterThan(0);
     await settleFrames(page, 4);
     const initialRequests = await quoteRequests(page);
-    expect
-      .soft(
-        initialRequests.filter((id) => id === SHARED_QUOTED_ID),
-        "the two on-screen replies share one thumbnail request"
-      )
-      .toEqual([SHARED_QUOTED_ID]);
-    expect
-      .soft(
+    expect(
+      initialRequests.filter((id) => id === SHARED_QUOTED_ID),
+      "the two on-screen replies share one thumbnail request"
+    ).toEqual([SHARED_QUOTED_ID]);
+    await claims.check("setup: no thumbnail request for quotes outside the mounted range", () =>
+      expect(
         initialRequests.filter((id) => (OFFSCREEN_QUOTED_IDS as readonly string[]).includes(id)),
         "no thumbnail request for quotes outside the mounted range"
-      )
-      .toEqual([]);
+      ).toEqual([])
+    );
 
     await publishMediaStates(page, { [SHARED_QUOTED_ID]: THUMBNAIL_URL }, {
       [SHARED_QUOTED_ID]: ORIGINAL_SOURCE_REF
@@ -388,7 +474,8 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
     const baseline = await resourceSnapshot(page);
 
     // ---------------------------------------------------------------------
-    // Transition 1: the first reply leaves the viewport but stays mounted.
+    // Transition 1: the first reply leaves the viewport but stays mounted,
+    // and the mounted range is the same before and after the scroll.
     // ---------------------------------------------------------------------
     const mountedBefore = await mountedRowIds(page);
     await scrollRowBelowViewport(page, REPLY_FIRST_ID);
@@ -403,30 +490,30 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
     const mountedAfter = await mountedRowIds(page);
     console.log(
       `lifetime_2545 transition=1 mounted_before=${mountedBefore.length}` +
-        ` mounted_after=${mountedAfter.length}` +
-        ` mounted_range_unchanged=${JSON.stringify(mountedBefore) === JSON.stringify(mountedAfter)}`
+        ` mounted_after=${mountedAfter.length}`
+    );
+    expect(mountedAfter, "transition 1 precondition: the mounted range is unchanged").toEqual(
+      mountedBefore
     );
     const firstSlotInOverscan = await quoteSlot(page, REPLY_FIRST_ID);
     expect(firstSlotInOverscan, "the overscan row keeps a quote shell").not.toBeNull();
-    expect
-      .soft(firstSlotInOverscan?.height, "the overscan shell keeps its height")
-      .toBeCloseTo(firstSlotBefore.height, 1);
-    expect
-      .soft(firstSlotInOverscan?.width, "the overscan shell keeps its width")
-      .toBeCloseTo(firstSlotBefore.width, 1);
-    expect
-      .soft(
-        firstSlotInOverscan?.imageSrc ?? null,
-        "transition 1: the row that left the viewport released its thumbnail image"
-      )
-      .toBeNull();
-    expect
-      .soft((await quoteSlot(page, REPLY_SECOND_ID))?.imageSrc, "the second reply keeps it")
-      .toBe(THUMBNAIL_URL);
+    await claims.check("transition 1: the overscan shell keeps its size", () => {
+      expect(firstSlotInOverscan!.height, "height").toBeCloseTo(firstSlotBefore.height, 1);
+      expect(firstSlotInOverscan!.width, "width").toBeCloseTo(firstSlotBefore.width, 1);
+    });
+    await claims.check("transition 1: the row that left the viewport released its thumbnail image", () =>
+      expect(firstSlotInOverscan!.imageSrc).toBeNull()
+    );
+    const secondSlotSrc = (await quoteSlot(page, REPLY_SECOND_ID))?.imageSrc;
+    await claims.check("transition 1: the second reply keeps the thumbnail", () =>
+      expect(secondSlotSrc).toBe(THUMBNAIL_URL)
+    );
 
     // ---------------------------------------------------------------------
-    // Transition 2: open the original from the second reply, then scroll the
-    // reply out while the modal viewer blocks background scrolling.
+    // Transition 2: open the original from the second reply and let the
+    // viewer acquire its hold. Then scroll the reply out while the modal
+    // viewer blocks background scrolling: the rows let go of the thumbnail,
+    // the viewer keeps the hold it acquired.
     // ---------------------------------------------------------------------
     await page.evaluate(() => {
       window.__harness.deferCommand("hold_downloaded_media");
@@ -446,6 +533,16 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
     expect((await invocationArgs(page, "hold_downloaded_media"))[0]).toMatchObject({
       sourceRef: ORIGINAL_SOURCE_REF
     });
+    // The viewer's hold is acquired before the row leaves.
+    await page.evaluate(
+      (lease) => window.__harness.resolveDeferredCommand("hold_downloaded_media", 0, lease),
+      VIEWER_LEASE_ID
+    );
+    await settleFrames(page, 2);
+    expect(
+      await invocationArgs(page, "release_downloaded_media"),
+      "the open viewer has not released its acquired hold"
+    ).toEqual([]);
 
     await scrollRowBelowViewport(page, REPLY_SECOND_ID);
     await expect(viewer).toBeVisible();
@@ -453,18 +550,23 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
       (await rowViewport(page, REPLY_SECOND_ID)).inViewport,
       "second reply left the viewport"
     ).toBe(false);
-    for (const id of [REPLY_FIRST_ID, REPLY_SECOND_ID]) {
-      const slot = await quoteSlot(page, id);
-      expect
-        .soft(slot?.imageSrc ?? null, `transition 2: ${id} no longer holds the thumbnail`)
-        .toBeNull();
+    for (const [id, label] of [
+      [REPLY_FIRST_ID, "first"],
+      [REPLY_SECOND_ID, "second"]
+    ] as const) {
+      const src = (await quoteSlot(page, id))?.imageSrc ?? null;
+      await claims.check(`transition 2: the ${label} reply no longer holds the thumbnail`, () =>
+        expect(src).toBeNull()
+      );
     }
-    expect
-      .soft(
-        await invocationArgs(page, "release_downloaded_media"),
-        "the viewer keeps its own access to the original"
-      )
-      .toEqual([]);
+    await settleFrames(page, 2);
+    const releasesAfterExit = (await invocationArgs(page, "release_downloaded_media")).map(
+      (args) => args.leaseId
+    );
+    await claims.check(
+      "transition 2: the viewer keeps its acquired hold while the row is out of view",
+      () => expect(releasesAfterExit).not.toContain(VIEWER_LEASE_ID)
+    );
 
     // The save is accepted separately while the viewer is open.
     await viewer.getByRole("button", { name: /^Download / }).click();
@@ -472,7 +574,7 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
       .poll(async () => (await invocationArgs(page, "hold_downloaded_media")).length)
       .toBe(2);
     await page.evaluate(
-      (lease) => window.__harness.resolveDeferredCommand("hold_downloaded_media", 1, lease),
+      (lease) => window.__harness.resolveDeferredCommand("hold_downloaded_media", 0, lease),
       SAVE_LEASE_ID
     );
     await expect
@@ -482,9 +584,20 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
     // ---------------------------------------------------------------------
     // Transition 3: scroll into unseen history until both replies leave
     // overscan. No row DOM, observers, element refs, listeners or scheduled
-    // callbacks survive for those instances.
+    // callbacks survive for those instances. Pending frames are captured at
+    // the instant each row leaves the document; nothing is drained.
     // ---------------------------------------------------------------------
     await rememberRowInstances(page, [REPLY_FIRST_ID, REPLY_SECOND_ID]);
+    await page.evaluate(
+      (ids) =>
+        window.__resourceLedger.watchRemoval(
+          ids.flatMap((id) => {
+            const row = document.querySelector(`[data-item-id="${CSS.escape(id)}"]`);
+            return row ? [row] : [];
+          })
+        ),
+      [REPLY_FIRST_ID, REPLY_SECOND_ID]
+    );
     for (let step = 0; step < 400; step += 1) {
       const target = await rowViewport(page, OFFSCREEN_REPLY_IDS[1]);
       if (target.inViewport) break;
@@ -498,41 +611,49 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
     for (const id of [REPLY_FIRST_ID, REPLY_SECOND_ID]) {
       expect((await rowViewport(page, id)).mounted, `${id} left overscan`).toBe(false);
     }
-    await page.evaluate(() => window.__resourceLedger.flushAnimationFrames());
     const inHistory = await resourceSnapshot(page);
-    expect.soft(inHistory.detachedNodeListeners, "transition 3: listeners on removed rows").toBe(0);
-    expect
-      .soft(inHistory.detachedObserverTargets, "transition 3: observers on removed rows")
-      .toBe(0);
-    expect
-      .soft(inHistory.animationFrames, "transition 3: scheduled frames")
-      .toBeLessThanOrEqual(baseline.animationFrames);
+    await claims.check("transition 3: no listeners on removed rows", () =>
+      expect(inHistory.detachedNodeListeners).toBe(0)
+    );
+    await claims.check("transition 3: no observer targets on removed rows", () =>
+      expect(inHistory.detachedObserverTargets).toBe(0)
+    );
+    const removalFrames = await page.evaluate(() => window.__resourceLedger.removalFrames());
+    const rowFrames = removalFrames.filter(
+      (frame) =>
+        frame.owner !== null && !SHELL_FRAME_OWNERS.some((pattern) => pattern.test(frame.owner!))
+    );
+    console.log(
+      `lifetime_2545 transition=3 frames_pending_at_removal=${JSON.stringify(removalFrames)}`
+    );
+    await claims.check(
+      "transition 3: no animation frame scheduled by row code outlives the removed rows",
+      () => expect(rowFrames).toEqual([])
+    );
     const survivors = await survivingRowInstances(page);
     console.log(
       `lifetime_2545 transition=3 surviving_row_elements=${survivors.length}` +
         ` sample=${JSON.stringify(survivors.slice(0, 8))}`
     );
-    expect.soft(survivors, "transition 3: element refs of the removed rows").toEqual([]);
+    await claims.check("transition 3: no element of the removed rows survives GC", () =>
+      expect(survivors).toEqual([])
+    );
 
     // ---------------------------------------------------------------------
-    // Transition 4: close the viewer. Its access is released, including the
-    // acquisition that completes late; the accepted save finishes after it.
+    // Transition 4: close the viewer. Its acquired hold is released; the
+    // accepted save finishes after it and releases its own.
     // ---------------------------------------------------------------------
     await viewer.getByRole("button", { name: "Close media viewer" }).click();
     await expect(viewer).toBeHidden();
-    await page.evaluate(
-      (lease) => window.__harness.resolveDeferredCommand("hold_downloaded_media", 0, lease),
-      VIEWER_LEASE_ID
-    );
     await expect
       .poll(async () => (await invocationArgs(page, "release_downloaded_media")).map((a) => a.leaseId))
       .toContain(VIEWER_LEASE_ID);
-    expect
-      .soft(
-        (await invocationArgs(page, "release_downloaded_media")).map((a) => a.leaseId),
-        "transition 4: closing the viewer does not end the accepted save"
-      )
-      .not.toContain(SAVE_LEASE_ID);
+    const releasesAfterClose = (await invocationArgs(page, "release_downloaded_media")).map(
+      (a) => a.leaseId
+    );
+    await claims.check("transition 4: closing the viewer does not end the accepted save", () =>
+      expect(releasesAfterClose).not.toContain(SAVE_LEASE_ID)
+    );
     await page.evaluate(() =>
       window.__harness.resolveDeferredCommand("save_downloaded_media", 0, null)
     );
@@ -546,15 +667,16 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
       `lifetime_2545 transition=4 surviving_row_elements=${survivorsAfterClose.length}`
     );
 
-    // An earlier completion for the shared quote lands while no row consumes it.
+    // A thumbnail state for the shared quote lands while no row consumes it.
     await publishMediaStates(page, { [SHARED_QUOTED_ID]: STALE_THUMBNAIL_URL }, {});
     const sharedRequestsBeforeReturn = (await quoteRequests(page)).filter(
       (id) => id === SHARED_QUOTED_ID
     ).length;
 
     // ---------------------------------------------------------------------
-    // Transition 5: return to the same rows. The earlier completion cannot
-    // reattach to the new instances; a cache hit is allowed after validation.
+    // Transition 5: return to the same rows. The state that landed while no
+    // row consumed it does not reattach to the new instances; a fresh demand
+    // is issued, and a state published after it is shown.
     // ---------------------------------------------------------------------
     for (let step = 0; step < 400; step += 1) {
       const target = await rowViewport(page, REPLY_FIRST_ID);
@@ -563,50 +685,76 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
     }
     await scrollTimelineBy(page, 100_000);
     await settleFrames(page, 4);
-    for (const id of [REPLY_FIRST_ID, REPLY_SECOND_ID]) {
+    for (const [id, label] of [
+      [REPLY_FIRST_ID, "first"],
+      [REPLY_SECOND_ID, "second"]
+    ] as const) {
       expect(await rowViewport(page, id), `${id} is back on screen`).toEqual({
         mounted: true,
         inViewport: true
       });
-      expect
-        .soft(
-          (await quoteSlot(page, id))?.imageSrc ?? null,
-          `transition 5: ${id} does not reattach a completion from before it was mounted`
-        )
-        .not.toBe(STALE_THUMBNAIL_URL);
+      const src = (await quoteSlot(page, id))?.imageSrc ?? null;
+      await claims.check(
+        `transition 5: the ${label} reply does not reattach a completion from before it was mounted`,
+        () => expect(src).not.toBe(STALE_THUMBNAIL_URL)
+      );
     }
-    expect
-      .soft(
-        (await quoteRequests(page)).filter((id) => id === SHARED_QUOTED_ID).length,
-        "transition 5: the returning rows issue a fresh demand to validate the thumbnail"
-      )
-      .toBeGreaterThan(sharedRequestsBeforeReturn);
+    const sharedRequestsAfterReturn = (await quoteRequests(page)).filter(
+      (id) => id === SHARED_QUOTED_ID
+    ).length;
+    await claims.check(
+      "transition 5: the returning rows issue a fresh demand to validate the thumbnail",
+      () => expect(sharedRequestsAfterReturn).toBeGreaterThan(sharedRequestsBeforeReturn)
+    );
 
-    // A validated cache hit is fine.
+    // A state published after the return is shown.
     await publishMediaStates(page, { [SHARED_QUOTED_ID]: THUMBNAIL_URL }, {});
     for (const id of [REPLY_FIRST_ID, REPLY_SECOND_ID]) {
       await expect.poll(async () => (await quoteSlot(page, id))?.imageSrc).toBe(THUMBNAIL_URL);
     }
 
     // Back at the same viewport the live resources match the first visit.
-    await page.evaluate(() => window.__resourceLedger.flushAnimationFrames());
     const returned = await resourceSnapshot(page);
     console.log(
       `lifetime_2545 baseline=${JSON.stringify(baseline)} returned=${JSON.stringify(returned)}`
     );
-    expectNoMoreThan("returned to the same viewport", returned, baseline, [
-      "resizeObservers",
-      "intersectionObservers",
-      "mutationObservers",
-      "eventListeners",
-      "detachedNodeListeners",
-      "detachedObserverTargets",
-      "objectUrls",
-      "playingMedia"
-    ]);
-    expect.soft(returned.detachedNodeListeners).toBe(0);
-    expect.soft(returned.detachedObserverTargets).toBe(0);
+    await claims.check("transition 5: live resources are back at the first-visit level", () =>
+      expectNoMoreThan("returned to the same viewport", returned, baseline, [
+        "resizeObservers",
+        "intersectionObservers",
+        "mutationObservers",
+        "eventListeners",
+        "detachedNodeListeners",
+        "detachedObserverTargets",
+        "objectUrls",
+        "playingMedia"
+      ])
+    );
+
+    // ---------------------------------------------------------------------
+    // Late acquisition, checked on its own: the viewer is closed before its
+    // hold resolves, and the hold that lands late is released.
+    // ---------------------------------------------------------------------
+    await page
+      .locator(`[data-item-id="${REPLY_SECOND_ID}"]`)
+      .getByRole("button", { name: "Open image from Harness Alice" })
+      .click();
+    await expect(viewer).toBeVisible();
+    await expect
+      .poll(async () => (await invocationArgs(page, "hold_downloaded_media")).length)
+      .toBe(3);
+    await viewer.getByRole("button", { name: "Close media viewer" }).click();
+    await expect(viewer).toBeHidden();
+    await page.evaluate(
+      (lease) => window.__harness.resolveDeferredCommand("hold_downloaded_media", 0, lease),
+      LATE_VIEWER_LEASE_ID
+    );
+    await expect
+      .poll(async () => (await invocationArgs(page, "release_downloaded_media")).map((a) => a.leaseId))
+      .toContain(LATE_VIEWER_LEASE_ID);
+
     // Still one room, one shell: nothing above was proven by a teardown.
     await expect(page.getByRole("main", { name: "Conversation timeline" })).toBeVisible();
+    claims.verify();
   });
 });

@@ -25,6 +25,23 @@ export interface ResourceLedger {
   pauseAnimationFrames(): void;
   resumeAnimationFrames(): void;
   flushAnimationFrames(): void;
+  /**
+   * Watch the removal of `elements` (#2545). From now on every animation-frame
+   * registration records the app module that scheduled it; when a removed
+   * subtree contains a watched element, the callbacks pending at that instant
+   * are captured without running any of them.
+   */
+  watchRemoval(elements: readonly Element[]): void;
+  /** Callbacks pending when a watched element was removed and never cancelled. */
+  removalFrames(): RemovalFrame[];
+}
+
+/** One animation-frame callback captured at the removal of a watched element. */
+export interface RemovalFrame {
+  /** `/src/...` module of the innermost app frame that scheduled it, if any. */
+  owner: string | null;
+  /** Whether it is still queued or has run since (it was never cancelled). */
+  state: "pending" | "ran";
 }
 
 declare global {
@@ -209,6 +226,46 @@ export async function installResourceLedger(page: Page): Promise<void> {
       w.cancelAnimationFrame as ((id: number) => void) | undefined
     )?.bind(window);
     const rafCallbacks = new Map<number, FrameRequestCallback>();
+    // #2545: who scheduled each queued callback, and what was queued when a
+    // watched element left the document.
+    let traceRafOwners = false;
+    const rafOwners = new Map<number, string | null>();
+    const removalCaptured = new Map<number, { owner: string | null; state: "pending" | "ran" }>();
+    const watchedElements = new Set<Element>();
+    function rafOwner(): string | null {
+      const limit = Error.stackTraceLimit;
+      Error.stackTraceLimit = 64;
+      const stack = new Error().stack ?? "";
+      Error.stackTraceLimit = limit;
+      const match = /\/(src\/[^?:)\s]+)/.exec(stack);
+      return match ? match[1]! : null;
+    }
+    function captureRemoval(node: Node): void {
+      if (watchedElements.size === 0) return;
+      let hit = false;
+      for (const element of watchedElements) {
+        if (node === element || node.contains(element)) {
+          watchedElements.delete(element);
+          hit = true;
+        }
+      }
+      if (!hit) return;
+      for (const id of rafCallbacks.keys()) {
+        if (!removalCaptured.has(id)) {
+          removalCaptured.set(id, { owner: rafOwners.get(id) ?? null, state: "pending" });
+        }
+      }
+    }
+    const nativeRemoveChild = Node.prototype.removeChild;
+    Node.prototype.removeChild = function <T extends Node>(this: Node, child: T): T {
+      captureRemoval(child);
+      return nativeRemoveChild.call(this, child) as T;
+    };
+    const nativeElementRemove = Element.prototype.remove;
+    Element.prototype.remove = function (this: Element): void {
+      captureRemoval(this);
+      nativeElementRemove.call(this);
+    };
     let nextRafId = 1;
     let rafScheduled = false;
     let rafNativeId: number | null = null;
@@ -228,6 +285,9 @@ export async function installResourceLedger(page: Page): Promise<void> {
       const entries = [...rafCallbacks.entries()];
       for (const [id, callback] of entries) {
         if (!rafCallbacks.delete(id)) continue;
+        rafOwners.delete(id);
+        const captured = removalCaptured.get(id);
+        if (captured) captured.state = "ran";
         try {
           callback(now);
         } catch (error) {
@@ -243,11 +303,14 @@ export async function installResourceLedger(page: Page): Promise<void> {
       w.requestAnimationFrame = ((callback: FrameRequestCallback): number => {
         const id = nextRafId++;
         rafCallbacks.set(id, callback);
+        if (traceRafOwners) rafOwners.set(id, rafOwner());
         scheduleRafFlush();
         return id;
       }) as AnyRecord[string];
       w.cancelAnimationFrame = ((id: number): void => {
         rafCallbacks.delete(id);
+        rafOwners.delete(id);
+        removalCaptured.delete(id);
       }) as AnyRecord[string];
     }
 
@@ -394,6 +457,15 @@ export async function installResourceLedger(page: Page): Promise<void> {
       },
       flushAnimationFrames() {
         runQueuedFrames(performance.now());
+      },
+      watchRemoval(elements) {
+        traceRafOwners = true;
+        removalCaptured.clear();
+        watchedElements.clear();
+        for (const element of elements) watchedElements.add(element);
+      },
+      removalFrames() {
+        return [...removalCaptured.values()].map((frame) => ({ ...frame }));
       }
     };
     w.__resourceLedger = api;
