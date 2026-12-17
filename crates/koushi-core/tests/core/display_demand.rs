@@ -2575,6 +2575,51 @@ fn inline_and_quote_renditions_follow_the_media_facts() {
             Rendition::InlineOriginal,
             Rendition::QuoteOriginal,
         ),
+        // An encrypted PNG or lossless WebP is decided by its
+        // `thumbnail_file` like any encrypted image: the lossless exception
+        // is for the plaintext server thumbnail only.
+        (
+            MediaFacts {
+                shape: MediaShape::LosslessStill,
+                ..encrypted(Some(800))
+            },
+            Rendition::InlineThumbnail,
+            Rendition::QuoteThumbnail,
+        ),
+        (
+            MediaFacts {
+                shape: MediaShape::LosslessStill,
+                ..encrypted(Some(799))
+            },
+            Rendition::InlineOriginal,
+            Rendition::QuoteThumbnail,
+        ),
+        (
+            MediaFacts {
+                shape: MediaShape::LosslessStill,
+                ..encrypted(None)
+            },
+            Rendition::InlineOriginal,
+            Rendition::QuoteOriginal,
+        ),
+        // An encrypted animated image or sticker stays original whatever
+        // its `thumbnail_file`.
+        (
+            MediaFacts {
+                shape: MediaShape::Animated,
+                ..encrypted(Some(1600))
+            },
+            Rendition::InlineOriginal,
+            Rendition::QuoteOriginal,
+        ),
+        (
+            MediaFacts {
+                sticker: true,
+                ..encrypted(Some(1600))
+            },
+            Rendition::InlineOriginal,
+            Rendition::QuoteOriginal,
+        ),
         // Not an image (video poster): never an original-derived rendition.
         (
             facts(MediaShape::Other),

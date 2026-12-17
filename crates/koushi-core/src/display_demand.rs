@@ -246,8 +246,9 @@ pub struct MediaFacts {
 /// - Inline, plaintext still image: `InlineThumbnail` (server
 ///   `Thumbnail { 800, 600 }`), except PNG and lossless WebP, which stay
 ///   original.
-/// - Inline, encrypted: `InlineThumbnail` (its `thumbnail_file`) when that
-///   file's long edge is at least 800 px, else the original.
+/// - Inline, encrypted still image (lossless or not): `InlineThumbnail` (its
+///   `thumbnail_file`) when that file's long edge is at least 800 px, else
+///   the original.
 /// - Animated images and stickers: the original.
 /// - Quotes follow the same rules at 480x360 (`QUOTE_THUMBNAIL_FILE_MIN_LONG_EDGE`
 ///   for an encrypted `thumbnail_file`); a lossless still image is quoted
@@ -280,7 +281,9 @@ fn uses_original(facts: &MediaFacts, min_long_edge: u32, lossless_stays_original
         MediaShape::Other => false,
         MediaShape::Animated => true,
         _ if facts.sticker => true,
-        MediaShape::LosslessStill if lossless_stays_original => true,
+        // The lossless exception is for the server thumbnail of a plaintext
+        // source; an encrypted source is decided by its `thumbnail_file`.
+        MediaShape::LosslessStill if lossless_stays_original && !facts.encrypted => true,
         _ if facts.encrypted => facts
             .thumbnail_file_long_edge
             .is_none_or(|edge| edge < min_long_edge),
