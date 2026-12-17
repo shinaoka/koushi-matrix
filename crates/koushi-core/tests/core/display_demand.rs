@@ -2295,7 +2295,8 @@ fn a_row_open_between_an_edit_and_its_replacement_never_starts_the_old_original(
 /// save) of a version already invalidated is refused as `Replaced` even when
 /// the projection still lags and calls it `Valid`. No handle and no
 /// `StartOriginal` start for it; a handle opened before the edit keeps
-/// reading, and the save it accepts does too.
+/// reading, and the save it accepts retains a hold on that acquisition
+/// (`RetainOriginal`) instead of starting a new one (#2553 audit round 5).
 #[test]
 fn an_explicit_open_of_an_invalidated_version_never_starts_the_old_original() {
     let mut h = Harness::new();
@@ -2329,12 +2330,81 @@ fn an_explicit_open_of_an_invalidated_version_never_starts_the_old_original() {
     }
     assert_eq!(h.counts().handles, handles_before, "no new handle");
 
-    // The handle opened before the edit keeps reading, and its save too.
+    // The handle opened before the edit keeps reading, and its save too: the
+    // save is retained access to the acquisition `existing` holds, not a new
+    // acquisition of the invalidated version.
     assert!(h.ledger.handle_acquired(existing));
     let save = h.ledger.accept_save(existing).expect("handle is open");
-    h.ledger.take_effects();
-    assert!(h.ledger.original_settled(save, &v1.source));
+    assert_eq!(
+        h.ledger.take_effects(),
+        vec![DemandEffect::RetainOriginal {
+            handle: save,
+            from: existing,
+            source: v1.source.clone(),
+        }],
+        "a hold on the existing acquisition, no StartOriginal"
+    );
+    assert_eq!(h.counts().handles, handles_before + 1, "only the save");
+    assert!(h.ledger.handle_acquired(save));
+    // Nothing was started for the save: an arrival for it is released late.
+    assert!(!h.ledger.original_settled(save, &v1.source));
+    assert_eq!(
+        h.ledger.take_effects(),
+        vec![DemandEffect::ReleaseLateAcquisition { handle: save }]
+    );
+    // Closing the viewer releases only its own hold; the save keeps reading.
     assert!(h.ledger.close_handle(existing));
+    assert_eq!(
+        h.ledger.take_effects(),
+        vec![DemandEffect::ReleaseOriginal { handle: existing }]
+    );
     assert!(h.ledger.handle_acquired(save));
     assert!(h.ledger.close_handle(save));
+    assert_eq!(
+        h.ledger.take_effects(),
+        vec![DemandEffect::ReleaseOriginal { handle: save }]
+    );
+
+    // A pre-edit handle whose original is still pending holds no bytes to
+    // retain: its save is refused and nothing starts.
+    let v2 = SourceVersion::new(v1.source.event_id.clone(), 2);
+    let (pending, _) = handle_of(
+        h.ledger
+            .open_explicit(HandleKind::Viewer, &v2, &h.projection),
+    );
+    h.ledger.take_effects();
+    h.ledger
+        .invalidate_source(&v2.event_id, Invalidation::Edited);
+    h.ledger.take_effects();
+    assert_eq!(h.ledger.accept_save(pending), None);
+    assert!(!starts_original(&h.ledger.take_effects(), &v2));
+    assert!(h.ledger.close_handle(pending));
+    h.ledger.take_effects();
+
+    // A later open of the replacement still acquires normally, and its save
+    // starts its own acquisition.
+    let v3 = SourceVersion::new(v1.source.event_id.clone(), 3);
+    let (replacement, _) = handle_of(h.ledger.open_explicit(
+        HandleKind::Viewer,
+        &v3,
+        &h.projection,
+    ));
+    assert_eq!(
+        h.ledger.take_effects(),
+        vec![DemandEffect::StartOriginal {
+            handle: replacement,
+            source: v3.clone(),
+        }]
+    );
+    assert!(h.ledger.original_settled(replacement, &v3));
+    let fresh_save = h.ledger.accept_save(replacement).expect("handle is open");
+    assert_eq!(
+        h.ledger.take_effects(),
+        vec![DemandEffect::StartOriginal {
+            handle: fresh_save,
+            source: v3.clone(),
+        }]
+    );
+    assert!(h.ledger.close_handle(replacement));
+    assert!(h.ledger.close_handle(fresh_save));
 }

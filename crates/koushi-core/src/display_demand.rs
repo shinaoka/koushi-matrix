@@ -358,6 +358,15 @@ pub enum DemandEffect {
         handle: HandleId,
         source: SourceVersion,
     },
+    /// Retained access, not a new acquisition: `handle` (a save accepted from
+    /// `from`) takes its own hold on the original `from` already acquired.
+    /// Nothing is fetched; `ReleaseOriginal { handle }` later releases exactly
+    /// this hold, and closing `from` leaves it in place.
+    RetainOriginal {
+        handle: HandleId,
+        from: HandleId,
+        source: SourceVersion,
+    },
     /// An original arrived for a handle that is already closed, or for a
     /// version other than the one the handle was authorized for: release it on
     /// arrival.
@@ -1317,8 +1326,9 @@ impl DisplayDemandLedger {
     /// A fresh open (row or explicit) of a version an invalidation already
     /// named is refused: validated afresh, and `Replaced` even when the
     /// projection still lags and answers `Valid`. No handle is created and no
-    /// original acquisition starts; handles opened before the invalidation,
-    /// and the saves they accept, keep reading.
+    /// original acquisition starts; handles opened before the invalidation
+    /// keep reading, and the saves they accept retain access to the bytes
+    /// already acquired (`retain_invalidated_save`).
     fn refuse_invalidated_open(
         &self,
         source: &SourceVersion,
@@ -1336,19 +1346,75 @@ impl DisplayDemandLedger {
 
     /// Accept a save from an open handle: the save is its own consumer with
     /// its own pin on the bytes the handle reads, and outlives the handle.
+    ///
+    /// A save of a version an invalidation already named is retained access,
+    /// never a new acquisition (see [`Self::retain_invalidated_save`]).
     pub fn accept_save(&mut self, from: HandleId) -> Option<HandleId> {
-        let (source, preview) = {
+        let (source, preview, acquired) = {
             let handle = self.handles.get(&from)?;
-            (handle.source.clone(), handle.preview.clone())
+            (
+                handle.source.clone(),
+                handle.preview.clone(),
+                handle.acquired,
+            )
         };
+        if let Some(retained) = self.retain_invalidated_save(from, &source, &preview, acquired) {
+            return retained;
+        }
         Some(self.new_handle(HandleKind::Save, source, preview))
     }
 
+    /// The `StartOriginal` fence for saves, as [`Self::refuse_invalidated_open`]
+    /// is for opens. `None` when `source` is not invalidated (the save starts
+    /// its own acquisition). Otherwise no `StartOriginal` is emitted: the save
+    /// takes a hold on the original `from` already acquired (`RetainOriginal`)
+    /// and is acquired from the start; a later arrival for it is released as
+    /// late. A pre-edit handle whose acquisition is still pending holds no
+    /// bytes to retain, so its save is refused (`Some(None)`) until the
+    /// original settles.
+    fn retain_invalidated_save(
+        &mut self,
+        from: HandleId,
+        source: &SourceVersion,
+        preview: &Option<WorkKey>,
+        from_acquired: bool,
+    ) -> Option<Option<HandleId>> {
+        if !self.invalidated.contains(source) {
+            return None;
+        }
+        if !from_acquired {
+            return Some(None);
+        }
+        let id = self.insert_handle(HandleKind::Save, source.clone(), preview.clone(), true);
+        self.effects.push(DemandEffect::RetainOriginal {
+            handle: id,
+            from,
+            source: source.clone(),
+        });
+        Some(Some(id))
+    }
+
+    /// A handle with its own new acquisition. Every caller is fenced against
+    /// invalidated versions (`refuse_invalidated_open`,
+    /// `retain_invalidated_save`).
     fn new_handle(
         &mut self,
         kind: HandleKind,
         source: SourceVersion,
         preview: Option<WorkKey>,
+    ) -> HandleId {
+        let id = self.insert_handle(kind, source.clone(), preview, false);
+        self.effects
+            .push(DemandEffect::StartOriginal { handle: id, source });
+        id
+    }
+
+    fn insert_handle(
+        &mut self,
+        kind: HandleKind,
+        source: SourceVersion,
+        preview: Option<WorkKey>,
+        acquired: bool,
     ) -> HandleId {
         let id = HandleId(self.next_handle);
         self.next_handle += 1;
@@ -1357,17 +1423,13 @@ impl DisplayDemandLedger {
         {
             entry.handle_pins.insert(id);
         }
-        self.effects.push(DemandEffect::StartOriginal {
-            handle: id,
-            source: source.clone(),
-        });
         self.handles.insert(
             id,
             Handle {
                 kind,
                 source,
                 preview,
-                acquired: false,
+                acquired,
             },
         );
         id

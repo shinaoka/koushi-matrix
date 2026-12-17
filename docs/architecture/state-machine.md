@@ -4126,9 +4126,14 @@ Media source and cache invalidation:
    version's cache entries in the same serialized step, so a later demand or
    cache lookup for that version misses, and a row or explicit open naming it
    is refused (Core demand rule 2) rather than starting a new original acquisition.
-   Handles opened before the invalidation, and the saves they accepted, keep
-   reading the bytes they already hold; the retired entry is reclaimed after
-   its last hold. A version the ledger knows when its source
+   Handles opened before the invalidation keep reading the bytes they already
+   hold. That is retained access, distinct from a new acquisition: a save
+   accepted afterwards from such a handle starts no original acquisition of
+   the invalidated version but takes its own hold on the original that handle
+   already acquired, released by the save's own close and kept when the
+   handle closes; a handle whose original is still pending holds no bytes, so
+   its save is refused until the original settles. The retired entry is
+   reclaimed after its last hold. A version the ledger knows when its source
    is invalidated (cached, demanded, running or retiring work, or named by a
    grant, handle or interim) is never admitted again in the session (a new
    consumer of it settles `Invalidated` with no writer), so a retired entry is
