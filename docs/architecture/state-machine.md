@@ -2522,6 +2522,15 @@ tokens, paths, or raw errors.
   only `ScheduledSendHandle::Local` items through the account actor with the
   captured room/thread target and deterministic transaction id. Server
   `ScheduledSendHandle::Server` items are never fired by the local timer.
+- #2535: `ScheduledSendDispatchStarted` marks the local item dispatching before
+  the captured document leaves `AppActor`, and only that dispatch's own settle
+  action clears the flag. While it is set, `AppCommand::CancelScheduledSend` and
+  `AppCommand::RescheduleScheduledSend` are refused with `InvalidSendState` for
+  their own request and change nothing: the row still belongs to the send in
+  flight, so a cancel would report a removal that the started send contradicts,
+  and a replacement could lose or be retimed by the stale completion under the
+  shared `scheduled_id`. A `Server` item in flight is a delivery check instead
+  and keeps its own fence on the current `delay_id`.
 - #1973 / #2337: the homeserver fires a `Server` item, so Core only confirms
   delivery. A grace period after its due time, `AppActor` reduces
   `ScheduledSendServerCheckStarted` and asks `AccountActor`, which reads the

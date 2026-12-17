@@ -117,7 +117,9 @@ reservations for **Home** (the whole account) or for the Space that was selected
 when you opened it. Each entry shows its time, message text, destination room,
 its own delivery label, and a **Thread reply** marker when it sends into a
 thread. **Edit** changes the time or text; **Cancel scheduled send** removes the
-reservation.
+reservation. While a reservation delivered by this app is already being sent,
+both are refused: the entry stays as it is and can be edited or cancelled once
+that send settles.
 
 Scheduled messages keep the draft's formatting and mentions; **Preview** before
 **Schedule send** shows the same body that delivery will produce.
