@@ -207,6 +207,9 @@ impl AccountActor {
         self.retire_own_session_check();
         self.stop_session_change_observer().await;
         self.abort_server_scheduled_send_checks().await;
+        // #2524: retired delayed-event handles fence the session that retired
+        // them; a replacement session or projection must start without them.
+        self.retired_scheduled_send_delays.clear();
         self.record_lifecycle_probe("shutdown_stop_timeline_actor");
         self.stop_timeline_actor().await;
         self.stop_read_persistence_worker().await;

@@ -1501,6 +1501,13 @@ pub struct AccountActor {
     /// pagination has priority over background search-history crawling.
     pub(super) account_work: crate::account_work::AccountWorkScheduler,
     pub(super) activity_resolution_task: Option<crate::executor::JoinHandle<()>>,
+    /// #2524: server delayed-event handles whose mutation succeeded but whose
+    /// result has not yet reached the async projection (`snapshot_rx`). Keyed
+    /// by `scheduled_id`; each value keeps the retired `delay_id` and whether
+    /// it was cancelled or is being replaced by a resend, so a stale handle
+    /// cannot act on the item until the projection catches up.
+    pub(super) retired_scheduled_send_delays:
+        HashMap<String, super::scheduled_send::RetiredScheduledSendDelay>,
     /// #2491: actor-owned server delivery-check tasks, bounded by the check
     /// timeout and aborted on session teardown and shutdown. Each task keeps
     /// the item it checks so an abort can still release that item.
@@ -1872,6 +1879,7 @@ impl AccountActor {
             focused_projection_tx,
             account_work,
             activity_resolution_task: None,
+            retired_scheduled_send_delays: HashMap::new(),
             server_scheduled_send_check_tasks: Vec::new(),
             history_export: None,
             last_history_export: None,
