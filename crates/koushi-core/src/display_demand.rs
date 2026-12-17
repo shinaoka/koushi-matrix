@@ -67,6 +67,25 @@ pub fn pdf_thumbnail_canvas_pixel_budget(source_bytes: u64) -> Option<u64> {
     Some((PDF_THUMBNAIL_JOB_RESERVED_BYTES - source_bytes) / CANVAS_BYTES_PER_PIXEL)
 }
 
+/// Largest integer a JavaScript number holds exactly (2^53 - 1).
+const JS_SAFE_INTEGER_MASK: u64 = (1 << 53) - 1;
+
+/// #2545 stage 4: the source revision Core projects for a media source, a
+/// stable digest (FNV-1a, 64-bit, masked to 53 bits so a JavaScript number
+/// holds it exactly) of the source identity (its MXC URI). An edit that
+/// replaces the media changes the identity and so the revision; the digest is
+/// independent of the Rust version, unlike `DefaultHasher`.
+pub fn display_source_revision(identity: &str) -> u64 {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET;
+    for byte in identity.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    hash & JS_SAFE_INTEGER_MASK
+}
+
 macro_rules! id_type {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
@@ -194,7 +213,7 @@ impl Rendition {
         }
     }
 
-    fn is_quote(self) -> bool {
+    pub fn is_quote(self) -> bool {
         matches!(self, Self::QuoteThumbnail | Self::QuoteOriginal)
     }
 }

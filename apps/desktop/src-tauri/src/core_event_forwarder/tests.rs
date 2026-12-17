@@ -597,6 +597,7 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
                 width: Some(640),
                 height: Some(480),
                 has_thumbnail_source: false,
+                source_revision: 7,
             }),
             permalink: None,
             can_open: false,

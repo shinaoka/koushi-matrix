@@ -412,6 +412,7 @@ fn a_resident_or_off_window_original_resolves_to_its_private_source() {
             width: Some(640),
             height: Some(480),
             has_thumbnail_source: false,
+            source_revision: 0,
         }),
         permalink: None,
         can_open: false,
