@@ -58,6 +58,7 @@ mod diagnostics;
 mod direct_attachment;
 mod direct_message;
 mod direct_room_messages;
+mod display_demand;
 mod display_projection;
 mod focused_build;
 mod focused_live_tail;
