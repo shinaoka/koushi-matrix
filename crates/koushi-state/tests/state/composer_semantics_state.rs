@@ -633,6 +633,11 @@ fn composer_fenced_code_block_supports_language_longer_fences_tildes_and_prose_b
         formatted("```\"onclick=1\none\n```").as_deref(),
         Some("<pre><code>one</code></pre>")
     );
+    // CRLF fences keep the exact body and boundary layout.
+    assert_eq!(
+        formatted("before\r\n```rust\r\none\r\ntwo\r\n```\r\nafter").as_deref(),
+        Some("before\r\n<pre><code class=\"language-rust\">one\ntwo</code></pre>\nafter")
+    );
 }
 
 #[test]
