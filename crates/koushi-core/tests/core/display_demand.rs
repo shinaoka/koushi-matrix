@@ -2774,6 +2774,47 @@ fn a_failed_inline_thumbnail_falls_back_to_the_original() {
     assert_eq!(h.ledger.consumers_of(&thumbnail), 0);
 }
 
+// "The original is not used when a thumbnail rendition exists": an
+// original-derived entry left in the cache by an earlier fallback never
+// serves a later demand whose selected rendition is a thumbnail.
+#[test]
+fn a_cached_original_never_serves_a_later_thumbnail_demand() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let photo = inline("photo", 1);
+    h.replace(view, vec![photo.clone()]).unwrap();
+    let job = started(&h.ledger.take_effects())[0].0;
+    h.ledger.complete_task(job, TaskOutcome::Failed);
+    let starts = started(&h.ledger.take_effects());
+    let thumbnail = keyed(&photo, Rendition::InlineThumbnail);
+    let original = keyed(&photo, Rendition::InlineOriginal);
+    assert_eq!(starts[0].1, original);
+    h.ledger.complete_task(starts[0].0, published(2 * MIB, 9));
+    h.ledger.take_effects();
+    // The row leaves: the original-derived entry stays cached, unpinned.
+    h.replace(view, vec![]).unwrap();
+    h.ledger.take_effects();
+    assert_eq!(h.ledger.cache_digest(&original), Some(9));
+    assert_eq!(h.counts().pinned_bytes, 0);
+    // The row returns: the thumbnail is demanded again, not the cached
+    // original.
+    h.replace(view, vec![photo.clone()]).unwrap();
+    let effects = h.ledger.take_effects();
+    assert_eq!(started(&effects).len(), 1);
+    assert_eq!(started(&effects)[0].1, thumbnail);
+    assert!(!effects.contains(&DemandEffect::ReadyPublished {
+        work: original.clone(),
+        from_cache: true,
+    }));
+    assert_eq!(h.ledger.consumers_of(&thumbnail), 1);
+    assert_eq!(h.ledger.consumers_of(&original), 0);
+    assert_eq!(
+        h.counts().pinned_bytes,
+        DISPLAY_PREVIEW_ENTRY_MAX_BYTES,
+        "a generated thumbnail reserves 4 MiB, not the original's size"
+    );
+}
+
 #[test]
 fn a_too_large_generated_thumbnail_falls_back_to_the_original() {
     let mut h = Harness::new();
